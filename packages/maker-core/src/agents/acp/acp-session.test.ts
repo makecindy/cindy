@@ -2158,6 +2158,15 @@ describe('openAcpSession handshake', () => {
         String((deliverResult!.data as AcpRecord).fullText),
       ),
     ).toMatchObject([{ path: '/work/summary.pdf', delivery: 'explicit', title: 'Summary' }]);
+    expect(
+      events.some(
+        event =>
+          event.type === 'tool_result'
+          && (event.data as AcpRecord).summary === 'done'
+          && Array.isArray((event.data as AcpRecord).toolUseIds)
+          && ((event.data as AcpRecord).toolUseIds as string[]).includes(deliverToolUseId),
+      ),
+    ).toBe(true);
 
     const docToolUse = forwardedToolUses.find(
       event => (event.data as AcpRecord).mcpToolName === 'mcp:cindy_docs:make_pptx',
@@ -2174,10 +2183,91 @@ describe('openAcpSession handshake', () => {
         String((docResult!.data as AcpRecord).fullText),
       ),
     ).toMatchObject([{ path: '/work/deck.pptx' }]);
+    expect(
+      events.some(
+        event =>
+          event.type === 'tool_result'
+          && (event.data as AcpRecord).summary === 'done'
+          && Array.isArray((event.data as AcpRecord).toolUseIds)
+          && ((event.data as AcpRecord).toolUseIds as string[]).includes(docToolUseId),
+      ),
+    ).toBe(true);
 
     expect(
       forwardedToolUses.some(event => (event.data as AcpRecord).toolName === 'read_file'),
     ).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
+  it('ignores late completed updates for permission-rejected root manage_subagents calls after end_turn prunes tool state', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'ask' });
+    session.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'deny' }));
+    const childUuid = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+
+    session.send({ type: 'user', content: 'start worker and attempt denied kill' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_protected',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Protected Worker', Prompt: 'Keep running' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_long_work`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+
+    const deniedOutcome = await agent.requestPermission({
+      toolCall: {
+        toolCallId: 'call_denied_kill',
+        name: 'manage_subagents',
+        title: 'manage_subagents',
+        rawInput: { Action: 'kill', ConversationIds: [childUuid] },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(deniedOutcome).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_denied_kill',
+      name: 'manage_subagents',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [childUuid] },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_after_denied_kill`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    await vi.waitFor(() => {
+      const child = (session as unknown as {
+        subagents: { get: (id: string) => { status: string; translator: AcpUpdateTranslator } | undefined };
+      }).subagents.get(childUuid);
+      expect(child?.status).toBe('running');
+      expect(child?.translator.openToolCount()).toBe(2);
+    });
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+
+    const protectedUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Protected Worker');
+    expect(protectedUpdates.some(u => u.status === 'stopped')).toBe(false);
 
     await session.close();
     await ended;

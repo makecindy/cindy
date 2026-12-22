@@ -2045,9 +2045,9 @@ export class AcpSession {
     const isParentToolUpdate =
       params.sessionId === this.id
       && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update');
+    if (isParentToolUpdate && this.translator.isRejectedToolUpdate(update)) return;
     const rootTrackedToolId = isParentToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
     const rootTrackedTool = rootTrackedToolId ? this.translator.getToolCall(rootTrackedToolId) : undefined;
-    if (rootTrackedTool && this.translator.isRejectedToolUpdate(update)) return;
     const subagentUpdate = rootTrackedTool
       ? {
           ...update,

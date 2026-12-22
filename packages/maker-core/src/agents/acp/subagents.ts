@@ -986,6 +986,14 @@ export class AcpSubagents {
                 ...(hasMedia ? { processMedia: data.processMedia } : {}),
               },
             },
+            {
+              type: 'tool_result',
+              agentMeta: parentMeta,
+              data: {
+                summary: isError ? 'failed' : 'done',
+                toolUseIds: [mediaToolUseId],
+              },
+            },
           );
         }
       }
