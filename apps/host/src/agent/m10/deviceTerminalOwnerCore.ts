@@ -17,11 +17,22 @@ import { captureHostTaskWriteAdmission } from '../provisional-session-commit.js'
 import { createTerminalDocumentHandoff, type TerminalSource } from './terminalDocumentHandoff.js';
 
 export type TerminalServices = Pick<SharedWiringServices, 'captureDocument' | 'ownerBoundary' | 'profileHolds' |
-  'admission' | 'profileDir' | 'taskWriteAdmission' | 'targetedConfirmations' | 'captureDeviceAuthority' | 'hostSsh'>
+  'admission' | 'profileDir' | 'taskWriteAdmission' | 'targetedConfirmations' | 'captureDeviceAuthority' | 'hostSsh' | 'hostLog'>
   & { readonly currentDeviceId: string | null };
 
 function denied(): never {
   return throwIpcError('PERMISSION_DENIED', 'Device terminal unavailable');
+}
+
+function refreshFailure(error: unknown) {
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  switch (code) {
+    case 'EACCES': case 'EPERM': case 'ENOENT': case 'EIO': case 'ELOOP': case 'ERR_ENCODING_INVALID_ENCODED_DATA':
+      return code;
+    case 'PERMISSION_DENIED': return 'INVALID_BINDING';
+    default: return 'READ_FAILED';
+  }
 }
 
 function revision(stat: BigIntStats) {
@@ -43,27 +54,31 @@ function terminalBinding(bytes: Buffer, deviceId: string, self: string) {
   return { keyDeviceId, alias: record.alias, enrolledFingerprint: record.enrolledFingerprint, endpoint: record.endpoint };
 }
 
+function readTerminalBinding(file: string, deviceId: string, self: string) {
+  const fd = fs.openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fs.fstatSync(fd, { bigint: true });
+    const opened = revision(stat);
+    const bytes = Buffer.alloc(Number(stat.size));
+    if (fs.readSync(fd, bytes) !== bytes.length) denied();
+    return { opened, next: terminalBinding(bytes, deviceId, self) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function captureTerminalBinding(file: string, deviceId: string, self: string) {
   let version: string | undefined;
   let binding: ReturnType<typeof terminalBinding> | undefined;
   return () => {
     if (revision(fs.lstatSync(file, { bigint: true })) === version && binding) return binding.alias;
     for (let attempt = 0; attempt < 3; attempt++) {
-      const fd = fs.openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-      try {
-        const stat = fs.fstatSync(fd, { bigint: true });
-        const opened = revision(stat);
-        const bytes = Buffer.alloc(Number(stat.size));
-        if (fs.readSync(fd, bytes) !== bytes.length) denied();
-        const next = terminalBinding(bytes, deviceId, self);
-        if (binding && !isDeepStrictEqual(binding, next)) denied();
-        if (revision(fs.lstatSync(file, { bigint: true })) !== opened) continue;
-        version = opened;
-        binding = next;
-        return next.alias;
-      } finally {
-        fs.closeSync(fd);
-      }
+      const { opened, next } = readTerminalBinding(file, deviceId, self);
+      if (binding && !isDeepStrictEqual(binding, next)) denied();
+      if (revision(fs.lstatSync(file, { bigint: true })) !== opened) continue;
+      version = opened;
+      binding = next;
+      return next.alias;
     }
     return denied();
   };
@@ -72,6 +87,15 @@ function captureTerminalBinding(file: string, deviceId: string, self: string) {
 export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPtySpawn, streamFor = terminalStream) {
   const tickets = new Map<string, ReturnType<typeof reserve>>();
   const active = new WeakMap<object, ReturnType<typeof reserve>>();
+  const nextWarning = new Map<string, number>();
+
+  function warnRefreshFailure(error: unknown) {
+    const reason = refreshFailure(error);
+    const now = Date.now();
+    if ((nextWarning.get(reason) ?? 0) > now) return;
+    nextWarning.set(reason, now + 60_000);
+    s.hostLog.warn('Device terminal access refresh failed', { reason });
+  }
 
   function caller(request: HostIpcHandlerContext) {
     const scope = s.captureDocument(request);
@@ -112,7 +136,10 @@ export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPt
       authority.check();
       authority.assertDeliveryCurrent();
       try { return refresh(); }
-      catch { controller.abort(); return denied(); }
+      catch (error) {
+        try { warnRefreshFailure(error); } finally { controller.abort(); }
+        return denied();
+      }
     };
     const source: TerminalSource = {
       owner, ownerGeneration, document: registration, signal, assertCurrent, self, profile: s.profileDir,

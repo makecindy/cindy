@@ -47,11 +47,13 @@ async function fixture(t: TestContext, targets: object = { peer }) {
   const stop = new Set<() => void>();
   const subscribe = (fn: () => void) => { stop.add(fn); return () => stop.delete(fn); };
   const calls: unknown[] = [];
+  const warnings: unknown[][] = [];
   let permitted = true;
   const check = () => assert.ok(permitted);
   const admission = { profile: profileDir, assertCurrent: check };
   const services = {
     currentDeviceId: 'local', profileDir, admission, hostSsh: { pool },
+    hostLog: { warn: (...args: unknown[]) => warnings.push(args) },
     captureDocument: (ctx: HostIpcHandlerContext) => registry.capture(ctx, () => owner, admission),
     targetedConfirmations: { assertEndorsed: (doc: object) => assert.equal(doc, source.registration) },
     taskWriteAdmission: { readOwnerStamp: () => owner, profileHoldGeneration: () => hold,
@@ -89,7 +91,7 @@ async function fixture(t: TestContext, targets: object = { peer }) {
   const ticket = await run(source, 'open', { deviceId: 'peer', name: 'Studio' });
   assert.deepEqual(calls, []);
   const start = (doc = target) => run(doc, 'start', ticket, 7, 80, 24);
-  return { source, target, other, calls, start, run, file, emit: (chunk: string) => emit(chunk),
+  return { source, target, other, calls, warnings, start, run, file, emit: (chunk: string) => emit(chunk),
     async replace(data: string) { await writeFile(file + '.new', data); await rename(file + '.new', file); },
     rotate() { owner.ownerGeneration++; }, loseLease() { permitted = false; },
     hold() { hold++; for (const fn of stop) fn(); } };
@@ -203,27 +205,52 @@ test('device terminal denies resize if the replacement cannot be opened', async 
   t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
     if (args[0] !== f.file) return open(...args);
     attempted = true;
-    throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+    throw Object.assign(new Error('unreadable ' + f.file), { code: 'EACCES' });
   });
   await assert.rejects(f.run(f.target, 'resize', 7, id, 110, 36));
   assert.ok(attempted);
+  assert.deepEqual(f.warnings, [['Device terminal access refresh failed', { reason: 'EACCES' }]]);
   f.emit('late');
   assert.deepEqual(f.calls, [['cindy-studio'], 'kill']);
 });
 
+test('device terminal logs controlled refresh failures once per reason across sessions', async t => {
+  const f = await fixture(t);
+  await f.start();
+  await f.replace('{"private field":');
+  f.emit('late');
+  assert.deepEqual(f.calls, [['cindy-studio'], 'kill']);
+  const open = () => f.run(f.source, 'open', { deviceId: 'peer', name: 'Studio' });
+  await assert.rejects(open(), { code: 'PERMISSION_DENIED', message: '[PERMISSION_DENIED] Device terminal unavailable' });
+  await rm(f.file);
+  await assert.rejects(open(), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(f.warnings, [
+    ['Device terminal access refresh failed', { reason: 'INVALID_JSON' }],
+    ['Device terminal access refresh failed', { reason: 'ENOENT' }],
+  ]);
+});
+
 for (const revoked of [false, true]) {
-  test('device terminal checks the latest replacement during a read, revoked=' + revoked, async t => {
+  test('device terminal checks the latest replacement before accepting a read, revoked=' + revoked, async t => {
     const f = await fixture(t);
     const id = await f.start();
     await f.replace(metadata({ peer, office }));
     const next = f.file + '.next';
     await writeFile(next, metadata({ peer: revoked ? { ...peer, status: 'revoked' } : peer }));
     const open = fs.openSync;
+    const close = fs.closeSync;
     let reads = 0;
+    let first: number | undefined;
     t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
       const fd = open(...args);
-      if (args[0] === f.file && ++reads === 1) fs.renameSync(next, f.file);
+      if (args[0] === f.file && ++reads === 1) first = fd;
       return fd;
+    });
+    t.mock.method(fs, 'closeSync', (fd: number) => {
+      close(fd);
+      if (fd !== first) return;
+      first = undefined;
+      fs.renameSync(next, f.file);
     });
     f.emit('output');
     if (revoked) {
