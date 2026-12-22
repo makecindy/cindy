@@ -383,6 +383,50 @@ describe('newSessionPreferenceStore', () => {
     expect(await readNewSessionPreferences()).toMatchObject({ workspaceKind: null, agentKind: 'codex' });
   });
 
+  it('withholds the previous project while a newer selection is queued', async () => {
+    const { peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const choose = (workingDir: string) =>
+      saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'a', workingDir } });
+    await choose('/old');
+    const first = choose('/intermediate');
+    const last = choose('/latest');
+    const onOpen = peekNewSessionPreferences();
+    const restored = readNewSessionPreferences();
+    await first;
+    const betweenWrites = peekNewSessionPreferences();
+    await last;
+    expect(onOpen).toBeNull();
+    expect(betweenWrites).toBeNull();
+    expect((await restored).workingDirByDevice).toEqual({ a: '/latest' });
+    expect(peekNewSessionPreferences()?.workingDirByDevice).toEqual({ a: '/latest' });
+  });
+
+  it.each(['save', 'clear'])('does not recache a slow older read after %s', async action => {
+    const { default: storage } = await import('@react-native-async-storage/async-storage');
+    const { clearNewSessionPreferences, peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    await saveNewSessionPreferences({ workspaceKind: 'project' });
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    let begin!: () => void;
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    vi.mocked(storage.getItem).mockImplementationOnce(async key => {
+      const value = store.get(key) ?? null;
+      begin();
+      await delayed;
+      return value;
+    });
+    const reading = readNewSessionPreferences();
+    await started;
+    if (action === 'save') await saveNewSessionPreferences({ workspaceKind: 'dialogue' });
+    else await clearNewSessionPreferences();
+    release();
+    await reading;
+    if (action === 'save') expect(peekNewSessionPreferences()?.workspaceKind).toBe('dialogue');
+    else expect(peekNewSessionPreferences()).toBeNull();
+  });
+
   it('restores the latest choice when the page reopens before saving finishes', async () => {
     const { readNewSessionPreferences, saveNewSessionPreferences } =
       await import('@/session/newSessionPreferenceStore');
