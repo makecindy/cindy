@@ -2221,3 +2221,91 @@ describe('undeclared handoff files after a failed refresh', () => {
     expect(s.reads).toEqual(kind === 'owner' ? ['plugin-a', id, 'plugin-a'] : ['plugin-a', id]);
   });
 });
+
+describe('handoff delete confirmation lifetime', () => {
+  const ref = 'handoff:00000000-0000-4000-8000-000000000006';
+  const deleteButton = { name: 'settings.ghosts.handoff.delete' };
+  async function setup() {
+    const { ConfirmDialogProvider, useConfirmDialog } = await import('@/components/ui/confirm-dialog-provider');
+    const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
+    toastMocks.error.mockClear();
+    ownerGeneration.value = 1;
+    const reads: string[] = [];
+    const handoffList = vi.fn(async (id: string, source: true | string) => {
+      if (source !== true) return [];
+      reads.push(id);
+      const name = `${id}-${ownerGeneration.value}.csv`;
+      return { files: [{ ref, name, mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 }], source: name };
+    });
+    const handoffDelete = vi.fn(async (_id: string, _ref: string) => ({ existed: true }));
+    Object.assign(window.electronAPI, { ghosts: { handoffList, handoffDelete, handoffFolder: vi.fn(async () => null) } });
+    let ask!: ReturnType<typeof useConfirmDialog>['confirm'];
+    function Ask() { ask = useConfirmDialog().confirm; return null; }
+    const element = (id: string | null) => (
+      <ConfirmDialogProvider><Ask />{id ? <GhostHandoffFilesSection ghostId={id} declared /> : null}</ConfirmDialogProvider>
+    );
+    const view = render(element('plugin-a'));
+    const row = (await screen.findByText('plugin-a-1.csv')).closest('li') as HTMLElement;
+    const change = (kind: string) => {
+      if (kind === 'owner') ownerGeneration.value = 2;
+      view.rerender(element(kind === 'unmount' ? null : kind === 'owner' ? 'plugin-a' : 'plugin-b'));
+    };
+    const request = () => fireEvent.click(within(row).getByRole('button', { hidden: true }));
+    const accept = async () => within(await screen.findByRole('alertdialog')).getByRole('button', deleteButton);
+    const expectedReads = (kind: string) => kind === 'unmount' ? ['plugin-a'] : ['plugin-a', kind === 'owner' ? 'plugin-a' : 'plugin-b'];
+    return { reads, handoffDelete, ask: (title: string) => ask({ title, confirmText: 'accept-first' }), change, request, accept, expectedReads };
+  }
+  const settle = (ms = 0) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+  afterEach(() => { ownerGeneration.value = 1; });
+
+  it.each(['owner', 'plugin', 'unmount'])('closes the open confirmation on %s change', async (kind) => {
+    const s = await setup();
+    s.request();
+    await s.accept();
+    s.change(kind);
+    await settle();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByText('plugin-a-1.csv')).toBeNull();
+    expect(s.handoffDelete).not.toHaveBeenCalled();
+    expect(s.reads).toEqual(s.expectedReads(kind));
+    expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'plugin', 'unmount'])('drops a queued confirmation on %s change', async (kind) => {
+    const s = await setup();
+    let first!: Promise<boolean>;
+    act(() => { first = s.ask('first'); });
+    s.request();
+    s.change(kind);
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'accept-first' }));
+    await expect(first).resolves.toBe(true);
+    await settle(250);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(s.handoffDelete).not.toHaveBeenCalled();
+    expect(s.reads).toEqual(s.expectedReads(kind));
+  });
+
+  it.each(['owner', 'plugin', 'unmount'])('does not delete when a %s change commits right after acceptance', async (kind) => {
+    const s = await setup();
+    s.request();
+    const accept = await s.accept();
+    act(() => { accept.click(); s.change(kind); });
+    await settle();
+    expect(s.handoffDelete).not.toHaveBeenCalled();
+    expect(s.reads).toEqual(s.expectedReads(kind));
+  });
+
+  it('confirms a deletion again after the owner changes', async () => {
+    const s = await setup();
+    s.request();
+    await s.accept();
+    s.change('owner');
+    const row = (await screen.findByText('plugin-a-2.csv')).closest('li') as HTMLElement;
+    await settle(250);
+    fireEvent.click(within(row).getByRole('button', { hidden: true }));
+    fireEvent.click(await s.accept());
+    await settle();
+    expect(s.handoffDelete).toHaveBeenCalledExactlyOnceWith('plugin-a', ref);
+    expect(s.reads).toEqual(['plugin-a', 'plugin-a', 'plugin-a']);
+  });
+});
