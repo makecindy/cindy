@@ -4901,6 +4901,7 @@
           "inconclusive": "Koneksi belum bisa dipastikan. Periksa alamat atau jaringan sebelum mencoba lagi; permintaan sebelumnya mungkin sudah dijalankan.",
           "exhausted": "Semua antarmuka kandidat sudah dicoba. Belum ada koneksi yang berfungsi.",
           "model": "Model yang diuji: {{model}}",
+          "responsesNotFound": "Pengujian koneksi menerima HTTP 404.",
           "costHint": "Pengujian mengirim permintaan generasi singkat dan mungkin menimbulkan sedikit biaya.",
           "details": "Lihat hasil percobaan",
           "stop": "Hentikan pengujian"
