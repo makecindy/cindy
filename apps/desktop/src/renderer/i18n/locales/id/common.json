@@ -4478,6 +4478,11 @@
         "unsupported": "Pemasangan otomatis tidak tersedia di platform ini. Gunakan koneksi llama.cpp yang dikonfigurasi secara manual.",
         "failed": "Operasi tidak selesai. Periksa jaringan dan ruang disk yang tersedia, lalu coba lagi.",
         "invalid": "Masukkan repositori dengan format owner/model-GGUF dan pilih berkas GGUF.",
+        "downloadError": {
+          "incomplete": "Beberapa bagian model ini tidak tersedia di repositori. Pilih versi atau model lain.",
+          "checksum": "Berkas model yang diunduh gagal diverifikasi. Coba lagi, atau pilih versi lain jika tetap gagal.",
+          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain."
+        },
         "progress": {
           "install": "Sedang memasang llama.cpp…",
           "download": "Sedang mengunduh model…",
@@ -6511,6 +6516,7 @@
       "saveFailed": "Gagal menyimpan pengaturan model pendukung",
       "testFailed": "Uji koneksi gagal untuk {{model}}",
       "save": "Simpan model bantu",
+      "retestAndSave": "Uji ulang dan simpan",
       "saving": "Menyimpan dan menguji…",
       "saveSuccess": "Uji koneksi lulus, model bantu diaktifkan",
       "retrySave": "Uji koneksi gagal. Perbaiki koneksi lalu coba simpan lagi.",
@@ -6533,6 +6539,7 @@
       "healthRecent": "Tingkat keberhasilan terakhir {{model}} {{rate}}% · {{status}}.",
       "lastError": "Galat terakhir",
       "healthPaused": "dijeda",
+      "healthPausedRetry": "Dilewati untuk sementara. Sekitar 1 menit setelah dijeda, permintaan bantu berikutnya yang sampai ke model ini akan mencobanya sekali lagi.",
       "healthMonitoring": "dipantau",
       "healthWarning": "{{model}} gagal {{count}} kali belakangan ini ({{reason}}).",
       "healthIsolated": "{{model}} dijeda sementara ({{reason}}). {{switched}}",
@@ -22311,6 +22318,11 @@
       "noResults": "Tidak ada tugas yang cocok",
       "jumpFailed": "Tugas sudah dibuka, tetapi tidak dapat melompat ke pesan yang cocok",
       "moreHits": "Masih ada {{count}} kecocokan lain",
+      "dateFrom": "Tanggal mulai",
+      "dateTo": "Tanggal akhir",
+      "clearDates": "Hapus tanggal",
+      "dateRangeInvalid": "Tanggal mulai tidak boleh setelah tanggal akhir.",
+      "dateIncomplete": "Masukkan tanggal yang lengkap dan valid.",
       "kind": {
         "title": "Judul",
         "content": "Isi",

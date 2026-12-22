@@ -4,6 +4,8 @@
     "current": "Current",
     "loadEarlier": "Load earlier questions",
     "loading": "Loading…",
+    "loadFailed": "Couldn’t load earlier questions. Try again.",
+    "indexUnavailable": "Couldn’t load every question. Only questions in the loaded history are shown.",
     "count_one": "{{count}} question",
     "count_other": "{{count}} questions",
     "countMore": "{{count}}+ questions",
