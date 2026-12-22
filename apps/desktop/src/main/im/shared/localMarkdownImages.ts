@@ -43,6 +43,7 @@ function pathKey(value: string): string {
 export interface MaterializedLocalMarkdownImages {
   absPaths: string[];
   text: string;
+  unsentImages?: number;
 }
 
 export async function materializeLocalMarkdownImages(
@@ -53,12 +54,15 @@ export async function materializeLocalMarkdownImages(
     maxImages?: number;
     maxImageBytes?: number;
     existingAbsPaths?: string[];
+    separateUnsentCount?: boolean;
   },
   deps: LocalMarkdownImageDeps = defaultDeps,
 ): Promise<MaterializedLocalMarkdownImages> {
   const sourceText = await deps.materialize(params.sessionId, params.text);
   const matches = taskImageReferences(sourceText);
-  if (matches.length === 0) return { absPaths: [], text: params.text };
+  if (matches.length === 0) {
+    return { absPaths: [], text: params.text, ...(params.separateUnsentCount ? { unsentImages: 0 } : {}) };
+  }
 
   const maxImages = Math.max(0, params.maxImages ?? DEFAULT_MAX_IMAGES);
   const maxImageBytes = params.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES;
@@ -72,7 +76,7 @@ export async function materializeLocalMarkdownImages(
     materializedByRealPath.set(pathKey(existingKey), existingPath);
   }
   const replacements = new Map<string, string>();
-  const failedUrls = new Set<string>();
+  const failedImages = new Map<string, string>();
   const absPaths: string[] = [];
 
   for (let index = 0; index < matches.length; index += 1) {
@@ -82,15 +86,16 @@ export async function materializeLocalMarkdownImages(
     const local = localTaskImagePath(rawTarget);
     if (!managed && !local) continue;
     replacements.set(rawTarget, rawTarget);
-    failedUrls.add(rawTarget);
+    failedImages.set(rawTarget, rawTarget);
     if (local) continue;
 
     try {
       const sourceReal = await deps.realpath(deps.resolveMediaUrl(rawTarget).absPath);
       const dedupeKey = pathKey(sourceReal);
+      failedImages.set(rawTarget, dedupeKey);
       const existing = materializedByRealPath.get(dedupeKey);
       if (existing) {
-        failedUrls.delete(rawTarget);
+        failedImages.delete(rawTarget);
         continue;
       }
       if (materializedByRealPath.size >= maxImages) continue;
@@ -104,13 +109,15 @@ export async function materializeLocalMarkdownImages(
 
       materializedByRealPath.set(dedupeKey, sourceReal);
       absPaths.push(sourceReal);
-      failedUrls.delete(rawTarget);
+      failedImages.delete(rawTarget);
     } catch {
     }
   }
 
   const body = rewriteTaskImageReferences(sourceText, replacements, 'alt');
-  const notice = failedUrls.size > 0 ? imagesNotSentNotice(failedUrls.size) : '';
+  const unsentImages = new Set(failedImages.values()).size;
+  if (params.separateUnsentCount) return { absPaths, text: body, unsentImages };
+  const notice = unsentImages > 0 ? imagesNotSentNotice(unsentImages) : '';
   return { absPaths, text: notice ? `${body.trimEnd()}\n\n${notice}` : body };
 }
 

@@ -87,6 +87,31 @@ describe('materializeLocalMarkdownImages', () => {
     });
   });
 
+  it('returns the omitted count apart from the text on request', async () => {
+    const workingDir = await makeTempRoot();
+    const media = path.join(workingDir, 'stored.png');
+    await fs.writeFile(media, PNG_BYTES);
+    const collect = (text: string) => materializeLocalMarkdownImages(
+      { text, workingDir, sessionId: 's', separateUnsentCount: true }, makeDeps(media),
+    );
+    expect(await collect(`![ok](cindy-media://blobs/a.png)\n![gone](${workingDir}/gone.png)`)).toEqual({
+      absPaths: [await fs.realpath(media)], text: 'ok\ngone', unsentImages: 1,
+    });
+    expect(await collect('![ok](cindy-media://blobs/a.png)')).toEqual({
+      absPaths: [await fs.realpath(media)], text: 'ok', unsentImages: 0,
+    });
+  });
+
+  it('counts one omitted file once when two addresses resolve to it', async () => {
+    const workingDir = await makeTempRoot();
+    const media = path.join(workingDir, 'stored.png');
+    await fs.writeFile(media, PNG_BYTES);
+    expect(await materializeLocalMarkdownImages({
+      text: '![a](cindy-media://blobs/a.png)\n![b](xdt-image://task/a.png)', workingDir, sessionId: 's',
+      maxImages: 0, separateUnsentCount: true,
+    }, makeDeps(media))).toEqual({ absPaths: [], text: 'a\nb', unsentImages: 1 });
+  });
+
   it('rejects non-image bytes in managed storage', async () => {
     const workingDir = await makeTempRoot();
     const media = path.join(workingDir, 'fake.png');

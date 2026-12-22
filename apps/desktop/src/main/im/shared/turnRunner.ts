@@ -281,6 +281,7 @@ interface TurnState {
   outboundTurnToken: string | null;
   presenter: TurnPresenter;
   mediaAbsPaths: string[];
+  unsentImagesReported: boolean;
   allowedFileRoots: string[];
   done: boolean;
   hadOutput: boolean;
@@ -1473,6 +1474,7 @@ export function createTurnRunner(
       streamingOutputInvalidated: false,
       presenter: createTurnPresenter({ mode: 'buffer-replace', channel }),
       mediaAbsPaths: [],
+      unsentImagesReported: false,
       allowedFileRoots,
       done: false,
       hadOutput: false,
@@ -4236,14 +4238,20 @@ export function createTurnRunner(
         }
       }
       const projectedBody = composeOutboundBody(t.buffer, true);
+      let unsentTextImages = 0;
       if (output.kind === 'chunked-text' && !state.makerSession.remoteHostId && projectedBody.includes('![')) {
         const materialized = await materializeLocalMarkdownImages({
           text: projectedBody, workingDir: state.workingDir, sessionId: state.makerSession.id,
-          maxImages: 4, existingAbsPaths: t.mediaAbsPaths,
+          maxImages: 4, existingAbsPaths: t.mediaAbsPaths, separateUnsentCount: true,
         });
         t.buffer = materialized.text;
         for (const absPath of materialized.absPaths) {
           if (!t.mediaAbsPaths.includes(absPath)) t.mediaAbsPaths.push(absPath);
+        }
+        unsentTextImages = materialized.unsentImages ?? 0;
+        if (unsentTextImages > 0 && t.mediaAbsPaths.length === 0) {
+          t.buffer = withUnsentImagesNotice(t.buffer, unsentTextImages);
+          unsentTextImages = 0;
         }
       } else if (output.kind === 'rich-card' && !state.makerSession.remoteHostId && projectedBody.includes('![')) {
         t.buffer = await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id })
@@ -4251,7 +4259,7 @@ export function createTurnRunner(
       }
       if (sessionStates.get(state.makerSession.id) !== state) return;
       const fallbackPlan =
-        errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
+        errMsg || aborted || (!t.buffer.trim() && unsentTextImages === 0) ? buildPlanSnapshot(t.activity) : null;
       const structuredTranspondPlan =
         fallbackPlan && channel === 'feishu' ? fallbackPlan : null;
       const planMarkdown =
@@ -4267,10 +4275,25 @@ export function createTurnRunner(
         if (body) {
           await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
         }
-        for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
-          if (sessionStates.get(state.makerSession.id) !== state) return;
-          await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+        let unsentImages = unsentTextImages + Math.max(0, t.mediaAbsPaths.length - 4);
+        const reportUnsentImages = async () => {
+          if (unsentImages > 0 && sessionStates.get(state.makerSession.id) === state) {
+            await im.sendMarkdownText(state.userId, imText('imBot.text.shared.images.notSent', { count: unsentImages }), {
+              threadTs: state.scopeKey,
+            });
+          }
+        };
+        try {
+          for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
+            if (sessionStates.get(state.makerSession.id) !== state) return;
+            const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+            if (!sent.ok && sent.reason !== 'SEND_FAIL') unsentImages += 1;
+          }
+        } catch (error) {
+          if (unsentTextImages > 0) await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
+          throw error;
         }
+        await reportUnsentImages();
         return;
       }
       if (t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) return;
@@ -4973,6 +4996,7 @@ export function createTurnRunner(
             terminal: turn.terminalKind,
             threadTs: turn.scopeKey,
             ...(turn.mediaAbsPaths.length > 0 ? { mediaAbsPaths: turn.mediaAbsPaths } : {}),
+            ...(turn.unsentImagesReported ? { unsentImagesReported: true } : {}),
             allowedFileRoots: turn.allowedFileRoots,
             ...(turn.terminalErrorCode ? { errorCode: turn.terminalErrorCode } : {}),
           });
@@ -5677,6 +5701,7 @@ export function createTurnRunner(
             terminal: turn.terminalKind,
             threadTs: turn.scopeKey,
             ...(turn.mediaAbsPaths.length > 0 ? { mediaAbsPaths: turn.mediaAbsPaths } : {}),
+            ...(turn.unsentImagesReported ? { unsentImagesReported: true } : {}),
           });
         } else {
           if (fallbackText.trim()) {
@@ -5805,6 +5830,10 @@ export function createTurnRunner(
     maybeDispatchNextQueued(state, userId);
   }
 
+  function withUnsentImagesNotice(text: string, count: number): string {
+    return `${text.trimEnd()}\n\n${imText('imBot.text.shared.images.notSent', { count })}`;
+  }
+
   async function materializeTurnLocalImages(state: SessionState, turn: TurnState): Promise<void> {
     if (turn.allowedFileRoots.length === 0) return;
     const projectedBody = composeOutboundBody(turn.presenter.wholeText(), true);
@@ -5822,11 +5851,17 @@ export function createTurnRunner(
         sessionId: state.makerSession.id,
         maxImages: 4,
         existingAbsPaths: [...turn.mediaAbsPaths],
+        ...(output.maxReplyImages !== undefined ? { separateUnsentCount: true } : {}),
       });
-      turn.presenter.replaceBody(materialized.text);
       for (const absPath of materialized.absPaths) {
         if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       }
+      const unsentTextImages = materialized.unsentImages ?? 0;
+      const unsentAttachments = Math.max(0, turn.mediaAbsPaths.length - (output.maxReplyImages ?? Infinity));
+      turn.unsentImagesReported = unsentTextImages > 0;
+      turn.presenter.replaceBody(unsentTextImages > 0
+        ? withUnsentImagesNotice(materialized.text, unsentTextImages + unsentAttachments)
+        : materialized.text);
     } catch (err) {
       log.warn(
         `local markdown image materialization failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,

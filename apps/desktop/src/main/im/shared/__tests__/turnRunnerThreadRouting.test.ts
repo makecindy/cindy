@@ -801,6 +801,143 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
+  it.each([
+    { name: 'images over the limit', count: 6, results: [], unsent: 2 },
+    { name: 'a rejected size and a failed upload', count: 3, results: ['TOO_LARGE', 'UPLOAD_FAIL'], unsent: 2 },
+    { name: 'both', count: 5, results: ['SEND_REJECTED:-1'], unsent: 2 },
+    { name: 'nothing for an unknown delivery', count: 2, results: ['SEND_FAIL'], unsent: 0 },
+    { name: 'nothing when every image is sent', count: 4, results: [], unsent: 0 },
+  ])('chunked-text background output reports $name', async ({ count, results, unsent }) => {
+    runner = createTurnRunner({ ...fakeAdapter, output: {
+      kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+    } }, fakeRepo, fakeCards);
+    const h = makeSessionHarness('image-limit-background');
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({ absPath: path.resolve(url.slice('xdt-image://'.length)) }));
+    const reasons = [...results];
+    const steps: string[] = [];
+    mocks.slackIm.sendFile.mockImplementation(async () => {
+      steps.push('file');
+      const reason = reasons.shift();
+      return reason ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+    });
+    mocks.slackIm.sendMarkdownText.mockImplementation(async () => { steps.push('text'); });
+    try {
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({
+        xdt_image_urls: Array.from({ length: count }, (_, index) => `xdt-image://image-${index}.png`),
+      }) } });
+      h.emit({ type: 'done', data: {} });
+      const files = Array.from({ length: Math.min(count, 4) }, () => 'file');
+      await vi.waitFor(() => expect(steps).toEqual(unsent ? [...files, 'text'] : files));
+      await runner.disposeAllSessions();
+      expect(mocks.slackIm.sendMarkdownText.mock.calls).toEqual(unsent
+        ? [['U1', `有 ${unsent} 张图片未能作为附件发送。`, { threadTs: undefined }]] : []);
+    } finally {
+      mocks.slackIm.sendFile.mockImplementation(async () => ({ ok: true, messageId: 'file' }));
+      mocks.slackIm.sendMarkdownText.mockReset();
+    }
+  });
+
+  describe('images left out of both the reply text and the attachments', () => {
+    const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imageUrl = (name: string) => `cindy-media://blobs/${name}.png`;
+    const imagePath = (url: string) => path.resolve('/synthetic', url.slice('cindy-media://blobs/'.length));
+    let steps: string[];
+
+    beforeEach(async () => {
+      steps = [];
+      const actual = await vi.importActual<typeof import('../localMarkdownImages')>('../localMarkdownImages');
+      mocks.materializeLocalMarkdownImages.mockImplementation((params: Parameters<typeof actual.materializeLocalMarkdownImages>[0]) =>
+        actual.materializeLocalMarkdownImages(params, {
+          realpath: async (value) => value,
+          stat: async () => ({ isFile: () => true, size: imageBytes.length }),
+          readFile: async () => imageBytes,
+          materialize: async (_sessionId, text) => text,
+          resolveMediaUrl: (url) => ({ absPath: imagePath(url) }),
+        }));
+      mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({ absPath: imagePath(url) }));
+      mocks.slackIm.sendMarkdownText.mockImplementation(async (_userId: string, text: string) => { steps.push(text); });
+      mocks.slackIm.sendFile.mockImplementation(async () => { steps.push('file'); return { ok: true, messageId: 'file' }; });
+    });
+    afterEach(async () => {
+      await runner.disposeAllSessions();
+      mocks.slackIm.sendFile.mockReset().mockImplementation(async () => ({ ok: true, messageId: 'file' }));
+      mocks.slackIm.sendMarkdownText.mockReset();
+    });
+
+    const emitImages = (h: SessionHarness, toolImages: number, text: string) => {
+      if (toolImages) h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({
+        xdt_image_urls: Array.from({ length: toolImages }, (_, index) => imageUrl(`tool${index}`)),
+      }) } });
+      h.emit({ type: 'text', data: { text, isFinal: true } });
+    };
+    const startBackground = () => {
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+      } }, fakeRepo, fakeCards);
+      const h = makeSessionHarness('merged-image-notice');
+      runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+      return h;
+    };
+    const bodyImage = `说明 ![图](${imageUrl('body')})`;
+
+    it.each([
+      { name: 'merges both counts', limit: 4, tools: 5, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 2 张图片未能作为附件发送。', reported: true },
+      { name: 'keeps the merged notice ahead of an error', limit: 4, tools: 6, text: bodyImage, ending: 'error',
+        expected: expect.stringMatching(/^说明 图\n\n有 3 张图片未能作为附件发送。\n\n[\s\S]*synthetic failure/), reported: true },
+      { name: 'keeps the text count when attachments fit', limit: 4, tools: 4, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 1 张图片未能作为附件发送。', reported: true },
+      { name: 'leaves a pure attachment overflow to the channel', limit: 4, tools: 6, text: '说明', ending: 'done', expected: '说明', reported: undefined },
+      { name: 'does not count an attached image again', limit: 4, tools: 5, text: `说明 ![图](${imageUrl('tool4')})`, ending: 'done', expected: '说明 图', reported: undefined },
+      { name: 'keeps the text count for a channel without a limit', limit: undefined, tools: 5, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 1 张图片未能作为附件发送。', reported: undefined },
+    ])('main reply $name', async ({ limit, tools, text, ending, expected, reported }) => {
+      const commitFinal = vi.fn(async (_output: Parameters<Extract<ImChannelAdapter['output'], { kind: 'chunked-text' }>['commitFinal']>[0]) => undefined);
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal, ...(limit ? { maxReplyImages: limit } : {}),
+      } }, fakeRepo, fakeCards);
+      await runTurn('100.1');
+      const h = harnesses.get(sessionIdFor('T1', 'U1', '100.1'))!;
+      Object.assign(h.session, { getStatus: () => 'active', hasStartedClosing: () => false });
+      emitImages(h, tools, text);
+      h.emit(ending === 'done' ? { type: 'done', data: {} } : { type: 'error', data: { message: 'synthetic failure', isTerminal: true } });
+      await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const committed = commitFinal.mock.calls[0]![0];
+      expect(committed.text).toEqual(expected);
+      expect(committed.unsentImagesReported).toBe(reported);
+      expect(committed.mediaAbsPaths).toHaveLength(tools);
+    });
+
+    it.each([
+      { name: 'text and overflow', tools: 5, text: bodyImage, reasons: [], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
+      { name: 'text, overflow and a rejected file', tools: 5, text: bodyImage, reasons: ['TOO_LARGE'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 3 张图片未能作为附件发送。'] },
+      { name: 'text and a rejected file', tools: 4, text: bodyImage, reasons: ['UPLOAD_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
+      { name: 'text and an unknown delivery', tools: 4, text: bodyImage, reasons: ['SEND_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 1 张图片未能作为附件发送。'] },
+      { name: 'text without any attachment', tools: 0, text: '说明 ![图](/synthetic/missing.png)', reasons: [], expected: ['说明 图\n\n有 1 张图片未能作为附件发送。'] },
+    ])('background output reports $name once', async ({ tools, text, reasons, expected }) => {
+      const pending: string[] = [...reasons];
+      mocks.slackIm.sendFile.mockImplementation(async () => {
+        steps.push('file');
+        const reason = pending.shift();
+        return reason ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+      });
+      const h = startBackground();
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(steps).toHaveLength(expected.length));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual(expected);
+    });
+
+    it('background output still reports images missing from the text when an attachment throws', async () => {
+      mocks.slackIm.sendFile.mockRejectedValue(new Error('synthetic failure'));
+      const h = startBackground();
+      emitImages(h, 4, bodyImage);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('transpond finalize failed')));
+      expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1);
+      expect(steps).toEqual(['说明 图', '有 1 张图片未能作为附件发送。']);
+    });
+  });
+
   it('远端后台轮次不把媒体路径作为本地文件发送', async () => {
     const h = makeSessionHarness('remote-background');
     Object.assign(h.session, { remoteHostId: 'ssh-host' });
