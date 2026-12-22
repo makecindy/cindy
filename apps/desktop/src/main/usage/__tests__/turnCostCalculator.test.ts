@@ -1874,7 +1874,13 @@ describe('DeepSeek custom time-of-use pricing', () => {
     expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-26T10:00:00+08:00'))).toBe('off-peak');
     expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-27T15:00:00+08:00'))).toBe('off-peak');
     expect(resolveDeepSeekPricingPeriod(Date.parse('2026-10-01T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-02-05T10:00:00+08:00'))).toBe('off-peak');
     expect(resolveDeepSeekPricingPeriod(Date.parse('2027-02-08T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-02-14T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-06-09T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-06-10T10:00:00+08:00'))).toBe('peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-09-15T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-09-16T10:00:00+08:00'))).toBe('peak');
     expect(resolveDeepSeekPricingPeriod(Number.NaN)).toBeNull();
   });
 
