@@ -7,6 +7,7 @@ import type { SpreadsheetPreviewData } from '../../../../shared/spreadsheetPrevi
 
 import { useDelayedFlag } from './hooks/useDelayedFlag';
 import { joinPath } from './lib/fileMeta';
+import { OpenInSystemActions } from './OpenInSystemActions';
 import { SpreadsheetTable } from './SpreadsheetTable';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 
@@ -194,6 +195,12 @@ export function XlsxPreview({
     );
   }
 
+  const failedActions = !state.failed || state.switchingSheet ? null : localCopyPath ? (
+    <OpenInSystemActions absPath={localCopyPath} fileName={relPath} systemPreview={false} />
+  ) : !remote ? (
+    <OpenInSystemActions absPath={absPath} fileName={relPath} />
+  ) : null;
+
   return (
     <SpreadsheetTable
       rows={state.data.rows}
@@ -203,6 +210,7 @@ export function XlsxPreview({
       truncatedColumns={state.data.truncatedColumns}
       headerMode="letters"
       visible={visible}
+      toolbarLeft={failedActions}
       sheetNames={state.data.sheetNames}
       activeSheetIndex={state.data.sheetIndex}
       onSelectSheet={handleSelectSheet}

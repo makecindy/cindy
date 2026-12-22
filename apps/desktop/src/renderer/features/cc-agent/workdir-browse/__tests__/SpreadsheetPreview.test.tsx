@@ -468,6 +468,68 @@ describe('FileBodyView spreadsheet integration', () => {
       expect(screen.queryAllByRole('tab')).toHaveLength(0);
     });
 
+    it.each(['cached', 'local'])('restores the system actions for a %s workbook only while a worksheet failed', async (source) => {
+      const cached = source === 'cached';
+      const openPath = vi.fn(async () => ({ success: true }));
+      const showItemInFolder = vi.fn(async () => ({ success: true }));
+      const openSystemPreview = vi.fn(async () => true);
+      Object.assign(window.electronAPI, { openPath, showItemInFolder, openSystemPreview });
+      const sourceView = (name: string) => cached ? (
+        <FileBodyView
+          workdir="/remote"
+          relPath={`${name}.xlsx`}
+          deviceId="device-a"
+          content={{
+            kind: 'cached',
+            stat: { relPath: `${name}.xlsx`, type: 'file', size: 7200, mtimeMs: 1000 },
+            cachePath: `/cache/${name}.xlsx`,
+          }}
+        />
+      ) : view({ relPath: `${name}.xlsx` });
+      const directory = cached ? '/cache' : '/workspace';
+      const openName = 'ccAgent.workdirBrowse.unrenderable.openInSystem';
+      const revealName = 'ccAgent.workdirBrowse.unrenderable.revealFolder';
+      const previewName = 'ccAgent.workdirBrowse.systemPreview';
+
+      readSpreadsheetPreviewMock.mockResolvedValueOnce(data(0));
+      const { container, rerender } = render(sourceView('first'));
+      await screen.findByRole('cell', { name: '内容 0' });
+      expect(screen.queryAllByRole('button')).toHaveLength(0);
+      readSpreadsheetPreviewMock.mockRejectedValueOnce(new Error('[INTERNAL] worker failed'));
+      fireEvent.click(screen.getByRole('tab', { name: '二月' }));
+      await screen.findByText(loadFailed);
+
+      expect(screen.getAllByRole('tab')).toHaveLength(3);
+      expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(
+        cached ? [openName, revealName] : [previewName, openName, revealName],
+      );
+      expect(container.innerHTML).not.toContain(directory);
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: openName })));
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: revealName })));
+      expect(openPath.mock.calls).toEqual([[`${directory}/first.xlsx`]]);
+      expect(showItemInFolder.mock.calls).toEqual([[{ filePath: `${directory}/first.xlsx` }]]);
+      expect(openSystemPreview).not.toHaveBeenCalled();
+
+      let fail!: () => void;
+      readSpreadsheetPreviewMock.mockReturnValueOnce(
+        new Promise((_resolve, reject) => { fail = () => reject(new Error('third failed')); }),
+      );
+      fireEvent.click(screen.getByRole('tab', { name: '三月' }));
+      expect(screen.queryAllByRole('button')).toHaveLength(0);
+      await act(async () => fail());
+      expect(await screen.findByRole('button', { name: openName })).toBeTruthy();
+      fireEvent.click(screen.getByRole('tab', { name: '一月' }));
+      expect(screen.getByRole('cell', { name: '内容 0' })).toBeTruthy();
+      expect(screen.queryAllByRole('button')).toHaveLength(0);
+
+      readSpreadsheetPreviewMock.mockRejectedValueOnce(new Error('first read failed'));
+      rerender(sourceView('second'));
+      const openSecond = await screen.findByRole('button', { name: openName });
+      await act(async () => fireEvent.click(openSecond));
+      expect(screen.queryAllByRole('tab')).toHaveLength(0);
+      expect(openPath).toHaveBeenLastCalledWith(`${directory}/second.xlsx`);
+    });
+
     it('does not read the failed worksheet again when the preview is hidden and shown', async () => {
       const { rerender } = await failSecondSheet();
       rerender(view({ visible: false }));
