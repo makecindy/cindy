@@ -1,4 +1,4 @@
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
 import { buildMobileHomeFilterIndex, buildMobileHomePresentation, canBrowseMobileHomeDevice } from '@/session/mobileHome';
 import { resolveMobileProjectOrderScope } from '@cindy/maker-shared/project-order-sync';
@@ -568,19 +568,23 @@ describe('task info and retained Home behavior', () => {
   });
 
   it('counts cached offline computers separately from live fetch targets when resolving all-devices scope', () => {
+    const sharedPeer = sharedTaskHostPeer('share-1', 'host-dev-1');
     const browsable = surfaceValue('browsableProjectOrderDeviceIds', {
       useMemo,
-      projectOrderDeviceIds: ['online-mac'],
+      projectOrderDeviceIds: ['online-mac', sharedPeer],
       canBrowseMobileHomeDevice,
+      isSharedTaskPeer,
       home: {
         deviceFilters: [
           { deviceId: null, available: true, sessionCount: 2, state: 'ready' },
           { deviceId: 'online-mac', available: true, sessionCount: 1, state: 'ready' },
           { deviceId: 'offline-win', available: false, sessionCount: 1, state: 'offline' },
+          { deviceId: sharedPeer, available: true, sessionCount: 1, state: 'ready' },
         ],
         projects: [
           { key: 'device:online-mac:/a', deviceId: 'online-mac' },
           { key: 'device:offline-win:/b', deviceId: 'offline-win' },
+          { key: `device:${sharedPeer}:/c`, deviceId: sharedPeer },
         ],
       },
     });

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { ReactNode } from 'react';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
@@ -732,7 +733,7 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     expect(p03.compareDocumentPosition(p01) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('releases an active archive hold in grouped all-machines view when a remote host order updates and writes drags to that host', () => {
+  it('captures archive holds from displayed per-device order, releases them when a remote host order updates, and writes drags to that host', () => {
     mockOrderState.selectedMachine = 'all';
     mockOrderState.remoteOrders = new Map([
       [
@@ -747,7 +748,7 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     ]);
     const localProject = makeProject('local:/local', 'LocalProject', '2026-10-03T00:00:00Z', null, 's-local');
     const first = makeProject('device:remote:/first', 'FirstRemote', '2026-10-01T00:00:00Z', 'remote', 's-first');
-    const second = makeProject('device:remote:/second', 'SecondRemote', '2026-10-02T00:00:00Z', 'remote', 's-second');
+    const second = makeProject('device:remote:/second', 'SecondRemote', '2026-10-05T00:00:00Z', 'remote', 's-second');
     const extraSession: Session = {
       ...first.sessions[0],
       id: 's-first-archived',
@@ -787,6 +788,11 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     };
     view.rerender(<ProjectsSection {...afterArchiveProps} />);
 
+    expect(
+      screen.getByText('FirstRemote').compareDocumentPosition(screen.getByText('SecondRemote'))
+        & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
     act(() => {
       remoteSortable?.onReorder?.([second.projectKey, first.projectKey]);
     });
@@ -812,4 +818,45 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     const firstEl = screen.getByText('FirstRemote');
     expect(secondEl.compareDocumentPosition(firstEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it.each([new Map(), null])(
+    'excludes synthetic shared-task peers from single-computer scope candidates (remoteDeviceIndex=%o)',
+    (remoteDeviceIndex) => {
+      mockOrderState.selectedMachine = 'all';
+      mockOrderState.localSnapshot = {
+        authoritative: true,
+        available: true,
+        projectOrder: 'custom',
+        manualProjectOrder: ['local:/older', 'local:/newer'],
+      };
+      remoteProjectsStore.setDeviceSessions(sharedTaskHostPeer('share-1', 'host-dev-1'), 'Shared Task Peer', []);
+
+      const older = makeProject('local:/older', 'OlderLocal', '2026-10-01T00:00:00Z', null, 's-older');
+      const newer = makeProject('local:/newer', 'NewerLocal', '2026-10-02T00:00:00Z', null, 's-newer');
+      const p = props(false);
+      p.projects = [newer, older];
+      p.allKnownProjects = [newer, older];
+      p.allProjectKeysForOrder = [newer.projectKey, older.projectKey];
+      p.filter.projectOrder = 'activity';
+      p.filter.manualProjectOrder = [];
+      p.remoteDeviceIndex = remoteDeviceIndex;
+
+      render(<ProjectsSection {...p} />);
+
+      expect(
+        screen.getByText('OlderLocal').compareDocumentPosition(screen.getByText('NewerLocal'))
+          & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      const sortable = mockOrderState.sortableProps.at(-1);
+      expect(sortable?.disabled).toBe(false);
+      act(() => {
+        sortable?.onReorder?.([newer.projectKey, older.projectKey]);
+      });
+      expect(mockOrderState.localApply).toHaveBeenCalledWith({
+        manualProjectOrder: [newer.projectKey, older.projectKey],
+        projectOrder: 'custom',
+      });
+      expect(p.filter.setManualProjectOrder).not.toHaveBeenCalled();
+    },
+  );
 });

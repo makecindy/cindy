@@ -1,3 +1,4 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isCindyMakeFamilySource } from '../../../../../shared/cindyMakeMerge';
@@ -333,9 +334,10 @@ export function ProjectsSection({
   const reducedMotion = useReducedMotion();
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
   const knownRemoteDeviceIds = useMemo(() => {
-    const ids = new Set<string>(remoteDeviceIndex?.keys() ?? []);
-    for (const device of remoteDevices) ids.add(device.deviceId);
-    return [...ids].sort();
+    if (remoteDeviceIndex !== null) {
+      return [...remoteDeviceIndex.keys()].filter((id) => !isSharedTaskPeer(id)).sort();
+    }
+    return [...new Set(remoteDevices.map((device) => device.deviceId).filter((id) => !isSharedTaskPeer(id)))].sort();
   }, [remoteDeviceIndex, remoteDevices]);
   const localHostProjectOrder = useLocalHostProjectOrder();
   const remoteHostProjectOrders = useRemoteHostProjectOrders(
@@ -712,7 +714,34 @@ export function ProjectsSection({
         : null,
     [deviceGroupingActive, deviceProjectOrders],
   );
-  const heldKeys = useProjectOrderHold(sortedEntries, JSON.stringify([
+  const rawDeviceSections = useMemo<MainListDeviceSection[]>(() => {
+    if (!deviceGroupingActive) return [];
+    return splitEntriesByDevice(sortedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
+      projectKeyScope: localPlatform,
+      onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
+      sortBy: filter.sortBy,
+      projectOrder: displayedProjectOrder.projectOrder,
+      manualProjectOrder: displayedProjectOrder.manualProjectOrder,
+      deviceProjectOrders,
+      priorityContext,
+    });
+  }, [
+    deviceGroupingActive,
+    sortedEntries,
+    remoteDeviceIndex,
+    selectedMachineId,
+    filter.sortBy,
+    displayedProjectOrder.projectOrder,
+    displayedProjectOrder.manualProjectOrder,
+    deviceProjectOrders,
+    localPlatform,
+    priorityContext,
+  ]);
+  const holdEntries = useMemo(
+    () => (deviceGroupingActive ? rawDeviceSections.flatMap((section) => section.entries) : sortedEntries),
+    [deviceGroupingActive, rawDeviceSections, sortedEntries],
+  );
+  const heldKeys = useProjectOrderHold(holdEntries, JSON.stringify([
     selectedMachineId, filter.status, filter.projects, filter.vendor, filter.creators,
     filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated,
     filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
@@ -821,29 +850,16 @@ export function ProjectsSection({
 
   const baseDeviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive) return [{ deviceId: null, entries: [...visibleMixedEntries] }];
-    return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
-      projectKeyScope: localPlatform,
-      onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
-      sortBy: filter.sortBy,
-      projectOrder: displayedProjectOrder.projectOrder,
-      manualProjectOrder: displayedProjectOrder.manualProjectOrder,
-      deviceProjectOrders,
-      priorityContext,
-    }).map(section => ({ ...section, entries: applyProjectOrderHold(section.entries, heldKeys, projectComparisonKey) }));
+    return rawDeviceSections.map(section => ({
+      ...section,
+      entries: applyProjectOrderHold(section.entries, heldKeys, projectComparisonKey),
+    }));
   }, [
     deviceGroupingActive,
+    rawDeviceSections,
     heldKeys,
     projectComparisonKey,
     visibleMixedEntries,
-    mixedEntries,
-    remoteDeviceIndex,
-    selectedMachineId,
-    filter.sortBy,
-    displayedProjectOrder.projectOrder,
-    displayedProjectOrder.manualProjectOrder,
-    deviceProjectOrders,
-    localPlatform,
-    priorityContext,
   ]);
   const deviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive || visibleProjectImports.length === 0) return baseDeviceSections;

@@ -3145,12 +3145,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setPriorityHoldEpoch((epoch) => epoch + 1);
   }, [priorityContext]);
   const browsableProjectOrderDeviceIds = useMemo(() => {
-    const ids = new Set<string>(projectOrderDeviceIds);
+    const ids = new Set<string>(projectOrderDeviceIds.filter((id) => !isSharedTaskPeer(id)));
     for (const device of home.deviceFilters) {
-      if (device.deviceId && canBrowseMobileHomeDevice(device)) ids.add(device.deviceId);
+      if (device.deviceId && !isSharedTaskPeer(device.deviceId) && canBrowseMobileHomeDevice(device)) {
+        ids.add(device.deviceId);
+      }
     }
     for (const project of home.projects) {
-      if (project.kind !== 'cindy-make' && project.deviceId) ids.add(project.deviceId);
+      if (project.kind !== 'cindy-make' && project.deviceId && !isSharedTaskPeer(project.deviceId)) {
+        ids.add(project.deviceId);
+      }
     }
     return [...ids].sort();
   }, [home.deviceFilters, home.projects, projectOrderDeviceIds]);

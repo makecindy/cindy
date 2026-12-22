@@ -111,7 +111,7 @@ describe('Projects sidebar section', () => {
 
   it('device grouping splits the full list first, then collapses per section', () => {
     expect(projectsSectionSource).toContain(
-      'return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {',
+      'return splitEntriesByDevice(sortedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {',
     );
     const start = projectsSectionSource.indexOf('const mixedUnclassified = useMemo(');
     const input = projectsSectionSource.slice(start, projectsSectionSource.indexOf('const mixedEntries', start));
