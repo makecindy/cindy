@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { markMobileOnboardingEligible, readMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
-import OnboardingScreen from '../onboarding';
+import OnboardingScreen from '../../app/onboarding';
 
 type HostProps = {
   children?: ReactNode;
