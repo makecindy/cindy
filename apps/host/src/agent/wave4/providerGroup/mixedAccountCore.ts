@@ -2,7 +2,8 @@ import type { AgentKind } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../../../../../desktop/src/main/appSessionState.js';
 import { readTurnUsageResetAt } from '../../../../../desktop/src/main/goal-host/usageLimit.js';
 import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
-import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/cooling.js';
+import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
+  type ProviderGroupCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
 import { readSubscriptionAccountCooling } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import type { ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
@@ -17,7 +18,8 @@ import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStra
 import { readAccountBinding, readLegacyCodexProviderId, readPool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
 import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
-import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling,
+  SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
@@ -113,6 +115,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const weights = new Map<string, Map<string, number>>();
   const cooling = new Map<string, Record<string, number>>();
   const authCooling = new Map<string, number>();
+  const legacyCooling = new Map<string, { owner: string; raw: number; scopes: Record<string, number> }>();
   const known = new Map<string, MixedSubscriptionFacts>();
   let closed = false;
   const now = () => ports.now?.() ?? Date.now();
@@ -156,17 +159,60 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return !!facts?.models?.some(entry => bare(entry) === wanted);
   }
 
-  function persistedCooling(id: string) {
-    try { return readSubscriptionAccountCooling().openai?.[id]; } catch { return undefined; }
+  function profileKey(id: string) {
+    const info = known.get(id);
+    const identity = info?.authenticated && !info.unavailable ? info.accountKey : undefined;
+    return JSON.stringify([accountProviderId('openai', id), identity ? 'identity' : 'profile', identity ?? id]);
+  }
+
+  function peers(id: string) {
+    const accounts = readPool('openai')?.accounts ?? [];
+    if (!accounts.some(account => account.id === id)) return [id];
+    const key = profileKey(id);
+    return accounts.filter(account => profileKey(account.id) === key).map(account => account.id);
+  }
+
+  function persistedCooling() {
+    try { return readSubscriptionAccountCooling().openai ?? {}; } catch { return {}; }
+  }
+
+  function localCooling(id: string, at: number) {
+    const scopes = currentCooling(cooling.get(id), at);
+    if (Object.keys(scopes).length) cooling.set(id, scopes);
+    else cooling.delete(id);
+    return scopes;
+  }
+
+  function storedCooling(id: string, value: ProviderGroupCooling | undefined, at: number) {
+    if (typeof value !== 'number') {
+      legacyCooling.delete(id);
+      return currentCooling(value, at);
+    }
+    const scope = activeOwnerScopeKey();
+    let entry = legacyCooling.get(id);
+    if (!entry || entry.owner !== scope || entry.raw !== value) {
+      entry = { owner: scope, raw: value, scopes: currentCooling(value, at) };
+      legacyCooling.set(id, entry);
+    }
+    return currentCooling(entry.scopes, at);
   }
 
   function coolingOf(id: string, model: string | undefined) {
     const at = now();
-    const persisted = currentCooling(persistedCooling(id), at);
-    const local = currentCooling(cooling.get(id), at);
+    const persisted = persistedCooling();
+    const merged: Record<string, number> = {};
+    for (const peer of peers(id)) {
+      for (const scopes of [storedCooling(peer, persisted[peer], at), localCooling(peer, at)]) {
+        for (const [scope, until] of Object.entries(scopes)) merged[scope] = Math.max(merged[scope] ?? 0, until);
+      }
+    }
     const scope = coolingScope(bare(model));
-    const until = Math.max(persisted[''] ?? 0, local[''] ?? 0, persisted[scope] ?? 0, local[scope] ?? 0);
-    return until > at ? { until, modelLimited: Boolean(scope && (persisted[scope] || local[scope])) } : undefined;
+    const until = Math.max(merged[''] ?? 0, merged[scope] ?? 0);
+    return until > at ? { until, modelLimited: Boolean(scope && merged[scope]) } : undefined;
+  }
+
+  function authCooled(id: string, at: number) {
+    return peers(id).some(peer => (authCooling.get(peer) ?? 0) > at);
   }
 
   function blockReason(request: Request, account: SubscriptionAccountConfig, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
@@ -247,11 +293,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const latest = readPool('openai');
     if (!latest || (latest.disconnected && request.selectionProvider === 'openai')) throw new Error('Subscription accounts changed');
     const group = scopedAccounts(latest.accounts, request.selectionProvider, request.ref);
-    const identity = (account: { id: string }) => {
-      const info = facts.get(account.id);
-      return info?.authenticated && !info.unavailable && info.accountKey ? `identity:${info.accountKey}` : `profile:${account.id}`;
-    };
-    const distinct = new Set(group.filter(account => !account.paused).map(identity)).size;
+    const distinct = new Set(group.filter(account => !account.paused).map(account => profileKey(account.id))).size;
     const { binding } = request;
     const bound = binding && group.find(account => account.id === binding.accountId);
     const fresh = !request.resuming;
@@ -276,7 +318,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       const admissible = !info?.signingIn && info?.authenticated === true && !info.unavailable
         && (!request.needsModels || supportsModel(account.id, info, request.model))
         && legacyCanRun(request, account.id, (!binding || rebind) && !request.resuming);
-      const authCooled = cooled !== undefined && (authCooling.get(account.id) ?? 0) > at;
+      const authHeld = cooled !== undefined && authCooled(account.id, at);
       const belowReserve = request.reservePercent > 0 && (usage.limited
         || (usage.minWindowLeft != null && usage.minWindowLeft <= request.reservePercent));
       return {
@@ -287,7 +329,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         unavailable: !info || info.unavailable === true,
         signingIn: info?.signingIn === true,
         belowReserve,
-        planQuotaCooling: !account.paused && admissible && !usage.limited && cooled !== undefined && !cooled.modelLimited && !authCooled,
+        planQuotaCooling: !account.paused && admissible && !usage.limited && cooled !== undefined && !cooled.modelLimited && !authHeld,
         urgency: usage.urgency,
         fiveHourTight: usage.fiveHourTight,
         fiveHourLeft: usage.fiveHourLeft,
@@ -509,6 +551,11 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       const facts = await readFacts(request, live);
       return plan(request, facts).schedule();
     }) satisfies ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'],
+    memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined {
+      if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return undefined;
+      const scopes = currentCooling(cooling.get(accountId), now());
+      return Object.keys(scopes).length ? scopes : undefined;
+    },
     load(accountId: string): number {
       return runningOf(accountId);
     },

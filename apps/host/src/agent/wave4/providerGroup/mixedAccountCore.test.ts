@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { commitVolatileAppSession } from '../../../../../desktop/src/main/appSessionState.js';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../../../desktop/src/main/appSessionState.js';
+import { writeSubscriptionAccountCooling } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
 import { PROVIDER_GROUP_SUPERSEDED_ERROR } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { defaultPool, readAccountBinding, updatePool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
@@ -377,6 +378,89 @@ test('failures cool a subscription, ask API keys to switch, and late replies aft
   late!.release();
   late!.success();
   assert.throws(() => late!.failure(quota), /UNSUPPORTED_CAPABILITY/);
+});
+
+test('profiles signed in as the same account share its cooldowns while other models and other accounts stay available', async t => {
+  const other = 'gpt-4.1';
+  const f = await fixture(t, [{}, {}, {}]);
+  const [a, twin, b] = f.rows;
+  for (const [row, key] of [[a, 'alice'], [twin, 'alice'], [b, 'bob']] as const) f.facts.set(row!.id, signedIn(key, { models: [MODEL, other] }));
+  await writeAccountBindings(['task:t0'], 'openai', twin!.id, 'openai');
+  const first = await f.reserve('t1');
+  assert.equal(first?.accountId, a!.id);
+  assert.equal(first!.failure(Object.assign(new Error('quota'), { sdkError: 'rate_limit' })), true);
+  first!.release();
+  const pick = async (sessionId: string, model = MODEL) => {
+    const lease = await f.reserve(sessionId, { model });
+    lease?.release();
+    return lease?.accountId;
+  };
+  assert.equal(await pick('t2'), b!.id);
+  assert.equal(await pick('t0'), b!.id);
+  assert.equal(f.bound('t0'), b!.id);
+  assert.equal(await pick('t3', other), a!.id);
+  const preview = async (model: string) => (await f.allocator.readSubscriptionPoolScheduling('openai', model))?.accounts;
+  assert.equal(await preview(MODEL), 1);
+  assert.equal(await preview(other), 2);
+  assert.deepEqual(Object.keys(f.allocator.memoryCooling('openai', a!.id) ?? {}), [`model:${MODEL}`]);
+  assert.equal(f.allocator.memoryCooling('openai', twin!.id), undefined);
+  assert.equal(f.allocator.memoryCooling('openai', b!.id), undefined);
+  assert.equal(f.allocator.memoryCooling('anthropic', a!.id), undefined);
+  await writeSubscriptionAccountCooling({ openai: { [twin!.id]: { [`model:${other}`]: Date.now() + 60_000 } } });
+  assert.equal(await pick('t4', other), b!.id);
+  assert.equal(await preview(other), 1);
+});
+
+test('a sign-in failure on one profile holds every profile of that account yet leaves plan credits to other accounts', async t => {
+  const f = await fixture(t, [{}, {}, {}]);
+  const [a, twin, spent] = f.rows;
+  f.facts.set(a!.id, signedIn('alice'));
+  f.facts.set(twin!.id, signedIn('alice'));
+  f.facts.set(spent!.id, signedIn('bob', { usage: limitedUsage() }));
+  const first = await f.reserve('t1');
+  assert.equal(first?.accountId, a!.id);
+  assert.equal(first!.failure(Object.assign(new Error('on hold'), { sdkError: 'account_on_hold' })), true);
+  first!.release();
+  const credits = await f.reserve('t2');
+  assert.equal(credits?.accountId, spent!.id);
+  credits!.release();
+  assert.deepEqual(Object.keys(f.allocator.memoryCooling('openai', a!.id) ?? {}), ['']);
+  const fresh = createMixedAccountAllocator(f.ports);
+  t.after(() => fresh.close());
+  await writeSubscriptionAccountCooling({ openai: { [twin!.id]: { '': Date.now() + 60_000 } } });
+  await assert.rejects(reserveMixedAccount({ sessionId: 't3', providerId: 'openai', model: MODEL, nativeId: null, agent: 'codex',
+    remote: false, resuming: false, exclude: new Set() }, fresh.acquire, f.check), NONE);
+});
+
+test('a cooldown saved as a single old-style deadline is converted once and ends two minutes later', async t => {
+  const f = await fixture(t, [{}, {}]);
+  const [a, b] = f.rows;
+  f.facts.set(a!.id, signedIn('alice'));
+  f.facts.set(b!.id, signedIn('bob'));
+  let clock = Date.now();
+  const timed = createMixedAccountAllocator({ ...f.ports, now: () => clock });
+  t.after(() => timed.close());
+  const pick = async (sessionId: string) => {
+    const lease = await reserveMixedAccount({ sessionId, providerId: 'openai', model: MODEL, nativeId: null, agent: 'codex',
+      remote: false, resuming: false, exclude: new Set() }, timed.acquire, f.check);
+    lease?.release();
+    return lease?.accountId;
+  };
+  const save = async (raw: number) => {
+    const file = ownerScopedUserDataPath('subscription-account-cooling.json');
+    await fs.promises.writeFile(`${file}.next`, JSON.stringify({ cooling: { openai: { [a!.id]: raw } } }));
+    await fs.promises.rename(`${file}.next`, file);
+  };
+  await save(clock + 3_600_000);
+  assert.equal(await pick('t1'), b!.id);
+  clock += 60_000;
+  assert.equal(await pick('t2'), b!.id);
+  clock += 61_000;
+  assert.equal(await pick('t3'), a!.id);
+  await save(clock + 7_200_000);
+  assert.equal(await pick('t4'), b!.id);
+  clock += 121_000;
+  assert.equal(await pick('t5'), a!.id);
 });
 
 test('the scheduling dry run reports the pick the allocator would make without taking a slot', async t => {
