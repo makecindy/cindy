@@ -22,7 +22,7 @@ import type {
   PluginTargetRequest,
   PluginTargetView,
 } from '../../../desktop/src/shared/pluginTargets.js';
-import type { PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import type { PluginPageTaskView, PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { getGhostControlPointInfo } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   orgImProviderOf,
@@ -143,6 +143,12 @@ export interface HostPluginPipeTasksPorts {
   open?(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<unknown>;
   canArchive?(): boolean;
   archive?(pluginId: string, taskId: string, assertWritable: () => void): Promise<PluginTaskView>;
+  canPage?(): boolean;
+  page?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'createPage' | 'updatePage' }>,
+    assertWritable: () => void,
+  ): Promise<PluginPageTaskView>;
 }
 
 export interface HostPluginPipeQueryPorts {
@@ -592,6 +598,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
             ...(writable(ports.tasks.setModel, ports.tasks.canSetModel) ? ['setModel' as const] : []),
             ...(ports.tasks.open && ports.tasks.canOpen?.() ? ['open' as const] : []),
             ...(writable(ports.tasks.archive, ports.tasks.canArchive) ? ['archive' as const] : []),
+            ...(writable(ports.tasks.page, ports.tasks.canPage) ? ['createPage' as const, 'updatePage' as const] : []),
           ],
           targets: ['own-plugin-local-session'],
           maxPageSize: 100,
@@ -680,6 +687,12 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           assertWritable();
           if (!ports.tasks.archive) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
           data = await ports.tasks.archive(id, payload.taskId, assertWritable);
+          break;
+        case 'createPage':
+        case 'updatePage':
+          assertWritable();
+          if (!ports.tasks.page) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Plugin page tasks are unavailable');
+          data = await ports.tasks.page(id, payload, assertWritable);
           break;
         default:
           throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');

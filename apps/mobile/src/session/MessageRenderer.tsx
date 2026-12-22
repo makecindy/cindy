@@ -53,6 +53,7 @@ import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { localizeAgentError } from './agentErrorI18n';
+import { DeliveredFiles } from './DeliveredFiles';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { CompanionThreadSummary, type CompanionThreads } from './CompanionThreads';
 import { companionTimeGroupRows, companionTurnContinuations } from './companionConversationPresentation';
@@ -8610,6 +8611,7 @@ function ToolMediaBlock({
   const openPayload = actions.onOpenPayload;
   const insetAudio = !!(actions.companion && actions.companionAvatar);
   const files = [...new Map(item.tools.flatMap((tool) => tool.files ?? []).map((file) => [file.url, file])).values()];
+  const delivered = files.filter(file => file.delivery);
   const cards = [...new Map(item.tools.flatMap((tool) => (tool.cardIds ?? []).map((callId) => ({ callId, sessionId: tool.source.sessionId }))).map((card) => [card.callId, card])).values()];
   if (media.length === 0 && files.length === 0 && cards.length === 0) return null;
   return (
@@ -8621,7 +8623,10 @@ function ToolMediaBlock({
         <PluginResultCard key={card.callId} {...card} actions={actions}
         anchoredCallIds={cards.filter(candidate => candidate.sessionId === card.sessionId).map(candidate => candidate.callId)}
         excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
-      {files.map((file) => (
+      {delivered.length > 0 && <DeliveredFiles key={JSON.stringify(delivered.map(file => file.url))} files={delivered}
+        resolve={actions.onResolveRemoteMedia}
+        open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined} />}
+      {files.filter(file => !file.delivery).map((file) => (
         <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
         onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
         insetAudio={insetAudio} onOpenAudioPayload={openPayload} onResolveRemoteMedia={actions.onResolveRemoteMedia} />
@@ -8647,7 +8652,7 @@ function ToolMediaBlock({
 function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCallIds = [] }: {
   callId: string; sessionId: string; excludedUrls: string[]; actions: MessageActions; anchoredCallIds?: readonly string[];
 }) {
-  const { blocks, error, retry, hidden, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
+  const { blocks, error, retry, hidden, offline, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
   const styles = useMessageReadingStyles();
   const { t } = useTranslation();
@@ -8694,7 +8699,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
         <Text style={styles.detailText}>{t('message.renderer.loading')}</Text>
       ) : null}
     {error ? (
-        <MessageContentOpenButton onPress={retry} accessibilityLabel={t('message.renderer.retryPreview')}>
+        <MessageContentOpenButton onPress={retry} disabled={offline} accessibilityLabel={t('message.renderer.retryPreview')}>
       <Text style={styles.detailText}>{t('message.renderer.retryPreview')}</Text>
     </MessageContentOpenButton>
       ) : null}

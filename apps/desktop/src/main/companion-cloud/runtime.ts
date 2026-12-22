@@ -66,7 +66,7 @@ export interface CompanionCloudHost {
   readValues: (botId: string, scope?: 'skills') => Promise<CompanionPreferenceValue[]>;
   hasProjectAutomations?: (botId: string) => Promise<boolean>;
   hasLocalData?: (botId: string) => Promise<boolean>;
-  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string, unavailable: (name: string) => void) => Promise<CompanionMirrorAttachment[]>;
   canonicalSession: (botId: string) => Promise<string | null>;
   rowsAfter: (sessionId: string, cursor: CompanionMirrorCursor, limit: number) => Promise<CompanionMirrorRow[]>;
   latestRows: (sessionId: string, limit: number, options?: { excludeClientIdPrefix?: string }) => Promise<CompanionMirrorRow[]>;
