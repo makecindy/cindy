@@ -9483,7 +9483,7 @@ function MessagePayloadModalContent({
     } catch {
       if (isCurrent()) Alert.alert(
         t(action === 'share' ? 'message.renderer.mermaidExportFailedTitle' : 'message.renderer.mermaidAnnotateFailedTitle'),
-        t(action === 'share' ? 'message.renderer.mermaidRenderIncompleteBody' : 'message.renderer.mermaidAnnotateFailedBody'),
+        t('message.renderer.mermaidRenderIncompleteBody'),
       );
     } finally {
       if (!retained) temporary?.release();

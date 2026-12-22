@@ -3364,6 +3364,36 @@ describe('diagram export belongs to the current preview', () => {
     }
   });
 
+  it.each(['zh-CN', 'en'])('shows a translated annotation failure and permits retry in %s', async (language) => {
+    const previousLanguage = i18n.language;
+    await i18n.changeLanguage(language);
+    const ui = show({ submitLabel: 'Submit', onSubmit: vi.fn() });
+    const png = temporary('file:///synthetic/annotation-retry.png');
+    const bodyKey = 'message.renderer.mermaidRenderIncompleteBody';
+    diagramExport.exportPng.mockRejectedValueOnce(new Error('synthetic annotation export failure'))
+      .mockResolvedValueOnce('retry annotation');
+    diagramExport.write.mockResolvedValueOnce(png);
+    try {
+      expect(i18n.exists(bodyKey, { lng: language })).toBe(true);
+      await act(async () => ui.click('annotate'));
+      expect(diagramExport.alert).toHaveBeenCalledExactlyOnceWith(
+        i18n.t('message.renderer.mermaidAnnotateFailedTitle'),
+        i18n.t(bodyKey),
+      );
+      expect(diagramExport.openAnnotation).not.toHaveBeenCalled();
+      expect(diagramExport.write).not.toHaveBeenCalled();
+      expect(diagramExport.share).not.toHaveBeenCalled();
+      expect(ui.isBusy()).toBe(false);
+      await act(async () => ui.click('annotate'));
+      expect(diagramExport.openAnnotation).toHaveBeenCalledExactlyOnceWith(png.uri);
+      expect(diagramExport.alert).toHaveBeenCalledTimes(1);
+      expect(diagramExport.share).not.toHaveBeenCalled();
+    } finally {
+      ui.unmount();
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
+
   it('uses the same owned local preparation for annotation without launching system sharing', async () => {
     const ui = show({ submitLabel: 'Submit', onSubmit: vi.fn() });
     const png = temporary('file:///synthetic/annotation.png');
