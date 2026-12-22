@@ -11022,7 +11022,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function readDispatchedPluginEngines(deviceId: string | null) {
-    if (!deviceId) return listPluginEngineViews();
+    if (!deviceId) return listPluginEngineViewsForAdmission();
     if (isProviderShareAgentDeviceId(deviceId) || deviceId.length > 128) throw new Error('Select a same-account computer for the plugin engine');
     return readOfferedRemotePluginEngines(deviceId);
   }
@@ -17902,7 +17902,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertOwner();
           const pick = available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId)?.route;
           if (!pick || pick.harness === 'acp') {
-            const engines = listPluginEngineViews();
+            const engines = await listPluginEngineViewsForAdmission();
+            assertOwner();
             const plugin = teammatePluginEngineModelChoices(engines)[0];
             if (!plugin) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
             const { providerId } = plugin.route;
@@ -20220,12 +20221,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
 
   setGhostLibraryExtraDirSync(syncLibraryReadonlyExtraDir);
-  setPluginModelPickerPluginEnginesProvider(listPluginEngineViews);
+  setPluginModelPickerPluginEnginesProvider(listPluginEngineViewsForAdmission);
   setGhostAgentModelLocationSources({
     peerAccessRevision: getPeerAccessRevision,
     listLocations: readWorkerAgentLocations,
     readRemoteViews: (agentDeviceId) => readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId),
-    readRemotePluginEngines,
+    readRemotePluginEngines: deviceId => readRemotePluginEngines(deviceId, { forAdmission: true }),
     readRemoteStatus: async (agentDeviceId, agent) => {
       const result = await remoteBackgroundInvoke(agentDeviceId, 'maker:agent:status', [agent]);
       if (!result.ok) throw new Error(result.error?.message ?? 'Remote agent status unavailable');

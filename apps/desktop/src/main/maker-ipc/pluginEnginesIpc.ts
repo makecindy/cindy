@@ -265,7 +265,18 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   });
 }
 
-export async function listPluginEngineViewsForAdmission(providerId: string | null | undefined): Promise<PluginEngineView[]> {
+function refreshListedPluginEngines(engines: readonly PluginEngineView[]): Promise<PluginEngineView[]> | undefined {
+  const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
+    .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
+    .filter(Boolean);
+  return pending.length ? Promise.all(pending).then(() => listPluginEngineViews()) : undefined;
+}
+
+export async function listPluginEngineViewsForAdmission(providerId?: string | null): Promise<PluginEngineView[]> {
+  if (providerId === undefined) {
+    const engines = listPluginEngineViews();
+    return refreshListedPluginEngines(engines) ?? engines;
+  }
   const refresh = refreshPluginEngineModelsForAdmission(providerId);
   if (refresh) await refresh;
   return listPluginEngineViews();
@@ -411,10 +422,8 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         && (input as { includeIcons?: unknown }).includeIcons === false;
       const engines = listPluginEngineViews();
       if (omitIcons) {
-        const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
-          .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
-          .filter(Boolean);
-        if (pending.length) return Promise.all(pending).then(() => remotePluginEngineViews(listPluginEngineViews(), false));
+        const pending = refreshListedPluginEngines(engines);
+        if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
       }
       const views = remotePluginEngineViews(engines, true);
       if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {

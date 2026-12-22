@@ -5343,7 +5343,7 @@ export function getGhostModelPicker(): GhostModelPicker {
       if (route.agentKind === 'acp') {
         const engines = route.agentDeviceId
           ? await readGhostAgentRemotePluginEngines?.(route.agentDeviceId).catch(() => []) ?? []
-          : getPluginModelPickerPluginEngines();
+          : await getPluginModelPickerPluginEngines(route.providerId);
         return owner === activeOwnerScopeKey() && isPluginEngineModelRouteAvailable(route, engines);
       }
       const { views, agents } = await readPluginModelRouteCatalog(route, {
@@ -10201,6 +10201,7 @@ export function registerGhostIpc(
     await waitForModelVisibilityMirror();
     if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled) return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     const { getMakerIfReady } = await import('../maker-host/index.js');
+    const pluginEngines = await getPluginModelPickerPluginEngines();
     const maker = getMakerIfReady();
     if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled || !maker) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model runtimes unavailable' };
@@ -10210,7 +10211,7 @@ export function registerGhostIpc(
         views,
         maker.listAvailableAgents(),
         getModelVisibilityOverride,
-        getPluginModelPickerPluginEngines(),
+        pluginEngines,
       ),
       describeGhostModel,
     );

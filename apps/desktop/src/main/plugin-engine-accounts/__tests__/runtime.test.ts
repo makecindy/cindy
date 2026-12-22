@@ -242,8 +242,9 @@ describe('plugin engine account pool', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.mocked(readPluginHarnessAccountStatus).mockClear();
       vi.setSystemTime(Date.now() + 60_001);
-      const results = await Promise.all([admit(), admit()]);
-      expect(results.map(item => item.effort)).toEqual(['high', 'high']);
+      const [first, second, catalog] = await Promise.all([admit(), admit(), listPluginEngineViewsForAdmission()]);
+      expect([first.effort, second.effort]).toEqual(['high', 'high']);
+      expect(catalog).toMatchObject([{ models: [{ id: 'extra', efforts: ['high'] }] }]);
       expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
       vi.setSystemTime(Date.now() + 60_001);
       expect(await readRemote()).toMatchObject([{ models: [{ id: 'extra', efforts: ['high'] }] }]);
