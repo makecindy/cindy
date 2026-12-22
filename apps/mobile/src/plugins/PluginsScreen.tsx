@@ -45,6 +45,7 @@ import {
   type RemoteResource,
 } from "@cindy/device-link";
 import { Text, TextInput } from "@/components/AppText";
+import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { useDeviceManagement } from "@/device-link/useDeviceManagement";
@@ -695,7 +696,7 @@ function PluginDirectory() {
           </Text>
           {!targets.length ? (
             <Pressable
-              style={styles.button}
+              style={({ pressed }) => [styles.button, pressed && mobileInteractionStyles.pressed]}
               onPress={() => router.push("/devices/manage")}
             >
               <Text style={styles.controlText}>
@@ -713,7 +714,7 @@ function PluginDirectory() {
           {!oldComputer && !items.length && !androidDirectoryLoading ? (
             <Pressable
               accessibilityRole="button"
-              style={styles.button}
+              style={({ pressed }) => [styles.button, pressed && mobileInteractionStyles.pressed]}
               onPress={() => {
                 devices.refresh();
                 void list.refresh();

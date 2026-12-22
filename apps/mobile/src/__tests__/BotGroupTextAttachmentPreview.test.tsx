@@ -10,6 +10,7 @@ import { writeClipboardText } from '@/session/messageActions';
 import { downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
 import { NativePreviewModal } from '@/session/NativePreviewModal';
 import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import {
   BotGroupTextAttachmentPreview,
   botGroupTextAttachmentPreviewKind,
@@ -84,6 +85,16 @@ vi.mock('react-native', async () => {
     onChange: onChangeText ? (event: any) => onChangeText(event.target.value) : undefined,
     onClick: onPress,
   }, children);
+  const pressable = ({ children, style, testID, accessibilityLabel, onPress }: any) => {
+    const resolve = (pressed: boolean) => JSON.stringify(typeof style === 'function' ? style({ pressed }) : style);
+    return React.createElement('button', {
+      'data-testid': testID,
+      'aria-label': accessibilityLabel,
+      'data-style-pressed': resolve(true),
+      'data-style-released': resolve(false),
+      onClick: onPress,
+    }, children);
+  };
   return {
     Alert: { alert: vi.fn() },
     Platform: { OS: 'android' },
@@ -99,7 +110,7 @@ vi.mock('react-native', async () => {
     }, ...data.slice(0, 5).map((item: string, index: number) => React.createElement(React.Fragment, { key: String(index) }, renderItem({ item, index }))));
     }),
     Modal: ({ children, visible }: any) => visible ? React.createElement('div', { 'data-testid': 'modal' }, children) : null,
-    Pressable: render('button'),
+    Pressable: pressable,
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     View: render('div'),
   };
@@ -273,6 +284,19 @@ describe('BotGroupTextAttachmentPreview', () => {
     });
     expect(resolve).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="groupChat.server.attachmentJsonPreview"]')?.textContent).toBe('1{"first":1}2{"second":2}');
+  });
+
+  it('dims the retry and open-outside actions only while they are pressed', async () => {
+    downloadState.tooLargeCount = 1;
+    const { container } = await renderPreview('json', 'summary.json', '{}');
+    const styleOf = (button: Element, state: 'pressed' | 'released') =>
+      JSON.parse(button.getAttribute(`data-style-${state}`) ?? 'null') as unknown;
+    for (const testID of ['groupChat.server.attachmentPreviewRetry', 'groupChat.server.attachmentPreviewOpenOutside']) {
+      const button = container.querySelector(`[data-testid="${testID}"]`)!;
+      expect(button).not.toBeNull();
+      expect(styleOf(button, 'pressed')).toContainEqual(mobileInteractionStyles.pressed);
+      expect(styleOf(button, 'released')).not.toContainEqual(mobileInteractionStyles.pressed);
+    }
   });
 
   it('caps excessive JSON line lists and tells the user when the preview is truncated', async () => {

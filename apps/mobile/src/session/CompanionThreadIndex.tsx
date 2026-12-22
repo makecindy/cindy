@@ -4,6 +4,7 @@ import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { lineHeight, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
@@ -26,7 +27,7 @@ function TopicRow({ deviceId, thread, onSelect }: {
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
   const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
-  return <Pressable accessibilityRole="button" disabled={!available} style={styles.row}
+  return <Pressable accessibilityRole="button" disabled={!available} style={({ pressed }) => [styles.row, pressed && mobileInteractionStyles.pressed]}
     onPress={() => { if (available) onSelect(session); }}>
     <Text numberOfLines={2} style={styles.title}>{session?.title || t('groupChat.thread.title')}</Text>
     {session?.updatedAt && <Text style={styles.meta}>{new Date(session.updatedAt).toLocaleDateString()}</Text>}
