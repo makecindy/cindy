@@ -127,7 +127,7 @@ export function reconcileScheduledBindingTarget(args: {
       modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) === modelGroupCandidateBaseKey(canonicalKey));
     const explicitAccount = matches.some(candidate => candidate.accountId === baseline.accountId);
     const accountless = matches.some(candidate => !candidate.accountId);
-    if (!accountless && (explicitAccount || matches.length === 0)) {
+    if ((explicitAccount && binding.pickedKey !== canonicalKey) || (!accountless && (explicitAccount || matches.length === 0))) {
       key = modelGroupCandidateKey({
         agentKind: kind,
         providerId: baseline.providerId,

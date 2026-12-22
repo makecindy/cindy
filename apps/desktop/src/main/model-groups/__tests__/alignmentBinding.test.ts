@@ -17,6 +17,8 @@ import {
 } from '../sessionBindings.js';
 
 const owner = vi.hoisted(() => ({ file: '', rows: [] as unknown[] }));
+const logs = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: logs.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: async () => owner.rows }) }) } }),
 }));
@@ -99,6 +101,7 @@ describe('persisted alignment', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-test-'));
     owner.file = path.join(dir, 'bindings.json');
     owner.rows = [];
+    logs.warn.mockClear();
   });
   afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -1778,6 +1781,87 @@ describe('persisted alignment', () => {
       candidates: () => [{ ...to, accountId: 'acct-a' }, to],
     })).toBeNull();
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(accountlessKey);
+  });
+
+  it('recovers the explicit account candidate over an accountless peer', () => {
+    const sessionId = 'reconcile-explicit-mixed';
+    const fromAccountKey = modelGroupCandidateKey({ ...to, accountId: 'acct-a' });
+    const toAccountKey = modelGroupCandidateKey({ ...to, accountId: 'acct-b' });
+    expect(bindModelGroupSession(sessionId, selection, fromAccountKey, now - 10)).toBe(true);
+    const binding = readModelGroupSessionBinding(sessionId)!;
+    expect(reconcileScheduledBindingTarget({
+      binding,
+      baseline: {
+        agentKind: 'codex', providerId: to.providerId, model: to.model,
+        agentDeviceId: null, accountId: 'acct-b',
+      },
+      profile: { agentDeviceId: null },
+      candidates: () => [{ ...to, accountId: 'acct-b' }, to],
+    })).toBe(toAccountKey);
+  });
+
+  it('logs the recovery probe failure before retaining the marker', async () => {
+    prepare('probe-fail');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    let reads = 0;
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => {
+        reads += 1;
+        if (reads === 1) return {
+          ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+        };
+        throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' });
+      },
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(async () => { throw new Error('switch failed'); }),
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      usesLocalSubscriptionAccounts: () => true,
+      assertRouteCurrent: vi.fn(),
+    }, 'probe-fail', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(logs.warn).toHaveBeenCalledWith('model group recovery probe failed', {
+      sessionId: 'probe-fail', stage: 'recovery-probe', code: 'SQLITE_BUSY',
+    });
+    expect(readModelGroupSessionBinding('probe-fail')?.recoveryTargetKey).toBe(targetKey);
+  });
+
+  it('blocks bootstrap and keeps recovery state when the final binding save fails', async () => {
+    prepare('save-fail');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const bootstrapSwitchedSession = vi.fn(async () => {});
+    const originalBind = sessionBindings.bindModelGroupSession;
+    const bindSpy = vi.spyOn(sessionBindings, 'bindModelGroupSession').mockImplementation((...args) =>
+      args[0] === 'save-fail' ? false : originalBind(...args));
+    try {
+      await expect(runModelGroupBeforeSend({
+        readSession: async () => ({
+          ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+        }),
+        evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+        applySameEngineRoute: vi.fn(),
+        performCrossSwitch: vi.fn(async () => ({ switched: true })),
+        commitRoutePick: vi.fn(),
+        writeSwitchNote: vi.fn(async () => {}),
+        describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+        usesLocalSubscriptionAccounts: () => true,
+        retireScheduledBaseline: vi.fn(async () => true),
+        bootstrapSwitchedSession,
+        assertRouteCurrent: vi.fn(),
+      }, 'save-fail', { scheduled: true, bootstrapAfterSwitch: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(bootstrapSwitchedSession).not.toHaveBeenCalled();
+      expect(readModelGroupSessionBinding('save-fail')?.recoveryTargetKey).toBe(targetKey);
+    } finally {
+      bindSpy.mockRestore();
+    }
   });
 
   it('does not recover an accountless alignment while the live route still matches its source baseline', async () => {

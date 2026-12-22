@@ -299,6 +299,7 @@ export async function runModelGroupBeforeSend(
 
   let applyingDeferredChoice = false;
   let hardBlocked = false;
+  let bindingBlocked = false;
   let unsavedRetirement = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
@@ -739,12 +740,15 @@ export async function runModelGroupBeforeSend(
             agentDeviceId: live.agentDeviceId ?? undefined,
           }));
           return liveBase === modelGroupCandidateBaseKey(recoveryMarkerTarget);
-        } catch {
+        } catch (error) {
+          const rawCode = (error as { code?: unknown } | null)?.code;
+          const code = typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : 'UNKNOWN';
+          log.warn('model group recovery probe failed', { sessionId, stage: 'recovery-probe', code });
           return true;
         }
       };
-      const commitRoute = () => {
-        if (routeCommitted || modelChoiceCommit) return;
+      const commitRoute = (): boolean => {
+        if (routeCommitted || modelChoiceCommit) return true;
         ports.assertRouteCurrent?.();
         routeCommitted = bindModelGroupSession(
           sessionId,
@@ -753,6 +757,8 @@ export async function runModelGroupBeforeSend(
           Date.now(),
           switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : undefined,
         );
+        if (!routeCommitted) log.warn('model group route binding not saved', { sessionId });
+        return routeCommitted;
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
@@ -876,7 +882,10 @@ export async function runModelGroupBeforeSend(
         });
       }
 
-      commitRoute();
+      if (!commitRoute()) {
+        bindingBlocked = true;
+        throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+      }
       if (deferredBootstrap) {
         try {
           await ports.bootstrapSwitchedSession!(sessionId);
@@ -969,6 +978,7 @@ export async function runModelGroupBeforeSend(
             const applied = await applySwitchDecision(currentDecision);
             if (applied.switched) return applied;
           } catch (error) {
+            if (bindingBlocked) throw error;
             log.warn('model group alignment could not be applied', {
               sessionId, error: error instanceof Error ? error.name : 'unknown',
             });
@@ -1026,7 +1036,7 @@ export async function runModelGroupBeforeSend(
   try {
     return ports.runAsOwner ? await ports.runAsOwner(execute) : await execute();
   } catch (error) {
-    if (applyingDeferredChoice || hardBlocked) throw error;
+    if (applyingDeferredChoice || hardBlocked || bindingBlocked) throw error;
     log.warn('model group pre-send evaluation skipped after error', {
       sessionId,
       error: error instanceof Error ? error.message : String(error),
