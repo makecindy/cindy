@@ -156,7 +156,7 @@ export function BotPortraitPicker({
       const result = await window.electronAPI.localDb.bots.chooseAvatarSource();
       if (request !== generation.current || result.canceled || !result.previewDataUrl) return;
       const prepared = allowAnimatedUpload
-        ? await prepareAnimatedUpload(result.previewDataUrl, controller.signal).catch(() => null)
+        ? await prepareAnimatedUpload(result.previewDataUrl, controller.signal)
         : null;
       if (request !== generation.current) return;
       const source = prepared

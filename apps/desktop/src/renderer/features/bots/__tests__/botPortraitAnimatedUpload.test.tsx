@@ -301,3 +301,135 @@ describe('reading an animated upload only once', () => {
     expect(closeDecoder).toHaveBeenCalledTimes(opened);
   });
 });
+
+describe('diagnosing an animation that could not be kept', () => {
+  type Stage = 'open' | 'tracks' | 'frames' | 'rewrite';
+  const logToMain = vi.fn();
+  const damaged = (name = 'EncodingError') => new DOMException('/synthetic/private/portrait.webp SYNTHETIC-DETAIL', name);
+  const dirtyWebp = () => animatedWebp([chunk('XMP ', Buffer.from('SYNTHETIC-XMP'))]);
+
+  const failAt = (stage: Stage, fail: () => Promise<never>) => {
+    if (stage === 'frames') decodeFrame.mockResolvedValueOnce(frame).mockImplementationOnce(fail);
+    else if (stage === 'rewrite') {
+      vi.stubGlobal('FileReader', class {
+        error: unknown = null;
+        onerror: (() => void) | null = null;
+        readAsDataURL() {
+          fail().catch((error: unknown) => {
+            this.error = error;
+            this.onerror?.();
+          });
+        }
+      });
+    } else {
+      vi.stubGlobal('ImageDecoder', class {
+        tracks: { ready: Promise<never> };
+        decode = decodeFrame;
+        close = closeDecoder;
+        constructor() {
+          decoders();
+          if (stage === 'open') throw damaged();
+          this.tracks = { ready: fail() };
+        }
+      });
+    }
+  };
+
+  beforeEach(() => {
+    Object.assign(window.electronAPI, { logToMain });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => vi.mocked(console.warn).mockRestore());
+
+  it.each<Stage>(['open', 'tracks', 'frames', 'rewrite'])('records one controlled warning when the %s stage fails', async (stage) => {
+    failAt(stage, () => Promise.reject(damaged()));
+    const { onChange, dialog } = await upload(await dirtyWebp());
+    expect(dialog.queryByRole('switch')).toBeNull();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(logToMain.mock.calls).toEqual([[
+      'warn',
+      'AnimatedUpload',
+      `animation not kept ${JSON.stringify({ operation: 'prepare-animated-upload', stage, code: 'EncodingError' })}`,
+    ]]);
+    expect(chooseAvatar).toHaveBeenCalledOnce();
+    expect(decoders).toHaveBeenCalledOnce();
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['an unlisted exception name', damaged('SYNTHETIC-CODE')],
+    ['a forged code', Object.assign(new Error('SYNTHETIC-DETAIL'), { name: 'EncodingError', code: 'SYNTHETIC-CODE' })],
+    ['a thrown string', 'SYNTHETIC-DETAIL'],
+    ['a missing reason', null],
+  ])('records %s as unknown', async (_label, reason) => {
+    failAt('tracks', () => Promise.reject(reason));
+    await upload(await dirtyWebp());
+    expect(logToMain).toHaveBeenCalledOnce();
+    expect(logToMain.mock.calls[0][2]).toContain('"code":"UNKNOWN"');
+    expect(JSON.stringify([logToMain.mock.calls, vi.mocked(console.warn).mock.calls])).not.toContain('SYNTHETIC');
+  });
+
+  it.each([
+    ['a still PNG', () => sharp({ create: { width: 8, height: 8, channels: 4, background: '#123456' } }).png().toBuffer()],
+    ['a still WebP', () => sharp({ create: { width: 8, height: 8, channels: 4, background: '#123456' } }).webp().toBuffer()],
+    ['a cleaned animation', dirtyWebp],
+    ['unverifiable trailing bytes', async () => Buffer.concat([await animatedWebp([]), Buffer.from('SYNTHETIC-TAIL')])],
+    ['an animation over the decode budget', async () => container(await animatedWebp([]), 301)],
+    ['an oversized animation', async () => container(await animatedWebp([]), 301, 8, Buffer.alloc(18_000))],
+  ])('stays quiet for %s', async (_label, build) => {
+    await upload(await build());
+    expect(logToMain).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet when the decoder is unavailable', async () => {
+    vi.stubGlobal('ImageDecoder', undefined);
+    await upload(await dirtyWebp());
+    expect(logToMain).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet when the decoder finds a single frame', async () => {
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: 1 } };
+      decode = decodeFrame;
+      close = closeDecoder;
+    });
+    await upload(await dirtyWebp());
+    expect(logToMain).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['tracks', 'replaced'],
+    ['tracks', 'unmounted'],
+    ['frames', 'replaced'],
+    ['frames', 'unmounted'],
+    ['rewrite', 'replaced'],
+    ['rewrite', 'unmounted'],
+  ] as const)('stays quiet when the upload is %s-pending and then %s', async (stage, action) => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<never>();
+    failAt(stage, () => {
+      started.resolve();
+      return pending.promise;
+    });
+    const bytes = await dirtyWebp();
+    chooseAvatar.mockResolvedValue({ canceled: false, previewDataUrl: `data:image/webp;base64,${bytes.toString('base64')}` });
+    const onChange = vi.fn();
+    const view = render(<BotPortraitPicker allowAnimatedUpload allowLiveAvatar onChange={onChange} />);
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'bots.profile.changeAvatar' }));
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.guided.upload' }));
+    await act(() => started.promise);
+    if (action === 'unmounted') view.unmount();
+    else {
+      open();
+      fireEvent.click(screen.getByRole('radio'));
+    }
+    await act(async () => pending.reject(damaged('AbortError')));
+    expect(logToMain).not.toHaveBeenCalled();
+    expect(createImageBitmap).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onChange.mock.calls).toEqual(action === 'replaced' ? [['cindy://avatar/live/blackcat']] : []);
+  });
+});

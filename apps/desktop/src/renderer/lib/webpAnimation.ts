@@ -1,6 +1,9 @@
 import { BOT_AVATAR_MAX_BYTES } from '../../shared/botAvatarValue';
 import { blobToBase64Payload } from './annotationBurnIn';
 import { base64ToUint8Array } from './fileTypeInference';
+import { createLogger } from './logger';
+
+const log = createLogger('AnimatedUpload');
 
 const ANIMATION_FLAG = 0x02;
 const METADATA_FLAGS = 0x0c;
@@ -12,6 +15,20 @@ const MISPLACED_CHUNKS: ReadonlySet<string> = new Set(['VP8X', 'VP8 ', 'VP8L', '
 const SUGGESTED_MAX_FRAMES = 300;
 const SUGGESTED_MAX_TOTAL_PIXELS = 64_000_000;
 const KEPT_CHUNKS: ReadonlySet<string> = new Set(['VP8X', 'ICCP', 'ANIM', 'ANMF']);
+const FAILURE_CODES: ReadonlySet<string> = new Set([
+  'AbortError',
+  'DataError',
+  'EncodingError',
+  'InvalidStateError',
+  'NotFoundError',
+  'NotReadableError',
+  'NotSupportedError',
+  'OperationError',
+  'QuotaExceededError',
+  'SecurityError',
+]);
+
+type PrepareStage = 'parse' | 'open' | 'tracks' | 'frames' | 'rewrite';
 
 interface WebpChunk {
   id: string;
@@ -120,13 +137,20 @@ function exceedsDecodeBudget(bytes: Uint8Array): boolean {
   return false;
 }
 
-async function decodesAsAnimation(data: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<boolean> {
+async function decodesAsAnimation(
+  data: Uint8Array<ArrayBuffer>,
+  signal: AbortSignal,
+  enter: (stage: PrepareStage) => void,
+): Promise<boolean> {
   if (signal.aborted) return false;
+  enter('open');
   const decoder = new ImageDecoder({ data, type: 'image/webp' });
   const stop = () => decoder.close();
   signal.addEventListener('abort', stop, { once: true });
   try {
+    enter('tracks');
     await decoder.tracks.ready;
+    enter('frames');
     const frames = decoder.tracks.selectedTrack?.frameCount ?? 0;
     for (let frameIndex = 0; frameIndex < frames && !signal.aborted; frameIndex += 1) {
       const { image } = await decoder.decode({ frameIndex });
@@ -144,7 +168,30 @@ interface PreparedUpload {
   animated: boolean;
 }
 
+function failureCode(error: unknown): string {
+  return error instanceof DOMException && FAILURE_CODES.has(error.name) ? error.name : 'UNKNOWN';
+}
+
 export async function prepareAnimatedUpload(dataUrl: string, signal: AbortSignal): Promise<PreparedUpload | null> {
+  let stage: PrepareStage = 'parse';
+  const enter = (next: PrepareStage) => {
+    stage = next;
+  };
+  try {
+    return await prepareUpload(dataUrl, signal, enter);
+  } catch (error) {
+    if (!signal.aborted) {
+      log.warn('animation not kept', { operation: 'prepare-animated-upload', stage, code: failureCode(error) });
+    }
+    return null;
+  }
+}
+
+async function prepareUpload(
+  dataUrl: string,
+  signal: AbortSignal,
+  enter: (stage: PrepareStage) => void,
+): Promise<PreparedUpload | null> {
   const payload = dataUrl.indexOf(',') + 1;
   const bytes = base64ToUint8Array(dataUrl.slice(payload));
   if (!isWebp(bytes)) return { dataUrl, animated: false };
@@ -152,9 +199,10 @@ export async function prepareAnimatedUpload(dataUrl: string, signal: AbortSignal
   const stripped = stripAnimatedWebpMetadata(bytes);
   if (!stripped || typeof ImageDecoder === 'undefined') return null;
   if (stripped.length <= BOT_AVATAR_MAX_BYTES) {
-    if (exceedsDecodeBudget(stripped) || !(await decodesAsAnimation(new Uint8Array(stripped), signal))) return null;
+    if (exceedsDecodeBudget(stripped) || !(await decodesAsAnimation(new Uint8Array(stripped), signal, enter))) return null;
   }
   if (stripped === bytes) return { dataUrl, animated: true };
+  enter('rewrite');
   const cleaned = await blobToBase64Payload(new Blob([new Uint8Array(stripped)]));
   return { dataUrl: dataUrl.slice(0, payload) + cleaned, animated: true };
 }
