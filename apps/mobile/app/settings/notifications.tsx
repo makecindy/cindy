@@ -185,10 +185,10 @@ export default function NotificationSettingsScreen() {
             disabled={pushBusy || !pushEnabled}
             onValueChange={() => {
               const next = !pushPreview;
-              const writeSeq = ++pushPreviewSeqRef.current;
               setPushBusy(true);
               void writePushPreviewEnabled(next).then(() => {
-                if (pushPreviewSeqRef.current === writeSeq) setPushPreview(next);
+                pushPreviewSeqRef.current += 1;
+                setPushPreview(next);
                 return syncPushRegistration({ enabled: pushEnabled, apiFetch: auth.apiFetch });
               }).catch(error => setPushMessage(formatRemoteError(error))).finally(() => setPushBusy(false));
             }}

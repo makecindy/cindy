@@ -250,6 +250,31 @@ describe('NotificationSettingsScreen stale-read protection', () => {
     expect(previewButton.dataset.value).toBe('false');
   });
 
+  it('still applies the initial saved preview preference when an early preview write fails', async () => {
+    const slowPreviewRead = deferred<boolean>();
+    mocks.readPushPreviewEnabled.mockReturnValueOnce(slowPreviewRead.promise);
+    mocks.writePushPreviewEnabled.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await act(async () => {
+      root.render(<NotificationSettingsScreen />);
+    });
+
+    const previewButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings.notifications.preview"]',
+    )!;
+    expect(previewButton.dataset.value).toBe('true');
+
+    await act(async () => {
+      previewButton.click();
+    });
+    expect(previewButton.dataset.value).toBe('true');
+
+    await act(async () => {
+      slowPreviewRead.resolve(false);
+    });
+    expect(previewButton.dataset.value).toBe('false');
+  });
+
   it('reconciles the displayed chat background mode when a newer write fails after an earlier write succeeded', async () => {
     await act(async () => {
       root.render(<NotificationSettingsScreen />);
