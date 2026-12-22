@@ -131,6 +131,22 @@ describe('side chat IPC caller boundary', () => {
     expect(mocks.broadcast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['unsupported history', forkError('UNSUPPORTED_HISTORY', 'private engine detail'), 'The current history cannot be used for a side chat'],
+    ['unsupported history with a remote reason', forkError('UNSUPPORTED_HISTORY', '[REMOTE_AGENT_BUSY] private engine detail'), '[REMOTE_AGENT_BUSY] Could not create a side chat from this history'],
+    ['unavailable Codex state', forkError('CODEX_FORK_STATE_UNAVAILABLE', 'private engine detail'), 'Could not create a side chat from this history'],
+    ['disk failure', Object.assign(new Error('private disk detail'), { code: 'ENOSPC' }), 'Could not create a side chat from this history'],
+    ['unknown failure naming the code', new Error('UNSUPPORTED_HISTORY private detail'), 'Could not create a side chat from this history'],
+    ['foreign error reusing the code', Object.assign(new Error('private detail'), { code: 'UNSUPPORTED_HISTORY' }), 'Could not create a side chat from this history'],
+  ])('returns only the controlled message for %s', async (_label, failure, message) => {
+    mocks.create.mockRejectedValueOnce(failure);
+    await expect(invoke(channels[0], event())).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: `[PRECONDITION_FAILED] ${message}`,
+    });
+    expect(mocks.broadcast).not.toHaveBeenCalled();
+  });
+
   it.each(['wrong-channel', 'shared-task'])('rejects %s remote context on both routes', async kind => {
     for (const channel of channels) {
       const context = { controllerDeviceId: 'phone', channel: kind === 'wrong-channel' ? 'other' : channel,

@@ -7,7 +7,8 @@ import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../desktop/src/main/localDb/client/DbTransport.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { forkError } from '../../../desktop/src/main/maker-orchestration/sessionBranchCreationCore.js';
 import { body, fixture } from '../test-support/session-mutations-fixture.js';
 
 const fork = 'maker:fork';
@@ -371,3 +372,41 @@ test('a fork still in its native write across a hold and release neither fails n
   assert.deepEqual(f.children().map(row => row.id), [session.id]);
   slowFs(t);
 });
+
+test('a side chat reports unusable history until the task completes a new reply', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed();
+  await f.client.drizzle.insert(messages).values({
+    id: 'rebuild', clientId: 'rebuild', sessionId: 'source', role: 'context_rebuild', content: '{}', createdAt: 3,
+  }).run();
+  const refused = await body(await a.call(['source'], side));
+  assert.deepEqual(refused.error, {
+    code: 'PRECONDITION_FAILED', message: 'The current history cannot be used for a side chat',
+  });
+  assert.deepEqual([f.forks.calls, f.children().length, f.created.length, claims(f.profile)], [0, 0, 0, 0]);
+  await f.client.drizzle.insert(messages).values({
+    id: 'new-reply', clientId: 'new-reply', sessionId: 'source', role: 'assistant', content: '"new answer"', createdAt: 4,
+  }).run();
+  const opened = await body(await a.call(['source'], side));
+  assert.equal(opened.status, 200, JSON.stringify(opened));
+  assert.deepEqual([f.forks.calls, f.children().length, f.created.length], [1, 1, 1]);
+});
+
+for (const [label, failure, message] of [
+  ['unsupported history with a remote reason', forkError('UNSUPPORTED_HISTORY', '[REMOTE_AGENT_BUSY] private engine detail'), '[REMOTE_AGENT_BUSY] Could not create a side chat from this history'],
+  ['unavailable Codex state', forkError('CODEX_FORK_STATE_UNAVAILABLE', 'private engine detail'), 'Could not create a side chat from this history'],
+  ['a disk failure', Object.assign(new Error('private disk detail'), { code: 'ENOSPC' }), 'Could not create a side chat from this history'],
+  ['an unknown failure naming the code', new Error('UNSUPPORTED_HISTORY private detail'), 'Could not create a side chat from this history'],
+  ['a foreign error reusing the code', Object.assign(new Error('private detail'), { code: 'UNSUPPORTED_HISTORY' }), 'Could not create a side chat from this history'],
+] as const) {
+  test('a side chat keeps the general controlled message for ' + label, async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    await f.seed();
+    f.forks.before = () => { throw failure; };
+    const refused = await body(await a.call(['source'], side));
+    assert.deepEqual(refused.error, { code: 'PRECONDITION_FAILED', message });
+    assert.deepEqual([f.forks.calls, f.children().length, f.created.length], [1, 0, 0]);
+  });
+}

@@ -58,6 +58,7 @@ vi.mock('../mergeSidebarWindowBack', () => ({ mergeSidebarWindowBack: mocks.merg
 vi.mock('../sidebarCommands', () => ({ requestRightSidebarVisibility: mocks.reveal }));
 
 import type { Session } from '@/lib/ccAgent.types';
+import { createIpcError } from '../../../../../shared/ipc-errors';
 import {
   __resetPendingSideChatsForTest,
   cancelPendingSideChat,
@@ -611,6 +612,40 @@ describe('side chat task entry', () => {
     mocks.create.mockRejectedValueOnce(new Error(wireError));
     expect(await openSideChatTab('parent')).toBe(true);
     await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expectedKey));
+  });
+
+  it.each([
+    ['local Electron wrapper', null, new Error("Error invoking remote method 'maker:side-chat:v1': Error: [PRECONDITION_FAILED] The current history cannot be used for a side chat")],
+    ['device-link Electron wrapper', 'studio', new Error("Error invoking remote method 'device-link:invoke': Error: [PRECONDITION_FAILED] The current history cannot be used for a side chat")],
+    ['unwrapped wire message', 'studio', new Error('[PRECONDITION_FAILED] The current history cannot be used for a side chat')],
+    ['structured IPC error', null, createIpcError('PRECONDITION_FAILED', 'The current history cannot be used for a side chat')],
+  ])('explains unavailable side-chat history from a %s and keeps the draft retryable', async (_label, device, error) => {
+    mocks.device = device;
+    mocks.draftHasContent.mockReturnValue(true);
+    mocks.create.mockRejectedValueOnce(error);
+    expect(await openSideChatTab('parent', { prompt: 'keep this' })).toBe(true);
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledExactlyOnceWith('chat.sideChat.historyUnavailable'));
+    expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'failed', errorMessage: 'chat.sideChat.historyUnavailable' });
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(retryPendingSideChatCreation('parent', 'tab-0')).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'ready', childSession: { id: 'child' } }));
+  });
+
+  it.each([
+    ['[PRECONDITION_FAILED] Could not create a side chat from this history', 'chat.sideChat.failed'],
+    ['[PRECONDITION_FAILED] [REMOTE_AGENT_BUSY] Could not create a side chat from this history', 'chat.remoteError.REMOTE_AGENT_BUSY'],
+    ['[PRECONDITION_FAILED] The Host is stopping; try again', 'chat.sideChat.failed'],
+    ['[PRECONDITION_FAILED] The current history cannot be used for a side chat: disk busy', 'chat.sideChat.failed'],
+    ['[PRECONDITION_FAILED] Retry: The current history cannot be used for a side chat', 'chat.sideChat.failed'],
+    ['[PRECONDITION_FAILED] [UNKNOWN_REASON] The current history cannot be used for a side chat', 'chat.sideChat.failed'],
+    ['[INTERNAL] The current history cannot be used for a side chat', 'chat.sideChat.failed'],
+    ['The current history cannot be used for a side chat', 'chat.sideChat.failed'],
+    ['[PRECONDITION_FAILED] [REMOTE_AGENT_BUSY] The current history cannot be used for a side chat', 'chat.remoteError.REMOTE_AGENT_BUSY'],
+    ['[NO_PRIOR_ASSISTANT] The current history cannot be used for a side chat', 'chat.sideChat.notReady'],
+  ])('does not report unavailable history for %s', async (message, expectedKey) => {
+    mocks.create.mockRejectedValueOnce(new Error(`Error invoking remote method 'maker:side-chat:v1': Error: ${message}`));
+    expect(await openSideChatTab('parent')).toBe(true);
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledExactlyOnceWith(expectedKey));
   });
 
   it('reveals the new side-chat tab over an active global plugin tab in the same group', async () => {
