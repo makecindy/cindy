@@ -277,6 +277,46 @@ test('a hold stops intake, keeps a half-written event from running, and the rece
   assert.deepEqual(f.remoteRequests, []);
 });
 
+test('an event still matching a routine cannot be committed after its plugin begins stopping', { timeout: 20000 }, async t => {
+  const f = await createFixture(t);
+  const routine = await f.createRoutine();
+  await f.startScheduler();
+
+  const original = f.scheduler.get.bind(f.scheduler);
+  const matched = Promise.withResolvers<void>();
+  const continueRead = Promise.withResolvers<void>();
+  const gate = t.mock.method(f.scheduler, 'get', async (id: string) => {
+    const value = await original(id);
+    if (id === routine.id) {
+      matched.resolve();
+      await continueRead.promise;
+    }
+    return value;
+  });
+
+  const pending = f.publish('evt-disable-during-match');
+  try {
+    await Promise.race([matched.promise, pending.then(() => assert.fail('event did not reach the pending lookup'))]);
+    f.replaceInstall({ ...f.ghost, enabled: false });
+    continueRead.resolve();
+    const result = await pending;
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.deepEqual(await f.counters(routine.id), { received: 0, dispatched: 0 });
+  } finally {
+    continueRead.resolve();
+    await pending.catch(() => {});
+    gate.mock.restore();
+  }
+
+  await f.maintenance.retire();
+  await settle(() => pluginEventSinkReady(), 'receiver restart after stopping the plugin');
+  f.replaceInstall(f.ghost);
+  assert.deepEqual(await f.publish('evt-disable-during-match'), { ok: true, accepted: 1, duplicate: false });
+  await settle(() => f.fires.length === 1, 'retry after re-enabling the plugin');
+  assert.deepEqual(await f.publish('evt-disable-during-match'), { ok: true, accepted: 0, duplicate: true });
+  assert.deepEqual(await f.counters(routine.id), { received: 1, dispatched: 1 });
+});
+
 test('queued plugin events survive a receiver restart and are not run twice', { timeout: 20000 }, async t => {
   const f = await createFixture(t);
   const routine = await f.createRoutine();
@@ -288,10 +328,12 @@ test('queued plugin events survive a receiver restart and are not run twice', { 
   const saved = JSON.parse(await fs.readFile(path.join(f.root, 'schedule-webhooks', 'state.json'), 'utf8'));
   assert.equal(saved.endpoints[routine.id].pending.length, 1);
 
+  f.replaceInstall({ ...f.ghost, enabled: false });
   await f.maintenance.retire();
   busy.mock.restore();
   await settle(() => pluginEventSinkReady(), 'receiver restart');
-  await settle(() => f.fires.length === 1, 'queued event runs after restart');
+  await settle(() => f.fires.length === 1, 'accepted event runs after restart with its plugin stopped');
+  f.replaceInstall(f.ghost);
   assert.deepEqual(await f.publish('evt-queued'), { ok: true, accepted: 0, duplicate: true });
   assert.deepEqual(await f.counters(routine.id), { received: 1, dispatched: 1 });
   assert.equal(f.fires.length, 1);

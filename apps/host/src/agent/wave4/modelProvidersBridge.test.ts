@@ -232,12 +232,13 @@ test('applying a switch offer publishes and clears the session list binding', as
   } satisfies ModelGroupSwitchOffer;
   const activeBinding = { selection, routeName: 'Fixture route', autoSwitch: true, pendingSwitch: true } as const;
   let binding: ReturnType<SwitchProjection['projectBinding']> = activeBinding;
+  let sdkSessionId: string | null = 'fixture-native-session';
   const patches: unknown[] = [];
   const f = await fixture(t, {
     readOffer: async () => offer,
     projectBinding(id, target) {
       assert.equal(id, sessionId);
-      assert.deepEqual(target, { agentKind: 'acp', providerId, model: 'current', agentDeviceId: null, pendingModelChoice: null });
+      assert.deepEqual(target, { agentKind: 'acp', providerId, model: 'current', agentDeviceId: null, pendingModelChoice: null, sdkSessionId });
       return binding;
     },
     broadcast(id, patch) {
@@ -245,11 +246,13 @@ test('applying a switch offer publishes and clears the session list binding', as
       patches.push(patch);
     },
   });
-  f.sql.prepare('INSERT INTO sessions(id, agent_kind, provider_id, model, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)')
-    .run(sessionId, 'acp', providerId, 'current');
+  f.sql.prepare('INSERT INTO sessions(id, agent_kind, provider_id, model, sdk_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)')
+    .run(sessionId, 'acp', providerId, 'current', sdkSessionId);
   const request = f.request('a');
   assert.equal(await request.refresh('model-groups:apply-switch-offer', { sessionId, offer }), 'switched');
   binding = null;
+  sdkSessionId = null;
+  f.sql.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(sdkSessionId, sessionId);
   assert.equal(await request.refresh('model-groups:apply-switch-offer', { sessionId, offer }), 'switched');
   assert.deepEqual(patches, [
     { modelGroupBinding: activeBinding, modelGroupCurrentBinding: null },
