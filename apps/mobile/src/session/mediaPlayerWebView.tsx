@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
-import { AppState, View, type StyleProp, type ViewStyle } from 'react-native';
+import { AppState, Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useWebViewLifetime } from './useWebViewLifetime';
 import {
@@ -159,6 +159,7 @@ export function RemoteMediaPlayerWebView({
         key={reloadGeneration}
         ref={webViewRef}
         allowsInlineMediaPlayback
+        allowsFullscreenVideo={Platform.OS === 'android' && kind === 'video' ? true : undefined}
         allowsAirPlayForMediaPlayback={externalAudioControls && audioRouteLabel ? true : undefined}
         javaScriptEnabled
         mediaPlaybackRequiresUserAction={false}
