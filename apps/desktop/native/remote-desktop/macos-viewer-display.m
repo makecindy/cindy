@@ -171,7 +171,11 @@ int main(int argc, const char *argv[]) {
               bounds = CGDisplayBounds(virtualID);
             }
             if (bounds.size.width <= 0 || bounds.size.height <= 0) {
-              emit(@{@"error": @"DISPLAY_SIZE_FAILED"});
+              if (headlessReplacement) {
+                emit(@{@"error": @"DISPLAY_SIZE_FAILED", @"id": @(virtualID), @"headless": @YES});
+              } else {
+                emit(@{@"error": @"DISPLAY_SIZE_FAILED"});
+              }
               return;
             }
             NSMutableDictionary *reply = [@{

@@ -168,6 +168,91 @@ describe('macOS remote-daemon displayModes, viewerDisplay, and systemAudio', () 
     expect(restored).toEqual({ id: '52', name: 'Display 1', width: 1920, height: 1080 });
   });
 
+  it('retains failed headless replacement metadata through restore', async () => {
+    const fake = fakeViewerDisplayProcess();
+    let displays: RemoteDesktopDisplay[] = [
+      { id: '50', name: 'Display 1', width: 1920, height: 1080 },
+    ];
+    fake.stdin.on('data', () => {
+      displays = [{ id: '51', name: 'Cindy Remote Desktop', width: 900, height: 1600 }];
+      queueMicrotask(() =>
+        fake.stdout.write(
+          `${JSON.stringify({ error: 'DISPLAY_SIZE_FAILED', id: 51, headless: true })}\n`,
+        ),
+      );
+    });
+    fake.stdin.on('finish', () => {
+      displays = [{ id: '52', name: 'Display 1', width: 1920, height: 1080 }];
+      setImmediate(() => fake.proc.emit('exit', 0, null));
+    });
+    const handle = await createMacViewerDisplayCore({
+      executable: '/tools/cindy-viewer-display',
+      sourceDisplayId: '50',
+      listDisplays: async () => displays,
+      isCurrent: () => true,
+      onFailure: vi.fn(),
+      spawnProcess: () => fake.proc,
+      resizePollAttempts: 10,
+      resizePollDelayMs: 1,
+    });
+
+    await expect(handle.resize(900, 1600, () => true)).rejects.toThrow(
+      'DESKTOP_VIEWER_DISPLAY_UNAVAILABLE',
+    );
+    expect(handle.displayId).toBe('51');
+    await expect(handle.restore!(() => true)).resolves.toEqual({
+      id: '52',
+      name: 'Display 1',
+      width: 1920,
+      height: 1080,
+    });
+  });
+
+  it('does not accept failed headless metadata on a multi-display host', async () => {
+    const fake = fakeViewerDisplayProcess();
+    let displays: RemoteDesktopDisplay[] = [
+      { id: '50', name: 'Display 1', width: 1920, height: 1080 },
+      { id: '60', name: 'Display 2', width: 2560, height: 1440 },
+    ];
+    fake.stdin.on('data', () => {
+      displays = [
+        { id: '50', name: 'Display 1', width: 1920, height: 1080 },
+        { id: '51', name: 'Cindy Remote Desktop', width: 900, height: 1600 },
+        { id: '60', name: 'Display 2', width: 2560, height: 1440 },
+      ];
+      queueMicrotask(() =>
+        fake.stdout.write(
+          `${JSON.stringify({ error: 'DISPLAY_SIZE_FAILED', id: 51, headless: true })}\n`,
+        ),
+      );
+    });
+    fake.stdin.on('finish', () => {
+      displays = [{ id: '52', name: 'Display 1', width: 1920, height: 1080 }, displays[2]!];
+      setImmediate(() => fake.proc.emit('exit', 0, null));
+    });
+    const handle = await createMacViewerDisplayCore({
+      executable: '/tools/cindy-viewer-display',
+      sourceDisplayId: '50',
+      listDisplays: async () => displays,
+      isCurrent: () => true,
+      onFailure: vi.fn(),
+      spawnProcess: () => fake.proc,
+      resizePollAttempts: 10,
+      resizePollDelayMs: 1,
+    });
+
+    await expect(handle.resize(900, 1600, () => true)).rejects.toThrow(
+      'DESKTOP_VIEWER_DISPLAY_UNAVAILABLE',
+    );
+    expect(handle.displayId).toBeUndefined();
+    await expect(handle.restore!(() => true)).resolves.toEqual({
+      id: '50',
+      name: 'Display',
+      width: 1920,
+      height: 1080,
+    });
+  });
+
   it('advertises viewerDisplay, displayModes, and systemAudio in RemoteDesktopService and restores on stopAndRestore', async () => {
     let currentDisplay: RemoteDesktopDisplay = { id: '10', name: 'Display 1', width: 2560, height: 1440 };
     let virtualActive = false;
