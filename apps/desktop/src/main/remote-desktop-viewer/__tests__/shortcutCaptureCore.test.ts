@@ -140,17 +140,19 @@ describe('shouldCaptureViewerShortcuts', () => {
     fullscreen: true,
     focused: true,
     inputCaptured: true,
+    controlling: true,
     enabled: true,
     desktopTarget: true,
   };
 
-  it('captures only on darwin or win32 when fullscreen, focused, captured, enabled, and desktop', () => {
+  it('captures only on darwin or win32 when fullscreen, focused, captured, controlling, enabled, and desktop', () => {
     expect(shouldCaptureViewerShortcuts(base)).toBe(true);
     expect(shouldCaptureViewerShortcuts({ ...base, platform: 'win32' })).toBe(true);
     expect(shouldCaptureViewerShortcuts({ ...base, platform: 'linux' })).toBe(false);
     expect(shouldCaptureViewerShortcuts({ ...base, fullscreen: false })).toBe(false);
     expect(shouldCaptureViewerShortcuts({ ...base, focused: false })).toBe(false);
     expect(shouldCaptureViewerShortcuts({ ...base, inputCaptured: false })).toBe(false);
+    expect(shouldCaptureViewerShortcuts({ ...base, controlling: false })).toBe(false);
     expect(shouldCaptureViewerShortcuts({ ...base, enabled: false })).toBe(false);
     expect(shouldCaptureViewerShortcuts({ ...base, desktopTarget: false })).toBe(false);
   });

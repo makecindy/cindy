@@ -1008,6 +1008,7 @@ export class RemoteDesktopViewerWindows {
           fullscreen: win.isFullScreen(),
           focused: win.isFocused(),
           inputCaptured: entry.inputCaptured,
+          controlling: entry.connection.isControlling,
           enabled,
           desktopTarget: Boolean(target && !target.screen),
         }),
@@ -1092,6 +1093,7 @@ export class RemoteDesktopViewerWindows {
       siblingState: () => this.siblingStateFor(entry),
       onDisplayChanged: () => this.syncPeerGroup(entry.connection.target?.deviceId),
       onPreferencesChanged: () => this.syncPeerGroup(entry.connection.target?.deviceId, entry),
+      onControlChanged: () => this.syncShortcutCapture(entry),
       channel: (generation, id, request) => {
         const win = entry.window;
         if (!win || win.isDestroyed()) return false;
@@ -1223,17 +1225,25 @@ export class RemoteDesktopViewerWindows {
           register: markRemoteDesktopViewer,
         });
         entry.window = win;
+        const isCurrentWindow = () => entry.window === win;
         win.on('blur', () => {
+          if (!isCurrentWindow()) return;
           this.setInputCaptured(entry, false);
           void connection.focusChanged();
         });
         win.on('focus', () => {
+          if (!isCurrentWindow()) return;
           this.syncShortcutCapture(entry);
           void connection.focusChanged();
         });
-        win.on('enter-full-screen', () => this.syncShortcutCapture(entry));
-        win.on('leave-full-screen', () => this.syncShortcutCapture(entry));
+        win.on('enter-full-screen', () => {
+          if (isCurrentWindow()) this.syncShortcutCapture(entry);
+        });
+        win.on('leave-full-screen', () => {
+          if (isCurrentWindow()) this.syncShortcutCapture(entry);
+        });
         const hidden = (value: boolean) => () => {
+          if (!isCurrentWindow()) return;
           this.syncShortcutCapture(entry);
           if (!win.isDestroyed() && !win.webContents.isDestroyed())
             win.webContents.send(REMOTE_VIEWER.HIDDEN, value);
@@ -1243,6 +1253,7 @@ export class RemoteDesktopViewerWindows {
         win.on('show', hidden(false));
         win.on('restore', hidden(false));
         const retire = () => {
+          if (!isCurrentWindow()) return;
           this.clearIdleDisposeTimer(entry);
           this.setInputCaptured(entry, false);
           entry.shortcutCapture.resetStatus();
@@ -1254,7 +1265,7 @@ export class RemoteDesktopViewerWindows {
         win.webContents.on('render-process-gone', retire);
         win.on('closed', () => {
           retire();
-          entry.shortcutCapture.dispose();
+          if (entry.window === win) entry.window = null;
         });
         win.webContents.on('before-input-event', (event, input) => {
           if (

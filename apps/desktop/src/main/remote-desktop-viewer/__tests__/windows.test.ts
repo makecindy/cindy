@@ -1752,6 +1752,15 @@ it('spawns viewer-shortcuts helper with piped stdio so macOS caller auth checks 
   call(REMOTE_VIEWER.READY, win);
   call(REMOTE_VIEWER.PRESENTED, win);
   const { generation } = call(REMOTE_VIEWER.STATE, win);
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: { lease: 'lease-a', controlling: true },
+  });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, {
+    op: 'start',
+    displayId: 'screen',
+    control: true,
+  });
   await call(REMOTE_VIEWER.INPUT_FOCUS, win, generation, true);
   await Promise.resolve();
   await Promise.resolve();
@@ -1767,4 +1776,104 @@ it('spawns viewer-shortcuts helper with piped stdio so macOS caller auth checks 
       status: 'active',
     });
   }
+});
+
+it('requires an active control lease before capturing fullscreen system shortcuts and resyncs on control transitions', async () => {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+  fixture.spawns.length = 0;
+  const sender: any = { id: 102 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0]!;
+  win.isFullScreen = () => true;
+  win.getNativeWindowHandle = () => {
+    const handle = Buffer.alloc(8);
+    handle.writeBigInt64LE(54321n);
+    return handle;
+  };
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: { lease: 'lease-view', controlling: false },
+  });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+  await call(REMOTE_VIEWER.INPUT_FOCUS, win, generation, true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(fixture.spawns.filter((item) => item.args[0] === '--viewer-shortcuts')).toHaveLength(0);
+
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: { lease: 'lease-view', controlling: true },
+  });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, {
+    op: 'control',
+    lease: 'lease-view',
+    enabled: true,
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  const activeSpawns = fixture.spawns.filter((item) => item.args[0] === '--viewer-shortcuts');
+  expect(activeSpawns).toHaveLength(1);
+
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: { lease: 'lease-view', controlling: false },
+  });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: 'lease-view' });
+  expect(activeSpawns[0].child.kill).toHaveBeenCalledOnce();
+});
+
+it('preserves fullscreen shortcut capture after a cached viewer window is destroyed and replaced', async () => {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+  fixture.spawns.length = 0;
+  const sender: any = { id: 103 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const firstWin = fixture.windows[0]!;
+  call(REMOTE_VIEWER.READY, firstWin);
+  call(REMOTE_VIEWER.PRESENTED, firstWin);
+
+  firstWin.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+  firstWin.destroy();
+
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  expect(fixture.windows.length).toBeGreaterThanOrEqual(2);
+  const replacementWin = fixture.windows[fixture.windows.length - 1]!;
+  expect(replacementWin).not.toBe(firstWin);
+  replacementWin.isFullScreen = () => true;
+  replacementWin.getNativeWindowHandle = () => {
+    const handle = Buffer.alloc(8);
+    handle.writeBigInt64LE(98765n);
+    return handle;
+  };
+  call(REMOTE_VIEWER.READY, replacementWin);
+  call(REMOTE_VIEWER.PRESENTED, replacementWin);
+  const { generation } = call(REMOTE_VIEWER.STATE, replacementWin);
+
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: { lease: 'lease-recovered', controlling: true },
+  });
+  await call(REMOTE_VIEWER.REQUEST, replacementWin, generation, {
+    op: 'start',
+    displayId: 'screen',
+    control: true,
+  });
+  await call(REMOTE_VIEWER.INPUT_FOCUS, replacementWin, generation, true);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const spawns = fixture.spawns.filter((item) => item.args[0] === '--viewer-shortcuts');
+  expect(spawns).toHaveLength(1);
+  spawns[0].child.stdout.emit('data', Buffer.from('ready\n'));
+  expect(replacementWin.webContents.send).toHaveBeenCalledWith(REMOTE_VIEWER.SYSTEM_KEY, {
+    kind: 'status',
+    status: 'active',
+  });
 });

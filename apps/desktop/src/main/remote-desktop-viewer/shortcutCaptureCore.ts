@@ -60,6 +60,7 @@ export function shouldCaptureViewerShortcuts(state: {
   fullscreen: boolean;
   focused: boolean;
   inputCaptured: boolean;
+  controlling: boolean;
   enabled: boolean;
   desktopTarget: boolean;
 }): boolean {
@@ -68,6 +69,7 @@ export function shouldCaptureViewerShortcuts(state: {
     state.fullscreen &&
     state.focused &&
     state.inputCaptured &&
+    state.controlling &&
     state.enabled &&
     state.desktopTarget
   );
