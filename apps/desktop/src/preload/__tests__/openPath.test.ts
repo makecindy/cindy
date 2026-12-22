@@ -11,7 +11,6 @@ describe('openPath IPC result boundary', () => {
     { success: false, error: 'reply was never sent' },
   ])('preserves main result %j', async (result) => {
     const invoke = vi.fn().mockResolvedValue(result);
-    // The preload transports an opaque target; it does not resolve filesystem paths.
     expect(await invokeOpenPath(invoke, 'target')).toBe(result);
     expect(invoke).toHaveBeenCalledExactlyOnceWith('shell:open-path', 'target');
     expect(shouldShowOpenPathError(result)).toBe(!result.success);

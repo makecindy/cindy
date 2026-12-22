@@ -34,7 +34,6 @@ const BINDINGS = [
   ['placeholder:text-', 'text-placeholder', 'settings-input-placeholder'],
 ] as const;
 
-// 复用既有内置色板作为彼此不同的全局/局部覆盖，不另维护测试色值表。
 const SEMANTIC = Object.fromEntries(BINDINGS.map(([, semantic]) => [
   semantic, resolved(builtinThemes['default-light'], semantic),
 ]));
@@ -42,9 +41,6 @@ const LEGACY = Object.fromEntries(BINDINGS.map(([, semantic, alias]) => [
   alias, resolved(builtinThemes['default-dark'], semantic),
 ]));
 
-// jsdom 不负责 Tailwind/CSS 变量计算。此处从真实 React 控件读取消费表达式，
-// 通过生产 registry 解析到值，补齐“文件还在但控件不再消费”的回归边界。
-// 浏览器最终 computed style 另由真实 Desktop 验证，不能把此测试冒充实机证据。
 function resolved(theme: Theme, id: string, depth = 0): string {
   if (depth > 12) throw new Error(`Unexpected alias cycle: ${id}`);
   const value = resolveThemeValue(theme, id);

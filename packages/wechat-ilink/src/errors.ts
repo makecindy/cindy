@@ -10,9 +10,9 @@ export type WechatIlinkErrorCode =
   | "PROTOCOL_ERROR"
   | "SEND_REJECTED"
   | "TIMEOUT"
-  | "UNSUPPORTED";
+  | "UNSUPPORTED"
+  | "WECHAT_FILE_TOO_LARGE";
 
-/** Stable, secret-free error surfaced across the package boundary. */
 export class WechatIlinkError extends Error {
   constructor(
     readonly code: WechatIlinkErrorCode,
@@ -25,7 +25,6 @@ export class WechatIlinkError extends Error {
     this.name = "WechatIlinkError";
   }
 
-  /** Numeric service response code, when iLink returned one. */
   readonly ret?: number;
 }
 

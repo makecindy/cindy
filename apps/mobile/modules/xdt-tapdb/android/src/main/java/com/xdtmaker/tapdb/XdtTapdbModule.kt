@@ -59,8 +59,6 @@ class XdtTapdbModule : Module() {
     }
   }
 
-  // tap-core 4.10.5 的 TapTapRegion 是 @IntDef 注解(CN/GLOBAL 为 Int 常量),
-  // TapTapSdkOptions 第三参也是 Int region —— 故返回 Int(IntDef 仅 lint,不用注解即可编译)。
   private fun resolveRegion(value: String?): Int {
     return if (value == "global") TapTapRegion.GLOBAL else TapTapRegion.CN
   }

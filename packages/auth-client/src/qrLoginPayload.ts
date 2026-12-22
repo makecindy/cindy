@@ -1,21 +1,32 @@
 import { z } from "zod";
 import { authRegionSchema, type AuthRegion } from "./types.js";
 
-/**
- * 扫码登录二维码内容（桌面端出码、手机端解码共用）。只有一个方向：已登录的电脑出码，
- * 未登录的手机扫码认领，电脑允许后手机登录同一个账号。
- *
- * 二维码是一条普通 https 链接：`<官网下载页>?cindy_login=<base64url(JSON)>`。
- * - 没装 Cindy 的人用系统相机扫，直接打开电脑所属版本的下载页；
- * - Cindy App 内扫码只认带 `cindy_login` 参数的链接，从中取出电脑的版本与一次性扫码凭据。
- *
- * 内容只有随机 id、扫码凭据和设备展示名，不含账号信息；手机认领时自己生成轮询凭据，
- * 原像只留在手机进程内。
- */
 export const QR_LOGIN_QUERY_PARAM = "cindy_login";
+export const QR_LOGIN_PATH = "/app/login";
+
+const QR_LOGIN_HOST_ALIASES: Record<string, string> = {
+  "cindy.com.cn": "cindy.cn",
+  "www.cindy.com.cn": "cindy.cn",
+  "www.cindy.cn": "cindy.cn",
+  "www.cindy.app": "cindy.app",
+};
+
+const ALLOWED_QR_LOGIN_PROTOCOLS = new Set([
+  "https:",
+  "http:",
+  "cindy:",
+  "cindycn:",
+  "cindydev:",
+]);
+
+export function resolveQrLoginBaseUrl(websiteUrl: string): string {
+  const url = new URL(QR_LOGIN_PATH, websiteUrl);
+  const canonicalHost = QR_LOGIN_HOST_ALIASES[url.hostname.toLowerCase()];
+  if (canonicalHost) url.hostname = canonicalHost;
+  return url.toString();
+}
 
 export interface QrLoginPayload {
-  /** 已登录的电脑出码，手机扫码认领后由电脑允许。 */
   kind: "handoff";
   region: AuthRegion;
   id: string;
@@ -73,7 +84,6 @@ function utf8Text(bytes: number[]): string {
   return out;
 }
 
-// 不依赖 Buffer / btoa：同一份实现要在 Electron main 与 React Native(Hermes) 里运行。
 function toBase64Url(bytes: number[]): string {
   let out = "";
   for (let index = 0; index < bytes.length; index += 3) {
@@ -105,8 +115,7 @@ function fromBase64Url(text: string): number[] | null {
   return bytes;
 }
 
-/** 生成二维码链接；`downloadPageUrl` 为出码设备所属版本的官网下载页。 */
-export function encodeQrLoginUrl(downloadPageUrl: string, payload: QrLoginPayload): string {
+export function encodeQrLoginUrl(baseUrl: string, payload: QrLoginPayload): string {
   const wire = {
     v: 1 as const,
     k: "h" as const,
@@ -116,17 +125,16 @@ export function encodeQrLoginUrl(downloadPageUrl: string, payload: QrLoginPayloa
     ...(payload.deviceName ? { n: payload.deviceName.slice(0, 64) } : {}),
     ...(payload.platform ? { p: payload.platform.slice(0, 16) } : {}),
   };
-  const url = new URL(downloadPageUrl);
+  const url = new URL(baseUrl);
   url.searchParams.set(QR_LOGIN_QUERY_PARAM, toBase64Url(utf8Bytes(JSON.stringify(wire))));
   return url.toString();
 }
 
-/** 解析扫到的文本；不是 Cindy 登录二维码时返回 null（由调用方提示「不是 Cindy 登录码」）。 */
 export function decodeQrLoginUrl(text: string): QrLoginPayload | null {
   let encoded: string | null;
   try {
     const url = new URL(text.trim());
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (!ALLOWED_QR_LOGIN_PROTOCOLS.has(url.protocol)) return null;
     encoded = url.searchParams.get(QR_LOGIN_QUERY_PARAM);
   } catch {
     return null;

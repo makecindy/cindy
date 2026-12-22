@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// 本地 E2E 清理服务端端口；默认 3333，也可通过 PORT 覆盖。
 import { execFileSync, execSync } from 'node:child_process';
 
 const port = Number(process.env.PORT) || 3333;

@@ -37,9 +37,6 @@ describe('shouldShowInputMonitoringBadge', () => {
     expect(shouldShowInputMonitoringBadge(input({ shortcutNeedsPermission: true }))).toBe(true);
   });
 
-  // 这条守的是死锁在 Fn 路径上的残留：Fn 不经 DOM 派发，未授权时录不进去、存不下来，
-  // 所以「已保存的快捷键需要权限」永远为 false。若徽章只看它，想改用 Fn 的用户就只能
-  // 看到一行提示、找不到任何授权入口。
   it('shows the badge while Fn recording is permission-blocked, even if the saved shortcut needs no permission', () => {
     expect(shouldShowInputMonitoringBadge(input({
       shortcutNeedsPermission: false,

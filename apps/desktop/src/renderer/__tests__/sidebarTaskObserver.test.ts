@@ -49,7 +49,6 @@ describe('sidebar task observation', () => {
   });
 
   async function flushFrame() {
-    // Deliver the real MutationObserver microtask before the next animation frame.
     await Promise.resolve();
     const pending = [...frames.values()];
     frames.clear();
@@ -100,8 +99,6 @@ describe('sidebar task observation', () => {
 
   it('publishes final ancestor fade visibility without another class mutation', async () => {
     const { publish, published } = watchVisibleRows();
-    // jsdom has no CSS animations; model the final computed opacity separately
-    // from class changes. Inline style is intentionally outside the observer filter.
     content.style.opacity = '0';
     await flushFrame();
     expect(publish).toHaveBeenCalledTimes(1);

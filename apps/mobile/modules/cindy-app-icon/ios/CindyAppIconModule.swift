@@ -1,8 +1,6 @@
 import ExpoModulesCore
 import UIKit
 
-/// Home screen icon choice. iOS keeps the selection itself, so nothing is
-/// stored here; the icon sets come from plugins/with-app-icons.js.
 public final class CindyAppIconModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyAppIcon")
@@ -11,11 +9,7 @@ public final class CindyAppIconModule: Module {
       var state = AppIconState()
       state.supported = UIApplication.shared.supportsAlternateIcons
       state.current = UIApplication.shared.alternateIconName
-      // What this build was compiled with: newer JavaScript delivered over
-      // the air may know icons that this binary does not contain.
       state.available = Self.compiledAlternateIcons()
-      // From iOS 18 the home screen shows the dark artwork when its icon
-      // style is Dark, or Automatic in dark mode; the default style is light.
       if #available(iOS 18.0, *) { state.darkArtwork = true }
       return state
     }.runOnQueue(.main)

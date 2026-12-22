@@ -1,5 +1,6 @@
+import type { HandoffAccess } from './ghostHandoffCommandsCore.js';
 import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -11,27 +12,16 @@ import {
   type GhostHandoffFile,
 } from '../../shared/ghost.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
-import { readToLength } from '../utils/readBoundedFile.js';
+import { readBoundedHandleRange, readToLength } from '../utils/readBoundedFile.js';
 
-/**
- * Host-owned copies of chat files handed to a plugin (`handoff:<uuid>`).
- * Layout: `<root>/<instance>/<uuid>/{<file name>,.cindy-handoff.json}` so the
- * folder reads like the user's files in Finder / Explorer. Writes land in
- * `<instance>/.tmp/<uuid>` and become visible by one directory rename, so a
- * crash leaves only `.tmp` leftovers for the next sweep. Copies are transient:
- * they expire 7 days after their last use, and an unreadable or expired entry is
- * deleted, never repaired.
- */
 const TMP = '.tmp';
 const STALE_TMP_MS = 60 * 60_000;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const INSTANCE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
-/** Dot-named so Finder / Explorer hide it by default; disk names never start with a dot. */
 const META = '.cindy-handoff.json';
 const DISK_NAME_CHARS = 64;
 const DISK_NAME_BYTES = 200;
-// Windows also reserves COM / LPT with superscript digits (`COM¹`).
 const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i;
 const TABLE_MIME: Record<string, string> = {
   '.csv': 'text/csv; charset=utf-8',
@@ -43,9 +33,7 @@ const TABLE_MIME: Record<string, string> = {
 interface Meta extends Omit<GhostHandoffFile, 'ref'> {
   version: 1;
   id: string;
-  /** Name on disk; `name` stays the user's original name for display. */
   file: string;
-  /** Last use (or storing); `expiresAt` is this plus the TTL. */
   lastUsedAt: number;
 }
 
@@ -55,18 +43,12 @@ export function handoffMimeType(name: string): string {
   return TABLE_MIME[path.extname(name).toLowerCase()] ?? mediaTypeForLibraryPath(name);
 }
 
-/** Display names keep the user's file name only: no directories or control characters. */
 function displayName(name: string): string {
   const base = [...(name.split(/[\\/]/).pop() ?? '')]
     .filter((char) => char.charCodeAt(0) > 0x1f && char !== '\u007f').join('').trim();
   return (base || 'file').slice(0, 255);
 }
 
-/**
- * File name on disk: the display name made creatable everywhere (no reserved
- * characters, leading dots, trailing dots or spaces, Windows device names),
- * at most 64 characters with the extension kept when it has to be shortened.
- */
 export function handoffDiskName(name: string): string {
   const base = displayName(name);
   const dot = base.lastIndexOf('.');
@@ -75,17 +57,14 @@ export function handoffDiskName(name: string): string {
   let ext = hasExt ? clean(base.slice(dot)).replace(/[. ]+$/, '') : '';
   if (ext === '.') ext = '';
   let stem = clean(hasExt ? base.slice(0, dot) : base).replace(/^[. ]+/, '');
-  // The `_` before a device name counts toward the limits, so a stored name cleans to itself.
   const named = () => (WINDOWS_RESERVED_BASENAME_RE.test(stem + ext) ? '_' : '') + stem + ext;
   const fits = () => [...named()].length <= DISK_NAME_CHARS && Buffer.byteLength(named()) <= DISK_NAME_BYTES;
   while (!fits()) stem = [...stem].slice(0, -1).join('');
-  // Stripping only shortens the stem, so a newly needed `_` still fits.
   stem = stem.replace(/[. ]+$/, '') || 'file';
   return named();
 }
 
 async function fsyncDir(dir: string): Promise<void> {
-  // Windows cannot open directories for fsync; the rename itself stays atomic.
   const handle = await fs.open(dir, 'r').catch(() => null);
   await handle?.sync().catch(() => {});
   await handle?.close().catch(() => {});
@@ -115,7 +94,6 @@ export class GhostHandoffStore {
     return path.join(root, instance);
   }
 
-  /** Serialize mutations per instance so quota checks and imports cannot interleave. */
   private exclusive<T>(instance: string, task: () => Promise<T>): Promise<T> {
     const previous = this.queues.get(instance) ?? Promise.resolve();
     const run = previous.catch(() => {}).then(task);
@@ -129,7 +107,7 @@ export class GhostHandoffStore {
 
   private async readMeta(dir: string, id: string): Promise<Meta | null> {
     try {
-      const entry = await fs.lstat(path.join(dir, id));
+      const entry = await fs.lstat(path.join(dir, id), { bigint: true });
       if (!entry.isDirectory()) return null;
       const handle = await fs.open(path.join(dir, id, META), constants.O_RDONLY | NO_FOLLOW);
       let meta: Meta;
@@ -149,18 +127,30 @@ export class GhostHandoffStore {
     }
   }
 
-  /** The file the user may rename, delete or edit in Finder / Explorer; anything else makes the entry unreadable. */
   private async payloadIntact(dir: string, meta: Meta): Promise<boolean> {
-    const stat = await fs.lstat(path.join(dir, meta.id, meta.file)).catch(() => null);
-    return !!stat?.isFile() && stat.size === meta.size;
+    const stat = await fs.lstat(path.join(dir, meta.id, meta.file), { bigint: true }).catch(() => null);
+    return !!stat?.isFile() && stat.size === BigInt(meta.size);
   }
 
-  private async remove(dir: string, id: string): Promise<boolean> {
-    // Rename first: a crash mid-delete leaves a `.tmp/del-*` entry, not half an entry.
-    const doomed = path.join(dir, TMP, `del-${randomUUID()}`);
+  private async remove(dir: string, id: string, assertWritable?: () => void): Promise<boolean> {
+    const entry = path.join(dir, id);
+    const staging = path.join(dir, TMP);
+    const doomed = path.join(staging, `del-${randomUUID()}`);
     try {
-      await fs.mkdir(path.join(dir, TMP), { recursive: true, mode: 0o700 });
-      await fs.rename(path.join(dir, id), doomed);
+      if (assertWritable) {
+        assertWritable();
+        if (!await fs.lstat(entry, { bigint: true }).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return undefined;
+        })) return false;
+        assertWritable();
+        mkdirSync(staging, { recursive: true, mode: 0o700 });
+        assertWritable();
+        renameSync(entry, doomed);
+      } else {
+        await fs.mkdir(staging, { recursive: true, mode: 0o700 });
+        await fs.rename(entry, doomed);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
@@ -169,12 +159,12 @@ export class GhostHandoffStore {
     return true;
   }
 
-  /** Live entries, newest first; expired or unreadable entries are deleted on the way. */
-  async list(instance: string): Promise<GhostHandoffFile[]> {
-    return this.listDir(this.instanceDir(instance));
+  async list(instance: string, root = this.currentRoot(), access?: HandoffAccess): Promise<GhostHandoffFile[]> {
+    return this.listDir(this.instanceDir(instance, root), access);
   }
 
-  private async listDir(dir: string): Promise<GhostHandoffFile[]> {
+  private async listDir(dir: string, access?: HandoffAccess): Promise<GhostHandoffFile[]> {
+    access?.assertCurrent();
     let names: string[];
     try {
       names = await fs.readdir(dir);
@@ -185,16 +175,17 @@ export class GhostHandoffStore {
     const files: GhostHandoffFile[] = [];
     for (const id of names) {
       if (!ID_RE.test(id)) continue;
+      access?.assertCurrent();
       const meta = await this.readMeta(dir, id);
-      // A payload renamed or deleted in Finder / Explorer must not keep the entry or its quota.
       if (!meta || meta.expiresAt <= this.now() || !(await this.payloadIntact(dir, meta))) {
-        await this.remove(dir, id).catch(() => {});
+        if (!access) await this.remove(dir, id).catch(() => {});
+        else if (access.assertWritable) await this.remove(dir, id, access.assertWritable);
       } else files.push(toFile(meta));
     }
+    access?.assertCurrent();
     return files.sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  /** Quota check for the confirmation gate; import re-checks inside the instance queue. */
   async assertQuota(instance: string, incoming: readonly number[], dir = this.instanceDir(instance)): Promise<void> {
     const files = await this.listDir(dir);
     const bytes = files.reduce((sum, file) => sum + file.size, 0) + incoming.reduce((sum, size) => sum + size, 0);
@@ -204,11 +195,6 @@ export class GhostHandoffStore {
     }
   }
 
-  /**
-   * A handoff in flight (stored, not yet delivered) holds its instance so a
-   * source change waits instead of moving the copies away from the call.
-   * Null while a source change of the instance is in progress.
-   */
   hold(instance: string): (() => void) | null {
     if (this.relocating.has(instance)) return null;
     this.holds.set(instance, (this.holds.get(instance) ?? 0) + 1);
@@ -226,29 +212,28 @@ export class GhostHandoffStore {
     return this.holds.has(instance);
   }
 
-  /**
-   * Source change: refuse new holds before checking `isBusy`, so no call can
-   * store copies between the idle check and the move. Release when it ends.
-   */
+  activeCount(): number {
+    let count = this.queues.size + this.relocating.size;
+    for (const held of this.holds.values()) count += held;
+    return count;
+  }
+
   blockForRelocation(instances: readonly string[]): () => void {
     const added = [...new Set(instances)].filter((instance) => !this.relocating.has(instance));
     for (const instance of added) this.relocating.add(instance);
     return () => { for (const instance of added) this.relocating.delete(instance); };
   }
 
-  /** Folder the user can open in Finder / Explorer; null until a copy has been stored. */
   async folder(instance: string): Promise<string | null> {
     const dir = this.instanceDir(instance);
-    const stat = await fs.lstat(dir).catch(() => null);
+    const stat = await fs.lstat(dir, { bigint: true }).catch(() => null);
     return stat?.isDirectory() ? dir : null;
   }
 
-  /** The owner root now; callers that clean up later keep it so an account switch cannot redirect them. */
   currentRoot(): string {
     return this.deps.root();
   }
 
-  /** Store approved bytes as one batch: either every copy becomes visible or none stays. */
   async import(
     instance: string,
     files: ReadonlyArray<{ name: string; bytes: Uint8Array }>,
@@ -291,7 +276,6 @@ export class GhostHandoffStore {
         }
         await fsyncDir(dir);
       } catch (error) {
-        // Only a crash leaves staging for the sweep; an ordinary failure cleans up now.
         if (staging) await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
         for (const meta of imported) await this.remove(dir, meta.id).catch(() => {});
         throw error;
@@ -300,7 +284,6 @@ export class GhostHandoffStore {
     });
   }
 
-  /** Open a live copy without following links; the caller closes the handle. */
   async open(instance: string, ref: string): Promise<{ file: fs.FileHandle; info: GhostHandoffFile; filePath: string } | null> {
     const id = GHOST_HANDOFF_REF_RE.exec(ref)?.[1];
     if (!id) return null;
@@ -325,8 +308,6 @@ export class GhostHandoffStore {
         await file.close();
         return null;
       }
-      // Host-only: native import UI needs the authorized copy's path. Public
-      // page/read/upload adapters continue returning only bytes or receipts.
       return { file, info: toFile(meta), filePath: blob };
     } catch {
       await file.close();
@@ -334,24 +315,41 @@ export class GhostHandoffStore {
     }
   }
 
-  /**
-   * Bytes of a live copy for upload, never more than its stored size; `changed`
-   * when the file on disk was shortened or grown after it was opened.
-   */
   async read(instance: string, ref: string): Promise<{ bytes: Buffer; name: string; mimeType: string } | 'changed' | null> {
     const opened = await this.open(instance, ref);
     if (!opened) return null;
     try {
       const bytes = await readToLength(opened.file, opened.info.size);
-      const after = await opened.file.stat();
-      if (bytes.byteLength !== opened.info.size || after.size !== opened.info.size) return 'changed';
+      const after = await opened.file.stat({ bigint: true });
+      if (bytes.byteLength !== opened.info.size || after.size !== BigInt(opened.info.size)) return 'changed';
       return { bytes, name: opened.info.name, mimeType: opened.info.mimeType };
     } finally {
       await opened.file.close();
     }
   }
 
-  /** Card page path: issuing a link and the page reading it both count as use. */
+  async readRange(
+    instance: string,
+    ref: string,
+    offset: number,
+    length?: number,
+    maxBytes?: number,
+  ): Promise<{ bytes: Buffer; totalSize: number; name: string; mimeType: string } | 'changed' | 'range_invalid' | 'too_large' | null> {
+    if (!Number.isSafeInteger(offset) || offset < 0 ||
+        (length !== undefined && (!Number.isSafeInteger(length) || length < 1))) {
+      return 'range_invalid';
+    }
+    const opened = await this.open(instance, ref);
+    if (!opened) return null;
+    try {
+      const result = await readBoundedHandleRange(opened.file, opened.info.size, offset, length, maxBytes);
+      if (typeof result === 'string') return result;
+      return { bytes: result.bytes, totalSize: result.totalSize, name: opened.info.name, mimeType: opened.info.mimeType };
+    } finally {
+      await opened.file.close();
+    }
+  }
+
   async openForPage(instance: string, ref: string): Promise<{ file: fs.FileHandle; size: number; mimeType: string } | null> {
     const opened = await this.open(instance, ref);
     if (!opened) return null;
@@ -359,12 +357,6 @@ export class GhostHandoffStore {
     return { file: opened.file, size: opened.info.size, mimeType: opened.info.mimeType };
   }
 
-  /**
-   * A use (link issued to a page, page read, successful upload) slides expiry to
-   * now + 7 days. At most one write per copy an hour; skipped silently while a
-   * delete or source change is in progress or once the copy is gone, so it never
-   * changes the result of the use itself.
-   */
   async touch(instance: string, refs: readonly string[]): Promise<void> {
     const release = this.hold(instance);
     if (!release) return;
@@ -378,7 +370,6 @@ export class GhostHandoffStore {
           if (!meta || meta.expiresAt <= now || now - meta.lastUsedAt < GHOST_HANDOFF_RENEW_INTERVAL_MS ||
               !(await this.payloadIntact(dir, meta))) continue;
           const next: Meta = { ...meta, lastUsedAt: now, expiresAt: now + GHOST_HANDOFF_TTL_MS };
-          // Same directory, then one rename: readers see the old or the new metadata, never half.
           const temp = path.join(dir, meta.id, `${META}.${randomUUID()}.tmp`);
           try {
             const handle = await fs.open(temp, 'wx', 0o600);
@@ -395,20 +386,18 @@ export class GhostHandoffStore {
         }
       });
     } catch {
-      // Renewal is best effort; the use already succeeded.
     } finally {
       release();
     }
   }
 
-  async delete(instance: string, ref: string, root = this.deps.root()): Promise<boolean> {
+  async delete(instance: string, ref: string, root = this.deps.root(), assertWritable?: () => void): Promise<boolean> {
     const id = GHOST_HANDOFF_REF_RE.exec(ref)?.[1];
     if (!id) return false;
     const dir = this.instanceDir(instance, root);
-    return this.exclusive(instance, () => this.remove(dir, id));
+    return this.exclusive(instance, () => this.remove(dir, id, assertWritable));
   }
 
-  /** Uninstall: every copy of this instance goes; nothing here is user work. */
   async removeInstance(instance: string, assertCurrent?: () => void): Promise<void> {
     const dir = this.instanceDir(instance);
     await this.exclusive(instance, () => {
@@ -417,9 +406,7 @@ export class GhostHandoffStore {
     });
   }
 
-  /** Startup / account-switch sweep: expired entries, stale staging and interrupted deletes. */
   async sweep(): Promise<void> {
-    // One root for the whole sweep: an account switch must not redirect it mid-way.
     const root = this.deps.root();
     let instances: string[];
     try {
@@ -435,8 +422,8 @@ export class GhostHandoffStore {
         const tmp = path.join(dir, TMP);
         for (const name of await fs.readdir(tmp).catch(() => [] as string[])) {
           const target = path.join(tmp, name);
-          const stat = await fs.lstat(target).catch(() => null);
-          if (stat && (name.startsWith('del-') || this.now() - stat.mtimeMs > STALE_TMP_MS)) {
+          const stat = await fs.lstat(target, { bigint: true }).catch(() => null);
+          if (stat && (name.startsWith('del-') || this.now() - Number(stat.mtimeMs) > STALE_TMP_MS)) {
             await fs.rm(target, { recursive: true, force: true }).catch(() => {});
           }
         }

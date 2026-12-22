@@ -1,9 +1,7 @@
-/** File identity for presentation only. Never use this to grant access or select a decoder. */
 export type FileVisualKind = 'code' | 'text' | 'pdf' | 'document' | 'sheet' | 'slide'
   | 'image' | 'audio' | 'video' | 'archive' | 'database' | 'file';
 
 export interface FileVisualInput {
-  /** A file name or path, not a URL. Query/hash characters are literal file-name characters. */
   name?: string;
   mimeType?: string;
 }
@@ -30,7 +28,6 @@ const CODE_NAMES = new Set(['dockerfile', 'makefile', 'gemfile', 'rakefile', 'pr
   'jenkinsfile', 'cmakelists.txt', '.gitignore', '.gitattributes', '.npmrc', '.editorconfig', '.env']);
 const TEXT_NAMES = new Set(['readme', 'license', 'licence', 'changelog', 'notice']);
 
-/** Known names/extensions win over broad MIME hints (e.g. code uploaded as text/plain). */
 export function getFileVisualKind({ name = '', mimeType = '' }: FileVisualInput): FileVisualKind {
   const base = name.split(/[\\/]/).pop()?.toLowerCase() ?? '';
   if (CODE_NAMES.has(base) || base.startsWith('.env.')) return 'code';
@@ -53,14 +50,12 @@ export function getFileVisualKind({ name = '', mimeType = '' }: FileVisualInput)
   return 'file';
 }
 
-/** Both Lucide adapters consume these exact glyph names. */
 export const FILE_VISUAL_GLYPHS = {
   code: 'FileCode', text: 'FileText', pdf: 'FileText', document: 'FileText',
   sheet: 'FileSpreadsheet', slide: 'FileChartColumn', image: 'FileImage', audio: 'FileAudio',
   video: 'FileVideo', archive: 'FileArchive', database: 'Database', file: 'File',
 } as const satisfies Record<FileVisualKind, string>;
 
-/** Labels belong only on large file tiles, never inside compact list icons. */
 export const FILE_VISUAL_LABELS: Record<FileVisualKind, string | null> = {
   code: '<>', text: 'TXT', pdf: 'PDF', document: 'DOC', sheet: 'XLS', slide: 'PPT',
   image: 'IMG', audio: 'AUD', video: 'VID', archive: 'ARC', database: 'DB', file: null,

@@ -80,7 +80,12 @@ Cindy 运行自带的 Claude Code、Codex 和 Pi，不依赖你 PATH 里的版�
   可以在 **设置 → 模型供应商**，在添加向导的「检测到本机服务」里导入（支持 cc-switch、Claude Code、
   Codex、OpenCode 等），或手动添加自定义端点。
 - **已有记录**：Claude Code 和 Codex 的历史记录可以在 **设置 → 任务导入** 中导入，
-  并在 Cindy 里接着做。
+  并在 Cindy 里接着做。若分组显示「目录状态尚未确认」，点「重新扫描」。确认目录可读后，
+  「仅选目录仍在的」会选中该组的任务。空首页和首次引导会列出目录已确认的项目任务，以及无需项目目录的对话。
+  同一台电脑上装过另一个版本（国际版或中国版）时，它用 Codex 和内置引擎跑过的任务与对话也会列出来；
+  它用 Claude Code 跑过的任务在右上角「已隐藏」里勾选「Cindy 自己运行过的任务」后可见。只读取本机记录，两个版本的账号仍不互通。
+  同一版本里用另一个身份（个人或企业）跑过的任务与对话，也在勾选「Cindy 自己运行过的任务」后可见；导入的是独立的一份，
+  原身份下的任务不受影响，其中 Codex 任务只带入对话内容。
 
 ## 为什么手机看不到我的电脑？
 
@@ -118,7 +123,7 @@ Cindy 有国际版（cindy.app）和中国版（cindy.cn）两个版本，账号
 
 - **文档与媒体：** 生成 Word、PPT、Excel，生成图片和视频，支持语音输入与实时语音对话。
 - **回答：** 图表、表格和交互控件直接显示在对话里，桌面和手机都支持。
-- **扩展：** Skill 与 SkillHub、沙箱运行的 `.cindy` 插件、自定义 MCP 服务器和 MCP Apps。
+- **扩展：** Skill 与 SkillHub、沙箱运行的 `.cindy` 插件、自定义 MCP 服务器和 交互视图。
 - **从其他工具迁移：** 可以从 Hermes、OpenClaw 导入伙伴。
 
 ## 该怎么选？
@@ -142,4 +147,4 @@ Cindy 有国际版（cindy.app）和中国版（cindy.cn）两个版本，账号
   <https://learn.chatgpt.com/docs/pricing>、
   [移动端](https://openai.com/index/work-with-codex-from-anywhere/)、
   [GitHub 集成](https://developers.openai.com/codex/integrations/github)
-- Cindy：本仓库，见 [README](../README.zh-CN.md) 与[团队架构](dev-rules/orca-team-architecture.md)。
+- Cindy：本仓库，见 [README](../README.zh-CN.md)。

@@ -3,7 +3,6 @@ import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Windows 上 git 子进程明显更慢(每次 spawn 数百毫秒),多步 git 编排用例会超默认 5s。
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
@@ -42,8 +41,6 @@ describe('readStagedIndexIdentity (#2460)', () => {
     await runGit(['add', 'blob.bin'], { cwd: repoPath });
     const before = await readStagedIndexIdentity(repoPath, ['blob.bin']);
 
-    // 同尺寸不同字节换 blob,并把工作树字节还原 —— porcelain 与工作树内容
-    // 指纹都看不出差异,只有 index oid 能区分(#2460 的攻击形态)。
     await fs.writeFile(file, Buffer.from([5, 6, 7, 8]));
     await runGit(['add', 'blob.bin'], { cwd: repoPath });
     await fs.writeFile(file, Buffer.from([1, 2, 3, 4]));
@@ -74,7 +71,6 @@ describe('readStagedIndexIdentity (#2460)', () => {
   });
 
   it('expresses unmerged stages as one record per stage', async () => {
-    // 构造冲突:两个分支各改 seed.txt 后合并。
     await runGit(['checkout', '-b', 'left'], { cwd: repoPath });
     await fs.writeFile(path.join(repoPath, 'seed.txt'), 'left\n');
     await runGit(['commit', '--no-gpg-sign', '-am', 'left'], { cwd: repoPath });
@@ -106,7 +102,6 @@ describe('readStagedIndexIdentity (#2460)', () => {
     ).rejects.toThrow();
   });
 
-  // Windows 文件名不允许控制字符,该形态只在 POSIX 上可构造。
   it.skipIf(process.platform === 'win32')(
     'binds identity for paths containing newline instead of silently skipping them',
     async () => {
@@ -118,7 +113,6 @@ describe('readStagedIndexIdentity (#2460)', () => {
       expect(first[0]).not.toBe(`absent\t${trickyName}`);
       expect(first[0].endsWith(`\t${trickyName}`)).toBe(true);
 
-      // #2460 攻击形态在换行路径上同样必须被身份变化捕获。
       await fs.writeFile(path.join(repoPath, trickyName), 'v2\n');
       await runGit(['add', '--', trickyName], { cwd: repoPath });
       const second = await readStagedIndexIdentity(repoPath, [trickyName]);

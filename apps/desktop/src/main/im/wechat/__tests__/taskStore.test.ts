@@ -77,33 +77,15 @@ describe('WechatTaskStore', () => {
     );
   });
 
-  it('returns decrypted context with each due durable outbox item', async () => {
+  it('reads the current recipient and decrypts its task-bound token for a send attempt', async () => {
     const key = randomBytes(32);
     const encrypted = encryptWechatContextToken('fresh-send-context', key, 'epoch-1', 'task-1');
-    const query = vi.fn().mockResolvedValue([
-      {
-        id: 'outbox-1',
-        bindingEpoch: 'epoch-1',
-        taskId: 'task-1',
-        clientId: 'client-1',
-        kind: 'final',
-        chunkIndex: 0,
-        text: 'done',
-        mediaJson: '[]',
-        attempts: 0,
-        contextNonce: encrypted.nonce,
-        contextCiphertext: encrypted.ciphertext,
-        contextTag: encrypted.tag,
-      },
-    ]);
-    const store = new WechatTaskStore(fakeDb(vi.fn(), query), key);
-
-    await expect(store.listDueOutbox('epoch-1', 200)).resolves.toEqual([
-      expect.objectContaining({
-        id: 'outbox-1',
-        contextToken: 'fresh-send-context',
-      }),
-    ]);
+    const db = fakeDb(vi.fn());
+    vi.mocked(db.queryOne).mockResolvedValue({ peerId: 'peer-1', ...encrypted });
+    const store = new WechatTaskStore(db, key);
+    await expect(store.getOutboxTarget('epoch-1', 'task-1')).resolves.toEqual({
+      peerId: 'peer-1', contextToken: 'fresh-send-context',
+    });
   });
 
   it('re-encrypts a newer peer token separately for every pending reply task', async () => {

@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-// Tier 1: video export must hand a local copy to the OS, preserve its format,
-// and never open a late share sheet after leaving the video/account.
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as videoDownloads from '@/device-link/peerVideoDownload';
 import { VideoDownloadButton } from '@/session/VideoDownloadButton';
 const h = vi.hoisted(() => ({ download: vi.fn(), share: vi.fn(), alert: vi.fn(), generation: 0, focused: true }));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
@@ -39,23 +38,16 @@ it('exports a local copy with the video format and disables unresolved media', a
   expect(h.download).toHaveBeenCalledWith('file:///clip.mov', 'video/quicktime', 'video.mov', expect.any(AbortSignal), expect.any(Function));
   expect(h.share).toHaveBeenCalledWith('file:///share/video.mov', { mimeType: 'video/quicktime' });
 });
-// Unit: opaque file-channel URLs must export the resolved format, not default MP4.
 it('exports an extensionless stream using its explicit WebM type', async () => {
   render('http://127.0.0.1:10000/opaque', true, 'video/webm'); await click();
   expect(h.download).toHaveBeenCalledWith('http://127.0.0.1:10000/opaque', 'video/webm', 'video.webm', expect.any(AbortSignal), expect.any(Function));
   expect(h.share).toHaveBeenCalledWith('file:///share/video.mov', { mimeType: 'video/webm' });
 });
-// Unit #8085: a data URL has no filename extension; retain its declared video
-// MIME so the OS receives a playable MOV rather than a mislabeled MP4.
 it('preserves the MIME and extension declared by a data-video source', async () => {
   render('data:video/quicktime;base64,AAAA'); await click();
   expect(h.download).toHaveBeenCalledWith('data:video/quicktime;base64,AAAA', 'video/quicktime', 'video.mov', expect.any(AbortSignal), expect.any(Function));
   expect(h.share).toHaveBeenCalledWith('file:///share/video.mov', { mimeType: 'video/quicktime' });
 });
-// Unit #8085 review r4429624618: the OS must not receive a streaming playlist
-// mislabeled as a video file. Existing format tests only cover complete files.
-// The smallest failing input is a playable HLS URL; DASH and MIME-only sources
-// cover the other metadata paths to the same file-export boundary.
 it.each([
   ['https://media.invalid/stream.M3U8?token=private', undefined],
   ['https://media.invalid/stream.mpd', undefined],
@@ -92,4 +84,31 @@ it('shows real transfer progress and allows retry after download failure', async
   await act(async () => finish(null));
   expect(h.alert).toHaveBeenCalled(); expect(h.share).not.toHaveBeenCalled();
   await click(); expect(h.share).toHaveBeenCalledOnce();
+});
+
+it('downloads the original while playing a preview and releases the stream on failure', async () => {
+  const release = vi.fn();
+  const resolveOriginal = vi.fn(async () => ({ url: 'http://127.0.0.1/original', release }));
+  act(() => root.render(el(VideoDownloadButton, { source: 'http://127.0.0.1/preview', mimeType: 'video/mp4', resolveOriginal })));
+  h.download.mockRejectedValueOnce(new Error('unavailable'));
+  await click();
+  expect(h.download).toHaveBeenCalledWith('http://127.0.0.1/original', 'video/mp4', 'video.mp4', expect.any(AbortSignal), expect.any(Function));
+  expect(release).toHaveBeenCalledOnce();
+  expect(h.share).not.toHaveBeenCalled();
+});
+
+it('uses the original video cache to fill a download while showing a preview', async () => {
+  const release = vi.fn();
+  const original = 'http://127.0.0.1/original';
+  const resolveOriginal = vi.fn(async () => ({ url: original, release }));
+  const fill = vi.fn(async () => 'file:///share/full.mp4');
+  const lookup = vi.spyOn(videoDownloads, 'peerVideoDownload').mockImplementation(uri => uri === original ? fill : undefined);
+  try {
+    act(() => root.render(el(VideoDownloadButton, { source: 'http://127.0.0.1/preview', mimeType: 'video/mp4', resolveOriginal })));
+    await click();
+    expect(fill).toHaveBeenCalledOnce();
+    expect(h.share).toHaveBeenCalledWith('file:///share/full.mp4', { mimeType: 'video/mp4' });
+    expect(h.download).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  } finally { lookup.mockRestore(); }
 });

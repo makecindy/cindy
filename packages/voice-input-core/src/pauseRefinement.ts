@@ -1,6 +1,3 @@
-// A pause may complete a sentence without ASR punctuation. Subsequent requests
-// require another sentence, not a spelling/punctuation revision of the same one.
-// This is intentionally conservative when the provider omits all punctuation.
 function sentenceCount(text: string): number {
   return text
     .split(/[。！？!?]+|\.(?=\s|$)/u)
@@ -19,20 +16,10 @@ export function hasAdditionalSentence(
   );
 }
 
-/**
- * Default per-chunk character cap for unrefined dictation tails so long
- * continuous dictations do not hit upstream `maxRefineOutputTokens` (1,024).
- */
 export const DEFAULT_MAX_REFINE_CHUNK_CHARS = 600;
 
-/**
- * Refinement requests a managed voice-server session accepts when the server
- * does not report its limit: servers from before pause-time refinement allow
- * one attempt plus one client fallback retry.
- */
 export const LEGACY_MANAGED_REFINE_REQUEST_LIMIT = 2;
 
-/** Reads `refiner.maxRefineRequests` from a voice-server session response. */
 export function resolveManagedRefineRequestLimit(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1
     ? value
@@ -47,10 +34,6 @@ export function endsWithSentenceBoundary(text: string): boolean {
   return cursor >= 0 && '。！？!?….'.includes(trimmed[cursor]);
 }
 
-/**
- * Extracts the unrefined suffix appended after `frozenRawPrefix`.
- * Returns `null` when ASR backtracked and modified `frozenRawPrefix`.
- */
 export function sliceUnrefinedDelta(
   frozenRawPrefix: string,
   currentRaw: string,
@@ -62,12 +45,6 @@ export function sliceUnrefinedDelta(
   return normalizedCurrent.slice(normalizedFrozen.length).trim();
 }
 
-/**
- * Drops leading join punctuation that ASR appended onto a previously frozen
- * sentence when the frozen refined prefix already ended with punctuation
- * (e.g. frozen raw "第一句" -> refined "第一句。", later raw "第一句。第二句" ->
- * delta "。第二句" -> stripped to "第二句").
- */
 export function stripLeadingJoinPunctuation(
   rawDelta: string,
   precedingRefined: string,
@@ -81,11 +58,6 @@ export function stripLeadingJoinPunctuation(
   return /[\p{L}\p{N}]/u.test(stripped) ? stripped : trimmed;
 }
 
-/**
- * Returns the trailing 1-2 sentences of already-refined text so incremental
- * delta refinement has read-only style/term continuity without resending the
- * full dictation.
- */
 export function extractRecentRefinedContext(
   cumulativeRefined: string,
   maxSentences = 2,
@@ -96,8 +68,6 @@ export function extractRecentRefinedContext(
   const sentences: string[] = [];
   let cursor = 0;
   while (cursor < trimmed.length) {
-    // Match the previous grouping: punctuation/newlines before any text do not
-    // form a sentence; a run after text belongs to that sentence.
     while (cursor < trimmed.length && ('。！？!?\n'.includes(trimmed[cursor]))) cursor += 1;
     const start = cursor;
     while (cursor < trimmed.length && !'。！？!?\n'.includes(trimmed[cursor])) cursor += 1;
@@ -125,11 +95,6 @@ function contentChars(text: string): string {
   return (text.match(/[\p{L}\p{N}]/gu) ?? []).join('').toLocaleLowerCase();
 }
 
-/**
- * Strips an accidental echo of the trailing suffix of `precedingRefined` from
- * the start of `nextRefined`, ONLY when the user did not actually repeat those
- * characters at the beginning of `rawDelta`.
- */
 export function stripAccidentalPrecedingOverlap(
   precedingRefined: string,
   nextRefined: string,
@@ -156,11 +121,6 @@ export function stripAccidentalPrecedingOverlap(
   return next;
 }
 
-/**
- * Joins an already-refined prefix with a newly refined incremental suffix,
- * inserting a space only across ASCII/Latin boundaries and guarding against
- * accidental context echoes.
- */
 export function joinRefinedSegments(
   precedingRefined: string,
   nextRefined: string,
@@ -175,11 +135,6 @@ export function joinRefinedSegments(
   return needsSpace ? `${prev} ${next}` : `${prev}${next}`;
 }
 
-/**
- * Splits a long unrefined dictation delta into sentence-aligned chunks no
- * longer than `maxChunkChars`, so each refiner request stays comfortably inside
- * output-token limits even when the user speaks continuously without pausing.
- */
 export function splitLongDeltaForRefinement(
   rawDelta: string,
   maxChunkChars = DEFAULT_MAX_REFINE_CHUNK_CHARS,
@@ -202,7 +157,6 @@ export function splitLongDeltaForRefinement(
     const minSplit = Math.floor(maxChunkChars * 0.4);
     let splitAt = -1;
 
-    // Prefer sentence-ending punctuation, then clause punctuation, then whitespace.
     const patterns = [
       /[。！？!?]+(?=["”’'）】》」』]*)|\.(?=\s)/gu,
       /[，,;；：:、]/gu,

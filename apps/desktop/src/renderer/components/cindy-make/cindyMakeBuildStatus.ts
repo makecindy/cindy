@@ -1,6 +1,5 @@
 import type { CindyMakePersonalBuildState } from '../../../shared/cindyMakeSession';
 
-/** Both build surfaces name the same live stage, including preparation and check details. */
 export function cindyMakeBuildStatusKey(
   build: CindyMakePersonalBuildState,
   stopping = build.stopping,

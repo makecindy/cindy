@@ -14,7 +14,6 @@ export const toolInstallKey = (artifact: ToolArtifact) => {
 export const toolInstallRecordPath = (root: string, artifact: ToolArtifact) =>
   path.join(root, 'tools', toolInstallKey(artifact), 'current.json');
 
-/** A record references only a complete immutable generation, never an in-progress extraction. */
 export async function installedTool(
   root: string,
   artifact: ToolArtifact,
@@ -36,6 +35,5 @@ export async function installedTool(
     );
     if ((await stat(executable)).isFile()) return executable;
   } catch {
-    /* Missing/corrupt records are not installed tools. */
   }
 }

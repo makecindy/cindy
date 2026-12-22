@@ -1,43 +1,80 @@
 import { useEffect, useState } from 'react';
 import type { DownloadProgress } from '../../shared/downloadProgress';
+import { subscribeUpdateStatusSync } from './updateStatusSync';
 
-/**
- * useUpdateStatus — listens to the main-process `update-status` IPC channel
- * and exposes the current update state to the renderer.
- *
- * On mount, queries the current status from main process to catch any status
- * set before this hook subscribed (e.g. update downloaded during splash).
- * Only the `ready` status (with a version string) triggers the UpdateBanner.
- */
+const CHECKING_SYNC_INTERVAL_MS = 1000;
+
 export function useUpdateStatus() {
   const [status, setStatus] = useState<UpdateStatusPayload['status']>('idle');
   const [version, setVersion] = useState<string | undefined>();
   const [errorCode, setErrorCode] = useState<string | undefined>();
-  // 下载进度（0-100）。只有 downloading/superseding 的推送带它；invoke 的初始
-  // 快照不含 progress，错过的进度由下一条推送补上即可。
   const [progress, setProgress] = useState<number | undefined>();
-  // Standard progress (retrying and why, verifying, speed, time left) from the
-  // `app-update-progress` channel; cleared once the update stops downloading.
   const [download, setDownload] = useState<DownloadProgress | undefined>();
 
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.getUpdateStatus || !api.onUpdateStatus) return undefined;
-    // Query initial status — catches 'ready' set before this hook mounted
-    api.getUpdateStatus().then((initial) => {
-      if (initial && typeof initial.status === 'string') {
-        setStatus(initial.status as UpdateStatusPayload['status']);
-        if (initial.version) setVersion(initial.version);
-        setErrorCode(initial.errorCode);
-      }
-    }).catch(() => {});
+    let cancelled = false;
+    let liveEventSeq = 0;
+    let syncGen = 0;
+    let checkingPollTimer: ReturnType<typeof setInterval> | null = null;
 
-    // Subscribe to future status changes
+    const stopCheckingPoll = () => {
+      if (checkingPollTimer !== null) {
+        clearInterval(checkingPollTimer);
+        checkingPollTimer = null;
+      }
+    };
+
+    const ensureCheckingPoll = () => {
+      if (cancelled || checkingPollTimer !== null) return;
+      checkingPollTimer = setInterval(syncStatus, CHECKING_SYNC_INTERVAL_MS);
+    };
+
+    const syncStatus = () => {
+      const seqAtStart = liveEventSeq;
+      const gen = ++syncGen;
+      api.getUpdateStatus().then((snapshot) => {
+        if (cancelled || liveEventSeq !== seqAtStart || gen !== syncGen) return;
+        if (snapshot && typeof snapshot.status === 'string') {
+          const nextStatus = snapshot.status as UpdateStatusPayload['status'];
+          if (nextStatus === 'checking') {
+            ensureCheckingPoll();
+          } else {
+            stopCheckingPoll();
+          }
+          setStatus(nextStatus);
+          if (snapshot.version) {
+            setVersion(snapshot.version);
+          } else if (nextStatus === 'idle' || nextStatus === 'checking' || nextStatus === 'error') {
+            setVersion(undefined);
+          }
+          setErrorCode(snapshot.errorCode);
+          if (nextStatus !== 'downloading' && nextStatus !== 'superseding') {
+            setProgress(undefined);
+            setDownload(undefined);
+          }
+        }
+      }).catch(() => {});
+    };
+
+    syncStatus();
+    const unsubscribeSync = subscribeUpdateStatusSync(syncStatus);
+
     const unsubscribe = api.onUpdateStatus((payload) => {
+      if (cancelled) return;
       if (payload && typeof payload.status === 'string') {
+        liveEventSeq += 1;
+        if (payload.status === 'checking') {
+          ensureCheckingPoll();
+        } else {
+          stopCheckingPoll();
+        }
         setStatus(payload.status);
         if (payload.version) {
           setVersion(payload.version);
+        } else if (payload.status === 'idle' || payload.status === 'error') {
+          setVersion(undefined);
         }
         setErrorCode(payload.errorCode);
         setProgress(typeof payload.progress === 'number' ? payload.progress : undefined);
@@ -46,10 +83,17 @@ export function useUpdateStatus() {
       }
     });
     const unsubscribeProgress = api.onAppUpdateProgress?.((payload) => {
+      if (cancelled) return;
       if (payload?.download) setDownload(payload.download);
+      if (payload?.failed || payload?.download?.phase === 'failed') {
+        syncStatus();
+      }
     });
 
     return () => {
+      cancelled = true;
+      stopCheckingPoll();
+      unsubscribeSync();
       unsubscribe();
       unsubscribeProgress?.();
     };

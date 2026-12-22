@@ -6,8 +6,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-// Production text entry; a delayed in-memory X receiver exposes the race that
-// the promptly draining Xvfb test misses. Compile once, no display/real sleeps.
 test('X11 text waits for client consumption before reusing its mapping', () => {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-x11-text-test-'));
   try {
@@ -25,8 +23,6 @@ test('X11 text waits for client consumption before reusing its mapping', () => {
   }
 });
 
-// Explicit native integration check: requires build dependencies, never connects
-// to the compositor or injects input. Unit tests cover the main-process adapter.
 test('native input rejects invalid batches before applying any event', () => {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-input-test-'));
   try {

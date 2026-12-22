@@ -1,9 +1,3 @@
-/**
- * Electron-free core for 远程 Agent 的供应商级授权 (remote-provider-access-prefs.json).
- *
- * 每台电脑、每个 Cindy 账号各自保存一份。「允许被远程调用」(allowedProviders) 是逐个供应商、
- * 默认关闭的开关，由 Desktop (remote-provider-access-store.ts) 与 Node Host 共用。
- */
 import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -11,11 +5,8 @@ import { remoteAccessProviderId } from './mergedProviderPool.js';
 
 interface RemoteProviderAccessPrefs {
   allowedProviders: Record<string, true>;
-  /** 11-10 版本留下的关闭记录；本版本只为兼容继续写，不再读。 */
   disabledProviders: Record<string, true>;
-  /** 11-10 版本的「默认开放」迁移标记；本版本不再读。 */
   defaultOpen: boolean;
-  /** 旧版本按分享快照补记过的标记；本版本不再读写其含义，只原样保留。 */
   defaultOpenReverted: boolean;
 }
 
@@ -80,12 +71,10 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
     return () => { accessListeners.delete(listener); };
   }
 
-  /** Process-local fences: restarting also discards all retained group routing contexts. */
   function remoteProviderAccessEpoch(providerId: string): string {
     return `${permissionGeneration}:${permissionEpochs.get(remoteAccessProviderId(providerId)) ?? 0}`;
   }
 
-  /** 「允许被远程调用」：自己的其他电脑、分享出去的人与供应商组共用这一个开关。 */
   function isRemoteProviderInvocationAllowed(providerId: string): boolean {
     if (!providerId) return false;
     store.invalidateIfChanged(60_000);
@@ -107,7 +96,6 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
         allowedProviders[providerId] = true;
         delete disabledProviders[providerId];
       } else {
-        // 关闭也记进 disabledProviders：退回 11-10 的版本时，它按这份记录保持关闭。
         if (!(providerId in allowedProviders) && disabledProviders[providerId] === true) return;
         if (disabledProviders[providerId] !== true && Object.keys(disabledProviders).length >= MAX_ENTRIES) {
           throw new Error('remote provider access limit reached');

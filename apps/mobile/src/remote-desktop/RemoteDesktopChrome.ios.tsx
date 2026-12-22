@@ -40,6 +40,7 @@ import {
   useTheme,
 } from "@/theme";
 import { useLiquidGlassAvailable } from "@/session/useLiquidGlassAvailable";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import { Text as AppText } from "@/components/AppText";
 import { RemoteDesktopPanelButton } from "./RemoteDesktopPanelButton";
 import {
@@ -54,7 +55,6 @@ import type {
   RemoteDesktopToolbar as Toolbar,
 } from "./RemoteDesktopChrome";
 
-// Match the task/header controls: no extra ring around the glass capsule.
 const target = navigationChrome.target;
 const inset = 0;
 const breadth = target + inset * 2;
@@ -113,7 +113,6 @@ export function RemoteDesktopToolbar(props: ComponentProps<typeof Toolbar>) {
       selected: props.operations,
     },
   ];
-  // 代输入 window view: no desktop to navigate, so only keyboard and settings.
   const device = props.device;
   const actions = device
     ? [
@@ -209,6 +208,12 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
   const size = useWindowDimensions();
   const safe = useSafeAreaInsets();
   const visible = props.visible ?? true;
+  const presentation = useNativeSheetPresentation({
+    kind: "details-sheet",
+    name: "remote-desktop-panel",
+    visible,
+    awaitDismiss: !props.landscape,
+  });
   const toolbarOnLeft = props.toolbarOnLeft ?? false;
   const length = target * (props.toolbarActionCount ?? 4) + inset * 2;
   const preferredPanelHeight = Math.max(
@@ -217,9 +222,6 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
   );
   const railTop =
     safe.top + Math.max(0, (size.height - safe.top - safe.bottom - length) / 2);
-  // Keep one RN surface for header and body. Changing SwiftUI siblings while
-  // it is presented can detach the hosted content; page navigation belongs
-  // inside the RN surface, while Sheet/Popover owns presentation only.
   const content = (
     <RNHostView>
       <View
@@ -290,7 +292,10 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
     </RNHostView>
   );
   const onPresented = (presented: boolean) => {
-    if (!presented) props.onClose();
+    if (!presented) {
+      presentation.markCloseRequested();
+      props.onClose();
+    }
   };
   if (props.landscape)
     return (
@@ -328,13 +333,8 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
                     size.width - safe.left - safe.right - breadth - spacing.lg,
                   ),
                 }),
-                // A popover can offer less height than the window (Duo reserves
-                // its status rail). Let RNHostView receive that actual proposal
-                // instead of centering an oversized fixed frame and clipping the header.
                 frame({
                   minHeight: target,
-                  // Popover asks for an ideal size before assigning its bounds.
-                  // RN's flex ScrollView has no intrinsic height to offer here.
                   idealHeight: preferredPanelHeight,
                   maxHeight: preferredPanelHeight,
                 }),
@@ -354,7 +354,11 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
       pointerEvents="none"
       style={{ position: "absolute" }}
     >
-      <BottomSheet isPresented={visible} onIsPresentedChange={onPresented}>
+      <BottomSheet
+        isPresented={visible}
+        onDismiss={presentation.markDismissed}
+        onIsPresentedChange={onPresented}
+      >
         <Group
           modifiers={[
             presentationDetents(["medium", "large"]),

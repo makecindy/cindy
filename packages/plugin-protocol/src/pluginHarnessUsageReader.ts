@@ -1,52 +1,94 @@
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from './pluginHarnesses.js';
 
 export const PLUGIN_USAGE_READ_INTERVAL_MS = 60_000;
+export const PLUGIN_USAGE_ERROR_RETRY_MS = 5_000;
+const MAX_PLUGIN_USAGE_SCOPE_ENTRIES = 128;
 
-interface UsageRead {
+export interface PluginHarnessUsageRead {
   result: Promise<GhostHarnessUsage | null>;
-  /** A pending request is shared even if it outlives the normal cooldown. */
   freshUntil: number;
+  value: GhostHarnessUsage | null;
 }
 
-/** A client shares a read across tasks on the same account generation, computer and engine.
- * The cleanup timer releases the settled entry one minute after the start. It never fetches.
- */
 export function createPluginHarnessUsageReader() {
-  const owners = new WeakMap<object, Map<string | null, Map<string, UsageRead>>>();
+  const owners = new WeakMap<object, Map<string | null, Map<string, PluginHarnessUsageRead>>>();
+
+  function touchScope(scope: Map<string, PluginHarnessUsageRead>, key: string, entry: PluginHarnessUsageRead): void {
+    scope.delete(key);
+    scope.set(key, entry);
+    while (scope.size > MAX_PLUGIN_USAGE_SCOPE_ENTRIES) {
+      const oldest = scope.keys().next().value;
+      if (oldest === undefined) break;
+      scope.delete(oldest);
+    }
+  }
+
   return {
-    read(owner: object, device: string | null, engine: string, request: () => Promise<unknown> | undefined): UsageRead {
-      const targets = owners.get(owner) ?? new Map<string | null, Map<string, UsageRead>>();
-      const scope = targets.get(device) ?? new Map<string, UsageRead>();
+    peek(owner: object, device: string | null, engine: string): GhostHarnessUsage | null {
+      return owners.get(owner)?.get(device)?.get(engine)?.value ?? null;
+    },
+    read(
+      owner: object,
+      device: string | null,
+      engine: string,
+      request: () => Promise<unknown> | undefined,
+      options?: { force?: boolean },
+    ): PluginHarnessUsageRead {
+      const targets = owners.get(owner) ?? new Map<string | null, Map<string, PluginHarnessUsageRead>>();
+      const scope = targets.get(device) ?? new Map<string, PluginHarnessUsageRead>();
       const existing = scope.get(engine);
-      if (existing && Date.now() < existing.freshUntil) return existing;
+      if (!options?.force && existing && Date.now() < existing.freshUntil) return existing;
 
       owners.set(owner, targets);
       targets.set(device, scope);
-      const nextReadAt = Date.now() + PLUGIN_USAGE_READ_INTERVAL_MS;
-      const fetchUsage = async () => {
-        if (scope.get(engine) !== read) return null;
-        const raw = await request();
-        return scope.get(engine) === read ? parseGhostHarnessUsage(raw) ?? null : null;
-      };
-      const read: UsageRead = {
+      const previousValue = existing?.value ?? null;
+      const read: PluginHarnessUsageRead = {
         freshUntil: Infinity,
-        result: Promise.resolve().then(fetchUsage).catch(() => null).finally(() => {
-          read.freshUntil = nextReadAt;
-          if (scope.get(engine) !== read) return;
-          setTimeout(() => {
-            if (scope.get(engine) === read) scope.delete(engine);
-            if (!scope.size && targets.get(device) === scope) targets.delete(device);
-          }, Math.max(0, nextReadAt - Date.now()));
-        }),
+        value: previousValue,
+        result: Promise.resolve()
+          .then(async () => {
+            if (scope.get(engine) !== read) return null;
+            const raw = await request();
+            if (scope.get(engine) !== read) return null;
+            const parsed = parseGhostHarnessUsage(raw) ?? null;
+            if (!parsed) {
+              read.freshUntil = Date.now() + PLUGIN_USAGE_ERROR_RETRY_MS;
+              return read.value;
+            }
+            read.value = parsed;
+            read.freshUntil = Date.now() + PLUGIN_USAGE_READ_INTERVAL_MS;
+            return parsed;
+          })
+          .catch(() => {
+            if (scope.get(engine) === read) {
+              read.freshUntil = Date.now() + PLUGIN_USAGE_ERROR_RETRY_MS;
+            }
+            return scope.get(engine) === read ? read.value : null;
+          }),
       };
-      scope.set(engine, read);
+      touchScope(scope, engine, read);
       return read;
     },
-    /**
-     * A catalogue is authoritative for which engines can report usage. Model changes leave their reads
-     * intact. A read of one task's account (`<engine>|task:<id>`, engines with several accounts) belongs
-     * to its engine; engine keys never contain `|`.
-     */
+    invalidate(owner: object, device?: string | null, engine?: string): void {
+      const targets = owners.get(owner);
+      if (!targets) return;
+      if (device === undefined) {
+        targets.clear();
+        return;
+      }
+      const scope = targets.get(device);
+      if (!scope) return;
+      if (engine === undefined) {
+        targets.delete(device);
+        return;
+      }
+      for (const key of [...scope.keys()]) {
+        const separator = key.indexOf('|');
+        const base = separator < 0 ? key : key.slice(0, separator);
+        if (key === engine || base === engine) scope.delete(key);
+      }
+      if (!scope.size) targets.delete(device);
+    },
     retainReportingEngines(owner: object, device: string | null, engines: readonly { key: string; reportsUsage?: boolean }[]): void {
       const targets = owners.get(owner);
       const scope = targets?.get(device);

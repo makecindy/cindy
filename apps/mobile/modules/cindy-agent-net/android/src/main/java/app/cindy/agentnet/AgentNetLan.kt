@@ -8,8 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import java.util.ArrayDeque
 
-/** Android's DNS-SD service owns multicast IO. Only public, signed TXT records
- * cross the bridge; the application checks membership before admitting a peer. */
 class AgentNetLan(context: Context, private val id: String, private val port: Int,
   txt: Map<String, String>, private val emit: (Map<String, Any>) -> Unit) {
   private val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager

@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Regression for the conditional-hook crash in useDeviceProviderSubscriptionCard.
- * This file deliberately leaves useProviderAccountUsage unmocked so React counts
- * its hooks; a supported -> unsupported flip must not change the hook order.
- */
-
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

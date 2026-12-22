@@ -11,12 +11,6 @@ function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-/**
- * Shared project picker source for creation surfaces.
- *
- * The persistent recent_workdirs table is independent of live sessions, so a
- * project remains selectable after all sessions under it are archived/deleted.
- */
 export function useProjectPickerOptions(): FolderPickerOption[] {
   const { entries } = useRecentWorkdirs();
   const { aliases } = useProjectAliases();

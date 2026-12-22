@@ -14,7 +14,6 @@ import { followLocalThemeChanges, getInitialThemeVariant } from './hooks/useThem
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
 
-/** 截图贴图窗口入口: 一张贴图一个窗口。 */
 document.documentElement.dataset.platform = window.electronAPI.platform;
 bootstrapLocalThemesSync();
 themeService.applyTheme(getInitialThemeVariant().theme);

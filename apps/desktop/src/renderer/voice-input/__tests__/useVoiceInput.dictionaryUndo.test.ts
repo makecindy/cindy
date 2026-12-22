@@ -8,6 +8,7 @@ import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  debug: vi.fn(),
   advise: vi.fn(),
   promptExpired: vi.fn(),
   translate: (key: string) => key,
@@ -16,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.translate }) }));
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
+  createLogger: () => ({ debug: mocks.debug, info: vi.fn(), warn: vi.fn() }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
@@ -36,7 +37,6 @@ vi.mock('@/hooks/useVoiceInputUsageStats', () => ({
   recordVoiceInputRefinementUsage: vi.fn(),
 }));
 vi.mock('../workletUrl', () => ({ getVoiceInputWorkletUrl: () => '' }));
-// Deliver an already accepted transcript without opening a microphone/ASR session.
 vi.mock('../eventScope', () => ({
   dispatchVoiceInputEvent: (
     event: VoiceInputRendererEvent,
@@ -91,7 +91,6 @@ function mountDictation(rawTranscriptText?: string) {
     visibleTexts.push(state.doc.textContent + (draftPlugin.getState(state)?.text ?? ''));
     listeners.forEach((listener) => listener({ transaction }));
   };
-  // Real ProseMirror documents, steps and mappings; only the editor view is stubbed.
   const editor = {
     get state() {
       return state;
@@ -129,6 +128,7 @@ function mountDictation(rawTranscriptText?: string) {
 
   return {
     visibleTexts,
+    text: () => state.doc.textContent,
     acceptRefinement() {
       state = state.apply(
         state.tr.setMeta('voiceInputDraftDecoration', {
@@ -193,10 +193,20 @@ afterEach(() => {
 });
 
 describe('in-app dictionary learning after undo', () => {
-  // 测试价值：经 useVoiceInput 的受控文本目标验证还原 ASR 原文不会被当成手工词典纠错，随后真实编辑仍能学习。
-  // 依据：PR #13667 与 #13665 合并后，润色撤销和文本目标词典监听共享同一替换路径。
-  // 现有覆盖缺口：编辑器撤销测试不经过 textTarget 的监听器；受控字段测试没有先还原原文。
-  // 最小输入：一次预润色听写、一次 Cmd+Z、一次用户手工改字；tier: unit，内存目标且无真实 I/O。单文件实测墙钟 5.43s（测试本身 90ms）。
+  it('keeps manual edits during late refinement and leaves both texts out of debug logs', () => {
+    mocks.debug.mockClear();
+    const dictation = mountDictation();
+    dictation.correct('PersonalEdit');
+    const edited = dictation.text();
+    expect(edited).toContain('PersonalEdit');
+    dictation.acceptRefinement();
+    expect(dictation.text()).toBe(edited);
+    const logs = JSON.stringify(mocks.debug.mock.calls);
+    expect(logs).not.toContain(baseline);
+    expect(logs).not.toContain('PersonalEdit');
+    dictation.unmount();
+  });
+
   it('keeps text-target dictionary learning clean after restoring raw ASR, then learns a real edit', () => {
     let onEvent!: (event: VoiceInputRendererEvent) => void;
     vi.stubGlobal('electronAPI', { voiceInput: {
@@ -322,11 +332,6 @@ describe('in-app dictionary learning after undo', () => {
     },
   );
 
-  // 测试价值：验证桌面应用内润色独立撤销（两级 Cmd/Ctrl+Z：润色后 -> ASR 原文 -> 听写前），且退回原文不产生脏词典学习、对原文的二次手修仍能正常学习。
-  // 依据：语音输入优化 ⑧ 要求应用内润色拆分为独立 ProseMirror 撤销步，同时覆盖停顿预润色（零闪烁确认）与受控文本框场景。
-  // 缺口：既有用例未挂载真实 ProseMirror history() 插件验证两级撤销及预润色首步回退原文契约。
-  // 最小输入：带真实 history() 的 ProseMirror 文档分别经历 stop 后润色与停顿预润色。
-  // tier: unit，jsdom + 假时钟，耗时 <30ms。
   it('splits post-stop refinement into its own ProseMirror undo step without dirty dictionary learning', () => {
     let onEvent!: (event: VoiceInputRendererEvent) => void;
     vi.stubGlobal('electronAPI', {
@@ -390,7 +395,6 @@ describe('in-app dictionary learning after undo', () => {
     });
     expect(state.doc.textContent).toBe(refined);
 
-    // 1st Cmd/Ctrl+Z restores raw ASR text and must NOT schedule dirty dictionary learning.
     act(() => {
       expect(pmUndo(state, dispatch)).toBe(true);
     });
@@ -398,7 +402,6 @@ describe('in-app dictionary learning after undo', () => {
     act(() => vi.advanceTimersByTime(15_000));
     expect(mocks.advise).not.toHaveBeenCalled();
 
-    // 2nd Cmd/Ctrl+Z removes the entire dictation back to pre-dictation state.
     act(() => {
       expect(pmUndo(state, dispatch)).toBe(true);
     });
@@ -466,7 +469,6 @@ describe('in-app dictionary learning after undo', () => {
     expect(state.doc.textContent).toBe(refined);
     expect(hook.result.current.canUndoRefinement).toBe(true);
 
-    // 1st Cmd+Z intercepts and restores raw ASR text without dirty dictionary learning.
     const undoEvent = new KeyboardEvent('keydown', {
       key: 'z',
       metaKey: true,
@@ -487,7 +489,6 @@ describe('in-app dictionary learning after undo', () => {
     act(() => vi.advanceTimersByTime(15_000));
     expect(mocks.advise).not.toHaveBeenCalled();
 
-    // 2nd Cmd+Z removes the dictation cleanly.
     act(() => {
       expect(pmUndo(state, dispatch)).toBe(true);
     });

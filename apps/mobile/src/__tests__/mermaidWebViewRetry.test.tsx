@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  cached: null as string | null,
+  loadMermaidRuntime: vi.fn<() => Promise<string>>(),
+  retryPress: null as (() => void) | null,
+  webViewHtml: null as string | null,
+  webViewMounts: 0,
+  viewOnLayout: null as ((event: { nativeEvent: { layout: { width: number } } }) => void) | null,
+  webViewOnMessages: [] as Array<(event: { nativeEvent: { data: string } }) => void>,
+  previewUri: null as string | null,
+}));
+
+const MERMAID_RUNTIME_JS = 'window.mermaid={initialize(){},render:async()=>({svg:"<svg/>"})};';
+const PREVIEW_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+vi.mock('react-native', async () => {
+  const { useEffect } = await import('react');
+  return {
+    ActivityIndicator: () => null,
+    AppState: { addEventListener: () => ({ remove: () => undefined }) },
+    Image: (props: any) => {
+      mocks.previewUri = props?.source?.uri ?? null;
+      useEffect(() => () => { mocks.previewUri = null; }, []);
+      return null;
+    },
+    Pressable: (props: any) => {
+      if (props.testID === 'mermaid.runtimeRetry') {
+        mocks.retryPress = props.onPress;
+      }
+      return props.children;
+    },
+    StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
+    Text: (props: any) => props.children,
+    View: (props: any) => {
+      if (props.onLayout) {
+        mocks.viewOnLayout = props.onLayout;
+      }
+      useEffect(() => undefined, []);
+      return props.children;
+    },
+  };
+});
+
+vi.mock('react-native-webview', async () => {
+  const { forwardRef, useEffect } = await import('react');
+  return {
+    WebView: forwardRef((props: any, _ref) => {
+      mocks.webViewHtml = props.source?.html ?? null;
+      useEffect(() => {
+        mocks.webViewMounts += 1;
+        mocks.webViewOnMessages.push(props.onMessage);
+      }, []);
+      return null;
+    }),
+  };
+});
+
+vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: {} }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock('@/components/AppText', () => ({ Text: (props: any) => props.children }));
+vi.mock('@/session/webviewRuntimeAssets', () => ({
+  getCachedMermaidRuntime: () => mocks.cached,
+  loadMermaidRuntime: () => mocks.loadMermaidRuntime(),
+}));
+vi.mock('@/theme', () => ({
+  useThemedStyles: () => ({}),
+  useTheme: () => ({
+    mode: 'light',
+    colors: {
+      border: '#dddddd',
+      permAutoAccent: '#3b82f6',
+      surface: '#ffffff',
+      surfaceChip: '#f5f5f5',
+      surfaceElevated: '#ffffff',
+      textPrimary: '#111111',
+      textSecondary: '#555555',
+      textTertiary: '#666666',
+    },
+  }),
+}));
+
+import { MermaidDiagramWebView } from '@/session/mermaidWebView';
+import { RichContentContext } from '@/session/richContentContext';
+import { RichContentRuntime } from '@/session/richContentRuntime';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+describe('MermaidDiagramWebView runtime retry recovery', () => {
+  let root: Root;
+
+  beforeEach(() => {
+    mocks.cached = null;
+    mocks.loadMermaidRuntime.mockReset();
+    mocks.retryPress = null;
+    mocks.webViewHtml = null;
+    mocks.webViewMounts = 0;
+    root = createRoot(document.createElement('div'));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+  });
+
+  it('shows a retry button when runtime loading fails and recovers into the WebView on retry', async () => {
+    mocks.loadMermaidRuntime
+      .mockRejectedValueOnce(new Error('transient read error'))
+      .mockResolvedValueOnce('window.mermaid={initialize(){},render:async()=>({svg:"<svg/>"})};');
+
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->B', fill: true }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mocks.webViewMounts).toBe(0);
+    expect(mocks.retryPress).toBeTypeOf('function');
+
+    await act(async () => {
+      mocks.retryPress?.();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mocks.loadMermaidRuntime).toHaveBeenCalledTimes(2);
+    expect(mocks.webViewMounts).toBe(1);
+    expect(mocks.webViewHtml).toContain('window.mermaid=');
+  });
+});
+
+describe('MermaidDiagramWebView preview cache key', () => {
+  let root: Root;
+  let runtime: RichContentRuntime;
+  let setSpy: MockInstance<(key: string, value: string) => boolean>;
+
+  const previewMessageData = () => JSON.stringify({
+    type: 'mermaid-export',
+    id: 'inline-preview',
+    ok: true,
+    base64: PREVIEW_BASE64,
+    width: 120,
+    height: 90,
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.cached = MERMAID_RUNTIME_JS;
+    mocks.loadMermaidRuntime.mockReset();
+    mocks.retryPress = null;
+    mocks.webViewHtml = null;
+    mocks.webViewMounts = 0;
+    mocks.viewOnLayout = null;
+    mocks.webViewOnMessages = [];
+    mocks.previewUri = null;
+    runtime = new RichContentRuntime();
+    setSpy = vi.spyOn(runtime, 'set');
+    root = createRoot(document.createElement('div'));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  it('keeps one WebView mount and one cached preview across container width changes', async () => {
+    const previewDataUri = `data:image/png;base64,${PREVIEW_BASE64}`;
+    await act(async () => {
+      root.render(createElement(
+        RichContentContext.Provider,
+        { value: runtime },
+        createElement(MermaidDiagramWebView, {
+          source: 'flowchart LR; A-->B',
+          cachePreview: true,
+          testID: 'mermaid.cache',
+        }),
+      ));
+    });
+    expect(mocks.viewOnLayout).toBeTypeOf('function');
+    expect(mocks.webViewMounts).toBe(0);
+
+    await act(async () => {
+      mocks.viewOnLayout?.({ nativeEvent: { layout: { width: 800 } } });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(mocks.webViewMounts).toBe(1);
+
+    await act(async () => {
+      mocks.webViewOnMessages[0]?.({ nativeEvent: { data: previewMessageData() } });
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(mocks.previewUri).toBe(previewDataUri);
+    expect(mocks.webViewMounts).toBe(1);
+
+    await act(async () => {
+      mocks.viewOnLayout?.({ nativeEvent: { layout: { width: 600 } } });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    await act(async () => {
+      mocks.webViewOnMessages[1]?.({ nativeEvent: { data: previewMessageData() } });
+    });
+
+    expect(mocks.webViewMounts).toBe(1);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(mocks.previewUri).toBe(previewDataUri);
+  });
+});

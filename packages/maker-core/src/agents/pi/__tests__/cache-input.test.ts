@@ -13,8 +13,6 @@ describe('Pi accepted queue provenance', () => {
 
   it('uses accepted expanded queue text, including mixed queue priority and multiple inputs', () => {
     const h = fixture();
-    // Raw input events may be transformed/handled; only native accepted
-    // queues count. No input counter or unexpanded text is involved.
     h.tracker.observe({ type: 'input', streamingBehavior: 'steer', text: 'handled' });
     h.queues([], ['expanded template', 'second']);
     h.queues(['inserted steer'], ['expanded template', 'second']);

@@ -24,7 +24,6 @@ function modelDisplayName(
   return modelId;
 }
 
-/** Build the provider-aware recovery path for an unknown target context window. */
 export function buildModelWindowRecoveryToast(input: {
   error: unknown;
   providerId: string | null | undefined;

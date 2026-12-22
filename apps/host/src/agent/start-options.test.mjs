@@ -1,13 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：Host 交给 Maker 的 prepareStartOptions 写进创建参数的结果（Fast 策略、
- *   任务上下文预算、Pi 思考开关、价格档）和它登记的进程内状态（冻结的 provider、Fast 轴），
- *   以及账号已切换时的拒绝。
- * - 规则依据：桌面的 Maker 启动钩子（maker-host/index.ts lifecycleHooks.prepareStartOptions）对
- *   每个本机任务都做这几步；Host 之前一个都没做，Pi 价格档恒为 standard，任务预算在 Host 上丢失。
- * - 最小失败输入：不冻结 provider；不写 Fast 轴导致 Pi 价格档读不到 Fast；账号切换后照样启动。
- * - tier：unit（进程内，临时 profile 与 owner，不起子进程、不调模型）。
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -29,11 +19,8 @@ import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-ca
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
-// Account-switch fixtures need the same cleanup ownership as the initial profile.
 function temporaryProfile(t, prefix = 'cindy-host-start-options-') {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -59,9 +46,6 @@ function setup(t, ownerId, ensureProviderCatalog, refreshModels) {
   return { start, modelContext, policies, warnings };
 }
 
-// The desktop's start hook (maker-host/index.ts onBeforeStart): a local Codex session runs the
-// pending restart of the shared Codex runtime before it joins it, once per start; other engines
-// and remote sessions never do, and a failed restart fails the start as it does there.
 test('only a local Codex start runs the pending Codex runtime restart, once per start', { timeout: TEST_TIMEOUT_MS }, async t => {
   const { modelContext } = setup(t, 'owner-restart');
   const restarts = [];
@@ -87,12 +71,10 @@ test('a Codex start freezes its provider, gets the Fast policy and a price-tier 
   assert.equal(getSessionProvider('codex-task'), 'openai');
   assert.equal(policies.length, 1);
   assert.equal(opts.fastModePolicy, policies[0]);
-  // The policy resolves the frozen provider first, as on the desktop.
   assert.equal(policies[0].resolveProvider(), 'openai');
   assert.equal(getSessionFastMode('codex-task'), true);
   assert.equal(typeof opts.resolveUsagePriceVariant, 'function');
   assert.equal(opts.getPriceVariant, undefined);
-  // The reader returns what the proxy captured for this runtime, including served model, and nothing after close.
   captureUsagePricing('codex-task', 'priority', 'thread-1')({ type: 'response.completed',
     response: { model: 'gpt-5.4', usage: { input_tokens: 10, output_tokens: 2 } } });
   assert.deepEqual(opts.resolveUsagePriceVariant({ threadId: 'thread-1', inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 }),
@@ -110,11 +92,9 @@ test('a Pi start follows the session Fast axis for its price tier and restores t
   await start.prepareStartOptions('pi-task', opts);
   assert.equal(opts.thinkingEnabled, false);
   assert.equal(opts.getPriceVariant(), 'priority');
-  // A later Fast change (session-settings.mjs) moves the tier without a restart.
   setSessionFastMode('pi-task', false);
   assert.equal(opts.getPriceVariant(), 'standard');
 
-  // An explicit thinking choice is kept.
   const explicit = { agentKind: 'pi', providerId: 'fixture-provider', model: 'fixture-model', thinkingEnabled: true };
   await start.prepareStartOptions('pi-task-2', explicit);
   assert.equal(explicit.thinkingEnabled, true);
@@ -135,7 +115,6 @@ test('the saved task budget is settled against the catalog with the Host route r
   }).resolveConfiguredContextWindow(catalog, 'claude-code', route.providerId, route.model.id, 60_000);
   assert.equal(opts.contextWindowBudget, expected ?? undefined);
 
-  // Without a saved or explicit budget the field is removed, never passed unsettled.
   const plain = { agentKind: 'claude-code', providerId: route.providerId, model: route.model.id, contextWindowBudget: undefined };
   await start.prepareStartOptions('no-budget-task', plain);
   assert.equal(Object.hasOwn(plain, 'contextWindowBudget'), false);
@@ -184,14 +163,9 @@ test('a start refreshes the model lists after the catalog wait and passes the di
   await start.prepareStartOptions('plugins-task', opts);
   assert.deepEqual(order, ['catalog', 'models']);
   assert.equal(opts.vendorOptions.kept, true);
-  // The workdir's disabled plugins (none here), set for every engine as on the desktop.
   assert.deepEqual(opts.vendorOptions[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY], []);
 });
 
-/*
- * 一个运行中开过快速模式的任务被恢复时，创建参数取自任务行（input-queue.mjs storedSessionOptions，
- * 发送、恢复、续接三条路径共用）。若这条映射丢了 fastMode，Pi 的价格档会被改回 standard。
- */
 test('a task restored with Fast saved on its row starts on the priority price tier', { timeout: TEST_TIMEOUT_MS }, async t => {
   const { start } = setup(t, 'start-options-restore-fast');
   const opts = storedSessionOptions({ agentKind: 'pi', model: 'fixture-model', providerId: 'fixture-provider', fastMode: true });

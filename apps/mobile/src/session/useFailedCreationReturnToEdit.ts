@@ -5,11 +5,9 @@ import { returnNewSessionToEdit } from './returnNewSessionToEdit';
 
 type RecoveryOptions = Parameters<typeof returnNewSessionToEdit>[0];
 
-/** Share editor recovery between automatic restoration and the explicit attachment action. */
 export function useFailedCreationReturnToEdit({ task, focused, sending = false, connectionEpoch, getToken, stashDraft, beforeNavigate, onReady, onError }: {
   task: NewSessionCreationTask | null;
   focused: boolean;
-  /** A send already retaining/writing its bytes must settle before recovery reads the outbox. */
   sending?: boolean;
   connectionEpoch: number;
   getToken?: RecoveryOptions['getToken'];
@@ -59,8 +57,6 @@ export function useFailedCreationReturnToEdit({ task, focused, sending = false, 
     }).catch(error => {
       if (isCurrent()) callbacks.current.onError(error);
     });
-    // Recovery itself continues after leaving. Re-entry (or restored connection)
-    // can resume the existing recovery; ordinary store updates never retry it.
   }, [sessionId, deviceId, failed, startedAt, focused, sending]);
   useEffect(() => {
     if (!task?.enteredWithAttachments) returnToEdit();

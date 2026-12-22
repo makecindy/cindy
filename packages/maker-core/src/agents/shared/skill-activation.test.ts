@@ -17,8 +17,6 @@ function skill(name: string, scope = 'global'): AgentCustomization {
 }
 
 describe('Cindy-only Skill activation', () => {
-  // #7903: async dispatch must compare the same alias and removed-path identities
-  // as the synchronous startup snapshot. Unit tier, local temporary paths only.
   it('matches the disabled snapshot for an alias and a missing skill entry', async () => {
     const source = skill('async-identity');
     const alias = path.join(root, 'async-alias');

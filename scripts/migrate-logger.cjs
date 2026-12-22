@@ -1,18 +1,3 @@
-/**
- * One-shot migration: rewrites console.log/info/warn/error/debug/trace in
- * apps/desktop/src/main → log.info/warn/error/debug/trace via the new
- * createLogger() module. Idempotent — safe to run twice.
- *
- * Run from repo root:
- *   node scripts/migrate-logger.cjs
- *
- * Skips:
- *   - __tests__/**       (tests keep using console for dev convenience)
- *   - third_party/**     (vendored, has its own logger conventions)
- *   - logger.ts          (the new logger itself)
- *   - *.d.ts
- */
-
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -65,9 +50,6 @@ function migrate(filePath) {
   const original = fs.readFileSync(filePath, 'utf-8');
   let src = original;
 
-  // Replace console.X( → log.Y( only when preceded by whitespace, ;, {, (
-  // or comma — guards against matches inside string literals (lead is then
-  // a quote or backtick, which we don't include).
   const callRx = /(^|[\s;{(,])console\.(log|info|warn|error|debug|trace)\(/g;
   let count = 0;
   src = src.replace(callRx, (_match, lead, fn) => {
@@ -77,7 +59,6 @@ function migrate(filePath) {
 
   if (count === 0) return { changed: false, count: 0 };
 
-  // Inject the import + log instance if missing.
   const importPath = relImportPath(filePath);
   const scope = scopeFromPath(filePath);
 
@@ -86,7 +67,6 @@ function migrate(filePath) {
   const hasInstance = /\bconst\s+log\s*=\s*createLogger\b/.test(src);
 
   if (!hasImport || !hasInstance) {
-    // Find the position after the last top-level import statement.
     const importRx = /^import\s[^\n]+;\s*$/gm;
     let lastImportEnd = 0;
     let m;

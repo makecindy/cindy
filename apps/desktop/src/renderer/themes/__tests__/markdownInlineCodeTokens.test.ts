@@ -1,30 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-// import 触发整表注册。
 import '../colors';
 import { builtinThemes } from '../registry';
 import { exportThemeColors } from '../theme-service';
 
-/**
- * markdown 行内 code 底色守卫(桌面 = GitHub 形态:半透明淡底 + 6px 圆角)。
- *
- * 这个 token 有两条容易被"顺手"破掉的性质,都不体现在类型上:
- *
- * 1. **必须半透明。** 实色底一定会在某个容器底色上撞色隐形 —— 移动端就撞过:行内
- *    code 底与消息卡片底逐字节相同,1.00:1,只剩圆角脏边。半透明的相对对比与容器
- *    无关,所以这条是形态成立的前提,不是风格偏好。
- *
- * 2. **不得与 --msg-code-inline-bg 同值。** 那个 token(名字有历史包袱)是实色 chip /
- *    hover 底,被可点的 FileTargetChip 与十余处 hover:bg- 复用。两者一旦合并,「有
- *    底色 = 可点路径」这个信号就和普通行内 code 撞车 —— 正是 #897 里「链接附件看不
- *    出可点」的同一类问题。
- *
- * 移动端刻意是另一套形态(零底色 + 文字压暗,见 mobile 的 chatInlineCodeText):那边
- * 聊天流走 RN 嵌套 Text,不认 borderRadius,淡底只能是直角方块。两端不同是结论,
- * 不是漏改 —— 所以这里不做跨端一致性断言。
- */
-
-/** 顺着 var(--x) 引用链解析到具体值。 */
 function resolveToken(
   exported: Record<string, string | undefined>,
   id: string,

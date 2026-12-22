@@ -1139,7 +1139,6 @@ describe('Responses → Anthropic request translation', () => {
     });
     expect(((largeBlock.source as Record<string, unknown>).data as string)).toHaveLength(largePayload.length);
 
-    // Previously O(2^n) ReDoS due to `(?:;[^,]*)*` backtracking on malformed headers
     const adversarial = `data:image/png${';a=1'.repeat(40)},AAAA`;
     const startedAt = Date.now();
     expect(() => translateResponsesRequest({
@@ -1151,7 +1150,6 @@ describe('Responses → Anthropic request translation', () => {
     })).toThrow();
     expect(Date.now() - startedAt).toBeLessThan(1_000);
 
-    // Valid header with multiple parameters still extracts the primary media type
     const multiParam = translateResponsesRequest({
       model: 'claude',
       input: [{

@@ -12,8 +12,13 @@ import {
   extractArchive,
   flattenExtractedDir,
   hasPiThemeAssets,
+  prepareExtractedPiDist,
+  requiredDirDistFiles,
   readCachedAssetDigest,
+  resolveTarExecutable,
 } from '../../tools/pi/update.mjs';
+import { isValidDirDist } from '../ensure-agent-binaries.mjs';
+import { verifyDirDistManifest, writeDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-layout-'));
@@ -41,8 +46,26 @@ test('Pi updater still flattens the nested Unix release layout', (t) => {
   assert.ok(fs.statSync(path.join(dir, 'theme')).isDirectory());
 });
 
-test('Pi updater supplies fallback themes when an archive omits them', () => {
+test('Pi requires Photon beside the executable even when the directory matches its manifest', (t) => {
   const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, 'pi.exe');
+  fs.writeFileSync(exe, Buffer.alloc(4096));
+  ensurePiThemeAssets(dir);
+  writeDirDistManifest(dir);
+  assert.equal(verifyDirDistManifest(dir), true);
+  assert.equal(isValidDirDist(dir, exe, requiredDirDistFiles), false);
+  assert.throws(() => prepareExtractedPiDist(dir, 'pi.exe'), /missing required file: .*photon_rs_bg\.wasm/);
+
+  fs.writeFileSync(path.join(dir, 'photon_rs_bg.wasm'), Buffer.from('0061736d01000000', 'hex'));
+  prepareExtractedPiDist(dir, 'pi.exe');
+  writeDirDistManifest(dir);
+  assert.equal(isValidDirDist(dir, exe, requiredDirDistFiles), true);
+});
+
+test('Pi updater supplies fallback themes when an archive omits them', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   assert.equal(hasPiThemeAssets(dir), false);
   ensurePiThemeAssets(dir);
   assert.equal(hasPiThemeAssets(dir), true);
@@ -74,25 +97,65 @@ test('Pi updater extracts tar.gz archives streamed to the system tar', async (t)
   assert.equal(fs.readFileSync(path.join(outputDir, 'pi', 'pi'), 'utf8'), 'pi-fixture');
 });
 
+test('resolveTarExecutable prefers System32 tar.exe on win32 and falls back cleanly', () => {
+  assert.equal(
+    resolveTarExecutable('win32', {}, (candidate) => candidate === 'C:\\Windows\\System32\\tar.exe'),
+    'C:\\Windows\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveTarExecutable(
+      'win32',
+      { SystemRoot: 'D:\\WINNT' },
+      (candidate) => candidate === 'D:\\WINNT\\System32\\tar.exe',
+    ),
+    'D:\\WINNT\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveTarExecutable(
+      'win32',
+      { SYSTEMROOT: 'E:\\Windows' },
+      (candidate) => candidate === 'E:\\Windows\\System32\\tar.exe',
+    ),
+    'E:\\Windows\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveTarExecutable('win32', { SystemRoot: 'C:\\Windows' }, () => false),
+    'tar',
+  );
+  assert.equal(resolveTarExecutable('darwin', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+  assert.equal(resolveTarExecutable('linux', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+});
+
 test('Pi updater extracts Windows ZIP archives without dropping the first entry', async (t) => {
   if (process.platform !== 'win32') return t.skip('Windows tar ZIP behavior');
   const root = tempDir();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const inputDir = path.join(root, 'input');
   const outputDir = path.join(root, 'output');
-  fs.mkdirSync(inputDir);
+  fs.mkdirSync(path.join(inputDir, 'theme'), { recursive: true });
   fs.mkdirSync(outputDir);
   fs.writeFileSync(path.join(inputDir, 'pi.exe'), 'pi-fixture');
+  fs.writeFileSync(path.join(inputDir, 'theme', 'dark.json'), '{"name":"dark"}');
 
-  const created = spawnSync('tar', ['-a', '-cf', 'fixture.zip', '-C', 'input', 'pi.exe'], {
-    cwd: root,
-    encoding: 'utf8',
-  });
+  const created = spawnSync(
+    resolveTarExecutable(),
+    ['-a', '-cf', 'fixture.zip', '-C', 'input', 'pi.exe', 'theme'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+    },
+  );
   assert.equal(created.status, 0, created.stderr || created.error?.message);
+  const zipPath = path.join(root, 'fixture.zip');
+  assert.deepEqual(fs.readFileSync(zipPath).subarray(0, 4), Buffer.from([0x50, 0x4b, 0x03, 0x04]));
 
-  await extractArchive(path.join(root, 'fixture.zip'), outputDir);
+  await extractArchive(zipPath, outputDir);
 
   assert.equal(fs.readFileSync(path.join(outputDir, 'pi.exe'), 'utf8'), 'pi-fixture');
+  assert.equal(
+    fs.readFileSync(path.join(outputDir, 'theme', 'dark.json'), 'utf8'),
+    '{"name":"dark"}',
+  );
 });
 
 test('Pi updater rejects unreadable archives through the returned promise', async (t) => {
@@ -112,7 +175,6 @@ test('Pi updater rejects corrupt streamed archives', async (t) => {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const archive = path.join(root, 'corrupt.tar.gz');
   const outputDir = path.join(root, 'output');
-  // Keep the source multi-chunk so the pipeline also covers tar closing before all input is written.
   fs.writeFileSync(archive, Buffer.alloc(4 * 1024 * 1024, 0x61));
   fs.mkdirSync(outputDir);
 
@@ -137,15 +199,12 @@ test('Pi updater re-verifies same-tag asset digest so a swapped upstream asset i
   const digest = 'c'.repeat(64);
   fs.writeFileSync(path.join(dir, '.asset-digest.bin'), `sha256:${digest}\n`);
 
-  // 读回归一化(容忍 sha256: 前缀 / 大小写 / 结尾换行)。
   assert.equal(readCachedAssetDigest(dir), digest);
-  assert.equal(readCachedAssetDigest(tempDir()), null); // 无标记(旧缓存)→ null
+  assert.equal(readCachedAssetDigest(tempDir()), null);
 
   const asset = { digest: `sha256:${digest}` };
   assert.equal(assetDigestMatchesUpstream(readCachedAssetDigest(dir), asset), true);
-  // 同 tag 资产被替换:上游 digest 变 → 不匹配,快速路径/跳过分支据此重下。
   assert.equal(assetDigestMatchesUpstream(readCachedAssetDigest(dir), { digest: `sha256:${'d'.repeat(64)}` }), false);
-  // 缓存无标记 或 上游无 digest → 一律 false(fail-closed,重下核验)。
   assert.equal(assetDigestMatchesUpstream(null, asset), false);
   assert.equal(assetDigestMatchesUpstream(digest, { digest: undefined }), false);
 });

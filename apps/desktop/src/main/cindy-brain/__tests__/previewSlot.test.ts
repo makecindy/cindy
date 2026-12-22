@@ -1,5 +1,3 @@
-/** previewSlot.test — 面板预览槽(preview)的假 deps 单测。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -85,18 +83,34 @@ describe('previewSlot · 资格审与 URL 守门', () => {
 });
 
 describe('previewSlot · 落点会话与广播', () => {
-  // unit：已有广播测试未覆盖可选复用。最小输入为合法 URL 加 reuseExisting，验证仅透传选项，回执保持原样。
-  it('forwards opt-in reuse through the authorized preview push and keeps the original receipt', () => {
+  it('forwards opt-in reuse, slot and reload through the authorized preview push and validates shape', () => {
     const { slot, pushes } = makeSlot();
     const url = 'https://a.example.dev/build/1';
-    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: true })).toEqual({ ok: true });
-    expect(pushes[0]).toMatchObject({ ghostId: 'preview-ghost', url, reuseExisting: true });
-    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: false })).toEqual({ ok: true });
+    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: true, slot: 'studio', reload: true })).toEqual({ ok: true });
+    expect(pushes[0]).toMatchObject({ ghostId: 'preview-ghost', url, reuseExisting: true, slot: 'studio', reload: true });
+    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: false, reload: false })).toEqual({ ok: true });
     expect(pushes[1]).not.toHaveProperty('reuseExisting');
+    expect(pushes[1]).not.toHaveProperty('slot');
+    expect(pushes[1]).not.toHaveProperty('reload');
     expect(slot.handleRequest('preview-ghost', { url, reuseExisting: 'true' })).toMatchObject({
       ok: false, errorCode: 'INVALID_REQUEST',
     });
+    expect(slot.handleRequest('preview-ghost', { url, slot: 'bad slot!' })).toMatchObject({
+      ok: false, errorCode: 'INVALID_REQUEST',
+    });
+    expect(slot.handleRequest('preview-ghost', { url, reload: 'yes' })).toMatchObject({
+      ok: false, errorCode: 'INVALID_REQUEST',
+    });
     expect(pushes).toHaveLength(2);
+  });
+
+  it('accepts underscore and long session ids up to 128 characters', () => {
+    const { slot, pushes } = makeSlot();
+    const sessionId = 'feishu_cli_aae4722842785d27_g-oc_a2a01ae2049917a984851cab73213b88-omt_19e7233cc14f5ce0';
+    expect(
+      slot.handleRequest('preview-ghost', { url: 'https://a.example.dev/build/1', sessionId }),
+    ).toEqual({ ok: true });
+    expect(pushes[0]).toMatchObject({ sessionId });
   });
 
   it('显式 sessionId 优先;缺省落台前会话;身份三件套由主机填', () => {

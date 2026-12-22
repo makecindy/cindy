@@ -1,8 +1,10 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import {
   useEffect,
+  useId,
   useMemo,
   useState,
   type Dispatch,
@@ -19,7 +21,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { Select, type SelectProps } from '@/components/ui/select';
-import { SETTINGS_ROW_LABEL_CLASS, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SETTINGS_ROW_LABEL_CLASS, SettingsBlock, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useCodexMicroGuard } from '@/hooks/useCodexMicroGuard';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
@@ -145,7 +147,6 @@ export function WorkLouderCodexEntry({
 }: WorkLouderCodexEntryProps) {
   const { t } = useTranslation();
   const enabled = state?.settings.deviceEnabled ?? false;
-  // 单独出现时自成一张卡片；配件列表里由外层卡片包住
   const row = (
     <SettingsRow
       onClick={onOpen}
@@ -212,6 +213,7 @@ export function WorkLouderCodexSettings({
     recover: recoverGuard,
   } = useCodexMicroGuard();
   const { skills, bootstrapped, refresh: refreshSkills } = useSkillhub();
+  const brightnessHintId = useId();
   const [brightnessDraft, setBrightnessDraft] = useState(100);
   const [editingSlot, setEditingSlot] = useState<
     WorkLouderCodexCommandSlot | WorkLouderCreatorProgrammableKey | null
@@ -285,11 +287,6 @@ export function WorkLouderCodexSettings({
     }
   };
 
-  /**
-   * Every part of the board is configured by clicking it. A command key opens
-   * the keycap library; the other parts open a small editor of their own. That
-   * is why the panel below carries no per-key rows.
-   */
   const setCreatorTaskKey = (key: WorkLouderCreatorProgrammableKey, isTask: boolean): void => {
     patchLayout((layout) => {
       const selected = new Set(normalizeWorkLouderCreatorTaskKeys(layout.taskKeys));
@@ -372,8 +369,6 @@ export function WorkLouderCodexSettings({
       setKeycapQuery('');
       return;
     }
-    // A task key is only its own thing under "custom"; otherwise all six follow
-    // the shared rule and there is nothing per-key to edit.
     if (key.startsWith('AG') && settings.agentSource !== 'custom') return;
     setEditingPart(key);
   };
@@ -649,8 +644,6 @@ export function WorkLouderCodexSettings({
             </div>
           </SettingsCard>
 
-          {/* Task keys follow one shared assignment rule. Picking "custom" is what
-              makes them individually clickable. */}
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.agentKeys.title')}>
             <SettingsCard>
               <SettingsRow
@@ -765,7 +758,6 @@ export function WorkLouderCodexSettings({
             </div>
           </WorkLouderCodexKeycapPicker>
 
-          {/* Task keys follow the shared order; custom source is the only per-key task pick. */}
           <WorkLouderCodexPartEditor
             open={Boolean(
               editingPart &&
@@ -989,29 +981,27 @@ export function WorkLouderCodexSettings({
 
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.lighting.title')}>
             <SettingsCard>
-              <SettingsRow
-                wrap
-                title={t('settings.shortcuts.workLouderCodex.lighting.brightness.label')}
-                hint={t('settings.shortcuts.workLouderCodex.lighting.brightness.description')}
-                trailing={
-                  <div className="flex min-w-[220px] items-center gap-3">
-                    <Slider
-                      min={0}
-                      max={100}
-                      step={10}
-                      value={[brightnessDraft]}
-                      disabled={!state || saving}
-                      onValueChange={([brightness]) => setBrightnessDraft(brightness)}
-                      onValueCommit={commitBrightness}
-                      className="flex-1"
-                      aria-label={t('settings.shortcuts.workLouderCodex.lighting.brightness.aria')}
-                    />
-                    <span className="w-10 text-right text-12 tabular-nums text-[var(--text-secondary)]">
-                      {brightnessDraft}%
-                    </span>
-                  </div>
-                }
-              />
+              <SettingsBlock>
+                <TrackbarRow
+                  label={t('settings.shortcuts.workLouderCodex.lighting.brightness.label')}
+                  description={t('settings.shortcuts.workLouderCodex.lighting.brightness.description')}
+                  descriptionId={brightnessHintId}
+                  value={`${brightnessDraft}%`}
+                >
+                  <Slider
+                    data-settings-search-action="Adjust device lighting brightness"
+                    min={0}
+                    max={100}
+                    step={10}
+                    value={[brightnessDraft]}
+                    disabled={!state || saving}
+                    onValueChange={([brightness]) => setBrightnessDraft(brightness)}
+                    onValueCommit={commitBrightness}
+                    aria-label={t('settings.shortcuts.workLouderCodex.lighting.brightness.aria')}
+                    aria-describedby={brightnessHintId}
+                  />
+                </TrackbarRow>
+              </SettingsBlock>
               <SettingsRow
                 wrap
                 title={t('settings.shortcuts.workLouderCodex.lighting.autoDim.label')}
@@ -1035,7 +1025,6 @@ export function WorkLouderCodexSettings({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Both keyboards share the same Codex service and machine-local guard. */}
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.codexGuard.title')}>
             <SettingsCard>
               <SettingsRow
@@ -1176,7 +1165,6 @@ function ActionSelect({
   emptyLabel: string;
   allowTasks?: boolean;
   allowKeycaps?: boolean;
-  /** Only physical keys can hold-to-talk; stick, encoder, and task editors omit it. */
   allowVoice?: boolean;
   onChange(action: WorkLouderCodexAction | null): void;
   className?: string;
@@ -1186,7 +1174,6 @@ function ActionSelect({
     {
       options: [
         { value: 'none', label: emptyLabel },
-        // Hold-to-talk voice on a physical key — how blank-cap boards bind it.
         ...(allowVoice
           ? [{ value: 'voice', label: t('settings.shortcuts.workLouderCodex.actions.voice') }]
           : []),
@@ -1322,27 +1309,15 @@ function ConnectionStatus({
   );
 }
 
-/**
- * Icon for the Codex Micro entry row: the device's own silhouette rather than a
- * generic keyboard. Round controls in the top corners, six task keys, a row of
- * command keys, and the double-width microphone — the same shape as the board
- * on the detail page, reduced to what still reads at 20px.
- *
- * Drawn as SVG so the 4.5-unit keys stay crisp, and in `currentColor` so it
- * picks up the chip's text colour in both themes.
- */
 function CodexMicroGlyph() {
-  // Four columns of 4.5 with 1 between them, inset half a unit.
   const track = [0.5, 6, 11.5, 17];
   return (
     <svg width={20} height={20} viewBox="0 0 22 22" fill="none" aria-hidden="true">
-      {/* Row 1 — encoder, two task keys, analog stick. */}
       <circle cx={2.75} cy={2.75} r={2.25} fill="currentColor" opacity={0.55} />
       <rect x={6} y={0.5} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.95} />
       <rect x={11.5} y={0.5} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.95} />
       <circle cx={19.25} cy={2.75} r={2.25} fill="currentColor" opacity={0.55} />
 
-      {/* Row 2 — the remaining four task keys, the brightest caps on the board. */}
       {track.map((x) => (
         <rect
           key={`task-${x}`}
@@ -1356,7 +1331,6 @@ function CodexMicroGlyph() {
         />
       ))}
 
-      {/* Row 3 — the four command keys. */}
       {track.map((x) => (
         <rect
           key={`command-${x}`}
@@ -1370,7 +1344,6 @@ function CodexMicroGlyph() {
         />
       ))}
 
-      {/* Row 4 — status lights, the double-width microphone key, Codex. */}
       <circle cx={2.75} cy={19.25} r={1} fill="currentColor" opacity={0.45} />
       <rect x={6} y={17} width={10} height={4.5} rx={1} fill="currentColor" opacity={0.45} />
       <rect x={17} y={17} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.45} />
@@ -1428,10 +1401,6 @@ function workLouderCodexSettingsMatchRestoreDefaults(
   );
 }
 
-/**
- * Human-readable name for whatever a key is bound to, for the hover tooltip.
- * Returns null when the binding has no name worth showing on its own.
- */
 function actionLabel(
   action: WorkLouderCodexAction | null,
   t?: ReturnType<typeof useTranslation>['t'],

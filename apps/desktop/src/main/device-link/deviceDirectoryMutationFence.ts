@@ -1,13 +1,3 @@
-/**
- * Electron-agnostic fence tracking in-flight device management mutations
- * (`PATCH` / `DELETE /api/device-link/devices/:id`) and per-device legacy
- * custom-name backfills.
- *
- * Background backfills capture the generation before reading the hybrid
- * directory and abort if a local rename/delete starts before the backfill
- * sends; explicit mutations also await any backfill already in flight for
- * the same device so the user's write is guaranteed to land last.
- */
 let mutationSequence = 0;
 const activeMutations = new Map<string, number>();
 const inflightBackfills = new Map<string, Promise<void>>();
@@ -27,8 +17,6 @@ export function beginDeviceDirectoryMutation(deviceId: string): () => void {
   return () => {
     if (released) return;
     released = true;
-    // Advance on completion too so directory reads started *during* a dual-write
-    // cannot backfill a torn V1/V2 snapshot after the mutation finishes.
     mutationSequence += 1;
     const count = (activeMutations.get(deviceId) ?? 1) - 1;
     if (count <= 0) activeMutations.delete(deviceId);

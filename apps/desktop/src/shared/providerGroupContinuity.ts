@@ -1,4 +1,3 @@
-/** Optional Desktop-only group routing context. This never authorizes a cross-account guest. */
 import { isScopedPeer } from '@cindy/device-link';
 
 export const GROUP_CONTINUITY_MS = 30 * 60_000;

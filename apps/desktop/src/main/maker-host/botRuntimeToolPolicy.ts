@@ -7,13 +7,32 @@ import type { BotProfileRuntimeSnapshot } from '../maker-ipc/botProfileRuntime.j
 export function applyBotRuntimeToolPolicy(opts: CreateSessionOptions, snapshot: BotProfileRuntimeSnapshot | null,
   disabledPlugins: string[], mcpProviders: readonly { name: string }[]) {
   const profile = opts.botRuntimeProfile;
+  const orcaRole = opts.vendorOptions?.orcaRole;
+  const isOrcaSession = orcaRole === 'lead' || orcaRole === 'worker';
+  const mergedDisabled = [...new Set([...disabledPlugins, ...(snapshot?.disabledToolsets ?? [])])];
+  const effectiveDisabled = isOrcaSession
+    ? mergedDisabled.filter((id) => id !== 'collab')
+    : mergedDisabled;
+  const allowedMcpNames = snapshot && !profile?.projectContext
+    ? mcpProviders.filter(provider => {
+        if (orcaRole === 'lead' && provider.name === 'cindy_orca') return true;
+        if (orcaRole === 'worker' && (provider.name === 'orca_worker_bridge' || provider.name === 'cindy_orca')) return true;
+        return isBotMcpServerAllowed(profile?.mcpPolicy, provider.name);
+      }).map(provider => provider.name)
+    : undefined;
+  const allowedBuiltinPlugins = snapshot && !profile?.projectContext
+    ? [...new Set([
+        ...resolveBotAllowedBuiltinPluginIds(profile?.toolsetPolicy.catalog ?? [],
+          profile?.toolsetPolicy.configured ?? []),
+        ...(isOrcaSession ? ['collab'] : []),
+      ])]
+    : undefined;
   opts.vendorOptions = {
     ...opts.vendorOptions,
-    [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: [...new Set([...disabledPlugins, ...(snapshot?.disabledToolsets ?? [])])],
+    [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: effectiveDisabled,
     ...(snapshot && !profile?.projectContext ? {
-      [RUNTIME_MCP_NAMES_KEY]: mcpProviders.filter(provider => isBotMcpServerAllowed(profile?.mcpPolicy, provider.name)).map(provider => provider.name),
-      [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: [...resolveBotAllowedBuiltinPluginIds(profile?.toolsetPolicy.catalog ?? [],
-        profile?.toolsetPolicy.configured ?? [])],
+      [RUNTIME_MCP_NAMES_KEY]: allowedMcpNames,
+      [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: allowedBuiltinPlugins,
     } : {}),
   };
 }

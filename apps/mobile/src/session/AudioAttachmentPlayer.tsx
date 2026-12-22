@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -19,6 +19,7 @@ import { AudioPlayerToolbar } from './AudioPlayerToolbar';
 import { AudioPlayerScrubber } from './AudioPlayerScrubber';
 import { RemoteMediaPlayerWebView, type AudioPlaybackControls } from './mediaPlayerWebView';
 import { AUDIO_PLAYBACK_RATES, type MobileMediaPlayerStatus } from './mediaPlayerWebViewHtml';
+import { SEEK_PREVIEW_TIMEOUT_MS, settleSeekPreview } from './mediaPlayerSeekPreview';
 
 const SKIP_SECONDS = 10;
 
@@ -26,12 +27,14 @@ export function AudioAttachmentPlayer({
   name,
   source,
   readFailed,
+  failureText,
   onStatusChange,
   onRetry,
 }: {
   name: string;
   source: { url: string; mimeType?: string } | null;
   readFailed: boolean;
+  failureText?: string;
   onStatusChange(status: MobileMediaPlayerStatus): void;
   onRetry(): void;
 }) {
@@ -41,15 +44,29 @@ export function AudioAttachmentPlayer({
   const controls = useRef<AudioPlaybackControls>(null);
   const [status, setStatus] = useState<MobileMediaPlayerStatus | null>(null);
   const [dragTime, setDragTime] = useState<number | null>(null);
+  const [pendingSeek, setPendingSeek] = useState<{ target: number; sentAt: number } | null>(null);
   const failed = readFailed || status?.state === 'error';
   const playing = status?.state === 'playing' || (status?.state === 'waiting' && status.paused === false);
-  // iOS can stop preloading at metadata until the user requests play.
   const loading = !status || (status.state === 'waiting' && !playing && !status.canStart);
   const duration = status?.duration ?? 0;
   const canSeek = !failed && status?.canSeek === true && duration > 0;
   const clampTime = (seconds: number) => Math.max(0, Math.min(seconds, duration));
   const currentTime = status?.currentTime ?? 0;
-  const time = duration > 0 ? clampTime((canSeek ? dragTime : null) ?? currentTime) : currentTime;
+  const time = duration > 0 ? clampTime((canSeek ? dragTime : null) ?? pendingSeek?.target ?? currentTime) : currentTime;
+  const seekTo = (target: number) => {
+    const clamped = clampTime(target);
+    setPendingSeek({ target: clamped, sentAt: Date.now() });
+    controls.current?.seek(clamped);
+  };
+  const skipBy = (seconds: number) => {
+    if (pendingSeek) setPendingSeek(null);
+    controls.current?.skip(seconds);
+  };
+  useEffect(() => {
+    if (!pendingSeek) return;
+    const timer = setTimeout(() => setPendingSeek(null), SEEK_PREVIEW_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [pendingSeek]);
   const elapsed = formatAudioTime(time);
   const total = duration > 0 ? formatAudioTime(duration) : '––:––';
   const progressLabel = t('message.attachmentPreview.audioProgress');
@@ -89,7 +106,7 @@ export function AudioAttachmentPlayer({
           {failed ? (
             <View style={styles.failure}>
               <Text accessibilityLiveRegion="polite" style={styles.status}>
-                {readFailed ? t('files.preview.readFailed')
+                {readFailed ? (failureText ?? t('files.preview.readFailed'))
                   : t('message.renderer.mediaError', { label: audioLabel, error: '' })}
               </Text>
               <Pressable
@@ -111,7 +128,7 @@ export function AudioAttachmentPlayer({
                   label={progressLabel}
                   valueText={progressValue}
                   onPreview={setDragTime}
-                  onSeek={(target) => controls.current?.seek(clampTime(target))}
+                  onSeek={seekTo}
                 />
                 <View style={styles.times}>
                   <Text testID="message.audioElapsed" style={styles.time}>{elapsed}</Text>
@@ -120,7 +137,7 @@ export function AudioAttachmentPlayer({
               </View>
               <View style={styles.primaryControls}>
                 <SkipButton direction="back" disabled={!canSeek}
-                  onPress={() => controls.current?.skip(-SKIP_SECONDS)} />
+                  onPress={() => skipBy(-SKIP_SECONDS)} />
                 <AudioPlayerButton
                   label={t(loading ? 'message.renderer.loading' :
                     playing ? 'message.attachmentPreview.pauseAudio' : 'message.renderer.playAudio')}
@@ -137,7 +154,7 @@ export function AudioAttachmentPlayer({
                         style={playing ? undefined : styles.playGlyph} />}
                 </AudioPlayerButton>
                 <SkipButton direction="forward" disabled={!canSeek}
-                  onPress={() => controls.current?.skip(SKIP_SECONDS)} />
+                  onPress={() => skipBy(SKIP_SECONDS)} />
               </View>
               {status?.state === 'waiting' && playing ? (
                 <Text accessibilityLiveRegion="polite" style={styles.status}>
@@ -193,6 +210,9 @@ export function AudioAttachmentPlayer({
                 onStatusChange={(next) => {
                   setStatus((previous) => previous?.state === 'error' ? previous : next);
                   if (!next.canSeek) setDragTime(null);
+                  if (pendingSeek && (!next.canSeek || settleSeekPreview(pendingSeek.target, next, pendingSeek.sentAt))) {
+                    setPendingSeek(null);
+                  }
                   onStatusChange(next);
                 }}
               />

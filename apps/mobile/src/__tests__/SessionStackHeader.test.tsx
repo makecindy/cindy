@@ -3,15 +3,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-// Unit regression for the 2026-11-12 StackToolbarHeader update-depth crash.
-// Production headers run against a navigator boundary that registers options in
-// layout effects, renders them outside the page, and rerenders the page on changes.
-// The old option-identity test did not exercise that feedback or press buttons.
-// Minimal failure: mounting a header in a stateful route with inline callbacks.
-// This file separately covers real state/visibility changes and task-switch presses.
-// SwiftUI/RN primitives are DOM adapters; the iOS title/actions implementation is real.
-// Standalone vitest run: 0.875s on 2026-11-12 (6 cases, no real waits/network).
-const h = vi.hoisted(() => ({ registrations: 0, dark: false, language: 'en', barEdge: 'top',
+const h = vi.hoisted(() => ({ registrations: 0, dark: false, language: 'en', barEdge: 'right',
   nativePresses: new Map<string, () => void>(),
 }));
 type Options = { left?: ReactNode; right?: ReactNode; headerTitle?: (() => ReactNode) | string; headerTintColor?: string };
@@ -27,7 +19,7 @@ function Toolbar({ children, placement }: { children?: ReactNode; placement: str
 }
 function Button({ accessibilityLabel, onPress, disabled, icon }: any) {
   h.nativePresses.set(accessibilityLabel, onPress);
-  return <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress} data-icon={typeof icon === 'string' ? icon : undefined} />;
+  return <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress} data-icon={typeof icon === 'string' ? icon : undefined} data-native-item={icon != null || undefined} />;
 }
 function Box({ children, testID, style }: any) { return <div data-testid={testID} style={style}>{children}</div>; }
 vi.mock('expo-router', () => ({ Stack: {
@@ -38,7 +30,7 @@ vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, View: Box, StyleSheet:
   Pressable: ({ children, onPress, disabled, testID }: any) => <div data-testid={testID} onClick={disabled ? undefined : onPress}>{children}</div>,
 }));
 vi.mock('lucide-react-native', () => ({ Menu: () => null, Folder: () => null, Monitor: () => null,
-  Smartphone: () => null, Pin: () => <span data-testid="pin" />,
+  Smartphone: () => null, Gamepad2: () => null, Timer: () => <span data-testid="timer" />,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => `${h.language}:${key}` }) }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'),
@@ -57,14 +49,20 @@ vi.mock('@/platform/chrome/NativeChromeBackButton.ios', () => ({ NativeChromeBac
   <Button accessibilityLabel={label} onPress={onPress} /> }));
 vi.mock('@expo/ui', () => ({ Host: Box }));
 vi.mock('@expo/ui/swift-ui', () => ({
-  HStack: Box, VStack: Box, RNHostView: Box, Mask: Object.assign(Box, { Content: Box }), Rectangle: () => null,
+  HStack: Box, VStack: ({ modifiers, children, testID }: any) => {
+    if (!modifiers?.some((m: any) => m.accessibilityAddTraits)) return <div>{children}</div>;
+    const read = (name: string) => modifiers.find((m: any) => m[name])?.[name];
+    h.nativePresses.set(read('accessibilityLabel'), read('onTapGesture'));
+    return <button data-testid={testID} aria-label={read('accessibilityLabel')} disabled={read('disabled')}
+      onClick={read('onTapGesture')} onContextMenu={read('onLongPressGesture')}>{children}</button>;
+  }, RNHostView: Box, Mask: Object.assign(Box, { Content: Box }), Rectangle: () => null,
   Button: ({ onPress, modifiers, label, children }: any) => <button onClick={onPress}
     aria-label={modifiers.find((m: any) => m.accessibilityLabel)?.accessibilityLabel ?? label}
     title={modifiers.find((m: any) => m.accessibilityHint)?.accessibilityHint}
     disabled={modifiers.some((m: any) => m.disabled)}>{children}</button>,
 }));
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({
-  ...Object.fromEntries(['accessibilityHint', 'accessibilityElement', 'accessibilityLabel', 'background',
+  ...Object.fromEntries(['accessibilityAddTraits', 'onTapGesture', 'onLongPressGesture', 'accessibilityHint', 'accessibilityElement', 'accessibilityLabel', 'background',
     'buttonStyle', 'contentShape', 'disabled', 'frame', 'foregroundStyle', 'labelStyle'].map(name => [name, (value: unknown) => ({ [name]: value })])),
   shapes: { rectangle: () => ({}) },
 }));
@@ -88,7 +86,7 @@ function Navigator({ page }: { page: () => ReactNode }) {
     </div>)}</nav>
   </Registry.Provider>;
 }
-beforeEach(() => { h.registrations = 0; h.dark = false; h.language = 'en'; h.barEdge = 'top'; h.nativePresses.clear(); });
+beforeEach(() => { h.registrations = 0; h.dark = false; h.language = 'en'; h.barEdge = 'right'; h.nativePresses.clear(); });
 afterEach(cleanup);
 const names = {
   desktop: 'en:remoteDesktop.title', files: 'en:session.presentation.overview.actions.files.a11y',
@@ -96,33 +94,37 @@ const names = {
 };
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 function setup(horizontal: boolean) {
-  let task = 'A';
+  h.barEdge = horizontal ? 'none' : 'right';
+  let task = 'A', plugin = false;
   let available = true, detailsOnly = false, filesDisabled = false, live = false, list = true, portrait = false;
-  let title = 'Task', notice: string | null = null, tag = 'Tag', pinned = false, syncing = false, rename = true;
+  let title = 'Task', notice: string | null = null, tag = 'Tag', automation = false, syncing = false, rename = true;
   const actions: string[] = [];
   const page = () => {
-    // Capture the task like the actual route callbacks: the registered buttons
-    // must call this render's task even when their visual configuration is equal.
     const current = task;
     const action = (name: string) => () => { actions.push(`${current}:${name}`); };
-    const props = { available, detailsOnly, filesDisabled,
-      screen: live ? { label: 'Live screen', onPress: action('live') } : undefined,
-      onFiles: action('files'), onDetails: action('details'), onDesktop: action('desktop') };
+    const props = { available, detailsOnly, onDetails: action('details'), shortcuts: [
+      plugin ? { id: 'play', label: 'Play', icon: 'gamepad' as const, onPress: action('play') }
+        : { id: 'desktop', label: h.language + ':remoteDesktop.title', icon: 'desktop' as const, onPress: action('desktop') },
+      live ? { id: 'live', label: 'Live screen', icon: 'screen' as const, onPress: action('live') }
+        : { id: 'files', label: h.language + ':session.presentation.overview.actions.files.a11y',
+          icon: 'files' as const, disabled: filesDisabled, onPress: action('files') },
+    ] };
     return horizontal ? <SessionStackHeader listOnly={portrait && list} {...props} titleMaxWidth={240} title={title}
       tags={[{ id: 'tag', name: tag, color: 'red', favoriteOrder: null, revision: 1 }]}
-      notice={notice} pinned={pinned} syncing={syncing} syncingImmediately={false}
+      automation={automation ? { label: 'Automations', onPress: action('automation') } : undefined}
+      notice={notice} syncing={syncing} syncingImmediately={false}
       onTagsPress={action('tags')} onTitleDoubleTap={rename ? action('rename') : undefined}
       onBack={action('back')} onOpenSessionList={list ? action('list') : undefined} />
       : <SessionStackActions {...props} />;
   };
   const view = render(<Navigator page={page} />);
   return { actions, view, refresh() { view.rerender(<Navigator page={page} />); },
-    change(next: Partial<{ task: string; available: boolean; detailsOnly: boolean; filesDisabled: boolean; live: boolean; list: boolean; portrait: boolean;
-      title: string; notice: string | null; tag: string; pinned: boolean; syncing: boolean; rename: boolean }>) {
-      task = next.task ?? task; available = next.available ?? available; detailsOnly = next.detailsOnly ?? detailsOnly;
+    change(next: Partial<{ plugin: boolean; task: string; available: boolean; detailsOnly: boolean; filesDisabled: boolean; live: boolean; list: boolean; portrait: boolean;
+      title: string; notice: string | null; tag: string; automation: boolean; syncing: boolean; rename: boolean }>) {
+      plugin = next.plugin ?? plugin; task = next.task ?? task; available = next.available ?? available; detailsOnly = next.detailsOnly ?? detailsOnly;
       filesDisabled = next.filesDisabled ?? filesDisabled; live = next.live ?? live; list = next.list ?? list; portrait = next.portrait ?? portrait;
       title = next.title ?? title; notice = next.notice === undefined ? notice : next.notice;
-      tag = next.tag ?? tag; pinned = next.pinned ?? pinned; syncing = next.syncing ?? syncing; rename = next.rename ?? rename;
+      tag = next.tag ?? tag; automation = next.automation ?? automation; syncing = next.syncing ?? syncing; rename = next.rename ?? rename;
       this.refresh();
     } };
 }
@@ -164,8 +166,6 @@ it.each([false, true])('updates disabled, live-screen and worker actions in the 
   expect(page.actions).toEqual(['A:details', 'B:live', 'C:live', 'C:details', 'C:files']);
 });
 
-// Unit: rotate an open drawer-capable task and then narrow its window. The
-// registered leading controls must update in place and call the current task.
 it('shows only the sidebar button in drawer portrait and restores Back when resized', () => {
   const page = setup(true);
   page.change({ portrait: true, task: 'B' });
@@ -181,16 +181,19 @@ it('shows only the sidebar button in drawer portrait and restores Back when resi
 it('refreshes title, tags, status, theme and language while removing optional actions', () => {
   const page = setup(true);
   h.dark = true; h.language = 'zh';
-  page.change({ title: 'Changed', tag: 'Changed tag', notice: 'Offline', pinned: true, syncing: true, list: false, rename: false });
+  page.change({ title: 'Changed', tag: 'Changed tag', notice: 'Offline', automation: true, syncing: true, list: false, rename: false });
   expect(screen.getByTestId('session.title').textContent).toBe('Changed');
-  expect(screen.getByTestId('pin')).toBeTruthy(); expect(screen.getByTestId('syncing')).toBeTruthy();
+  expect(screen.getByTestId('session.headerAutomation')).toBeTruthy();
+  expect(screen.getByTestId('timer')).toBeTruthy();
+  expect(screen.getByTestId('syncing')).toBeTruthy();
   expect(screen.getByText('Offline')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'tags' }).textContent).toBe('Changed tag');
   expect(page.view.container.querySelector('[data-tint="white"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /home.drawer/ })).toBeNull();
+  fireEvent.click(screen.getByTestId('session.headerAutomation'));
   press('zh:session.menu.details');
   fireEvent.click(screen.getByTestId('session.titleArea')); fireEvent.click(screen.getByTestId('session.titleArea'));
-  expect(page.actions).toEqual(['A:details']);
+  expect(page.actions).toEqual(['A:automation', 'A:details']);
 });
 
 it('settles shared back/new-task buttons, refreshes callbacks and unregisters on exit', () => {
@@ -215,6 +218,40 @@ it('settles shared back/new-task buttons, refreshes callbacks and unregisters on
   view.unmount();
   lateBack();
   expect(actions).toEqual(['B:back', 'B:new', 'B:back']);
-  // Reopening the same task starts a fresh registration lifetime.
   render(<Navigator page={page} />); press('Back'); expect(actions.at(-1)).toBe('B:back');
+});
+
+it.each([false, true])('opens a plugin alongside a live screen on both iOS toolbars (%s)', horizontal => {
+  const page = setup(horizontal);
+  page.change({ plugin: true, live: true });
+  press('Play'); press('Live screen');
+  const latePlay = h.nativePresses.get('Play')!;
+  if (horizontal) fireEvent.contextMenu(screen.getByRole('button', { name: 'Play' }));
+  else press(names.details);
+  page.change({ task: 'B' }); press('Play');
+  page.change({ plugin: false });
+  expect(screen.queryByRole('button', { name: 'Play' })).toBeNull();
+  press(names.desktop);
+  latePlay();
+  expect(page.actions).toEqual(['A:play', 'A:live', 'A:details', 'B:play', 'B:desktop']);
+});
+
+it('hands Duo individual right toolbar items and restores the horizontal group on unfolding', () => {
+  const page = setup(false);
+  const nativeItems = () => Array.from(page.view.container.querySelectorAll('nav [data-native-item]'),
+    item => item.getAttribute('aria-label'));
+  expect(nativeItems()).toEqual([names.desktop, names.files, names.details]);
+  page.change({ plugin: true, live: true });
+  expect(nativeItems()).toEqual(['Play', 'Live screen', names.details]);
+  page.change({ detailsOnly: true });
+  expect(nativeItems()).toEqual([names.details]);
+  h.barEdge = 'none';
+  page.change({ detailsOnly: false });
+  expect(nativeItems()).toEqual([]);
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Play' }));
+  h.barEdge = 'right';
+  page.change({ task: 'B' });
+  expect(nativeItems()).toEqual(['Play', 'Live screen', names.details]);
+  press('Play');
+  expect(page.actions).toEqual(['A:details', 'B:play']);
 });

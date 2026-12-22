@@ -3,6 +3,7 @@ import type { AgentKind, Effort } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import type { OrcaRemoteWorkerModelsRequest } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
@@ -14,16 +15,26 @@ import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/h
 import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
-import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { RemoteSessionCreation } from '../../../desktop/src/shared/remoteSessionCreation.js';
+import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
-import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
+import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../../desktop/src/main/worktree/freshBase.js';
-import { isTaskActionRevoked } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import { hostHandoffSourceResolvers } from './handoff-source-resolvers.js';
+import {
+  copyLocalTaskActionDeliveryBaseline,
+  isTaskActionRevoked,
+  type TaskActionDeliveryGuard,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { uiText } from '../../../desktop/src/main/uiText.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -33,10 +44,14 @@ import { holdError } from './profile-hold.js';
 import type { createInputQueue } from './input-queue.mjs';
 import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 
+const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
+
 export function createHostSessionHandoff(ports: {
+  assertNewWork?(): void;
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   readProviders(): Promise<ProviderView[]>;
   agents(): readonly AgentKind[];
   hasCindyAiApiKey(): boolean;
@@ -45,6 +60,7 @@ export function createHostSessionHandoff(ports: {
   assertProviderExecutionSupported(id: string, providerId?: string | null): void;
   broadcastCreated(id: string): void;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
+  hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
 }) {
   function captureOwner(write = false) {
     const owner = getCurrentDbClientSnapshot();
@@ -62,6 +78,36 @@ export function createHostSessionHandoff(ports: {
     };
   }
 
+  async function capturePrivateTopicDelivery(sender: string, target: string) {
+    const assertOwner = captureOwner(true);
+    const client = getCurrentDbClientSnapshot()?.client;
+    if (!client || sender === target) return null;
+    const read = async () => {
+      assertOwner();
+      const [source, topic] = await Promise.all([
+        client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sender]),
+        client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [target]),
+      ]);
+      assertOwner();
+      return source && topic && target !== topic.rootSessionId && source.botId === topic.botId &&
+        source.rootSessionId === topic.rootSessionId && source.clearedAt === topic.clearedAt ? source : null;
+    };
+    const authority = await read();
+    if (!authority) return null;
+    return {
+      botId: authority.botId,
+      targetId: target,
+      async assertCurrent() {
+        const current = await read();
+        if (!current || current.botId !== authority.botId || current.rootSessionId !== authority.rootSessionId ||
+            current.clearedAt !== authority.clearedAt)
+          throwIpcError('PRECONDITION_FAILED', 'Private topic authority changed before delivery');
+      },
+    };
+  }
+
+  type PrivateTopicDelivery = NonNullable<Awaited<ReturnType<typeof capturePrivateTopicDelivery>>>;
+
   async function readSendTarget(id: string) {
     const [target] = await getDbClient().drizzle.select({
       row: sessions,
@@ -77,21 +123,23 @@ export function createHostSessionHandoff(ports: {
     return target;
   }
 
-  const canonicalBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>) =>
+  const deliverableBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>, privateTopic?: PrivateTopicDelivery) =>
     target && target.row.source === 'bot' && target.row.status === 'active' && target.row.hiddenAt == null &&
-      target.buddyRole === 'canonical' && target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
+      (privateTopic ? target.buddyRole === 'thread' && target.buddyId === privateTopic.botId : target.buddyRole === 'canonical') &&
+      target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
       isBotVisibleRemotely({ status: target.buddyStatus, hiddenAt: target.buddyHiddenAt })
       ? target.buddyId : null;
 
   async function validateSendTarget(id: string, assertOwner: () => void, companion:
-    { id: string; assertCurrent: () => void } | null): Promise<SessionHandoffSendResult> {
+    { id: string; assertCurrent: () => void } | null, privateTopic?: PrivateTopicDelivery): Promise<SessionHandoffSendResult> {
     assertOwner();
     const target = await readSendTarget(id);
     assertOwner();
     const notFound = { ok: false as const, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
     if (!target || target.row.hiddenAt != null) return notFound;
     const { row, buddyStatus, buddyHiddenAt, buddyRole, buddyId } = target;
-    const canDeliver = !!companion && canonicalBuddyId(target) === companion.id;
+    await privateTopic?.assertCurrent();
+    const canDeliver = !!companion && deliverableBuddyId(target, privateTopic) === companion.id;
     if (row.source === 'bot' || buddyRole != null) {
       if (buddyRole === 'group' || !buddyStatus ||
           !isBotVisibleRemotely({ status: buddyStatus, hiddenAt: buddyHiddenAt })) return notFound;
@@ -118,10 +166,10 @@ export function createHostSessionHandoff(ports: {
       targetLastUserSendAt: row.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
   }
 
-  async function send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult> {
+  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void, privateTopic?: PrivateTopicDelivery): Promise<SessionHandoffSendResult> {
     const { targetSessionId: id, clientId, message, taskActionDeliveryGuard: guard } = params;
     const assertOwner = captureOwner(true);
-    if (!clientId || !guard)
+    if (!clientId || !guard || (privateTopic && privateTopic.targetId !== id))
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required.' };
     let queueAcceptanceStarted = false;
     try {
@@ -129,12 +177,11 @@ export function createHostSessionHandoff(ports: {
       await withSessionPermissionChange(id, async () => undefined);
       let companion: { id: string; assertCurrent: () => void } | null = null;
       if (ports.captureCompanionDelivery) {
-        const buddyId = canonicalBuddyId(await readSendTarget(id));
+        const buddyId = deliverableBuddyId(await readSendTarget(id), privateTopic);
         assertOwner();
         if (buddyId) {
           let assertCurrent: (() => void) | null;
           try {
-            // Complete the server read before the queue takes the task's route lock.
             assertCurrent = await ports.captureCompanionDelivery(buddyId);
           } catch {
             throwIpcError('PRECONDITION_FAILED', 'Companion home could not be verified before delivery');
@@ -143,21 +190,25 @@ export function createHostSessionHandoff(ports: {
           if (assertCurrent) companion = { id: buddyId, assertCurrent };
         }
       }
-      return await ports.input.enqueue(id, { clientId, text: message }, {
+      const deliveryGuard: TaskActionDeliveryGuard = Object.assign(async () => {
+        assertOwner();
+        await guard();
+        await privateTopic?.assertCurrent();
+        assertOwner();
+        companion?.assertCurrent();
+      }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
+      if (companion === null) copyLocalTaskActionDeliveryBaseline(deliveryGuard, guard);
+      const result = await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
+        onFirstGroupInputAccepted,
         companion: companion !== null,
-        validateTarget: () => validateSendTarget(id, assertOwner, companion),
-        taskActionDeliveryGuard: Object.assign(async () => {
-          assertOwner();
-          await guard();
-          assertOwner();
-          companion?.assertCurrent();
-        }, { onSettled: guard.onSettled }),
+        ...(privateTopic ? { privateTopic: true } : {}),
+        validateTarget: () => validateSendTarget(id, assertOwner, companion, privateTopic),
+        taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
+      return result.ok && !result.queuedMessageId ? { ...result, queuedMessageId: clientId } : result;
     } catch (error) {
-      // Once the queue may contain this input, even the same error code can
-      // mean a failed acknowledgement rather than a refusal to deliver.
       if (queueAcceptanceStarted) throw error;
       if (isTaskActionRevoked(error))
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
@@ -170,6 +221,48 @@ export function createHostSessionHandoff(ports: {
     }
   }
 
+  async function sendFirstGroupTaskInput(
+    params: SessionHandoffSendParams,
+    onAccepted: () => void,
+  ): Promise<SessionHandoffSendResult> {
+    const guard = params.taskActionDeliveryGuard;
+    if (!params.clientId || !guard) return send(params);
+    let accepted = false;
+    const settled = Promise.withResolvers<'settled' | 'recorded-not-dispatched' | 'timed-out'>();
+    const result = await send({
+      ...params,
+      taskActionDeliveryGuard: Object.assign(() => guard(), {
+        async onSettled() {
+          try { await guard.onSettled?.(); }
+          finally { settled.resolve('settled'); }
+        },
+        onRecordedDispatchRejected() { settled.resolve('recorded-not-dispatched'); },
+      }),
+    }, () => {
+      accepted = true;
+      onAccepted();
+    });
+    if (!result.ok) return result;
+    const timeout = setTimeout(() => settled.resolve('timed-out'), FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS);
+    timeout.unref();
+    try {
+      const outcome = await settled.promise;
+      if (outcome === 'timed-out') {
+        return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
+          message: 'Delivery could not be confirmed. Check the target history and queue before trying again.' };
+      }
+      if (outcome === 'recorded-not-dispatched') {
+        return { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+          message: 'The task was created and its first input was recorded, but the model did not receive it. Check the existing task before retrying.' };
+      }
+      return accepted ? result : { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+        message: 'The task was created, but its first input was discarded before it was recorded.' };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  const localProviders = new WeakMap<RemoteSessionCreation, string>();
   const create = createRemoteSessionOpener({
     openSession,
     captureOwner: () => captureOwner(true),
@@ -178,6 +271,7 @@ export function createHostSessionHandoff(ports: {
       .from(sessions).where(eq(sessions.id, id)).limit(1))[0]),
     resolveProject: resolveSessionProject,
     validateDirectory: validateHandoffWorkingDir,
+    ...(ports.modelGroupStart ? { modelGroupStart: ports.modelGroupStart, localOnlyModelGroup: true } : {}),
     resolveExecution: async input => {
       if (input.agentKind === 'acp' || input.providerId !== undefined)
         throw Object.assign(new Error('Plugin engines are not supported on this Host'), { code: 'UNSUPPORTED_CAPABILITY' });
@@ -194,8 +288,9 @@ export function createHostSessionHandoff(ports: {
       const agent = input.agentKind ?? source?.agentKind;
       const views = await ports.readProviders();
       assertOwner();
+      const localProvider = localProviders.get(input);
       const execution = resolveSessionExecutionSelection({
-        selection: { ...input, fastMode: input.fast },
+        selection: { ...input, fastMode: input.fast, ...(localProvider ? { providerId: localProvider } : {}) },
         source,
         availableAgents: ports.agents(),
         availableModels: agent ? views.flatMap(provider => provider.models[agent] ?? []) : [],
@@ -205,14 +300,19 @@ export function createHostSessionHandoff(ports: {
       ports.assertProviderExecutionSupported('', execution.providerId);
       return execution;
     },
-    prepareWorktree: async (id, directory, baseRef) => {
+    prepareWorktree: async (id, directory, baseRef, signal) => {
       const assertOwner = captureOwner(true);
       const prepared = await prepareHandoffWorktree({
         getForSession, listAll, detectCwd: ports.worktree.detect, listBranches: ports.worktree.listBranches,
-        suggestName: ports.worktree.suggestName, createId: () => id, resolveFreshSource: resolveFreshSourceBranch,
-        resolveExplicitSource: resolveExplicitSourceRef, resolveCommit: revParseCommit,
-        createWorktree: request => ports.worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed: assertOwner }),
-      }, undefined, directory, baseRef ? { sourceRef: baseRef } : undefined);
+        suggestName: ports.worktree.suggestName, createId: () => id, ...hostHandoffSourceResolvers, resolveCommit: revParseCommit,
+        createWorktree: (request, opts) => ports.worktree.createWorktree(request, {
+          awaitFullCheckout: true,
+          assertWriteAllowed: assertOwner,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        }),
+      }, undefined, directory, baseRef || signal
+        ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(signal ? { signal } : {}) }
+        : undefined);
       return prepared.ok
         ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch,
           ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}) }
@@ -232,30 +332,46 @@ export function createHostSessionHandoff(ports: {
           ? { ok: true as const, baseRepo: res.baseRepo }
           : { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
       },
-      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir }: { sessionId: string; baseRepo: string; workingDir: string }) => {
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, signal }: {
+        sessionId: string;
+        baseRepo: string;
+        workingDir: string;
+        sourceRef?: string;
+        signal?: AbortSignal;
+      }) => {
         const outcome = await ports.provisioning!.beginProvisioning({
           sessionId,
           baseRepo,
           workingDir,
+          ...(sourceRef ? { sourceRef } : {}),
+          ...(signal ? { callerSignal: signal } : {}),
         });
         if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
-        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message };
+        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' as const };
       },
-      rollbackUnsentSession: async (id: string) => {
-        await deleteUnsentSessionRow(id);
-      },
+      rollbackUnsentSession: async (id: string) => Boolean(await deleteUnsentSessionRow(id)),
     } : {}),
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
+      ports.assertNewWork?.();
       await db.drizzle.insert(sessions).values(row).run();
     },
     broadcastCreated: ports.broadcastCreated,
   });
   return {
-    send, create, listProjects,
+    send: (params: SessionHandoffSendParams) => send(params),
+    sendFirstGroupTaskInput, create, listProjects,
+    createOnLocalProvider(id: string, input: RemoteSessionCreation, providerId: string, guard: TaskActionDeliveryGuard) {
+      localProviders.set(input, providerId);
+      return create(id, input, guard);
+    },
+    capturePrivateTopicDelivery,
+    sendPrivateTopic: (params: SessionHandoffSendParams, proof: PrivateTopicDelivery) => send(params, undefined, proof),
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
+    ...(ports.modelGroupStart ? { supportsModelGroupCreate: true as const } : {}),
+    ...(ports.hostDiagnostics ? { hostDiagnostics: ports.hostDiagnostics } : {}),
     ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
       const assertOwner = captureOwner();
@@ -265,12 +381,24 @@ export function createHostSessionHandoff(ports: {
       const views = await ports.readProviders();
       assertOwner();
       const available = ports.agents();
+      const pluginEngineViews = listPluginEngineViews();
+      const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
+      if (!request.snapshotOnly) await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+      const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+        providers: views,
+        pluginEngines: pluginEngineViews,
+      });
+      const routesPayload = {
+        ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+        ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
+      };
       if (request.agent === 'acp') {
-        return { agentDeviceId: null, pluginEngines: pluginEngineDescriptors() };
+        return { agentDeviceId: null, pluginEngines: allPluginEngines, ...routesPayload };
       }
-      const pluginEngines = !request.agent ? pluginEngineDescriptors() : [];
-      return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
-        ...(pluginEngines.length ? { pluginEngines } : {}) };
+      const pluginEngines = !request.agent ? allPluginEngines : [];
+      return { agentDeviceId: null, ...deviceAvailableModelCatalog(visibleDiscoveryProviders(views, readHostModelVisibility), available, request.agent),
+        ...(pluginEngines.length ? { pluginEngines } : {}),
+        ...routesPayload };
     },
   };
 }

@@ -1,3 +1,4 @@
+import { remoteMediaTraffic } from './remoteMediaDrainCore.js';
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import { validFileVersion, type DeviceFileResult } from '@cindy/device-link';
@@ -22,14 +23,9 @@ import { captureRemoteMediaCacheValidity, isImmutableRemoteMedia, REMOTE_MEDIA_I
 const INTEGRATION = 'remote-file';
 export type FileVersionMetadata = Pick<DeviceFileResult, 'version' | 'size' | 'mimeType'> & {
   skipCache?: boolean;
-  /** Local-only guard captured before host preparation, never sent over the wire. */
   assertCacheCurrent?: () => void;
 };
 
-/** An adapter to the existing media warehouse / ordinary-file LRU, not another byte store.
- * Versions originate from host authorization/stat; same-owner previews may reuse
- * the previous version while revalidating in the background.
- * Generations guard in-flight work; stable owner IDs key the durable cache across restarts. */
 export function remoteFileVersionCache(
   device: string,
   url: string,
@@ -43,7 +39,6 @@ export function remoteFileVersionCache(
   const source = createHash('sha256')
     .update(JSON.stringify([session.mode, session.dataOwnerId, device, url]))
     .digest('hex');
-  // Direct and OSS image downloads share one index and one cleanup owner.
   const retained = mimeType.startsWith('image/') && isImmutableRemoteMedia(url);
   const integration = retained ? REMOTE_MEDIA_INTEGRATION : INTEGRATION;
   const key = retained ? `${integration}:${source}` : `${integration}:${source}:${version}`;
@@ -55,11 +50,11 @@ export function remoteFileVersionCache(
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throw new Error('FILE_PEER_CANCELLED');
     assertRetained();
   };
-  return {
+  const access = {
     async invalidate(): Promise<void> {
       assertCurrent();
       if (!media) return removeVersionedRemoteFile(source, version);
-      const hit = await integrationCacheGet(key, db);
+      const hit = await integrationCacheGet(key, db, assertCurrent);
       assertCurrent();
       if (hit)
         await evictCacheBlobs(
@@ -71,7 +66,6 @@ export function remoteFileVersionCache(
           },
           db,
         );
-      // Shared/pinned bytes survive the conditional eviction; remove only our index.
       assertCurrent();
       await removeRefs({ refKind: 'integration-cache', refId: key }, db);
     },
@@ -82,7 +76,7 @@ export function remoteFileVersionCache(
         assertCurrent();
         return file;
       }
-      const hit = await integrationCacheGet(key, db);
+      const hit = await integrationCacheGet(key, db, assertCurrent);
       assertCurrent();
       if (!hit || (retained && url.startsWith('cindy-media://')
         && hit.hash !== url.split('/').pop()!.split('.')[0])) return null;
@@ -90,7 +84,6 @@ export function remoteFileVersionCache(
       assertCurrent();
       if (!stat?.isFile() || stat.size !== size) return null;
       if (retained) {
-        // A preview miss must not hit the same corrupt bytes through filePeer.
         const file = await fs.open(hit.absPath, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
         if (!file) return null;
         try {
@@ -111,10 +104,7 @@ export function remoteFileVersionCache(
       assertCurrent();
       if (Buffer.isBuffer(file) && file.length !== size) return;
       if (!media) return writeVersionedRemoteFile(source, version, file, size, assertCurrent);
-      // A copy that cannot fit the existing cache budget would evict everything
-      // else and immediately be evicted itself. It remains available to its consumer.
       if (!retained && size > CACHE_LIMIT_BYTES) return;
-      // Bounded sniff; never load a large media file into main-process memory.
       let verified: string | null;
       if (Buffer.isBuffer(file)) {
         verified = sniffMediaMime(file.subarray(0, 4096), mimeType);
@@ -146,12 +136,7 @@ export function remoteFileVersionCache(
           await written.rollbackRef();
         return;
       }
-      // Use the warehouse's existing byte budget. Only this integration's cache
-      // is eligible: attachments, pinned media and other integrations stay protected.
-      // The consumer owns the input file, not this warehouse copy. Even the
-      // newest copy must be evictable when other integrations fill the budget.
       const live = new Set<string>();
-      // Long-lived copies are manually managed and must not consume the automatic budget.
       const retainedBytes = await getIntegrationCacheBytes(REMOTE_MEDIA_INTEGRATION, db);
       assertCurrent();
       const scan = await scanCache({ live, integration: INTEGRATION, limitBytes: CACHE_LIMIT_BYTES + retainedBytes }, db);
@@ -166,5 +151,11 @@ export function remoteFileVersionCache(
         db,
       );
     },
+  };
+  if (!retained) return access;
+  return {
+    invalidate: () => remoteMediaTraffic.track(assertCurrent, access.invalidate),
+    get: () => remoteMediaTraffic.track(assertCurrent, access.get),
+    put: (source: string | Buffer) => remoteMediaTraffic.track(assertCurrent, () => access.put(source)),
   };
 }

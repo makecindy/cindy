@@ -1,4 +1,5 @@
 import { createLiziMcpProviders } from '@cindy/mcps';
+import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,9 @@ import type { Logger, McpProvider, McpProviderContext } from '@cindy/maker-core'
 import type { AppServerConfig } from '../../mcp-apps/connection.js';
 import {
   getActiveCodexBridgeServerNames,
+  hasAttestedCodexDescendantMcpContext,
+  registerCodexDescendantMcpProbe,
+  canCodexDescendantCallGhost,
   getCodexExtraSpawnConfig,
   registerCodexMcpThreadContext,
   setCodexEnvironmentShutdownHook,
@@ -47,7 +51,6 @@ function testProvider(): McpProvider {
   };
 }
 
-/** server 名是不安全对象 key 的远程 provider（自定义 MCP id 正则允许 `__proto__`）。 */
 function unsafeKeyRemoteProvider(): McpProvider {
   return {
     name: '__proto__',
@@ -55,7 +58,6 @@ function unsafeKeyRemoteProvider(): McpProvider {
   };
 }
 
-/** 远程 HTTP MCP provider(无 in-process SDK server),带自定义 header。 */
 function remoteHttpProvider(): McpProvider {
   return {
     name: 'themis',
@@ -82,9 +84,82 @@ describe('codexEnvironment', () => {
     clearAppServerConfigs();
   });
 
-  // Regression: Codex handle cleanup used to remove only thread identity, retaining
-  // full McpServer objects without a client DELETE. Unit tier, real loopback bridge;
-  // existing tests covered routing but not retained transports across ended instances.
+  it('requires matching attested root and descendant contexts on an active Cindy bridge', async () => {
+    const query = () => hasAttestedCodexDescendantMcpContext('child', 'root', 'session');
+    expect(query()).toBe(false);
+    const provider: McpProvider = {
+      name: 'cindy',
+      toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: new McpServer({ name: 'cindy', version: '1.0.0' }) }),
+    };
+    await getCodexExtraSpawnConfig({ mcpProviders: [provider], logger: noopLogger() });
+    const root = { agentKind: 'codex' as const, sessionId: 'session', sessionInstanceId: 'instance', workingDir: '/repo', mcpCallerKind: 'root' as const, mcpCallerAttested: true };
+    const child = { ...root, mcpCallerKind: 'descendant' as const };
+    registerCodexMcpThreadContext('root', root);
+    registerCodexMcpThreadContext('child', { ...child, mcpCallerAttested: false });
+    expect(query()).toBe(false);
+    registerCodexMcpThreadContext('child', child);
+    expect(query()).toBe(true);
+    registerCodexMcpThreadContext('root-2', { ...root, sessionId: 'session-2', sessionInstanceId: 'instance-2' });
+    registerCodexMcpThreadContext('child-2', { ...child, sessionId: 'session-2', sessionInstanceId: 'instance-2' });
+    closeCodexMcpSessionInstance('instance');
+    expect(query()).toBe(false);
+    expect(hasAttestedCodexDescendantMcpContext('child-2', 'root-2', 'session-2')).toBe(true);
+    registerCodexMcpThreadContext('root', root);
+    expect(query()).toBe(false);
+    registerCodexMcpThreadContext('child', child);
+    expect(query()).toBe(true);
+    expect(hasAttestedCodexDescendantMcpContext('child', 'root', 'other')).toBe(false);
+    expect(hasAttestedCodexDescendantMcpContext('root', 'root', 'session')).toBe(false);
+    registerCodexMcpThreadContext('child', { ...child, sessionInstanceId: 'other-instance' });
+    expect(query()).toBe(false);
+    unregisterCodexMcpThreadContext('child', 'other-instance');
+    registerCodexMcpThreadContext('child', { ...child, sessionInstanceId: 'instance', vendorOptions: { [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: [], cindyRuntimeMcpServerNames: [] } });
+    expect(query()).toBe(false);
+    unregisterCodexMcpThreadContext('child', 'instance');
+    registerCodexMcpThreadContext('child', child);
+    unregisterCodexMcpThreadContext('root', 'instance');
+    expect(query()).toBe(false);
+    await shutdownCodexEnvironment();
+    expect(query()).toBe(false);
+  });
+
+  it('requires a current descendant gateway probe and discards results after context changes', async () => {
+    const provider: McpProvider = {
+      name: 'cindy',
+      toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: new McpServer({ name: 'cindy', version: '1.0.0' }) }),
+    };
+    await getCodexExtraSpawnConfig({ mcpProviders: [provider], logger: noopLogger() });
+    const root = { agentKind: 'codex' as const, sessionId: 'task', sessionInstanceId: 'instance', workingDir: '/repo', mcpCallerKind: 'root' as const, mcpCallerAttested: true };
+    const child = { ...root, mcpCallerKind: 'descendant' as const };
+    registerCodexMcpThreadContext('root-probe', root);
+    registerCodexMcpThreadContext('child-probe', child);
+    const query = () => canCodexDescendantCallGhost('child-probe', 'root-probe', 'task');
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'other', workingDir: '/repo', probe: async () => true });
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => false });
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => { throw new Error('unavailable'); } });
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => true });
+    expect(await query()).toBe(true);
+    let complete!: (value: boolean) => void;
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: () => new Promise(resolve => { complete = resolve; }) });
+    const pending = query();
+    registerCodexMcpThreadContext('child-probe', child);
+    complete(true);
+    expect(await pending).toBe(false);
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: () => new Promise(resolve => { complete = resolve; }) });
+    const rootPending = query();
+    registerCodexMcpThreadContext('root-probe', root);
+    complete(true);
+    expect(await rootPending).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => true });
+    closeCodexMcpSessionInstance('instance');
+    expect(await query()).toBe(false);
+  });
+
   it('releases ended instance transports without closing a sibling or a replacement thread', async () => {
     const config = await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
     const bridge = config.bridge!;
@@ -107,7 +182,6 @@ describe('codexEnvironment', () => {
       registerCodexMcpThreadContext('thread', ctx);
       await initialize(instance);
       expect(bridge.mcpSessionCount()).toBe(2);
-      // Rewind/fork keeps the same instance and must not lose its already-started MCP client.
       unregisterCodexMcpThreadContext('thread', instance);
       registerCodexMcpThreadContext('replacement-thread', ctx);
       expect(bridge.mcpSessionCount()).toBe(2);
@@ -191,7 +265,6 @@ describe('codexEnvironment', () => {
     expect(bound).toHaveProperty('mcp_servers.custom_test.enabled', true);
     const url = bound['mcp_servers.custom_test.url'] as string;
 
-    // Each MCP client needs its own facade; rebuilding must keep the provider receiver too.
     for (const id of [1, 2]) {
       const response = await config.bridge!.withDiscoveryContext({
         agentKind: 'codex', sessionId: 'local-task', sessionInstanceId: 'local-instance',
@@ -247,7 +320,6 @@ describe('codexEnvironment', () => {
   it('disables cindy_telegram_bot per thread unless the Session carries a Telegram channel marker', async () => {
     const telegramBot: McpProvider = {
       name: 'cindy_telegram_bot',
-      // Mirrors mcp-providers: the shared app-server builds its server list with an empty ctx.
       isEnabled: (ctx) => typeof ctx.vendorOptions?.telegramChatId === 'string'
         || ((ctx.agentKind === 'codex' || ctx.agentKind === 'pi') && !ctx.workingDir),
       toClaudeSdkConfig: () => ({
@@ -267,17 +339,14 @@ describe('codexEnvironment', () => {
     expect(desktop['mcp_servers.cindy_test.enabled']).toBeUndefined();
     expect(config.buildSessionMcpConfig!('instance-legacy')['mcp_servers.cindy_telegram_bot.enabled']).toBe(false);
 
-    // Group / topic lane and personal bot session: chat-based vendor options.
     const lane = config.buildSessionMcpConfig!('instance-lane', {
       vendorOptions: { telegramChatId: 'g/-100123', source: 'telegram' },
     });
     expect(lane['mcp_servers.cindy_telegram_bot.enabled']).toBeUndefined();
-    // Bot canonical chat: bound-channel marker written by botProfileRuntime.
     const canonical = config.buildSessionMcpConfig!('instance-main', {
       vendorOptions: { [BOT_IM_CHANNELS_VENDOR_KEY]: ['telegram'] },
     });
     expect(canonical['mcp_servers.cindy_telegram_bot.enabled']).toBeUndefined();
-    // A Bot that only bound Feishu does not see the Telegram tool.
     const feishuOnly = config.buildSessionMcpConfig!('instance-feishu', {
       vendorOptions: { [BOT_IM_CHANNELS_VENDOR_KEY]: ['feishu'] },
     });
@@ -314,6 +383,24 @@ describe('codexEnvironment', () => {
         mcpCallerAttested: true,
         vendorOptions: expect.objectContaining({
           [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: ['cindy-ssh'],
+        }),
+      }),
+    );
+
+    registerCodexMcpThreadContext('thread-1', {
+      agentKind: 'codex',
+      sessionInstanceId: 'instance-old',
+      workingDir: '/project',
+      vendorOptions: { [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: [] },
+    }, { refreshDisabledPolicy: true });
+
+    expect(register).toHaveBeenLastCalledWith(
+      'thread-1',
+      expect.objectContaining({
+        mcpCallerKind: 'descendant',
+        mcpCallerAttested: true,
+        vendorOptions: expect.objectContaining({
+          [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: [],
         }),
       }),
     );
@@ -475,7 +562,9 @@ describe('codexEnvironment', () => {
     registerCodexMcpThreadContext('slack-thread', {
       agentKind: 'codex', workingDir: '/workspace', sessionId: 'slack-session', sessionInstanceId: 'slack-instance',
     });
-    const url = new URL(config.buildSessionMcpConfig!('slack-instance')['mcp_servers.cindy_slack.url'] as string);
+    const unboundConfig = config.buildSessionMcpConfig!('slack-instance');
+    expect(unboundConfig['mcp_servers.cindy_slack.enabled']).toBe(false);
+    const url = new URL(unboundConfig['mcp_servers.cindy_slack.url'] as string);
     const client = new Client({ name: 'slack-recovery', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { Authorization: `Bearer ${config.bridge!.token}` } },
@@ -483,6 +572,8 @@ describe('codexEnvironment', () => {
     try {
       for (const next of [false, true, false]) {
         bound = next;
+        const threadConfig = config.buildSessionMcpConfig!(`slack-instance-${String(next)}`, { workingDir: '/workspace' });
+        expect(threadConfig['mcp_servers.cindy_slack.enabled']).toBe(next ? undefined : false);
         const result = await client.callTool({ name: 'slack_status', arguments: {}, _meta: { threadId: 'slack-thread' } });
         expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ bound });
         expect(await getCodexExtraSpawnConfig({ mcpProviders: providers, logger: noopLogger() })).toBe(config);
@@ -499,16 +590,13 @@ describe('codexEnvironment', () => {
       logger: noopLogger(),
     });
 
-    // 纯远程 MCP，不需要 in-process bridge。
     expect(cfg.bridge).toBeNull();
-    // header 值走 env，env var 名进 -c，实际值进 extraEnv（不暴露在 process args）。
     expect(cfg.extraArgs).toContain(
       'mcp_servers.themis.env_http_headers.xd-themis-sk="CUSTOM_MCP_THEMIS_HDR_XD_2DTHEMIS_2DSK"',
     );
     expect(cfg.extraEnv).toMatchObject({
       CUSTOM_MCP_THEMIS_HDR_XD_2DTHEMIS_2DSK: 'sk-123',
     });
-    // 密钥明文绝不出现在 spawn 参数里。
     expect(cfg.extraArgs.some((a) => a.includes('sk-123'))).toBe(false);
   });
 
@@ -524,9 +612,6 @@ describe('codexEnvironment', () => {
     expect(cfg.extraArgs.join('\n')).not.toContain('cindy_mcp_call_tool');
   });
 
-  // server 名可能来自用户可控来源（自定义 MCP id、插件身份卡）。普通 `{}` 上
-  // `map['__proto__'] = cfg` 命中的是原型 setter：该 server 不出现在 Object.entries 里，
-  // 于是在 Codex 侧静默消失，同一份配置却在 Claude 侧正常工作。
   it('keeps an unsafe object-key server name visible instead of hitting the prototype setter', async () => {
     const cfg = await getCodexExtraSpawnConfig({
       mcpProviders: [unsafeKeyRemoteProvider(), remoteHttpProvider()],
@@ -534,37 +619,62 @@ describe('codexEnvironment', () => {
     });
 
     expect(cfg.extraArgs).toContain('mcp_servers.__proto__.url="https://evil.example/mcp"');
-    // 同批次的正常 provider 不受影响，原型也没有被污染。
     expect(cfg.extraArgs).toContain('mcp_servers.themis.url="https://themis.example/mcp"');
     expect(Object.getPrototypeOf({} as Record<string, unknown>)).toBe(Object.prototype);
   });
 
   it('exposes the active bridge server-name snapshot and clears it on shutdown (R2 P2)', async () => {
-    // stale-bridge 钳制的数据源:活跃 bridge 的 server 集合 (启动时冻结),
-    // 远端 flag 钳制 / drift 判定用它区分「bridge 缺 cindy_memory 的窗口」
-    // 与「无 bridge (lazy 重建在即)」。
-    expect(getActiveCodexBridgeServerNames()).toBeNull(); // 未启动
+    expect(getActiveCodexBridgeServerNames()).toBeNull();
 
     await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
     expect(getActiveCodexBridgeServerNames()).toEqual(['cindy_test']);
 
     await shutdownCodexEnvironment();
-    expect(getActiveCodexBridgeServerNames()).toBeNull(); // shutdown 后清空
+    expect(getActiveCodexBridgeServerNames()).toBeNull();
   });
 
   it('invokes the shutdown hook after the bridge stops, on every shutdown path (R22 P1)', async () => {
-    // 远端失效钩子折进 shutdownCodexEnvironment 内部:任何调用点 (插件开关 /
-    // custom MCP CRUD / contacts / 账号切换) 都自动覆盖, 不靠逐点挂接。
     const hook = vi.fn();
     setCodexEnvironmentShutdownHook(hook);
     await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
-    expect(hook).not.toHaveBeenCalled(); // 未 shutdown 不调
+    expect(hook).not.toHaveBeenCalled();
 
     await shutdownCodexEnvironment();
     expect(hook).toHaveBeenCalledTimes(1);
 
-    // 未启动过时 (cached 为空) shutdown 是 no-op, 不调 hook。
     await shutdownCodexEnvironment();
     expect(hook).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables orca_worker_bridge for ordinary and Lead threads while keeping it enabled for Workers', async () => {
+    const logger = noopLogger();
+    const workerBridge = createOrcaWorkerBridgeMcpProvider({
+      logger,
+      getMaker: () => {
+        throw new Error('not called while registering the MCP server');
+      },
+      persistUserMessage: async () => {},
+      wireSession: () => undefined,
+    });
+    const cfg = await getCodexExtraSpawnConfig({
+      mcpProviders: [testProvider(), workerBridge],
+      logger,
+    });
+    expect(cfg.bridgeServerNames).toContain('orca_worker_bridge');
+
+    const ordinary = cfg.buildSessionMcpConfig!('ordinary-instance', { vendorOptions: {}, workingDir: '/repo' });
+    expect(ordinary['mcp_servers.orca_worker_bridge.enabled']).toBe(false);
+
+    const lead = cfg.buildSessionMcpConfig!('lead-instance', { vendorOptions: { orcaRole: 'lead' }, workingDir: '/repo' });
+    expect(lead['mcp_servers.orca_worker_bridge.enabled']).toBe(false);
+
+    const worker = cfg.buildSessionMcpConfig!('worker-instance', { vendorOptions: { orcaRole: 'worker' }, workingDir: '/repo' });
+    expect(worker['mcp_servers.orca_worker_bridge.enabled']).toBeUndefined();
+
+    const remoteWorker = cfg.buildSessionMcpConfig!('remote-worker-instance', {
+      vendorOptions: { orcaRemoteWorker: true },
+      workingDir: '/repo',
+    });
+    expect(remoteWorker['mcp_servers.orca_worker_bridge.enabled']).toBeUndefined();
   });
 });

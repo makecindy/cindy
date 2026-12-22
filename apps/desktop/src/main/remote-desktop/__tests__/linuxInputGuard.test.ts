@@ -168,7 +168,7 @@ describe('persistent Linux input helper', () => {
     native.receive({ id: 2, stdout: '' });
     await input;
     expect(validate).toHaveBeenCalledTimes(3);
-    expect(fixture.spawn.mock.calls[0][1]).toEqual(['-I', helper]); // no text in argv
+    expect(fixture.spawn.mock.calls[0][1]).toEqual(['-I', helper]);
     await guard.close();
   });
 

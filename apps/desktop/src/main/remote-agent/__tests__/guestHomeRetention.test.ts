@@ -1,10 +1,3 @@
-/**
- * 依据：受邀者历史目录 `remote-agent/guest-homes` 默认不淘汰（unchecked + -1 双重保险）；
- * 仅当本机显式启用并填写正整数天数时，按文件 mtime 清理过期整目录或活跃目录内过期的历史任务文件。
- * 覆盖缺口：此前无任何基于时间的 guest-homes 淘汰逻辑或安全护栏单测。
- * 最小失败输入：启用但天数为 -1、活跃任务占用中的旧 rollout、空日期目录、或指向目录外的符号链接。
- * Tier: unit (real temp fs, <1s).
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,7 +70,6 @@ describe('guest-homes time-based retention', () => {
     await writeAgedFile(path.join(recentGuest, 'codex', 'sessions', '2026', '11', '29', 'rollout-2.jsonl'), 'fresh-session', 1);
     await writeAgedFile(path.join(recentGuest, 'codex', 'state_5.sqlite'), 'db', 20);
 
-    // Even if every file inside is older than cutoff, an active guest dir is never removed as a whole.
     await writeAgedFile(path.join(activeGuest, 'codex', 'state_5.sqlite'), 'db', 20);
     await writeAgedFile(path.join(activeGuest, 'codex', 'logs_2.sqlite'), 'logs', 20);
 
@@ -128,7 +120,7 @@ describe('guest-homes time-based retention', () => {
     });
 
     expect(result.removedGuestDirs).toBe(0);
-    expect(result.removedFiles).toBe(4); // expiredCodex + expiredPi + logs_2.sqlite + logs_2.sqlite-wal
+    expect(result.removedFiles).toBe(4);
     expect(result.errors).toBe(0);
 
     expect(await exists(expiredCodex)).toBe(false);
@@ -177,7 +169,6 @@ describe('guest-homes time-based retention', () => {
       await writeAgedFile(outsideRollout, 'outside-rollout', 100);
       await writeAgedFile(outsideLogDb, 'outside-logs', 100);
 
-      // Guest dir stays alive via a fresh pi session; its `codex` subdir is a link pointing outside.
       const guestDir = path.join(runsRoot, 'guest-homes', 'guest-linked-parent');
       await writeAgedFile(path.join(guestDir, 'pi-sessions', 'proj', 'fresh.jsonl'), 'fresh', 1);
       await fs.symlink(outsideCodex, path.join(guestDir, 'codex'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -234,7 +225,6 @@ describe('guest-homes time-based retention', () => {
       limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 },
       readActiveGuestScopes: () => ({ guestDirs: activeGuestDirs, nativeIds: activeNativeIds }),
       withGuestHomeLock: async (dirName, fn) => {
-        // Simulate a guest task opening & resuming this dir between precheck and lock acquisition.
         if (dirName === guestName) {
           activeGuestDirs.add(guestName);
           activeNativeIds.add(resumingFile);
@@ -268,11 +258,9 @@ describe('guest-homes time-based retention', () => {
     });
 
     try {
-      // Disabled by default -> no-op
       expect(await sweeper.trigger()).toBeNull();
       expect(await exists(staleFile)).toBe(true);
 
-      // Enable -> prunes on trigger and logs concise summary
       limits = { ...DEFAULT_REMOTE_AGENT_LIMITS, guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 };
       const [first, second] = await Promise.all([sweeper.trigger(), sweeper.trigger()]);
       expect(first?.removedGuestDirs).toBe(1);

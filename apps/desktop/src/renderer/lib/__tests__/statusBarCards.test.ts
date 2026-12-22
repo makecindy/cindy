@@ -10,11 +10,6 @@ beforeEach(() => {
   resetStatusBarCardsForTest();
 });
 
-/**
- * 协调器的语义：`request()` = 「本实例成为唯一展开的卡片」，于是**立即通知所有其它登记实例关闭**
- * （包括从未真正展开过的那些 —— 它们的 close 是幂等的，关一张没开的卡不产生副作用）。
- * 要点是「自己不关自己」与「同种类的另一张也会被关」。
- */
 describe('statusBarCards 互斥协调器', () => {
   it('跨种类互斥：展开的那张让另一张立刻收起，自己不关自己', () => {
     const closeQuota = vi.fn();
@@ -28,8 +23,6 @@ describe('statusBarCards 互斥协调器', () => {
   });
 
   it('同种类的第二个实例也能抢到独占权（分屏同时挂载两份底栏）', () => {
-    // 分屏 / Orca 面板会同时挂载多个会话视图：按种类登记会互相顶掉关闭回调，
-    // 让两张档位卡一起亮着 —— 这正是本协调器要守住的不变量。
     const closePaneA = vi.fn();
     const closePaneB = vi.fn();
     const paneA = registerStatusBarCard('context-window', closePaneA);
@@ -59,8 +52,8 @@ describe('statusBarCards 互斥协调器', () => {
     const windowCard = registerStatusBarCard('context-window', vi.fn());
 
     quota.request();
-    windowCard.release(); // window 从来不是独占者 → 这次 release 应当无效
-    windowCard.request(); // 仍然能正常抢到独占（并关掉 quota）
+    windowCard.release();
+    windowCard.request();
     expect(closeQuota).toHaveBeenCalledTimes(1);
   });
 
@@ -81,12 +74,11 @@ describe('statusBarCards 互斥协调器', () => {
     const windowCard = registerStatusBarCard('context-window', vi.fn());
 
     windowCard.request();
-    expect(closeQuota).toHaveBeenCalledTimes(1); // window 抢到独占 → quota 被关
+    expect(closeQuota).toHaveBeenCalledTimes(1);
     windowCard.unregister();
-    windowCard.request(); // 已注销：句柄不再有任何协调权限
+    windowCard.request();
     expect(closeQuota).toHaveBeenCalledTimes(1);
 
-    // 独占位已让出 → quota 成为独占者；此时库里已无其它实例，自然没有新的关闭调用。
     quota.request();
     expect(closeQuota).toHaveBeenCalledTimes(1);
   });
@@ -97,7 +89,7 @@ describe('statusBarCards 互斥协调器', () => {
     const paneA = registerStatusBarCard('context-window', closePaneA);
     const paneB = registerStatusBarCard('context-window', closePaneB);
 
-    paneA.request(); // 同种类的另一份在登记表里 → 会收到关闭（真实 chip 里这是幂等的）
+    paneA.request();
     expect(closePaneB).toHaveBeenCalledTimes(1);
     paneA.unregister();
     closePaneB.mockClear();

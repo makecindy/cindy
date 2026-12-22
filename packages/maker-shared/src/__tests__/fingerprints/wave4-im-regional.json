@@ -1,0 +1,15 @@
+{
+  "dingtalkBot:clear": "d03a24bd5f82bda7",
+  "dingtalkBot:get-state": "8ea1784f02815d9d",
+  "dingtalkBot:reconnect": "2f12ec43e17f3558",
+  "dingtalkBot:save": "8623abef26097d54",
+  "wechatBot:get-state": "fa7ba004e7785340",
+  "wechatBot:reset-working-directory": "4f4f7772d736dc61",
+  "wechatBot:set-companion": "959ff7fb79e54a7b",
+  "wechatBot:unbind": "76b617401c8dc3a4",
+  "wecomGroupNotification:clear": "902695dce2faa2fe",
+  "wecomGroupNotification:get-state": "fd13bb07fed307bd",
+  "wecomGroupNotification:save-and-test": "d0caf2cf6afba92b",
+  "wecomGroupNotification:set-enabled": "289b1b064410874f",
+  "wecomGroupNotification:test": "55f1758cbc930876"
+}

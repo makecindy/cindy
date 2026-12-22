@@ -1,5 +1,4 @@
 import Database from 'better-sqlite3';
-// Unit: host cache ownership and manual/automatic separation are new boundaries.
 import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   owner: { dataOwnerId: 'a', ownerGeneration: 1 },
@@ -10,6 +9,7 @@ const h = vi.hoisted(() => ({
   bytes: vi.fn(),
   clean: vi.fn(),
   fetch: vi.fn(),
+  lockHeld: true,
 }));
 vi.mock('../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner.dataOwnerId,
@@ -36,13 +36,13 @@ vi.mock('../maker-host/outbound-fetch.js', () => ({
   createOutboundTransport: () => ({ guardedOutboundFetch: h.fetch }),
 }));
 vi.mock('../device-link/crossProcessLock.js', () => ({
-  withCrossProcessLock: async (_p: any, _o: any, fn: any) => fn({ held: true }),
+  withCrossProcessLock: async (_p: any, _o: any, fn: any) => fn({ held: h.lockHeld }),
 }));
 vi.mock('../projectIconDiscovery.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../projectIconDiscovery.js')>()),
   discoverProjectIcon: h.discover,
 }));
-import { resolveAutomaticProjectIcon } from '../projectAutomaticIcon';
+import { resolveAutomaticProjectIcon, resolveLocalAutomaticProjectIconEntry } from '../projectAutomaticIcon';
 const artwork = {
   image: 'data:image/png;base64,YQ==',
   source: 'icon.png',
@@ -53,6 +53,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.owner = { dataOwnerId: 'a', ownerGeneration: 1 };
   h.entries = {};
+  h.lockHeld = true;
   h.query.mockResolvedValue([{ workingDir: '/repo', projectDir: null, remoteHostId: null }]);
   h.discover.mockResolvedValue(artwork);
   h.ingest.mockResolvedValue(`cindy-media://blobs/${'a'.repeat(64)}.png`);
@@ -81,6 +82,19 @@ it('does not probe unknown project paths and negatively caches missing icons', a
   await resolveAutomaticProjectIcon({ projectKey: 'local:/repo' });
   expect(h.discover).toHaveBeenCalledTimes(1);
 });
+it('only exposes a stale snapshot on lock contention for a known project', async () => {
+  const projectKey = 'local:/repo';
+  const previous = { icon: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png', source: 'icon.png', kind: 'local', candidate: false, checkedAt: 0 };
+  h.entries[projectKey] = previous;
+  h.lockHeld = false;
+  expect((await resolveLocalAutomaticProjectIconEntry({ projectKey }))?.entry).toEqual(previous);
+  expect(h.bytes).not.toHaveBeenCalled();
+  expect(h.entries[projectKey]).toEqual(previous);
+  h.query.mockResolvedValue([]);
+  expect(await resolveLocalAutomaticProjectIconEntry({ projectKey })).toBeNull();
+  expect(await resolveAutomaticProjectIcon({ projectKey })).toEqual({ image: null, source: '', kind: 'none', candidate: false });
+});
+
 it('rejects an account change during discovery before publishing media or cache', async () => {
   h.discover.mockImplementation(async () => {
     h.owner = { dataOwnerId: 'b', ownerGeneration: 2 };
@@ -124,9 +138,6 @@ it('refuses insecure redirects and bounds response bytes through the guarded tra
   await resolveAutomaticProjectIcon({ projectKey: 'local:/repo' });
 });
 
-// Review #10636: validate SQL filtering with real SQLite; the original fake returned all history.
-// Unit tier: in-memory tables, no migration or external IO. Minimal history includes membership,
-// a grouped worktree, an unrelated nested directory and a recent directory with SQL wildcards.
 it('filters history by project while preserving worktrees, explicit membership and literal paths', async () => {
   const db = new Database(':memory:');
   try {
@@ -152,4 +163,22 @@ it('filters history by project while preserving worktrees, explicit membership a
   } finally {
     db.close();
   }
+});
+
+it('deduplicates discovery across default PNG and compact WebP callers without mixing formats', async () => {
+  h.bytes.mockImplementation(async (_icon: string, opts?: { format?: string; maxSize?: number }) =>
+    opts?.format === 'webp' ? `data:image/webp;base64,W${opts.maxSize ?? 256}` : artwork.image,
+  );
+  const [desktopIcon, mobileIcon] = await Promise.all([
+    resolveAutomaticProjectIcon({ projectKey: 'local:/repo' }),
+    resolveAutomaticProjectIcon({ projectKey: 'local:/repo', format: 'webp', maxSize: 96 }),
+  ]);
+  expect(h.discover).toHaveBeenCalledTimes(1);
+  expect(desktopIcon.image).toBe(artwork.image);
+  expect(mobileIcon.image).toBe('data:image/webp;base64,W96');
+  expect(h.bytes).toHaveBeenCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
+  expect(h.bytes).toHaveBeenCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`, {
+    format: 'webp',
+    maxSize: 96,
+  });
 });
