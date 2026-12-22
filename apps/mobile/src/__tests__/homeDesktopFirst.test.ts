@@ -894,7 +894,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('devicesRef.current = [];');
     expect(source).toContain('setDevices([]);');
     expect(source).toContain('setDeviceConnectionStates({});');
-    expect(source).toContain('setScheduleIndex(new Map());');
+    expect(source).toContain('useRetainedHomeState<Map<string, RemoteSessionScheduleInfo>>(viewSession, HOME_SCHEDULE_INDEX_KEY, () => new Map());');
 
     expect(source).toContain('const accountGenerationAtStart = accountGeneration;');
     expect(source).toContain('hydrateDeviceSessions(item.device, accountGenerationAtStart)');
@@ -1164,6 +1164,7 @@ describe('Home list sync wiring', () => {
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
+      homeCacheUserId: 'owner', collectHomeListSnapshot: () => ({ sessions: [] }), scheduleHomeListSnapshotPersist: vi.fn(),
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));
     run('dev', ['s1']);
@@ -1173,6 +1174,7 @@ describe('Home list sync wiring', () => {
     const history = requestedListFilter === 'archived';
     expect(bindings.loadDeviceSessionScheduleIndex).toHaveBeenCalledWith('dev', bindings.invoke, expect.any(Function), history);
     expect(bindings.isCurrentSessionScheduleIndex).toHaveBeenCalledWith('dev', stale, history);
+    expect(bindings.scheduleHomeListSnapshotPersist).toHaveBeenCalledExactlyOnceWith('owner', bindings.collectHomeListSnapshot);
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 

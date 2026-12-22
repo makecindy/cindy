@@ -181,6 +181,7 @@ export interface RemoteSessionScheduleInfo {
   latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
   running: boolean;
+  runningBeforeOffline?: boolean;
   latestRunAt: number;
 }
 
