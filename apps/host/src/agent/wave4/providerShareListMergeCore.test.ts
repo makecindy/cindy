@@ -386,3 +386,34 @@ test('freshness is reported per source: only the sources that answered this roun
   await list(true, sources => { rounds.push([...sources]); }).catch(() => {});
   assert.equal(rounds.length, 2, 'a round in which no source answered confirms nothing');
 });
+
+test('a legacy-listed share is classified legacy only while every Agent-Net list source reads cleanly', async () => {
+  const { fake, merge, list, setLegacy } = setup({ services: [origin('https://relay-a.test')] });
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  setLegacy({ shares: [received('moved')] });
+  await list(true);
+  assert.deepEqual([merge.sourceRoute(true, 'a'), merge.sourceRoute(true, 'moved')], ['agent-net', 'legacy']);
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a'), received('moved')] }));
+  await list(true).catch(() => undefined);
+  assert.deepEqual([merge.sourceRoute(true, 'moved'), merge.sourceRoute(true, 'a')], ['unknown', 'agent-net'],
+    'the relay claiming a legacy-listed share leaves it unresolved, not legacy');
+  fake.replies.set('https://relay-a.test', async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); });
+  await list(true).catch(() => undefined);
+  assert.equal(merge.sourceRoute(true, 'moved'), 'unknown', 'an unreadable Agent-Net source leaves legacy rows unresolved');
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  await list(true);
+  assert.deepEqual([merge.sourceRoute(true, 'moved'), merge.sourceRoute(true, 'a')], ['legacy', 'agent-net']);
+});
+
+test('rows kept from another endpoint\'s legacy list are not legacy for the current endpoint', async () => {
+  let endpoint = 'https://device-link-a.test';
+  const { merge, list, setLegacy } = setup({}, { endpoint: () => endpoint });
+  setLegacy({ shares: [received('old')] });
+  await list(true);
+  assert.equal(merge.sourceRoute(true, 'old'), 'legacy');
+  endpoint = 'https://device-link-b.test';
+  setLegacy({ shares: [received('new')] });
+  await list(true).catch(() => undefined);
+  assert.equal(merge.sourceRoute(true, 'new'), 'legacy');
+  assert.equal(merge.sourceRoute(true, 'old'), 'unknown');
+});

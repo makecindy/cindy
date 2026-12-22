@@ -65,6 +65,10 @@ function unreadableVault(error: unknown): boolean {
   return error instanceof Error && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE' || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
 }
 
+export const PROVIDER_SHARE_LIST_SOURCE_NOTES = {
+  sourceRoute: 'sourceRoute 给 G1 闸门和 owner-write 的别名缺失防护判断列表行来源，宁可报 unknown 也不误报 legacy：只有恰好一个列表源持有该分享、它是当前端点的服务器旧列表，并且每个 Agent-Net 列表源最近一次读取都成功时才算 legacy。Agent-Net 源读取失败（含它把同一分享报成 Agent-Net、因 AGENT_NET_SHARING_ROUTE_CONFLICT 被拒）时，旧列表里的行也报 unknown，下次全部读取成功后恢复。',
+} as const;
+
 export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
   type State = { key: string; lists: Map<string, Listed>; health: Map<string, Health>; unqueried: Map<string, number>; reads: Set<Read> };
   let authority: State | null = null;
@@ -365,10 +369,17 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
   }
   const sourceOf = (received: boolean, shareId: string) => sources(received).get(shareId);
   function sourceRoute(received: boolean, shareId: string): 'legacy' | 'agent-net' | 'unknown' {
-    const key = sourceOf(received, shareId);
-    if (key === undefined) return 'unknown';
-    if (key === listKey(received)) return 'legacy';
-    return key.startsWith((received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH) + '[') ? 'agent-net' : 'unknown';
+    const current = live(), path = received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH, holders: string[] = [];
+    if (!current) return 'unknown';
+    for (const [key, items] of current.lists) {
+      if ((key.startsWith(path + '[') || key.startsWith(path + ':')) && items.some(item => item.shareId === shareId)) holders.push(key);
+    }
+    if (holders.length !== 1) return 'unknown';
+    const [key] = holders as [string];
+    if (key.startsWith(path + '[')) return 'agent-net';
+    if (key !== listKey(received)) return 'unknown';
+    for (const [source, health] of current.health) if (source.startsWith(path + '[') && health.failed) return 'unknown';
+    return 'legacy';
   }
 
   return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, sourceRoute, epoch: (): object | null => live() };
