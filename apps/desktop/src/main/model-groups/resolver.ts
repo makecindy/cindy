@@ -21,6 +21,7 @@ import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
+  modelGroupChannelSourceKey,
   modelGroupSourceKey,
   modelGroupWeight,
   resolveModelGroupCandidateEffort,
@@ -52,7 +53,6 @@ import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsagePr
 import {
   candidateReservePercent,
   modelGroupCandidateHasQuota,
-  modelGroupChannelSourceKey,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
@@ -244,7 +244,7 @@ function weightSignature(route: ModelGroupRoute): string {
     modelGroupCandidateRowKey(candidate, route), modelGroupWeight(candidate.via ? candidate.via.weight : candidate.weight),
   ]));
   const innerRows = new Map(route.candidates.filter((candidate) => candidate.via?.strategy === 'weighted').map((candidate) => [
-    JSON.stringify([candidate.via!.key, modelGroupSourceKey(candidate)]), modelGroupWeight(candidate.weight),
+    modelGroupChannelSourceKey(candidate), modelGroupWeight(candidate.weight),
   ]));
   const innerStrategies = new Map(route.candidates.flatMap((candidate) => candidate.via ? [[candidate.via.key, candidate.via.strategy] as const] : []));
   return JSON.stringify([route.strategy, [...rows], [...innerRows], [...innerStrategies]]);

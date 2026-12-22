@@ -892,6 +892,10 @@ export function modelGroupSourceKey(source: Pick<ModelGroupSource, 'providerId' 
   return source.accountId ? `${base}\u0000${source.accountId}` : base;
 }
 
+export function modelGroupChannelSourceKey(candidate: ModelGroupCandidate): string {
+  return JSON.stringify([candidate.via?.key ?? null, modelGroupSourceKey(candidate)]);
+}
+
 function normalizeSources(raw: unknown): ModelGroupSource[] {
   const seen = new Set<string>();
   return (Array.isArray(raw) ? raw : []).flatMap((item): ModelGroupSource[] => {

@@ -23,6 +23,7 @@ import {
   type ModelGroupSource,
   type ModelGroupSourceRoute,
   modelGroupCandidateKey,
+  modelGroupChannelSourceKey,
   modelGroupMergedSourceId,
   modelGroupSourceKey,
 } from '../../shared/modelGroups.js';
@@ -734,7 +735,6 @@ export function augmentRouteWithSameAccountRemoteFailovers(
   if (!catalog?.remote || catalog.remote.size === 0) {
     return { route, failoverCovers: emptyCovers };
   }
-  const existingKeys = new Set(route.candidates.map((candidate) => modelGroupCandidateKey(candidate)));
   const disabledRemotesByOwner = new Map<string, ReadonlySet<string>>();
   const sourceRoutesById = new Map((config?.sourceRoutes ?? []).map((item) => [item.id, item]));
   const disabledRemotesForOwner = (ownerId: string | undefined): ReadonlySet<string> | undefined => {
@@ -777,6 +777,14 @@ export function augmentRouteWithSameAccountRemoteFailovers(
   if (remoteEntries.length === 0) {
     return { route, failoverCovers: emptyCovers };
   }
+  const existingKeys = new Set<string>();
+  const sourceWeights = new Map<string, number>();
+  for (const member of route.candidates) {
+    existingKeys.add(modelGroupCandidateKey(member));
+    if ((route.parent || member.via) && member.agentDeviceId && member.weight !== undefined) {
+      sourceWeights.set(modelGroupChannelSourceKey(member), member.weight);
+    }
+  }
   const added: ModelGroupCandidate[] = [];
   const addedIndexByKey = new Map<string, number>();
   const coversByKey = new Map<string, Set<string>>();
@@ -817,7 +825,8 @@ export function augmentRouteWithSameAccountRemoteFailovers(
           covered = new Set<string>();
           coversByKey.set(failoverKey, covered);
           addedIndexByKey.set(failoverKey, added.length);
-          added.push(failover);
+          const weight = sourceWeights.get(modelGroupChannelSourceKey(failover));
+          added.push(weight === undefined ? failover : { ...failover, weight });
         } else {
           const idx = addedIndexByKey.get(failoverKey)!;
           const existing = added[idx];

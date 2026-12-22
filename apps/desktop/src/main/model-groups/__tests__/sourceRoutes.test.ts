@@ -399,6 +399,72 @@ describe('provider routes', () => {
     ]);
   });
 
+  it.each([false, true])('preserves the remote source weight when a shared standby takes over (nested: %s)', async nested => {
+    const account = { subscriptionAccountKeys: ['shared'] };
+    const shared = 'coding/gpt-6-luna';
+    const distinct = 'codex-only/gpt-6-luna';
+    const local = view('openai', 'Local', 'codex', [shared], account);
+    const remote = (models: string[]) => view('openai', 'Remote', 'codex', models, { ...account, remoteInvocationEnabled: true });
+    const catalog = { views: [local, ORGANIZATION], agents: AGENTS, available: () => true,
+      remote: new Map([['laptop', [remote([distinct, shared])]]]) };
+    const config = effectiveModelGroupsConfig({
+      autoStrategy: { 'auto:openai': 'weighted' },
+      autoSources: { 'auto:openai': [
+        { providerId: 'openai', weight: 5 }, { providerId: 'openai', agentDeviceId: 'laptop', weight: 3 },
+        { providerId: 'byok-1', weight: 1 },
+      ] },
+      routes: nested ? [{ id: 'outer', name: 'Outer', strategy: 'order', candidates: [{
+        agentKind: 'codex', providerId: 'sroute:auto:openai', model: 'gpt-6-luna', weight: 7,
+        merged: { id: 'auto:openai', model: 'gpt-6-luna' },
+      }] }] : [],
+    }, catalog);
+    const child = childrenOf(config, 'auto:openai')[0];
+    expect(child.candidates.filter(candidate => candidate.agentDeviceId)).toEqual([
+      expect.objectContaining({ agentDeviceId: 'laptop', model: distinct, weight: 3 }),
+    ]);
+    const selection = { type: 'route', id: nested ? 'outer' : child.id } as const;
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => catalog.views, agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0,
+      localCandidateAvailable: provider => provider.id !== 'openai',
+      locations: async () => ({ locations: [{ agentDeviceId: 'laptop' }] }),
+      remoteViews: async () => ({ views: [remote([shared])], stale: false }),
+      augmentFailoverRoute: (route, cfg) => augmentRouteWithSameAccountRemoteFailovers(route, catalog, cfg),
+    });
+    const picks = { standby: 0, other: 0 };
+    for (let i = 0; i < 60; i += 1) {
+      const result = await resolver.resolve({ selection });
+      if (result.outcome !== 'routed') throw new Error('expected a routed pick');
+      expect(resolver.commit(result.decisionId!)).toBe(true);
+      if (result.route.providerId === 'byok-1') picks.other++;
+      else {
+        expect(result.route).toMatchObject({ agentDeviceId: 'laptop', model: shared });
+        picks.standby++;
+      }
+    }
+    expect(picks).toEqual({ standby: 45, other: 15 });
+  });
+
+  it.each(['direct', 'other group', 'other device'] as const)('does not borrow a standby weight from a separate row (%s)', scope => {
+    const account = { subscriptionAccountKeys: ['shared'] };
+    const local = view('openai', 'Local', 'codex', ['coding/gpt-6-luna'], account);
+    const remote = view('openai', 'Remote', 'codex', ['coding/gpt-6-luna'], account);
+    const via = scope === 'direct' ? undefined : { key: 'one', strategy: 'weighted' as const, name: 'One' };
+    const route: ModelGroupRoute = {
+      id: 'outer', name: 'Outer', strategy: 'weighted', candidates: [
+        { agentKind: 'codex', providerId: 'openai', model: 'coding/gpt-6-luna', via },
+        { agentKind: 'codex', providerId: 'openai', model: 'other/gpt-6-luna', weight: 3,
+          agentDeviceId: scope === 'other device' ? 'desk' : 'laptop',
+          via: scope === 'other group' ? { key: 'two', strategy: 'weighted', name: 'Two' } : via },
+      ],
+    };
+    const expanded = augmentRouteWithSameAccountRemoteFailovers(route, {
+      views: [local], agents: AGENTS, available: () => true, remote: new Map([['laptop', [remote]]]),
+    });
+    expect(expanded.route.candidates[2]).toMatchObject({ agentDeviceId: 'laptop', model: 'coding/gpt-6-luna', tier: 'fallback' });
+    expect(expanded.route.candidates[2].weight).toBeUndefined();
+  });
+
   it('keeps distinct plugin channels in the same model group as API sources', () => {
     const providerId = 'acp-plugin:relay:cli';
     const config = effectiveModelGroupsConfig({ routes: [], sourceRoutes: [{

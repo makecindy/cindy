@@ -11,6 +11,7 @@ import {
   DEFAULT_MODEL_GROUP_TIER,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
+  modelGroupChannelSourceKey,
   modelGroupSourceKey,
   modelGroupWeight,
 } from '../../shared/modelGroups.js';
@@ -98,10 +99,6 @@ export interface ModelGroupPick {
   image?: 'applied' | 'fallback';
   weightStep?: RouteWeightStep;
   innerWeightStep?: RouteWeightStep;
-}
-
-export function modelGroupChannelSourceKey(candidate: ModelGroupCandidate): string {
-  return JSON.stringify([candidate.via?.key ?? null, modelGroupSourceKey(candidate)]);
 }
 
 export function modelGroupHeadroom(
@@ -497,7 +494,7 @@ export function pickModelGroupCandidate(
       winner = inPool.find((row) => row.index === auto.picked.index) ?? inPool[0];
       reason = auto.why;
     } else {
-      const innerKey = (row: (typeof rows)[number]) => JSON.stringify([group, modelGroupSourceKey(row.candidate)]);
+      const innerKey = (row: (typeof rows)[number]) => modelGroupChannelSourceKey(row.candidate);
       const result = pickRouteMember(representatives.map((row) => {
         const cost = costOf(facts[row.index]);
         return {
