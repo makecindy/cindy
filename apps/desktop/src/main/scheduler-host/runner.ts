@@ -8,6 +8,7 @@ import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomatio
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
+import { isIpcError } from '../../shared/ipc-errors';
 import { beginScheduledGroupOutput, beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { routineInstructionFromPrompt } from '../../shared/botAutonomy.js';
@@ -417,6 +418,7 @@ export interface MakerScheduleRunnerDeps {
     modelId?: string,
   ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
   admitPluginEngine?: (route: {
+    boundSession?: true;
     permissionMode?: PermissionMode;
     providerId: string | null;
     model: string;
@@ -894,6 +896,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     try {
       const admitted = await this.deps.admitPluginEngine({
+        boundSession: true,
         ...(route.permissionMode ? { permissionMode: route.permissionMode } : {}),
         providerId: route.providerId,
         model: route.model?.trim() || 'default',
@@ -902,6 +905,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       return admitted.permissionMode;
     } catch (error) {
+      if (!deviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
       throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }

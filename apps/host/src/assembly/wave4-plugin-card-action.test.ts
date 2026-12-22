@@ -668,6 +668,11 @@ test('ordinary card action, model-select route check, pending snapshot reuse and
   assert.deepEqual(modelDenied, { ok: false });
   assert.equal(f.usageEventCount(), 2);
   assert.equal(f.state.mountCalls, 1);
+
+  const count = f.host.cardEvents.length;
+  await f.host.runtime.setEnabled(f.host.ghostKey, false);
+  await assert.rejects(winB.invokeActionThroughAdapter(callId, 'approve', 'draft'), { code: 'DELIVERY_FAILED' });
+  assert.equal(f.host.cardEvents.length, count);
 });
 
 test('a legacy action succeeds on its validated result card without minting an ACK receipt', async t => {

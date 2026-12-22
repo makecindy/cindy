@@ -74,7 +74,7 @@ function setup(overrides: Partial<Fake> = {}, deps: Partial<ProviderShareListMer
     encryptedSharing: () => false, agentNet: () => fakeNet(fake), log: { warn: () => {} }, ...deps,
   });
   const scope = { isCurrent: () => current };
-  const list = (isReceived: boolean, onFresh?: () => void) => merge.aggregate(isReceived, async () => { legacyHits++; return legacyRows; }, scope, onFresh) as
+  const list = (isReceived: boolean, onFresh?: (sources: ReadonlySet<string>) => void) => merge.aggregate(isReceived, async () => { legacyHits++; return legacyRows; }, scope, onFresh) as
     Promise<{ shares: { shareId: string; members?: { memberId: string; status: string }[] }[]; unavailableShareIds: string[];
       authorityIncomplete?: true; retainedShareIds?: string[]; retryAfterMs?: number; authoritySource(id: string): string | undefined }>;
   return { fake, merge, list, setLegacy: (rows: unknown) => { legacyRows = rows; }, legacyHits: () => legacyHits,
@@ -364,4 +364,23 @@ test('an alias write retried after a vault race merges into the reloaded route i
     encryptedSharing: () => false, agentNet, log: { warn: () => {} } });
   await merge.aggregate(true, async () => ({ shares: [] }), { isCurrent: () => true });
   assert.deepEqual(stored.get('a')?.aliases?.invitations, ['old', 'concurrent']);
+});
+
+test('freshness is reported per source: only the sources that answered this round are confirmed, and rows map to their source', async () => {
+  const { fake, merge, list, setLegacy } = setup({ services: [origin('https://relay-a.test')] });
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  setLegacy({ shares: [received('legacy')] });
+  const rounds: string[][] = [];
+  const result = await list(true, sources => { rounds.push([...sources].sort()); });
+  const relayKey = result.authoritySource('a')!, legacyKey = result.authoritySource('legacy')!;
+  assert.deepEqual(rounds, [[relayKey, legacyKey].sort()]);
+  assert.deepEqual([merge.sourceOf(true, 'a'), merge.sourceOf(true, 'legacy'), merge.sourceOf(false, 'a'), merge.sourceOf(true, 'none')],
+    [relayKey, legacyKey, undefined, undefined]);
+  fake.replies.set('https://relay-a.test', async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); });
+  const partial = await list(true, sources => { rounds.push([...sources]); });
+  assert.deepEqual([partial.shares.map(share => share.shareId).sort(), rounds[1]], [['a', 'legacy'], [legacyKey]]);
+  fake.replies.set('https://relay-a.test', async () => { throw new Error('offline'); });
+  setLegacy(null);
+  await list(true, sources => { rounds.push([...sources]); }).catch(() => {});
+  assert.equal(rounds.length, 2, 'a round in which no source answered confirms nothing');
 });

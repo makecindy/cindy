@@ -637,7 +637,7 @@ export function BotGroupThreadListSheet({
     reads: typeof mentionReads;
     preview: ReturnType<typeof botGroupThreadPreview>;
   }>());
-  const minuteBucket = Math.floor(Date.now() / 60_000);
+  const minuteBucket = activeVisible ? Math.floor(Date.now() / 60_000) : null;
   const { unreadRows, recentRows } = useMemo(() => {
     const cache = previewCache.current;
     const build = (list: readonly BotGroupThreadSummary[]): ThreadRowData[] => list.map(thread => {
