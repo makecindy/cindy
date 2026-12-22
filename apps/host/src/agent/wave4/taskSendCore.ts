@@ -152,6 +152,8 @@ export function acceptsMove(plan: Plan, autoContinue: boolean) {
 export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnapshot>[0], 'handoffId' | 'move'> & {
   owner: string; record: OutgoingCopy; settlement: TaskSettlement; publish(record: OutgoingCopy): void;
   bindings?: TaskMoveBindingsBundle;
+  beginUpload(): void;
+  beforeReceive(): void;
   settle(record: PendingCopy): Promise<OutgoingCopy>;
 }) {
   const { record, settlement, signal } = input;
@@ -231,6 +233,8 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
   }
   try {
     await snapshot.confirm();
+    preSend();
+    input.beginUpload();
     const files = {
       session: await send(snapshot.session),
       workspace: await send(snapshot.workspace),
@@ -242,6 +246,7 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     if (receive.action !== 'receive') failed();
     preSend();
     const pending = withCopyCleanup({ ...record, peerCopyDigest: copyDigest(receive), peerImages: snapshot.images }, input.owner, { files, next: 0 });
+    input.beforeReceive();
     input.publish(pending);
     recorded = true;
     preSend();
