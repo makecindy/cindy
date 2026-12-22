@@ -825,26 +825,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return path.join(archiveScopePath(scope), `${archiveEpoch}.${randomUUID()}`);
   }
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
-  function usageByDevice(exclude?: Run, ownerOnly = false): Map<string, number> {
+  function usageByDevice(limits: RemoteAgentLimits, trust: RemoteAgentControllerTrust, exclude?: Run): Map<string, number> {
+    const separateOwner = limits.ownerPerDevice !== undefined || limits.ownerTotal !== undefined;
     const counts = new Map<string, number>();
     for (const run of runs.values()) {
-      if (run === exclude || (ownerOnly && run.trust !== 'owner')) continue;
+      if (run === exclude || (separateOwner && run.trust !== trust)) continue;
       if (run.closedAt !== undefined && !startingRuns.has(run)) continue;
       const device = limitDeviceOf(run.controller);
       counts.set(device, (counts.get(device) ?? 0) + 1);
     }
     return counts;
   }
-  function ownerQuotaEnabled(controller: string): boolean {
-    if (trustOf(controller) !== 'owner') return false;
-    const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
-    return limits.ownerPerDevice !== undefined || limits.ownerTotal !== undefined;
-  }
-  function runCapacityLimit(controller: string, exclude?: Run, ownerOnly = ownerQuotaEnabled(controller)): 'DEVICE_LIMIT' | 'TOTAL_LIMIT' | undefined {
-    const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
-    const counts = ownerOnly ? usageByDevice(exclude, true) : usageByDevice(exclude);
-    const perDevice = ownerOnly ? (limits.ownerPerDevice ?? limits.perDevice) : limits.perDevice;
-    const total = ownerOnly ? (limits.ownerTotal ?? limits.total) : limits.total;
+  function runCapacityLimit(controller: string, trust: RemoteAgentControllerTrust, exclude?: Run,
+    limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS): 'DEVICE_LIMIT' | 'TOTAL_LIMIT' | undefined {
+    const counts = usageByDevice(limits, trust, exclude);
+    const perDevice = trust === 'owner' ? (limits.ownerPerDevice ?? limits.perDevice) : limits.perDevice;
+    const total = trust === 'owner' ? (limits.ownerTotal ?? limits.total) : limits.total;
     if ((counts.get(limitDeviceOf(controller)) ?? 0) >= perDevice) {
       return 'DEVICE_LIMIT';
     }
@@ -852,8 +848,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return 'TOTAL_LIMIT';
     }
   }
-  function assertRunCapacity(controller: string, onDenied: () => void, ownerOnly = ownerQuotaEnabled(controller)): void {
-    const limit = runCapacityLimit(controller, undefined, ownerOnly);
+  function assertRunCapacity(controller: string, trust: RemoteAgentControllerTrust, onDenied: () => void): void {
+    const limit = runCapacityLimit(controller, trust);
     if (!limit) return;
     onDenied();
     fail('REMOTE_AGENT_BUSY', limit === 'DEVICE_LIMIT'
@@ -873,7 +869,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   async function reclaimForCapacity(controller: string, payload: RemoteAgentOpenPayload, assertAllowed: () => void,
-    stillNeeded: () => boolean, ownerOnly: boolean): Promise<void> {
+    stillNeeded: () => boolean, trust: RemoteAgentControllerTrust): Promise<void> {
     if (!stillNeeded() || idleReclaimMinutes() <= 0) return;
     const candidates = [...runs.values()].filter(run => run.controller === controller && run.relayKey === payload.relay
       && run.reshareKey === payload.reshareKey && run.sessionId !== payload.sessionId && !run.closing)
@@ -884,7 +880,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     try {
       for (const { run, activeAt } of candidates) {
         if (run.activeAt !== activeAt || probingReclaimRuns.has(run) || !idleForCapacity(run)) continue;
-        if (runCapacityLimit(controller, run, ownerOnly)) return;
+        if (runCapacityLimit(controller, trust, run)) return;
         const { handle } = run;
         if (handle?.hasLiveBackgroundWork) {
           probingReclaimRuns.add(run);
@@ -895,7 +891,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (busy !== false || run.handle !== handle || run.activeAt !== activeAt || !idleForCapacity(run)) continue;
         }
         assertAllowed();
-        if (!stillNeeded() || idleReclaimMinutes() <= 0 || runCapacityLimit(controller, run, ownerOnly)) return;
+        if (!stillNeeded() || idleReclaimMinutes() <= 0 || runCapacityLimit(controller, trust, run)) return;
         run.idleReclaimed = true;
         await finishRun(run, 'ended', 'navigation');
         return;
@@ -905,13 +901,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  async function prepareRunCapacity(controller: string, runId: string, payload: RemoteAgentOpenPayload,
+  async function prepareRunCapacity(controller: string, trust: RemoteAgentControllerTrust, runId: string, payload: RemoteAgentOpenPayload,
     assertAllowed: () => void, onDenied: () => void, signal?: AbortSignal): Promise<void> {
-    const ownerOnly = ownerQuotaEnabled(controller) && !payload.relay;
-    if (!runCapacityLimit(controller, undefined, ownerOnly)) return;
+    if (!runCapacityLimit(controller, trust)) return;
     const hostSessionId = hostSessionIdFor(guestScopeOf(controller, payload.relay), payload.sessionId);
     const stillNeeded = () => !signal?.aborted && !runs.has(key(controller, runId))
-      && !!runCapacityLimit(controller, undefined, ownerOnly);
+      && !!runCapacityLimit(controller, trust);
     await withShadowLock(hostSessionId, async () => {
       if (!stillNeeded()) return;
       for (const other of runs.values()) {
@@ -923,14 +918,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           continue;
         }
         if (other.closing || startingRuns.has(other) || busyForReclaim(other)) return;
-        if (runCapacityLimit(controller, other, ownerOnly)) return;
+        if (runCapacityLimit(controller, trust, other)) return;
         await finishRun(other, 'superseded', 'navigation');
         return;
       }
-      await reclaimForCapacity(controller, payload, assertAllowed, stillNeeded, ownerOnly);
+      await reclaimForCapacity(controller, payload, assertAllowed, stillNeeded, trust);
     });
     if (runs.has(key(controller, runId))) return;
-    assertRunCapacity(controller, onDenied, ownerOnly);
+    assertRunCapacity(controller, trust, onDenied);
   }
   const trustOf = (controller: string): RemoteAgentControllerTrust => deps.controllerTrust?.(controller) ?? 'owner';
   const controllerDir = (controller: string) => createHash('sha256').update(controller).digest('hex').slice(0, 16);
@@ -5058,7 +5053,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             available: deps.isAgentAvailable(kind) && (!guest || GUEST_SUPPORTED_AGENTS.has(kind)),
           })),
           maxRuns: limits.perDevice,
-          runCapacityAvailable: runCapacityLimit(controller) === undefined,
+          runCapacityAvailable: runCapacityLimit(controller, trustOf(controller), undefined, limits) === undefined,
           idleReclaimMinutes: limits.idleMinutes ?? 0,
           uploadChunkBytes: REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
           maxPayloadBytes: REMOTE_AGENT_MAX_PAYLOAD_BYTES,
@@ -5443,7 +5438,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           : undefined;
         try {
           assertOpenAllowed();
-          await prepareRunCapacity(controller, request.runId, payload, assertOpenAllowed, onDenied, signal);
+          await prepareRunCapacity(controller, trust, request.runId, payload, assertOpenAllowed, onDenied, signal);
           if (runs.has(key(controller, request.runId))) { reserved?.release(); return {}; }
           if (archiveMarker) {
             await fsp.mkdir(archiveMarker, { recursive: true, mode: 0o700 }).catch(error => {
@@ -5457,7 +5452,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
           }
           assertOpenAllowed();
-          assertRunCapacity(controller, onDenied, ownerQuotaEnabled(controller) && trust === 'owner' && !relayKey);
+          assertRunCapacity(controller, trust, onDenied);
         } catch (error) {
           if (archiveMarker) await clearArchiveMarker(archiveMarker).catch(() => undefined);
           reserved?.release();
@@ -5662,7 +5657,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return issueGroupSwitchTokenFor(controller, hostSessionId, retryAccount ? earlier : tried);
     },
     limitUsage(): RemoteAgentLimitUsage {
-      const counts = [...usageByDevice().values()];
+      const counts = [...usageByDevice(deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS, 'guest').values()];
       return { total: counts.reduce((sum, count) => sum + count, 0), devices: counts.length, largestDevice: Math.max(0, ...counts) };
     },
     resolveClaudeSessionId(sdkSessionId: string): string | null {

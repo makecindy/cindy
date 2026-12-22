@@ -144,6 +144,7 @@ export interface PiExtraSpawnConfig {
     token: string;
     servers: PiMcpServerRef[];
     botMemoryFacade?: boolean;
+    directGhostCall?: boolean;
   } | null;
   mcpEnv?: Record<string, string>;
   disposeSessionCtx?: () => void;
@@ -922,6 +923,7 @@ export interface AgentDeps {
   makerMemory?: MakerMemoryManager;
 
   getGhostRosterPrompt?: (ctx: { workingDir?: string }) => string;
+  getGhostRosterSnapshot?: (ctx: { workingDir?: string }) => { prompt: string; visibleCount: number | null };
 
   getMcpToolApprovalPolicy?: (context: McpToolApprovalContext) => McpToolApprovalPolicy;
   getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
@@ -952,7 +954,7 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
-  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 

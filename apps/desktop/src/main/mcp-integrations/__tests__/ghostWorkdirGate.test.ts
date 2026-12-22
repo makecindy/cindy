@@ -185,6 +185,7 @@ vi.mock('../../maker-ipc/botAuthorizationService.js', () => ({
 
 const WORKDIR = '/proj/alpha';
 const listMock = vi.fn<() => unknown[]>(() => []);
+const scanCompleteMock = vi.fn(() => true);
 const listInstalledMock = vi.fn(() => listMock());
 const listInstalledAsyncMock = vi.fn(async () => listMock());
 const findInstalledInstanceMock = vi.fn((id: string) =>
@@ -225,7 +226,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   connectGhostGithubAccount: githubConnectMock,
   getGhostManager: () => forgeSampleManagerMock() ?? ({ list: listInstalledMock,
     findInstalledInstance: findInstalledInstanceMock,
-    readApprovedInstallReceipt: approvedReceiptMock, managedRootDirs: () => [] }),
+    readApprovedInstallReceipt: approvedReceiptMock, managedRootDirs: () => [], isInstallationScanComplete: scanCompleteMock }),
   listInstalledGhostsAsync: listInstalledAsyncMock,
   ghostForgeForbiddenRootDirs: () => [],
   listAvailableGhostsForAuthorization: () => listMock(),
@@ -324,7 +325,7 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
   getPreparedContribution: (...args: unknown[]) => communityPreparedMock(...args),
 }));
 
-const { appendPluginMarketDiscoveryPolicy, authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, PLUGIN_MARKET_DISCOVERY_POLICY, setPageControlGhostProvider, isAgentPluginToolAvailableByInstance } = await import('../ghost.desktop');
+const { appendPluginMarketDiscoveryPolicy, authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, getGhostRosterSnapshot, PLUGIN_MARKET_DISCOVERY_POLICY, setPageControlGhostProvider, isAgentPluginToolAvailableByInstance } = await import('../ghost.desktop');
 const { publishTargetsFromPort } = await import('../ghost');
 const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
   await import('../hostMcpPresentationStore');
@@ -446,6 +447,8 @@ beforeEach(() => {
   approvedReceiptMock.mockReturnValue(null);
   forgeSampleManagerMock.mockReset();
   listInstalledMock.mockClear();
+  scanCompleteMock.mockReset();
+  scanCompleteMock.mockReturnValue(true);
   listInstalledAsyncMock.mockClear();
   findInstalledInstanceMock.mockClear();
   githubConnectMock.mockReset();
@@ -2074,6 +2077,25 @@ describe('花名册 / ghost_list 过滤', () => {
     const deps = makeDeps();
     expect((deps.getRosterItems?.() ?? []).map((r) => r.id)).toEqual(['art', 'other']);
     expect((await deps.listAwakeGhosts()).map((g) => g.id)).toEqual(['art', 'other']);
+  });
+
+  it('returns one roster snapshot scan with visible count', () => {
+    listMock.mockReturnValue([]);
+    expect(getGhostRosterSnapshot({ workingDir: '   ' })).toEqual({ prompt: '', visibleCount: null });
+    expect(listMock).toHaveBeenCalledTimes(0);
+    expect(getGhostRosterSnapshot({ workingDir: WORKDIR })).toEqual({ prompt: '', visibleCount: 0 });
+    expect(listMock).toHaveBeenCalledTimes(1);
+    listMock.mockReturnValue([chipGhost('one', ['tool']), chipGhost('two', ['tool'])]);
+    const snapshot = getGhostRosterSnapshot({ workingDir: WORKDIR });
+    expect(snapshot.visibleCount).toBe(2);
+    expect(snapshot.prompt).toContain('<ghost-roster>');
+    expect(listMock).toHaveBeenCalledTimes(2);
+    setGhostDisabledForWorkdir(`${WORKDIR} `, 'one', true);
+    expect(getGhostRosterSnapshot({ workingDir: `${WORKDIR} ` }).visibleCount).toBe(1);
+    setGhostDisabledForWorkdir(`${WORKDIR} `, 'one', false);
+    scanCompleteMock.mockReturnValue(false);
+    listMock.mockReturnValue([]);
+    expect(getGhostRosterSnapshot({ workingDir: WORKDIR })).toEqual({ prompt: '', visibleCount: null });
   });
 
   it('Bot discovers installed plugins on demand without inheriting the full roster', async () => {
