@@ -107,6 +107,31 @@ describe('context overflow recovery', () => {
     expect(history).toMatch(/cart-check[\s\S]*Wrong quantity/);
   });
 
+  it('keeps the failed verifier when a later read also fails', () => {
+    const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
+    const read = tool('missing', 'Read', { file_path: 'old.md' }, { isError: true, fullText: 'Not found' });
+    const history = replay(recover([...edit, ...verify, ...failure, ...read]).handoff);
+    expect(history).toMatch(/3 passed[\s\S]*cart-check[\s\S]*Wrong quantity/);
+  });
+
+  it('keeps the last failed command by result order even if calls overlap', () => {
+    const [run, done] = tool('slow', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
+    const fast = tool('fast', 'Bash', { command: './ci/build' }, { exitCode: 1, fullText: 'Build failed' });
+    const history = replay(recover([...edit, run!, ...verify, ...fast, done!]).handoff);
+    expect(history).toMatch(/cart-check[\s\S]*3 passed[\s\S]*Wrong quantity/);
+  });
+
+  it('skips ambiguous or unpaired failures without losing the last matching result', () => {
+    const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
+    const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
+    const orphan = tool('lost', 'Bash', {}, { exitCode: 1, fullText: 'Orphan failure' });
+    for (const tail of [[...other, ...other], [orphan[1]!]]) {
+      const history = replay(recover([...edit, ...verify, ...failure, ...tail]).handoff);
+      expect(history).toMatch(/3 passed[\s\S]*cart-check[\s\S]*Wrong quantity/);
+      expect(history).not.toMatch(/Unrelated failure|Orphan failure/);
+    }
+  });
+
   it('does not treat a script argument or an option value as a test runner', () => {
     const script = tool('other', 'Bash', { command: 'node app.js --test' }, 'printed usage');
     const filters = tool('filters', 'Bash', { command: 'pnpm --filter test build' }, 'built');

@@ -1284,30 +1284,34 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
   const plan = latest('plan');
   const edit = latest('edit');
   const check = latest('check');
-  const failure = entries.findLastIndex((entry, i) =>
-    i >= first && i > check && entry.role === 'tool_result' && isFailedOutcome(entry.record?.outcome),
-  );
-  const failedId = entries[failure]?.record?.toolId;
-  const failedCall = failedId ? entries.findLastIndex((entry, i) =>
-    i >= first && i > check && i < failure && entry.recovery === 'command' && entry.record?.toolId === failedId,
-  ) : -1;
+  type Pair = { call: number; result: number };
+  const pairs = new Map<string, Pair | null>();
+  for (let i = first; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const id = entry.record?.toolId;
+    if (!id) continue;
+    const pair = pairs.get(id);
+    if (pair === undefined && entry.role === 'tool_use') pairs.set(id, { call: i, result: -1 });
+    else if (pair && pair.result < 0 && entry.role === 'tool_result') pair.result = i;
+    else pairs.set(id, null);
+  }
   const priority = plan >= 0 ? [plan] : [];
-  const pairs: number[] = [];
-  for (const call of [edit, check, failedCall]) {
+  const evidence: number[] = [];
+  for (const call of [edit, check]) {
     if (call < 0) continue;
     const id = entries[call]!.record!.toolId;
-    if (!id) return priority;
-    let result = -1;
-    for (let i = first; i < entries.length; i++) {
-      const entry = entries[i]!;
-      if (i === call || entry.record?.toolId !== id) continue;
-      if (i < call || result >= 0 || entry.role !== 'tool_result') return priority;
-      result = i;
-    }
-    if (result < 0) return priority;
-    pairs.push(call, result);
+    const pair = id && pairs.get(id);
+    if (!pair || pair.result < 0) return priority;
+    evidence.push(call, pair.result);
   }
-  return priority.concat(pairs);
+  let failure: Pair | undefined;
+  for (const pair of pairs.values()) {
+    if (!pair || pair.result <= (failure?.result ?? check)) continue;
+    if (entries[pair.call]!.recovery !== 'command') continue;
+    if (isFailedOutcome(entries[pair.result]!.record?.outcome)) failure = pair;
+  }
+  if (failure) evidence.push(failure.call, failure.result);
+  return priority.concat(evidence);
 }
 
 function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
