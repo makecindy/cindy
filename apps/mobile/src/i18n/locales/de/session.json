@@ -4,6 +4,8 @@
     "current": "Aktuell",
     "loadEarlier": "Frühere Fragen laden",
     "loading": "Wird geladen…",
+    "loadFailed": "Frühere Fragen konnten nicht geladen werden. Bitte erneut versuchen.",
+    "indexUnavailable": "Nicht alle Fragen konnten geladen werden. Es werden nur Fragen aus dem geladenen Verlauf angezeigt.",
     "count_one": "{{count}} Frage",
     "count_other": "{{count}} Fragen",
     "countMore": "{{count}}+ Fragen",

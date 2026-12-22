@@ -4,6 +4,8 @@
     "current": "正在看",
     "loadEarlier": "加载更早的提问",
     "loading": "正在加载…",
+    "loadFailed": "未能加载更早的提问，请重试。",
+    "indexUnavailable": "未能加载全部提问，目前只显示已加载历史中的提问。",
     "count_one": "{{count}} 条",
     "count_other": "{{count}} 条",
     "countMore": "{{count}}+ 条",

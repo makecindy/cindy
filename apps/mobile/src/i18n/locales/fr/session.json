@@ -4,6 +4,8 @@
     "current": "Actuelle",
     "loadEarlier": "Charger les questions précédentes",
     "loading": "Chargement…",
+    "loadFailed": "Impossible de charger les questions précédentes. Veuillez réessayer.",
+    "indexUnavailable": "Impossible de charger toutes les questions. Seules les questions de l’historique chargé sont affichées.",
     "count_one": "{{count}} question",
     "count_other": "{{count}} questions",
     "countMore": "{{count}}+ questions",

@@ -4,6 +4,8 @@
     "current": "보는 중",
     "loadEarlier": "이전 질문 불러오기",
     "loading": "불러오는 중…",
+    "loadFailed": "이전 질문을 불러오지 못했습니다. 다시 시도해 주세요.",
+    "indexUnavailable": "모든 질문을 불러오지 못했습니다. 불러온 기록의 질문만 표시됩니다.",
     "count_one": "{{count}}개",
     "count_other": "{{count}}개",
     "countMore": "{{count}}+개",
