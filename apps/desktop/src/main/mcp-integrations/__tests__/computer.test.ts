@@ -143,6 +143,7 @@ vi.mock('electron', () => ({
 
 import {
   callComputerDriverTool,
+  openCindyTestDriver,
   cancelComputerDriverPermissionGrant,
   checkComputerDriverUpdate,
   cleanupAllComputerDriverSessions,
@@ -372,6 +373,92 @@ function mockWorkspaceRootExists(workspaceRoot: string): void {
 
 describe('computer mcp integration', () => {
   const runningStatus = 'Cua Driver daemon is running\r\n  socket: \\\\.\\pipe\\cua-driver\r\n  pid: 4242\r\n';
+  it('routes only bound CindyTest operations through the Windows daemon', async () => {
+    vi.stubGlobal('process', new Proxy(process, { get: (t, k) => k === 'platform' ? 'win32' : Reflect.get(t, k) }));
+    try {
+      mockDriverSpawn({ stdout: runningStatus });
+      mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS });
+      const driver = await openCindyTestDriver('77-42-1', new AbortController().signal, () => true);
+      expect(driver).toBeDefined();
+      const target = { pid: 42, window_id: 77 };
+      await expect(driver!.call('click', { ...target, delivery_mode: 'foreground' })).rejects.toThrow('WINDOW_LOST');
+      await expect(driver!.call('get_window_state', { ...target, pid: 1 })).rejects.toThrow('WINDOW_LOST');
+      mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { ...target, ok: false } });
+      await expect(driver!.call('get_window_state', target)).rejects.toThrow();
+      expect(transportCtorMock).toHaveBeenCalledWith(expect.objectContaining({ args: ['mcp', '--socket', '\\\\.\\pipe\\cua-driver'] }));
+      await driver!.close();
+      await expect(driver!.call('get_window_state', target)).rejects.toThrow('WINDOW_LOST');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each(['background', 'foreground'] as const)('limits timed same-point drags to foreground even with drag duration support (%s)', async delivery => {
+    vi.stubGlobal('process', new Proxy(process, { get: (t, k) => k === 'platform' ? 'win32' : Reflect.get(t, k) }));
+    try {
+      mockDriverSpawn({ stdout: runningStatus });
+      const tools = COMPUTER_TOOLS.map(tool => tool.name === 'drag' ? {
+        name: tool.name,
+        inputSchema: { type: 'object', properties: {
+          pid: {}, window_id: {}, delivery_mode: {}, from_x: {}, from_y: {}, to_x: {}, to_y: {},
+          duration_ms: {}, button: {},
+        } },
+      } : tool);
+      mcpListToolsMock.mockResolvedValue({ tools });
+      const driver = await openCindyTestDriver('77-42-1', new AbortController().signal, () => true, delivery);
+      expect(driver).toBeDefined();
+      const target = { pid: 42, window_id: 77, delivery_mode: delivery, x: 9, y: 13 };
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { ok: true, delivery: { mode: delivery } } });
+      await expect(driver!.call('click', { ...target, holdMs: 501 })).rejects.toThrow('WINDOW_INVALID_POINT');
+      await expect(driver!.call('press_key', { ...target, holdMs: 180 })).rejects.toThrow('WINDOW_INVALID_POINT');
+      const press = driver!.call('click', { ...target, holdMs: 180 });
+      if (delivery === 'foreground') await press;
+      else await expect(press).rejects.toThrow('WINDOW_BACKGROUND_UNAVAILABLE');
+      const sent = mcpCallToolMock.mock.calls.map(([call]) => call)
+        .filter(call => ['drag', 'click', 'bring_to_front'].includes(call.name));
+      expect(sent).toHaveLength(delivery === 'foreground' ? 1 : 0);
+      if (delivery === 'foreground') expect(sent[0]).toMatchObject({ name: 'drag', arguments: {
+        pid: 42, window_id: 77, from_x: 9, from_y: 13, to_x: 9, to_y: 13,
+        duration_ms: 180, delivery_mode: 'foreground', button: 'left',
+      } });
+      await driver!.close();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each([
+    { mode: 'background', route: 'window_message', scoped: true, allowed: true },
+    { mode: 'unknown', route: 'global_input', scoped: true, allowed: false },
+    { mode: 'background', route: 'global_input', scoped: true, allowed: false },
+    { mode: 'unknown', route: 'window_message', scoped: true, allowed: false },
+    { mode: 'background', route: 'window_message', scoped: false, allowed: false },
+  ])('requires explicit window-scoped click delivery ($mode, $route, scoped=$scoped)', async ({ mode, route, scoped, allowed }) => {
+    vi.stubGlobal('process', new Proxy(process, { get: (t, k) => k === 'platform' ? 'win32' : Reflect.get(t, k) }));
+    try {
+      mockDriverSpawn({ stdout: runningStatus });
+      const tools = COMPUTER_TOOLS.map(tool => tool.name === 'click' ? {
+        name: 'click', inputSchema: { type: 'object', properties: {
+          pid: {}, window_id: {}, x: {}, y: {}, ...(scoped ? { delivery_mode: {} } : {}),
+        } },
+      } : tool);
+      mcpListToolsMock.mockResolvedValue({ tools });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: {
+        ok: true, delivery: { mode }, route, effect: 'unverifiable',
+      } });
+      const driver = await openCindyTestDriver('77-42-1', new AbortController().signal, () => true);
+      const target = { pid: 42, window_id: 77, delivery_mode: 'background', x: 9, y: 13 };
+      const click = driver!.call('click', target);
+      if (allowed) await expect(click).resolves.toMatchObject({ data: { delivery: { mode } } });
+      else await expect(click).rejects.toThrow('WINDOW_BACKGROUND_UNAVAILABLE');
+      const sent = mcpCallToolMock.mock.calls.map(([call]) => call)
+        .filter(call => ['drag', 'click', 'bring_to_front'].includes(call.name));
+      expect(sent).toHaveLength(scoped ? 1 : 0);
+      if (scoped) expect(sent[0]).toMatchObject({ name: 'click', arguments: target });
+      await driver!.close();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   const statusWithDetails = runningStatus + [
     '  permission mode: standard (built_in_default)',
     '  user policy: configured=false, active=false, valid=false',

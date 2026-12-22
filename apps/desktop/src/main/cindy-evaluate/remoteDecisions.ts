@@ -140,6 +140,7 @@ async function lookupRemoteModel(
 }
 
 export async function callRemoteDecisions(options: {
+  cindyTestVision?: boolean;
   agentDeviceId: string;
   providerId?: string;
   modelId?: string;
@@ -205,7 +206,9 @@ export async function callRemoteDecisions(options: {
   }
   assertRoute();
   let wireState = state;
-  if (remoteModel?.execution_mode === 'native') {
+  if (options.cindyTestVision) {
+    if (!remoteModel?.cindyTestVision || remoteModel.id !== modelId) throw Error('CINDY_TEST_VISION_UNAVAILABLE');
+  } else if (remoteModel?.execution_mode === 'native') {
     if (Object.keys(questions).length > remoteModel.capabilities.max_questions) {
       throw new EvaluationError('INVALID_INPUT', `所选模型单次最多 ${remoteModel.capabilities.max_questions} 道题`);
     }
@@ -245,7 +248,7 @@ export async function callRemoteDecisions(options: {
       model: modelId,
       questions,
       state: wireState,
-      ...(remoteModel?.execution_mode === 'native' ? { executionMode: 'native' } : {}),
+      ...(!options.cindyTestVision && remoteModel?.execution_mode === 'native' ? { executionMode: 'native' } : {}),
     }, signal);
     assertRoute();
     if (!outcome.ok) {

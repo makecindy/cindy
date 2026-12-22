@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "window:cindy-test",
+  "row": "| `window:cindy-test` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `cindy-test/index.ts` |",
+  "retiredDebt": false
+}

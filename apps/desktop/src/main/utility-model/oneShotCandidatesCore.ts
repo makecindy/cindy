@@ -95,6 +95,7 @@ export type UtilityTextRequestOptions = {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  inlineImage?: { mediaType: 'image/png' | 'image/jpeg'; data: string };
   systemPrompt?: string;
   onText?: (text: string) => void;
   onUsage?: UtilityTextUsageObserver;
@@ -1056,6 +1057,7 @@ async function requestExplicitProviderText(
       reasoningEffort: opts.reasoningEffort,
       disableReasoning: opts.disableReasoning,
       signal: opts.signal,
+      inlineImage: opts.inlineImage,
       systemPrompt: opts.systemPrompt,
       onText: opts.onText,
       responseInstructions: opts.responseInstructions,
@@ -1179,6 +1181,7 @@ async function requestExplicitProviderText(
         reasoningEffort: requestOpts?.reasoningEffort,
         disableReasoning: requestOpts?.disableReasoning,
         signal: requestOpts?.signal,
+        inlineImage: requestOpts?.inlineImage,
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1250,6 +1253,7 @@ async function requestBuiltinProviderText(
     reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
     disableReasoning?: boolean;
     signal?: AbortSignal;
+    inlineImage?: UtilityTextRequestOptions['inlineImage'];
     systemPrompt?: string;
     onText?: (text: string) => void;
     responseInstructions?: string;
@@ -1333,6 +1337,7 @@ async function requestBuiltinProviderText(
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
+        inlineImage: requestOpts?.inlineImage,
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1428,6 +1433,7 @@ async function requestBuiltinProviderText(
             timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
             supportsMaxOutputTokens: false,
             signal,
+            inlineImage: requestOpts?.inlineImage,
             systemPrompt: requestOpts?.systemPrompt,
             onText: requestOpts?.onText,
             responseInstructions: requestOpts?.responseInstructions,
@@ -1491,6 +1497,7 @@ async function requestBuiltinProviderText(
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
+        inlineImage: requestOpts?.inlineImage,
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1866,6 +1873,7 @@ async function requestProviderHttpText(input: {
   isOllama?: boolean;
   supportsMaxOutputTokens?: boolean;
   signal?: AbortSignal;
+  inlineImage?: UtilityTextRequestOptions['inlineImage'];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -1900,9 +1908,11 @@ async function requestProviderHttpText(input: {
         .flatMap(([, value]) => [value, value.replace(/^[A-Za-z][A-Za-z0-9._-]*\s+/, '')]);
     };
     const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
+      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions, input.inlineImage?.data]);
     const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]), input.onText);
+      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions, input.inlineImage?.data]), input.onText);
+    const image = input.inlineImage;
+    const imageUrl = image && `data:${image.mediaType};base64,${image.data}`;
     const buildBody = (step: UtilityRequestStep, raisedBudget?: number): Record<string, unknown> => {
       const { model, defaultMaxTokens } = targetFor(step);
       const minimal = step.minimalBody === true;
@@ -1917,7 +1927,10 @@ async function requestProviderHttpText(input: {
           ...(rung.kind === 'off' ? { thinking: { type: 'disabled' } } : {}),
           ...(effort ? { output_config: { effort } } : {}),
           ...(input.onText ? { stream: true } : {}),
-          messages: [{ role: 'user', content: input.prompt }],
+          messages: [{ role: 'user', content: image ? [
+            { type: 'text', text: input.prompt },
+            { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } },
+          ] : input.prompt }],
         };
       }
       const chatOffViaCompat = step.wire === 'chat-completions'
@@ -1927,7 +1940,10 @@ async function requestProviderHttpText(input: {
       const body: Record<string, unknown> = step.wire === 'responses'
         ? {
           model,
-          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: input.prompt }] }],
+          input: [{ type: 'message', role: 'user', content: [
+            { type: 'input_text', text: input.prompt },
+            ...(imageUrl ? [{ type: 'input_image', image_url: imageUrl }] : []),
+          ] }],
           ...(instructions ? { instructions } : {}),
           ...(!minimal ? { store: false, stream: true } : {}),
           ...(maxTokens !== undefined && input.supportsMaxOutputTokens !== false
@@ -1947,7 +1963,10 @@ async function requestProviderHttpText(input: {
           ...(input.onText ? { stream: true, ...(!minimal ? { stream_options: { include_usage: true } } : {}) } : {}),
           messages: [
             ...(instructions ? [{ role: 'system', content: instructions }] : []),
-            { role: 'user', content: input.prompt },
+            { role: 'user', content: imageUrl ? [
+              { type: 'text', text: input.prompt },
+              { type: 'image_url', image_url: { url: imageUrl } },
+            ] : input.prompt },
           ],
         };
       if (minimal || !input.compat) return body;
@@ -1978,6 +1997,7 @@ async function requestProviderHttpText(input: {
       return undiciFetch(target.endpoint, {
         method: 'POST',
         signal: controller.signal,
+        ...(image ? { redirect: 'error' as const } : {}),
         headers: {
           ...withProviderAppAttribution(target.endpoint, target.headers),
           'Content-Type': 'application/json',
@@ -2302,6 +2322,7 @@ async function requestCustomProviderText(input: {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  inlineImage?: UtilityTextRequestOptions['inlineImage'];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -2385,6 +2406,7 @@ async function requestCustomProviderText(input: {
     timeoutMs: input.timeoutMs,
     isOllama: input.isOllama,
     signal: input.signal,
+    inlineImage: input.inlineImage,
     systemPrompt: input.systemPrompt,
     onText: input.onText,
     responseInstructions: input.responseInstructions,

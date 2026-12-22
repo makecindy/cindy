@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { taskModelOptions } from './xdt-helper/taskModelOptions.js';
+import { registerCindyTestTools, type CindyTestCallback } from './xdt-helper/cindy_test.js';
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { registerListAvailableModelsTool, type ListAvailableModelsDeps } from './xdt-helper/list_available_models.js';
 import { registerPiRuntimeTools, type PiRuntimeCallbacks } from './xdt-helper/pi_runtime.js';
@@ -592,6 +593,7 @@ export interface XdtHelperMcpDeps {
   workspaceMigration?: WorkspaceMigrationCallbacks;
   machines?: ListMachinesCallbacks;
   aiVirtualDisplay?: AiVirtualDisplayToolCallbacks;
+  cindyTest?: CindyTestCallback;
   githubIssue?: SubmitGithubIssueDeps['submit'];
   mcpSetup?: McpSetupCallback;
   sharedTask?: SharedTaskToolCallback;
@@ -997,6 +999,9 @@ function createXdtHelperCore(
   if (deps.providerSharing) registerProviderSharingTools(registry, deps.providerSharing, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.providerSettings) registerProviderSettingsTools(registry, deps.providerSettings, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.piRuntime) registerPiRuntimeTools(registry, deps.piRuntime, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.cindyTest && !sessionCtx.remoteHostId) {
+    registerCindyTestTools(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.cindyTest);
+  }
   if (deps.aiVirtualDisplay) {
     registerAiVirtualDisplayTools(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),

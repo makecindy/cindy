@@ -2405,8 +2405,89 @@ function logCuaMcpStderr(sessionId: string, stream: Stream): void {
   });
 }
 
+const testDaemonSessions = new Set<string>();
+
+async function openCindyTestDriver(binding: string, signal: AbortSignal, current: () => boolean,
+  delivery: 'background' | 'foreground' = 'background') {
+  if (delivery !== 'background' && delivery !== 'foreground') throw Error('WINDOW_LOST');
+  if (process.platform !== 'win32' || !/^\d+-\d+-\d+$/.test(binding)) return;
+  const status = await readDaemonStatus().catch(() => null);
+  const pipe = '\\\\.\\pipe\\cua-driver';
+  if (!status?.running || !status.pid || !status.message.split(/\r?\n/).some(line => line.trim() === 'socket: ' + pipe)) return;
+  const sessionId = 'cindy-test-' + randomUUID();
+  const [hwnd, pid] = binding.split('-').map(Number);
+  function assertCurrent() {
+    signal.throwIfAborted();
+    if (!current() || !testDaemonSessions.has(sessionId)) throw Error('WINDOW_LOST');
+  }
+  testDaemonSessions.add(sessionId);
+  const scopedBackgroundTools = new Set<string>();
+  try {
+    const entry = await getCuaMcpSession(sessionId, signal);
+    assertCurrent();
+    for (const name of ['click', 'press_key']) {
+      const props = entry.toolSchemas.get(name)?.properties;
+      if (props && ['pid', 'window_id', 'delivery_mode'].every(key => Object.hasOwn(props, key)))
+        scopedBackgroundTools.add(name);
+    }
+    if (!['get_window_state', 'click', 'press_key'].every(name => entry.toolSchemas.has(name))) {
+      throw Error('WINDOW_DRIVER_FAILED');
+    }
+  } catch (error) {
+    await cleanupComputerDriverSession(sessionId).finally(() => testDaemonSessions.delete(sessionId));
+    throw error;
+  }
+  return {
+    async call(name: 'get_window_state' | 'click' | 'press_key', args: Record<string, unknown>) {
+      assertCurrent();
+      if (args.pid !== pid || args.window_id !== hwnd ||
+          !['get_window_state', 'click', 'press_key'].includes(name) ||
+          (name !== 'get_window_state' && args.delivery_mode !== delivery)) throw Error('WINDOW_LOST');
+      const target = { pid, window_id: hwnd };
+      const hold = args.holdMs;
+      if (hold !== undefined && (name !== 'click' ||
+          typeof hold !== 'number' || !Number.isInteger(hold) || hold < 50 || hold > 500))
+        throw Error('WINDOW_INVALID_POINT');
+      if (delivery === 'background' && name !== 'get_window_state' &&
+          (hold !== undefined || !scopedBackgroundTools.has(name)))
+        throw Error('WINDOW_BACKGROUND_UNAVAILABLE');
+      const input = name === 'get_window_state'
+        ? { ...target, capture_mode: 'vision', include_screenshot: true }
+        : hold !== undefined
+          ? { ...target, delivery_mode: delivery, from_x: args.x, from_y: args.y, to_x: args.x, to_y: args.y, duration_ms: hold, button: 'left' }
+        : name === 'click'
+          ? { ...target, delivery_mode: delivery, x: args.x, y: args.y }
+          : { ...target, delivery_mode: delivery, key: args.key };
+      const response = await callComputerDriverTool(hold === undefined ? name : 'drag', input, { sessionId, signal, assertCurrent }).catch((error: unknown) => {
+        if (error instanceof Error && /\bUIPI\b/i.test(error.message)) throw Error('WINDOW_DRIVER_PERMISSION');
+        throw error;
+      });
+      const data = objectValue(response);
+      assertCurrent();
+      if (!data || data.ok === false) throw Error('WINDOW_DRIVER_FAILED');
+      if (delivery === 'background' && name !== 'get_window_state') {
+        const receipt = objectValue(data.delivery);
+        if (data.route === 'global_input' || receipt?.route === 'global_input' ||
+            (data.delivery_mode ?? receipt?.mode) !== 'background' ||
+            (receipt?.mode !== undefined && receipt.mode !== 'background'))
+          throw Error('WINDOW_BACKGROUND_UNAVAILABLE');
+      }
+      if (name !== 'get_window_state') return { data };
+      const file = windowScreenshots.get(sessionId)?.at(-1);
+      if (!file || !lstatSync(file).isFile() || statSync(file).size > 32000000) throw Error('WINDOW_INVALID_FRAME');
+      const image = await (await import('node:fs/promises')).readFile(file);
+      assertCurrent();
+      return { data, image, driverPid: status.pid };
+    },
+    async close() {
+      await cleanupComputerDriverSession(sessionId).finally(() => testDaemonSessions.delete(sessionId));
+    },
+  };
+}
+
 function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
-  const invocation = resolveDriverInvocation(['mcp']);
+  const invocation = resolveDriverInvocation(testDaemonSessions.has(sessionId)
+    ? ['mcp', '--socket', '\\\\.\\pipe\\cua-driver'] : ['mcp']);
   const transport = new StdioClientTransport({
     command: invocation.command,
     args: invocation.args,
@@ -4478,5 +4559,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { openCindyTestDriver, dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }

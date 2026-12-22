@@ -50,6 +50,7 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
+  helper('automations.cindy-test', 'automations', 'CindyTest 黑盒测试', '创建、查询、修改、删除和运行游戏、网页、窗口与设备测试用例。', ['list_test_cases', 'list_test_targets', 'save_test_case', 'delete_test_case', 'run_test_case'], ['CindyTest', 'Cindy Test', '测试用例', '游戏测试', '黑盒测试', '自动化测试', 'test case', 'game testing']),
   helper('models.available', 'models', '可用模型和常用情况', '按型号或来源查合并路由、混合组、直连、额度与重置时间。用 query 搜索，或传 overview=true 查看默认配置和近期用量。', ['list_available_models'], ['常用模型', '模型目录', '可用模型', '剩余额度', '重置时间', 'available models', 'model usage']),
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
   helper('models.subscription-usage', 'models', '订阅用量', '只读查询执行电脑上各 Claude/Codex 账号的套餐、额度窗口与更新时间；插件需声明用量读取权限。', ['get_subscription_usage'], ['usage', 'quota', '用量', '额度', '配额', '订阅', '账号', 'Claude', 'Codex']),

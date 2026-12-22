@@ -1,0 +1,7 @@
+﻿openai-skydive==0.1.2
+aiortc==1.17.0
+av==18.1.1
+numpy==2.4.6
+Pillow==13.0.0
+pyOpenSSL==25.3.0
+cryptography==46.0.7

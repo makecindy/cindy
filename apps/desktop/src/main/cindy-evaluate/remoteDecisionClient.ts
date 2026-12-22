@@ -11,6 +11,7 @@ export type RemoteDecisionStart = Extract<DecisionsRequest, { action: 'start' }>
 type Invoke = (request: DecisionsRequest) => Promise<unknown>;
 
 export type RemoteHostedDecisionModel = DecisionModelExecution & {
+  cindyTestVision?: boolean;
   id: string;
   providerId: string;
   name: string;
@@ -115,7 +116,8 @@ export async function listRemoteHostedDecisions(
     if (!id || !providerId) continue;
     const modelName = cleanText(raw.modelName, 200) || cleanText(raw.name, 200) || id;
     const name = cleanText(raw.name, 200) || modelName;
-    models.push({ id, providerId, name, modelName, subscription: raw.subscription === true, ...parseExecution(raw) });
+    models.push({ id, providerId, name, modelName, subscription: raw.subscription === true, ...parseExecution(raw),
+      ...(raw.cindyTestVision === true ? { cindyTestVision: true } : {}) });
   }
   return models;
 }

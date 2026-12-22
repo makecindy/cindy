@@ -823,6 +823,7 @@ import {
   setAwayCaptureExcludedWindows,
   startLinuxAwayCover,
 } from './remote-desktop';
+import { registerCindyTest } from './cindy-test/index.js';
 import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
@@ -11444,6 +11445,7 @@ async function initializeReadyDesktop(): Promise<void> {
     },
     getLiveScreenHost,
   );
+  registerCindyTest();
   registerAiVirtualDisplayIpc();
   void startupPurgeDrain
     .then(({ purged, pending }) => {

@@ -81,6 +81,7 @@ export const {
   setPhysicalInputShielded,
   assertNoRecentUserInput,
   callComputerDriverTool,
+  openCindyTestDriver,
   cleanupComputerDriverSession,
   cleanupAllComputerDriverSessions,
   getComputerMcpDeps

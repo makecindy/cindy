@@ -4847,6 +4847,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               signal.throwIfAborted();
               assertRoute();
               const offered = memberModels?.find(item => item.providerId === plan.providerId
+                && (!Object.hasOwn(request.questions, 'cindyTestVision') || item.cindyTestVision === true)
                 && unprefixDecisionModelId(item.id) === unprefixDecisionModelId(request.model)
                 && (!request.executionMode || item.execution_mode === request.executionMode));
               if (!offered) {

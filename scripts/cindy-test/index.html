@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CindyTest · 黑盒测试</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7fa;--surface:white;--ink:#192231;--muted:#626d7d;--line:#dde2e8;--accent:#1659cf;--hover:#104ab5;--soft:#edf4ff;--ok:#087959;--bad:#bd3936}
+@media(prefers-color-scheme:dark){:root{--bg:#12161d;--surface:#1c212a;--ink:#eef2fa;--muted:#abb6c8;--line:#343e4d;--accent:#90baff;--hover:#b4cfff;--soft:#243650;--ok:#6de6bd;--bad:#ffa29d}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(980px,92%);margin:clamp(22px,7vh,82px) auto}
+header,.line{display:flex;align-items:center;gap:10px}
+header{margin-bottom:26px}
+header svg{color:var(--accent)}
+h1,h2,p,fieldset,dl,dd{margin:0}
+h1{font-size:23px;letter-spacing:-.7px}
+header span{margin-left:auto}
+header span,p,dt,small{font-size:13px;color:var(--muted)}
+article{display:grid;grid-template-columns:1fr 1fr;background:var(--surface);border:1px solid var(--line);border-radius:18px}
+section,form{min-width:0;padding:clamp(20px,3.5vw,36px)}
+section{border-left:1px solid var(--line)}
+h2{font-size:18px;margin-bottom:22px}
+fieldset{padding:0;border:0;min-width:0}
+label{display:block;font-size:14px;font-weight:550;margin:18px 0 6px}
+fieldset>label:first-child{margin-top:0}
+button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:var(--surface);padding:9px 12px;width:100%;min-width:0}
+textarea{resize:vertical}
+input[type=color],.line button{width:60px;flex:none;padding:5px;height:44px}
+button,select,input[type=color]{cursor:pointer}
+button:hover{background:var(--soft)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled,fieldset:disabled{opacity:.6;cursor:default}
+#hint,small{display:block;margin-top:7px}
+#start,#stop{margin-top:24px;font-weight:600;padding:12px;border:0}
+#start{background:var(--accent);color:var(--surface)}
+#start:hover{background:var(--hover)}
+#stop{color:var(--bad);border:1px solid currentColor}
+#warning,#problem{margin-top:14px;color:var(--bad)}
+#state{font-size:21px;font-weight:650;overflow-wrap:anywhere}
+#state[data-status=pass]{color:var(--ok)}
+#state[data-status=fail]{color:var(--bad)}
+#state[data-status=running]{color:var(--accent)}
+#detail,#problem{overflow-wrap:anywhere;white-space:pre-wrap}
+dl{margin:25px 0;display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+dd{font-size:clamp(16px,2vw,23px);font-weight:600;overflow-wrap:anywhere}
+#plot{border-bottom:1px solid var(--line);display:flex;align-items:end;height:94px;gap:2px;margin:10px 0}
+#plot span{background:var(--accent);flex:1;max-width:30px;min-height:2px;border-radius:3px 3px 0 0}
+a{color:var(--accent);font-weight:600;display:inline-block;margin-top:20px}
+#empty{text-align:center;padding:30px 0 16px}
+#empty svg{display:block;color:var(--accent);margin:0 auto 24px}
+@media(max-width:740px){article{grid-template-columns:1fr}section{border-left:0;border-top:1px solid var(--line)}#empty{padding:0}#empty svg{display:none}header{margin-bottom:14px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+    <path d="M3 10V6a3 3 0 0 1 3-3h4M22 3h4a3 3 0 0 1 3 3v4M29 22v4a3 3 0 0 1-3 3h-4M10 29H6a3 3 0 0 1-3-3v-4M10 16l4 4 8-9"/>
+  </svg>
+  <h1>CindyTest</h1><span>本地黑盒测试</span>
+</header>
+<article>
+<form id="form">
+  <h2>新建测试</h2>
+  <fieldset id="settings">
+    <label for="target">测试对象</label>
+    <select id="target">
+      <optgroup label="内置演示">
+        <option value="game">动态靶场</option>
+        <option value="web">网页交互</option>
+        <option value="bug">卡住的靶场</option>
+      </optgroup>
+      <optgroup label="自己的应用">
+        <option value="site">网页地址</option>
+        <option value="vm">独立虚拟机 · QEMU</option>
+        <option value="android">专用 Android 设备</option>
+        <option value="window">Mac / Windows 窗口 · 仅标准按钮</option>
+      </optgroup>
+    </select>
+    <p id="hint"></p>
+    <div id="address" hidden>
+      <label for="url">网页地址</label>
+      <input id="url" type="url" required placeholder="https://…" autocomplete="off" pattern="https?://.+">
+    </div>
+    <div id="instances" hidden>
+      <label id="instanceName" for="device">目标窗口</label>
+      <div class="line"><select id="device" required></select><button type="button" id="reload">刷新</button></div>
+      <small id="vmHint" hidden>可改用专用 Android 设备，或为无界面 QEMU 设置 CINDY_TEST_QMP_PORT 后重启 CindyTest。</small>
+    </div>
+    <div id="custom" hidden>
+      <label for="model">操作方式</label>
+      <div class="line"><select id="model"><option value="">跟踪颜色</option></select><button type="button" id="refreshModels">刷新</button></div>
+      <div id="tracking">
+        <label for="color">目标色</label>
+        <div class="line">
+          <input type="color" id="picker" aria-label="选择目标色" value="#0066ff">
+          <input id="color" required value="#0066ff" maxlength="7" pattern="#[0-9a-fA-F]{6}">
+        </div>
+        <small>适用于点击后会移位的色块。请选画面中唯一的颜色，避免误点。</small>
+      </div>
+      <div id="decision" hidden>
+        <label for="goal">测试目标</label>
+        <textarea id="goal" rows="2" maxlength="1500" placeholder="例如，打开背包并查看第一件装备" required></textarea>
+      </div>
+      <small id="modelHint"></small>
+    </div>
+    <label for="count">最多点击次数</label>
+    <input id="count" type="number" min="1" max="100" value="20" required>
+    <p id="warning" hidden>会实际点击并保存测试画面。只在获授权的测试环境中使用，避开付款、删除等操作。</p>
+  </fieldset>
+  <button id="start" type="submit">开始测试</button>
+  <button id="stop" type="button" hidden>停止测试</button>
+  <p id="problem" role="alert"></p>
+</form>
+<section>
+  <h2>本次结果</h2>
+  <div id="empty">
+    <svg viewBox="0 0 160 120" width="160" height="120" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="80" cy="60" r="54" fill="var(--soft)" stroke="none"/>
+      <circle cx="80" cy="60" r="39" stroke-dasharray="3 5"/>
+      <circle cx="80" cy="60" r="23"/><circle cx="80" cy="60" r="7" fill="currentColor"/>
+      <path d="m88 69 31 10-12 6 9 13-8 5-9-14-6 10z" fill="var(--surface)" stroke-linejoin="round"/>
+    </svg>
+      <p>开始测试后，这里会显示执行状态。<br>结束后可查看每次点击的间隔和报告。</p>
+  </div>
+  <div aria-live="polite">
+    <div id="state"></div>
+    <p id="detail"></p>
+  </div>
+  <div id="result" hidden>
+    <dl>
+      <div><dt>点击次数</dt><dd id="actions"></dd></div>
+      <div><dt>总耗时 · 秒</dt><dd id="duration"></dd></div>
+      <div><dt>P95 · 毫秒</dt><dd id="p95"></dd></div>
+    </dl>
+    <div id="chart">
+      <p>每次点击间隔 · 毫秒</p>
+      <div id="plot"></div>
+      <small>首个间隔从测试开始算起。95% 的点击间隔不超过 P95。</small>
+    </div>
+    <a id="report" target="_blank" rel="noopener noreferrer" hidden>查看完整报告 ↗</a>
+    <button id="replay" type="button" hidden>按上次画面逐步回归</button>
+  </div>
+</section>
+</article>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const hints = {
+  game: '每次命中后，靶点都会换位置。用它测量连续识别和点击的速度。',
+  web: '在内置网页中自动点击，检查页面是否响应。',
+  bug: '第 5 次点击后靶点会卡住。用它验证能否发现异常。',
+  site: '在独立的无界面浏览器中测试，不占用桌面焦点。',
+  window: '只在后台操作标准按钮，不主动切换焦点。无法后台操作时停止。应用仍可能自行弹窗，需完全隔离时请选择虚拟机。',
+  android: '先在专用设备上打开待测应用。操作只发往该设备，不占用电脑焦点。',
+  vm: '在独立的无界面 QEMU 虚拟机内测试，不占用本机鼠标和桌面焦点。'
+};
+const bindings = {
+  android: {name: '目标设备', path: '/devices'},
+  window: {name: '目标窗口', path: '/windows'},
+  vm: {name: '目标虚拟机', path: '/vms'}
+};
+let lastRun;
+function clearReplay() {
+  lastRun = undefined;
+  $('replay').hidden = true;
+}
+let generation = 0;
+let active = false;
+let refreshId = 0;
+let modelRefresh = 0;
+function display(id, visible) {
+  $(id).hidden = !visible;
+  for (const input of $(id).querySelectorAll('input,textarea,select')) input.disabled = !visible;
+}
+async function request(path, data) {
+  const response = await fetch(path, data ? {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cindy-test': '1' },
+    body: JSON.stringify(data)
+  } : { cache: 'no-store' });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || body.reason || '请求失败，请确认本地服务正在运行。');
+  return body;
+}
+async function loadDevices() {
+  const version = ++refreshId;
+  const target = $('target').value;
+  clearReplay();
+  $('vmHint').hidden = true;
+  $('device').replaceChildren(new Option('正在查找…', ''));
+  $('problem').textContent = '';
+  try {
+    const devices = await request(bindings[target].path);
+    if (version !== refreshId) return;
+    $('vmHint').hidden = target !== 'vm' || devices.length > 0;
+    $('device').replaceChildren(new Option(devices.length ? '请选择…' : '未找到，准备好后刷新', ''),
+      ...devices.map(item => new Option(item.title, item.id)));
+  } catch (error) {
+    if (version !== refreshId) return;
+    $('vmHint').hidden = target !== 'vm';
+    $('device').replaceChildren(new Option('查找失败', ''));
+    $('problem').textContent = error.message;
+  }
+}
+function mode() {
+  const enabled = !$('custom').hidden;
+  display('tracking', enabled && !$('model').value);
+  display('decision', enabled && !!$('model').value);
+}
+async function loadModels() {
+  clearReplay();
+  const version = ++modelRefresh;
+  const model = $('model');
+  const old = model.value;
+  model.replaceChildren(new Option('跟踪颜色', ''));
+  mode();
+  $('modelHint').textContent = '正在查找本地模型…';
+  try {
+    const models = await request('/models');
+    if (version !== modelRefresh || active) return;
+    for (const name of models) model.add(new Option(name, name));
+    if (models.includes(old)) model.value = old;
+    $('modelHint').textContent = models.length ? '使用模型时，请选择支持看图的本地模型。' : '未发现本地模型。可启动 Ollama 并加载视觉模型后刷新。';
+    mode();
+  } catch {
+    if (version === modelRefresh) $('modelHint').textContent = '本地模型暂不可用，可直接跟踪颜色。';
+  }
+}
+function configure() {
+  clearReplay();
+  $('result').hidden = true;
+  $('empty').hidden = false;
+  $('report').removeAttribute('href');
+  status('', '', '');
+  const target = $('target').value;
+  const bound = !!bindings[target];
+  const custom = bound || target === 'site';
+  $('goal').value = '';
+  $('model').value = '';
+  $('color').value = $('picker').value = '#0066ff';
+  $('device').replaceChildren();
+  ++refreshId;
+  ++modelRefresh;
+  $('hint').textContent = hints[target];
+  $('problem').textContent = '';
+  $('instanceName').textContent = bindings[target]?.name || '';
+  $('warning').hidden = !custom;
+  $('count').min = target === 'bug' ? 6 : 1;
+  $('count').value = custom ? 1 : 20;
+  display('address', target === 'site');
+  display('instances', bound);
+  display('custom', custom);
+  mode();
+  if (bound) loadDevices();
+  if (custom) loadModels();
+}
+function status(text, kind, detail) {
+  $('state').textContent = text;
+  $('state').dataset.status = kind;
+  $('detail').textContent = detail;
+}
+function render(data) {
+  status(data.ok ? '测试完成' : data.reason === '已停止' ? '已停止' : '测试未通过', data.ok ? 'pass' : 'fail', data.reason || '');
+  $('result').hidden = false;
+  const steps = data.steps || [];
+  $('actions').textContent = steps.length;
+  $('duration').textContent = Number.isFinite(data.durationMs) ? (data.durationMs / 1000).toFixed(2) : '—';
+  $('p95').textContent = steps.length && Number.isFinite(data.p95Ms) ? data.p95Ms.toFixed(1) : '—';
+  const max = Math.max(1, ...steps.map(step => step.ms));
+  $('chart').hidden = !steps.length;
+  $('plot').replaceChildren(...steps.map((step, index) => {
+    const bar = document.createElement('span');
+    bar.style.height = (step.ms * 100 / max) + '%';
+    bar.title = '第 ' + (index + 1) + ' 次 · ' + step.ms + ' 毫秒';
+    return bar;
+  }));
+  const valid = typeof data.report === 'string' && /^\/reports\/[a-zA-Z0-9_-]+\/index\.html$/.test(data.report);
+  $('report').hidden = !valid;
+  if (valid) $('report').href = data.report;
+}
+$('settings').addEventListener('input', clearReplay);
+$('settings').addEventListener('change', clearReplay);
+$('replay').onclick = () => {
+  if (lastRun && confirm('将再次点击原测试目标。请先将原窗口或设备恢复到起始画面，画面不匹配会停止。')) startRun(lastRun);
+};
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  if (active) return;
+  const target = $('target').value;
+  const payload = {target, count: Number($('count').value), color: '#0066ff'};
+  if (target === 'site') payload.url = $('url').value.trim();
+  if (!$('instances').hidden) payload.id = $('device').value;
+  if (!$('tracking').hidden) payload.color = $('color').value;
+  if (!$('decision').hidden) {
+    payload.model = $('model').value;
+    payload.goal = $('goal').value.trim();
+    if (!payload.goal) {
+      $('problem').textContent = '请填写测试目标。';
+      return;
+    }
+  }
+  await startRun(payload);
+};
+async function startRun(payload) {
+  if (active) return;
+  clearReplay();
+  active = true;
+  ++generation;
+  $('empty').hidden = $('start').hidden = $('result').hidden = $('settings').disabled = true;
+  $('stop').hidden = $('stop').disabled = false;
+  $('problem').textContent = '';
+  const started = performance.now();
+  const tick = () => status('正在测试', 'running', $('target').selectedOptions[0].text + ' · 已用 ' + Math.floor((performance.now() - started) / 1000) + ' 秒');
+  tick();
+  const clock = setInterval(tick, 1000);
+  try {
+    const data = await request('/run', payload);
+    render(data);
+    $('replay').hidden = !(data.ok && data.steps?.length && !$('report').hidden);
+    lastRun = $('replay').hidden ? undefined : {...payload,replay:data.report.split('/')[2]};
+  } catch (error) {
+    status('未能获取结果', 'fail', error.message);
+  } finally {
+    clearInterval(clock);
+    $('stop').hidden = true;
+    active = $('settings').disabled = $('start').hidden = false;
+  }
+};
+$('stop').onclick = async () => {
+  const current = generation;
+  $('stop').disabled = true;
+  try {
+    await request('/stop', {});
+  } catch (error) {
+    if (current === generation && active) {
+      $('problem').textContent = error.message;
+      $('stop').disabled = false;
+    }
+  }
+};
+$('target').onchange = configure;
+$('reload').onclick = loadDevices;
+$('refreshModels').onclick = loadModels;
+$('model').onchange = mode;
+$('picker').oninput = () => { $('color').value = $('picker').value; };
+$('color').oninput = () => { if ($('color').validity.valid) $('picker').value = $('color').value; };
+configure();
+</script>
+</body>
+</html>

@@ -2399,6 +2399,29 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: true as const, machines };
         },
       } } : {}),
+      cindyTest: (context, payload, signal) => withAccountDataAccess(context.sessionId, async assertAccess => {
+        const id = context.sessionId;
+        if (!id || context.hostCaller || context.remoteHostId || getPluginHostToolCaller()) throw new Error('CINDY_TEST_UNAUTHORIZED');
+        const captured = sharedTaskCallerAccess.caller(context);
+        const row = await getSessionRowSnapshotStrict(id);
+        if (!row || row.status !== 'active' || row.source === 'plugin' || row.source === 'plugin-page' ||
+            row.source === 'shared' || row.remoteHostId) throw new Error('CINDY_TEST_UNAUTHORIZED');
+        const group = await sharedTaskCallerAccess.captureGroupAccess(context);
+        const { callCindyTest } = await import('../cindy-test/index.js');
+        const check = async () => {
+          await assertAccess();
+          await assertTaskActionCurrent();
+          signal?.throwIfAborted();
+          group?.assertCurrent();
+          const live = sharedTaskCallerAccess.caller(context);
+          if (!live.current || !live.accountScoped || live.key !== captured.key || !isActiveInputAccountScoped(id) ||
+              isSessionSharedTaskActive(id)) throw new Error('CINDY_TEST_UNAUTHORIZED');
+        };
+        await check();
+        const result = await callCindyTest(payload, signal);
+        await check();
+        return result;
+      }),
       aiVirtualDisplay: createAiVirtualDisplayToolCallbacks({
         localService: aiVirtualDisplay,
         getLocalDeviceId: deps.getLocalDeviceId,

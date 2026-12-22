@@ -398,6 +398,22 @@ describe('local client runtime lifecycle', () => {
     await expect(fixture({ route, resolveRoute, resume: 'local-agent-group-v1:invalid' })).rejects.toMatchObject({ code: 'RESUME_UNAVAILABLE' });
   });
 
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('preserves busy status without exposing %s details on open', async limit => {
+    const opening = vi.fn(() => { throw new Error(`[REMOTE_AGENT_BUSY] [${limit}] private host details`); });
+    await expect(fixture({
+      route: { deviceId: 'share:fixture', providerId: 'remote' },
+      visible: true, engine: 'codex', opening,
+    })).rejects.toMatchObject({ code: 'REMOTE_AGENT_BUSY', message: '共享设备正在忙，请稍后重试。' });
+    expect(opening).toHaveBeenCalledOnce();
+  });
+
+  it('does not classify embedded peer text as a retryable busy response', async () => {
+    const failure = new Error('[REMOTE_AGENT_SHARE_REMOVED] [REMOTE_AGENT_BUSY] private host details');
+    await expect(fixture({ visible: true, opening: () => { throw failure; } })).rejects.toMatchObject({
+      code: 'REMOTE_AGENT_SHARE_REMOVED', message: '远程供应商暂不可用，请在 Cindy 中检查连接或更新远端版本。',
+    });
+  });
+
   it.each(['REMOTE_AGENT_PEER_TOO_OLD', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])('preserves the %s code when rebuilding an application session', async (code) => {
     const f = await fixture();
     f.maker.startLocalAgentSession.mockRejectedValueOnce(new Error(`[${code}] private peer details`));

@@ -86,6 +86,8 @@ import { createRemoteReadBridge } from './remoteReadBridge';
 import { createRemoteControlConsentSubscriptions } from './remoteControlConsentSubscriptions';
 import { createChatFolderUpload } from './chatFolderUpload';
 import { DESKTOP_LOCAL, type RemoteDesktopApi } from '../shared/remoteDesktop';
+import { CINDY_TEST_LOCAL, type CindyTestApi } from '../shared/cindyTest';
+import { cindyTestWindowApi } from './cindyTest';
 import { AI_VIRTUAL_DISPLAY_LOCAL, type AiVirtualDisplayApi } from '../shared/aiVirtualDisplay';
 import { LOCAL_NETWORK_LOCAL, type LocalNetworkApi, type LocalNetworkState } from '../shared/localNetwork';
 import { SELF_HOSTED_RELAY_IPC, type SelfHostedRelayApi } from '../shared/selfHostedRelay';
@@ -5440,6 +5442,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     windowsSupport: (enabled) => ipcRenderer.invoke(DESKTOP_LOCAL.WINDOWS_SUPPORT, enabled),
     stop: () => ipcRenderer.invoke(DESKTOP_LOCAL.STOP),
   } satisfies RemoteDesktopApi,
+  cindyTest: {
+    decisionChoices: () => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'decisionChoices'),
+    library: () => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'library'),
+    defaults: value => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'defaults', value),
+    save: value => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'save', value),
+    delete: id => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'delete', { id }),
+    runCase: id => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'runCase', { id }),
+    ...cindyTestWindowApi(ipcRenderer),
+    remoteChoices: () => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'remoteChoices'),
+    liveChoices: () => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'liveChoices'),
+    list: target => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'list', target),
+    run: input => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'run', input),
+    stop: () => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'stop'),
+    status: () => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'status'),
+    openReport: report => ipcRenderer.invoke(CINDY_TEST_LOCAL, 'report', report),
+  } satisfies CindyTestApi,
   aiVirtualDisplay: {
     status: () => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.STATUS),
     create: (options) => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.CREATE, options),

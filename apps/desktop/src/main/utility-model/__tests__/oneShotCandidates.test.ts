@@ -2036,6 +2036,38 @@ describe('utility one-shot candidates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['openai-chat', 'codex', { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }],
+    ['openai-responses', 'codex', { type: 'input_image', image_url: 'data:image/png;base64,AA==' }],
+    ['anthropic-messages', 'pi', { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } }],
+  ] as const)('encodes a single screenshot without tools on the selected %s route', async (wireProtocol, agentKind, expected) => {
+    activeCatalog.mockReturnValue({
+      providers: [{
+        id: 'vision', name: 'Vision', source: 'user', agents: [agentKind], auth: { method: 'apiKey' },
+        routing: { [agentKind]: { upstream: 'https://vision.example/v1', wireProtocol, authStrategy: 'api-key-header' } },
+        models: { [agentKind]: [{ id: 'model', name: 'Model', contextWindow: 100_000 }] },
+      }],
+    } as never);
+    readCustomKey.mockReturnValue('fixture');
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      text: async () => wireProtocol === 'openai-responses'
+        ? 'data: {"type":"response.output_text.delta","delta":"ok"}\ndata: [DONE]\n'
+        : JSON.stringify({ choices: [{ message: { content: 'ok' } }], content: [{ type: 'text', text: 'ok' }] }),
+    } as never);
+    const result = await requestExplicitUtilityText('see', {
+      providerId: 'vision', model: 'model', agentKind, inlineImage: { mediaType: 'image/png', data: 'AA==' },
+      beforeDispatch: async route => route.providerId === 'vision',
+    });
+    expect(result).toMatchObject({ ok: true, text: 'ok' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = fetchMock.mock.calls[0]?.[1];
+    expect(request?.redirect).toBe('error');
+    const body = JSON.parse(String(request?.body));
+    expect(body.tools).toBeUndefined();
+    expect((body.messages ?? body.input)[0].content[1]).toEqual(expected);
+  });
+
   it('uses Chat Completions for an explicitly selected openai-chat provider', async () => {
     activeCatalog.mockReturnValue({
       providers: [{

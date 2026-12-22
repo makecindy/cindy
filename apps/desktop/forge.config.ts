@@ -596,6 +596,7 @@ function stageRipgrep(targetPlatform: string, targetArch: string): void {
 
 function extraResourcesForTarget(targetPlatform: string, targetArch: string): string[] {
   const base = [
+    path.join(REPO_ROOT, 'scripts', 'cindy-test'),
     'resources/icon.png',
     'resources/cindy-source.json',
     'resources/cindy-version-protocol.json',

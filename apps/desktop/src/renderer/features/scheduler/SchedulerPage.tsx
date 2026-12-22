@@ -2,7 +2,8 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronDown, Plus, RefreshCw, Sparkles, Timer, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -136,6 +137,8 @@ export function getFocusedScheduleStatusFilter(
   return focused.status === 'paused' ? 'paused' : 'active';
 }
 
+const CindyTestPane = lazy(() => import('./components/CindyTestPane'));
+
 export function SchedulerPage() {
   const { t } = useTranslation();
   const location = useLocation();
@@ -221,6 +224,11 @@ export function SchedulerPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(loadStatusFilter);
   const [searchQuery, setSearchQuery] = useState('');
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [tab, setTab] = useState<'schedules' | 'test'>('schedules');
+  const testing = tab === 'test';
+  useEffect(() => {
+    if (focusId || editToken || formState.open) setTab('schedules');
+  }, [focusId, editToken, formState.open]);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [hydratedSelected, setHydratedSelected] = useState<{
     cacheKey: string;
@@ -549,7 +557,7 @@ export function SchedulerPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (formState.open || templatesOpen) return;
+      if (formState.open || templatesOpen || testing) return;
       const target = e.target as HTMLElement | null;
       const isTextInput =
         target instanceof HTMLInputElement ||
@@ -591,7 +599,7 @@ export function SchedulerPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [formState.open, searchQuery, selectedKey, templatesOpen, visualOrderKeys]);
+  }, [formState.open, searchQuery, selectedKey, templatesOpen, testing, visualOrderKeys]);
 
   const handleStatusFilterChange = useCallback((v: StatusFilter) => {
     setStatusFilter(v);
@@ -1116,10 +1124,20 @@ export function SchedulerPage() {
             className="shrink-0 text-[var(--settings-section-desc)]"
             aria-hidden
           />
-          <h1 className="shrink-0 text-base font-medium leading-none text-[var(--msg-assistant-text)]">
+          <h1 className="sr-only">
             {t('scheduler.page.title')}
           </h1>
-          {showDevicePicker && (
+          <SegmentedControl
+            role="tablist"
+            aria-label={t('scheduler.page.title')}
+            value={tab}
+            onValueChange={setTab}
+            options={[
+              { value: 'schedules', label: t('scheduler.page.title') },
+              { value: 'test', label: 'CindyTest' },
+            ]}
+          />
+          {!testing && showDevicePicker && (
             <>
               <span
                 aria-hidden
@@ -1136,14 +1154,14 @@ export function SchedulerPage() {
               />
             </>
           )}
-          {filterWorkingDir && (
+          {!testing && filterWorkingDir && (
             <span className="truncate rounded-lg bg-[var(--chat-input-chip-bg)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
               {filterWorkingDir}
             </span>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2" style={WINDOW_NO_DRAG_STYLE}>
-          {canCreateInHeader && (
+          {!testing && canCreateInHeader && (
             <NewAutomationButton
               onClick={handleCreate}
               onOpenTemplates={() => setTemplatesOpen(true)}
@@ -1152,7 +1170,11 @@ export function SchedulerPage() {
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-hidden">
+      {testing ? (
+        <Suspense fallback={<Spinner />}>
+          <CindyTestPane />
+        </Suspense>
+      ) : <div className="min-h-0 flex-1 overflow-hidden">
         {isLocalError && (
           <p className="px-6 py-5 text-sm text-[var(--cmd-palette-item-meta)]">
             {t('scheduler.page.loadFailed', { error: localError })}
@@ -1292,7 +1314,7 @@ export function SchedulerPage() {
               )}
             </div>
           )}
-      </div>
+      </div>}
 
       <Dialog.Root open={templatesOpen} onOpenChange={setTemplatesOpen}>
         <Dialog.Portal>
