@@ -20614,6 +20614,7 @@
       "unsupported": "此 Agent 的遠端任務暫不支援側邊追問。",
       "updateHost": "請先更新執行任務的電腦，再開啟側邊追問。",
       "failed": "開啟側邊追問失敗，請稍後重試。",
+      "historyUnavailable": "目前歷史狀態無法使用，無法從這裡開啟側邊追問。可在主任務完成新一輪回答後再開啟，或新建任務繼續。",
       "mainTaskOnly": "請從主任務開啟側邊追問。",
       "sharedTaskUnavailable": "共享任務不支援側邊追問",
       "archivedTask": "請先取消歸檔，再開啟側邊追問",

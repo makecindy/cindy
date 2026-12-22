@@ -20908,6 +20908,7 @@
       "unsupported": "O Agent desta tarefa é executado em outro ambiente de execução. A conversa paralela ainda não está disponível aqui.",
       "updateHost": "Atualize o computador que executa esta tarefa para abrir uma conversa paralela.",
       "failed": "Não foi possível abrir a conversa paralela. Tente novamente.",
+      "historyUnavailable": "O estado do histórico desta tarefa não está disponível, então não é possível abrir uma conversa paralela a partir daqui. Conclua uma nova resposta na tarefa principal primeiro ou inicie uma nova tarefa.",
       "mainTaskOnly": "Abra uma conversa paralela a partir da tarefa principal.",
       "sharedTaskUnavailable": "Conversas paralelas não estão disponíveis em tarefas compartilhadas.",
       "archivedTask": "Desarquive esta tarefa para abrir uma conversa paralela.",

@@ -327,7 +327,10 @@ function buildForkRecoveryMarker(opts: {
 }) {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
     : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
-  const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
+  const nativeCodexRecovery = !opts.chatHistoryOnly
+    && opts.agentKind === 'codex'
+    && opts.reason === 'native-session-recovery'
+    && Boolean(opts.source.sdkSessionId);
   const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(handoffRows) : handoffRows;
@@ -381,12 +384,13 @@ function parseContextRebuildBoundary(content: string): ParsedContextRebuildBound
       parsed.reason !== 'model-window-switch' &&
       parsed.reason !== 'pi-prompt-timeout' &&
       parsed.reason !== 'native-session-recovery' &&
-      parsed.reason !== 'idle-gap'
+      parsed.reason !== 'idle-gap' &&
+      parsed.reason !== 'message-rewind'
     ) {
       return null;
     }
     return {
-      reason: parsed.reason,
+      reason: parsed.reason === 'message-rewind' ? 'native-session-recovery' : parsed.reason,
       ...(parsed.sourceAgentKind === 'cc' ||
       parsed.sourceAgentKind === 'codex' ||
       parsed.sourceAgentKind === 'pi' ||
@@ -701,15 +705,31 @@ async function resolveForkNativeSource(
   }
   if (rebuildReason) {
     if (rebuildBoundary?.sourceAgentKind) {
+      const switchedAfterRebuild = Boolean(nextSwitch);
+      const exitMatchesRebuild = switchedAfterRebuild && (
+        (Boolean(pluginEngineExit) && rebuildBoundary.sourceAgentKind === 'acp')
+        || parsedNextSwitch?.fromAgentKind === rebuildBoundary.sourceAgentKind
+      );
+      const model = rebuildBoundary.sourceModel
+        ?? (switchedAfterRebuild ? (exitMatchesRebuild ? exitBoundary?.fromModel ?? null : null) : source.model);
+      const hasProvider = Object.hasOwn(rebuildBoundary, 'sourceProviderId');
+      const providerId = hasProvider
+        ? (rebuildBoundary.sourceProviderId ?? null)
+        : switchedAfterRebuild
+          ? (exitMatchesRebuild && exitBoundary && Object.hasOwn(exitBoundary, 'fromProviderId')
+            ? (exitBoundary.fromProviderId ?? null)
+            : undefined)
+          : source.providerId;
+      if (switchedAfterRebuild && (!model || providerId === undefined)) {
+        throw forkError('UNSUPPORTED_HISTORY', '无法确认目标消息对应的历史引擎');
+      }
       return {
         agentKind: rebuildBoundary.sourceAgentKind,
         agentDeviceId,
         sdkSessionId: null,
-        model: rebuildBoundary.sourceModel ?? source.model,
-        providerId: Object.hasOwn(rebuildBoundary, 'sourceProviderId')
-          ? (rebuildBoundary.sourceProviderId ?? null)
-          : source.providerId,
-        nextSwitch: null,
+        model: model ?? source.model,
+        providerId: providerId === undefined ? source.providerId : providerId,
+        nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
         reuseVendorSession: false,
         rebuildReason,
       };

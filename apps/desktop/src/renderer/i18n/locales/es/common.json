@@ -20908,6 +20908,7 @@
       "unsupported": "El Agent de esta tarea se ejecuta en otro entorno. El chat secundario aún no está disponible aquí.",
       "updateHost": "Actualiza la computadora que ejecuta esta tarea para abrir un chat secundario.",
       "failed": "No se pudo abrir el chat secundario. Inténtalo de nuevo.",
+      "historyUnavailable": "El estado del historial de esta tarea no está disponible, por lo que no se puede abrir un chat secundario desde aquí. Completa una nueva respuesta en la tarea principal o inicia una nueva tarea.",
       "mainTaskOnly": "Abre un chat secundario desde la tarea principal.",
       "sharedTaskUnavailable": "Los chats secundarios no están disponibles en tareas compartidas.",
       "archivedTask": "Desarchiva esta tarea para abrir un chat secundario.",

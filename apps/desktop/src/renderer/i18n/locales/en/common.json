@@ -20727,6 +20727,7 @@
       "unsupported": "This session's agent runs in another execution environment. Side chat is not available here yet.",
       "updateHost": "Update the computer running this session to open a side chat.",
       "failed": "Could not open the side chat. Try again.",
+      "historyUnavailable": "The history state for this session is unavailable, so a side chat cannot open from here. Complete a new reply in the main session first, or start a new session.",
       "mainTaskOnly": "Open a side chat from the main session.",
       "sharedTaskUnavailable": "Side chats are not available in shared sessions.",
       "archivedTask": "Unarchive this session to open a side chat.",

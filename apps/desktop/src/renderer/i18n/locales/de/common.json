@@ -20692,6 +20692,7 @@
       "unsupported": "Der Agent dieser Aufgabe läuft in einer anderen Ausführungsumgebung. Nebenchats sind hier noch nicht verfügbar.",
       "updateHost": "Aktualisiere den Computer, auf dem diese Aufgabe läuft, um einen Nebenchat zu öffnen.",
       "failed": "Der Nebenchat konnte nicht geöffnet werden. Versuch es erneut.",
+      "historyUnavailable": "Der Verlauf dieser Aufgabe ist derzeit nicht verfügbar, daher lässt sich hier kein Nebenchat öffnen. Schließ zuerst eine neue Antwort in der Hauptaufgabe ab oder starte eine neue Aufgabe.",
       "mainTaskOnly": "Öffne einen Nebenchat aus der Hauptaufgabe.",
       "sharedTaskUnavailable": "Nebenchats sind in geteilten Aufgaben nicht verfügbar.",
       "archivedTask": "Hebe die Archivierung dieser Aufgabe auf, um einen Nebenchat zu öffnen.",
