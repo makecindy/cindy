@@ -4,6 +4,9 @@ description: "扫码登录，在手机上找到电脑并继续任务。"
 sidebar:
   order: 1
 sources:
+  - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
+  - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -38,8 +41,8 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-21
-verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
+verified: 2026-12-22
+verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -60,6 +63,14 @@ verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在鸿蒙手机上接收任务和聊天通知
+
+:::cn
+在支持华为推送的国内版 Cindy 中，打开 **设置 → 通知 → 任务和聊天通知**，允许系统通知。开关下方会显示当前可用的通知类型。如果只有一类可用，另一类消息仍可打开应用查看。要隐藏消息正文，关闭 **显示消息内容预览**。
+
+点任务通知回到任务，需要审批时请在应用里查看请求再决定。点聊天通知打开对应的群聊、话题或伙伴会话。如果提示账号不匹配，先切回收到通知的账号。若系统通知已关闭，请点 **系统通知设置**，在系统中允许通知后回到 Cindy 再开启。
+:::
 
 ## 在手机上试玩电脑里的游戏
 
