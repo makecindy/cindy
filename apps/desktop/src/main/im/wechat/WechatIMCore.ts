@@ -74,6 +74,7 @@ const DELAYED_REPLY_NOTICE_AFTER_MS = 30 * 60_000;
 const AUTH_BASE_URL = 'https://ilinkai.weixin.qq.com';
 const EMPTY_POLL_DELAY_MS = 100;
 const IDLE_PUMP_DELAY_MS = 200;
+const EXPIRY_RECOUNT_ATTEMPTS = 3;
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 
 export type WechatBotPhase =
@@ -1864,6 +1865,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     generation: number,
     scope?: DomesticImScope,
   ): Promise<void> {
+    let recountAttempts = 0;
     while (!signal.aborted && this.#isGenerationCurrent(generation)) {
       scope?.assertCurrent();
       const now = this.#now();
@@ -1877,10 +1879,42 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         scope?.assertCurrent();
         this.#publishExpiryHistory(scan?.history, generation);
         this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, scan?.nextExpiryAt ?? Infinity);
+        recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
       }
       await this.#flushOutbox(transport, binding.bindingEpoch, signal);
+      if (recountAttempts > 0 && !signal.aborted) {
+        const recounted = await this.#recountQueuedTasks(binding.bindingEpoch, signal, generation, scope);
+        recountAttempts = recounted ? 0 : recountAttempts - 1;
+      }
       await delay(1_000, signal);
     }
+  }
+
+  async #recountQueuedTasks(
+    bindingEpoch: string,
+    signal: AbortSignal,
+    generation: number,
+    scope?: DomesticImScope,
+  ): Promise<boolean> {
+    const store = this.#requireStore();
+    let queuedTasks: number;
+    try {
+      queuedTasks = await store.countQueuedTasks(bindingEpoch);
+    } catch (error) {
+      scope?.assertCurrent();
+      if (!signal.aborted) {
+        this.log.warn('WeChat queued task recount failed', { code: machineErrorCode(error) });
+      }
+      return false;
+    }
+    scope?.assertCurrent();
+    if (
+      !signal.aborted && this.#epoch?.signal === signal && this.#isGenerationCurrent(generation) &&
+      this.#state.queuedTasks !== queuedTasks
+    ) {
+      this.#setState({ ...this.#state, queuedTasks });
+    }
+    return true;
   }
 
   async #flushCurrentOutbox(bindingEpoch: string): Promise<void> {
