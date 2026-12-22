@@ -255,7 +255,7 @@ import {
   runSessionPendingInteractionsSnapshotSingleFlight,
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
-import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, readReplacementCoveringSends, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import {
   isExplicitRemoteNotFoundError,
   isWorktreeChannelNotAllowedError,
@@ -4718,7 +4718,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             return { messages: [], limit: 20, reducedByPayloadTooLarge: false };
           }
           if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
-          const latest = await retryRead(() => listMessagesWithPayloadRetry(
+          const readPage = () => retryRead(() => listMessagesWithPayloadRetry(
           (limit) => runSessionMessagesSnapshotSingleFlight(
             snapshotScope,
             limit,
@@ -4727,7 +4727,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ),
           isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
         ));
-          if (options.replaceMessages) return latest;
+          if (options.replaceMessages) {
+            return readReplacementCoveringSends({
+              baseline: storedMessagesAtStart,
+              storedRows: () => remoteSessionStore.getMessages(sessionId),
+              read: readPage,
+              isCurrent,
+            });
+          }
+          const latest = await readPage();
           return bridgeLatestMessagePage(latest, {
             needsBridge: (rows, more) =>
               remoteSessionStore.latestMessageWindowNeedsBridge(sessionId, rows, more),

@@ -10,7 +10,7 @@ import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSn
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { PendingInteraction } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
-import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { readReplacementCoveringSends, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
 import { createLatestWriteGuard } from '@/session/swipeRowRegistry';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
@@ -139,6 +139,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     waitForCachedSubscription: (async () => undefined) as typeof waitForCachedSubscription,
     retryRemoteSyncRead: (_run: unknown, read: () => unknown) => read(),
     runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads, syncSessionMessageWindow,
+    readReplacementCoveringSends,
     runSessionProjectionSnapshotSingleFlight: (_scope: unknown, _epoch: unknown, read: () => unknown) => read(),
     runSessionPendingInteractionsSnapshotSingleFlight,
     runSessionMessagesSnapshotSingleFlight: (_scope: unknown, _limit: unknown, _fence: unknown, read: () => unknown) => read(),
