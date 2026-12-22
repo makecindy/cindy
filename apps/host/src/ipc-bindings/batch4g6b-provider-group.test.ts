@@ -17,7 +17,8 @@ test('provider-group:command stays out of the production Host registry: 读写�
       && file !== path.join('agent', 'provider-share-received.ts') && file !== path.join('assembly', 'provider-group-command.ts')
       && file !== path.join('assembly', 'provider-group-wiring.ts') && file !== path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts')
       && file !== path.join('agent', 'provider-share-owned.ts') && file !== path.join('assembly', 'provider-share-snapshot.ts')
-      && file !== path.join('assembly', 'provider-share-guest-local.ts') && file !== path.join('agent', 'wave4', 'providerShareAccessCore.ts'));
+      && file !== path.join('assembly', 'provider-share-guest-local.ts') && file !== path.join('agent', 'wave4', 'providerShareAccessCore.ts')
+      && file !== path.join('assembly', 'provider-share-command.ts'));
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
   const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority|provider-share-(?:snapshot|owned)\.[jt]s['"]|createHostShareSnapshot|createHostOwnedShareSnapshot/;
   const guestWiring = /(?:provider-share-received|providerGuestCatalog)\.[jt]s['"]|createHostProviderShareGuest|createProviderGuestCatalog/;

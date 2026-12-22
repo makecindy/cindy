@@ -59,6 +59,7 @@
   "functionKeys": "Touches de fonction",
   "inputMethod": "Clavier téléphone",
   "computerKeyboard": "Clavier ordinateur",
+  "switchInputSource": "Changer la méthode de saisie distante",
   "showMouseButtons": "Afficher les boutons de la souris",
   "leftClick": "Clic gauche",
   "middleClick": "Clic central",
