@@ -615,16 +615,25 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it('protects an empty relative global config override before restoring', async () => {
-    const configFile = 'config/global';
+  it.each([
+    ['GIT_CONFIG_GLOBAL', 'config/override'],
+    ['GIT_CONFIG_SYSTEM', 'config/override'],
+    ['GIT_CONFIG_SYSTEM', 'config/shortcut/../override'],
+  ] as const)('protects an empty relative %s at %s before restoring', async (source, override) => {
+    const configFile = 'config/override';
     await writeFile(configFile, '[filter "fixture"]\n\trequired = true\n');
-    const currentHead = await commitAll('seed global config');
+    const currentHead = await commitAll('seed config override');
     const baselineCommit = await shadowSavepoint('turn-start');
     await writeFile(configFile, '');
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
     const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
     const commitThreadRollback = vi.fn();
-    vi.stubEnv('GIT_CONFIG_GLOBAL', configFile);
+    if (override !== configFile) {
+      await fs.mkdir(path.join(repoPath, 'config', 'nested', 'dir'), { recursive: true });
+      await fs.symlink(path.join('nested', 'dir'), path.join(repoPath, 'config', 'shortcut'), 'dir');
+    }
+    vi.stubEnv(source, override);
+    if (source === 'GIT_CONFIG_SYSTEM') vi.stubEnv('GIT_CONFIG_NOSYSTEM', 'false');
     try {
       await expect(executeCodexFileRestorePlanWithThreadRollback(
         buildPlan([{ commit: afterEdit, baselineCommit }], currentHead), SESSION, { commitThreadRollback },
@@ -633,6 +642,48 @@ describe('executeCodexFileRestorePlan', () => {
       expect(await readFile(configFile)).toBe('');
       expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
       expect(await head()).toBe(currentHead);
+      const { entries } = await listShadowSavepoints(repoPath, SESSION);
+      expect(entries.slice(0, 2)).toMatchObject([{ kind: 'pre-rollback' }, { commit: afterEdit }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('protects the default system config path reported by Git', async () => {
+    const { plan, afterEdit } = await seedTurnFixture();
+    vi.stubEnv('GIT_CONFIG_SYSTEM', undefined);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    try {
+      await expect(executeCodexFileRestorePlan(plan, {
+        gitExec: async (args, cwd, opts) => {
+          if (args[0] === 'var' && args[1] === 'GIT_CONFIG_SYSTEM') {
+            return { stdout: `${path.join(repoPath, 'app.txt')}\n`, stderr: '' };
+          }
+          return isolatedGitExec(args, cwd, opts);
+        },
+      })).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('app.txt') });
+      expect(await readFile('app.txt')).toBe('edited\n');
+      const { entries } = await listShadowSavepoints(repoPath, SESSION);
+      expect(entries.slice(0, 2)).toMatchObject([{ kind: 'pre-rollback' }, { commit: afterEdit }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('allows restoring a disabled system config', async () => {
+    const configFile = 'config/system';
+    const original = '[fixture]\n\tvalue = before\n';
+    await writeFile(configFile, original);
+    const currentHead = await commitAll('seed inactive system config');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile(configFile, '');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    vi.stubEnv('GIT_CONFIG_SYSTEM', path.join(repoPath, configFile));
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', 'true');
+    try {
+      const result = await executeCodexFileRestorePlan(buildPlan([{ commit: afterEdit, baselineCommit }], currentHead));
+      expect(result?.restoredFiles).toEqual([configFile]);
+      expect(await readFile(configFile)).toBe(original);
     } finally {
       vi.unstubAllEnvs();
     }

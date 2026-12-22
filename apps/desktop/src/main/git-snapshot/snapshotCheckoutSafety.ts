@@ -107,6 +107,27 @@ function isMissingGitConfig(error: unknown): boolean {
   return error instanceof GitExecError && error.exitCode === 1 && !error.stderr && !error.stdout;
 }
 
+async function systemGitConfigPaths(
+  repoRoot: string,
+  gitExec: SnapshotCheckoutGitExec,
+): Promise<string[]> {
+  let stdout: string;
+  try {
+    ({ stdout } = await gitExec(['var', 'GIT_CONFIG_SYSTEM'], repoRoot));
+  } catch (error) {
+    if (isMissingGitConfig(error)) return [];
+    if (!(error instanceof GitExecError) || error.exitCode !== 129) throw error;
+    const override = process.env.GIT_CONFIG_SYSTEM;
+    if (!override || /^(?:true|yes|on|1)$/i.test(process.env.GIT_CONFIG_NOSYSTEM ?? '')) return [];
+    const normalized = path.normalize(override);
+    return normalized === override ? [override] : [override, normalized];
+  }
+  const configPath = stdout.replace(/\r?\n$/, '');
+  if (!configPath && process.env.GIT_CONFIG_SYSTEM === '') return [];
+  if (!configPath || /[\0\r\n\uFFFD]/.test(configPath)) throw new Error('无法确认 Git 主配置文件路径');
+  return [configPath];
+}
+
 async function assertStablePrimaryGitConfig(
   repoRoot: string,
   paths: readonly string[],
@@ -125,6 +146,7 @@ async function assertStablePrimaryGitConfig(
     `${await gitDir('--git-common-dir')}${path.sep}config`,
     `${await gitDir('--git-dir')}${path.sep}config.worktree`,
     ...globalGitConfigPaths(),
+    ...await systemGitConfigPaths(repoRoot, gitExec),
   ]) {
     const changed = await findAffectedGitInputPath(configFile, realRoot, paths);
     if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git 主配置文件');

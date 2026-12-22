@@ -631,6 +631,45 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await fs.readFile(path.join(repoPath, '.gitattributes'), 'utf8')).toBe('*.dat -filter\n');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it.each(['current', 'legacy'] as const)('protects an empty linked system config before replay on %s Git', async (version) => {
+    const configFile = 'config/system';
+    await writeFile(configFile, '[fixture]\n\tvalue = before\n');
+    await commitFile('app.txt', 'original\n', 'seed system preferences');
+    const link = await gitInternalPath('system-config');
+    await fs.symlink(path.relative(path.dirname(link), path.join(repoPath, configFile)), link, 'file');
+    vi.stubEnv('GIT_CONFIG_SYSTEM', link);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', undefined);
+    try {
+      expect(await gitStdout(['config', '--get', 'fixture.value'])).toBe('before\n');
+      await writeFile('app.txt', 'edited\n');
+      const older = await snapshot();
+      await writeFile(configFile, '');
+      const newer = await snapshot();
+      const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+      const commitThreadRollback = vi.fn();
+      const observeGitExec = vi.fn(async (...params: Parameters<typeof isolatedGitExec>) => {
+        const [args] = params;
+        if (version === 'legacy' && args[0] === 'var' && args[1] === 'GIT_CONFIG_SYSTEM') {
+          throw new GitExecError({ args, exitCode: 129, stdout: '', stderr: 'usage: git var' });
+        }
+        return isolatedGitExec(...params);
+      });
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        await planFor([newer, older]), 'sess-1', { commitThreadRollback },
+        { createRollbackId: () => 'rb-system-config', gitExec: observeGitExec },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(configFile) });
+      expect(observeGitExec.mock.calls.some(([args]) => ['revert', 'update-ref'].includes(args[0]))).toBe(false);
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await refExists('refs/xdt/pre-rollback/rb-system-config')).toBe(false);
+      expect(await head()).toBe(newer);
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await readFile(configFile)).toBe('');
+      expect(await readFile('app.txt')).toBe('edited\n');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('rejects changes to a tracked config include even when it defines no filters', async () => {
     await writeFile('config/entry.gitconfig', '[include]\n\tpath = preferences.gitconfig\n');
     await commitFile('config/preferences.gitconfig', '[test]\n\tvalue = before\n', 'seed preferences');
