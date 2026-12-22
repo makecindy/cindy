@@ -17,6 +17,7 @@ import type {
   WorktreeStoragePageRequest,
 } from '../../shared/worktreeWorkspaceClutter';
 import { isHostClientMode } from '../host-client-mode.js';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import { parseHeadContent } from '../git-context/headReader.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
@@ -263,9 +264,70 @@ export function parsePorcelainWorktrees(
   return out;
 }
 
-export function isConfirmedNonRepository(error: unknown): boolean {
+function isNonRepositoryError(error: unknown): boolean {
   return error instanceof GitExecError && error.exitCode === 128 && !error.timedOut && !error.aborted &&
     /^(?:fatal:\s*)?not a git repository(?:\s*\(|\s*$)/i.test(error.stderr.trim());
+}
+
+const overviewCheckKey = Symbol('worktree-overview-check');
+
+export async function runOverviewDirectoryCheck(
+  directory: string,
+  demand: AbortSignal | undefined,
+  check: (signal: AbortSignal) => Promise<void>,
+): Promise<void> {
+  if (demand?.aborted) return;
+  const deadline = performance.now() + 5_000;
+  const limit = new AbortController();
+  const signal = demand ? AbortSignal.any([demand, limit.signal]) : limit.signal;
+  const timer = setTimeout(() => limit.abort(), 5_000);
+  let started = false;
+  try {
+    while (!started && !signal.aborted) {
+      await waitForWorktreeProbe(runBoundedWorkdirOperation(
+        directory, overviewCheckKey, deadline - performance.now(), async () => {
+          started = true;
+          if (!signal.aborted) await check(signal);
+        },
+      ), signal);
+    }
+  } finally {
+    clearTimeout(timer);
+    limit.abort();
+  }
+}
+
+async function hasNoUnreadableGitMetadata(physical: string, signal: AbortSignal): Promise<boolean> {
+  const readEntry = (target: string) => fs.lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  });
+  const gitDir = path.join(physical, '.git');
+  if (!(await readEntry(gitDir))?.isDirectory()) return true;
+  for (const name of ['HEAD', 'objects', 'refs']) {
+    if (signal.aborted) return false;
+    const target = path.join(gitDir, name);
+    const entry = await readEntry(target);
+    if (signal.aborted) return false;
+    if (name === 'HEAD' ? entry?.isFile() : entry?.isDirectory()) {
+      await fs.access(target, name === 'HEAD' ? nodeFs.constants.R_OK : nodeFs.constants.X_OK);
+    }
+  }
+  return true;
+}
+
+export async function isConfirmedNonRepository(error: unknown, physical: string, signal?: AbortSignal): Promise<boolean> {
+  if (!isNonRepositoryError(error) || signal?.aborted) return false;
+  let confirmed = false;
+  try {
+    await runOverviewDirectoryCheck(physical, signal, async current => {
+      const readable = await hasNoUnreadableGitMetadata(physical, current).catch(() => false);
+      if (!current.aborted) confirmed = readable;
+    });
+  } catch {
+    return false;
+  }
+  return confirmed;
 }
 
 export function isVanishedGitDir(error: unknown): boolean {
@@ -313,7 +375,7 @@ async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options: { requireGitRepo: true; rejectUnverified?: boolean; deps?: IdleCleanupDeps },
+  options: { requireGitRepo: true; rejectUnverified?: boolean; signal?: AbortSignal; deps?: IdleCleanupDeps },
 ): Promise<string | null>;
 async function resolveMainRepoRoot(
   input: string,
@@ -325,7 +387,7 @@ async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options?: { requireGitRepo?: boolean; rejectUnverified?: boolean; deps?: IdleCleanupDeps },
+  options?: { requireGitRepo?: boolean; rejectUnverified?: boolean; signal?: AbortSignal; deps?: IdleCleanupDeps },
 ): Promise<string | null> {
   const physical = await resolveExistingDirectory(input, realpathFn);
   if (!physical) {
@@ -348,7 +410,10 @@ async function resolveMainRepoRoot(
     }
   } catch (err) {
     if (options?.requireGitRepo && (isGitSpawnEnoent(err) || isGitTimeoutError(err))) throw err;
-    if (options?.rejectUnverified && !isConfirmedNonRepository(err)) throw err;
+    if (options?.rejectUnverified && !(await isConfirmedNonRepository(err, physical, options.signal))) {
+      options.signal?.throwIfAborted();
+      throw err;
+    }
     if (
       err instanceof GitExecError &&
       (err.exitCode === 128 || (err.exitCode === null && err.cause?.code === 'ENOENT'))
@@ -2223,7 +2288,7 @@ async function scanStorageOverview(
     }
     try {
       const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, {
-        requireGitRepo: true, rejectUnverified: mode.kind === 'ui' && mode.requestedRepo !== undefined, deps,
+        requireGitRepo: true, rejectUnverified: mode.kind === 'ui' && mode.requestedRepo !== undefined, signal: requestSignal, deps,
       });
       if (!repoRoot) continue;
       const key = normalizePathKey(repoRoot);

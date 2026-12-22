@@ -27,8 +27,7 @@ import {
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
-import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
-import { waitForWorktreeProbe } from '../../../desktop/src/main/worktree/worktreeProbeQueue.js';
+import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure, runOverviewDirectoryCheck } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -415,8 +414,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       ));
     } catch (error) {
       if (onUnavailable && error instanceof GitExecError) {
-        if (!isConfirmedNonRepository(error)) {
-          logRepositoryCheckFailure(error);
+        if (!(await isConfirmedNonRepository(error, physical, budget.signal))) {
+          if (!budget.signal?.aborted) logRepositoryCheckFailure(error);
           onUnavailable();
         }
         return null;
@@ -558,44 +557,33 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     };
   }
 
-  async function countDeniedManagedDirectories(roots: readonly string[], signal: AbortSignal): Promise<number> {
+  async function countDeniedManagedDirectories(roots: readonly string[], requestSignal: AbortSignal): Promise<number> {
     if (process.platform === 'win32' || roots.length === 0) return 0;
-    const deadline = performance.now() + 5_000;
     let denied = 0;
-    let started = false;
-    let stopped = false;
-    const isDenied = async (directory: string) => {
+    const isDenied = async (directory: string, signal: AbortSignal) => {
       try {
-        if (!(await lstat(directory)).isDirectory() || stopped || signal.aborted) return false;
-        if (await realpath(directory) !== directory || stopped || signal.aborted) return false;
+        if (!(await lstat(directory)).isDirectory() || signal.aborted) return false;
+        if (await realpath(directory) !== directory || signal.aborted) return false;
       } catch {
         return false;
       }
       return lstat(directory + path.sep + '.').then(() => false,
         error => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? ''));
     };
-    const check = async () => {
-      started = true;
-      for (const root of roots) {
-        for (const name of MANAGED_WORKTREE_DIR_NAMES) {
-          if (stopped || signal.aborted) return;
-          if (await isDenied(path.join(root, name))) {
-            if (!stopped) denied += 1;
-            break;
+    try {
+      await runOverviewDirectoryCheck(roots[0], requestSignal, async signal => {
+        for (const root of roots) {
+          for (const name of MANAGED_WORKTREE_DIR_NAMES) {
+            if (signal.aborted) return;
+            if (await isDenied(path.join(root, name), signal)) {
+              if (!signal.aborted) denied += 1;
+              break;
+            }
           }
         }
-      }
-    };
-    try {
-      while (!started && !signal.aborted) {
-        await waitForWorktreeProbe(runBoundedWorkdirOperation(
-          roots[0], 'managed-directory-check', deadline - performance.now(), check,
-        ), signal);
-      }
+      });
     } catch {
       return denied;
-    } finally {
-      stopped = true;
     }
     return denied;
   }
