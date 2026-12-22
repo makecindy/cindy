@@ -44,6 +44,23 @@ const raw = JSON.stringify({ error: {
 } });
 afterEach(cleanup);
 
+it.each(['live', 'queued', 'tail', 'history'])('explains the owner token limit without replay on %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'REHYDRATE_FAILED: [REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorBanner error={message} retryText={surface === 'queued' ? 'original' : undefined}
+          onRetry={retry} onContinueAfterError={retry} />}</I18nextProvider>);
+  expect(screen.getByText(/近 30 天.*用量上限.*远程与分享/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it('shows how to unblock a reserved workspace in the live and saved error and keeps retry available', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

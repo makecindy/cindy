@@ -108,7 +108,7 @@ describe('custom provider updates through the runtime database proxy', () => {
       } },
     });
 
-    const refresh = async (phase: 'initial' | 'linked' | 'conflict' | 'timeout' | 'partial' | 'empty', price: number) => {
+    const refresh = async (phase: 'initial' | 'linked' | 'conflict' | 'timeout' | 'unfiltered' | 'error' | 'partial' | 'empty' | 'removed' | 'flagged', price: number) => {
       const ordinary = { data: ids.map(id => row(id, ['text'], price)) };
       const catalog = await collectModelDiscoveryPagesWithStatus(ordinary, catalogUrl, async url => {
         if (url.endsWith('=speech')) {
@@ -117,6 +117,10 @@ describe('custom provider updates through the runtime database proxy', () => {
         }
         if (phase === 'timeout' || url.endsWith('cursor=next')) throw new Error('image timeout');
         if (phase === 'partial') return { data: [row(ids[2], ['image'])], next_cursor: 'next' };
+        if (phase === 'unfiltered') return ordinary;
+        if (phase === 'error') return { error: { code: 503 }, data: [] };
+        if (phase === 'flagged') return { data: [row(ids[2], ['image'])], error: false };
+        if (phase === 'removed') return { data: [row(ids[1], ['image'])] };
         if (phase === 'linked' || phase === 'conflict') {
           const query = new URL(url).searchParams;
           if (query.get('output_modalities') !== 'image') return ordinary;
@@ -155,8 +159,15 @@ describe('custom provider updates through the runtime database proxy', () => {
     expect(await refresh('linked', 2.25)).toEqual({ complete: true, imageIds: firstImages });
     expect(await refresh('conflict', 2.5)).toEqual({ complete: false, imageIds: firstImages });
     expect(await refresh('timeout', 3)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('unfiltered', 3.25)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('error', 3.5)).toEqual({ complete: false, imageIds: firstImages });
     expect(await refresh('partial', 4)).toEqual({ complete: false, imageIds: [...ids.slice(0, 3)].sort() });
     expect(await refresh('empty', 5)).toEqual({ complete: false, imageIds: [] });
+    expect(await refresh('initial', 6)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('removed', 7)).toEqual({ complete: true, imageIds: [ids[1]] });
+    expect(await refresh('flagged', 8)).toEqual({ complete: false, imageIds: [ids[1], ids[2]].sort() });
+    expect(await refresh('error', 9)).toEqual({ complete: false, imageIds: [ids[1], ids[2]].sort() });
+    expect(await refresh('removed', 10)).toEqual({ complete: true, imageIds: [ids[1]] });
   });
 
   it('restores Token Rhythm configuration and explicit model overrides after closing and reopening SQLite', async () => {

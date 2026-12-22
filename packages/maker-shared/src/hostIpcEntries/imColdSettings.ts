@@ -15,6 +15,7 @@ const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object',
 const string = { type: 'string' } as const;
 const nullable = { ...string, nullable: true } as const;
 const flag = { type: 'boolean' } as const;
+const integer = { type: 'number', integer: true } as const;
 const choice = (...values: string[]) => ({ type: 'string', enum: values } as const);
 const list = (items: HostIpcSchema) => ({ type: 'array', items } as const);
 const optional = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, optional: true });
@@ -75,6 +76,7 @@ const chatSettingsView = object({
   permissionMode: nullablePermission,
   members: flag,
   membersPaused: flag,
+  memberLimit: optional(integer),
 });
 
 const chatSettingsList = object({
@@ -92,6 +94,7 @@ const chatSettingsPatch = object({
   route: optional({ ...chatRouteInput, nullable: true }),
   permissionMode: optional(nullablePermission),
   members: optional(flag),
+  memberLimit: optional(integer),
 });
 
 const lanesPayload = object({

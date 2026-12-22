@@ -417,6 +417,7 @@
     "piImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
     "modelImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
+    "targetModelWindowUnverified": "La fenêtre de contexte du modèle cible ne peut pas être vérifiée pour le moment, donc le modèle n’a pas été changé. Choisissez un modèle disponible dans la liste des modèles, puis reprenez l’envoi de la file d’attente.",
     "credentialSwitchWait": "En attente de la fin d'une autre tâche Codex ; l'envoi se fera automatiquement ensuite",
     "aborting": "Arrêt en cours ; les messages en file d'attente resteront ici",
     "paused": "File d'attente en pause ; les messages en attente ne seront pas envoyés automatiquement",

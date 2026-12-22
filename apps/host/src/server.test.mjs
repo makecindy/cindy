@@ -214,7 +214,7 @@ test('managed stop requires the profile bearer and the current instance, never a
   let stopped = 0;
   const webAuth = createWebAuth();
   const cookie = webAuth.exchange(webAuth.pair());
-  const request = await withServer(t, { webAuth, instanceId: 'current', requestStop: () => stopped++ });
+  const request = await withServer(t, { webAuth, instanceId: 'current', claimStop: () => ({ status: 'accepted', start: () => stopped++, withdraw() {} }) });
   const init = { method: 'POST', body: JSON.stringify({ instanceId: 'current' }) };
   assert.equal((await request('/control/stop', init)).status, 401);
   assert.equal((await request('/control/stop', { ...init, headers: { cookie: `cindy_host_web=${cookie}` } })).status, 401);
@@ -306,6 +306,7 @@ test('shutdown stops listening and waits for in-flight storage work before dispo
   assert.deepEqual(await (await response).json(), { sessions: [] });
   await drain;
   assert.equal(drained, true);
+  assert.deepEqual(await server.stopAccepting(), { drained: true });
 });
 
 test('shutdown reaches owner disposal while an admitted request is still pending', async t => {
@@ -338,7 +339,8 @@ test('shutdown reaches owner disposal while an admitted request is still pending
   t.mock.timers.tick(1);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(disposed, true);
-  await Promise.all([boundary, repeated]);
+  await boundary;
+  assert.deepEqual(await repeated, { drained: false });
   t.mock.timers.reset();
   pending.reject(new Error('late failure'));
   assert.equal((await response).status, 500);

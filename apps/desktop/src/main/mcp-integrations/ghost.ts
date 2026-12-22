@@ -186,7 +186,7 @@ export interface GhostGrantLiveSessionState {
 
 
 export interface CindyGhostsHostDeps {
-  pluginMarket?: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
+  pluginMarket?: Pick<PluginMarketService, 'query' | 'detail' | 'install'> & Partial<Pick<PluginMarketService, 'captureInstallationReporter'>>;
   pluginDevices?: {
     getLocalDeviceId(): string;
     deviceLabel(id: string): string;
@@ -2115,7 +2115,7 @@ function getCindyGhostsMcpDeps(
       searchMarket: (query: string, device?: string, signal?: AbortSignal) =>
         !device || device === 'local' ? marketTools.search(query)
           : runDeviceOperation(device, false, signal, remote => remote ? remote.search(query) : marketTools.search(query)),
-      installMarket: async (request: { pluginId: string; releaseId: string }, signal?: AbortSignal) => {
+      installMarket: async (request: Parameters<NonNullable<CindyGhostsMcpDeps['installMarket']>>[0], signal?: AbortSignal) => {
         const sessionId = resolveSessionContext()?.sessionId;
         if (sessionId && isUnattendedTurn(sessionId)) {
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Plugin installation requires an interactive task.' };

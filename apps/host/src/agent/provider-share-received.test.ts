@@ -216,3 +216,23 @@ test('a received share counts as removed only on removal evidence or a confirmed
   assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('never-listed')], ['unavailable', false, false],
     'a failed read keeps a listed share and an unknown share out of removed');
 });
+
+test('the Host reports no confirmed received set until every region is confirmed, so group pruning never runs on a partial list', async t => {
+  const server = createParityServer();
+  let agentNet = false;
+  const { guest } = hostShares(t, server, { encryptedSharing: () => agentNet });
+  assert.equal(guest.confirmedIds(), null, 'before the first list');
+  server.reply({ rows: ['a', 'b'] });
+  guest.start();
+  await settle();
+  assert.equal(guest.state(), 'confirmed', 'the local list itself is confirmed');
+  assert.equal(guest.confirmedIds(), null, 'the other region is not confirmed on the Host yet');
+  server.reply({ offline: true });
+  await guest.refresh('offline');
+  await settle();
+  assert.equal(guest.confirmedIds(), null, 'after the list could not be fetched');
+  agentNet = true;
+  await guest.refresh('agent-net');
+  await settle();
+  assert.equal(guest.confirmedIds(), null, 'while the list source is unavailable');
+});
