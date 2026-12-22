@@ -82,6 +82,7 @@ describe('keywordRanges', () => {
       keywordRanges(matchAllText, '+ Directory.Build.targets').map((r) => matchAllText.slice(r.start, r.end)),
     ).toEqual(['Directory.Build.targets']);
     expect(keywordRanges('🔥 error', '+ 🔥')).toEqual([{ start: 0, end: 2 }]);
+    expect(keywordRanges('check ALİ profile', 'ali')).toEqual([{ start: 6, end: 9 }]);
     expect(keywordRanges('hello world', '_'.repeat(40_000))).toEqual([]);
   });
 });

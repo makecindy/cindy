@@ -208,6 +208,13 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
       buildExplicitFallbackMessagesFtsMatch([{ text: 'foo runn' }, { text: 'cache' }], 'AND'),
     ).toBe('("foo" OR "runn") AND "cache"');
     expect(buildExplicitFallbackMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
+    const repeatedEchoNeedle = `${'echo '.repeat(32)}needle`;
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: repeatedEchoNeedle }], 'AND')).toBe(
+      '"echo" AND "needle"',
+    );
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: repeatedEchoNeedle }], 'OR')).toBe(
+      '"echo" OR "needle"',
+    );
   });
 
   it('超长下划线标识符在完整子词边界截断且纯下划线长串保持线性返回空', () => {

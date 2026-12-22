@@ -320,8 +320,22 @@ function preferredObjectText(obj: Record<string, unknown>): string {
 const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
 const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function origEndLen(text: string, pos: number): number {
+  const ch = text.codePointAt(pos) ?? 0;
+  return ch > 0xffff ? 2 : 1;
+}
+
+function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
+  const foldOffsetToOrig16: number[] = [];
+  let orig16 = 0;
+  for (const ch of text) {
+    const foldedLen = ch.toLowerCase().length;
+    for (let k = 0; k < foldedLen; k += 1) {
+      foldOffsetToOrig16.push(orig16);
+    }
+    orig16 += ch.length;
+  }
+  return { lowerText: text.toLowerCase(), foldOffsetToOrig16 };
 }
 
 function findRangesForTokens(
@@ -329,17 +343,22 @@ function findRangesForTokens(
   tokens: readonly string[],
 ): Array<{ start: number; end: number }> {
   if (tokens.length === 0 || !text) return [];
+  const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: Array<{ start: number; end: number }> = [];
   for (const token of tokens) {
-    const matcher = new RegExp(escapeRegExp(token), 'giu');
-    for (const match of text.matchAll(matcher)) {
-      const start = match.index;
-      if (start === undefined) continue;
-      const end = start + match[0].length;
+    const lowerToken = token.toLowerCase();
+    if (!lowerToken) continue;
+    let index = lowerText.indexOf(lowerToken);
+    while (index >= 0) {
+      const start = foldOffsetToOrig16[index];
+      const endRaw = foldOffsetToOrig16[index + lowerToken.length - 1];
+      if (start === undefined || endRaw === undefined) break;
+      const end = endRaw + origEndLen(text, endRaw);
       const next = { start, end };
       if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
         ranges.push(next);
       }
+      index = lowerText.indexOf(lowerToken, index + lowerToken.length);
     }
   }
   return ranges.sort((a, b) => a.start - b.start);

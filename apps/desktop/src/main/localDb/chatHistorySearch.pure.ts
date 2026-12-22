@@ -76,6 +76,21 @@ function extractRawFtsSubTokens(text: string): string[] {
     .filter((token) => token.length > 0);
 }
 
+function extractDistinctRawFtsSubTokens(text: string): string[] {
+  const tokens = text.match(FTS_TOKEN_RE);
+  if (!tokens || tokens.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tokens) {
+    const token = capSingleTokenChars(raw);
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    out.push(token);
+    if (out.length >= FTS_TOKEN_CAP) break;
+  }
+  return out;
+}
+
 export function extractMessagesFtsTokens(query: string): string[] {
   const tokens = query.match(COMPOUND_FTS_RUN_RE);
   if (!tokens || tokens.length === 0) return [];
@@ -228,7 +243,7 @@ export function buildMessagesFtsMatch(
 }
 
 export function buildRawSubTokenOrMessagesFtsMatch(query: string): string | null {
-  const subTokens = [...new Set(extractRawFtsSubTokens(query))];
+  const subTokens = extractDistinctRawFtsSubTokens(query);
   if (subTokens.length === 0) return null;
   const quoted = subTokens.map((token) => quoteFtsToken(cjkSeg(token) ?? token));
   return joinQuotedTokens(quoted, 'OR');
@@ -259,7 +274,7 @@ export function buildExplicitAllTokensMessagesFtsMatch(
   if (terms.length === 0) return null;
   const termClauses: string[] = [];
   for (const term of terms) {
-    const subTokens = [...new Set(extractRawFtsSubTokens(term.text))];
+    const subTokens = extractDistinctRawFtsSubTokens(term.text);
     if (subTokens.length === 0) {
       if (join === 'OR') return null;
       continue;
@@ -281,7 +296,7 @@ export function buildExplicitFallbackMessagesFtsMatch(
   if (terms.length === 0) return null;
   const termClauses: string[] = [];
   for (const term of terms) {
-    const subTokens = [...new Set(extractRawFtsSubTokens(term.text))];
+    const subTokens = extractDistinctRawFtsSubTokens(term.text);
     if (subTokens.length === 0) {
       if (join === 'OR') return null;
       continue;

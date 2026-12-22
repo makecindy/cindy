@@ -328,6 +328,11 @@ describe('conversationSearch.pure', () => {
       .toMatchObject({ keywordMatchedVisibleText: true });
     expect(normalizeConversationContentPreview('assistant', greek, '"ΟΣ login error"', 80).snippet)
       .toContain('ΟΣ login error');
+
+    expect(normalizeConversationContentPreview('assistant', 'check ALİ profile', 'ali', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+    expect(normalizeConversationContentPreview('assistant', 'check ALİ profile', 'ali', 80).snippet)
+      .toContain('ALİ');
   });
 
   it('promotes an existing content-only session when a later hit in that session scores higher', () => {

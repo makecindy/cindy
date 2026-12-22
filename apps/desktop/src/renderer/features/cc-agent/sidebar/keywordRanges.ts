@@ -8,8 +8,22 @@ export interface KeywordRange {
 const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
 const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function origEndLen(text: string, pos: number): number {
+  const ch = text.codePointAt(pos) ?? 0;
+  return ch > 0xffff ? 2 : 1;
+}
+
+function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
+  const foldOffsetToOrig16: number[] = [];
+  let orig16 = 0;
+  for (const ch of text) {
+    const foldedLen = ch.toLowerCase().length;
+    for (let k = 0; k < foldedLen; k += 1) {
+      foldOffsetToOrig16.push(orig16);
+    }
+    orig16 += ch.length;
+  }
+  return { lowerText: text.toLowerCase(), foldOffsetToOrig16 };
 }
 
 function rangesOverlap(a: KeywordRange, b: KeywordRange): boolean {
@@ -37,13 +51,17 @@ export function keywordRanges(text: string, query: string, maxMergedRanges?: num
   const tokens = extractHighlightTokens(query);
   if (tokens.length === 0 || !text) return [];
 
+  const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: KeywordRange[] = [];
   for (const token of tokens) {
-    const matcher = new RegExp(escapeRegExp(token), 'giu');
-    for (const match of text.matchAll(matcher)) {
-      const start16 = match.index;
-      if (start16 === undefined) continue;
-      const end16 = start16 + match[0].length;
+    const lowerToken = token.toLowerCase();
+    if (!lowerToken) continue;
+    let index = lowerText.indexOf(lowerToken);
+    while (index >= 0) {
+      const start16 = foldOffsetToOrig16[index];
+      const end16Raw = foldOffsetToOrig16[index + lowerToken.length - 1];
+      if (start16 === undefined || end16Raw === undefined) break;
+      const end16 = end16Raw + origEndLen(text, end16Raw);
       if (maxMergedRanges !== undefined) {
         if (!addMergedRange(ranges, start16, end16, maxMergedRanges)) return ranges;
       } else {
@@ -52,6 +70,7 @@ export function keywordRanges(text: string, query: string, maxMergedRanges?: num
           ranges.push(next);
         }
       }
+      index = lowerText.indexOf(lowerToken, index + lowerToken.length);
     }
   }
   return ranges.sort((a, b) => a.start - b.start);
