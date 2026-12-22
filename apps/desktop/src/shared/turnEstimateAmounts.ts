@@ -27,6 +27,17 @@ export function hasSubscriptionEstimateSource(
   return hasSubscriptionSource(money, details?.billingSource);
 }
 
+export function isSessionSubscriptionEstimate({
+  estimatedAmounts,
+  estimatedValueMoney,
+}: {
+  estimatedAmounts?: readonly RegionalMoney[];
+  estimatedValueMoney?: RegionalMoney | null;
+}): boolean {
+  const amounts = estimatedAmounts?.length ? estimatedAmounts : [estimatedValueMoney ?? undefined];
+  return amounts.every(money => hasSubscriptionEstimateSource(money));
+}
+
 function hasSubscriptionSource(money: TurnEstimateMoney | undefined, source: TurnUsageDetails['billingSource']): boolean {
   if (source && source !== 'unknown') return source === 'subscription';
   const reasons = money?.estimateReasons;

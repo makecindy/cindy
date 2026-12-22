@@ -110,7 +110,7 @@ import {
 } from '../../../shared/xaiSubscriptionUsage';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { findLatestTurnUsageSummary, toQuotaHoverCardTurnUsage, type LatestTurnUsageSummary } from './latestTurnUsage';
-import { hasSubscriptionEstimateSource } from '../../../shared/turnEstimateAmounts';
+import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
   DEFAULT_USAGE_CURRENCY,
   gatewayMoney,
@@ -554,11 +554,6 @@ function formatSessionAmounts(amounts: RegionalMoney[] | undefined, fallback: Re
   return (amounts?.length ? amounts : [fallback]).map(money =>
     money.kind === 'actual-cost' && money.approximate ? `≈${formatTurnCostMoney(money)}` : formatTurnCostMoney(money),
   ).join(' + ');
-}
-
-function isSessionSubscriptionEstimate({ estimatedAmounts, estimatedValueMoney }: SessionUsageMoney): boolean {
-  const amounts = estimatedAmounts?.length ? estimatedAmounts : [estimatedValueMoney ?? undefined];
-  return amounts.every(money => hasSubscriptionEstimateSource(money));
 }
 
 function toQuotaHoverCardSessionUsage(

@@ -22,6 +22,7 @@ import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { pluginEngineProviderId } from '../../../shared/pluginEngines';
+import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
   registerStatusBarCard,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
@@ -454,6 +455,7 @@ export function PluginEngineUsageChip({
       costIsEstimate:
         totalMoney?.kind === 'value-estimate' ||
         Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+      costIsSubscriptionValue: isSessionSubscriptionEstimate(sessionUsage),
       ...(actualMoney?.amount ? { actualCostText: formatAmounts(actualAmounts, actualMoney) } : {}),
       ...(estimatedValueMoney?.amount
         ? { estimatedValueText: formatAmounts(estimatedAmounts, estimatedValueMoney) }
