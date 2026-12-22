@@ -102,7 +102,8 @@ interface View {
   partition: string;
   src: string;
   current(): void;
-  attach(guest: WebContents): void;
+  attach(guest: WebContents, closeGuest?: () => void): boolean;
+  closeAttachedGuest(guest: WebContents): void;
   close(): void;
   answerDirectory(requestId: string, path: string | null): Promise<void>;
   answerModelPicker(requestId: string, route: import('@cindy/device-link').PluginModelSelection | null): Promise<unknown>;
@@ -479,6 +480,7 @@ export async function openRemotePluginSettings(
   };
   const attachDeadline = setTimeout(retireUnavailable, 30_000);
   attachDeadline.unref();
+  let closeAttachedContents: (() => void) | undefined;
   const view: View = {
     id,
     partition,
@@ -504,15 +506,23 @@ export async function openRemotePluginSettings(
       views.delete(partition);
       offDestroyed();
       ses.protocol.unhandle('cindy-ghost');
-      if (guest && !guest.isDestroyed()) guest.close();
+      if (guest && !guest.isDestroyed()) {
+        if (closeAttachedContents) closeAttachedContents();
+        else guest.close();
+      }
       void ses.clearStorageData().catch(() => {});
     },
-    attach: (attached) => {
+    closeAttachedGuest: (attached) => {
+      if (guest === attached) view.close();
+    },
+    attach: (attached, closeGuest) => {
       if (guest) {
-        attached.close();
-        return;
+        if (closeGuest) closeGuest();
+        else attached.close();
+        return false;
       }
       guest = attached;
+      closeAttachedContents = closeGuest;
       clearTimeout(attachDeadline);
       registerGhostWebContents(guest.id);
       guest.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -546,6 +556,7 @@ export async function openRemotePluginSettings(
         }
       });
       guest.once('destroyed', view.close);
+      return true;
     },
   };
   views.set(partition, view);

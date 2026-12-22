@@ -1,3 +1,4 @@
+import { pluginSurfaceRegistry } from '../cindy-brain/pluginSurfaceRegistry.desktop.js';
 import { answerSetupWindow } from '../setup-migration/setupWindowCore.js';
 import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
@@ -52,6 +53,7 @@ export function connectHostPlatformClient(
   let ownerScope: string | null = null;
   let closed = false;
   let pause: ReturnType<typeof pauseDesktopInputForClientUpgrade> = null;
+  let releaseSurfaceFreeze: (() => void) | undefined;
   let maintenancePause: ReturnType<typeof pauseComputerDriverMaintenanceForClientUpgrade> = null;
   const computer = getComputerMcpDeps();
   const computerSessions = new Set<string>();
@@ -86,6 +88,8 @@ export function connectHostPlatformClient(
     pause = null;
     maintenancePause?.release();
     maintenancePause = null;
+    releaseSurfaceFreeze?.();
+    releaseSurfaceFreeze = undefined;
     return true;
   };
   const execute = async (value: unknown, signal: AbortSignal, media: ReturnType<typeof mediaWindows.connect>): Promise<unknown> => {
@@ -110,24 +114,31 @@ export function connectHostPlatformClient(
         if (pause) return true;
         if (!browser.canReleaseClient()) return false;
         if (webContents.getAllWebContents().some(contents => !contents.isDestroyed() && contents.getType() === 'webview')) return false;
-        const nextMaintenancePause = pauseComputerDriverMaintenanceForClientUpgrade(
-          () => hasActiveComputerDriverOperations() || isComputerPermissionGuideActive(),
-        );
-        if (!nextMaintenancePause) return false;
-        let nextInputPause: ReturnType<typeof pauseDesktopInputForClientUpgrade>;
+        const unfreezeSurfaces = pluginSurfaceRegistry.tryFreeze();
+        if (!unfreezeSurfaces) return false;
         try {
-          nextInputPause = pauseDesktopInputForClientUpgrade();
-        } catch (error) {
-          nextMaintenancePause.release();
-          throw error;
+          const nextMaintenancePause = pauseComputerDriverMaintenanceForClientUpgrade(
+            () => hasActiveComputerDriverOperations() || isComputerPermissionGuideActive(),
+          );
+          if (!nextMaintenancePause) return false;
+          let nextInputPause: ReturnType<typeof pauseDesktopInputForClientUpgrade>;
+          try {
+            nextInputPause = pauseDesktopInputForClientUpgrade();
+          } catch (error) {
+            nextMaintenancePause.release();
+            throw error;
+          }
+          if (!nextInputPause) {
+            nextMaintenancePause.release();
+            return false;
+          }
+          maintenancePause = nextMaintenancePause;
+          pause = nextInputPause;
+          releaseSurfaceFreeze = unfreezeSurfaces;
+          return true;
+        } finally {
+          if (releaseSurfaceFreeze !== unfreezeSurfaces) unfreezeSurfaces();
         }
-        if (!nextInputPause) {
-          nextMaintenancePause.release();
-          return false;
-        }
-        maintenancePause = nextMaintenancePause;
-        pause = nextInputPause;
-        return true;
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {

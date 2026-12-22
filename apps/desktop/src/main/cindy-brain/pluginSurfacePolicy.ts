@@ -6,7 +6,7 @@ import {
   installedGhostStoragePart,
   stripGhostPanelSlotTokenFromUrl,
 } from '../../shared/pluginIdentity.js';
-import { getActiveAppSession, type AppSessionMode } from '../appSessionState.js';
+import { getActiveAppSession } from '../appSessionState.js';
 import type { resolveGhostWebviewAttach } from './index.js';
 import type { resolveRemoteSettingsAttach } from './remotePluginSettingsController.js';
 
@@ -68,7 +68,7 @@ export function authorizeGhostWebviewAttach(
   params: Record<string, string>,
   resolver: GhostWebviewAttachResolver,
   surface?: { surfaceKind: LocalPluginSurfaceKind },
-): { id: string; instanceId: string; owner: { mode: AppSessionMode; dataOwnerId: string }; isCurrent(): boolean } | null {
+) {
   let resolved: ReturnType<GhostWebviewAttachResolver> = null;
   try {
     resolved = surface
@@ -95,6 +95,10 @@ export function authorizeGhostWebviewAttach(
     id: resolved.ghost.manifest.id,
     instanceId,
     owner: resolved.owner,
+    ...(surface && {
+      entryPath: pluginSurfaceEntryPaths(resolved.ghost.manifest, surface.surfaceKind)[0],
+      multiple: surface.surfaceKind === 'mainView' && resolved.ghost.manifest.mainView?.multiple === true,
+    }),
     isCurrent: () => {
       const active = getActiveAppSession();
       if (active.generation !== generation || active.mode !== owner.mode || active.dataOwnerId !== owner.dataOwnerId) return false;
@@ -133,12 +137,15 @@ export function authorizeRemotePluginSettingsAttach(
 export function attachRemotePluginSettings(
   view: NonNullable<ReturnType<typeof authorizeRemotePluginSettingsAttach>>,
   guest: WebContents,
-): void {
+  closeGuest?: () => void,
+): boolean {
   try {
     view.current();
-    view.attach(guest);
+    return (closeGuest ? view.attach(guest, closeGuest) : view.attach(guest)) === true;
   } catch {
-    guest.close();
+    if (closeGuest) closeGuest();
+    else guest.close();
+    return false;
   }
 }
 
@@ -158,15 +165,25 @@ export function resolvePluginSurfacePolicy(request: PluginSurfaceRequest, resolv
     if (!view) return null;
     return {
       surfaceKind, src: params.src, partition: params.partition, webPreferences,
-      attach: (guest: WebContents) => attachRemotePluginSettings(view, guest),
+      isCurrent: () => {
+        try {
+          view.current();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      attach: (guest: WebContents, closeGuest?: () => void) => attachRemotePluginSettings(view, guest, closeGuest),
+      closeAttachedGuest: (guest: WebContents) => view.closeAttachedGuest(guest),
     };
   }
 
   const params = { src, partition: ghostPartition(request.instanceId) };
   const slot = extractGhostPanelSlotAttachMeta(params);
   const receipt = authorizeGhostWebviewAttach(webPreferences, params, resolvers.local, { surfaceKind });
-  if (!receipt) return null;
+  if (!receipt?.entryPath) return null;
   return {
     surfaceKind, src: params.src, partition: params.partition, webPreferences, ...slot, ...receipt,
+    entryPath: receipt.entryPath,
   };
 }

@@ -348,7 +348,12 @@ describe('original remote plugin settings', () => {
 
   it('admits a remote settings view through the policy with one guest attachment', async () => {
     const f = fixture();
+    const localPartition = ownerScopedGhostPartitionForInstalledGhost(f.ghost, {
+      mode: 'cloud', dataOwnerId: 'owner', generation: 1,
+    })!;
+    const localSession = session.fromPartition(localPartition);
     const { view } = await f.open();
+    const remoteSession = session.fromPartition(view.partition);
     const local = vi.fn(() => null);
     const policy = resolvePluginSurfacePolicy({
       surfaceKind: 'settingsRemote', host: f.host, partition: view.partition, src: view.src,
@@ -362,17 +367,20 @@ describe('original remote plugin settings', () => {
       id, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
     });
     const guest = createGuest(42);
-    policy.attach(guest as unknown as WebContents);
+    expect(policy.attach(guest as unknown as WebContents)).toBe(true);
     expect(guest.setWindowOpenHandler).toHaveBeenCalledOnce();
     const duplicate = createGuest(43);
-    policy.attach(duplicate as unknown as WebContents);
+    expect(policy.attach(duplicate as unknown as WebContents)).toBe(false);
     expect(duplicate.close).toHaveBeenCalledOnce();
     expect(duplicate.setWindowOpenHandler).not.toHaveBeenCalled();
     expect(duplicate.listenerCount('will-navigate')).toBe(0);
     expect(duplicate.listenerCount('destroyed')).toBe(0);
     expect(guest.close).not.toHaveBeenCalled();
+    expect(remoteSession.clearStorageData).not.toHaveBeenCalled();
 
     closeRemotePluginSettings(f.host, view.id);
+    expect(remoteSession.clearStorageData).toHaveBeenCalledOnce();
+    expect(localSession.clearStorageData).not.toHaveBeenCalled();
     expect(guest.close).toHaveBeenCalledOnce();
     expect(duplicate.close).toHaveBeenCalledOnce();
   });

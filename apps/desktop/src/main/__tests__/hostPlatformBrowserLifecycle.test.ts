@@ -45,6 +45,7 @@ vi.mock('../mcp-integrations/browser.desktop.js', () => ({ createDesktopEmbedded
   const value = { call: vi.fn(async () => ({ generation: f.backends.length })), probeControl: vi.fn(), canReleaseClient: () => true, dispose: vi.fn(async () => {}) };
   f.backends.push(value); return value;
 } }));
+import { pluginSurfaceRegistry } from '../cindy-brain/pluginSurfaceRegistry.desktop.js';
 import { connectHostPlatformClient } from '../host-platform/client.desktop.js';
 import {
   beginComputerDriverMaintenance,
@@ -121,6 +122,50 @@ describe('client embedded browser lifecycle', () => {
       await client.close();
       f.contents = [];
       f.inputPauseResult = null;
+      resetComputerDriverMaintenanceLeaseForTests();
+    }
+  });
+
+  it('interlocks native plugin lifetime with Host freeze, failed freeze, resume and close', async () => {
+    f.inputPauseCalls = 0;
+    f.inputPauseResult = { release: vi.fn() };
+    resetComputerDriverMaintenanceLeaseForTests();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    const signal = new AbortController().signal;
+    const surface = pluginSurfaceRegistry.reserve(vi.fn())!;
+    try {
+      await f.execute({ method: 'identity', ownerId: 'owner' }, signal);
+      await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
+      expect(surface.markReady()).toBe(true);
+      await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
+      expect(surface.beginClose()).toBe(true);
+      await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
+      expect(f.inputPauseCalls).toBe(0);
+      surface.finish();
+
+      f.inputPauseError = new Error('input pause failed');
+      await expect(f.execute({ method: 'freeze' }, signal)).rejects.toThrow('input pause failed');
+      f.inputPauseError = null;
+      const probe = pluginSurfaceRegistry.reserve(vi.fn());
+      expect(probe).not.toBeNull();
+      probe?.finish();
+
+      await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(true);
+      expect(pluginSurfaceRegistry.reserve(vi.fn())).toBeNull();
+      await expect(f.execute({ method: 'resume' }, signal)).resolves.toBe(true);
+      const resumed = pluginSurfaceRegistry.reserve(vi.fn());
+      expect(resumed).not.toBeNull();
+      resumed?.finish();
+
+      await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(true);
+      await client.close();
+      const closed = pluginSurfaceRegistry.reserve(vi.fn());
+      expect(closed).not.toBeNull();
+      closed?.finish();
+    } finally {
+      surface.finish();
+      f.inputPauseError = null;
+      await client.close();
       resetComputerDriverMaintenanceLeaseForTests();
     }
   });
