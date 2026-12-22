@@ -7,7 +7,7 @@ import { modelDisableKey } from '@cindy/model-providers';
 import type { OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 import { HostSettingsError } from './operations.js';
 import { getHostProviderPresentationStore, inspectProviderPresentations } from '../maker-host/provider-presentation-store.js';
-import { getHostModelPriceStore, readModelPriceOverrideView, inspectModelPriceOverrides, commitHostModelPrices } from '../usage/modelPriceOverrideStore.js';
+import { getHostModelPriceStore, readModelPriceOverrideView, inspectModelPriceOverrides, commitHostModelPrices, ModelPriceTimeOfUseUnsupportedError } from '../usage/modelPriceOverrideStore.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 type Values = Record<string, SettingsEditableValue>;
 type State = HostSettingState<Values>;
@@ -82,7 +82,13 @@ export async function commitModelPreferences(domain: ModelPreferenceDomain, chan
   }
   if (domain === 'modelPrices') {
     const entries = change.clear.includes('entries') ? [] : additionalSettingsSchemas.modelPrices.parse(change.set).entries;
-    const state = await commitHostModelPrices(entries.map(({ harness, ...entry }) => ({ ...entry, agent: harness })), getActiveCatalog().modelRegistry, options);
+    let state;
+    try {
+      state = await commitHostModelPrices(entries.map(({ harness, ...entry }) => ({ ...entry, agent: harness })), getActiveCatalog().modelRegistry, options);
+    } catch (error) {
+      if (error instanceof ModelPriceTimeOfUseUnsupportedError) throw new HostSettingsError('INVALID_PARAMS');
+      throw error;
+    }
     return ready(domain, state.revision, { entries });
   }
   if (domain === 'modelContext') {

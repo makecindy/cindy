@@ -371,8 +371,8 @@ function mergeProxyUsage(
     if (!billing || billing.sdkSessionId !== ctx.getSdkSessionId()) continue;
     if (anonymousOwners.has(taskId) || anonymousOwners.has(undefined)) continue;
     const candidates = new Map<string, UsageSegment[]>();
-    const reservedAtById = new Map<string, number>();
-    for (const { reservedAt, parentToolUseId, ...request } of billing.segments) {
+    const requestedAtById = new Map<string, number>();
+    for (const { reservedAt, parentToolUseId, requestedAt, ...request } of billing.segments) {
       if (!request.id) continue;
       const sameId = segmentsByMessageId.get(request.id) ?? [];
       const possible = sameId.filter(id => {
@@ -394,8 +394,8 @@ function mergeProxyUsage(
       }
       const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
       if (!sdkId) origins.set(id, { parent, messageId: request.id });
-      if (!reservedAtById.has(id) && Number.isFinite(reservedAt) && reservedAt > 0) {
-        reservedAtById.set(id, reservedAt);
+      if (!requestedAtById.has(id) && typeof requestedAt === 'number' && Number.isFinite(requestedAt) && requestedAt > 0) {
+        requestedAtById.set(id, requestedAt);
       }
       const group = candidates.get(id);
       if (group) group.push(request);
@@ -413,7 +413,7 @@ function mergeProxyUsage(
         }
         continue;
       }
-      const proxyRequestedAt = request.requestedAt ?? reservedAtById.get(id);
+      const proxyRequestedAt = requestedAtById.get(id) ?? (request.id ? ctx.resolveRequestStartedAt?.(request.id) : undefined);
       if (index === undefined) {
         merged.push({ ...request, id, ...(proxyRequestedAt !== undefined ? { requestedAt: proxyRequestedAt } : {}) });
       } else if (!merged[index]?.complete) {

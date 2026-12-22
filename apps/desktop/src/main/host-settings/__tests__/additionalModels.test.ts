@@ -437,3 +437,25 @@ it('preserves modelGroup on effort-only IM updates and clears modelGroup on defa
   expect((afterReset as { value: Record<string, unknown>; isCustomized: boolean }).value.modelGroup).toBeUndefined();
   expect((afterReset as { isCustomized: boolean }).isCustomized).toBe(false);
 });
+
+it('maps unsupported time-of-use modelPrices writes to INVALID_PARAMS', async () => {
+  const result = await updateHostSettings(caller, await request('modelPrices', {
+    set: {
+      entries: [{
+        harness: 'pi',
+        providerId: route.providerId,
+        modelId: route.modelId,
+        currency: 'USD',
+        inputPerMtok: 3,
+        outputPerMtok: 9,
+        cacheReadPerMtok: 0.3,
+        cacheCreatePerMtok: null,
+        timeOfUse: {
+          schedule: 'deepseek-official',
+          offPeak: { inputPerMtok: 1.5, outputPerMtok: 4.5, cacheReadPerMtok: 0.15, cacheCreatePerMtok: null },
+        },
+      }],
+    },
+  }));
+  expect(result).toMatchObject({ saved: false, code: 'INVALID_PARAMS' });
+});
