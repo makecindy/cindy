@@ -269,6 +269,7 @@ export function BotCapabilitySettings({
     const data = rowsOf(kind, false);
     if (!data.rows.length && (needle || !entries[kind]) && !(kind === 'mcp' && mcpFailed)) continue;
     const key = `shared-${kind}`;
+    const unconfirmed = target.kind === 'remote' && !entries[kind];
     const fold = folded(data.rows, Boolean(unfolded[key]), Boolean(needle));
     const checkedCount = data.rows.filter((item) => item.checked).length;
     const meta = !entries[kind] ? undefined : data.mode === 'inherit'
@@ -276,7 +277,7 @@ export function BotCapabilitySettings({
       : t('bots.capabilities.selectedMeta', { count: checkedCount, total: data.total });
     const row = (item: Row) => (
       <ListRow key={item.id} title={item.name} hint={item.description} dim={!item.available}
-        note={item.cindyOfficial ? t('bots.capabilities.officialInherited') : item.available ? undefined : (
+        note={item.cindyOfficial ? t('bots.capabilities.officialInherited') : item.available || unconfirmed ? undefined : (
           <>
             {t(item.missing ? 'bots.capabilities.notOnThisComputer' : kind === 'toolset' ? 'bots.capabilities.notTurnedOn' : 'bots.capabilities.unavailableHint')}
             {kind === 'toolset' && !item.missing && onConfigure ? (
