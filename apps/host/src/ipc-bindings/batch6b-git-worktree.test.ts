@@ -43,6 +43,17 @@ function fingerprint(root: string, observeMtimes = false) {
   });
 }
 
+function replaceMetadata(file: string, contents: string | Buffer): void {
+  const data = typeof contents === 'string' ? Buffer.from(contents) : contents;
+  const descriptor = fs.openSync(file, 'r+');
+  try {
+    fs.writeFileSync(descriptor, data);
+    fs.ftruncateSync(descriptor, data.length);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
 async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   context.mock.method(os, 'loadavg', () => [0, 0, 0]);
   const t = lifoCleanup(context);
@@ -330,7 +341,7 @@ for (const wording of ['installed Git', 'not a git repository']) test(`Host coun
   const { root, repo, linked, idle, foreign, db, git, invoke, read } = await fixture(t);
   git('worktree', 'remove', '--force', linked);
   db.prepare('DELETE FROM sessions WHERE id = ?').run('session-a');
-  const point = (checkout: string) => fs.writeFileSync(path.join(checkout, '.git'), 'gitdir: ' + path.join(root, 'gone', 'worktrees', 'idle') + '\n');
+  const point = (checkout: string) => replaceMetadata(path.join(checkout, '.git'), 'gitdir: ' + path.join(root, 'gone', 'worktrees', 'idle') + '\n');
   point(foreign);
   const intact = fs.readFileSync(path.join(idle, '.git'), 'utf8');
   if (wording !== 'installed Git') {
@@ -366,7 +377,7 @@ for (const wording of ['installed Git', 'not a git repository']) test(`Host coun
   for (const line of lines) assert.match(line, /worktree repository check failed \{ command: 'rev-parse', exitCode: 128 \}$/);
   assert.deepEqual(fingerprint(root), before);
 
-  fs.writeFileSync(path.join(idle, '.git'), intact);
+  replaceMetadata(path.join(idle, '.git'), intact);
   assert.equal((await read('storage-overview')).unavailableCount, undefined);
 });
 
@@ -450,7 +461,7 @@ for (const link of ['missing', 'vanished', 'healthy'] as const) {
     if (protection === 'locked') git('worktree', 'lock', idle);
     else fs.writeFileSync(path.join(idle, '.worktree-keep'), '');
     if (link === 'missing') fs.rmSync(path.join(idle, '.git'));
-    if (link === 'vanished') fs.writeFileSync(path.join(idle, '.git'), 'gitdir: ' + path.join(root, 'gone', 'worktrees', 'idle') + '\n');
+    if (link === 'vanished') replaceMetadata(path.join(idle, '.git'), 'gitdir: ' + path.join(root, 'gone', 'worktrees', 'idle') + '\n');
     const before = fingerprint(root);
 
     const unchecked = link !== 'healthy' && (reason === 'locked' || (protection === 'keep' && status !== 'running'));
@@ -1058,16 +1069,6 @@ test('Host detect-cwd bounds linked checkout metadata and keeps normal results',
   assert.deepEqual(await detect(), expected);
   assert.deepEqual(await detect(), expected);
 
-  function replaceMetadata(file: string, contents: string | Buffer): void {
-    const data = typeof contents === 'string' ? Buffer.from(contents) : contents;
-    const descriptor = fs.openSync(file, 'r+');
-    try {
-      fs.writeFileSync(descriptor, data);
-      fs.ftruncateSync(descriptor, data.length);
-    } finally {
-      fs.closeSync(descriptor);
-    }
-  }
   for (const file of metadataPaths) {
     const original = fs.readFileSync(file);
     try {
