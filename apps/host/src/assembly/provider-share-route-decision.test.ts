@@ -504,3 +504,40 @@ test('losing write admission before release keeps the original pin', async () =>
   await assert.rejects(port.check(input), /hold/);
   assert.equal(state.changes, 0);
 });
+
+for (const order of ['first', 'last']) {
+  for (const evidence of ['inactive', 'wrong generation']) {
+    test('private ' + evidence + ' checked ' + order + ' blocks legacy after account absence', async () => {
+      const { state, port } = fixture(null);
+      state.candidates = order === 'first' ? [relay, route] : [route, relay];
+      state.inspect = async r => r.v === 3 && evidence === 'wrong generation' ? active() : inactive;
+      assert.deepEqual(await port.check(input, undefined, 'requested'), inactive);
+      assert.equal(state.probes, 2);
+      assert.equal(state.changes, 0);
+    });
+  }
+}
+
+test('a private 404 permits confirmed account fallback during cooldown', async () => {
+  const { state, port } = fixture(null);
+  state.candidates = [route, relay];
+  state.inspect = async r => {
+    if (r.v === 3) throw missing();
+    return inactive;
+  };
+  assert.equal(await port.check(input), null);
+  assert.equal(await port.check(input), null);
+  assert.equal(state.probes, 3);
+  assert.equal(state.reads, 2);
+  assert.equal(state.changes, 0);
+});
+
+test('private denial still permits a later verified candidate for the requested generation', async () => {
+  const { state, port } = fixture(null);
+  const next = { ...relay, networkId: 'private:2' };
+  state.candidates = [route, relay, next];
+  state.inspect = async r => r.networkId === next.networkId ? active() : inactive;
+  assert.equal((await port.check(input, undefined, 'session'))?.active, true);
+  assert.equal(state.pin?.networkId, next.networkId);
+  assert.equal(state.changes, 1);
+});

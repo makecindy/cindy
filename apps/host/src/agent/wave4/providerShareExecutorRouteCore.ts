@@ -254,6 +254,7 @@ export function createProviderShareExecutorRouteCore(live: () => ExecutorRouteSc
           return validate(result, generation) ? result : inactive;
         }
       } else if (!miss && result?.active !== false) denied();
+      if (!account && !miss) allowFallback = false;
       if (legacy && account && (!pin || remote)) {
         const status = await ctx.native(route);
         ctx.check();
