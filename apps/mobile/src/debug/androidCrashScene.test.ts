@@ -90,6 +90,26 @@ it('restarts background duration even when both transitions fit inside a samplin
   sampler.reset();
 });
 
+it('coalesces route changes inside the background instead of sampling each one', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('active', '/');
+  sampler.observe('background', '/');
+  expect(write).toHaveBeenCalledTimes(2);
+  for (const route of ['/settings', '/plugins', '/sessions/new', '/settings', '/plugins']) {
+    vi.setSystemTime(Date.now() + 200);
+    sampler.observe('background', route);
+  }
+  expect(write).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(5000);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'plugins>session>settings>plugins', expect.any(Number));
+  sampler.observe('inactive', '/plugins');
+  expect(write).toHaveBeenCalledTimes(4);
+  sampler.reset();
+});
+
 it('records background transitions and later background work even when timers never fire', () => {
   vi.useFakeTimers();
   const write = vi.fn();

@@ -57,8 +57,9 @@ class BackgroundCpuEvidenceTest {
 
   @Test
   fun classifiesThreadsByStableNamePrefixAndParsesCpuTicks() {
-    assertEquals("mqt_v_js" to 1234L, ThreadCpu.parseStat("77 (mqt_v_js) S 1 2 3 4 5 6 7 8 9 10 1000 234 0 0 20 0 1 0"))
-    assertEquals("a) b (c" to 7L, ThreadCpu.parseStat("78 (a) b (c) R 1 2 3 4 5 6 7 8 9 10 3 4 0 0"))
+    assertEquals(ThreadStat("mqt_v_js", 1234L, 9_001L), ThreadCpu.parseStat(stat(77, "mqt_v_js", 1000, 234, 9_001)))
+    assertEquals(ThreadStat("a) b (c", 7L, 5L), ThreadCpu.parseStat(stat(78, "a) b (c", 3, 4, 5)))
+    assertEquals(ThreadStat("main", 42L, null), ThreadCpu.parseStat("10 (main) S 1 2 3 4 5 6 7 8 9 10 30 12 0 0"))
     assertNull(ThreadCpu.parseStat("79 (short) S 1 2"))
     assertNull(ThreadCpu.parseStat("garbage"))
     val names = mapOf(
@@ -70,28 +71,97 @@ class BackgroundCpuEvidenceTest {
     assertEquals("ui", ThreadCpu.kinds[ThreadCpu.classify(1, 1, "mqt_v_js")])
   }
 
+  private val unknown = ThreadSummary(null, null)
+
+  private fun stat(tid: Int, comm: String, user: Long, system: Long, start: Long) =
+    "$tid ($comm) S 1 2 3 4 5 6 7 8 9 10 $user $system 0 0 20 0 1 0 $start 0 0"
+
+  private fun snapshot(process: Long?, vararg threads: Pair<Int, ThreadTicks>, complete: Boolean = true) =
+    ThreadSnapshot(threads.toMap(), process, complete)
+
   @Test
-  fun reportsDominantBackgroundThreadAndJsTimeSinceTheLastBackgroundSample() {
-    val current = mapOf(
-      1 to ThreadTicks(3, 110), 2 to ThreadTicks(1, 50), 3 to ThreadTicks(6, 400), 9 to ThreadTicks(7, 30),
+  fun reportsDominantBackgroundThreadAndJsTimeOnlyWhenThreadsCoverProcessCpu() {
+    val before = snapshot(110, 1 to ThreadTicks(3, 100), 2 to ThreadTicks(1, 10), 3 to ThreadTicks(6, 0))
+    val after = snapshot(
+      590, 1 to ThreadTicks(3, 110), 2 to ThreadTicks(1, 50), 3 to ThreadTicks(6, 400), 9 to ThreadTicks(7, 30),
     )
-    assertEquals(ThreadSummary(null, null), ThreadCpu.summarize(null, current, 10))
-    assertEquals(ThreadSummary(6, 400), ThreadCpu.summarize(mapOf(1 to 100L, 2 to 10L, 3 to 0L), current, 10))
-    assertEquals(ThreadSummary(0, 0), ThreadCpu.summarize(current.mapValues { it.value.ticks }, current, 10))
-    assertEquals(ThreadSummary(null, null), ThreadCpu.summarize(emptyMap(), null, 10))
-    assertEquals(ThreadSummary(null, null), ThreadCpu.summarize(emptyMap(), current, 0))
+    assertEquals(ThreadSummary(6, 400), ThreadCpu.summarize(before, after, 10))
+    assertEquals(ThreadSummary(0, 0), ThreadCpu.summarize(after, after, 10))
+    assertEquals(unknown, ThreadCpu.summarize(null, after, 10))
+    assertEquals(unknown, ThreadCpu.summarize(before, null, 10))
+    assertEquals(unknown, ThreadCpu.summarize(before, after, 0))
+    assertEquals(unknown, ThreadCpu.summarize(before.copy(processTicks = null), after, 10))
+    assertEquals(unknown, ThreadCpu.summarize(before, after.copy(processTicks = 100), 10))
   }
 
   @Test
-  fun readsOnlyNumericTaskDirectories() {
-    val root = Files.createTempDirectory("tasks").toFile()
+  fun reportsUnknownInsteadOfIdleWhenABusyThreadExitsInsideTheWindow() {
+    val before = snapshot(1_000, 1 to ThreadTicks(3, 100), 7 to ThreadTicks(1, 400))
+    assertEquals(unknown, ThreadCpu.summarize(before, snapshot(4_000, 1 to ThreadTicks(3, 101)), 10))
+    assertEquals(ThreadSummary(0, 0), ThreadCpu.summarize(before, snapshot(1_000, 1 to ThreadTicks(3, 100)), 10))
+  }
+
+  @Test
+  fun keepsOnlyEvidenceThatStillHoldsWhenSomeCpuIsUnexplained() {
+    val before = snapshot(0, 1 to ThreadTicks(3, 0, 1), 2 to ThreadTicks(1, 0, 2))
+    assertEquals(ThreadSummary(3, null), ThreadCpu.summarize(before, snapshot(1_000, 1 to ThreadTicks(3, 800, 1)), 10))
+    val close = snapshot(1_000, 1 to ThreadTicks(3, 480, 1), 3 to ThreadTicks(6, 470, 3))
+    assertEquals(unknown, ThreadCpu.summarize(before, close, 10))
+  }
+
+  @Test
+  fun allowsTickRoundingAcrossQuietThreadsWithoutReportingUnknown() {
+    val quiet = snapshot(100, 1 to ThreadTicks(3, 10), 2 to ThreadTicks(1, 10), 3 to ThreadTicks(6, 10), 4 to ThreadTicks(10, 10))
+    assertEquals(ThreadSummary(0, 0), ThreadCpu.summarize(quiet, quiet.copy(processTicks = 103), 10))
+    assertEquals(unknown, ThreadCpu.summarize(quiet, quiet.copy(processTicks = 160), 10))
+  }
+
+  @Test
+  fun treatsAReusedThreadIdAsANewThread() {
+    val before = snapshot(0, 2 to ThreadTicks(1, 0, 10), 3 to ThreadTicks(6, 100, 50))
+    val after = snapshot(950, 2 to ThreadTicks(1, 450, 10), 3 to ThreadTicks(6, 500, 900))
+    assertEquals(ThreadSummary(6, 4_500), ThreadCpu.summarize(before, after, 10))
+    val regressed = snapshot(950, 2 to ThreadTicks(1, 450, 10), 3 to ThreadTicks(6, 50, 50))
+    assertEquals(unknown, ThreadCpu.summarize(before, regressed, 10))
+  }
+
+  @Test
+  fun doesNotTreatAThreadMissedByAnIncompleteSnapshotAsNewborn() {
+    val missed = snapshot(1_000, 1 to ThreadTicks(3, 100), complete = false)
+    val back = snapshot(1_010, 1 to ThreadTicks(3, 110), 5 to ThreadTicks(1, 5_000))
+    assertEquals(ThreadSummary(3, 0), ThreadCpu.summarize(missed, back, 10))
+    assertEquals(unknown, ThreadCpu.summarize(missed, back.copy(processTicks = 1_510), 10))
+    assertEquals(unknown, ThreadCpu.summarize(missed.copy(complete = true), back, 10))
+  }
+
+  @Test
+  fun marksTruncatedOrUnreadableSnapshotsIncompleteAndReadsProcessTotals() {
+    val root = Files.createTempDirectory("proc").toFile()
     try {
-      File(root, "10").apply { mkdirs() }.resolve("stat").writeText("10 (main) S 1 2 3 4 5 6 7 8 9 10 5 5 0 0")
-      File(root, "11").apply { mkdirs() }.resolve("stat").writeText("11 (mqt_v_js) S 1 2 3 4 5 6 7 8 9 10 8 1 0 0")
-      File(root, "12").mkdirs()
-      File(root, "self").apply { mkdirs() }.resolve("stat").writeText("13 (mqt_v_js) S 1 2 3 4 5 6 7 8 9 10 99 0 0 0")
-      assertEquals(mapOf(10 to ThreadTicks(3, 10), 11 to ThreadTicks(1, 9)), ThreadCpu.read(root, 10))
-      assertNull(ThreadCpu.read(File(root, "missing"), 10))
+      val tasks = File(root, "task")
+      File(tasks, "10").apply { mkdirs() }.resolve("stat").writeText(stat(10, "main", 5, 5, 100))
+      File(tasks, "11").apply { mkdirs() }.resolve("stat").writeText(stat(11, "mqt_v_js", 8, 1, 101))
+      File(tasks, "self").apply { mkdirs() }.resolve("stat").writeText(stat(13, "mqt_v_js", 99, 0, 102))
+      val process = File(root, "stat").apply { writeText("10 (app.cindy) S 1 2 3 4 5 6 7 8 9 10 30 12 0 0") }
+      val full = ThreadCpu.read(tasks, process, 10)
+      assertEquals(ThreadSnapshot(mapOf(10 to ThreadTicks(3, 10, 100), 11 to ThreadTicks(1, 9, 101)), 42, true), full)
+      val truncated = ThreadCpu.read(tasks, process, 10, limit = 1)!!
+      assertFalse(truncated.complete)
+      assertEquals(1, truncated.threads.size)
+      assertEquals(ThreadSummary(0, 0), ThreadCpu.summarize(truncated, full, 10))
+      File(tasks, "12").mkdirs()
+      val missed = ThreadCpu.read(tasks, process, 10)!!
+      assertFalse(missed.complete)
+      File(tasks, "12/stat").writeText(stat(12, "mqt_v_js", 400, 100, 103))
+      val reappeared = ThreadCpu.read(tasks, process, 10)!!
+      assertTrue(reappeared.complete)
+      assertEquals(ThreadSummary(0, 0), ThreadCpu.summarize(missed, reappeared, 10))
+      Files.createSymbolicLink(File(tasks, "14").toPath(), File(root, "exited").toPath())
+      val raced = ThreadCpu.read(tasks, process, 10)!!
+      assertTrue(raced.complete)
+      assertEquals(setOf(10, 11, 12), raced.threads.keys)
+      assertNull(ThreadCpu.read(tasks, File(root, "missing"), 10)!!.processTicks)
+      assertNull(ThreadCpu.read(File(root, "missing"), process, 10))
     } finally {
       root.deleteRecursively()
     }
@@ -179,6 +249,20 @@ class BackgroundCpuEvidenceTest {
     clock.update("background>active>background", "2uuuuuuu")
     assertTrue(clock.runNext())
     assertEquals("2uuuuuuu:120000", clock.resampled.last())
+  }
+
+  @Test
+  fun measuresBackgroundTimeAndTheLimitAcrossDeepSleep() {
+    val clock = FakeScheduler()
+    clock.update("background", "2uuuuuuu:0")
+    assertTrue(clock.runNext())
+    clock.now += 600_000
+    assertTrue(clock.runNext())
+    assertEquals(listOf("2uuuuuuu:60000", "2uuuuuuu:720000"), clock.resampled)
+    clock.now += 1_200_000
+    assertTrue(clock.runNext())
+    assertEquals(2, clock.resampled.size)
+    assertTrue(clock.tasks.isEmpty())
   }
 
   @Test

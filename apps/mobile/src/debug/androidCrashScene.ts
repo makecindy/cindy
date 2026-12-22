@@ -68,7 +68,7 @@ export function createCrashSceneSampler(write: (states: string, actions: string,
       append(recent, action, 4);
       const elapsed = Date.now() - last;
       const delay = (changed ? 1000 : 5000) - elapsed;
-      if (delay <= 0 || elapsed < 0 || next !== 'active') sample();
+      if (delay <= 0 || elapsed < 0 || (changed && next !== 'active')) sample();
       else {
         clearTimeout(timer);
         changeDue = true;

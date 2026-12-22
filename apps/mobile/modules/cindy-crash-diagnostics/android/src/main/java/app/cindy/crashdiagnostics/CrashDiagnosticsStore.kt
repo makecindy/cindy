@@ -24,7 +24,7 @@ object CrashDiagnosticsStore {
   @Volatile private var latestScene: String? = null
   private var resampleHandler: Handler? = null
   private val resampler = SceneResampler(
-    RESAMPLE_INTERVAL_MS, RESAMPLE_LIMIT_MS, SystemClock::uptimeMillis,
+    RESAMPLE_INTERVAL_MS, RESAMPLE_LIMIT_MS, SystemClock::elapsedRealtime,
     post = { delayMs, task ->
       val handler = resampleHandler ?: HandlerThread("CindyCrashScene", Process.THREAD_PRIORITY_BACKGROUND)
         .also { it.start() }.let { Handler(it.looper) }.also { resampleHandler = it }
