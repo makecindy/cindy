@@ -257,9 +257,14 @@ function recordObservedLocations(
   state: OwnerRouteAvailability,
   taskDeviceId: string,
   snapshot: ReadonlySet<string>,
+  complete: boolean,
 ): void {
   const previous = state.knownLocations.get(taskDeviceId);
-  setBoundedMapEntry(state.knownLocations, taskDeviceId, snapshot);
+  setBoundedMapEntry(
+    state.knownLocations,
+    taskDeviceId,
+    complete || previous === undefined ? snapshot : new Set([...previous, ...snapshot]),
+  );
   for (const agentDeviceId of snapshot) {
     const routeKey = modelCatalogKey(agentDeviceId, taskDeviceId);
     if (!routeKey || !parseModelCatalogKey(routeKey)) continue;
@@ -280,7 +285,7 @@ export function setControlledLocationsAuthority(
   const state = getOwnerState(owner);
   const snapshot: ReadonlySet<string> = new Set(sourceIds);
   setBoundedMapEntry(state.completeLocations, taskDeviceId, snapshot);
-  recordObservedLocations(state, taskDeviceId, snapshot);
+  recordObservedLocations(state, taskDeviceId, snapshot, true);
 }
 
 export function noteControlledLocationsDiscovered(
@@ -291,7 +296,7 @@ export function noteControlledLocationsDiscovered(
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const state = getOwnerState(owner);
   state.completeLocations.delete(taskDeviceId);
-  recordObservedLocations(state, taskDeviceId, new Set(sourceIds));
+  recordObservedLocations(state, taskDeviceId, new Set(sourceIds), false);
 }
 
 export function clearControlledLocationsAuthority(

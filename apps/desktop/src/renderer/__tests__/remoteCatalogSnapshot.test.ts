@@ -1120,4 +1120,30 @@ describe('unavailable routed share negative caching and recovery', () => {
       }
     },
   );
+
+  it.each(['complete', 'degraded'] as const)(
+    'keeps access refusals when a degraded snapshot omits a source that a later %s snapshot lists again',
+    (laterMode) => {
+      const host = 'task-host';
+      const keptSource = `share:degraded-omit-kept-${laterMode}`;
+      const omittedSource = `share:degraded-omit-gap-${laterMode}`;
+      const routeOmitted = modelCatalogKey(omittedSource, host)!;
+      const owner = getDataOwnerGeneration();
+      const accessDenied = new Error('[PROVIDER_ACCESS_DENIED] access denied');
+
+      setControlledLocationsAuthority(owner, host, new Set([keptSource, omittedSource]));
+      noteRoutedCatalogRefusal(captureRoutedCatalogReadTicket(routeOmitted), accessDenied);
+      expect(isRoutedCatalogNegativelyCached(routeOmitted)).toBe(true);
+
+      noteControlledLocationsDiscovered(owner, host, new Set([keptSource]));
+      expect(isRoutedCatalogNegativelyCached(routeOmitted)).toBe(true);
+
+      if (laterMode === 'complete') {
+        setControlledLocationsAuthority(owner, host, new Set([keptSource, omittedSource]));
+      } else {
+        noteControlledLocationsDiscovered(owner, host, new Set([keptSource, omittedSource]));
+      }
+      expect(isRoutedCatalogNegativelyCached(routeOmitted)).toBe(true);
+    },
+  );
 });
