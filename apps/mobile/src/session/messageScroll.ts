@@ -64,6 +64,19 @@ export function mobileMessageListBottomPadding(bottomOverlayHeight?: number, con
   return Math.max(MOBILE_MESSAGE_LIST_BOTTOM_PADDING, Math.ceil(bottomOverlayHeight));
 }
 
+export function companionInteractionBottomInset({ platform, kind, collapsed, composerEditable, bottomOverlayHeight, gap }: {
+  platform: string;
+  kind: string | null;
+  collapsed: boolean;
+  composerEditable: boolean;
+  bottomOverlayHeight: number;
+  gap: number;
+}): number {
+  const composerCoversCard = composerEditable
+    && (kind === 'phone_diagnostics' || (platform === 'ios' && kind === 'ask_user_question' && collapsed));
+  return composerCoversCard ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + gap : gap;
+}
+
 export function mobileMessageListNearBottomThreshold(bottomOverlayHeight?: number): number {
   return DEFAULT_NEAR_BOTTOM_THRESHOLD + mobileMessageListBottomPadding(bottomOverlayHeight);
 }
