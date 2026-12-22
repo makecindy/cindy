@@ -1,3 +1,4 @@
+import type { MobileSessionAgentSwitchResult } from '@cindy/maker-shared/device-link-contract';
 import { mobileAgentVendor, sessionAgentSwitchIntentPatch, type MobileSessionAgentKind } from './sessionAgentSwitch';
 import type { LatestWriteGuard, PendingWriteTracker } from './swipeRowRegistry';
 import type { RemoteSession } from './types';
@@ -34,6 +35,23 @@ export function isAgentSwitchSuperseded(result: unknown): boolean {
   if (!result || typeof result !== 'object') return false;
   const candidate = result as { sameEngineSuperseded?: unknown; superseded?: unknown };
   return candidate.sameEngineSuperseded === true || candidate.superseded === true;
+}
+
+export function sameEngineReselectionRevision(
+  result: MobileSessionAgentSwitchResult,
+  session: RemoteSession | undefined,
+  target: NonNullable<RemoteSession['agentSwitchIntent']>,
+): number | undefined {
+  const revision = result.sameEngineRevision;
+  if (result.switched !== false || result.deferred || isAgentSwitchSuperseded(result)
+    || revision === undefined || !Number.isSafeInteger(revision) || revision < 0) return undefined;
+  if (!session || session.agentKind !== mobileAgentVendor(target.targetAgentKind)
+    || (target.agentDeviceId !== undefined && target.agentDeviceId !== (session.agentDeviceId ?? null))) return undefined;
+  const returningToCurrent = target.model === session.model
+    && target.providerId === (session.providerId ?? null)
+    && (!target.effort || target.effort === session.effort)
+    && (target.fastMode === undefined || target.fastMode === session.fastMode);
+  return returningToCurrent ? undefined : revision;
 }
 
 const AUTHORITATIVE_MODEL_SNAPSHOT_KEYS = [
