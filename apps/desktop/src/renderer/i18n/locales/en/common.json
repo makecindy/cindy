@@ -9122,6 +9122,19 @@
           "hint": "When on, other members who @mention the bot also get answers, using this group’s project and model. Their questions run at Auto review at most, so actions still need your approval; your own questions use this group’s permissions.",
           "guard": "If you don’t speak in the group, members are paused after {{limit}} questions in a row until you @mention the bot there or click Resume. Commands only work for you.",
           "paused": "Paused for members: they asked {{limit}} times in a row while you were away.",
+          "guardUnlimited": "No limit: members keep getting answers while you’re away, which keeps using your model quota. Commands only work for you.",
+          "limit": {
+            "label": "Questions in a row while you’re away",
+            "times": "{{limit}} questions",
+            "default": "{{limit}} questions (default)",
+            "unlimited": "No limit"
+          },
+          "unlimitedConfirm": {
+            "title": "Remove the member question limit in {{name}}?",
+            "description": "The bot will keep answering members while you’re away without pausing, which keeps using your model quota.",
+            "confirm": "Remove limit",
+            "cancel": "Cancel"
+          },
           "resume": "Resume",
           "chip": "Members can ask",
           "pausedChip": "Members paused",

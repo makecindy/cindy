@@ -9123,6 +9123,19 @@
           "hint": "Wenn aktiv, bekommen auch andere Mitglieder, die den Bot erwähnen, eine Antwort – mit Projekt und Modell dieser Gruppe. Ihre Fragen laufen höchstens mit Auto-Prüfung, Aktionen brauchen also weiter deine Bestätigung; deine eigenen Fragen nutzen die Berechtigungen der Gruppe.",
           "guard": "Wenn du in der Gruppe nichts schreibst, werden Mitglieder nach {{limit}} Fragen in Folge pausiert, bis du den Bot dort erwähnst oder auf Fortsetzen klickst. Befehle gelten nur für dich.",
           "paused": "Für Mitglieder pausiert: Sie haben {{limit}}-mal hintereinander gefragt, während du nicht da warst.",
+          "guardUnlimited": "Unbegrenzt: Mitglieder erhalten auch in deiner Abwesenheit weiter Antworten, was laufend dein Modellkontingent verbraucht. Befehle gelten nur für dich.",
+          "limit": {
+            "label": "Fragen in Folge, während du weg bist",
+            "times": "{{limit}} Fragen",
+            "default": "{{limit}} Fragen (Standard)",
+            "unlimited": "Unbegrenzt"
+          },
+          "unlimitedConfirm": {
+            "title": "Fragenlimit für Mitglieder in {{name}} aufheben?",
+            "description": "Der Bot antwortet Mitgliedern auch in deiner Abwesenheit ohne Pause weiter und verbraucht dabei laufend dein Modellkontingent.",
+            "confirm": "Limit aufheben",
+            "cancel": "Abbrechen"
+          },
           "resume": "Fortsetzen",
           "chip": "Mitglieder dürfen fragen",
           "pausedChip": "Mitglieder pausiert",

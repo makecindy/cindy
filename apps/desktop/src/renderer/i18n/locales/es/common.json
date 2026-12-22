@@ -9217,6 +9217,19 @@
           "hint": "Si está activado, los demás miembros que mencionen al bot también reciben respuesta, con el proyecto y el modelo de este grupo. Sus preguntas se ejecutan como máximo con revisión automática, así que las acciones siguen necesitando tu aprobación; tus preguntas usan los permisos del grupo.",
           "guard": "Si no escribes en el grupo, los miembros se pausan tras {{limit}} preguntas seguidas hasta que menciones al bot allí o pulses Reanudar. Los comandos solo funcionan para ti.",
           "paused": "En pausa para miembros: preguntaron {{limit}} veces seguidas sin que estuvieras.",
+          "guardUnlimited": "Sin límite: los miembros siguen recibiendo respuestas en tu ausencia, lo que consume continuamente tu cuota del modelo. Los comandos solo funcionan para ti.",
+          "limit": {
+            "label": "Preguntas seguidas en tu ausencia",
+            "times": "{{limit}} preguntas",
+            "default": "{{limit}} preguntas (predeterminado)",
+            "unlimited": "Sin límite"
+          },
+          "unlimitedConfirm": {
+            "title": "¿Quitar el límite de preguntas de los miembros en {{name}}?",
+            "description": "El bot seguirá respondiendo a los miembros en tu ausencia sin pausarse y consumirá continuamente tu cuota del modelo.",
+            "confirm": "Quitar límite",
+            "cancel": "Cancelar"
+          },
           "resume": "Reanudar",
           "chip": "Los miembros pueden preguntar",
           "pausedChip": "Miembros en pausa",

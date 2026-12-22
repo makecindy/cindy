@@ -9217,6 +9217,19 @@
           "hint": "Si activé, les autres membres qui mentionnent le bot reçoivent aussi une réponse, avec le projet et le modèle de ce groupe. Leurs questions s’exécutent au plus en révision automatique : les actions demandent toujours votre accord ; vos propres questions utilisent les autorisations du groupe.",
           "guard": "Si vous n’écrivez pas dans le groupe, les membres sont mis en pause après {{limit}} questions d’affilée, jusqu’à ce que vous y mentionniez le bot ou cliquiez sur Reprendre. Les commandes ne marchent que pour vous.",
           "paused": "En pause pour les membres : ils ont posé {{limit}} questions d’affilée pendant votre absence.",
+          "guardUnlimited": "Sans limite : les membres continuent de recevoir des réponses en votre absence, ce qui consomme en continu votre quota de modèle. Les commandes ne marchent que pour vous.",
+          "limit": {
+            "label": "Questions d’affilée en votre absence",
+            "times": "{{limit}} questions",
+            "default": "{{limit}} questions (par défaut)",
+            "unlimited": "Sans limite"
+          },
+          "unlimitedConfirm": {
+            "title": "Supprimer la limite de questions des membres dans {{name}} ?",
+            "description": "Le bot continuera de répondre aux membres en votre absence, sans pause, et consommera en continu votre quota de modèle.",
+            "confirm": "Supprimer la limite",
+            "cancel": "Annuler"
+          },
           "resume": "Reprendre",
           "chip": "Membres autorisés",
           "pausedChip": "Membres en pause",
