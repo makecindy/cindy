@@ -2,6 +2,7 @@ import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/wor
 import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -525,6 +526,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       : await input.resolveCheckout(path.dirname(repo.commonDir));
     if (!primary || primary.commonDir !== repo.commonDir || primary.gitDir !== repo.commonDir) return null;
     const unverifiable = new Map<string, string>();
+    const lostManagedGitLink = async (candidate: string, checkout: WorktreeBrowseRepository, scanSignal?: AbortSignal) => {
+      if (checkout.root !== primary.root || checkout.gitDir !== repo.commonDir
+        || !isDirectManagedWorktreeChild(primary.root, checkout.physical)) return false;
+      const entry = await runBoundedWorkdirOperation(candidate, 'worktree-entry-lstat:' + candidate, 5_000, () => lstat(candidate))
+        .catch(() => null);
+      return entry?.isDirectory() === true
+        && await input.resolveMissingCheckout(path.join(checkout.physical, '.git'), scanSignal) !== null;
+    };
     return {
       root: primary.root,
       input: {
@@ -532,7 +541,10 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         async resolveCheckout(candidate: string, scanSignal?: AbortSignal) {
           unverifiable.delete(candidate);
           const checkout = await input.resolveCheckout(candidate, scanSignal, undefined, physical => { unverifiable.set(candidate, physical); });
-          return checkout?.commonDir === repo.commonDir && checkout.physical === checkout.root ? checkout : null;
+          if (checkout?.commonDir !== repo.commonDir) return null;
+          if (checkout.physical === checkout.root) return checkout;
+          if (await lostManagedGitLink(candidate, checkout, scanSignal)) unverifiable.set(candidate, checkout.physical);
+          return null;
         },
         unverifiableCheckout: (candidate: string) => unverifiable.get(candidate),
         async resolveMissingCheckout(candidate: string, scanSignal?: AbortSignal) {

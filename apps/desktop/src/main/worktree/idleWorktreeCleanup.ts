@@ -1263,7 +1263,10 @@ async function inspectCleanupCandidates(
           : dirExists
             ? await estimateDisk(entry.physical, true)
             : { bytes: 0, approximate: false };
-      return buildCandidate({ category: 'protected', sizeEst, protectedReason });
+      return buildCandidate({
+        category: 'protected', sizeEst, protectedReason,
+        unchecked: !!demand && entry.unverifiable && !hasRunningSession && (keepSentinel || !hasActiveSession),
+      });
     }
     if (entry.unverifiable) {
       return buildCandidate({ category: 'protected', sizeEst: null, protectedReason: 'check-unavailable', unchecked: !!demand });

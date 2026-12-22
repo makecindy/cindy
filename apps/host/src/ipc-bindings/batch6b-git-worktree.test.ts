@@ -12,6 +12,7 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
+import { LEGACY_MANAGED_WORKTREE_DIR_NAME } from '@cindy/maker-shared/worktree-paths';
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -368,6 +369,153 @@ for (const wording of ['installed Git', 'not a git repository']) test(`Host coun
   fs.writeFileSync(path.join(idle, '.git'), intact);
   assert.equal((await read('storage-overview')).unavailableCount, undefined);
 });
+
+type ScannedItem = { path: string; category: string; protectedReason?: string; unchecked?: boolean };
+const scannedItems = (items: ScannedItem[]) =>
+  items.map(item => [item.path, item.category, item.protectedReason, item.unchecked]).sort();
+
+test('Host counts registered managed worktrees that lost their .git file as unchecked without hiding healthy ones', { timeout: 60_000 }, async t => {
+  const { root, repo, linked, idle, foreign, db, git, invoke, read } = await fixture(t);
+  git('worktree', 'remove', '--force', linked);
+  db.prepare('DELETE FROM sessions WHERE id = ?').run('session-a');
+  const healthy = path.join(repo, '.cindy-worktrees', 'healthy');
+  const second = path.join(repo, LEGACY_MANAGED_WORKTREE_DIR_NAME, 'second');
+  for (const checkout of [healthy, second]) git('worktree', 'add', '--detach', checkout, 'main');
+  const alias = path.join(root, 'repo-alias');
+  fs.symlinkSync(repo, alias, 'junction');
+  await drizzle(db).insert(recentWorkdirs).values({ path: alias, lastUsedAt: 1 });
+  const links = new Map([idle, second].map(checkout => [checkout, fs.readFileSync(path.join(checkout, '.git'), 'utf8')]));
+  const safe = async () => (await read('cleanup-candidates', { baseRepo: repo })).items
+    .filter((item: ScannedItem) => item.category === 'safe').map((item: ScannedItem) => item.path).sort();
+  assert.equal((await read('storage-overview')).unavailableCount, undefined);
+  assert.deepEqual(await safe(), [healthy, idle, second]);
+
+  fs.rmSync(path.join(foreign, '.git'));
+  assert.equal((await read('storage-overview')).unavailableCount, undefined);
+  for (const checkout of links.keys()) fs.rmSync(path.join(checkout, '.git'));
+  const before = fingerprint(root);
+  const logged = captureMainLog();
+  for (const requested of [repo, alias, healthy]) {
+    const { status, body } = await invoke('worktree:storage-overview:v3', [true, false, 'lost-link-view', requested, { forceRefresh: true }]);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.result.unavailableCount, 2, requested);
+    assert.deepEqual(body.result.repos.map((item: { baseRepo: string; idleCount: number; activeCount: number; safePaths: string[] }) =>
+      [item.baseRepo, item.idleCount, item.activeCount, item.safePaths]), [[repo, 1, 0, [healthy]]]);
+  }
+  const candidates = await read('cleanup-candidates', { baseRepo: repo });
+  assert.deepEqual(scannedItems(candidates.items), [
+    [healthy, 'safe', undefined, undefined],
+    [idle, 'protected', 'check-unavailable', true],
+    [second, 'protected', 'check-unavailable', true],
+  ]);
+  for (const channel of ['worktree:cleanup-candidates', 'worktree:cleanup-candidates:v2']) {
+    const legacy = await invoke(channel, [{ baseRepo: repo }]);
+    assert.equal(legacy.status, 200);
+    assert.deepEqual(legacy.body.result.items.map((item: ScannedItem) => item.path), [healthy]);
+  }
+  assert.deepEqual(logged(), []);
+  assert.deepEqual(fingerprint(root), before);
+
+  for (const [checkout, link] of links) fs.writeFileSync(path.join(checkout, '.git'), link);
+  assert.equal((await read('storage-overview')).unavailableCount, undefined);
+  assert.deepEqual(await safe(), [healthy, idle, second]);
+});
+
+test('Host keeps a referenced worktree that lost its .git file protected by its task', { timeout: 30_000 }, async t => {
+  const { linked, idle, repo, git, read } = await fixture(t);
+  git('worktree', 'remove', '--force', idle);
+  fs.rmSync(path.join(linked, '.git'));
+  const overview = await read('storage-overview');
+  assert.equal(overview.unavailableCount, undefined);
+  assert.deepEqual(overview.repos.flatMap((item: { safePaths: string[] }) => item.safePaths), []);
+  assert.deepEqual(scannedItems((await read('cleanup-candidates', { baseRepo: repo })).items),
+    [[linked, 'protected', 'running-session', undefined]]);
+});
+
+for (const link of ['missing', 'vanished', 'healthy'] as const) {
+  for (const [protection, status, reason] of [
+    ['locked', null, 'locked'],
+    ['keep', null, 'keep-sentinel'],
+    ['keep', 'active', 'active-session'],
+    ['locked', 'active', 'active-session'],
+    ['keep', 'running', 'running-session'],
+  ] as const) test(`Host marks a protected worktree as unchecked only when it could not check it (${link} .git, ${protection}, ${status ?? 'no'} task)`, { timeout: 30_000 }, async t => {
+    const { root, repo, linked, idle, db, git, invoke, read } = await fixture(t);
+    git('worktree', 'remove', '--force', linked);
+    db.prepare('DELETE FROM sessions WHERE id = ?').run('session-a');
+    if (status) db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run(status, 'session-idle');
+    const healthy = path.join(repo, '.cindy-worktrees', 'healthy');
+    git('worktree', 'add', '--detach', healthy, 'main');
+    fs.writeFileSync(path.join(idle, 'notes.txt'), 'synthetic unsaved');
+    if (protection === 'locked') git('worktree', 'lock', idle);
+    else fs.writeFileSync(path.join(idle, '.worktree-keep'), '');
+    if (link === 'missing') fs.rmSync(path.join(idle, '.git'));
+    if (link === 'vanished') fs.writeFileSync(path.join(idle, '.git'), 'gitdir: ' + path.join(root, 'gone', 'worktrees', 'idle') + '\n');
+    const before = fingerprint(root);
+
+    const unchecked = link !== 'healthy' && (reason === 'locked' || (protection === 'keep' && status !== 'running'));
+    const response = await read('cleanup-candidates', { baseRepo: repo });
+    assert.deepEqual(scannedItems(response.items), [
+      [healthy, 'safe', undefined, undefined],
+      [idle, 'protected', reason, unchecked || undefined],
+    ]);
+    assert.deepEqual(response.items.find((item: ScannedItem) => item.path === idle), {
+      path: idle, name: 'cindy/idle', branch: 'cindy/idle', managed: true, category: 'protected', protectedReason: reason,
+      dirtyFiles: 0, unpushedCommits: 0, merged: false, hasKeepSentinel: protection === 'keep', failedRecycle: false, idleDays: 0,
+      ...(unchecked ? { unchecked: true } : {}),
+    });
+    const overview = await read('storage-overview');
+    assert.equal(overview.unavailableCount, unchecked ? 1 : undefined);
+    assert.deepEqual(overview.repos.map((item: { idleCount: number; activeCount: number; candidateCount: number; safePaths: string[] }) =>
+      [item.idleCount, item.activeCount, item.candidateCount, item.safePaths]), [[1, unchecked ? 0 : 1, 2, [healthy]]]);
+    for (const channel of ['worktree:cleanup-candidates', 'worktree:cleanup-candidates:v2']) {
+      const legacy = await invoke(channel, [{ baseRepo: repo }]);
+      assert.equal(legacy.status, 200);
+      assert.deepEqual(legacy.body.result.items.map((item: ScannedItem) => item.path).sort(), unchecked ? [healthy] : [healthy, idle]);
+    }
+    assert.deepEqual(fingerprint(root), before);
+  });
+}
+
+for (const state of ['unregistered folder', 'other repository', 'other linked checkout', 'folder link',
+  'managed folder link', 'outside managed folder', 'nested below managed folder', 'invalid .git folder'] as const) {
+  test(`Host does not report a lost .git file for a different directory (${state})`, { timeout: 30_000 }, async t => {
+    const { root, repo, linked, idle, foreign, otherRepo, db, git, read } = await fixture(t);
+    git('worktree', 'remove', '--force', linked);
+    git('worktree', 'remove', '--force', foreign);
+    db.prepare('DELETE FROM sessions WHERE id = ?').run('session-a');
+    const managed = path.dirname(idle);
+    const plain = path.join(managed, 'plain');
+    fs.mkdirSync(plain);
+    const elsewhere = path.join(repo, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    if (state === 'unregistered folder') git('worktree', 'remove', '--force', idle);
+    else if (state === 'outside managed folder' || state === 'nested below managed folder') {
+      git('worktree', 'remove', '--force', idle);
+      const checkout = path.join(state === 'outside managed folder' ? elsewhere : plain, 'checkout');
+      git('worktree', 'add', '--detach', checkout, 'main');
+      fs.rmSync(path.join(checkout, '.git'));
+    } else {
+      fs.rmSync(idle, { recursive: true });
+      if (state === 'folder link' || state === 'managed folder link') {
+        fs.symlinkSync(state === 'folder link' ? elsewhere : plain, idle, 'junction');
+      } else if (state === 'other linked checkout') git('-C', otherRepo, 'worktree', 'add', '--detach', idle, 'main');
+      else {
+        fs.mkdirSync(idle);
+        if (state === 'other repository') git('-C', idle, 'init', '-b', 'main');
+        if (state === 'invalid .git folder') fs.mkdirSync(path.join(idle, '.git'));
+      }
+    }
+    const before = fingerprint(root);
+    const { items } = await read('cleanup-candidates', { baseRepo: repo });
+    assert.deepEqual(items.filter((item: ScannedItem) => item.protectedReason === 'check-unavailable'), []);
+    assert.ok(items.every((item: ScannedItem) => ![repo, plain, elsewhere, otherRepo].includes(item.path)));
+    const overview = await read('storage-overview');
+    assert.deepEqual(overview.repos.flatMap((item: { safePaths: string[] }) => item.safePaths), []);
+    assert.equal(overview.unavailableCount, undefined);
+    assert.deepEqual(fingerprint(root), before);
+  });
+}
 
 test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {
   const { db, foreign, invoke, priorityCommands } = await fixture(t);
