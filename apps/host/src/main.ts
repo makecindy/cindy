@@ -385,7 +385,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
-import { createHostPluginAutomationAccounts } from './plugins/pluginAutomationAccountAssembly.js';
+import { createHostPluginAutomationAccounts } from './assembly/plugin-automation-account.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
 import { createHostPluginCindyTextModelPorts } from './assembly/plugin-cindy-text-models.js';
@@ -1267,7 +1267,7 @@ const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
-const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, deviceId: () => (remoteIdentityReady ? currentDeviceId : null), ready: () => remoteIdentityReady && account.authenticated && !authClosed, endpoint: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').deviceLinkApiBaseUrl });
+const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, state: () => ({ realm: account.realm, authenticated: account.authenticated, closed: authClosed, identityReady: remoteIdentityReady, deviceId: currentDeviceId }) });
 let cloudGuestCommands: ReturnType<typeof createCloudGuestCommands> | null | undefined;
 function startCloudGuestCommands(): void {
   if (cloudGuestCommands !== undefined) {

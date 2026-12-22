@@ -16,7 +16,7 @@ interface AutomationHostSelectOptions {
   clearAnyDevice?: boolean;
 }
 
-type AutomationFetchOptions = Pick<ApiFetchOptions, 'method' | 'body' | 'signal' | 'beforeHop' | 'timeoutMs'>;
+type AutomationFetchOptions = Pick<ApiFetchOptions, 'method' | 'body' | 'signal' | 'beforeHop' | 'beforeDispatch' | 'timeoutMs'>;
 
 export interface PluginAutomationAccountPorts {
   fetch<T>(path: string, options: AutomationFetchOptions): Promise<T>;
@@ -42,7 +42,7 @@ export function createPluginAutomationAccounts(ports: PluginAutomationAccountPor
       const unsubscribe = onAppSessionInvalidated(() => ownerLifetime.abort());
       try {
         const signal = options.signal ? AbortSignal.any([options.signal, ownerLifetime.signal]) : ownerLifetime.signal;
-        const result = await ports.fetch<T>(path, { ...options, beforeHop: assertCurrent, signal, timeoutMs: 8000 });
+        const result = await ports.fetch<T>(path, { ...options, beforeHop: assertCurrent, beforeDispatch: assertCurrent, signal, timeoutMs: 8000 });
         signal.throwIfAborted();
         assertCurrent();
         return result;

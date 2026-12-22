@@ -47,8 +47,8 @@ import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createHeadlessPluginSandbox } from '../plugins/chromium-sandbox.js';
+import { createHostPluginAutomationAccounts, type HostPluginAutomationAccountPorts } from './plugin-automation-account.js';
 import { createHostPluginRuntime } from '../plugins/runtime.js';
-import { createHostPluginAutomationAccounts, type HostPluginAutomationAccountPorts } from '../plugins/pluginAutomationAccountAssembly.js';
 import { attachHostPluginSyncLink } from '../plugins/pluginDeviceSyncAssembly.js';
 import type { PluginAutomationAccountFactory } from '../../../desktop/src/main/device-link/pluginAutomationHostCore.js';
 import type { ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
@@ -58,6 +58,7 @@ import { createHostServer } from '../server.mjs';
 import { createHostService } from '../service.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { useDeviceLinkEndpoint } from '../test-support/device-link-endpoint.js';
 import { createHostAssemblyContext } from './context.js';
 import { wave4PluginConfirmations } from './wave4-plugin-confirmations.js';
 import { hostAssemblySources } from './wiring/index.js';
@@ -923,12 +924,14 @@ function createAutomationHostServer() {
   const state = { revision: 3, primary: null as string | null };
   const dispatched: Array<Record<string, unknown>> = [];
   const failures: Array<{ method: string; statusCode: number }> = [];
-  const hooks = { afterWrite: null as (() => void) | null };
+  const hooks = { beforeDispatch: null as (() => void) | null, afterWrite: null as (() => void) | null };
   const request = (async (apiPath: string, init: ApiFetchOptions) => {
     const baseUrl = typeof init.baseUrl === 'function' ? init.baseUrl() : init.baseUrl;
     init.beforeHop?.(baseUrl);
-    init.signal?.throwIfAborted();
     const method = init.method ?? 'GET';
+    if (method === 'PUT') hooks.beforeDispatch?.();
+    init.beforeDispatch?.();
+    init.signal?.throwIfAborted();
     dispatched.push({
       method, path: apiPath, baseUrl, cache: init.cache, redact: init.redactErrorDetails, timeoutMs: init.timeoutMs,
       ...(init.body === undefined ? {} : { body: init.body }),
@@ -964,14 +967,13 @@ test('device-sync automation host choices ask only the original main window and 
   let ready = true;
   let device = 'host-device';
   let online = true;
+  useDeviceLinkEndpoint(context, 'https://device-link.example.test');
   const f = await createFixture(context, {
     confirmPlugin: true,
     deviceSync: true,
     automationAccount: createHostPluginAutomationAccounts({
       request: server.request,
-      endpoint: () => 'https://device-link.example.test',
-      deviceId: () => device,
-      ready: () => ready,
+      state: () => ({ realm: null, authenticated: ready, closed: false, identityReady: true, deviceId: device }),
     }),
   });
   const link = attachHostPluginSyncLink({
@@ -1074,6 +1076,14 @@ test('device-sync automation host choices ask only the original main window and 
   server.hooks.afterWrite = null;
   ready = true;
 
+  server.hooks.beforeDispatch = () => { ready = false; };
+  const signedOutInFlight = select({ revision: 6, useThisDevice: true });
+  await main.resolveConfirm({ requestId: (await nextPrompt(main)).requestId, confirmed: true });
+  assert.deepEqual(await signedOutInFlight, { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' });
+  assert.equal(server.writes().length, 4);
+  server.hooks.beforeDispatch = null;
+  ready = true;
+
   const closed = select({ revision: 6, useThisDevice: true });
   await nextPrompt(main);
   await main.retire();
@@ -1091,14 +1101,13 @@ test('device-sync automation host choices ask only the original main window and 
 
 test('an automation host choice confirmed after an account switch back and forth writes nothing', async context => {
   const server = createAutomationHostServer();
+  useDeviceLinkEndpoint(context, 'https://device-link.example.test');
   const f = await createFixture(context, {
     confirmPlugin: true,
     deviceSync: true,
     automationAccount: createHostPluginAutomationAccounts({
       request: server.request,
-      endpoint: () => 'https://device-link.example.test',
-      deviceId: () => 'host-device',
-      ready: () => true,
+      state: () => ({ realm: null, authenticated: true, closed: false, identityReady: true, deviceId: 'host-device' }),
     }),
   });
   const link = attachHostPluginSyncLink({

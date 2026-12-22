@@ -8,5 +8,5 @@ export type { AutomationHostChoice } from './pluginAutomationHostCore.js';
 
 export const pluginAutomationAccount = createPluginAutomationAccounts({
   fetch: createOfficialDeviceLinkApiFetch({ getClientEndpoint, serverApiFetch }),
-  deviceId: getDeviceId,
+  deviceId: () => getDeviceId(),
 });

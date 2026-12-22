@@ -422,6 +422,7 @@ src/assembly/ollama-window.test.ts	9743	10938	14551
 src/assembly/orca-profile-operations.test.mjs	1332	1611	2214
 src/assembly/orca-saved-teams.test.ts	2268	2769	3701
 src/assembly/plugin-author.test.ts	9513	11528	15566
+src/assembly/plugin-automation-account.test.ts	931	1121	1520
 src/assembly/plugin-contributions-stage5.test.ts	4685	5630	8254
 src/assembly/plugin-handoff-author-stage5.test.ts	1093	1324	1784
 src/assembly/plugin-interactions-stage5.test.ts	1015	1222	1644

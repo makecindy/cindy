@@ -23,7 +23,8 @@ import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts'
 import {
   createHostPluginAutomationAccounts,
   type HostPluginAutomationAccountPorts,
-} from '../plugins/pluginAutomationAccountAssembly.ts';
+} from '../assembly/plugin-automation-account.ts';
+import { useDeviceLinkEndpoint } from '../test-support/device-link-endpoint.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostScheduler } from './scheduler.ts';
 import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from './working-directory.ts';
@@ -45,6 +46,7 @@ function createLeaseServer() {
   const request = (async (apiPath: string, init: ApiFetchOptions) => {
     const baseUrl = typeof init.baseUrl === 'function' ? init.baseUrl() : init.baseUrl;
     init.beforeHop?.(baseUrl);
+    init.beforeDispatch?.();
     dispatched.push({ method: init.method ?? 'GET', path: apiPath, ...(init.body === undefined ? {} : { body: init.body }) });
     if (apiPath.endsWith('/run')) {
       if ((init.body as { action: string }).action === 'release') return {};
@@ -58,9 +60,7 @@ function createLeaseServer() {
   }) as unknown as HostPluginAutomationAccountPorts['request'];
   const account = () => createHostPluginAutomationAccounts({
     request,
-    endpoint: () => 'https://device-link.example.test',
-    deviceId: () => 'host-device',
-    ready: () => state.ready,
+    state: () => ({ realm: null, authenticated: state.ready, closed: false, identityReady: true, deviceId: 'host-device' }),
   });
   return { state, dispatched, account };
 }
@@ -196,6 +196,7 @@ function scheduleInput(extra: Record<string, unknown> = {}) {
 
 test('Host runs a plugin primary-computer task only while this Host holds the automation lease', async t => {
   const server = createLeaseServer();
+  useDeviceLinkEndpoint(t, 'https://device-link.example.test');
   const { engine, queuedPrompts } = await (await setupHost(t)).start(server.account());
   type CreateInput = Parameters<typeof engine.create>[0];
   await assert.rejects(
