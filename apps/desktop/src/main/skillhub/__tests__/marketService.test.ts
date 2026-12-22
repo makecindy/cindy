@@ -334,6 +334,14 @@ describe('SkillhubMarketService', () => {
       .resolves.toMatchObject({ visibility: 'shared', audience: visibilityAudience, updatedAt: 'version-2' });
   });
 
+  it('preserves legacy team metadata without inventing an editable audience', async () => {
+    const sharedTeams = [{ id: 1, slug: 'team-a', name: 'Team A' }];
+    const { fetch } = makeFetch([{ visibility: 'shared', sharedTeams, visibleDepts: [], updatedAt: 'latest' }]);
+    const result = await new SkillhubMarketService({ fetch }).getPublishedVisibility('demo');
+    expect(result).toMatchObject({ success: true, sharedTeams, visibleDepts: [] });
+    expect(result).not.toHaveProperty('audience');
+  });
+
   it('rejects deprecated slugs and stale audience input before the write', async () => {
     const { fetch, calls } = makeFetch([]);
     const service = new SkillhubMarketService({ fetch, assertWriteAllowed: vi.fn(), assertVisibilityAllowed: vi.fn() });

@@ -47,9 +47,12 @@ export function skillAudienceFromServer(raw: {
   visibilityAudience?: unknown;
   audienceMode?: unknown;
   visibleDepts?: unknown;
+  sharedTeams?: unknown;
 }): SkillAudience | null {
   if (raw.visibilityAudience !== undefined) return parseSkillAudience(raw.visibilityAudience);
   if (raw.audienceMode === 'all') return { type: 'all' };
+  if (raw.audienceMode === undefined && raw.sharedTeams !== undefined
+    && (!Array.isArray(raw.sharedTeams) || raw.sharedTeams.length > 0)) return null;
   if (raw.audienceMode === undefined && Array.isArray(raw.visibleDepts) && !raw.visibleDepts.length) {
     return { type: 'all' };
   }

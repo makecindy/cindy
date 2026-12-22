@@ -27,6 +27,17 @@ describe('Skill team visibility', () => {
     expect(skillAudienceFromServer({})).toBeNull();
   });
 
+  it('does not drop legacy team selectors or mistake modern owner metadata for a selector', () => {
+    const sharedTeams = [{ id: 1, slug: 'team-a', name: 'Team A' }];
+    expect(skillAudienceFromServer({ sharedTeams, visibleDepts: [] })).toBeNull();
+    expect(skillAudienceFromServer({ sharedTeams, visibleDepts: ['d1'] })).toBeNull();
+    expect(skillAudienceFromServer({ sharedTeams: null, visibleDepts: [] })).toBeNull();
+    expect(skillAudienceFromServer({ sharedTeams: [], visibleDepts: [] })).toEqual({ type: 'all' });
+    expect(skillAudienceFromServer({ sharedTeams, audienceMode: 'all', visibleDepts: [] })).toEqual({ type: 'all' });
+    expect(skillAudienceFromServer({ sharedTeams, audienceMode: 'departments', visibleDepts: ['d1'] }))
+      .toEqual({ type: 'matchAny', departmentIds: ['d1'] });
+  });
+
   it('keeps a complete audience on read and requires v3 even to remove member rules', () => {
     const rule = { type: 'matchAny', membershipIds: ['member'], emails: ['future@example.com'] };
     expect(skillAudienceFromServer({ visibilityAudience: rule, audienceMode: 'departments', visibleDepts: [] })).toEqual(rule);

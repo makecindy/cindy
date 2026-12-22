@@ -93,6 +93,8 @@ export function VisibilityEditorDialog({
           replaceIdentityAudience: current.type === 'matchAny' && !!(current.membershipIds?.length || current.emails?.length),
         });
         setAudienceDraft(draft);
+      } else {
+        setLoadError(t('skillhub.marketErrors.audienceUnsupported'));
       }
       setLoading(false);
     })().catch((error: unknown) => {

@@ -88,6 +88,21 @@ it('declines an outdated confirmation when the active organization changed', () 
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it.each([
+  { sharedTeams: [{ id: 1, slug: 'team-a', name: 'Team A' }], visibleDepts: [], updatedAt: 'latest' },
+  { audience: { type: 'all' as const } },
+])('blocks organization writes without a safe versioned scope (%o)', async response => {
+  vi.mocked(window.electronAPI.skillhub.getPublishedVisibility).mockResolvedValueOnce({ success: true, ...response });
+  render(<VisibilityEditorDialog open skillName="demo" currentTier="team"
+    onOpenChange={vi.fn()} onSaved={vi.fn()} onUnconfirmed={vi.fn()} />);
+  expect(await screen.findByText('skillhub.marketErrors.audienceUnsupported')).toBeTruthy();
+  expect(screen.queryByRole('radio', { name: 'settings.ghosts.audience.all' })).toBeNull();
+  const save = screen.getByRole('button', { name: 'skillhub.visibilityEditor.save' });
+  expect(save.matches(':disabled')).toBe(true);
+  fireEvent.click(save);
+  expect(setPublishedVisibility).not.toHaveBeenCalled();
+});
+
 it.each(['shared', undefined] as const)('keeps restricted access when the cached public tier is stale (visibility %s)', async visibility => {
   vi.mocked(window.electronAPI.skillhub.getPublishedVisibility).mockResolvedValueOnce({
     success: true, visibility, audience: { type: 'matchAny', membershipIds: ['member'], emails: ['future@example.com'] }, updatedAt: 'latest',

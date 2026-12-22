@@ -313,9 +313,15 @@ export class SkillhubMarketService {
     const audience = skillAudienceFromServer(result);
     const { visibility } = result;
     const invalidTier = visibility !== undefined && visibility !== 'shared' && visibility !== 'private' && visibility !== 'public';
-    if (invalidTier || (!audience && (result.visibilityAudience !== undefined || result.audienceMode !== undefined || result.visibleDepts !== undefined))) {
+    const legacyTeams = result.visibilityAudience === undefined && result.audienceMode === undefined
+      && Array.isArray(result.sharedTeams) && result.sharedTeams.length > 0;
+    const hasSelectors = result.visibilityAudience !== undefined || result.audienceMode !== undefined
+      || result.visibleDepts !== undefined || result.sharedTeams !== undefined;
+    if (invalidTier || (!audience && hasSelectors)) {
       log.warn('getPublishedVisibility', { stage: 'validate-response', code: 'AUDIENCE_UNSUPPORTED' });
-      throw new ServerApiError('AUDIENCE_UNSUPPORTED', 409, 'Unsupported Skill audience');
+      if (invalidTier || !legacyTeams) {
+        throw new ServerApiError('AUDIENCE_UNSUPPORTED', 409, 'Unsupported Skill audience');
+      }
     }
     return {
       success: true as const,
