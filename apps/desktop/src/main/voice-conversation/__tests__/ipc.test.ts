@@ -217,6 +217,22 @@ it('only reports a valid local realtime-only binding as incompatible with speech
   await expect(start()).resolves.toMatchObject({ callId: 'call' });
 });
 
+it('reports a speech turn refused by a realtime-only companion with the model-unavailable code', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const submit = vi.fn(async () => {
+    throw new actual.CompanionSpeechUnsupportedError();
+  });
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(() => ({
+    async start() {},
+    async end() {},
+    submit,
+  }) as never);
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+  await expect(call('submit-turn', 'call', 'u1', '你好', false)).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+  expect(submit).toHaveBeenCalledWith('u1', '你好', false, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+});
+
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;

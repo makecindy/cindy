@@ -36,6 +36,11 @@ import {
   type VisiblePluginDetail,
   type VisiblePluginSummary,
   type PluginResolveTarget,
+  type PluginAgentSource,
+  type PluginInstallAttribution,
+  type PluginInstallBehavior,
+  type PluginInstallChannel,
+  type PluginInstallInitiator,
   type PluginInstallSource,
 } from '@cindy/plugin-protocol';
 import { pluginUsageIdentity } from '../plugin-usage/identity.js';
@@ -676,11 +681,24 @@ export interface PluginMarketSnapshotOptions {
 export interface PluginMarketInstallContext {
   consent: { prompt: GhostInstallConsentPrompt; initiator: GhostInstallConsentInitiator };
   installSource?: 'agent_recommendation' | 'migration_restore';
+  installInitiator?: PluginInstallInitiator;
+  agentSource?: PluginAgentSource;
+  installReporter?: PluginMarketInstallReporter | null;
   remoteOperation?: { operationId: string; controller: string };
   assertCurrent?: () => void;
   assertScope?: () => void;
   onProgress?: (progress: PluginMarketInstallProgress) => void;
 }
+
+export type PluginMarketInstallReporter = NonNullable<ReturnType<
+  NonNullable<PluginMarketServicePorts['desktopEffects']>['capturePluginInstallationReporter']
+>>;
+
+type InstallationAttribution = {
+  report: PluginMarketInstallReporter['report'];
+  dimensions: Omit<PluginInstallAttribution, 'behavior'>;
+  legacySource?: PluginInstallSource;
+};
 
 /* eslint-disable no-control-regex */
 function stripDirectionalControls(text: string): string {
@@ -2834,12 +2852,18 @@ export class PluginMarketService {
     });
   }
 
+  captureInstallationReporter(): PluginMarketInstallReporter | null {
+    try { return this.effects.capturePluginInstallationReporter() ?? null; }
+    catch { return null; }
+  }
+
   async install(
     pluginId: string,
     options: PluginMarketInstallOptions,
     context: PluginMarketInstallContext,
   ): Promise<PluginMarketInstallResult> {
     requireDesktopEffects(this.ports);
+    if (context.installReporter === undefined) context = { ...context, installReporter: this.captureInstallationReporter() };
     if (!context.onProgress) {
       const result = await this.installReviewed(pluginId, options, context);
       if (!result.deferred) this.clearDeferredManualUpgradeForPlugin(pluginId);
@@ -2935,8 +2959,11 @@ export class PluginMarketService {
         assertCurrent: assertScope,
         expectedInstalled: Boolean(existing),
         acquireMutation: true,
-        installSource: context.installSource ?? options.installSource ??
-          (context.remoteOperation ? 'remote_management' : 'unknown'),
+        installSource: context.installSource ?? options.installSource,
+        installInitiator: context.installInitiator ?? (context.remoteOperation || context.consent.initiator === 'agent' ? 'unknown' : 'desktop'),
+        agentSource: context.agentSource,
+        isRemoteInstall: Boolean(context.remoteOperation),
+        installReporter: context.installReporter,
         ...(options.expectedInstalledApproval !== undefined
           ? { expectedInstalledApproval: options.expectedInstalledApproval }
           : {}),
@@ -4138,7 +4165,11 @@ export class PluginMarketService {
       byokBindingProviderIds?: string[];
       byokPrompt?: GhostInstallConsentPrompt;
       grantByokNetwork?: boolean;
-      installSource?: PluginInstallSource;
+      installSource?: PluginInstallChannel | 'organization_assignment';
+      installInitiator?: PluginInstallInitiator;
+      agentSource?: PluginAgentSource;
+      isRemoteInstall?: boolean;
+      installReporter?: PluginMarketInstallReporter | null;
       expectedInstalledApproval?: string;
       sourceReplacementMode?: ServerSourceReplacementMode;
       beforeCommitInLock?: () => void;
@@ -4154,6 +4185,19 @@ export class PluginMarketService {
     preflight?: LocalInstallSnapshot,
   ): Promise<PluginMarketInstallResult> {
     requireSameMarketOwner(owner);
+    const report = options.installReporter === undefined ? this.captureInstallationReporter() : options.installReporter;
+    let installation: InstallationAttribution | undefined;
+    if (report) {
+      const source = options.installSource;
+      const channel = source === 'organization_assignment' ? 'system_assignment' : source ?? 'unknown';
+      const system = channel === 'system_assignment' || channel === 'system_update' || channel === 'migration_restore';
+      const dimensions = channel === 'agent_recommendation'
+        ? { channel, initiator: 'unknown' as const, agentSource: options.agentSource ?? 'unknown' }
+        : { channel, initiator: system ? 'system' as const : options.installInitiator ?? 'unknown' };
+      const legacySource = source === 'organization_assignment' ? source
+        : options.isRemoteInstall && !source ? 'remote_management' : undefined;
+      installation = { report: report.report, dimensions, legacySource };
+    }
     const serverPlugin = plugin;
     const local = preflight ?? this.localInstallSnapshot(ledger, undefined, plugin.ghostId);
     const legacyTarget = legacyOrganizationDeliveryTarget(plugin, local);
@@ -4346,7 +4390,7 @@ export class PluginMarketService {
           {
             consent,
             explicitInstall: options.consent.mode === 'prompt' && !options.byokBindingId,
-            installSource: options.installSource,
+            installation,
             byokBindingId: options.byokBindingId,
             byokBindingProviderIds: options.byokBindingProviderIds,
             ...(reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
@@ -4419,7 +4463,7 @@ export class PluginMarketService {
       byokBindingId?: string;
       byokBindingProviderIds?: string[];
       explicitInstall: boolean;
-      installSource?: PluginInstallSource;
+      installation?: InstallationAttribution;
       reclaimLegacyBareInstance?: boolean;
       expectedInstalledApproval?: string;
       sourceReplacementMode: ServerSourceReplacementMode;
@@ -4505,7 +4549,6 @@ export class PluginMarketService {
         );
         routeDetached = true;
       };
-      const reportCommit = this.effects.capturePluginUsageOperationReporter();
       const installed = await this.effects.installOrUpdateMarketGhostPackage(tempPath, {
         ghostId: plugin.ghostId,
         ...(simulatorMigration && currentRecordNow
@@ -4579,23 +4622,27 @@ export class PluginMarketService {
             } else ledger.upsertInstallation(next);
             return next;
           });
-          if (!reportCommit) return;
-          let installSource = options.installSource;
-          if (sourceChanged) installSource = 'source_replacement';
+          if (!options.installation) return;
+          const installation = options.installation;
+          let behavior: PluginInstallBehavior = 'new_install';
+          if (sourceChanged) behavior = 'source_replacement';
           else if (installedNow) {
             if (currentRecordNow?.releaseId !== next.releaseId || installedNow.manifest.version !== next.version)
-              installSource = 'update';
-            else installSource = options.explicitInstall ? 'reinstall' : undefined;
+              behavior = 'update';
+            else if (options.explicitInstall) behavior = 'reinstall';
+            else return;
           } else if (currentRecordNow?.installed === false && currentRecordNow.pluginId === next.pluginId &&
               currentRecordNow.serverRoot && currentRecordNow.serverRoot === next.serverRoot &&
               currentRecordNow.scope === next.scope && currentRecordNow.organizationId === next.organizationId &&
               (currentRecordNow.source === 'market' || currentRecordNow.source === 'legacy-adopted')) {
-            installSource = 'reinstall';
+            behavior = 'reinstall';
           }
           try {
-            if (installSource && next.serverRoot) {
+            if (next.serverRoot) {
               const identity = pluginUsageIdentity(committed, next, manifestIdentity, next.serverRoot);
-              if (identity) reportCommit(identity, { kind: 'install', installSource });
+              if (!identity) return;
+              const legacySource = behavior === 'new_install' ? installation.legacySource : undefined;
+              installation.report(identity, { kind: 'install', installAttribution: { ...installation.dimensions, behavior } }, legacySource);
             }
           } catch { }
         },
@@ -5522,7 +5569,7 @@ export class PluginMarketService {
               detail,
               {
                 consent: { mode: 'exempt', reason: 'server-default-install' },
-                installSource: detail.scope === 'organization' ? 'organization_assignment' : 'default_install',
+                installSource: detail.scope === 'organization' ? 'organization_assignment' : 'system_assignment',
                 expectedInstalled: freshState === 'conflict',
                 ...(expectedInstalledApproval ? { expectedInstalledApproval } : {}),
                 sourceReplacementMode:
@@ -5832,6 +5879,7 @@ export class PluginMarketService {
           detail,
           {
             consent,
+            installSource: 'system_update',
             ...(consent.mode === 'exempt' && consent.reason === 'byok-binding'
               ? { byokBindingId: fresh.record.byokBindingId ?? detail.id } : {}),
             expectedInstalled: true,

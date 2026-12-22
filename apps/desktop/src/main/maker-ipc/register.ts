@@ -48,6 +48,7 @@ import {
   readSubscriptionTaskUsage,
   readSubscriptionPoolResetAt,
   readBoundSubscriptionBelowReserve,
+  refreshCodexSourceModels,
   refreshSubscriptionPoolCodexModels,
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
@@ -529,6 +530,7 @@ import {
   onAppSessionInvalidated,
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
+  getDataOwnerLifetime,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
@@ -9927,9 +9929,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (spec.agent !== 'codex') throw new Error('Codex account model discovery requires Codex');
         const applied = await refreshModelsWithCatalog({
           refreshCatalog: refreshActiveCatalogFromSource,
-          refreshModels: () => maker.refreshAgentLocalModels('codex', {
+          refreshModels: () => refreshCodexSourceModels({
             credentialMode: 'oauth-bearer', providerId: spec.savedProviderId!,
-          }),
+          }, options => maker.refreshAgentLocalModels('codex', options)),
           getScopeKey: () => getActiveAppSession().generation,
         });
         return { ok: applied, models: [] };
@@ -9985,7 +9987,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isCodexAccountProvider,
       codexAccountState,
       getScopeKey: () => getActiveAppSession().generation,
-      refreshAgentLocalModels: (agent, options) => getMaker().refreshAgentLocalModels(agent, options),
+      refreshAgentLocalModels: (agent, options) => agent === 'codex'
+        ? refreshCodexSourceModels(options, next => getMaker().refreshAgentLocalModels(agent, next))
+        : getMaker().refreshAgentLocalModels(agent, options),
     }),
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
@@ -18068,6 +18072,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureOwnerScope: captureDataOwnerBroadcastScope,
     isOwnerScopeCurrent: (scope) =>
       isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof captureDataOwnerBroadcastScope>),
+    ownerLifetime: () => getDataOwnerLifetime(),
     onChanged: (payload, scope) => {
       const ownerScope = scope as ReturnType<typeof captureDataOwnerBroadcastScope> | undefined;
       if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;

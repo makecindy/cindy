@@ -1713,6 +1713,25 @@ describe("image viewer actions", () => {
     expect(harness.props.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([2, 3])('opens the last of %i images on its own page while the modal still has another screen\'s width', (count) => {
+    const images = Array.from({ length: count }, (_, index) => ({
+      key: String(index), title: `${index}.jpg`, url: `https://example.org/${index}.jpg`,
+      payload: { kind: 'media', media: { kind: 'image', url: `https://example.org/${index}.jpg`, previewable: true } },
+    }) as ImageLightboxProps['images'][number]);
+    const landedPage = (modalWidth: number) => {
+      const list = runtime.nodes.get('FlatList');
+      const pageWidth = list.getItemLayout(null, 0).length;
+      const lastOffset = count * pageWidth - (list.style.width ?? modalWidth);
+      return Math.min(runtime.scrollToOffset.mock.lastCall![0].offset, lastOffset) / pageWidth;
+    };
+    runtime.dimensions = { width: 669, height: 951 };
+    const view = mount({ images, initialUrl: images[count - 1].url });
+    expect(landedPage(951)).toBe(count - 1);
+    runtime.dimensions = { width: 466, height: 678 };
+    view.render();
+    expect(landedPage(669)).toBe(count - 1);
+  });
+
   it('realigns a later video page without releasing the stream or paging on stale rotation momentum', async () => {
     const url = 'xdt-video://cache/rotate.mp4';
     const video = { key: 'rotate', title: 'rotate.mp4', url,
