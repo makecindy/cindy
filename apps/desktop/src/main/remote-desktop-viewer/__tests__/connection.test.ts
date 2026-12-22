@@ -118,6 +118,57 @@ describe('standalone remote viewer authority', () => {
       vi.unstubAllGlobals();
     }
   });
+  it.each(['echo', 'large', 'new local', 'new remote', 'failed'] as const)(
+    'keeps a manual Mac paste distinct from a real copy on the next sync: %s',
+    async scenario => {
+      const { connection, request, clipboard, control } = syncFixture(() => true);
+      const text = '格式🙂';
+      let local = JSON.stringify({
+        text, html: '<b>' + text + '</b>', rtf: 'x'.repeat(scenario === 'large' ? 70_000 : 1),
+      });
+      let localVersion = '1', remoteVersion = '1';
+      let remote = JSON.stringify({ text });
+      const write = vi.fn(async () => '3');
+      clipboard.read = async () => local;
+      clipboard.version = async () => localVersion;
+      clipboard.write = write;
+      const original = request.getMockImplementation()!;
+      request.mockImplementation(async (target, message, check) => {
+        check();
+        if (message.op === 'capabilities')
+          return { platform: 'darwin', clipboardSync: true, clipboardContent: true, clipboardInline: true };
+        if (message.op === 'clipboardVersion') return { version: remoteVersion };
+        if (message.op === 'clipboardContent') {
+          if (message.action === 'begin') return { id: 'paste' };
+          if (message.action === 'commit') {
+            if (scenario === 'failed') throw new Error('DESKTOP_CLIPBOARD_CHANGED');
+            remoteVersion = '2';
+          }
+          if (message.action === 'copy') return { length: remote.length, data: remote };
+          if (message.action === 'paste') return { version: '3' };
+        }
+        return original(target, message, check);
+      });
+      const generation = await control();
+      await connection.safety(generation);
+      if (scenario === 'new remote') localVersion = '2';
+      expect(await connection.clipboard(generation, 'paste')).toMatchObject({ ok: scenario !== 'failed' });
+      if (scenario === 'new remote') remote = JSON.stringify({ text: 'new on Mac' });
+      if (scenario === 'new remote' || scenario === 'failed') remoteVersion = '3';
+      if (scenario === 'new local') {
+        local = JSON.stringify({ text: 'new on Windows' });
+        localVersion = '2';
+      }
+      await connection.syncClipboard(generation);
+      const pastes = request.mock.calls.map(([, m]) => m).filter(m => m.action === 'paste');
+      if (scenario === 'new local') expect(pastes).toMatchObject([{ sync: true, data: local }]);
+      else expect(pastes).toEqual([]);
+      if (scenario === 'new remote' || scenario === 'failed')
+        expect(write.mock.calls).toEqual([[remote, localVersion, expect.any(Function)]]);
+      else expect(write).not.toHaveBeenCalled();
+      connection.deactivate();
+    },
+  );
   it('keeps the computer sync on across focus changes: one last pass on blur, an immediate one on focus', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let focused = true;

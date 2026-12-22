@@ -655,6 +655,7 @@ export class RemoteViewerConnection {
         await this.safetyState.pause();
         check();
         this.clipboardProgress = 0;
+        let pasted: string | undefined;
         await transferClipboardContent(
           action,
           lease,
@@ -666,7 +667,10 @@ export class RemoteViewerConnection {
           },
           check,
           {
-            read: () => this.deps.clipboard!.read(current),
+            read: async () => {
+              pasted = await this.deps.clipboard!.read(current);
+              return pasted;
+            },
             write: async (json) => {
               await this.deps.clipboard!.write(json, undefined, current);
             },
@@ -675,6 +679,9 @@ export class RemoteViewerConnection {
             },
           },
         );
+        check();
+        if (pasted && this.caps.platform === 'darwin' && this.caps.clipboardSync)
+          this.safetyState.recordMacPaste(pasted);
       } else if (action === 'copy') {
         const result = (await this.deps.request(
           this.target!.deviceId,

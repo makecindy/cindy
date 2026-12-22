@@ -8,6 +8,7 @@ import {
   type ClipboardSyncFailure,
   type ClipboardSyncIntent,
   type LocalClipboardReadCache,
+  type RemoteClipboardContent,
   type RemoteDesktopCapabilities,
   type RemoteDesktopRequest,
 } from '@cindy/device-link';
@@ -21,6 +22,12 @@ export interface ViewerClipboard {
 }
 
 const VIEWER_CLIPBOARD_UNAVAILABLE = 'DESKTOP_VIEWER_CLIPBOARD_UNAVAILABLE';
+
+function clipboardDigest(c: RemoteClipboardContent): string {
+  return createHash('sha256')
+    .update(JSON.stringify([c.text, c.html, c.rtf, c.url, c.png]))
+    .digest('hex');
+}
 
 export type ViewerClipboardFailure = ClipboardSyncFailure;
 
@@ -67,6 +74,16 @@ export class ViewerSafety {
   resetClipboardBaseline(): void {
     this.baseline = { local: '', remote: '' };
     this.localReadCache = {};
+  }
+  recordMacPaste(json: string): void {
+    const content = parseClipboardContent(json);
+    const localDigest = clipboardDigest(content);
+    this.baseline = {
+      local: this.baseline.local,
+      remote: this.baseline.remote,
+      localDigest,
+      remoteDigest: content.text ? clipboardDigest({ text: content.text }) : localDigest,
+    };
   }
   snapshot(): RemoteViewerSafety {
     return {
@@ -228,12 +245,7 @@ export class ViewerSafety {
               this.notices.delete('clipboardSync');
           }
         },
-        digest: (json) => {
-          const c = parseClipboardContent(json);
-          return createHash('sha256')
-            .update(JSON.stringify([c.text, c.html, c.rtf, c.url, c.png]))
-            .digest('hex');
-        },
+        digest: (json) => clipboardDigest(parseClipboardContent(json)),
       },
       this.baseline,
     );
