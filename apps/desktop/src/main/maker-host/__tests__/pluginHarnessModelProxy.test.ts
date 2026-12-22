@@ -34,11 +34,13 @@ describe('pluginHarnessModelProxy', () => {
       ...preset.runtimes[agent]!,
       models: [{ id: modelId, name: modelId, maxOutputTokens: 131_072 }],
     } } }] };
-    const resolve = () => resolveHostModelProxyRoute({
-      hostProviderId: provider.id, modelId, supportedProtocols: ['anthropic-messages'],
+    const resolve = (
+      config = provider, protocol: 'anthropic-messages' | 'openai-responses' = 'anthropic-messages',
+    ) => resolveHostModelProxyRoute({
+      hostProviderId: config.id, modelId, supportedProtocols: [protocol],
     }, {
       isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
-      getGrokAccessToken: async () => '', getCustomProvider: async () => provider,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => config,
       readCustomProviderKey: () => undefined,
     });
     try {
@@ -80,6 +82,13 @@ describe('pluginHarnessModelProxy', () => {
         protocol: 'anthropic-messages', upstreamBaseUrl: 'https://api.minimaxi.com/anthropic',
         maxOutputTokens: 131_072,
       });
+      const codex = providerPresetOAuthRuntimes(preset).codex!;
+      expect(codex.models.find(model => model.id === modelId)?.api).toBe('anthropic-messages');
+      await expect(resolve({ ...provider, runtimes: { codex } }, 'openai-responses'))
+        .resolves.toMatchObject({
+          protocol: 'openai-responses', upstreamBaseUrl: 'https://api.minimaxi.com/v1',
+          maxOutputTokens: 65_536,
+        });
       const explicitDefaultPath = {
         ...registryOnly,
         modelRegistry: {
