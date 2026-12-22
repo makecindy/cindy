@@ -12246,7 +12246,39 @@
     "title": "ローカルデータを開けませんでした",
     "description": "再試行するか、ログイン方法に戻ってモードを選び直してください。",
     "retry": "再試行",
-    "backToLogin": "ログイン方法に戻る"
+    "backToLogin": "ログイン方法に戻る",
+    "guestAdoption": {
+      "title": "未ログイン時の内容を引き継ぎますか？",
+      "description": "このアカウントにコピーします。未ログイン時の内容はそのまま残ります。",
+      "items": {
+        "tasks": "タスク",
+        "projects": "プロジェクト",
+        "schedules": "スケジュールタスク",
+        "memory": "メモリ",
+        "partners": "仲間",
+        "customProviders": "カスタムプロバイダー",
+        "nativeSubscriptions": "Claude / Codex サブスク"
+      },
+      "transferNote": "このアカウントに移動",
+      "hint": "プラグイン、MCP 接続、仲間のグループチャット、仲間同士のチャットは引き継がれません · 「今はしない」を選ぶと今後は確認しません",
+      "accept": "引き継ぐ",
+      "decline": "今はしない",
+      "adoptingTitle": "引き継いでいます…",
+      "resumingTitle": "引き継ぎを再開しています…",
+      "adoptingDescription": "内容が多いと数分かかります。途中で終了しても失われず、次回起動時に続行します。",
+      "progressLabel": "引き継ぎの進行状況",
+      "phase": {
+        "copying": "データをコピー中",
+        "pruning": "選択した内容を整理中",
+        "files": "プロジェクトとメモリをコピー中",
+        "finishing": "仕上げ中"
+      },
+      "failedTitle": "引き継ぎを完了できませんでした",
+      "failedDescription": "未ログイン時の内容は変更されていません。再試行できます。",
+      "skip": "引き継がない",
+      "retry": "再試行",
+      "done": "未ログイン時の内容を引き継ぎました"
+    }
   },
   "login": {
     "networkResponseHint": "ログインサービスから想定外の応答が返されました。ネットワークの中継機器やプロキシがリクエストを遮断している可能性があります。ネットワークとプロキシの設定を確認してください。",
@@ -13918,6 +13950,13 @@
       "runningTaskTitle": "実行中のタスクを停止してアカウントを切り替えますか？",
       "runningTaskDescription": "現在実行中のタスクがあります。アカウントを切り替えると先に停止され、未完了の処理は続行されません。",
       "runningTaskConfirm": "停止して切り替え",
+      "scheduleTitle": "アカウントを切り替えますか？",
+      "scheduleDescription_one": "現在のアカウントのスケジュールタスク {{count}} 件が一時停止し、戻ると再開します。",
+      "scheduleDescription_other": "現在のアカウントのスケジュールタスク {{count}} 件が一時停止し、戻ると再開します。",
+      "scheduleConfirm": "切り替え",
+      "scheduleContinue": "続行",
+      "runningTaskWithSchedulesDescription_one": "現在実行中のタスクがあります。切り替えると停止され、スケジュールタスク {{count}} 件は戻るまで一時停止します。",
+      "runningTaskWithSchedulesDescription_other": "現在実行中のタスクがあります。切り替えると停止され、スケジュールタスク {{count}} 件は戻るまで一時停止します。",
       "startFailed": "ログイン画面を開けませんでした。しばらくしてからお試しください",
       "addAccount": "別のアカウントでログイン",
       "back": "戻る",
@@ -24715,6 +24754,8 @@
     "confirm": {
       "logoutTitle": "ログアウト",
       "logoutDescription": "現在のアカウントからログアウトしますか？",
+      "logoutScheduleDescription_one": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",
+      "logoutScheduleDescription_other": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",
       "logoutConfirm": "ログアウト",
       "cancel": "キャンセル",
       "sessionExpiredTitle": "ログインの有効期限が切れました",
