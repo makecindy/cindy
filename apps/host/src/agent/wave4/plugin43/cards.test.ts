@@ -570,3 +570,156 @@ test('idle non-error refreshes keep unresolved guard while settled late saves al
   assert.deepEqual((await third).result, { ok: true });
   assert.equal(f.state.used, 0);
 });
+
+for (const branch of ['third after second timeout', 'second after late error', 'cross-size omitted bytes']) test('error during an active retry clears prior unresolved draft entries: ' + branch, async t => {
+  const f = await fixture(t), a = await f.window();
+  const mail = attachmentDraft();
+  await f.save(renderMailCard(mail));
+  const pick = () => a.call('mail:attach:' + mail.key, null, Object.fromEntries(mail.fields.map(v => [v.name, v.value])));
+  const first = pick();
+  await f.wait(first);
+  f.tick(8000);
+  assert.deepEqual((await first).result, { ok: false });
+  if (branch === 'cross-size omitted bytes') fs.writeFileSync(f.file, 'five!');
+  const second = pick();
+  await f.wait(second);
+  const errConfirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(errConfirm);
+  await f.save(renderMailCard({ ...mail, state: 'error' }));
+  await errConfirm();
+  if (branch === 'third after second timeout') {
+    f.tick(8000);
+    assert.deepEqual((await second).result, { ok: false });
+    const third = pick();
+    await f.wait(third);
+    const confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+    assert.ok(confirm);
+    await f.save(renderMailCard({ ...attachmentDraft([{ key: 'k3', filename: 'note.txt', bytes: 4 }]), key: mail.key }));
+    await confirm();
+    f.tick(8000);
+    assert.deepEqual((await third).result, { ok: true });
+  } else {
+    const confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+    assert.ok(confirm);
+    const bytes = branch === 'cross-size omitted bytes' ? undefined : 4;
+    await f.save(renderMailCard({ ...attachmentDraft([{ key: 'k2', filename: 'note.txt', bytes }]), key: mail.key }));
+    await confirm();
+    f.tick(8000);
+    assert.deepEqual((await second).result, { ok: true });
+  }
+  assert.equal(f.state.used, 0);
+});
+
+test('concurrent other-file picks and pre-captured idle updates settle prior unresolved entries safely', async t => {
+  const f = await fixture(t), a = await f.window();
+  const mail = attachmentDraft();
+  await f.save(renderMailCard(mail));
+  const pick = (items: { key: string; filename: string; bytes?: number }[] = []) => {
+    const values = Object.fromEntries(attachmentDraft(items).fields.map(v => [v.name, v.value]));
+    return a.call('mail:attach:' + mail.key, null, values);
+  };
+  const firstA = pick();
+  await f.wait(firstA);
+  f.tick(8000);
+  assert.deepEqual((await firstA).result, { ok: false });
+
+  fs.writeFileSync(f.file, 'five!');
+  const pickB = pick();
+  await f.wait(pickB);
+  const a1 = { key: 'a1', filename: 'note.txt', bytes: 4 };
+  const b1 = { key: 'b1', filename: 'note.txt', bytes: 5 };
+  const lateAConfirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(lateAConfirm);
+  await f.save(renderMailCard({ ...attachmentDraft([a1]), key: mail.key }));
+  await lateAConfirm();
+  assert.equal(f.state.activities, 1);
+  const bConfirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(bConfirm);
+  await f.save(renderMailCard({ ...attachmentDraft([a1, b1]), key: mail.key }));
+  await bConfirm();
+  assert.deepEqual((await pickB).result, { ok: true });
+
+  fs.writeFileSync(f.file, 'test');
+  const secondA = pick([a1, b1]);
+  await f.wait(secondA);
+  const a2 = { key: 'a2', filename: 'note.txt', bytes: 4 };
+  const a2Confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(a2Confirm);
+  await f.save(renderMailCard({ ...attachmentDraft([a1, b1, a2]), key: mail.key }));
+  await a2Confirm();
+  assert.deepEqual((await secondA).result, { ok: true });
+
+  const timedOut = pick([a1, b1, a2]);
+  await f.wait(timedOut);
+  f.tick(8000);
+  assert.deepEqual((await timedOut).result, { ok: false });
+  const preCapturedError = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(preCapturedError);
+  const retryAfterPreCaptured = pick([a1, b1, a2]);
+  await f.wait(retryAfterPreCaptured);
+  await f.save(renderMailCard({ ...attachmentDraft([a1, b1, a2]), key: mail.key, state: 'error' }));
+  await preCapturedError();
+  const retryConfirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(retryConfirm);
+  const a3 = { key: 'a3', filename: 'note.txt', bytes: 4 };
+  await f.save(renderMailCard({ ...attachmentDraft([a1, b1, a2, a3]), key: mail.key }));
+  await retryConfirm();
+  assert.deepEqual((await retryAfterPreCaptured).result, { ok: true });
+});
+
+for (const reason of ['window retired', 'hold generation changed']) test('saved attachment after ' + reason + ' fails closed without leaving a ghost unresolved record', async t => {
+  const f = await fixture(t), a = await f.window(), b = await f.window();
+  const mail = attachmentDraft();
+  await f.save(renderMailCard(mail));
+  const pick = (win: typeof a, items: { key: string; filename: string; bytes?: number }[] = []) => {
+    const values = Object.fromEntries(attachmentDraft(items).fields.map(v => [v.name, v.value]));
+    return win.call('mail:attach:' + mail.key, null, values);
+  };
+  const first = pick(a);
+  await f.wait(first);
+  if (reason === 'window retired') await a.retire();
+  else f.state.generation++;
+  const k1 = { key: 'k1', filename: 'note.txt', bytes: 4 };
+  const confirmFirst = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(confirmFirst);
+  await f.save(renderMailCard({ ...attachmentDraft([k1]), key: mail.key }));
+  await confirmFirst();
+  f.tick(8000);
+  const firstRes = await first;
+  assert.notDeepEqual(firstRes.result, { ok: true });
+  f.state.other = undefined;
+  const second = pick(b, [k1]);
+  await f.wait(second);
+  const confirmSecond = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(confirmSecond);
+  const k2 = { key: 'k2', filename: 'note.txt', bytes: 4 };
+  await f.save(renderMailCard({ ...attachmentDraft([k1, k2]), key: mail.key }));
+  await confirmSecond();
+  f.tick(8000);
+  assert.deepEqual((await second).result, { ok: true });
+  assert.equal(f.state.used, 0);
+});
+
+test('idle deletion lowers unresolved baseline while rekeying does not consume pending picks', () => {
+  const confirmations = new MailAttachmentConfirmations();
+  const k0 = { key: 'k0', filename: 'note.txt', bytes: 4 };
+  const mail = attachmentDraft([k0]);
+  const html = renderMailCard(mail);
+  const values = Object.fromEntries(mail.fields.map(v => [v.name, v.value]));
+  confirmations.begin(html, 'call', values, { filename: 'note.txt', bytes: 4 })!.unconfirmed();
+
+  confirmations.observeIdle('call', renderMailCard({ ...attachmentDraft([{ key: 'k0-rekeyed', filename: 'note.txt', bytes: 4 }]), key: mail.key }));
+  assert.equal(confirmations.hasUnresolved('call'), true);
+
+  confirmations.observeIdle('call', renderMailCard({ ...attachmentDraft([]), key: mail.key }));
+  assert.equal(confirmations.hasUnresolved('call'), true);
+
+  const k1 = { key: 'k1', filename: 'note.txt', bytes: 4 };
+  const afterLateSave = renderMailCard({ ...attachmentDraft([k1]), key: mail.key });
+  confirmations.observeIdle('call', afterLateSave);
+  assert.equal(confirmations.hasUnresolved('call'), false);
+
+  const afterLateValues = Object.fromEntries(attachmentDraft([k1]).fields.map(v => [v.name, v.value]));
+  const nextPick = confirmations.begin(afterLateSave, 'call', afterLateValues, { filename: 'note.txt', bytes: 4 })!;
+  assert.equal(nextPick.observe(renderMailCard({ ...attachmentDraft([k1, { key: 'k2', filename: 'note.txt', bytes: 4 }]), key: mail.key })), true);
+});

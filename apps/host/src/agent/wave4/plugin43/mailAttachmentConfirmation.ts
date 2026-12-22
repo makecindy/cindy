@@ -10,6 +10,8 @@ export interface MailAttachmentConfirmationMeta {
 }
 
 export interface MailAttachmentConfirmation {
+  readonly key: string;
+  readonly group: string;
   observe(html: string): boolean;
   unconfirmed(): void;
   discard(): void;
@@ -68,25 +70,47 @@ export class MailAttachmentConfirmations {
     if (entry.pending <= 0) this.unresolved.delete(key);
   }
 
-  observeIdle(callId: string, nextHtml: string, allow?: (meta: MailAttachmentConfirmationMeta | undefined) => boolean): void {
+  private clearDraftUnresolved(callId: string, mailKey: string, draftId: string, accountId: string): void {
+    for (const [entryKey, entry] of [...this.unresolved]) {
+      if (entry.callId === callId && entry.mailKey === mailKey &&
+          entry.draftId === draftId && entry.accountId === accountId) {
+        this.unresolved.delete(entryKey);
+      }
+    }
+  }
+
+  observeIdle(
+    callId: string,
+    nextHtml: string,
+    allow?: (meta: MailAttachmentConfirmationMeta | undefined) => boolean,
+    active?: { key: string; group: string; clearExcludedOnTerminal?: boolean },
+  ): void {
     const next = readMailCard(nextHtml);
     for (const [key, entry] of [...this.unresolved]) {
       if (entry.callId !== callId) continue;
       if (allow && !allow(entry.meta)) continue;
-      if (!next || next.key !== entry.mailKey || next.draftId !== entry.draftId ||
-          next.accountId !== entry.accountId || next.supersededBy ||
-          next.state === 'error' || next.state === 'sent' || next.state === 'deleted') {
+      const terminal = !next || next.key !== entry.mailKey || next.draftId !== entry.draftId ||
+        next.accountId !== entry.accountId || Boolean(next.supersededBy) ||
+        next.state === 'error' || next.state === 'sent' || next.state === 'deleted';
+      if (active && key === active.key) {
+        if (terminal && active.clearExcludedOnTerminal) this.unresolved.delete(key);
+        continue;
+      }
+      if (terminal) {
         this.unresolved.delete(key);
         continue;
       }
       if (!['draft', 'syncing'].includes(next.state)) continue;
       const updated = next.fields.find(f => f.kind === 'mail-attachments' && f.name === entry.fieldName);
       const added = updated && parseMailAttachmentItems(updated.value)?.filter(item => matchesAttachment(entry, item));
-      if (!added?.length) continue;
+      if (!added) continue;
+      if (added.length < entry.baseCount) entry.baseCount = added.length;
+      if (!added.length) continue;
       const fresh = added.filter(item => !entry.knownKeys.has(item.key));
       const surplus = Math.max(0, added.length - entry.baseCount);
       if (!fresh.length || surplus <= 0) continue;
-      if (fresh.some(item => item.bytes === undefined) && this.hasAmbiguousOtherBytes(key, entry.group)) continue;
+      if (fresh.some(item => item.bytes === undefined) &&
+          (this.hasAmbiguousOtherBytes(key, entry.group) || active?.group === entry.group)) continue;
       const consumed = Math.min(fresh.length, surplus, entry.pending);
       for (let i = 0; i < consumed; i++) entry.knownKeys.add(fresh[i]!.key);
       entry.baseCount += consumed;
@@ -129,10 +153,20 @@ export class MailAttachmentConfirmations {
     let observedUnresolved = 0;
     let settled = false;
     return {
+      key,
+      group,
       observe: nextHtml => {
         const next = readMailCard(nextHtml);
-        if (!next || next.key !== mail.key || next.draftId !== mail.draftId || next.accountId !== mail.accountId || next.supersededBy) return false;
-        if (next.state === 'error') settled = true;
+        if (!next || next.key !== mail.key || next.draftId !== mail.draftId || next.accountId !== mail.accountId || next.supersededBy) {
+          settled = true;
+          this.clearDraftUnresolved(callId, mail.key, mail.draftId, mail.accountId);
+          return false;
+        }
+        if (next.state === 'error' || next.state === 'sent' || next.state === 'deleted') {
+          settled = true;
+          this.clearDraftUnresolved(callId, mail.key, mail.draftId, mail.accountId);
+          return false;
+        }
         if (!['draft', 'syncing'].includes(next.state)) return false;
         const updated = next.fields.find(f => f.kind === 'mail-attachments' && f.name === field.name);
         const added = updated && parseMailAttachmentItems(updated.value)?.filter(matches);

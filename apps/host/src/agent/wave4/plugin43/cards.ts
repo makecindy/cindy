@@ -18,7 +18,11 @@ import type { InstalledGhost, GhostPipeEventPush } from '../../../../../desktop/
 import { installedGhostMutationTargetToken, installedGhostStoragePart } from '../../../../../desktop/src/shared/pluginIdentity.js';
 import { getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
 import type { SessionRequestPorts, SessionRequestScope } from '../helpAskRuntime.js';
-import { MailAttachmentConfirmations, type MailAttachmentConfirmation } from './mailAttachmentConfirmation.js';
+import {
+  MailAttachmentConfirmations,
+  type MailAttachmentConfirmation,
+  type MailAttachmentConfirmationMeta,
+} from './mailAttachmentConfirmation.js';
 
 type Check = () => void;
 type Registration = SessionRequestScope['registration'];
@@ -189,38 +193,51 @@ export function createPluginCards(ports: PluginCardPorts) {
   function captureMailUpdate(id: string, generation: object, call: string) {
     const flight = flights.get(call);
     const confirmations = attachmentConfirmations.get(generation);
-    const observeIdleRow = (row: { ghostId: string; sessionId: string | null; html: string }) => {
-      if (row.ghostId !== id || flights.get(call)?.attachment || ports.generation(id) !== generation || !valid(current)) return;
-      confirmations?.observeIdle(call, row.html, meta =>
-        !meta || (meta.ghostId === id && meta.sessionId === row.sessionId && meta.verify()));
+    const allowMeta = (sessionId: string | null) => (meta: MailAttachmentConfirmationMeta | undefined) =>
+      !meta || (meta.ghostId === id && meta.sessionId === sessionId && meta.verify());
+    const observeRow = (row: { ghostId: string; sessionId: string | null; html: string }, clearExcludedOnTerminal: boolean) => {
+      if (row.ghostId !== id || ports.generation(id) !== generation || !valid(current)) return;
+      const active = flights.get(call)?.attachment;
+      confirmations?.observeIdle(
+        call,
+        row.html,
+        allowMeta(row.sessionId),
+        active ? { key: active.key, group: active.group, clearExcludedOnTerminal } : undefined,
+      );
     };
     if (flight?.attachment) {
       if (!matches(flight, id, generation)) return;
       const { attachment } = flight;
       return async () => {
         if (flights.get(call) === flight) {
-          if (!valid(flight.write)) return;
+          if (!matches(flight, id, generation)) return;
           const row = await getGhostCard(call, client.drizzle);
           if (!row || row.ghostId !== id || row.sessionId !== flight.session) return;
-          if (flights.get(call) === flight && matches(flight, id, generation) && valid(flight.write)) {
-            if (!attachment.observe(row.html)) return;
-            flight.resolve(true);
+          if (flights.get(call) === flight && matches(flight, id, generation)) {
+            const confirmed = attachment.observe(row.html);
+            confirmations?.observeIdle(call, row.html, allowMeta(row.sessionId), {
+              key: attachment.key,
+              group: attachment.group,
+              clearExcludedOnTerminal: false,
+            });
+            if (!confirmed) return;
+            flight.resolve(valid(flight.write));
             tracker.cancel(call, flight.click);
             return;
           }
-          observeIdleRow(row);
+          observeRow(row, true);
           return;
         }
-        if (flights.get(call)?.attachment || ports.generation(id) !== generation || !valid(current) || !confirmations?.hasUnresolved(call, id)) return;
+        if (ports.generation(id) !== generation || !valid(current) || !confirmations?.hasUnresolved(call, id)) return;
         const row = await getGhostCard(call, client.drizzle);
-        if (row) observeIdleRow(row);
+        if (row) observeRow(row, true);
       };
     }
     if (!confirmations?.hasUnresolved(call, id) || ports.generation(id) !== generation || !valid(current)) return;
     return async () => {
-      if (flights.get(call)?.attachment || ports.generation(id) !== generation || !valid(current) || !confirmations.hasUnresolved(call, id)) return;
+      if (ports.generation(id) !== generation || !valid(current) || !confirmations.hasUnresolved(call, id)) return;
       const row = await getGhostCard(call, client.drizzle);
-      if (row) observeIdleRow(row);
+      if (row) observeRow(row, true);
     };
   }
 
