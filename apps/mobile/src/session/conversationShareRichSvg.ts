@@ -40,12 +40,13 @@ type Run = Pick<
   "color" | "bold" | "italic" | "decoration" | "monospace"
 > & { text: string };
 
-function usesFullEm(grapheme: string): boolean {
-  return grapheme.codePointAt(0)! > 0x7f || grapheme.includes("\u20e3");
-}
-
-export function conservativeArialGlyphWidthEm(grapheme: string): number {
-  if (usesFullEm(grapheme)) return 1;
+export function conservativeArialGlyphWidthEm(grapheme: string, monospace = false): number {
+  if (grapheme.length > 1 && /\p{Mc}/u.test(grapheme)) {
+    const spacingMarks = grapheme.normalize("NFD").match(/\p{Mc}/gu);
+    return 1 + (spacingMarks?.length ?? 0);
+  }
+  if (grapheme.codePointAt(0)! > 0x7f || grapheme.includes("\u20e3")) return 1;
+  if (monospace) return 0.62;
   const character = grapheme[0];
   if (character === " ") return 0.33;
   if (character === "@") return 1.05;
@@ -108,11 +109,7 @@ export function layoutConversationShareRichBody(
       for (const char of shareTextGraphemes(
         run.text.replace(/\r\n?/g, "\n").replace(/\t/g, "    "),
       )) {
-        const units = run.monospace
-          ? usesFullEm(char)
-            ? 1
-            : 0.62
-          : conservativeArialGlyphWidthEm(char);
+        const units = conservativeArialGlyphWidthEm(char, run.monospace);
         const advance = units * size * (run.bold ? 1.08 : 1);
         if (char === "\n" || (dx > 0 && dx + advance > available)) {
           flush();

@@ -53,6 +53,34 @@ describe("ConversationShareSvg", () => {
   );
 
   it.each([true, false])(
+    "budgets spacing vowel signs without splitting syllables (Intl.Segmenter: %s)",
+    (native) => {
+      if (!native) {
+        vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+      }
+      try {
+        for (const cluster of ["கௌ", "கௌ".normalize("NFD")]) {
+          const body = cluster.repeat(12);
+          const expected = [cluster.repeat(5), cluster.repeat(5), cluster.repeat(2)];
+          expect(wrapSvgText(body, 263, 15)).toEqual(expected);
+          for (const content of [body, "`" + body + "`"]) {
+            const rich = layoutConversationShareRichBody(
+              { clientId: "m", kind: "assistant", body: content },
+              colors,
+              0,
+              0,
+              typeScale.bodyLarge * 17.3,
+            );
+            expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual(expected);
+          }
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each([true, false])(
     "keeps graphemes intact at both wrap boundaries (Intl.Segmenter: %s)",
     (native) => {
       if (!native) {
