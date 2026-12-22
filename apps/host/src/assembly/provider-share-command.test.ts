@@ -162,6 +162,37 @@ test('the group ports are what the provider group runtime reads, and follow the 
   off();
 });
 
+test('a local operation admitted in one share runtime is refused after the runtime is replaced, even with the same lease and hold', async t => {
+  const decided: string[] = [];
+  const f = setup(t, { reshare: {
+    reshares: { decide: async (id, decision) => { decided.push(`${id}:${decision}`); return { ok: true } as never; } },
+    abortRuns: async () => undefined,
+  } });
+  await f.command.start();
+  const before = f.command.lifecycle.runtimeKey();
+  const port = f.command.local(registration, 'reshare-decide');
+  assert.ok(port);
+  const prepared = await port.prepare({ action: 'reshare-decide', id: 'r1', decision: 'reject' }, scope);
+  assert.ok('commit' in prepared);
+  const { port: read } = await quota(f.command);
+  read.assertCurrent();
+  f.state.connected = false;
+  f.notify();
+  f.state.connected = true;
+  f.notify();
+  await f.command.lifecycle.refresh();
+  assert.ok(f.command.lifecycle.runtimeKey());
+  assert.notEqual(f.command.lifecycle.runtimeKey(), before);
+  assert.equal(f.command.authority.current(), true);
+  await assert.rejects(prepared.commit(() => undefined), changed);
+  assert.deepEqual(decided, []);
+  assert.throws(() => port.assertCurrent(), changed);
+  assert.throws(() => read.assertCurrent(), changed);
+  const fresh = f.command.local(registration, 'reshare-decide');
+  assert.ok(fresh);
+  fresh.assertCurrent();
+});
+
 test('a new owner generation does not revive grants captured in the previous one', async t => {
   const f = setup(t);
   await f.command.start();
@@ -212,8 +243,7 @@ test('the guest read route reads the same received shares and stops with the own
     assert.ok(port);
     return port.prepare({ action: 'received' }, scope);
   };
-  await assert.rejects(read(), (error: { code?: string; message?: string }) =>
-    error.code === 'PRECONDITION_FAILED' && /unavailable on this computer/.test(error.message ?? ''));
+  await assert.rejects(read(), changed, 'without a live share runtime there is no grant to pin');
   await f.command.start();
   await new Promise(resolve => setImmediate(resolve));
   const prepared = await read();

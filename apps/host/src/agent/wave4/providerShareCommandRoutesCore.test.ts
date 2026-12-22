@@ -7,6 +7,7 @@ import {
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import {
   composeHostShareLocal,
+  pinShareLocal,
   providerShareLocalActions,
   providerShareLocalRoute,
   PROVIDER_SHARE_LOCAL_ROUTES,
@@ -80,4 +81,49 @@ test('the composed local dispatches by the table, never by registration order, a
   assert.equal(local(registration, 'get-visibility'), undefined);
   assert.equal(local(registration, '__proto__'), undefined);
   assert.deepEqual(seen, ['owner-write:approve', 'quota:quota-account']);
+});
+
+test('a pinned local operation keeps the grant it first checked against through prepare, commit and reply checks', async () => {
+  let generation = 1, captures = 0;
+  const order: string[] = [];
+  const capture = () => {
+    const pinned = generation;
+    captures++;
+    return { check() { order.push('grant'); if (generation !== pinned) throw Object.assign(new Error('Provider share scope changed'), { code: 'PRECONDITION_FAILED' }); } };
+  };
+  const commits: string[] = [];
+  const inner: ProviderShareLocal = (reg, action) => action === 'approve' ? {
+    registration: reg,
+    assertCurrent() {},
+    async prepare(_raw, scope) {
+      scope.assertCurrent();
+      return { commit: async check => { check(); commits.push('approve'); return { ok: true }; } };
+    },
+  } : action === 'quota-account' ? { registration: reg, assertCurrent() {}, prepare: async () => ({ result: 'quota' }) } : undefined;
+  const local = pinShareLocal(inner, capture);
+  const port = local(registration, 'approve');
+  assert.ok(port);
+  assert.equal(local(registration, 'insights'), undefined);
+  assert.equal(captures, 0, 'claiming a route does not capture yet');
+  const caller = { ...registration, assertCurrent() { order.push('caller'); } };
+  const prepared = await port.prepare({ action: 'approve' }, { registration, signal: registration.signal, assertCurrent: caller.assertCurrent });
+  assert.ok('commit' in prepared);
+  assert.equal(captures, 1);
+  assert.deepEqual(order.slice(0, 2), ['caller', 'caller']);
+  generation++;
+  await assert.rejects(prepared.commit(() => { order.push('commit-caller'); }), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+  assert.deepEqual(commits, [], 'a runtime swap before commit sends nothing');
+  assert.throws(() => port.assertCurrent(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+  assert.equal(captures, 1, 'a later check never captures a fresh grant');
+
+  const read = local(registration, 'quota-account');
+  assert.ok(read);
+  read.assertCurrent();
+  assert.deepEqual(await read.prepare({ action: 'quota-account' }, { registration, signal: registration.signal, assertCurrent() {} }), { result: 'quota' });
+  generation++;
+  assert.throws(() => read.assertCurrent(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED', 'reply checks follow the first grant');
+  const gone = local(registration, 'approve')!;
+  await assert.rejects(gone.prepare({ action: 'approve' }, { registration, signal: registration.signal,
+    assertCurrent() { throw Object.assign(new Error('caller closed'), { code: 'CALLER_GONE' }); } }),
+  (error: { code?: string }) => error.code === 'CALLER_GONE', 'the caller check runs before the grant');
 });

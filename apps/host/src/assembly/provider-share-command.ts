@@ -9,7 +9,7 @@ import {
   createProviderShareAvailabilitySync,
   type ProviderShareAvailabilitySyncSources,
 } from '../agent/wave4/providerShareAvailabilitySyncCore.js';
-import { composeHostShareLocal, type ProviderShareLocalPorts } from '../agent/wave4/providerShareCommandRoutesCore.js';
+import { composeHostShareLocal, pinShareLocal, type ProviderShareLocalPorts } from '../agent/wave4/providerShareCommandRoutesCore.js';
 import {
   createProviderShareQuotaAccountLocal,
   type ProviderShareQuotaAccountLocalSources,
@@ -29,7 +29,7 @@ import { createHostProviderShareOwnerWrite, type HostProviderShareOwnerWriteDeps
 export const HOST_PROVIDER_SHARE_COMMAND_NOTES = {
   dormant: '第 7 单前置的休眠合装：不进 hostIpcEntries、不注册通道、不被生产模块加载。最后由 D7 把 local 并入 providerGuestCatalog 的 sources.local，与分组命令一起接入。',
   oneRuntime: '属主列表、已收分享和分享目录每个属主代次只有一份（生命周期 live()），访问器、来宾本地端口和分组运行时都读它；代次一换，统一写权的分享作用域（runtimeKey）随之改变，此前捕获的写全部失效。',
-  oneAuthority: '所有子端口的 assertCurrent 和 captureOwner 都来自同一份 createShareWriteAuthority；captureOwner 同时核对桌面的属主管理作用域。',
+  oneAuthority: '所有子端口的 assertCurrent 和 captureOwner 都来自同一份 createShareWriteAuthority；captureOwner 同时核对桌面的属主管理作用域。交给目录的 local 再经 pinShareLocal 按操作钉住一份授权，运行时换代后在途操作不会被新代次重新授权。',
   g1: '可用性同步经 G1 闸门分类：路由库是合装的 agentNet（与 owner-write 的别名缺失防护读同一份），列表来源是生命周期在用代次的 listSource（4c-2 authoritySource），执行者证明归 6c/O4 由调用方注入；缺路由库或执行者证明时 availability.start 返回 false，不启动同步、不发布。',
   aliasGuard: 'owner-write 与 G1 共用一份 agentNet：对象没有别名但所在分享在本机有 Agent-Net 宿主路由时，owner-write 拒绝而不回落服务器旧路由（O1，#23294），G1 也按 route 拦下这条分享的旧路由可用性；两边也共用生命周期的 listSource，列表来源不是旧路由时 owner-write 同样不回落、G1 同样不发布，不会一边当 Agent-Net、一边当旧路由。',
   guestRead: '来宾只读端口（#23191 的 createHostGuestShareReads）读同一份 access.receivedShares，writable、assertCurrent 都取统一写权；invokeShare 由调用方注入，没有时只读动作照常，需要调用对方的 insights 由共享 Core 自己报不可用。',
@@ -108,7 +108,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       'guest-read': createHostGuestShareReads({ ...deps.guestRead, receivedShares: access.receivedShares, writable, assertCurrent }),
     } : {}),
   };
-  const local = composeHostShareLocal(ports);
+  const local = pinShareLocal(composeHostShareLocal(ports), () => authority.capture());
 
   const availabilityDeps = deps.availability;
   const agentNet = deps.agentNet;
