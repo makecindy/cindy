@@ -613,6 +613,7 @@
     "worktreeBranchSyncFailed": "Der gespeicherte Quellbranch konnte nicht bestätigt werden – wähle den Branch erneut aus",
     "worktreeSettingsSyncFailed": "Die Worktree-Standardeinstellung konnte nicht gespeichert werden. Du kannst diese Auswahl trotzdem verwenden.",
     "worktreeBranchesRetry": "Branches konnten nicht geladen werden. Tippe zum Wiederholen",
+    "worktreeBranchesEmpty": "Keine Branches verfügbar. Tippe zum Aktualisieren",
     "worktreeDetecting": "Umgebung wird erkannt…",
     "worktreeRecovering": "Verbindung wird wiederhergestellt und automatisch erneut versucht…",
     "worktreeGitMissing": "git nicht erkannt – installiere es zuerst",

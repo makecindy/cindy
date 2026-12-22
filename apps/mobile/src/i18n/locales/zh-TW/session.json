@@ -613,6 +613,7 @@
     "worktreeBranchSyncFailed": "無法確認已儲存的來源分支，請重新選擇分支",
     "worktreeSettingsSyncFailed": "無法儲存 worktree 預設設定，仍可依目前選擇繼續",
     "worktreeBranchesRetry": "無法讀取分支，點按重試",
+    "worktreeBranchesEmpty": "暫無可選分支，點按重新整理",
     "worktreeDetecting": "檢測環境中…",
     "worktreeRecovering": "連線恢復中，正在自動重試…",
     "worktreeGitMissing": "未檢測到 git，請先安裝",
