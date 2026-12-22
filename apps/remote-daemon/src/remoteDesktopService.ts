@@ -289,6 +289,7 @@ export class RemoteDesktopService {
           version: 1,
           enabled,
           canControl,
+          ...(canControl ? { extendedKeys: true } : {}),
           ...(displayModes ? { displayModes: true } : {}),
           ...(viewerDisplay ? { viewerDisplay: true, viewerDisplayRestore: true } : {}),
           ...(systemAudio ? { systemAudio: true } : {}),

@@ -114,7 +114,42 @@ it("never submits a new window operation on an older host", async () => {
   expect(session.takeWindowDisplay({ id: "other", serial: 1 })).toBeNull();
   await expect(session.moveWindowHere()).resolves.toBe(false);
   await expect(session.switchDisplay("other")).resolves.toBeNull();
+  await expect(session.switchInputSource()).resolves.toBe(false);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("forwards switchInputSource only when advertised and preserves extended keys for handoff windows", async () => {
+  const { request, session } = fixture();
+  request.mockResolvedValueOnce({ ...caps, extendedKeys: true, switchInputSource: true });
+  await session.connect({ isCurrent: () => true });
+  await session.control(true);
+  request.mockResolvedValueOnce({ switched: true });
+  await expect(session.switchInputSource()).resolves.toBe(true);
+  expect(request).toHaveBeenLastCalledWith(
+    { op: "switchInputSource", lease: "lease" },
+    expect.any(Function),
+  );
+  const projected = handoffWindowCapabilities({
+    version: 1,
+    enabled: true,
+    platform: "darwin",
+    canControl: true,
+    displays: [],
+    extendedKeys: true,
+    switchInputSource: true,
+  });
+  expect(projected).toMatchObject({ extendedKeys: true, switchInputSource: true });
+  expect(
+    liveScreenCapabilities({
+      version: 1,
+      enabled: true,
+      platform: "darwin",
+      canControl: true,
+      displays: [],
+      extendedKeys: true,
+      switchInputSource: true,
+    }),
+  ).not.toHaveProperty("switchInputSource");
 });
 
 it("uses the same peer protocol for a normal start, explicit takeover and an older host", async () => {

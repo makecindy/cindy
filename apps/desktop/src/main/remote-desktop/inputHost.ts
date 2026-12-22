@@ -631,7 +631,8 @@ export class DesktopInputHost {
               output = output.slice(end + 1);
               const focus = follow && /^focus (\d+) (\d+)$/.exec(line);
               if (focus) this.onWindowDisplay?.(focus[2], Number(focus[1]));
-              else if (line === 'unmoved' && follow) this.acknowledge?.(undefined, false);
+              else if ((line === 'unmoved' && follow) || line === 'unswitched')
+                this.acknowledge?.(undefined, false);
               else if (line === 'ok') this.acknowledge?.();
               else {
                 this.acknowledge?.(new Error('DESKTOP_INPUT_UNAVAILABLE'));
@@ -701,6 +702,13 @@ export class DesktopInputHost {
     if (!this.child || this.window || this.privacyPaused || !this.followingDisplay || this.displayId !== displayId)
       return Promise.resolve(false);
     return this.write([{ kind: 'moveWindowHere', displayId }], this.activity!.begin([]));
+  }
+  switchInputSource(): Promise<boolean> {
+    const platform = this.runtime.platform ?? process.platform;
+    if (this.privacyPaused || (platform !== 'darwin' && platform !== 'win32'))
+      return Promise.resolve(false);
+    if (!this.child && !this.windows) return Promise.resolve(false);
+    return this.write([{ kind: 'switchInputSource' }], this.activity!.begin([]));
   }
   input(events: DesktopInput[], sequence?: number, displayId?: string): void | Promise<boolean> {
     if (this.privacyPaused) return;
@@ -831,8 +839,9 @@ export class DesktopInputHost {
             linuxX11.input(events as DesktopInput[]);
             await linuxX11.settled();
           } else if (connection) {
-            if ((await connection.request(line.slice(0, -1))) !== 'ok\n')
-              throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+            const reply = await connection.request(line.slice(0, -1));
+            if (reply === 'unswitched\n') applied = false;
+            else if (reply !== 'ok\n') throw new Error('DESKTOP_INPUT_UNAVAILABLE');
           } else {
             await new Promise<void>((resolve, reject) => {
               const timer = setTimeout(() => finish(new Error('DESKTOP_INPUT_TIMEOUT')), 10_000);
