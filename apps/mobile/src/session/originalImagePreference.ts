@@ -3,6 +3,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 const STORAGE_KEY = 'cindy.mobile.send-original-images.v1';
 const DEFAULT_ENABLED = false;
+const DIAGNOSTIC_CODE_PATTERN = /^[A-Z0-9_:-]{1,48}$/i;
 
 export interface SendOriginalImagesPreference {
   ready: boolean;
@@ -14,6 +15,7 @@ let state: SendOriginalImagesPreference = initial;
 let persistedEnabled = DEFAULT_ENABLED;
 let persistedKnown = false;
 let hasPersistedWrite = false;
+let readFailureLogged = false;
 let initialLoad: Promise<void> | undefined;
 let loaded: Promise<boolean> | undefined;
 let revision = 0;
@@ -24,17 +26,46 @@ function notify(): void {
   listeners.forEach((listener) => listener());
 }
 
+function classifyStorageDiagnosticCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && DIAGNOSTIC_CODE_PATTERN.test(code)) {
+      return code;
+    }
+    const name = (error as { name?: unknown }).name;
+    if (typeof name === 'string' && DIAGNOSTIC_CODE_PATTERN.test(name)) {
+      return name;
+    }
+  }
+  return 'STORAGE_ERROR';
+}
+
+function reportStorageDiagnostic(phase: 'read' | 'write', error: unknown): void {
+  if (phase === 'read') {
+    if (readFailureLogged) return;
+    readFailureLogged = true;
+  }
+  console.warn('[original-image-preference]', {
+    operation: 'originalImagePreference',
+    phase,
+    code: classifyStorageDiagnosticCode(error),
+  });
+}
+
 function ensurePersistedKnown(): Promise<void> {
   if (persistedKnown) return Promise.resolve();
   if (!initialLoad) {
     initialLoad = AsyncStorage.getItem(STORAGE_KEY)
       .then((raw) => {
+        readFailureLogged = false;
         if (!hasPersistedWrite) {
           persistedEnabled = raw === '1';
           persistedKnown = true;
         }
       })
-      .catch(() => undefined)
+      .catch((error) => {
+        reportStorageDiagnostic('read', error);
+      })
       .finally(() => {
         initialLoad = undefined;
       });
@@ -92,6 +123,7 @@ export function saveSendOriginalImagesPreference(enabled: boolean): Promise<void
     .catch(() => undefined)
     .then(async () => {
       await AsyncStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
+      readFailureLogged = false;
       persistedEnabled = enabled;
       persistedKnown = true;
       hasPersistedWrite = true;
@@ -135,7 +167,9 @@ export function useSendOriginalImagesPreference(): {
     getSendOriginalImagesPreferenceSnapshot,
   );
   const setEnabled = useCallback((next: boolean) => {
-    void saveSendOriginalImagesPreference(next).catch(() => undefined);
+    void saveSendOriginalImagesPreference(next).catch((error) => {
+      reportStorageDiagnostic('write', error);
+    });
   }, []);
   return { ready, enabled, setEnabled };
 }
@@ -145,6 +179,7 @@ export function resetSendOriginalImagesPreferenceForTests(): void {
   persistedEnabled = DEFAULT_ENABLED;
   persistedKnown = false;
   hasPersistedWrite = false;
+  readFailureLogged = false;
   initialLoad = undefined;
   loaded = undefined;
   revision = 0;

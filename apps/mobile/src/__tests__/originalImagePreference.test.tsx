@@ -255,6 +255,32 @@ describe('originalImagePreference store', () => {
     expect(getSendOriginalImagesPreference()).toBe(false);
     expect(storage.map.get('cindy.mobile.send-original-images.v1')).toBe('0');
   });
+
+  it('logs one throttled controlled diagnostic on storage read failure without leaking raw messages', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const readError = Object.assign(new Error('sensitive /private/var/db/secret detail'), { code: 'SQLITE_IOERR' });
+      storage.getItem.mockRejectedValueOnce(readError);
+      storage.getItem.mockRejectedValueOnce(new Error('second failure should be throttled'));
+
+      await expect(loadSendOriginalImagesPreference()).resolves.toBe(false);
+      await expect(loadSendOriginalImagesPreference()).resolves.toBe(false);
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith('[original-image-preference]', {
+        operation: 'originalImagePreference',
+        phase: 'read',
+        code: 'SQLITE_IOERR',
+      });
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('sensitive');
+
+      storage.getItem.mockResolvedValueOnce('1');
+      await expect(loadSendOriginalImagesPreference()).resolves.toBe(true);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
 
 describe('OriginalImageToggleRow & ContextSheetToggleRow (Light & Dark)', () => {
@@ -323,6 +349,7 @@ describe('OriginalImageToggleRow & ContextSheetToggleRow (Light & Dark)', () => 
   it('handles rejected AsyncStorage writes from toggle UI without unhandledRejection and reverts switch state', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     process.on('unhandledRejection', onUnhandled);
     try {
       const host = document.createElement('div');
@@ -340,7 +367,7 @@ describe('OriginalImageToggleRow & ContextSheetToggleRow (Light & Dark)', () => 
       const row = host.querySelector('[data-testid="sheet.originalImage"]') as HTMLButtonElement;
       expect(row.getAttribute('aria-checked')).toBe('false');
 
-      storage.setItem.mockRejectedValueOnce(new Error('storage full'));
+      storage.setItem.mockRejectedValueOnce(Object.assign(new Error('storage full /private/path'), { code: 'ENOSPC' }));
       await act(async () => {
         row.click();
         await Promise.resolve();
@@ -350,7 +377,14 @@ describe('OriginalImageToggleRow & ContextSheetToggleRow (Light & Dark)', () => 
       expect(unhandled).toEqual([]);
       expect(getSendOriginalImagesPreference()).toBe(false);
       expect(row.getAttribute('aria-checked')).toBe('false');
+      expect(warnSpy).toHaveBeenCalledWith('[original-image-preference]', {
+        operation: 'originalImagePreference',
+        phase: 'write',
+        code: 'ENOSPC',
+      });
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('storage full');
     } finally {
+      warnSpy.mockRestore();
       process.off('unhandledRejection', onUnhandled);
     }
   });
