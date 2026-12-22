@@ -90,8 +90,13 @@ internal object CrashScene {
 
   fun atExit(raw: String?, timestampMs: Long) = decode(raw, timestampMs)?.scene
 
-  fun backgroundSince(previous: Long?, work: String, now: Long): Long =
-    work.substringAfter(':', "").toLongOrNull()?.takeIf { it in 0..now }?.let { now - it } ?: previous ?: now
+  fun reportedBackgroundMs(work: String, now: Long): Long? =
+    work.substringAfter(':', "").toLongOrNull()?.takeIf { it in 0..now }
+
+  fun backgroundSince(previous: Long?, work: String, now: Long): Long {
+    val reported = reportedBackgroundMs(work, now)?.let { now - it } ?: return previous ?: now
+    return previous?.let { minOf(it, reported) } ?: reported
+  }
 
   fun resampleWork(work: String, since: Long, now: Long, limitMs: Long): String? {
     val elapsed = now - since

@@ -10,13 +10,26 @@ internal class SceneResampler(
   private val lock = Any()
   private var generation = 0L
   private var since: Long? = null
+  private var session: String? = null
+  private var reported: Long? = null
 
   fun update(states: String, work: String, publish: () -> Unit, resample: (String) -> Unit) {
     synchronized(lock) {
       val current = ++generation
       cancel()
       val background = states.isNotEmpty() && states.substringAfterLast('>') == "background"
-      since = if (background) CrashScene.backgroundSince(since, work, clock()) else null
+      if (background) {
+        val now = clock()
+        val elapsed = CrashScene.reportedBackgroundMs(work, now)
+        val restarted = states != session || (elapsed != null && reported?.let { elapsed < it } == true)
+        since = CrashScene.backgroundSince(since.takeUnless { restarted }, work, now)
+        reported = elapsed ?: reported.takeUnless { restarted }
+        session = states
+      } else {
+        since = null
+        reported = null
+        session = null
+      }
       publish()
       if (background) schedule(current, work, resample)
     }

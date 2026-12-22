@@ -117,6 +117,15 @@ class BackgroundCpuEvidenceTest {
   }
 
   @Test
+  fun reportsUnknownWhenABusyThreadExitsAmongAHundredQuietOnes() {
+    val quiet = (2..100).map { it to ThreadTicks(10, 50, it.toLong()) }.toTypedArray()
+    val before = snapshot(0, 1 to ThreadTicks(1, 0, 1), 101 to ThreadTicks(6, 0, 101), *quiet)
+    assertEquals(unknown, ThreadCpu.summarize(before, snapshot(100, 1 to ThreadTicks(1, 1, 1), *quiet), 10))
+    assertEquals(unknown, ThreadCpu.summarize(before, snapshot(120, 1 to ThreadTicks(1, 60, 1), *quiet), 10))
+    assertEquals(ThreadSummary(1, 9_900), ThreadCpu.summarize(before, snapshot(1_000, 1 to ThreadTicks(1, 990, 1), *quiet), 10))
+  }
+
+  @Test
   fun treatsAReusedThreadIdAsANewThread() {
     val before = snapshot(0, 2 to ThreadTicks(1, 0, 10), 3 to ThreadTicks(6, 100, 50))
     val after = snapshot(950, 2 to ThreadTicks(1, 450, 10), 3 to ThreadTicks(6, 500, 900))
@@ -252,6 +261,24 @@ class BackgroundCpuEvidenceTest {
   }
 
   @Test
+  fun keepsTheEarliestBackgroundStartWhenJsUndercountsSleep() {
+    val clock = FakeScheduler()
+    clock.now = 100_000
+    clock.update("active>background", "2uuuuuuu:0")
+    clock.now += 600_000
+    clock.update("active>background", "2uuuuuuu:60000")
+    assertTrue(clock.runNext())
+    assertEquals("2uuuuuuu:660000", clock.resampled.last())
+    while (clock.runNext()) Unit
+    assertEquals(20, clock.resampled.size)
+    assertEquals("2uuuuuuu:1800000", clock.resampled.last())
+    clock.update("background>active>background", "2uuuuuuu:300000")
+    clock.update("background>active>background", "2uuuuuuu:0")
+    assertTrue(clock.runNext())
+    assertEquals("2uuuuuuu:60000", clock.resampled.last())
+  }
+
+  @Test
   fun measuresBackgroundTimeAndTheLimitAcrossDeepSleep() {
     val clock = FakeScheduler()
     clock.update("background", "2uuuuuuu:0")
@@ -268,7 +295,8 @@ class BackgroundCpuEvidenceTest {
   @Test
   fun nativeResamplesKeepTheOriginalBackgroundAnchorAndStopAfterTheLimit() {
     assertEquals(40_000L, CrashScene.backgroundSince(null, "2uuuuuuu:60000", 100_000))
-    assertEquals(199_000L, CrashScene.backgroundSince(40_000, "2uuuuuuu:1000", 200_000))
+    assertEquals(40_000L, CrashScene.backgroundSince(40_000, "2uuuuuuu:1000", 200_000))
+    assertEquals(20_000L, CrashScene.backgroundSince(40_000, "2uuuuuuu:180000", 200_000))
     assertEquals(40_000L, CrashScene.backgroundSince(40_000, "2uuuuuuu", 200_000))
     assertEquals(100_000L, CrashScene.backgroundSince(null, "2uuuuuuu", 100_000))
     assertEquals(100_000L, CrashScene.backgroundSince(null, "2uuuuuuu:900000", 100_000))

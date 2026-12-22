@@ -1,6 +1,7 @@
 package app.cindy.crashdiagnostics
 
 import java.io.File
+import kotlin.math.sqrt
 
 internal data class ThreadTicks(val kind: Int, val ticks: Long, val start: Long = 0L)
 
@@ -84,7 +85,7 @@ internal object ThreadCpu {
       attributed += delta
       covered++
     }
-    val rounding = covered + 2
+    val rounding = 2 + (2 * sqrt(covered.toDouble())).toLong()
     val gap = process - attributed
     if (gap < -rounding) return unknown
     val unexplained = maxOf(0L, gap - rounding)
