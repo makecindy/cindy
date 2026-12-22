@@ -3609,6 +3609,131 @@ test('Harmony chat clicks wait for the signed-in actor, select joined rooms and 
   assert.equal(app.state.cloudCompanion, undefined);
 });
 
+async function linkedNotificationFixture(t) {
+  const fixture = await chatNotificationFixture(t);
+  const { app } = fixture;
+  app.notification = null;
+  app.directoryReady = true;
+  app.devices = async () => true;
+  const host = 'host', id = 'bot/1', sessionId = 'buddy-session';
+  const manual = { id: 'manual', source: 'local', status: 'active', title: 'Manual', agentKind: 'codex' };
+  const session = { ...manual, id: sessionId, source: 'bot', title: 'Buddy' };
+  const buddy = { id, key: JSON.stringify([host, id]), host, title: 'Cindy', sessionId };
+  const bots = { rows: [buddy], refresh: async () => {} };
+  const binding = { kind: 'session', sessionId };
+  const calls = [];
+  Object.assign(app.state, { relay: 'online', devices: [{ id: host }], device: host, linked: true, tasks: [manual] });
+  app.home.peers.set(host, { id: host, opened: true, rows: new Map(), signals: new Map(), schedules: new Map(), truncated: new Set(), bots });
+  app.client = { invoke: async (device, { channel, args }) => {
+    calls.push({ device, channel, args });
+    if (channel === 'local-db:sessions:get') return { ok: true, result: [manual, session].find(row => row.id === args[0]) };
+    if (channel === 'maker:remote-resources:get') return { ok: true, result: { ref: args[0].ref, links: [{ rel: 'conversation', target: binding }] } };
+    return { ok: true, result: channel === 'maker:input:list-queue' ? { items: [] } : [] };
+  } };
+  t.after(() => app.cancelDraftTimer());
+  return { ...fixture, buddy, bots, session, binding, calls, buddyTarget: { owner: app.session.id, task: sessionId, host, botId: id } };
+}
+
+test('Harmony buddy notifications restore host identity on cold entry and in an already open session', async t => {
+  const { app, buddy, bots, calls, buddyTarget } = await linkedNotificationFixture(t);
+  bots.rows = [];
+  bots.refresh = async () => { bots.rows = [buddy]; };
+  app.external({ target: buddyTarget });
+  await app.openNotification();
+  assert.equal(app.state.task, buddy.sessionId);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.title, buddy.title);
+  const lookup = calls.find(call => call.channel === 'maker:remote-resources:get');
+  assert.equal(lookup.device, buddy.host);
+  assert.deepEqual(lookup.args[0].ref, { collectionId: 'teammates', kind: 'bot', id: buddy.id });
+  await app.back();
+  await app.routeNotification({ owner: buddyTarget.owner, host: buddy.host, task: buddy.sessionId });
+  assert.equal(app.state.taskCompanion, undefined);
+  await app.routeNotification(buddyTarget);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.id, buddy.id);
+});
+
+test('Harmony buddy notifications reject rebound, unavailable or non-bot sessions before leaving the current task', async t => {
+  const { app, buddy, binding, session, buddyTarget, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  binding.sessionId = 'different';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  binding.sessionId = buddy.sessionId;
+  await assert.rejects(app.routeNotification({ ...buddyTarget, botId: 'unknown' }), { feedbackKey: 'room_unavailable' });
+  session.source = 'local';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  assert.equal(app.state.task, 'manual');
+  assert.ok(!app.state.notificationRevision);
+  assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+});
+
+for (const stage of ['roster', 'thread', 'failed thread', 'draft']) {
+  test('Harmony delayed chat notification keeps a later task and draft during ' + stage + ' loading', async t => {
+    const { app, hub, target, thread, calls, buddyTarget } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const wait = () => { started.resolve(); return resume.promise; };
+    if (stage === 'draft') {
+      await app.routeNotification(buddyTarget);
+      app.editDraft('previous');
+      app.cache.write = async key => { if (key.includes('draft')) await wait(); };
+    } else {
+      const api = hub.api;
+      hub.api = async (path, body) => {
+        if (stage === 'roster' ? path === '/me' : path.endsWith('/messages/' + thread)) await wait();
+        if (stage === 'failed thread' && path.endsWith('/messages/' + thread)) throw new Error('stale thread');
+        return api(path, body);
+      };
+    }
+    const revision = app.state.notificationRevision;
+    app.external({ target: { ...target, thread } });
+    const flight = app.openNotification();
+    await started.promise;
+    await app.openTask('manual');
+    app.editDraft('keep me');
+    resume.resolve();
+    await flight;
+    assert.equal(app.state.task, 'manual');
+    assert.equal(app.state.draft, 'keep me');
+    assert.equal(app.state.error, '');
+    assert.equal(app.state.cloudCompanion, undefined);
+    assert.equal(app.state.notificationRevision, revision);
+    assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+  });
+}
+
+test('Harmony chat notification can leave an existing task but cannot replace a later manual room selection', async t => {
+  const { app, hub, target, thread, group, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  await app.routeChatNotification(target);
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.ok(calls.some(call => call.channel === 'device-link:unsubscribe'));
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const root = hub.notificationRoot.bind(hub);
+  hub.notificationRoot = async value => { started.resolve(); await resume.promise; return root(value); };
+  const flight = app.routeChatNotification({ ...target, thread });
+  await started.promise;
+  await app.openCompanion(hub.open.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.cloudThread, '');
+  assert.equal(app.state.notificationRevision, 1);
+});
+
+test('Harmony pending chat notification survives automatic device recovery at launch', async t => {
+  const { app, hub, target, group } = await linkedNotificationFixture(t);
+  Object.assign(app.state, { device: '', linked: false });
+  app.home.sync = async () => {};
+  app.home.load = async () => {};
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { await app.recover(); return refresh(); };
+  await app.routeChatNotification(target);
+  assert.equal(app.state.device, 'host');
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+});
+
 async function directNotificationFixture(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const fixture = await chatNotificationFixture(t, true);

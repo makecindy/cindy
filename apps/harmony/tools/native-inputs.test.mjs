@@ -216,10 +216,14 @@ test('register, rotate and unbind one device and import only granted share URIs'
     const deepLink = '/companions/groups/'+conversation+'?messageId='+message;
     launch({parameters:{chatActorId, deepLink:deepLink+'&threadRootId='+thread}},ability);
     assert.deepEqual(events[2].target,{chatActorId,conversation,message,thread});
-    launch({parameters:{accountId:'owner',deepLink:'/sessions/t?deviceId=mac&resourceCollectionId=teammates&resourceId=bot&resourceKind=bot'}},ability);
-    assert.deepEqual(events[3].target,{owner:'owner',task:'t',host:'mac'});
+    const buddyLink = '/sessions/t?deviceId=mac&resourceCollectionId=teammates&resourceId=bot%2F1&resourceKind=bot';
+    launch({parameters:{accountId:'owner',deepLink:buddyLink}},ability);
+    assert.deepEqual(events[3].target,{owner:'owner',task:'t',host:'mac',botId:'bot/1'});
     launch({parameters:{accountId:'owner',deepLink:'/companions/groups/g?deviceId=mac'}},ability);
     assert.deepEqual(events[4].target,{owner:'owner',localGroup:'g',host:'mac'});
+    for (const id of ['%', '%00', '%20', 'bot&resourceId=other']) {
+      launch({parameters:{accountId:'owner',deepLink:buddyLink.replace('bot%2F1',id)}},ability);
+    }
     for (const parameters of [{chatActorId,deepLink:deepLink+'&extra=x'}, {chatActorId,deepLink,accountId:'owner'},
       {chatActorId,deepLink:'https://example.invalid'+deepLink}, {chatActorId,deepLink:'/sessions/t?deviceId=mac'},
       {chatActorId:'invalid',deepLink}, {accountId:'owner',deepLink}]) launch({parameters},ability);

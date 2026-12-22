@@ -29,7 +29,14 @@ export function notificationTarget(parameters) {
     return { chatActorId, conversation: room[1], message: room[2], thread: room[3] || '' };
   }
   if (typeof owner !== 'string' || !/^[\w-]{1,128}$/.test(owner)) return null;
-  const task = /^\/sessions\/([\w-]{1,128})\?deviceId=([\w-]{1,128})(?:&resourceCollectionId=teammates&resourceId=[\w.%~-]{1,384}&resourceKind=bot)?$/.exec(deepLink);
+  const task = /^\/sessions\/([\w-]{1,128})\?deviceId=([\w-]{1,128})(?:&resourceCollectionId=teammates&resourceId=([\w.%~!'()*-]{1,384})&resourceKind=bot)?$/.exec(deepLink);
+  if (task?.[3]) {
+    try {
+      const botId = decodeURIComponent(task[3]);
+      if (!botId.trim() || /[\u0000-\u001f\u007f]/.test(botId)) return null;
+      return { owner, task: task[1], host: task[2], botId };
+    } catch { return null; }
+  }
   if (task) return { owner, task: task[1], host: task[2] };
   const group = /^\/companions\/groups\/([\w-]{1,128})\?deviceId=([\w-]{1,128})$/.exec(deepLink);
   return group ? { owner, localGroup: group[1], host: group[2] } : null;
