@@ -1,5 +1,5 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { bindHistoryDirectory, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
+import { bindHistoryDirectory, canRecoverLocalAcpSideChat, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { randomUUID } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
@@ -260,6 +260,7 @@ interface ForkNativeSource {
   model: string;
   providerId: string | null;
   nextSwitch: MessagePosition | null;
+  rewindBoundary?: MessagePosition;
   reuseVendorSession: boolean;
   rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
 }
@@ -527,6 +528,7 @@ async function resolveForkNativeSource(
   },
   target: { createdAt: number; rowid: number },
   historyTarget?: ForkTarget,
+  sideChat = false,
 ): Promise<ForkNativeSource> {
   if (source.clearedAt !== null && target.createdAt <= source.clearedAt) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息位于已清除的上下文中');
@@ -536,10 +538,11 @@ async function resolveForkNativeSource(
   const invalidated = await client.queryOne<{
     id: string;
     content: string;
+    rewind_at: number | null;
     created_at: number;
     rowid: number;
   }>(
-    `SELECT id, content, created_at, rowid FROM messages
+    `SELECT id, content, rewind_at, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'context_rebuild'
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
@@ -549,9 +552,7 @@ async function resolveForkNativeSource(
   );
   const rebuildBoundary = invalidated ? parseContextRebuildBoundary(invalidated.content) : null;
   const rebuildReason = rebuildBoundary?.reason ?? null;
-  if (!historyTarget && invalidated && !rebuildBoundary) {
-    throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
-  }
+  const includeDiscardedSwitches = sideChat && !historyTarget && invalidated != null && !rebuildBoundary;
   const nextSwitch = await client.queryOne<{
     content: string;
     created_at: number;
@@ -560,12 +561,19 @@ async function resolveForkNativeSource(
     `SELECT content, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'agent_switch'
-        AND rewind_at IS NULL
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
+        AND (rewind_at IS NULL OR ? = 1)
       ORDER BY created_at ASC, rowid ASC
       LIMIT 1`,
-    positionParams,
+    [...positionParams, includeDiscardedSwitches ? 1 : 0],
   );
+  let rewindBoundary: MessagePosition | undefined;
+  if (!historyTarget && invalidated && !rebuildBoundary) {
+    if (!sideChat || nextSwitch || !canRecoverLocalAcpSideChat(source, invalidated)) {
+      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
+    }
+    rewindBoundary = { createdAt: invalidated.created_at, rowid: invalidated.rowid };
+  }
   if (historyTarget) {
     return {
       ...historyTarget,
@@ -728,6 +736,7 @@ async function resolveForkNativeSource(
       model: source.model,
       providerId: source.providerId,
       nextSwitch: null,
+      rewindBoundary,
       reuseVendorSession: false,
       rebuildReason: 'native-session-recovery',
     };
@@ -1159,7 +1168,7 @@ async function forkSessionAtMessage(
     selectedTarget = await options.admitTarget(options.target);
     await options.assertCurrent?.();
   }
-  const nativeSource = await resolveForkNativeSource(sourceSessionId, source, target, selectedTarget);
+  const nativeSource = await resolveForkNativeSource(sourceSessionId, source, target, selectedTarget, options.sideChat);
   const forkSource = nativeSource;
   if (forkSource.agentKind === 'acp') {
     if (!pluginEngineKeyFromProviderId(forkSource.providerId)) {
@@ -1197,9 +1206,8 @@ async function forkSessionAtMessage(
       ? { createdAt: nextUser.createdAt, rowid: nextUser.rowid }
       : { createdAt: Number.MAX_SAFE_INTEGER, rowid: null };
   }
-  if (forkSource.nextSwitch && isBefore(forkSource.nextSwitch, copyBoundary)) {
-    copyBoundary = forkSource.nextSwitch;
-  }
+  const historyBoundary = forkSource.nextSwitch ?? forkSource.rewindBoundary;
+  if (historyBoundary && isBefore(historyBoundary, copyBoundary)) copyBoundary = historyBoundary;
 
   const sourceMessages = await db
     .select({

@@ -10,6 +10,9 @@ const fixture = vi.hoisted(() => ({
   boundary: false,
   openExternal: vi.fn(async () => undefined),
   logWarn: vi.fn(),
+  rpcRequests: [] as Array<Record<string, unknown>>,
+  rpcModel: { provider: 'google-ai-ultra', id: 'gemini-4-neon' },
+  rpcEnv: {} as Record<string, string | undefined>,
   terminal: null as null | {
     cwd: string;
     args: string[];
@@ -90,6 +93,101 @@ vi.mock('../../terminal/ptyFactory.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../../../../../../packages/maker-core/src/agents/pi/transport.js', () => ({
+  createPiStdioTransport: (opts: { env?: Record<string, string | undefined> }) => {
+    fixture.rpcEnv = { ...(opts.env ?? {}) };
+    return {
+      writeLine: async () => undefined,
+      onLine: () => () => undefined,
+      onStderr: () => () => undefined,
+      onClose: () => () => undefined,
+      close: async () => undefined,
+      pid: 1234,
+      isClosed: () => false,
+    };
+  },
+  attachJsonlReader: () => undefined,
+}));
+vi.mock('../../../../../../packages/maker-core/src/agents/pi/rpc-client.js', () => ({
+  PiRpcProcess: class {
+    isClosed = false;
+    private readonly onEvent?: (event: Record<string, unknown>) => void;
+
+    constructor(opts: { onEvent?: (event: Record<string, unknown>) => void }) {
+      this.onEvent = opts.onEvent;
+    }
+
+    async request(cmd: Record<string, unknown>): Promise<{ success: boolean; data?: unknown }> {
+      fixture.rpcRequests.push(cmd);
+      if (cmd.type === 'set_model' && typeof cmd.provider === 'string' && typeof cmd.modelId === 'string') {
+        fixture.rpcModel = { provider: cmd.provider, id: cmd.modelId };
+      }
+      if (cmd.type === 'get_state') {
+        return {
+          success: true,
+          data: {
+            sessionFile: '/mock/session.jsonl',
+            model: { provider: fixture.rpcModel.provider, id: fixture.rpcModel.id, contextWindow: 1_048_576 },
+          },
+        };
+      }
+      if (cmd.type === 'get_commands') {
+        return {
+          success: true,
+          data: { commands: [{ name: 'cindy-native-provider-refresh', source: 'extension' }] },
+        };
+      }
+      if (cmd.type === 'get_available_models') {
+        return {
+          success: true,
+          data: {
+            models: [
+              'gemini-4-hydrogen',
+              'gemini-4-neon',
+              'gemini-4-carbon',
+              'gemini-3.5-flash-lite',
+            ].map(id => ({ provider: 'google-ai-ultra', id, contextWindow: 1_048_576 })),
+          },
+        };
+      }
+      if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-native-provider-refresh ')) {
+        const nonce = cmd.message.split(' ')[1];
+        const settingsPath = path.join(String(fixture.rpcEnv.PI_CODING_AGENT_DIR), 'settings.json');
+        const settings = fs.existsSync(settingsPath)
+          ? JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { compaction?: Record<string, unknown> }
+          : {};
+        this.onEvent?.({
+          type: 'extension_ui_request',
+          method: 'input',
+          title: 'cindy:provider-refresh',
+          id: 'refresh-input',
+          placeholder: JSON.stringify({ nonce }),
+        });
+        this.onEvent?.({
+          type: 'extension_ui_request',
+          method: 'input',
+          title: 'cindy:provider-refresh-ack',
+          id: 'refresh-ack',
+          placeholder: JSON.stringify({
+            nonce,
+            ok: true,
+            runtimeSettings: { version: '1.0.0', compaction: settings.compaction ?? {} },
+          }),
+        });
+      }
+      return { success: true, data: { entries: [] } };
+    }
+
+    send(): void {}
+
+    async close(): Promise<void> {
+      this.isClosed = true;
+    }
+  },
+}));
+
+import { PiAgent, type Logger } from '@cindy/maker-core';
+import { piSupportedEfforts } from '@cindy/model-providers/pi-thinking-levels';
 import { buildPiGoogleAiUltraProvider, withPiGoogleAiUltra } from '../pi-google-ai-ultra-catalog.js';
 import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogleAiUltra, logoutPiGoogleAiUltra, piGoogleAiUltraAuthFile, resolvePiGoogleAiUltraAuth } from '../pi-google-ai-ultra.desktop.js';
 
@@ -130,6 +228,9 @@ describe('Pi Google AI Ultra', () => {
     fixture.nextTerminal = null;
     fixture.openExternal.mockClear();
     fixture.logWarn.mockClear();
+    fixture.rpcRequests = [];
+    fixture.rpcModel = { provider: 'google-ai-ultra', id: 'gemini-4-neon' };
+    fixture.rpcEnv = {};
   });
 
   afterEach(() => {
@@ -147,12 +248,124 @@ describe('Pi Google AI Ultra', () => {
     expect(provider.models.pi?.map(model => model.id)).toEqual([
       'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash-lite',
     ]);
-    expect(buildPiGoogleAiUltraProvider({ file: '/fixture/auth.json', assertCurrent: () => undefined })).toMatchObject({
+    const native = buildPiGoogleAiUltraProvider({ file: '/fixture/auth.json', assertCurrent: () => undefined });
+    expect(native).toMatchObject({
       id: provider.id,
       nativeAuth: { file: '/fixture/auth.json' },
       inheritModels: true,
-      models: provider.models.pi?.map(model => ({ id: model.id, efforts: model.efforts })),
     });
+    expect(native.models).toEqual([
+      expect.objectContaining({
+        id: 'gemini-4-hydrogen',
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      }),
+      expect.objectContaining({
+        id: 'gemini-4-neon',
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      }),
+      expect.objectContaining({
+        id: 'gemini-4-carbon',
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null },
+      }),
+      expect.objectContaining({
+        id: 'gemini-3.5-flash-lite',
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null },
+      }),
+    ]);
+    for (const model of provider.models.pi ?? []) {
+      const spec = native.models.find(item => item.id === model.id)!;
+      expect(piSupportedEfforts(spec)).toEqual(model.efforts);
+      expect(spec).not.toHaveProperty('efforts');
+      expect(spec).not.toHaveProperty('defaultEffort');
+    }
+  });
+
+  it('applies thinking efforts and model switches for Google AI Ultra models in PiAgent', async () => {
+    const authFile = path.join(fixture.root, 'ultra-auth.json');
+    const agentHome = path.join(fixture.root, 'pi-agent-home');
+    const workingDir = path.join(fixture.root, 'workspace');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.writeFileSync(authFile, JSON.stringify({ 'google-ai-ultra': ultraCredential }), { mode: 0o600 });
+    const logger: Logger = {
+      trace() {},
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+      fatal() {},
+      child: () => logger,
+    };
+    const native = buildPiGoogleAiUltraProvider({ file: authFile, assertCurrent: () => undefined });
+    const handle = await new PiAgent({
+      binaryPath: '/fixture/pi',
+      logger,
+      runtimeConfig: { endpoint: 'http://127.0.0.1:0' },
+      auth: {
+        getState: async () => ({ authenticated: true, authSource: 'oauth', identity: 'Google AI Ultra (Pi)' }),
+        getAuthEnv: async () => ({}),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => undefined,
+      },
+      resolvePiAgentHome: () => agentHome,
+      resolvePiGlobalContextHome: () => fixture.root,
+      resolvePiNativeProviders: async () => ({ providers: [native], env: {} }),
+    }).startSession({
+      sessionId: 'google-ai-ultra-thinking-levels',
+      workingDir,
+      providerId: 'google-ai-ultra',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+    });
+
+    try {
+      fixture.rpcRequests = [];
+      await handle.setEffort!('high');
+      await handle.setEffort!('xhigh');
+      await handle.setEffort!('low');
+      expect(fixture.rpcRequests).toEqual([
+        { type: 'set_thinking_level', level: 'high' },
+        { type: 'set_thinking_level', level: 'xhigh' },
+        { type: 'set_thinking_level', level: 'low' },
+      ]);
+      await expect(handle.setEffort!('minimal')).rejects.toThrow(
+        "pi set_thinking_level refused: effort 'minimal' is not in Pi's applied model catalog.",
+      );
+
+      fixture.rpcRequests = [];
+      await handle.setModel!('gemini-4-carbon', { providerId: 'google-ai-ultra', effort: 'high' });
+      expect(fixture.rpcRequests.filter(req => req.type === 'set_model')).toEqual([
+        { type: 'set_model', provider: 'google-ai-ultra', modelId: 'gemini-4-carbon' },
+      ]);
+      const carbonThinking = fixture.rpcRequests.filter(req => req.type === 'set_thinking_level');
+      expect(carbonThinking.length).toBeGreaterThan(0);
+      expect(carbonThinking.every(req => req.level === 'high')).toBe(true);
+      await expect(
+        handle.setModel!('gemini-4-carbon', { providerId: 'google-ai-ultra', effort: 'xhigh' }),
+      ).rejects.toThrow(
+        "pi set_thinking_level refused: effort 'xhigh' is not in Pi's applied model catalog.",
+      );
+
+      fixture.rpcRequests = [];
+      await handle.setModel!('gemini-3.5-flash-lite', { providerId: 'google-ai-ultra', effort: 'minimal' });
+      const flashThinking = fixture.rpcRequests.filter(req => req.type === 'set_thinking_level');
+      expect(flashThinking.length).toBeGreaterThan(0);
+      expect(flashThinking.every(req => req.level === 'minimal')).toBe(true);
+
+      await expect(handle.setThinkingEnabled!(false)).rejects.toThrow('This model requires thinking.');
+      fixture.rpcRequests = [];
+      await handle.setThinkingEnabled!(true);
+      expect(fixture.rpcRequests).toEqual([{ type: 'set_thinking_level', level: 'minimal' }]);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('keeps the login in its owner profile and clears it on disconnect', async () => {

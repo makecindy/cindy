@@ -7925,6 +7925,76 @@ it.each([false, undefined])('keeps the topic stop on my execution when the lates
   await waitFor(() => expect(mocks.stopBotGroupRound).toHaveBeenCalled());
 });
 
+it.each(['main', 'topic'] as const)('labels only affected %s work as stopping while the stop request is pending', async place => {
+  const root = msg({ id: 'stop-label-root', content: 'Topic with mixed requesters' });
+  const threadRootId = place === 'topic' ? root.id : null;
+  let finish!: (value: { ok: true }) => void;
+  mocks.stopBotGroupRound.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const members = [
+    { ...detail().members[0]!, botId: 'assistant', name: 'Cindy', assistant: true, isOwned: false },
+    { ...detail().members[0]!, botId: 'owned', name: 'Owned', isOwned: true },
+    { ...detail().members[0]!, botId: 'peer', name: 'Peer', isOwned: false },
+    { ...detail().members[0]!, botId: 'unidentified', name: 'Unidentified', isOwned: undefined },
+  ];
+  const work = (executionId: string, botId: string, isSelfRequested: boolean | undefined, timelineAt: number) => ({
+    botId, sessionId: null, activity: 'reply' as const, executionId, threadRootId, timelineAt, isSelfRequested,
+    requesterName: executionId, executionStatus: 'running' as const,
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, members, messages: [root],
+    round: { status: 'running', canStop: true, canContinue: false, speakers: [
+      work('mine-assistant', 'assistant', true, 10),
+      work('mine-owned', 'owned', true, 20),
+      work('foreign-assistant', 'assistant', false, 30),
+      work('foreign-owned', 'owned', false, 40),
+      work('mine-peer', 'peer', true, 50),
+      work('unknown-assistant', 'assistant', undefined, 60),
+      work('unknown-owned', 'owned', undefined, 70),
+      work('unknown-peer', 'peer', undefined, 80),
+      work('mine-unidentified', 'unidentified', true, 90),
+    ] },
+  }) });
+  mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false });
+  renderView();
+  if (place === 'topic') fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const scope = place === 'topic' ? within(screen.getByRole('complementary')) : screen;
+  await waitFor(() => expect(scope.getAllByTestId('bot-group-work')).toHaveLength(9));
+  const labels = () => scope.getAllByTestId('bot-group-work-subtitle').map(label => label.textContent);
+  const before = labels();
+  before.forEach(label => expect(label).toContain('bots.groupChat.progress.replyingTo'));
+  const stop = scope.getByRole('button', { name: 'bots.groupChat.progress.stop' });
+  fireEvent.click(stop);
+  await waitFor(() => expect((stop as HTMLButtonElement).disabled).toBe(true));
+  expect(mocks.stopBotGroupRound.mock.calls).toEqual([['g1']]);
+  const during = labels();
+  const affected = [true, true, false, true, false, false, true, false, false];
+  expect(during.map(label => label?.includes('bots.groupChat.progress.stopping'))).toEqual(affected);
+  expect(during.filter((_label, index) => !affected[index])).toEqual(before.filter((_label, index) => !affected[index]));
+  await act(async () => { finish({ ok: true }); });
+  expect(labels()).toEqual(before);
+  expect((stop as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('labels every local reply as stopping while the whole local round is being stopped', async () => {
+  let finish!: (value: { ok: true }) => void;
+  mocks.stopBotGroupRound.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
+    members: detail().members.map(member => ({ ...member, isOwned: undefined })),
+    round: { status: 'running', canContinue: false, speakers: [
+      { botId: 'mimi', sessionId: null, activity: 'reply', timelineAt: 10 },
+      { botId: 'xiaoman', sessionId: null, activity: 'reply', timelineAt: 20 },
+    ] },
+  }) });
+  renderView();
+  await waitFor(() => expect(screen.getAllByTestId('bot-group-work')).toHaveLength(2));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.progress.stop' }));
+  await waitFor(() => screen.getAllByTestId('bot-group-work-subtitle')
+    .forEach(label => expect(label.textContent).toContain('bots.groupChat.progress.stopping')));
+  expect(mocks.stopBotGroupRound.mock.calls).toEqual([['g1']]);
+  await act(async () => { finish({ ok: true }); });
+  screen.getAllByTestId('bot-group-work-subtitle')
+    .forEach(label => expect(label.textContent).not.toContain('bots.groupChat.progress.stopping'));
+});
+
 
 describe('sidebar topic reply navigation', () => {
   const rootId = '40000000-0000-4000-8000-000000000001';

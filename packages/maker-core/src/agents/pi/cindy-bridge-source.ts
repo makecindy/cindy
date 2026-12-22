@@ -65,6 +65,7 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
 export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
+export const CINDY_PI_QUESTION_SELECT_STATUS = 'cindy:question-select';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
 export const CINDY_PI_MODEL_REQUEST_INPUT_PREFIX = '[CINDY_MODEL_REQUEST]:';
 export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
@@ -4822,7 +4823,7 @@ function registerCindyQuestionTool(pi: any): void {
         } },
       }, required: ['questions'], additionalProperties: false,
     },
-    execute: async (_id: string, params: any, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) => {
+    execute: async (toolCallId: string, params: any, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) => {
       const questions = params?.questions;
       if (!Array.isArray(questions) || questions.length < 1 || questions.length > 3
         || questions.some((q: any) => !q || typeof q.question !== 'string'
@@ -4839,6 +4840,7 @@ function registerCindyQuestionTool(pi: any): void {
       let cancelled = false;
       for (const q of questions) {
         if (signal?.aborted) { cancelled = true; break; }
+        if (q.options) ctx.ui.setStatus?.(${JSON.stringify(CINDY_PI_QUESTION_SELECT_STATUS)}, toolCallId);
         const answer = q.options
           ? await ctx.ui.select(q.question, q.options)
           : await ctx.ui.input(q.question);

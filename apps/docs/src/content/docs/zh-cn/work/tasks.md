@@ -50,6 +50,8 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/host/src/agent/wave4/taskSendCore.ts"
+  - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
@@ -62,8 +64,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-20
-verifiedRevision: 51d39b08f9307b7ba560e8e654261ec71e08c733
+verified: 2026-12-22
+verifiedRevision: 04a425e7740b22a56efdff3c3a79898e9f61a82a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -168,7 +170,10 @@ verifiedRevision: 51d39b08f9307b7ba560e8e654261ec71e08c733
 - 项目是有远程仓库的 Git 仓库时，只传代码改动：还没推送的提交、暂存和未暂存的修改、新文件，以及 `.worktreeinclude` 里列出的被忽略文件（例如 `.env`）。那台电脑上已有同一个仓库，任务会在里面新建一个 worktree；没有就先克隆一份。依赖、构建产物等其他被 Git 忽略的文件不带，任务到了那边会按需重新安装。那台电脑拿不到这个仓库（例如没有访问权限）时，会自动改为带上整个项目文件夹。
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
-- 移动失败时，任务仍留在原电脑，可以照常使用或重试。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+- 如果目标电脑拒绝接收，先在那台电脑上检查远程控制权限。提示空间不足时，在目标电脑上腾出空间。提示版本不支持时，更新两台电脑上的 Cindy。处理后再重试。
+- 如果自建中转设置阻止了附件传输，请检查中转配置，确认使用的连接支持附件后再试。Cindy 不会自动改走其他线路。
+- 如果无法确认是否送达，请等目标电脑上线，先在那台电脑上查看任务，再回到原电脑点 **重试**。Cindy 会先核对接收记录。确认之前，原任务可能暂时锁定。
+- 取消移动后，可以继续在原电脑使用任务。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
 
 ## 置顶伙伴
 
