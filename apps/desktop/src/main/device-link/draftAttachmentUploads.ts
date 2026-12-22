@@ -1,4 +1,4 @@
-import { COMPOSER_DRAFT_MUTATE_CHANNEL } from '@cindy/device-link';
+import { COMPOSER_DRAFT_MUTATE_CHANNEL, DeviceLinkError, isInFlightDeviceLinkError } from '@cindy/device-link';
 
 export interface DraftAttachmentRequest {
   op: 'addAttachment' | 'removeAttachment';
@@ -15,6 +15,17 @@ export function readDraftAttachmentRequest(channel: unknown, args: unknown): Dra
   const attachmentId = mutation.op === 'addAttachment' ? mutation.attachment?.id : mutation.attachmentId;
   if (typeof mutation.sessionKey !== 'string' || typeof attachmentId !== 'string' || !attachmentId) return null;
   return { op: mutation.op, sessionKey: mutation.sessionKey, attachmentId };
+}
+
+const INTERRUPTED_CODES = new Set(['NOT_CONNECTED', 'LINK_NOT_OPEN', 'PEER_RESET']);
+
+export function reportInterruptedAdd(error: unknown): never {
+  if (error instanceof DeviceLinkError && isInFlightDeviceLinkError(error) && INTERRUPTED_CODES.has(error.code)) {
+    const uncertain = new DeviceLinkError('INVOKE_TIMEOUT', error.message);
+    uncertain.inFlight = true;
+    throw uncertain;
+  }
+  throw error;
 }
 
 export function createDraftAttachmentUploads() {

@@ -3154,6 +3154,397 @@ describe('composerDraftSyncBridge', () => {
       });
     });
 
+    describe('when an upload times out but may still land on the other device', () => {
+      const lost = () => new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms after first socket write");
+      const removals = () => sent().filter((op) => op.startsWith('removeAttachment'));
+      const shown = () => activeAttachments.get(key)?.map(({ id }) => id) ?? [];
+      const draftWith = (revision: number, ...ids: string[]) => ({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'kept', updatedAt: Date.now(), revision,
+        attachments: ids.map((id) => added(id, revision).attachment),
+      });
+      const push = async (revision: number, ...ids: string[]) => {
+        remotePushCb!({
+          deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, op: 'addAttachment', revision, updatedAt: revision, draft: draftWith(revision, ...ids) },
+        });
+        await settled();
+      };
+      const absent = (revision: number) => ({ applied: false, draft: null, revision });
+      const removeAfterTimeout = async (bridge: ReturnType<typeof createBridge>, order: string) => {
+        await show(bridge, file('a'));
+        if (order === 'while uploading') await show(bridge);
+        requests[0]!.reject(lost());
+        await settled();
+        if (order === 'after the timeout') await show(bridge);
+        expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a']);
+        requests[1]!.resolve(absent(1));
+        await settled();
+      };
+
+      it.each(['while uploading', 'after the timeout'])('does not bring back an attachment removed %s when the upload lands late', async (order) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, order);
+        await push(2, 'a', 'other');
+        expect(shown()).toEqual(['other']);
+        expect(removals()).toHaveLength(2);
+        requests[2]!.resolve({ applied: true, draft: draftWith(3, 'other'), revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+        await push(4, 'a', 'other');
+        expect(shown()).toEqual(['a', 'other']);
+        expect(sent()).toHaveLength(3);
+      });
+
+      it('keeps waiting without asking again while the late upload never lands', async () => {
+        const now = vi.spyOn(Date, 'now');
+        try {
+          const bridge = await start();
+          await removeAfterTimeout(bridge, 'while uploading');
+          let time = Date.now();
+          for (let round = 0; round < 5; round += 1) {
+            now.mockReturnValue(time += 60_000);
+            bridge.observeRemoteDevicePresence({ deviceId: 'mac-mini', online: true });
+            await settled();
+            for (const request of requests.slice(2)) request.resolve({ sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: null, revision: 1 });
+            await settled();
+          }
+          expect(removals()).toHaveLength(1);
+          expect(requests.length).toBeLessThanOrEqual(3);
+          expect(pendingRemovals()).toEqual(['a']);
+        } finally {
+          now.mockRestore();
+        }
+      });
+
+      it.each([false, true])('removes a copy that landed while disconnected (host was cleared before: %s)', async (cleared) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        const reconnect = async (draft: ReturnType<typeof draftWith> | null, revision: number) => {
+          const done = bridge.markRemoteDeviceReconnected('mac-mini');
+          await settled();
+          expect(requests.at(-1)!.op).toBeUndefined();
+          requests.at(-1)!.resolve({ sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft, revision, ...(cleared && !draft ? { clearedAt: 1 } : {}) });
+          await done;
+          await settled();
+        };
+        await reconnect(null, 1);
+        expect(removals()).toHaveLength(1);
+        expect(pendingRemovals()).toEqual(['a']);
+        await reconnect(draftWith(2, 'a'), 2);
+        expect(shown()).toEqual([]);
+        expect(removals()).toHaveLength(2);
+      });
+
+      it('retries the follow-up removal through the normal reconnect path when it fails', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await push(2, 'a');
+        requests[2]!.reject(new Error('disconnected'));
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        void bridge.markRemoteDeviceReconnected('mac-mini');
+        await settled();
+        expect(removals()).toHaveLength(3);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+      });
+
+      it('shows the attachment once it is added back, and still guards the older upload after another removal', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        expect(pendingRemovals()).toEqual([]);
+        requests[2]!.resolve(added('a', 2));
+        await settled();
+        await push(3, 'a');
+        expect(shown()).toEqual(['a']);
+        expect(removals()).toHaveLength(1);
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 4 });
+        await settled();
+        await push(5, 'a');
+        expect(shown()).toEqual([]);
+      });
+
+      it.each(['before', 'after'])('still guards the older upload when the newer one is announced %s its receipt', async (order) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        if (order === 'before') await push(2, 'a');
+        requests[2]!.resolve(added('a', 2));
+        await settled();
+        if (order === 'after') await push(2, 'a');
+        expect(shown()).toEqual(['a']);
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        await push(4, 'a', 'other');
+        expect(shown()).toEqual(['other']);
+        expect(removals()).toHaveLength(3);
+        requests[4]!.resolve({ applied: true, draft: draftWith(5, 'other'), revision: 5 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+        await push(6, 'other');
+        expect(sent()).toHaveLength(5);
+      });
+
+      it('stops guarding once the older upload is known to have landed before the newer one', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        await push(2, 'a');
+        requests[2]!.resolve(added('a', 3));
+        await settled();
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 4 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+      });
+
+      it('guards the upload that is still missing when both time out and only one is seen', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        await push(2, 'a');
+        requests[2]!.reject(lost());
+        await settled();
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        await push(4, 'a');
+        expect(shown()).toEqual([]);
+        expect(removals()).toHaveLength(3);
+      });
+
+      it('still guards the older upload when the newer one is removed before its receipt', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[2]!.resolve(added('a', 2));
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        for (const request of requests.slice(4)) request.resolve(absent(3));
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        const before = removals().length;
+        await push(4, 'a');
+        expect(shown()).toEqual([]);
+        expect(removals()).toHaveLength(before + 1);
+      });
+
+      it.each([[1, 1], [3, 0]])('asks again only for a copy newer than the removal receipt (receipt revision %s)', async (revision, extra) => {
+        const bridge = await start();
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[0]!.reject(lost());
+        await settled();
+        await push(2, 'a', 'other');
+        expect(removals()).toHaveLength(1);
+        requests[1]!.resolve({ applied: revision === 3, draft: null, revision });
+        await settled();
+        expect(removals()).toHaveLength(1 + extra);
+        requests[2]?.resolve({ applied: true, draft: draftWith(3, 'other'), revision: 3 });
+        await settled();
+        expect(removals()).toHaveLength(1 + extra);
+        expect(pendingRemovals()).toEqual([]);
+        expect(shown()).toEqual(['other']);
+      });
+
+      it('does not ask again once the attachment is back in the draft, and can still remove that copy later', async () => {
+        const bridge = await start();
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[0]!.reject(lost());
+        await settled();
+        await push(2, 'a');
+        await show(bridge, file('a'));
+        requests[1]!.resolve(absent(1));
+        await settled();
+        expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a', 'addAttachment:a']);
+        expect(pendingRemovals()).toEqual([]);
+        requests[2]!.reject(new Error('disconnected'));
+        await settled();
+        await show(bridge);
+        expect(removals()).toHaveLength(2);
+      });
+
+      describe('when an attachment the other device already stored is put back', () => {
+        const stored = (id: string): AttachedFile => ({ ...file(id), remoteTargetDeviceId: 'mac-mini', remoteStagedPath: `/host/${id}.zip`,
+          remoteMaterializedSourcePath: file(id).path });
+        const removedAfterRetry = async (bridge: ReturnType<typeof createBridge>) => {
+          await show(bridge, file('a'));
+          requests[0]!.reject(lost());
+          await settled();
+          await show(bridge, file('a'));
+          requests[1]!.resolve(added('a', 2));
+          await settled();
+          await show(bridge);
+          requests[2]!.resolve({ applied: true, draft: null, revision: 3 });
+          await settled();
+          expect(pendingRemovals()).toEqual(['a']);
+        };
+
+        it('keeps it when the older upload lands, without uploading or removing anything', async () => {
+          const bridge = await start();
+          await removedAfterRetry(bridge);
+          await show(bridge, stored('a'));
+          expect(pendingRemovals()).toEqual([]);
+          await push(4, 'a');
+          expect(shown()).toEqual(['a']);
+          expect(sent()).toHaveLength(3);
+        });
+
+        it('guards the older upload again once it is removed again', async () => {
+          const bridge = await start();
+          await removedAfterRetry(bridge);
+          await show(bridge, stored('a'));
+          await show(bridge);
+          requests[3]!.resolve(absent(3));
+          await settled();
+          await push(4, 'a');
+          expect(shown()).toEqual([]);
+          expect(removals()).toHaveLength(3);
+        });
+
+        it('drops a failed removal, and can still remove the stored copy later', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          requests[0]!.resolve(added('a', 2));
+          await settled();
+          await show(bridge);
+          requests[1]!.reject(new Error('disconnected'));
+          await settled();
+          await show(bridge, stored('a'));
+          expect(pendingRemovals()).toEqual([]);
+          expect(sent()).toHaveLength(2);
+          await show(bridge);
+          expect(removals()).toHaveLength(2);
+        });
+
+        it.each(['push', 'reconnect'])('is not removed when it came back while the removal was still settling (%s)', async (next) => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          await show(bridge, stored('a'));
+          requests[0]!.reject(lost());
+          await settled();
+          if (next === 'push') await push(2, 'a');
+          else {
+            void bridge.markRemoteDeviceReconnected('mac-mini');
+            await settled();
+          }
+          requests[1]!.resolve(absent(1));
+          await settled();
+          expect(removals()).toHaveLength(1);
+          expect(pendingRemovals()).toEqual([]);
+          await push(3, 'a');
+          expect(shown()).toEqual(['a']);
+          expect(sent().filter((op) => op.startsWith('addAttachment'))).toHaveLength(1);
+        });
+
+        it('is removed when it came back and was removed again while settling', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          await show(bridge, stored('a'));
+          await show(bridge);
+          requests[0]!.reject(lost());
+          await settled();
+          await push(2, 'a');
+          requests[1]!.resolve(absent(1));
+          await settled();
+          expect(shown()).toEqual([]);
+          expect(removals()).toHaveLength(2);
+        });
+
+        it('is removed when the last removal came after its upload already timed out', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          requests[0]!.reject(lost());
+          await settled();
+          await show(bridge, file('a'));
+          await show(bridge);
+          requests[1]!.resolve(absent(1));
+          await settled();
+          await push(2, 'a');
+          expect(shown()).toEqual([]);
+          expect(removals()).toHaveLength(2);
+        });
+
+        it('does not mistake being hidden by a push for another removal', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          await show(bridge, stored('a'));
+          requests[0]!.reject(lost());
+          await settled();
+          await push(2, 'a');
+          expect(shown()).toEqual([]);
+          await show(bridge, stored('b'));
+          requests[1]!.resolve(absent(1));
+          await settled();
+          expect(removals()).toHaveLength(1);
+          await push(3, 'a');
+          expect(shown()).toEqual(['a']);
+        });
+
+        it('leaves the removal of another attachment in place', async () => {
+          const bridge = await start();
+          await removedAfterRetry(bridge);
+          await show(bridge, stored('b'));
+          expect(pendingRemovals()).toEqual(['a']);
+        });
+      });
+
+      it('does not hold back the same file under a new attachment id', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, { ...file('a'), id: 'a2' });
+        requests[2]!.resolve(added('a2', 2));
+        await settled();
+        await push(3, 'a', 'a2');
+        expect(shown()).toEqual(['a2']);
+        expect(sent().slice(2)).toEqual(['addAttachment:a2', 'removeAttachment:a']);
+      });
+
+      it.each([
+        ['the upload never left this device', new Error('[DEVICE_LINK_MEDIA_TRANSFER_FAILED] UPLOAD_CANCELLED')],
+        ['the link never opened', new Error('[DEVICE_LINK_TIMEOUT] no link-accept within 15000ms after first socket write')],
+      ])('does not keep the removal when %s', async (_name, error) => {
+        const bridge = await start();
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[0]!.reject(error);
+        requests[1]!.resolve(absent(1));
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+      });
+
+      it.each(['sent', 'another account', 'cleared on the other device'])('forgets the late upload once the draft is %s', async (change) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        if (change === 'sent') void bridge.pushClear(key, 'sent');
+        else if (change === 'another account') {
+          ownerId = 'user-2';
+          bridge.resetOwnerState();
+        } else {
+          remotePushCb!({
+            deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+            payload: { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, op: 'clear', draft: null, revision: 2, updatedAt: 2, clearedAt: 2 },
+          });
+        }
+        await settled();
+        await show(bridge);
+        expect(removals()).toHaveLength(1);
+        expect(pendingRemovals()).toEqual([]);
+      });
+    });
+
     it('does not ask for a removal when the draft was sent', async () => {
       const bridge = await start();
       await show(bridge, file('a'));
