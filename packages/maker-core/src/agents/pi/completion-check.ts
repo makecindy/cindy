@@ -65,8 +65,10 @@ export function installCompletionCheck(pi: CheckApi, enabled: (preamble?: string
   function requestedCommand(input: string) {
     if (typeof input !== 'string' || !/\x60/.test(input)) return;
     const text = input.trim();
-    if (text.length > 1024 || /[\r\n<>]|^(?:\/|["'“])|不|无需|别|禁止|如果|可选|如何|怎么|示例|我来|\b(?:not|never|no|skip|avoid|without|if|unless|optional|example|how to|i will)\b|n['’]t\b/i.test(text)) return;
-    return /^[^\x60]*(?:\brun\b|执行|运行|跑一下)\s*\x60([^\x60]+)\x60[.。!！]?$/i.exec(text)?.[1];
+    if (text.length > 1024 || /[\r\n<>]/.test(text)) return;
+    const match = /^([^\x60]*(?:\brun\b|执行|运行|跑一下)\s*)\x60([^\x60]+)\x60[.。!！]?$/i.exec(text);
+    if (!match || /^(?:\/|["'“])|不|无需|别|禁止|如果|可选|如何|怎么|示例|我来|\b(?:not|never|no|skip|avoid|without|if|unless|optional|example|how to|i will)\b|n['’]t\b/i.test(match[1]!)) return;
+    return match[2];
   }
 
   pi.on('input', (event, ctx) => {
@@ -131,7 +133,9 @@ export function installCompletionCheck(pi: CheckApi, enabled: (preamble?: string
     const last = event.context.contextMessages?.at(-1);
     if (last?.role !== 'assistant' || last.stopReason !== 'stop' || !Array.isArray(last.content)) return;
     const text = last.content.filter(part => part?.type === 'text').map(part => part.text).join('\n').trim();
-    if (!claim.test(text) || caveat.test(text.replace(allClear, '')) || text.includes('?') || text.includes('？')) return;
+    const quote = String.fromCharCode(96);
+    const prose = text.replaceAll(quote + turn.command + quote, '');
+    if (!claim.test(text) || caveat.test(prose.replace(allClear, '')) || text.includes('?') || text.includes('？')) return;
     turn.ticket = newId();
     return {
       entries: [{ type: 'custom_message', customType: marker, content: '[Verification checkpoint]',

@@ -95,6 +95,27 @@ describe('Pi completion check', () => {
     }
   });
 
+  it.each(['cargo test --no-fail-fast', 'pnpm test:example', 'node --test test/skip.js'])(
+    'treats %s as a command literal, while respecting negation outside it', script => {
+      const literal = '`' + script + '`';
+      const input = 'Fix the cart and run ' + literal + '.';
+      const missing = fixture(input);
+      missing.write();
+      expect(missing.settle('Done.')).toMatchObject({ continue: true });
+      const failed = fixture(input);
+      failed.write();
+      failed.start('bash', 'test', { args: { command: script } });
+      failed.finish('bash', 'test', 1);
+      expect(failed.settle('Done. Ran ' + literal + '.')).toMatchObject({ continue: true });
+      const declined = fixture('Do not run ' + literal + '.');
+      declined.write();
+      expect(declined.settle('Done.')).toBeUndefined();
+      const disclosed = fixture(input);
+      disclosed.write();
+      expect(disclosed.settle('Done. ' + literal + ' failed.')).toBeUndefined();
+    },
+  );
+
   it('uses the last structured attempt and accepts a passing retry', () => {
     const failed = fixture();
     failed.write();
