@@ -12,6 +12,7 @@ import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
+import { chatMessageRoute } from '@/lib/deepLink';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
@@ -932,10 +933,7 @@ function MainLayoutContent() {
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => {
       if (payload.type === 'chat-message') {
-        const search = new URLSearchParams({ messageId: payload.messageId });
-        if (payload.threadRootId) search.set('threadRootId', payload.threadRootId);
-        if (payload.conversationKind === 'direct') search.set('conversationKind', 'direct');
-        navigate(`/bots/groups/${encodeURIComponent(payload.groupId)}?${search}`);
+        navigate(chatMessageRoute(payload));
         return;
       }
       if (payload.type === 'chat-invite') {

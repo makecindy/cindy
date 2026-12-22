@@ -8,6 +8,18 @@ import {
 const URL_PREFIX = DEEP_LINK_URL_PREFIX;
 const SESSION_PREFIX = `${URL_PREFIX}session/`;
 
+export function chatMessageRoute(target: {
+  groupId: string;
+  messageId: string;
+  threadRootId?: string;
+  conversationKind?: 'direct';
+}): string {
+  const search = new URLSearchParams({ messageId: target.messageId });
+  if (target.threadRootId) search.set('threadRootId', target.threadRootId);
+  if (target.conversationKind === 'direct') search.set('conversationKind', 'direct');
+  return `/bots/groups/${encodeURIComponent(target.groupId)}?${search}`;
+}
+
 export interface SessionDeepLinkOptions {
   deviceId?: string | null;
 }

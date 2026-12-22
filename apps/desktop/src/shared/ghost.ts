@@ -1,4 +1,5 @@
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
+import { parsePluginChatMessageLink } from './pluginChatMessageLink.js';
 import type { DecisionModelExecution } from './decisionModels.js';
 export {
   GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION,
@@ -6696,7 +6697,7 @@ export function isGhostCardLinkAllowed(url: string): boolean {
     const c = url.charCodeAt(i);
     if (c <= 32 || c === 127) return false;
   }
-  if (ghostCardSessionLinkId(url)) return true;
+  if (ghostCardSessionLinkId(url) || parsePluginChatMessageLink(url)) return true;
   if (!/^https?:\/\//i.test(url)) return false;
   try {
     const parsed = new URL(url);

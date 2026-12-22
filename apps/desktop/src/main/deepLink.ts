@@ -450,7 +450,11 @@ export function openMainWindowSession(
 }
 
 export function openMainWindowChatMessage(groupId: string, messageId: string, threadRootId?: string, conversationKind?: 'direct'): void {
-  dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) });
+  dispatchDeepLink({
+    type: 'chat-message', groupId, messageId,
+    ...(conversationKind ? { conversationKind } : {}),
+    ...(threadRootId ? { threadRootId } : {}),
+  }, true, captureDataOwnerBroadcastScope());
 }
 
 export function sendMainWindowMessage(channel: string, payload: unknown): boolean {
@@ -469,6 +473,7 @@ export function sendMainWindowMessage(channel: string, payload: unknown): boolea
 }
 
 function safeDeepLinkLog(payload: DeepLinkPayload) {
+  if (payload.type === 'chat-message') return { type: payload.type };
   if (payload.type === 'ask') {
     return {
       type: 'ask',
