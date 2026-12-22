@@ -132,6 +132,7 @@ import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.
 import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
 import { assembleTaskCopySource } from '../../assembly/task-copy.js';
 import type { TaskArrival } from './taskArrivalCore.js';
+import type { TaskBindingOwners } from './taskBindingsCore.js';
 import type { TaskTurns } from './taskWaitingCore.js';
 import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
 import { taskCopyWindowFailure } from './taskCopyWindowCore.js';
@@ -983,6 +984,7 @@ export interface BatchTwoPorts {
   taskVersion?(): string | undefined;
   drainTaskHistories?(): Promise<void>;
   taskArrival?: TaskArrival;
+  taskBindings?(): TaskBindingOwners | null | undefined;
   taskTurns?: TaskTurns;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];

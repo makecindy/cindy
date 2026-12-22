@@ -68,6 +68,9 @@ overrides:
   ws@^8.0.0: ^8.23.0
   browserslist: ^4.28.7
   image-size: ^2.0.3
+  parse5@<8.1.1: ^8.1.1
+  http-cache-semantics@^4.0.0: ^4.3.0
+  plist@^3.0.0: 5.0.1
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
