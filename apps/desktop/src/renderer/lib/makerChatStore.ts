@@ -3103,6 +3103,7 @@ interface LocalHistoryClear {
   boundary: number;
   deferredPatch?: string;
   received: Set<string>;
+  finishedTaskKeys?: Set<string>;
   owner: DataOwnerGeneration;
 }
 
@@ -3112,6 +3113,27 @@ function currentLocalHistoryClear(sessionId: string): LocalHistoryClear | undefi
   const clear = localHistoryClears.get(sessionId);
   return clear && isDataOwnerGenerationCurrent(clear.owner) && !getStickySessionDeviceId(sessionId)
     ? clear : undefined;
+}
+
+const MAX_CLEARED_TASK_KEYS = 512;
+
+function rememberFinishedTask(keys: Set<string>, key: string): void {
+  keys.delete(key);
+  keys.add(key);
+  if (keys.size > MAX_CLEARED_TASK_KEYS) keys.delete(keys.values().next().value!);
+}
+
+function appliedClearBoundary(sessionId: string): number | undefined {
+  const clear = currentLocalHistoryClear(sessionId);
+  return clear && !clear.pending ? clear.boundary : undefined;
+}
+
+function dropEndedClearedTasks(sessionId: string, state: SessionChatState): SessionChatState {
+  const boundary = appliedClearBoundary(sessionId);
+  if (boundary === undefined || !state.taskUpdates) return state;
+  const kept = [...state.taskUpdates].filter(([, task]) =>
+    task.status === 'running' || Date.parse(task.createdAt ?? '') > boundary);
+  return kept.length === state.taskUpdates.size ? state : { ...state, taskUpdates: new Map(kept) };
 }
 
 function visibleHistoryRows(sessionId: string, rows: Message[]): Message[] {
@@ -3130,11 +3152,15 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   }
   if (current && boundary <= current.boundary) return;
 
+  const afterClear = (row: { createdAt?: string }) => Date.parse(row.createdAt ?? '') > boundary;
+  const keepsTask = (task: AgentTaskUpdate) => task.status === 'running' || afterClear(task);
+  const finishedTaskKeys = new Set(current?.finishedTaskKeys);
+  for (const [key, task] of sessions.get(sessionId)?.taskUpdates ?? [])
+    if (!keepsTask(task) && isFinishedAgentTask(task)) rememberFinishedTask(finishedTaskKeys, key);
   localHistoryClears.set(sessionId, {
-    pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(),
+    pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(), finishedTaskKeys,
   });
   noteRendererClearBoundary(sessionId, clearedAt);
-  const afterClear = (row: ChatMessage) => Date.parse(row.createdAt ?? '') > boundary;
   const cards = windowSystemCards.get(sessionId);
   if (cards) {
     for (const [id, card] of cards) if (!afterClear(card)) cards.delete(id);
@@ -3147,6 +3173,7 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   setState(sessionId, state => ({
     ...state,
     messages: state.messages.filter(afterClear),
+    taskUpdates: new Map([...(state.taskUpdates ?? [])].filter(([, task]) => keepsTask(task))),
     historyWindowIslands: EMPTY_WINDOW_ISLANDS,
     isLoadingMore: false,
     hasMoreMessages: false,
@@ -5933,6 +5960,10 @@ function isWakeAgentTask(task: AgentTaskUpdate): boolean {
   );
 }
 
+function isFinishedAgentTask(task: AgentTaskUpdate): boolean {
+  return task.status === 'completed' || task.status === 'failed';
+}
+
 function hasRunningWakeTask(state: SessionChatState): boolean {
   const tasks = state.taskUpdates;
   if (!tasks || tasks.size === 0) return false;
@@ -6456,6 +6487,12 @@ export function handleStreamEvent(
       const existing = [...keys]
         .map((key) => nextMap.get(key))
         .find((value): value is AgentTaskUpdate => Boolean(value));
+      const clear = currentLocalHistoryClear(event.sessionId);
+      const clearBoundary = appliedClearBoundary(event.sessionId);
+      if (!existing && update.status !== 'running' && (update.createdAt
+        ? clearBoundary !== undefined && Date.parse(update.createdAt) <= clearBoundary
+        : [...keys].some((key) => clear?.finishedTaskKeys?.has(key))))
+        return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
       const now = new Date().toISOString();
       const timedUpdate: AgentTaskUpdate = {
         ...update,
@@ -6467,13 +6504,23 @@ export function handleStreamEvent(
         merged = mergeAgentTaskUpdate(nextMap.get(key), merged ?? timedUpdate);
       }
       if (!merged) merged = timedUpdate;
+      if (clearBoundary !== undefined && Date.parse(merged.createdAt ?? '') <= clearBoundary &&
+          Date.parse(update.createdAt ?? '') > clearBoundary)
+        merged = { ...merged, createdAt: update.createdAt };
       for (const key of keys) nextMap.set(key, merged);
-      const wasAlreadyTerminal =
-        existing?.status === 'completed' || existing?.status === 'failed';
+      if (clear && clearBoundary !== undefined && isFinishedAgentTask(merged) &&
+          Date.parse(merged.createdAt ?? '') <= clearBoundary) {
+        clear.finishedTaskKeys ??= new Set();
+        for (const key of keys) {
+          nextMap.delete(key);
+          rememberFinishedTask(clear.finishedTaskKeys, key);
+        }
+      }
+      const wasAlreadyTerminal = existing !== undefined && isFinishedAgentTask(existing);
       const wakesAfterTerminal =
         !wasAlreadyTerminal &&
         !state.turnStoppedByUser &&
-        (merged.status === 'completed' || merged.status === 'failed') &&
+        isFinishedAgentTask(merged) &&
         isWakeAgentTask(merged);
       const nextWake = state.pendingTaskWake + (wakesAfterTerminal ? 1 : 0);
       const mainTurnDoneNotCrossed =
@@ -8775,11 +8822,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (!isCurrentLiveIngress(ingress)) return;
     const payload = raw as { sessionId?: string; status?: string } | null;
     if (payload?.sessionId) getRemoteHistoryView(payload.sessionId)?.invalidate();
-    if (!payload?.sessionId || payload.status !== 'closed') return;
-    bumpInteractionReconcileEpoch(payload.sessionId);
-    supersedeInputProjectionRequests(payload.sessionId, { supersedeOperations: true });
-    flushPendingTextDelta(payload.sessionId);
-    setState(payload.sessionId, forceFinalizeOnSessionClosed);
+    const sessionId = payload?.sessionId;
+    if (!sessionId || payload.status !== 'closed') return;
+    bumpInteractionReconcileEpoch(sessionId);
+    supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
+    flushPendingTextDelta(sessionId);
+    setState(sessionId, state => dropEndedClearedTasks(sessionId, forceFinalizeOnSessionClosed(state)));
   };
   bindIpc(
     window.electronAPI.maker.onStatusChanged,

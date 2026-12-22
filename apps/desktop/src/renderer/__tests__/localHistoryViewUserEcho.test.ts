@@ -74,6 +74,7 @@ const rowsBySession = new Map<string, Message[]>();
 let onPatchedCb: Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0] | null = null;
 let onCreatedCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onEventCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
+let onStatusCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onProjectionCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 const enqueue = vi.fn(async (sessionId: string, _item: AgentInputQueuedMessage) => emptyProjection(sessionId));
 const steer = vi.fn(async (_sessionId: string, _item: AgentInputQueuedMessage) => true);
@@ -106,7 +107,10 @@ function installElectronApi(): void {
           onEventCb = cb;
           return () => { onEventCb = null; };
         },
-        onStatusChanged: fanOut(),
+        onStatusChanged: (cb: NonNullable<typeof onStatusCb>) => {
+          onStatusCb = cb;
+          return () => { onStatusCb = null; };
+        },
         onInputProjection: (cb: (data: unknown, ownerStamp?: unknown) => void) => {
           onProjectionCb = cb;
           return () => { onProjectionCb = null; };
@@ -268,6 +272,220 @@ describe('local history during clear', () => {
       makerChatStore.purgeSession(s);
       makerChatStore.purgeSession(other);
     }
+  });
+
+  it.each(['before', 'after'])('drops only the cleared tasks when another window clears %s the next task starts', async order => {
+    const s = sid();
+    await openSession(s);
+    const task = (taskId: string, createdAt: string) => makerChatStore.__applyStreamEventForTest(s, {
+      sessionId: s, type: 'agent_task_update', source: 'codex',
+      data: { provider: 'codex', taskId, parentToolUseId: `tool-${taskId}`, status: 'completed', title: taskId, createdAt, updatedAt: createdAt },
+    });
+    const listed = () => {
+      const { messages, taskUpdates } = makerChatStore.getSnapshot(s);
+      return listSessionTasks({ messages: messages as unknown as Message[], taskUpdates, isSessionStreaming: true })
+        .completed.map(row => row.taskId);
+    };
+    const next = () => task('new-task', '2026-09-28T00:00:01.001Z');
+    try {
+      task('old-task', '2026-09-28T00:00:00.500Z');
+      task('edge-task', clearedAt);
+      if (order === 'after') next();
+      expect(listed()).toContain('old-task');
+      rowsBySession.set(s, [afterClear(s)]);
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt } }, OWNER_STAMP);
+      await flush();
+      if (order === 'before') next();
+      expect(listed()).toEqual(['new-task']);
+      expect(renderedClientIds(s)).toEqual(['new']);
+    } finally {
+      makerChatStore.purgeSession(s);
+    }
+  });
+
+  describe('agent tasks from before another window cleared', () => {
+    const agentTask = (s: string, status: string) => makerChatStore.__applyStreamEventForTest(s, {
+      sessionId: s, type: 'agent_task_update', source: 'claude-code',
+      data: { provider: 'claude-code', taskId: 'agent', parentToolUseId: 'tool-agent', taskType: 'local_agent', status, title: 'agent',
+        ...(status === 'running' ? { createdAt: '2026-09-28T00:00:00.500Z' } : {}) },
+    });
+    const mainTurn = (s: string, isRunning: boolean) => onEventCb?.({ sessionId: s, event: {
+      type: 'status', source: 'claude-code',
+      data: { isRunning, status: isRunning ? 'Working' : 'Done', startedAt: isRunning ? Date.parse(clearedAt) : null },
+    } }, OWNER_STAMP);
+    const clearElsewhere = (s: string) => onPatchedCb?.({ sessionId: s, patch: { clearedAt } }, OWNER_STAMP);
+    const activity = (s: string) => {
+      const { messages, taskUpdates } = makerChatStore.getSnapshot(s);
+      const { running } = listSessionTasks({ messages: messages as unknown as Message[], taskUpdates, isSessionStreaming: false });
+      return { running: running.map(row => row.taskId), busy: makerChatStore.hasBackgroundAgentWork(s),
+        wakes: makerChatStore.capturePendingWakeBridge(s).count };
+    };
+
+    it.each([true, false])('keeps a running task active until it really ends (main turn running: %s)', async isRunning => {
+      const s = sid();
+      await openSession(s);
+      try {
+        mainTurn(s, isRunning);
+        agentTask(s, 'running');
+        clearElsewhere(s);
+        expect(activity(s)).toEqual({ running: ['agent'], busy: true, wakes: 0 });
+        agentTask(s, 'completed');
+        agentTask(s, 'completed');
+        expect(activity(s)).toEqual({ running: [], busy: true, wakes: 1 });
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it('settles a kept task when its runtime closes', async () => {
+      const s = sid();
+      await openSession(s);
+      try {
+        agentTask(s, 'running');
+        clearElsewhere(s);
+        expect(activity(s).busy).toBe(true);
+        onStatusCb?.({ sessionId: s, status: 'closed' }, OWNER_STAMP);
+        expect(activity(s)).toEqual({ running: [], busy: false, wakes: 0 });
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it.each(['completed', 'failed'])('does not wait again for a repeated %s receipt but still tracks a real rerun', async status => {
+      const s = sid();
+      await openSession(s);
+      try {
+        agentTask(s, 'running');
+        agentTask(s, status);
+        mainTurn(s, true);
+        mainTurn(s, false);
+        expect(activity(s)).toEqual({ running: [], busy: false, wakes: 0 });
+        clearElsewhere(s);
+        agentTask(s, status);
+        expect(activity(s)).toEqual({ running: [], busy: false, wakes: 0 });
+        agentTask(s, 'running');
+        expect(activity(s)).toEqual({ running: ['agent'], busy: true, wakes: 0 });
+        agentTask(s, status);
+        expect(activity(s)).toEqual({ running: [], busy: true, wakes: 1 });
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+  });
+
+  describe('agent tasks across clears while the runtime stays open', () => {
+    const at = (offset: number) => new Date(Date.parse(clearedAt) + offset).toISOString();
+    const report = (s: string, taskId: string, status: string, data: Record<string, unknown> = {}) => onEventCb?.({ sessionId: s, event: {
+      type: 'agent_task_update', source: data.provider ?? 'claude-code',
+      data: { provider: 'claude-code', taskId, parentToolUseId: `tool-${taskId}`, status, title: taskId, ...data },
+    } }, OWNER_STAMP);
+    const start = (s: string, taskId: string, offset: number) => report(s, taskId, 'running', { taskType: 'local_agent', createdAt: at(offset) });
+    const wakeTurn = (s: string) => {
+      for (const isRunning of [true, false]) onEventCb?.({ sessionId: s, event: { type: 'status', source: 'claude-code',
+        data: { isRunning, status: isRunning ? 'Working' : 'Done', startedAt: isRunning ? Date.parse(clearedAt) : null } } }, OWNER_STAMP);
+    };
+    const clearAt = (s: string, offset: number) => onPatchedCb?.({ sessionId: s, patch: { clearedAt: at(offset) } }, OWNER_STAMP);
+    const state = (s: string) => {
+      const { messages, taskUpdates } = makerChatStore.getSnapshot(s);
+      const { running, completed } = listSessionTasks({ messages: messages as unknown as Message[], taskUpdates, isSessionStreaming: true });
+      return { rows: [...running, ...completed].map(row => `${row.taskId}:${row.status}`).sort(),
+        busy: makerChatStore.hasBackgroundAgentWork(s), wakes: makerChatStore.capturePendingWakeBridge(s).count };
+    };
+    const quiet = { rows: [], busy: false, wakes: 0 };
+
+    it.each([
+      ['before the first clear', {}], ['before the first clear', { taskType: 'local_agent' }],
+      ['between the clears', {}], ['between the clears', { taskType: 'local_agent' }],
+    ])('ignores a receipt repeated after a second clear for a task finished %s (%o)', async (when, receipt) => {
+      const s = sid();
+      await openSession(s);
+      try {
+        start(s, 'old', -500);
+        if (when === 'before the first clear') { report(s, 'old', 'completed'); wakeTurn(s); }
+        clearAt(s, 0);
+        if (when === 'between the clears') { report(s, 'old', 'completed'); expect(state(s).wakes).toBe(1); wakeTurn(s); }
+        clearAt(s, 100);
+        expect(state(s)).toEqual(quiet);
+        report(s, 'old', 'completed', receipt);
+        expect(state(s)).toEqual(quiet);
+        start(s, 'old', 200);
+        expect(state(s)).toEqual({ rows: ['old:running'], busy: true, wakes: 0 });
+        report(s, 'old', 'completed');
+        expect(state(s)).toEqual({ rows: ['old:completed'], busy: true, wakes: 1 });
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it.each(['completed', 'closed'])('removes a kept task once it has %s without touching new tasks', async end => {
+      const s = sid();
+      await openSession(s);
+      try {
+        start(s, 'old', -500);
+        clearAt(s, 0);
+        start(s, 'new-live', 1);
+        start(s, 'new-done', 2);
+        report(s, 'new-done', 'completed');
+        wakeTurn(s);
+        expect(state(s).rows).toEqual(['new-done:completed', 'new-live:running', 'old:running']);
+        if (end === 'completed') {
+          report(s, 'old', 'completed');
+          expect(state(s)).toEqual({ rows: ['new-done:completed', 'new-live:running'], busy: true, wakes: 1 });
+        } else {
+          onStatusCb?.({ sessionId: s, status: 'closed' }, OWNER_STAMP);
+          expect(state(s)).toEqual({ rows: ['new-done:completed', 'new-live:stopped'], busy: false, wakes: 0 });
+        }
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it.each(['stopped', 'running'])('keeps the result of an old Pi task resumed after the clear while listed as %s', async listed => {
+      const s = sid();
+      await openSession(s);
+      const run = (status: string, offset: number) =>
+        report(s, 'pi-task', status, { provider: 'pi', parentToolUseId: 'pi-task', taskType: 'pi_subagent', createdAt: at(offset) });
+      try {
+        run('running', -500);
+        clearAt(s, 0);
+        run(listed, -500);
+        run('running', 300);
+        expect(state(s).rows).toEqual(['pi-task:running']);
+        run('completed', 300);
+        expect(state(s).rows).toEqual(['pi-task:completed']);
+        onStatusCb?.({ sessionId: s, status: 'closed' }, OWNER_STAMP);
+        expect(state(s).rows).toEqual(['pi-task:completed']);
+        clearAt(s, 400);
+        run('completed', 300);
+        expect(state(s)).toEqual(quiet);
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it.each(['another', 'this'])('shows only live or new Pi runs when old ones are reported after %s window cleared', async window => {
+      const s = sid();
+      await openSession(s);
+      const run = (taskId: string, status: string, offset: number) =>
+        report(s, taskId, status, { provider: 'pi', parentToolUseId: taskId, taskType: 'pi_subagent', createdAt: at(offset) });
+      try {
+        run('done', 'completed', -500);
+        if (window === 'another') clearAt(s, 0);
+        else { vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(clearedAt) }); await makerChatStore.clearSession(s); await flush(); }
+        run('done', 'completed', -500);
+        run('unseen', 'failed', -400);
+        run('live', 'running', -300);
+        expect(state(s).rows).toEqual(['live:running']);
+        run('live', 'completed', -300);
+        run('live', 'completed', -300);
+        expect(state(s).rows).toEqual([]);
+        run('done', 'completed', 500);
+        expect(state(s).rows).toEqual(['done:completed']);
+      } finally {
+        vi.useRealTimers();
+        makerChatStore.purgeSession(s);
+      }
+    });
   });
 
   it.each(['active', 'background'])('discards a page started before another window cleared (%s)', async mode => {
