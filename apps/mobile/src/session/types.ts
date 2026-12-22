@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import type { MobileSessionAgentSwitchIntent } from '@cindy/maker-shared/device-link-contract';
 import type { AgentInputReference, AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
@@ -59,6 +60,7 @@ export interface RemoteSession {
   activeTurnStartedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   status: RemoteSessionStatus;
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;
@@ -220,6 +222,7 @@ export interface RemoteSerializedAttachment {
 export interface QueuedRemoteMessage {
   waitingForRemoteAccount?: true;
   durableDelivery?: true;
+  held?: true;
   clientId: string;
   text: string;
   persistedContent: string;
@@ -276,6 +279,7 @@ export interface QueueProjectionSource {
 }
 
 export interface InputProjection {
+  clearBoundary?: { deviceId: string; value: number | null };
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
@@ -284,12 +288,14 @@ export interface InputProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: boolean;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
   queueAbortPending: boolean;
   error: string | null;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   errorInstanceId?: string | null;
   errorPersistId?: string | null;
   reconnectHandoff?: 'disabled' | 'exhausted';

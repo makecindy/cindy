@@ -1,3 +1,4 @@
+import type { ProjectPlacement } from './existingProjectCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -11,6 +12,7 @@ import type { RestoredBindings, TaskMoveBindingsBundle } from './moveBindingsBun
 
 export interface IncomingMigration {
   kind: 'incoming';
+  receiverDeviceId?: string;
   id: string;
   sessionId: string;
   sourceDeviceId: string;
@@ -18,10 +20,23 @@ export interface IncomingMigration {
   stage: 'receiving' | 'active' | 'cancelled';
   receiveFailed?: true;
   commitPending?: boolean;
+  copyProof?: {
+    digest: string;
+    messageId: string;
+    directory: string;
+    provider: string;
+    dividerId?: string;
+    autoContinue?: true;
+    prompt?: string;
+    accepting?: string;
+    images?: import('./taskImageCore.js').TaskImageProof;
+    repository?: import('./copyReceiptCore.js').RepositoryProof;
+  };
   commitWriter?: { pid: number; nonce: string };
   workingDir: string;
   workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string; sourceWorkingDir?: string }>;
   retainedWorkingDirs?: string[];
+  selectedProject?: ProjectPlacement;
   newProject?: true;
   move?: IncomingMove;
 }
@@ -39,7 +54,7 @@ export interface IncomingMove {
 export type MigrationRecord = (MigrationHandoff & { kind: 'outgoing' }) | IncomingMigration;
 const validId = (value: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 
-export function migrationScope() {
+export function migrationScope({ repair = true }: { repair?: boolean } = {}) {
   const owner = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath('task-copies');
   const assertCurrent = () => {
@@ -52,7 +67,7 @@ export function migrationScope() {
   };
   const readRecord = (sessionId: string, incoming = false): MigrationRecord | null => {
     assertCurrent();
-    const raw = readAtomicFileSync(file(sessionId, incoming));
+    const raw = readAtomicFileSync(file(sessionId, incoming), { repair });
     if (!raw) return null;
     const record = JSON.parse(raw) as MigrationRecord;
     if (
@@ -98,10 +113,10 @@ export function migrationScope() {
     assertCurrent,
     read,
     readIncoming,
-    save(record: MigrationRecord) {
+    save(record: MigrationRecord, beforeWrite?: () => void) {
       assertCurrent();
       const target = file(record.sessionId, record.kind === 'incoming');
-      atomicWriteFileSync(target, JSON.stringify(record));
+      atomicWriteFileSync(target, JSON.stringify(record), { beforeWrite });
       const sync = (name: string, flags = 'r') => {
         const fd = fs.openSync(name, flags);
         try {

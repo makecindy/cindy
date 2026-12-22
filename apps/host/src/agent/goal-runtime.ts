@@ -35,7 +35,10 @@ export function createHostGoalDefaults(profileDir: string, log: GoalControllerDe
     log,
     label: 'goal',
   });
-  return () => store.read();
+  return () => {
+    store.invalidateIfChanged();
+    return store.read();
+  };
 }
 
 type Dispatch = Parameters<NonNullable<GoalControllerDeps['withGoalTurn']>>[2];
@@ -54,6 +57,7 @@ interface GoalInput {
 export function createHostGoalRuntime(deps: {
   input: GoalInput;
   admission?: SessionControlAdmission;
+  assertStandaloneWrite?(): void;
   getOwner(): CurrentDbClientSnapshot | null;
   ownerStamp(): HostIpcOwnerStamp;
   isReady(): boolean;
@@ -83,6 +87,7 @@ export function createHostGoalRuntime(deps: {
     let retired = false;
     const assertWrite = () => {
       assertLease?.();
+      deps.assertStandaloneWrite?.();
       if (retired || deps.getOwner() !== owner || !deps.isReady() ||
           !matchesHostIpcOwnerStamp(stamp, deps.ownerStamp())) {
         throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
@@ -185,7 +190,7 @@ export function createHostGoalRuntime(deps: {
 
   return {
     controls(ingress: HostIpcOwnerStamp) {
-      if (!deps.admission) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
+      if (!deps.admission && !deps.assertStandaloneWrite) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
       const scope = scopeFor(ingress);
       scope.assertWrite();
       return createSessionGoalControls(async () => {

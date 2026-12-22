@@ -33,6 +33,7 @@ import {
   fetchCodexWebUsageSnapshot,
 } from '../usage/codexWebUsage.js';
 import { app } from 'electron';
+import { onQuit } from '../lifecycle.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { requireAppCapability } from '../appCapabilities.js';
 import { emptyUsageHistoryPayload, readUsageHistory } from '../usage/usageHistory.js';
@@ -45,6 +46,7 @@ import {
   writePeerUsageCacheFile,
 } from '../usage/peerUsageSync.js';
 import { getAllSpendDays, localDayKey } from '../localDb/dailySpend.js';
+import { currentProviderYears } from '../usage/providerPartyUsageStore.js';
 import { getModelUsageSince } from '../localDb/dailyModelUsage.js';
 import { getSessionUsageSince } from '../localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../localDb/ipc/botRemoteSessionAccess.js';
@@ -480,7 +482,13 @@ export function registerMakerUsageIpc(maker: Maker): void {
     checkEnabled();
   };
   const stopResume = onPowerMonitorEvent('resume', onResume);
-  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); stopResume(); flushSubscriptionCapacityStore(); });
+  onQuit('maker-usage', () => {
+    clearInterval(timer);
+    unobserve();
+    unobservePool();
+    stopResume();
+    flushSubscriptionCapacityStore();
+  });
   checkEnabled();
 
   const usageTaskDeltaCache = createUsageTaskDeltaCache();
@@ -534,6 +542,7 @@ export function registerMakerUsageIpc(maker: Maker): void {
         {
           getAllSpendDays,
           getModelUsageSince,
+          getProviderYears: currentProviderYears,
           getSessionUsageSince,
           remoteVisibleTaskIds: async (ids) => {
             const access = await readRemoteBotSessionAccessBatch(ids, 'session');

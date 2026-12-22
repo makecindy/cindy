@@ -267,8 +267,6 @@ export function botGroupMemberBaseName(member: NamedMember): string {
 
 export function botGroupMemberDisplayName(member: NamedMember): string {
   if (member.actorKind === 'human') return chatGroupHumanDisplayName(member);
-  const suffix = ownerSuffix(member);
-  if (suffix && member.isOwned === false) return `${botGroupMemberBaseName(member)}${suffix}`;
   return member.name.trim();
 }
 

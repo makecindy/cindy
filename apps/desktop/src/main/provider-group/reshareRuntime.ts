@@ -1,3 +1,5 @@
+import { desktopProvidersPaused, requireProviderIdle } from './writeBarrierCore.js';
+import { withDesktopSubscriptionWriter } from '../subscription-accounts/quotaWriterCore.js';
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps } from '@cindy/device-link';
 
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -42,6 +44,7 @@ function reshareForActiveOwner(): ProviderGroupReshare {
     return reply.result;
   };
   const reshare = createProviderGroupReshare({
+    withWriter: withDesktopSubscriptionWriter,
     listGroups: () => (isCurrent() ? listProviderGroups() : {}),
     ownedShares: () => (isCurrent() ? getProviderShareHostLoadedSnapshot() : null),
     pendingCleanups: () => (isCurrent() ? listProviderGroupReshareCleanups() : {}),
@@ -82,13 +85,24 @@ export const providerGroupReshare = {
   allows: (agentDeviceId: string, reshareKey: string | undefined) => reshareForActiveOwner().allows(agentDeviceId, reshareKey),
   needsUpdate: (agentDeviceId: string) => reshareForActiveOwner().needsUpdate(agentDeviceId),
   summary: (providerId: string, agentDeviceId: string) => reshareForActiveOwner().summary(providerId, agentDeviceId),
-  kick: (reason: string) => reshareForActiveOwner().kick(reason),
-  refreshIfStale: () => reshareForActiveOwner().refreshIfStale(),
+  kick: (reason: string) => { if (!desktopProvidersPaused()) reshareForActiveOwner().kick(reason); },
+  refreshIfStale: () => { if (!desktopProvidersPaused()) reshareForActiveOwner().refreshIfStale(); },
   noteDenied: (agentDeviceId: string, reshareKey: string) => reshareForActiveOwner().noteDenied(agentDeviceId, reshareKey),
 };
 
 let registered = false;
 let pruning: Promise<void> | null = null;
+
+requireProviderIdle('reshare', () => {
+  if (pruning) throw new Error('[PRECONDITION_FAILED] Reshare pruning is still running');
+}, () => {
+  const previous = current;
+  previous?.reshare.stop();
+  current = null;
+  return () => {
+    if (previous?.owner === activeOwnerScopeKey()) providerGroupReshare.kick('resume');
+  };
+});
 
 function groupChanged(providerId: string): void {
   broadcastChanged(providerId);
@@ -96,28 +110,28 @@ function groupChanged(providerId: string): void {
 }
 
 function pruneSoon(): void {
-  if (pruning) return;
-  pruning = pruneRemovedShareMembers({
+  if (pruning || desktopProvidersPaused()) return;
+  pruning = withDesktopSubscriptionWriter(() => pruneRemovedShareMembers({
     confirmedShareIds: getConfirmedReceivedShareIds,
     listGroups: listProviderGroups,
     writeGroup: writeProviderGroup,
     pruneBindings: pruneProviderGroupBindings,
     ownerKey: activeOwnerScopeKey,
     changed: groupChanged,
-  }).then((removed) => {
+  })).then((removed) => {
     if (removed.length > 0) {
       log.info('provider group: removed computers whose share is gone', { count: removed.length });
       providerGroupReshare.kick('share-removed');
     }
   }).catch((error: unknown) => {
     log.warn('provider group: removing gone shares failed', { error: error instanceof Error ? error.message : String(error) });
-  }).then(() => recordShareHosts({
+  }).then(() => withDesktopSubscriptionWriter(() => recordShareHosts({
     shareHosts: () => new Map(getReceivedShares().map((share) => [share.shareId, share.hostDeviceId])),
     listGroups: listProviderGroups,
     updateGroup: updateProviderGroup,
     ownerKey: activeOwnerScopeKey,
     changed: groupChanged,
-  })).then((updated) => {
+  }))).then((updated) => {
     if (updated.length > 0) log.info('provider group: recorded the computers of shared-in members', { count: updated.length });
   }).catch((error: unknown) => {
     log.warn('provider group: recording shared-in computers failed', { error: error instanceof Error ? error.message : String(error) });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -48,6 +49,10 @@ async function checkRelease(region, release) {
   try {
     assert.equal(JSON.parse(fs.readFileSync(path.join(release, 'release.json'), 'utf8')).region, region, 'release.json region');
     assert.deepEqual(readWebRegions(path.join(release, 'resources', 'web')), [region], 'packaged renderer region');
+
+    const hostRequire = createRequire(path.join(release, 'bin', 'host.mjs'));
+    assert.ok(fs.existsSync(path.join(release, 'node_modules', 'discord.js', 'package.json')), 'packaged Discord SDK');
+    assert.equal(typeof hostRequire('discord.js').Client, 'function');
 
     const refused = await run(release, ['serve'], { ...env, CINDY_HOST_REGION: other(region) });
     assert.equal(refused.code, 1, `serve with CINDY_HOST_REGION=${other(region)} must fail: ${refused.stderr}`);

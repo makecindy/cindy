@@ -133,6 +133,9 @@
     "releaseToEdit": "Solte para editar",
     "secondsLeft": "Faltam {{seconds}} s",
     "tapToSend": "Quando terminar, toque em “Enviar”",
+    "minimize": "Recolher",
+    "expand": "Expandir",
+    "listeningInComposer": "Ouvindo…",
     "tapLimitReached": "Limite de {{seconds}} s atingido. Toque em “Enviar”",
     "cancel": "Cancelar",
     "edit": "Editar",
@@ -141,7 +144,6 @@
     "preparing": "Preparando o reconhecimento de voz…",
     "accessibilityAction": "Segurar para falar",
     "notice": {
-      "notHeard": "Não entendi. Tente de novo",
       "micDenied": "Permita o acesso ao microfone primeiro",
       "unsupported": "O reconhecimento de voz no dispositivo não está disponível aqui",
       "failed": "Não foi possível começar a ouvir. Segure de novo"

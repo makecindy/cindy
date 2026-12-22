@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { describePermissionAction, permissionTitle } from '@cindy/maker-shared/interaction';
+import {
+  describePermissionAction,
+  hasPluginInstallAlwaysAllowForge,
+  permissionTitle,
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
+} from '@cindy/maker-shared/interaction';
 
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
@@ -24,6 +29,7 @@ import {
 interface PermissionPromptProps {
   permission: PendingPermission;
   companion?: BotChatIdentity | null;
+  allowPersistentGrant?: boolean;
   keyboardShortcutsEnabled?: boolean;
   onRespond: (result: CCAgentPermissionResult) => void;
 }
@@ -59,6 +65,7 @@ export function PermissionPrompt({
   permission,
   onRespond,
   companion,
+  allowPersistentGrant = true,
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PermissionPromptProps) {
   const { t } = useTranslation();
@@ -94,6 +101,11 @@ export function PermissionPrompt({
     : formatToolInput(toolName, input);
   const sessionSuggestions = useMemo(() => filterSessionScopedSuggestions(suggestions), [suggestions]);
   const canAlwaysAllowForSession = !isPluginInstallConsent && sessionSuggestions.length > 0;
+  const canAlwaysAllowForgePlugin =
+    isPluginInstallConsent &&
+    allowPersistentGrant &&
+    (isFirstInstall || !showInstallSummary) &&
+    hasPluginInstallAlwaysAllowForge(suggestions);
   const isSharedProviderCredentialSession = hasProviderShareCredentialSessionApproval(suggestions);
   const sharedProviderTrust =
     !isPluginInstallConsent && permission.sharedProviderTrust && hasProviderShareCredentialTrustShare(suggestions)
@@ -116,6 +128,14 @@ export function PermissionPrompt({
 
   const handleAlwaysAllow = useCallback(() => {
     if (submitting) return;
+    if (canAlwaysAllowForgePlugin) {
+      onRespond({
+        behavior: 'allow',
+        updatedPermissions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        decisionClassification: 'user_permanent',
+      });
+      return;
+    }
     if (!canAlwaysAllowForSession) {
       handleAllowOnce();
       return;
@@ -125,7 +145,7 @@ export function PermissionPrompt({
       updatedPermissions: sessionSuggestions,
       decisionClassification: 'user_permanent',
     });
-  }, [canAlwaysAllowForSession, handleAllowOnce, onRespond, sessionSuggestions, submitting]);
+  }, [canAlwaysAllowForgePlugin, canAlwaysAllowForSession, handleAllowOnce, onRespond, sessionSuggestions, submitting]);
 
   const handleTrustShare = useCallback(() => {
     if (submitting || !sharedProviderTrust) return;
@@ -298,6 +318,33 @@ export function PermissionPrompt({
             Esc
           </Kbd>
         </Button>
+
+        {canAlwaysAllowForgePlugin && (
+          <Tip
+            text={t('newChat.permissionPrompt.alwaysAllowForgePluginHint')}
+            side="top"
+            contentClassName="max-w-[320px] whitespace-pre-line break-all text-left"
+          >
+            <Button
+              pressFeedback={false}
+              variant="secondary"
+              size="lg"
+              onClick={handleAlwaysAllow}
+              disabled={submitting}
+              className={cn(secondaryActionClass, 'min-w-0 max-w-[min(100%,460px)]')}
+            >
+              <span className="min-w-0 truncate">
+                {t('newChat.permissionPrompt.alwaysAllowForgePlugin')}
+              </span>
+              <Kbd className="shrink-0">
+                Ctrl
+              </Kbd>
+              <Kbd className="-ml-1 shrink-0">
+                Enter
+              </Kbd>
+            </Button>
+          </Tip>
+        )}
 
         {canAlwaysAllowForSession && (
           <Tip

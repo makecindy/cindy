@@ -4,7 +4,7 @@ import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import { bindTaskRestoreRetention } from '../task-restore.js';
 import { subscribeHostComposerDraftChanges } from '../composer-drafts.js';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createPublicKey, randomBytes, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -16,7 +16,7 @@ import { createHostIpcDocumentPolicy, hostIpcFingerprint, type HostIpcEntry } fr
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { emptyAuthAccountVault, writeAuthAccountVaultToStore, writePassportSessionToVaultCore } from '../../../../desktop/src/main/authAccountVaultCore.js';
 import { writeResourceSessionToVault } from '../../../../desktop/src/main/authRefreshCommit.js';
-import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { LOCAL_DATA_OWNER_ID, commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureSqliteVecExtPath } from '../../../../desktop/src/main/localDb/sqliteVecLoader.js';
@@ -44,16 +44,39 @@ import { configureGhostSnapshotProcess } from '../../../../desktop/src/main/cind
 import { createHostGhostManager } from '../../plugins-installed.js';
 import { createSnapshotProcess } from '../../snapshot-process.mjs';
 import { createHostPluginRuntime } from '../../plugins/runtime.js';
-import { batchTwoSources, batchOneSources, batchAccount, createSessionControlAdmission } from '../../assembly/wiring/services.js';
+import { createHostAuxiliaryModelChain } from '../auxiliary-model-chain.js';
+import type { OneShotOptions } from '@cindy/maker-core';
+import { geminiAdapter } from '../../../../desktop/src/main/session-import/sources/gemini.js';
+import { Scheduler } from '@cindy/maker-scheduler';
+import { DrizzleScheduleStorage } from '../../../../desktop/src/main/scheduler-host/storage.js';
+import { assertScheduleWriteAdmitted, guardDrizzleWriteSession, noteScheduleMutationAccepted } from '../scheduler-call-context.js';
+import { createMaintenanceServices } from '../../assembly/maintenance-services.js';
+import { batchThreeSources, batchTwoSources, batchOneSources, batchAccount, createSessionControlAdmission } from '../../assembly/wiring/services.js';
+import { spawn } from 'node:child_process';
+import WebSocket, { WebSocketServer } from 'ws';
+import { createHostGroupEntry } from '../group-entry.js';
+import { createHostGroupChatRequest } from '../group-chat-request.js';
+import { createHostGroupToolAuthority } from '../group-execution-local.js';
+import { bindHostGroupExecutionRuntime } from '../group-execution-runtime.js';
+import { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
+import { createWave4GroupRoomWindowCapabilities } from '../../assembly/wave4-group-rooms-window.js';
+import { once } from 'node:events';
 import { announceHostWindowKey } from '../../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
-import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey, type Wave4OwnerSources } from './runtimeOwners.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar, createHostWindowKeyBinding, receiveHostWindowKey, settleCloseSteps, type Wave4OwnerSources } from './runtimeOwners.js';
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } };
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
 
-async function ownerFixture(context: TestContext) {
+type RoomMode = 'local' | 'cloud';
+async function ownerFixture(context: TestContext, rooms?: RoomMode) {
+  const ownerId = rooms === 'local' ? LOCAL_DATA_OWNER_ID : 'fixture';
+  const roomPorts = { entry: null as ReturnType<typeof createHostGroupEntry> | null };
   const t = lifoCleanup(context);
   const delayTrace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
   delayTrace?.first.splice(0);
@@ -75,21 +98,21 @@ async function ownerFixture(context: TestContext) {
   assert.ok(occupancy.admission);
   t.after(occupancy.release);
   configureAppDataDir(root);
-  configureHostOwner({ userDataDir: profile, ownerId: 'fixture' });
+  configureHostOwner({ userDataDir: profile, ownerId, mode: rooms });
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
-  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: 'fixture', isPackaged: false,
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   const client = createDbClientForHandle(opened);
-  setCurrentDbClient(client, 'fixture');
+  setCurrentDbClient(client, ownerId);
   t.after(() => { clearCurrentDbClient(client); opened.db.close(); });
   const disk = await createPreparedLinuxCredentialStore({ userDataDir: profile, keyPromise: Promise.resolve(randomBytes(16)) });
-  const config = createHostProviderConfig({ profileDir: profile, ownerId: 'fixture', openExternal: async () => assert.fail(),
+  const config = createHostProviderConfig({ profileDir: profile, ownerId, openExternal: async () => assert.fail(),
     credentials: { ...disk, write(key, value, check) { disk.write(key, value, check); state.writes++; } } });
   t.after(config.close);
-  const writer = config.builtinApiKeyWriter('fixture');
+  const writer = config.builtinApiKeyWriter(ownerId);
   const model = createHostModelAccess({
-    ownerId: 'fixture', region: 'global', readKey: () => config.builtinStore.get('xd'),
+    ownerId, region: 'global', readKey: () => config.builtinStore.get('xd'),
     writeKey: () => assert.fail('unscoped writer'), isProfileHeld: () => state.held,
     profileHoldGeneration: () => state.generation, publish: () => state.afterCommit(), onKeyChanged() {},
     async request(_path, method, signal) {
@@ -108,7 +131,9 @@ async function ownerFixture(context: TestContext) {
       assert.ok(!registered.has(registration.document));
       owners.registerSessionWindow(registration, binding);
       registered.set(registration.document, binding.role);
-    }),
+    }, rooms && createWave4GroupRoomWindowCapabilities({
+      profile, admission: () => occupancy.admission, realm: () => 'global', groupEntry: () => roomPorts.entry,
+    })),
   });
   t.after(original.close);
   const authority = { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -120,12 +145,12 @@ async function ownerFixture(context: TestContext) {
   const events = createEventHub();
   const calls: string[] = [];
   const services = {
-    profileDir: profile, layout: { ...layout, configDir: root }, runtime: { owner: 'fixture' },
+    profileDir: profile, layout: { ...layout, configDir: root }, runtime: { owner: ownerId },
     admission: occupancy.admission, taskWriteAdmission: authority, inputQueue: {}, eventHub: events,
     agentGraph: { maker: { refreshAgentLocalModels: () => assert.fail() } },
     listProviders: async () => { calls.push('list'); return { providers: [] }; },
     get account() { return { authenticated: !!readOwner().dataOwnerId, realm: 'global' }; },
-    currentSessionToken: randomUUID(), accountUser: { id: 'fixture', passportId: 'passport' }, hostLog: { warn: (msg: string) => context.diagnostic(msg) },
+    currentSessionToken: randomUUID(), accountUser: { id: ownerId, passportId: 'passport' }, hostLog: { warn: (msg: string) => context.diagnostic(msg) },
   } as unknown as Parameters<typeof batchOneSources>[0];
   const account = batchAccount(services, disk, () => 'device', { withRefreshFlight: (_, renew) => renew() });
   account.authFetch = async () => assert.fail('unexpected auth request');
@@ -155,7 +180,7 @@ async function ownerFixture(context: TestContext) {
     t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
   };
   checkDelays();
-  return { t, owners, registered, input, config, services, state, confirmations, readOwner, root, profile, batch, disk, db: opened.db, calls, lease: occupancy.admission, release: occupancy.release };
+  return { t, roomPorts, owners, registered, input, config, services, state, confirmations, readOwner, root, profile, batch, disk, db: opened.db, calls, lease: occupancy.admission, release: occupancy.release };
 }
 
 test('an authenticated stream rotates with its original writer and delivers a committed key across hold', async context => {
@@ -706,8 +731,39 @@ test('managed window startup pins only the matching process key once', async () 
   assert.equal(await receiveHostWindowKey(id, ordinary), undefined);
 });
 
-async function managedWindows(context: TestContext) {
-  const f = await ownerFixture(context);
+test('managed window keys stay pinned while unmanaged attachments can announce and keep one key instance', () => {
+  const other = generateKeyPairSync('ed25519').publicKey;
+  const managed = createHostWindowKeyBinding(nativeWindowPublicKey);
+  assert.equal(managed.bind(other), false);
+  assert.equal(managed.bind(nativeWindowPublicKey), true);
+  assert.equal(managed.read(), nativeWindowPublicKey);
+  const attached = createHostWindowKeyBinding();
+  assert.equal(attached.read(), undefined);
+  assert.equal(attached.bind(other), true);
+  assert.equal(attached.read(), other);
+  const copy = createPublicKey(other.export({ type: 'spki', format: 'pem' }));
+  assert.equal(attached.bind(copy), true);
+  assert.equal(attached.read(), other);
+  assert.equal(createHostWindowKeyBinding(other).bind(generateKeyPairSync('ed25519').publicKey), false);
+});
+
+async function roomKey(instanceId: string) {
+  const relay = spawn(process.execPath, ['-e', 'process.on("message", packet => process.send(packet))'],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const parent = Object.assign(relay, { env: { CINDY_HOST_WINDOW_IPC: '1' } }) as unknown as NodeJS.Process;
+  try {
+    const hello = once(relay, 'message');
+    const pending = receiveHostWindowKey(instanceId, parent);
+    assert.deepEqual((await hello)[0], { type: 'cindy-window-ready-v1', instanceId });
+    parent.env.CINDY_HOST_WINDOW_IPC = '1';
+    announceHostWindowKey({ instanceId, baseUrl: 'http://127.0.0.1', token: randomUUID() }, parent);
+    return await pending;
+  } finally { relay.disconnect(); }
+}
+
+async function managedWindows(context: TestContext, mode?: RoomMode) {
+  const f = await ownerFixture(context, mode);
+  const rooms = mode && await attachRooms(f, mode);
   const instance = 'host-a', token = randomUUID();
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const source = f.batch.wallpaper!.source;
@@ -730,16 +786,22 @@ async function managedWindows(context: TestContext) {
   const entries: HostIpcEntry[] = [preference, ensureImage].map(channel => ({
     ...entry, channel, params: [{ type: channel === preference ? 'json' : 'string' }],
   }));
+  if (rooms) for (const channel of thirdOperations.chatRooms)
+    entries.push({ ...entry, channel, params: [{ type: 'json' }] });
   const bindings = Object.fromEntries(entries.map(({ channel }) => [channel, async (args: readonly unknown[], req: HostIpcHandlerContext) => {
     assert.equal(runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel }, () => f.owners.capture(req)), null);
     const access = f.owners.capture(req)!;
+    if (rooms && thirdOperations.chatRooms.includes(channel)) {
+      const operation = access.operation('chatRooms', channel)!;
+      return operation(channel.startsWith('maker:bot-group:') ? args : args[0]);
+    }
     const value = await access.operation(channel === preference ? 'sessionTools' : 'wallpaper', channel)!(args);
     return value ?? null;
   }]));
   const ipcRoute = createHostIpcRoute({ entries, bindings, instanceId: instance,
     readOwnerStamp: f.readOwner, assertWritable: () => { assert.ok(!f.state.held); f.lease.assertCurrent(); } });
   const server = createHostServer({ instanceId: instance, token, ipcRoute, events: createEventHub(),
-    nativeWindowPublicKey: await pairedKey(instance), readSessionOwnerStamp: f.readOwner,
+    nativeWindowPublicKey: await (rooms ? roomKey(instance) : pairedKey(instance)), readSessionOwnerStamp: f.readOwner,
     probe: async () => ({ pid: process.pid, runtime: { state: 'ready' } }),
     connectController(caller: string, send: () => boolean) {
       const disconnect = f.confirmations.connect(caller, send), register = disconnect.registerDocument;
@@ -797,9 +859,9 @@ async function managedWindows(context: TestContext) {
     const doc = { id: ts.slice(0, 8) + '-' + ts.slice(8) + '-7' + randomUUID().slice(15), abort: new AbortController() };
     roles.capture({ sender, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent, doc);
     const proof = roles.open(doc.id, doc.abort.signal, stream, { ...owner, canEnterApp: true }, born, () => true);
-    const post = async (channel: string, body: object, document = doc.id) => {
+    const post = async (channel: string, body: object, document = doc.id, connection = stream.id) => {
       const response = await fetch(url + '/api/ipc/' + encodeURIComponent(channel), {
-        method: 'POST', headers: { ...headers, 'x-cindy-ipc-document': document, 'content-type': 'application/json',
+        method: 'POST', headers: { ...headers, 'x-cindy-model-connection': connection, 'x-cindy-ipc-document': document, 'content-type': 'application/json',
           'x-cindy-ipc-contract': hostIpcFingerprint(entries.find(e => e.channel === channel) ?? entry) },
         body: JSON.stringify({ ...body, owner }),
       });
@@ -808,6 +870,7 @@ async function managedWindows(context: TestContext) {
     const open = { operation: 'open', born, windowBinding: proof?.metadata };
     let ticket: string;
     return { received, deliveries, open, post, proof, doc, roles, stream, sender, frame, stopStream: () => events.stop(),
+      room: (channel: string, payload: unknown) => post(channel, { args: [payload], documentTicket: ticket }),
       async start() {
         const result = await post(lifetime, open);
         assert.equal(result.status, 200, JSON.stringify(result.body));
@@ -821,7 +884,7 @@ async function managedWindows(context: TestContext) {
       subscribe: () => proof!.subscribe(ensureImage, [scene])!.downloadId,
     };
   }
-  return { ...f, instance, token, url, entries, window,
+  return { ...f, rooms, instance, token, url, entries, window,
     get entered() { return entered; }, get release() { return release; }, resetGate,
     downloads: () => downloads, size: bytes.length };
 }
@@ -1129,7 +1192,7 @@ const wave4Keys = {
     'maker:hook-control:set-provider-enabled', 'telegramBot:disconnect', 'telegramBot:set-config',
     'telegramBot:set-online', 'botImConnection:add', 'botImConnection:adopt',
     'botImConnection:get-imessage-config', 'botImConnection:list-adoptable', 'botImConnection:list-discord-channels',
-    'botImConnection:list-groups', 'botImConnection:update-imessage-config', 'botImConnection:wecom-registration-begin',
+    'botImConnection:list-groups', 'botImConnection:set-group-activation', 'botImConnection:update-imessage-config', 'botImConnection:wecom-registration-begin',
     'botImConnection:wecom-registration-cancel', 'discordBot:check-session-auth', 'feishuBot:registration-begin',
     'feishuBot:registration-cancel', 'maker:hook-control:cancel-pending-bind', 'maker:hook-control:provider-bind-cancel',
     'maker:hook-control:provider-bind-select', 'maker:hook-control:provider-bind-start', 'maker:hook-control:provider-open-action',
@@ -1148,12 +1211,16 @@ const wave4Keys = {
   ],
   workerLifecycle: [
     'maker:set-extra-dirs', 'maker:session:disable-orca', 'maker:worker:dispatch-ui-assignment',
-    'maker:rewind:commit', 'maker:schedule:generate-pre-run-hook',
+    'maker:schedule:generate-pre-run-hook',
+  ],
+  sessionHistory: [
+    'maker:navigate-session-tree', 'maker:rewind:commit',
   ],
   deviceOps: [
+    'cindy-files:open',
     'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device',
     'maker:android:status', 'task-export-directory:reset', 'setup-migration:dismiss',
-    'setup-migration:sources',
+    'setup-migration:sources', 'setup-migration:first-run-guide', 'setup-migration:preview',
   ],
 } as const;
 
@@ -1201,7 +1268,7 @@ async function secondFixture(t: TestContext) {
   return { ...f, second, channel, trace, hold };
 }
 
-test('batch two binds only the 67 named operations and preserves the original batch', async t => {
+test('batch two binds only the 72 named operations and preserves the original batch', async t => {
   const f = await secondFixture(t);
   const window = f.page('bindings');
   const access = window.captureWave4();
@@ -1213,7 +1280,7 @@ test('batch two binds only the 67 named operations and preserves the original ba
       keys.add(name);
     }
   }
-  assert.equal(keys.size, 67);
+  assert.equal(keys.size, 72);
   assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
   for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
     assert.ok(!access.operation('im', key));
@@ -1224,7 +1291,7 @@ test('batch two binds only the 67 named operations and preserves the original ba
   await assert.rejects(access.operation('workerLifecycle', 'maker:set-extra-dirs')!([null, []]), /directory list/);
   await assert.rejects(access.operation('workerLifecycle', 'maker:session:disable-orca')!(['task']), /Orca unavailable/);
   await assert.rejects(access.operation('workerLifecycle', 'maker:worker:dispatch-ui-assignment')!([]), /Orca unavailable/);
-  await assert.rejects(access.operation('workerLifecycle', 'maker:rewind:commit')!([]), /sessionId/);
+  await assert.rejects(access.operation('sessionHistory', 'maker:rewind:commit')!([]), /sessionId/);
   await assert.rejects(access.operation('plugins', 'ghosts:library-overview')!(['missing']));
   await assert.rejects(access.operation('credentials', 'maker:llamacpp:files')!(['../invalid']));
   assert.partialDeepStrictEqual(await access.operation('workerLifecycle', 'maker:schedule:generate-pre-run-hook')!(
@@ -1459,4 +1526,523 @@ test('batch two enforces partial record effects gating and protects core current
   assert.ok(busyChecks > 0);
   assert.notEqual(outcome, 'updated');
   assert.equal(f.db.prepare("SELECT status FROM sessions WHERE id='busy-s'").pluck().get(), 'active');
+});
+
+const thirdOperations = {
+  maintenance: ['maker:memory:tidy-set-cadence', 'maker:memory:tidy-status', 'worktree:get-auto-cleanup-policy',
+    'worktree:set-auto-cleanup-policy', 'maker:turn-change-set:apply'],
+  records: ['cancel', 'relocate', 'scan', 'start', 'status'].map(name => 'local-db:session-import:' + name),
+  chatRooms: [
+    ...['continue', 'create', 'delete', 'plan-continue', 'plan-dismiss', 'plan-edit', 'plan-retry', 'plan-start',
+      'set-members', 'stop', 'update'].map(name => 'maker:bot-group:' + name),
+    ...['listThreads', 'previewInvite', 'reactors', 'reactors-page', 'readers', 'thread', 'followThread', 'reply', 'shareToMain']
+      .map(name => 'maker:chat-server:' + name),
+  ],
+  plugins: ['plugin-publisher:start-installed', 'plugin-publisher:resolve-confirm',
+    ...['prepare', 'submit', 'cancel-review', 'detail', 'list', 'mark-review-read', 'releases', 'review-updates', 'submission', 'discard']
+      .map(name => 'plugin-contributions:' + name)],
+  cloudSsh: ['maker:remote-ssh:cc-mgr-dismiss-pending-upgrade'],
+  sessionTools: ['maker:help:ask', 'maker:issues:list-mine', 'worktree:checkout', 'worktree:sync-branch',
+    ...['pending-imports', 'reconcile', 'remove-schedule', 'upsert-schedule'].map(name => 'maker:project-automation:' + name)],
+};
+
+async function thirdFixture(t: TestContext) {
+  const f = await connected(t);
+  const stamp = () => f.state.generation;
+  const refusal = () => f.state.held ? 'held' : null;
+  const hold = () => { f.state.held = true; f.state.generation++; };
+  let scheduler: Scheduler | null = null;
+  const getScheduler = () => scheduler;
+  const deny = (): never => assert.fail('unexpected external service');
+  const maintenance = createMaintenanceServices({
+    current: () => f.lease, assertWritable: () => f.lease.assertCurrent(), holdGeneration: stamp,
+    scheduler: { getSchedulerIfInitialized: getScheduler, createFromTemplate: deny },
+    receiver: () => null, provisioning: () => null,
+  });
+  const services = Object.assign(f.services, {
+    inputQueue: { profileHoldGeneration: stamp, profileHoldReason: refusal, isTurnRunning: () => false,
+      isTurnRecovering: () => false, hasPendingQueuedWork: () => false },
+    captureMaintenance: maintenance.capture, hostWriteRefusal: refusal, currentGateway: () => null,
+    serverApi: async (route: string, options: { beforeHop(): void; beforeDispatch?(): void }) => {
+      options.beforeHop();
+      options.beforeDispatch?.();
+      f.calls.push(route);
+      if (route === '/v1/me') return { actor: { id: self } };
+      if (route === '/v1/actors') return [];
+      if (route === '/v1/invite-links/preview') return { groupId: room, name: 'Group', inviterName: 'Ann',
+        expiresAt: null, reusable: true, joined: false };
+      return deny();
+    },
+  });
+  const self = randomUUID(), room = randomUUID();
+  const connection = new AbortController();
+  const signal = connection.signal;
+  type Entry = NonNullable<ReturnType<NonNullable<Wave4OwnerSources['third']>['groupEntry']>>;
+  const entry: Entry = {
+    captureConnectionLifetime: () => ({ identity: signal, signal, assertCurrent: () => signal.throwIfAborted() }),
+    readGroupDetail: async () => deny(),
+    isHiddenGroup: () => false, hasChatWorkspace: () => false, upgradedRoom: async () => null,
+    firstGroupPage: () => null, watchDepartures: () => () => undefined,
+    nativeGroupCommands(grant) {
+      return { assertReceipt: grant.checkReceipt, hasReceipt: () => true, async stopRound(id: unknown) {
+        grant.check();
+        assert.equal(id, room);
+        f.calls.push('stop');
+        f.state.afterCommit();
+        return { ok: true };
+      } } as ReturnType<Entry['nativeGroupCommands']>;
+    },
+  };
+  await writeFile(path.join(f.root, 'endpoint.global.json'), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', chatApiBaseUrl: 'https://chat.invalid', pluginApiBaseUrl: 'https://plugins.invalid',
+  }));
+  const third = batchThreeSources(services, {
+    current: () => f.state.current, layout: { ...hostRuntimeLayout(), configDir: f.root }, plugins: () => null,
+    groupEntry: () => entry, market: { catalog: deny }, refresh: deny, invalidate: deny, sessionCreated: deny,
+    background: () => false, getScheduler, codexAuthInjection: () => null,
+    idleMaintenance: () => ({ rescan() { f.calls.push('rescan'); f.state.afterCommit(); } }),
+  });
+  f.input.third = third;
+  await f.start();
+  const page = f.page('original');
+  const other = f.page('second', 'secondary');
+  let revision = 0;
+  f.owners.registerSessionWindow(page.captureWave4().scope.registration, {
+    role: 'main', send: deny,
+    async captureRoom(ctx) {
+      return { snapshot: undefined, run: execute => execute(), capture(request, id) {
+        assert.equal(request, ctx);
+        assert.equal(ctx.callerDocument, 'original');
+        assert.ok(id === undefined || id === room);
+        const before = revision;
+        const check = () => assert.equal(revision, before, 'grant retired');
+        return { revision: String(before), assertGrantCurrent: check, authority: {
+          principal: 'fixture', requestId: randomUUID(), receiptLifetime: signal, assertReadable: check, assertWritable: check,
+        } };
+      } };
+    },
+  });
+  async function startScheduler() {
+    const client = getCurrentDbClientSnapshot()!.client;
+    const storage = new DrizzleScheduleStorage(() => guardDrizzleWriteSession(client.drizzle, assertScheduleWriteAdmitted),
+      deny, undefined, assertScheduleWriteAdmitted);
+    scheduler = new Scheduler({ storage, runner: { fire: deny },
+      assertMutationAdmitted: assertScheduleWriteAdmitted, noteMutationCommitted: noteScheduleMutationAccepted });
+    await scheduler.start();
+    f.t.after(async () => { await f.owners.retire(); await scheduler?.stop(); });
+  }
+  return { ...f, page, other, third, room, connection, hold, revokeRoom: () => revision++, startScheduler };
+}
+
+test('batch three binds fifty-one internal operations to their own areas and refuses stale calls', async t => {
+  const f = await thirdFixture(t);
+  const names = Object.values(thirdOperations).flat();
+  assert.equal(new Set(names).size, 51);
+  const bound = [];
+  for (const area of Object.keys(thirdOperations) as Array<keyof typeof thirdOperations>) {
+    const capture = f.page.captureWave4();
+    for (const name of thirdOperations[area]) {
+      const fn = capture.operation(area, name);
+      assert.ok(fn, name);
+      assert.ok(!capture.operation(area === 'plugins' ? 'records' : 'plugins', name));
+      bound.push(fn);
+    }
+  }
+  f.hold();
+  f.state.held = false;
+  for (const fn of bound) await assert.rejects(fn({}), /Original Host runtime unavailable/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('batch three persists one cleanup policy, delivers across hold and rejects revoked windows', async t => {
+  const f = await thirdFixture(t);
+  const update = () => f.page.captureWave4().operation('maintenance', 'worktree:set-auto-cleanup-policy')!;
+  f.state.afterCommit = f.hold;
+  assert.partialDeepStrictEqual(await update()({ idleDays: 7 }), { idleDays: 7 });
+  const receipt = f.page.reply();
+  assert.equal(receipt(), true);
+  await assert.rejects(update()({ idleDays: 30 }));
+  f.state.held = false;
+  const read = () => f.other.captureWave4().operation('maintenance', 'worktree:get-auto-cleanup-policy')!;
+  assert.partialDeepStrictEqual(await read()(undefined), { idleDays: 7 });
+  assert.deepEqual(f.calls, ['rescan']);
+  f.page.navigate();
+  assert.equal(receipt(), false);
+  const cadence = f.other.captureWave4().operation('maintenance', 'maker:memory:tidy-set-cadence')!;
+  assert.partialDeepStrictEqual(await cadence('monthly'), { cadence: 'monthly' });
+  const deliver = f.other.reply();
+  assert.equal(deliver(), true);
+  await f.release();
+  assert.equal(deliver(), false);
+});
+
+test('batch three reads imports and pending automations only under the original database and scheduler', async t => {
+  const f = await thirdFixture(t);
+  const read = () => f.page.captureWave4().operation('records', 'local-db:session-import:status')!;
+  assert.ok(await read()(undefined) == null);
+  await f.startScheduler();
+  const pending = () => f.other.captureWave4().operation('sessionTools', 'maker:project-automation:pending-imports')!;
+  assert.deepEqual(await pending()(undefined), []);
+  const stale = read();
+  const scan = pending();
+  f.other.disconnect();
+  await assert.rejects(scan(undefined));
+  commitVolatileAppSession('cloud', 'other', true);
+  await assert.rejects(stale(undefined));
+  assert.equal(f.page.valid(), false);
+});
+
+test('batch three checks the room on the original connection and keeps a committed stop receipt across hold', async t => {
+  const f = await thirdFixture(t);
+  const preview = 'maker:chat-server:previewInvite';
+  const body = { link: 'T'.repeat(43) };
+  await assert.rejects(f.other.captureWave4().operation('chatRooms', preview)!(body));
+  assert.deepEqual(f.calls, []);
+  const read = () => f.page.captureWave4().operation('chatRooms', preview)!(body);
+  assert.partialDeepStrictEqual(await read(), { ok: true, name: 'Group', groupId: f.room });
+  const deliver = f.page.reply();
+  assert.equal(deliver(), true);
+  f.revokeRoom();
+  assert.equal(deliver(), false);
+  f.state.afterCommit = f.hold;
+  const stop = f.page.captureWave4().operation('chatRooms', 'maker:bot-group:stop')!;
+  assert.partialDeepStrictEqual(await stop(f.room), { ok: true });
+  const receipt = f.page.reply();
+  assert.equal(receipt(), true);
+  f.connection.abort();
+  assert.equal(receipt(), false);
+  assert.deepEqual(f.calls, ['/v1/me', '/v1/actors', '/v1/invite-links/preview', 'stop']);
+});
+
+test('batch three isolates publisher confirmations and drains the original connection before another startup', async t => {
+  const f = await thirdFixture(t);
+  const key = 'plugin-publisher:resolve-confirm';
+  const answer = { requestId: randomUUID(), confirmed: true };
+  await assert.rejects(f.other.captureWave4().operation('plugins', key)!(answer));
+  assert.deepEqual(await f.page.captureWave4().operation('plugins', key)!(answer), { handled: false });
+  await assert.rejects(f.page.captureWave4().operation('plugins', 'plugin-contributions:discard')!(randomUUID()));
+  const wait = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  f.third.imports.sources = [{ ...geminiAdapter, async list(ctx) {
+    entered.resolve();
+    await wait.promise;
+    return geminiAdapter.list(ctx);
+  } }];
+  const scan = f.page.captureWave4().operation('records', 'local-db:session-import:scan')!;
+  const scanning = scan({ force: true });
+  await Promise.race([entered.promise, scanning.then(() => assert.fail('scan skipped'))]);
+  const work = assert.rejects(scanning);
+  let restarted = false;
+  const next = f.owners.beginStartup().then(() => { restarted = true; });
+  try { await Promise.resolve(); assert.equal(restarted, false); }
+  finally { wait.resolve(); }
+  await Promise.all([work, next]);
+  assert.equal(restarted, true);
+});
+
+test('batch three calls the original help model once per step and rejects a late response after navigation', async t => {
+  const f = await thirdFixture(t);
+  const { chain } = createHostAuxiliaryModelChain({ userDataDir: f.profile });
+  Object.assign(f.services.agentGraph!.maker, {
+    listAvailableAgents: () => ['pi'], getAgentAuthState: async () => ({ authenticated: true }),
+  });
+  Object.assign(f.services.agentGraph!, {
+    autoReview: {
+      chain, isOneShotRouteDisabled: async () => false,
+      oneShot: {
+        agentSupportsOneShot: () => true,
+        async requestUtilityText(_maker: unknown, _prompt: string, options: OneShotOptions) {
+          assert.ok(await options.beforeDispatch?.());
+          const text = options.maxTokens === 30 ? 'appearance' : 'answer';
+          f.calls.push(text);
+          if (text === 'answer') f.state.afterCommit();
+          return { ok: true, text };
+        },
+      },
+    },
+  });
+  const ask = () => f.page.captureWave4().operation('sessionTools', 'maker:help:ask')!({
+    messages: [{ role: 'user', content: 'How can I change the theme?' }],
+  });
+  f.state.afterCommit = f.hold;
+  assert.deepEqual(await ask(), { kind: 'ai', answer: 'answer' });
+  assert.deepEqual(f.calls, ['appearance', 'answer']);
+  assert.ok(f.page.valid());
+  f.state.held = false;
+  f.state.afterCommit = f.page.navigate;
+  await assert.rejects(ask());
+  assert.equal(f.page.valid(), false);
+});
+async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: RoomMode) {
+  const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID(), planId = randomUUID();
+  const issuer = 'https://auth.invalid';
+  const person = { id: self, externalId: `${issuer}#fixture`, kind: 'human', name: 'Human' };
+  const bots = ['one', 'two'].map(externalId => ({ id: randomUUID(), kind: 'bot', name: externalId, externalId, homeDeviceId: 'away' }));
+  const actors = [person, ...bots];
+  const members = actors.map(actor => ({ ...actor, ownerActorId: self, state: 'joined', guestAccess: 'none',
+    accessRevision: 1, role: actor === person ? 'owner' : 'member' }));
+  const room = { id: groupId, kind: 'group', name: 'Group', state: 'joined', revision: 1, archived: false };
+  const plan = { id: planId, creator_id: self, kind: 'work', status: 'proposed', revision: 1, source_message_id: rootId,
+    steps: bots.map(({ id }, position) => ({ position, botId: id, status: 'pending' })) };
+  const root = { id: rootId, conversationId: groupId, authorId: self, author: person, origin: 'user',
+    threadRootId: null as string | null, seq: '1', revision: 1, createdAt: new Date().toISOString(),
+    content: [{ type: 'text', text: 'Topic' }] };
+  const messages = [root, { ...root, id: randomUUID(), threadRootId: rootId, seq: '14' }];
+  const base = '/conversations/' + groupId;
+  const writes: Array<Record<string, unknown>> = [];
+  const changes: string[] = [];
+  const deny = (): never => assert.fail('unexpected external operation');
+  const hooks: { before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void> } = {};
+  const dispatch = (route: string, body: Record<string, unknown>) => {
+    f.calls.push(route);
+    if (route === '/me') return { actor: person, deviceId: 'device', capabilities: { companionHome: true,
+      workAvailabilityVersion: 1, workNotificationsVersion: 1, independentReplies: 1, groupDiscussionParity: 1,
+      groupThreadIndex: 1, messageReaders: 1 } };
+    if (route === '/actors') return actors;
+    if (route === '/executions/availability') return { items: [] };
+    if (route === '/invite-links/preview') return { groupId, name: 'Group', inviterName: 'Ann',
+      expiresAt: null, reusable: true, joined: false };
+    if (route === base + '/snapshot') return structuredClone({ room, members, messages, cursor: '1',
+      reads: [{ thread_key: rootId, read_seq: '11', following: true }] });
+    if (route === base + '/members') return members;
+    if (route.startsWith(base + '/threads?')) return { threads: [{ replyCount: 1, lastReplySeq: '14',
+      lastReplyAt: root.createdAt, following: true, participated: true, unread: { count: 1, mentioned: false, latestSeq: '14' },
+      root, latestReply: messages[1], recentResponders: [] }], hasMore: false };
+    if (route.startsWith(base + '/messages?')) return messages.slice(1).reverse();
+    if (route.endsWith('/readers')) return { messageId: rootId, eligibleCount: 1, readCount: 1, listed: true,
+      readers: [{ actorId: self, readAt: root.createdAt }] };
+    if (route.includes('/reactions?')) return [{ actor_id: self }];
+    if (route.startsWith(base + '/messages/')) return messages.find(m => route === base + '/messages/' + m.id);
+    if (route === base + '/executions') return [];
+    if (route === base + '/plans/' + planId) {
+      assert.equal(body.expectedRevision, plan.revision++);
+      return plan;
+    }
+    if (route.startsWith(base + '/plans')) return [structuredClone(plan)];
+    if (route === base + '/read') return { following: body.following, readSeq: body.readSeq };
+    if (route === base + '/messages') {
+      const id = randomUUID();
+      messages.push({ ...root, id, content: body.content as typeof root.content, threadRootId: body.threadRootId ? rootId : null });
+      return { id };
+    }
+    throw Error('Unexpected route ' + route);
+  };
+  type ServerApi = Parameters<typeof createHostGroupChatRequest>[0]['serverApi'];
+  const serverApi: ServerApi = async <T>(url: string, options: Parameters<ServerApi>[1]) => {
+    await options.prepareHop?.();
+    assert.equal(typeof options.baseUrl, 'string');
+    options.beforeHop?.(String(options.baseUrl));
+    const route = url.slice(3);
+    const mutation = options.method !== 'GET' && route.startsWith('/conversations');
+    if (mutation) hooks.before?.();
+    options.beforeDispatch?.();
+    const body = options.body as Record<string, unknown>;
+    const value = dispatch(route, body);
+    if (mutation) { writes.push(body); await hooks.after?.(); }
+    if (route.endsWith('/snapshot')) await hooks.snapshot?.();
+    return value as T;
+  };
+  let ws: WebSocket;
+  const entry = () => f.roomPorts.entry;
+  if (mode === 'cloud') {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    f.t.after(async () => {
+      entry()?.dispose();
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    });
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const subscribed = Promise.withResolvers<void>();
+    server.on('connection', peer => peer.on('message', bytes => {
+      const { type } = JSON.parse(bytes.toString());
+      if (type === 'auth') peer.send(JSON.stringify({ type: 'ready', actorId: self }));
+      if (type === 'subscribe') subscribed.resolve();
+    }));
+    const endpoint = () => 'http://127.0.0.1:' + address.port;
+    const send = createHostGroupChatRequest({ endpoint, serverApi });
+    f.roomPorts.entry = createHostGroupEntry({
+      endpoint, token: () => tokenFor(issuer, 'fixture'), openSocket: async url => ws = new WebSocket(url),
+      changed: id => changes.push(id), profileHeld: () => f.state.held, profileHoldGeneration: () => f.state.generation,
+      captureAccess: deny, request: (...args) => send(endpoint(), ...args),
+      execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
+        bind: scope => bindHostGroupExecutionRuntime(scope, {
+          input: { dispatchGroup: deny, isGroupInputLive: deny, stopGroupInput: deny, closeRuntime: deny },
+          authority: createHostGroupToolAuthority(key => key), maker: () => null, companionCanClaim: () => false,
+          readPrimaryRoute: deny, openDefaults: deny, readLocalActivity: deny, pendingInteraction: deny,
+          worktree: createHostWorktreeLifecycle(f.profile), sessionCreated: deny, sessionPatched: deny,
+          decidePlan: deny, translate: key => key, log: { warn: deny },
+        }),
+      },
+    });
+    entry()!.refreshExecution();
+    await subscribed.promise;
+    assert.equal(entry()!.executionReady(), true);
+  }
+  await writeFile(path.join(f.root, 'endpoint.global.json'), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', chatApiBaseUrl: 'https://chat.invalid', pluginApiBaseUrl: 'https://plugins.invalid',
+  }));
+  const refusal = () => f.state.held ? 'held' : null;
+  const services = Object.assign(f.services, {
+    inputQueue: { profileHoldGeneration: () => f.state.generation, profileHoldReason: refusal,
+      isTurnRunning: () => false, isTurnRecovering: () => false },
+    captureMaintenance: deny, hostWriteRefusal: refusal, currentGateway: () => null, serverApi,
+  });
+  f.input.third = batchThreeSources(services, {
+    current: () => f.state.current, layout: { ...hostRuntimeLayout(), configDir: f.root }, plugins: () => null,
+    groupEntry: entry, market: { catalog: deny }, refresh: deny, invalidate: deny, sessionCreated: deny,
+    background: () => false, getScheduler: () => null, codexAuthInjection: () => null, idleMaintenance: () => null,
+  });
+  f.calls.length = 0;
+  return { groupId, rootId, planId, hooks, writes, releaseLease: f.release,
+    hold() { f.state.held = true; f.state.generation++; entry()?.stopExecution(); },
+    revoke() { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
+      changes: [{ type: 'membership.changed', entityId: groupId, data: { actorId: self, state: 'removed' } }] })); },
+    async disconnect() { const closed = once(ws, 'close'); ws.terminate(); await closed; },
+  };
+}
+
+test('room wiring runs fourteen cloud operations on two endorsed streams', async t => {
+  const f = await managedWindows(t, 'cloud');
+  const { groupId, rootId, planId, writes } = f.rooms!;
+  const a = await f.window('main'), b = await f.window('secondary');
+  await Promise.all([a.start(), b.start()]);
+  const topic = { groupId, rootId };
+  const seen = new Set<string>();
+  async function invoke(page: typeof a, name: string, payload: object) {
+    const channel = (name.startsWith('plan-') ? 'maker:bot-group:' : 'maker:chat-server:') + name;
+    const result = await page.room(channel, payload);
+    assert.equal(result.status, 200, name + JSON.stringify(result.body));
+    assert.equal(result.body.result.ok, true, name + JSON.stringify(result.body));
+    seen.add(channel);
+    return result.body.result;
+  }
+  const [list, preview] = await Promise.all([invoke(a, 'listThreads', { groupId }), invoke(b, 'previewInvite', { link: 'T'.repeat(43) })]);
+  assert.equal(list.threads[0].rootId, rootId);
+  assert.equal(preview.groupId, groupId);
+  await invoke(a, 'readers', { groupId, messageId: rootId });
+  await invoke(b, 'reactors', { groupId, messageId: rootId, emoji: '👍' });
+  await invoke(b, 'reactors-page', { groupId, messageId: rootId, emoji: '👍' });
+  await invoke(a, 'thread', { ...topic, markRead: false });
+  assert.equal(writes.length, 0);
+  assert.equal((await invoke(b, 'thread', { ...topic, markRead: true })).readBefore, 11);
+  assert.equal(writes[0].readSeq, '14');
+  await invoke(a, 'thread', { ...topic, markRead: true, before: 20 });
+  assert.equal(writes.length, 1);
+  await invoke(a, 'followThread', { ...topic, following: true });
+  const reply = { ...topic, clientId: randomUUID(), text: 'reply', mentions: { all: false, botIds: [] } };
+  const { messageId } = await invoke(b, 'reply', reply);
+  assert.ok(messageId);
+  assert.equal((await invoke(b, 'reply', reply)).messageId, messageId);
+  assert.equal(writes.length, 3);
+  await invoke(a, 'shareToMain', { groupId, messageId });
+  for (const action of ['start', 'continue', 'retry', 'edit', 'dismiss'])
+    await invoke(b, 'plan-' + action, { groupId, planId, ...(action === 'edit' ? { action: 'remove', position: 1 } : {}) });
+  assert.deepEqual(writes.slice(4).map(w => w.action), ['start', 'continue', 'retry', 'remove', 'dismiss']);
+  assert.equal(seen.size, 14);
+  assert.equal(f.registered.get(a.doc.id), 'main');
+  assert.equal(f.registered.get(b.doc.id), 'secondary');
+  assert.equal(f.registered.size, 2);
+});
+
+const follow = 'maker:chat-server:followThread';
+test('room wiring refuses a foreign ticket, a missing stream, an altered role and a retired window', async t => {
+  const f = await managedWindows(t, 'cloud');
+  const { groupId, rootId, writes } = f.rooms!;
+  const input = { groupId, rootId, following: true };
+  const a = await f.window('main'), b = await f.window('secondary');
+  assert.equal((await a.post(lifetime, { ...a.open,
+    windowBinding: { ...a.open.windowBinding, windowRole: 'secondary' } })).status, 403);
+  const ticket = await a.start();
+  await b.start();
+  const body = { args: [input], documentTicket: ticket };
+  assert.equal((await b.post(follow, body, a.doc.id)).status, 403);
+  assert.equal((await a.post(follow, body, a.doc.id, randomUUID())).status, 403);
+  assert.equal((await a.retire()).status, 200);
+  assert.notEqual((await a.room(follow, input)).status, 200);
+  assert.equal(writes.length, 0);
+  assert.equal((await b.room(follow, input)).status, 200);
+  assert.equal(writes.length, 1);
+});
+
+test('room wiring holds the thread cursor and refuses dispatch on an intervening raw change', async t => {
+  const f = await managedWindows(t, 'cloud');
+  const { groupId, rootId, hooks, writes, revoke, hold } = f.rooms!;
+  const a = await f.window('main');
+  await a.start();
+  hooks.snapshot = revoke;
+  assert.notEqual((await a.room(follow, { groupId, rootId, following: true })).status, 200);
+  assert.deepEqual(f.calls, ['/me', '/conversations/' + groupId + '/snapshot']);
+  delete hooks.snapshot;
+  hooks.before = revoke;
+  assert.notEqual((await a.room(follow, { groupId, rootId, following: true })).status, 200);
+  hooks.before = hold;
+  assert.notEqual((await a.room('maker:chat-server:thread', { groupId, rootId, markRead: true })).status, 200);
+  assert.ok(f.state.held);
+  assert.equal(writes.length, 0);
+});
+
+test('room wiring fails closed for six local commands without a local writer', async t => {
+  const f = await managedWindows(t, 'local');
+  const a = await f.window('main');
+  await a.start();
+  const { groupId, writes } = f.rooms!;
+  for (const action of ['create', 'update', 'set-members', 'delete', 'continue', 'stop']) {
+    const payload = ['create', 'update', 'set-members'].includes(action) ? { groupId, name: 'Group', botIds: ['one', 'two'] } : groupId;
+    const refused = await a.room('maker:bot-group:' + action, payload);
+    assert.deepEqual([refused.status, refused.body.error?.code], [500, 'INTERNAL']);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.equal(writes.length, 0);
+});
+
+for (const change of ['hold', 'room', 'database', 'account', 'lease', 'connection', 'window'] as const)
+  test('room wiring checks the committed receipt across ' + change, async t => {
+    const f = await managedWindows(t, 'cloud');
+    const a = await f.window('main');
+    await a.start();
+    const { groupId, rootId, hooks, writes, revoke, releaseLease, hold, disconnect } = f.rooms!;
+    hooks.after = async () => {
+      switch (change) {
+        case 'hold': return hold();
+        case 'room': return revoke();
+        case 'database': return setCurrentDbClient(getCurrentDbClientSnapshot()!.client, 'fixture');
+        case 'account': return configureHostOwner({ userDataDir: f.profile, ownerId: 'another' });
+        case 'lease': return releaseLease();
+        case 'connection': return disconnect();
+        case 'window': assert.equal((await a.retire()).status, 200);
+      }
+    };
+    const result = await a.room(follow, { groupId, rootId, following: true });
+    assert.equal(writes.length, 1);
+    if (change === 'hold') {
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal(result.body.result.ok, true);
+    } else {
+      assert.notEqual(result.status, 200);
+      assert.equal(result.body.result, undefined);
+    }
+  });
+
+test('closing batch three runs every step once and drains the rest when one throws or rejects', async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const traffic = new Promise<void>(resolve => { release = resolve; });
+  const first = new Error('maintenance retire failed');
+  let settled = false;
+  const closing = settleCloseSteps([
+    () => { calls.push('maintenance'); throw first; },
+    () => { calls.push('publisher'); throw new Error('publisher retire failed'); },
+    () => { calls.push('project'); },
+    async () => { calls.push('imports'); throw new Error('imports drain failed'); },
+    async () => { calls.push('plugin'); },
+    () => { calls.push('traffic'); return traffic; },
+  ]).finally(() => { settled = true; });
+  assert.deepEqual(calls, ['maintenance', 'publisher', 'project', 'imports', 'plugin', 'traffic']);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(settled, false);
+  release();
+  await assert.rejects(closing, error => error === first);
+  assert.deepEqual(calls, ['maintenance', 'publisher', 'project', 'imports', 'plugin', 'traffic']);
 });

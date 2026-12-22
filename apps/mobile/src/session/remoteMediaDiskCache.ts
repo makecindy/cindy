@@ -30,7 +30,7 @@ export interface RemoteMediaDiskCacheHit {
 }
 
 export interface RemoteMediaDiskCache {
-  protect(sourceUrl: string): () => void;
+  protect(sourceUrl: string, expectedUri?: string): () => void;
   lookup(sourceUrl: string, version?: string): Promise<RemoteMediaDiskCacheHit | null>;
   prune(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
   remove(sourceUrl: string): Promise<void>;
@@ -40,7 +40,8 @@ export interface RemoteMediaDiskCache {
 
 const DEFAULT_MAX_BYTES = Infinity;
 const INDEX_VERSION = 1;
-const protectedFiles = new Map<string, number>();
+const ACCESS_PERSIST_DELAY_MS = 1_000;
+const protectedFiles = new Map<string, { count: number; retired?: () => void }>();
 
 interface IndexEntry {
   name: string;
@@ -64,6 +65,8 @@ export function createRemoteMediaDiskCache(
 
   let entries: Map<string, IndexEntry> | null = null;
   let initPromise: Promise<void> | null = null;
+  let accessWriteTimer: ReturnType<typeof setTimeout> | undefined;
+  let indexWrites: Promise<unknown> = Promise.resolve();
   const downloading = new Map<string, { downloadUrl: string; task: Promise<boolean> }>();
 
   function init(): Promise<void> {
@@ -74,7 +77,7 @@ export function createRemoteMediaDiskCache(
       const known = new Set([...entries.values()].map((entry) => entry.name));
       const files = await Promise.resolve(io.listFiles()).catch(() => [] as string[]);
       for (const name of files) {
-        if (known.has(name)) continue;
+        if (known.has(name) || protectedFiles.has(io.fileUri(name))) continue;
         await Promise.resolve(io.deleteFile(name)).catch(() => undefined);
       }
     })().catch(error => {
@@ -89,9 +92,33 @@ export function createRemoteMediaDiskCache(
   }
 
   async function persistIndex(): Promise<void> {
+    if (accessWriteTimer !== undefined) {
+      clearTimeout(accessWriteTimer);
+      accessWriteTimer = undefined;
+    }
     if (!entries) return;
     const shape: IndexShape = { version: INDEX_VERSION, entries: Object.fromEntries(entries) };
-    await io.writeIndexText(JSON.stringify(shape));
+    const text = JSON.stringify(shape);
+    const write = indexWrites.then(() => io.writeIndexText(text));
+    indexWrites = write.catch(() => undefined);
+    await write;
+  }
+
+  function deferAccessWrite(): void {
+    if (accessWriteTimer !== undefined) return;
+    accessWriteTimer = setTimeout(() => {
+      accessWriteTimer = undefined;
+      void persistIndex().catch(() => undefined);
+    }, ACCESS_PERSIST_DELAY_MS);
+  }
+
+  async function retire(name: string) {
+    const lease = protectedFiles.get(io.fileUri(name));
+    const remove = async () => {
+      try { await io.deleteFile(name); } catch {}
+    };
+    if (lease) lease.retired = () => { void remove(); };
+    else await remove();
   }
 
   async function commitWrittenFile(
@@ -117,9 +144,9 @@ export function createRemoteMediaDiskCache(
       }
       return false;
     }
-    if (prev && prev.name !== name) {
-      await Promise.resolve(io.deleteFile(prev.name)).catch(() => undefined);
-    }
+    if (prev && prev.name !== name) await retire(prev.name);
+    const lease = protectedFiles.get(io.fileUri(name));
+    if (lease) lease.retired = undefined;
     entries.set(key, { name, mimeType, size, lastUsedAt: now(), ...(version ? { version } : {}) });
     await evictOverBudget();
     await persistIndex().catch(() => undefined);
@@ -162,18 +189,22 @@ export function createRemoteMediaDiskCache(
   }
 
   return {
-    protect(sourceUrl) {
+    protect(sourceUrl, expectedUri) {
       const entry = entries?.get(cacheKeyOf(sourceUrl));
+      if (expectedUri && (!entry || io.fileUri(entry.name) !== expectedUri)) throw new Error('MEDIA_SOURCE_CHANGED');
       if (!entry) return () => undefined;
       const uri = io.fileUri(entry.name);
-      protectedFiles.set(uri, (protectedFiles.get(uri) ?? 0) + 1);
+      const lease = protectedFiles.get(uri) ?? { count: 0 };
+      lease.count++;
+      protectedFiles.set(uri, lease);
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        const count = protectedFiles.get(uri) ?? 0;
-        if (count <= 1) protectedFiles.delete(uri);
-        else protectedFiles.set(uri, count - 1);
+        if (--lease.count === 0) {
+          protectedFiles.delete(uri);
+          lease.retired?.();
+        }
       };
     },
     prune,
@@ -184,7 +215,7 @@ export function createRemoteMediaDiskCache(
       const entry = entries?.get(key);
       if (!entry) return;
       entries!.delete(key);
-      await Promise.resolve(io.deleteFile(entry.name)).catch(() => undefined);
+      await retire(entry.name);
       await persistIndex().catch(() => undefined);
     },
     async lookup(sourceUrl, version) {
@@ -203,7 +234,7 @@ export function createRemoteMediaDiskCache(
         return null;
       }
       entry.lastUsedAt = now();
-      if (options.persistAccess) await persistIndex().catch(() => undefined);
+      if (options.persistAccess) deferAccessWrite();
       return { uri: io.fileUri(entry.name), mimeType: entry.mimeType, size: entry.size,
         ...(entry.version ? { version: entry.version } : {}) };
     },

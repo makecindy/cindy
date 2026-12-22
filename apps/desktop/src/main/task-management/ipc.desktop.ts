@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { archiveRequestSchema, executeArchiveRequest } from '../commands/remoteTaskCommandsCore.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
@@ -110,7 +111,7 @@ export function registerTaskManagementIpc(): void {
           const id = event.sender.id;
           if (!watched.has(id)) {
             watched.add(id);
-            event.sender.once('destroyed', () => {
+            onceWebContentsEvent(event.sender, 'destroyed', () => {
               reports.delete(id);
               watched.delete(id);
               refreshTaskArchiveReadiness();

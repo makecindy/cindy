@@ -19,6 +19,7 @@ import {
 } from "react";
 import {
   Animated,
+  BackHandler,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -41,6 +42,7 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
+import { liveScreenBackAction } from "./liveScreen";
 
 export interface LiveScreenAction {
   key: string;
@@ -73,6 +75,7 @@ export interface LiveScreenControlsProps {
   onSettings(): void;
   onBack(): void;
   insets: { top: number; bottom: number; left: number; right: number };
+  focused: boolean;
   hidden?: boolean;
   labels: {
     menu: string;
@@ -93,6 +96,7 @@ const BUTTON = 48;
 const EDGE = spacing.sm;
 const TAP_SLOP = 6;
 const TUCK_MS = 2500;
+const TUCK_REACH = BUTTON / 2;
 const PANEL_WIDTH = 296;
 const ACTION = 52;
 const PICTURES: LiveScreenPicture[] = ["fit", "fill", "zoom"];
@@ -111,7 +115,7 @@ const PanelGlass = createContext(false);
 type Bounds = { left: number; right: number; top: number; bottom: number };
 
 export function LiveScreenControls(props: LiveScreenControlsProps) {
-  const { insets, hidden, labels } = props;
+  const { focused, insets, hidden, labels } = props;
   const window = useWindowDimensions();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -137,6 +141,7 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
   const boundsRef = useRef(bounds);
   boundsRef.current = bounds;
   const rest = useRef<{ side: Side; y: number }>({ side: "right", y: 0.62 });
+  const [tuckedSide, setTuckedSide] = useState<Side | null>(null);
   const [anchor, setAnchor] = useState(rest.current);
   const position = useRef(
     new Animated.ValueXY(restPoint(rest.current, bounds, false)),
@@ -156,8 +161,10 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
   const wake = () => {
     if (tuckTimer.current) clearTimeout(tuckTimer.current);
     tuckTimer.current = setTimeout(
-      () =>
-        animateRef.current(restPoint(rest.current, boundsRef.current, true)),
+      () => {
+        setTuckedSide(rest.current.side);
+        animateRef.current(restPoint(rest.current, boundsRef.current, true));
+      },
       TUCK_MS,
     );
   };
@@ -171,6 +178,7 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
   }, []);
   useEffect(() => {
     position.setValue(restPoint(rest.current, bounds, false));
+    setTuckedSide(null);
     wakeRef.current();
   }, [bounds, position]);
 
@@ -183,6 +191,7 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
       onPanResponderGrant: () => {
         if (tuckTimer.current) clearTimeout(tuckTimer.current);
         position.stopAnimation();
+        setTuckedSide(null);
         start = restPoint(rest.current, boundsRef.current, false);
         position.setValue(start);
       },
@@ -222,6 +231,25 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
     wakeRef.current();
   };
   const zooming = props.picture.editing;
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const zoomDoneRef = useRef(props.picture.onDone);
+  zoomDoneRef.current = props.picture.onDone;
+  const backAction = liveScreenBackAction({
+    focused,
+    hidden: Boolean(hidden),
+    open,
+    zooming,
+  });
+  useEffect(() => {
+    if (!backAction) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (backAction === "panel") closeRef.current();
+      else zoomDoneRef.current();
+      return true;
+    });
+    return () => listener.remove();
+  }, [backAction]);
   const DeviceIcon =
     props.platform === "ipados"
       ? Tablet
@@ -269,6 +297,8 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
           testID="liveScreen.controls"
           style={[
             styles.button,
+            tuckedSide === "left" && styles.buttonTuckedLeft,
+            tuckedSide === "right" && styles.buttonTuckedRight,
             { transform: position.getTranslateTransform() },
           ]}
         >
@@ -760,8 +790,20 @@ const makeStyles = (colors: ThemeColors) =>
       width: BUTTON,
       height: BUTTON,
     },
+    buttonTuckedLeft: {
+      flexDirection: "row",
+      justifyContent: "flex-start",
+      width: BUTTON + TUCK_REACH,
+    },
+    buttonTuckedRight: {
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      left: -TUCK_REACH,
+      width: BUTTON + TUCK_REACH,
+    },
     buttonGlass: {
-      flex: 1,
+      width: BUTTON,
+      height: BUTTON,
       borderRadius: radius.pill,
       overflow: "hidden",
       alignItems: "center",

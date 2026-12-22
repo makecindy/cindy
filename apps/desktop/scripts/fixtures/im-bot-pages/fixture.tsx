@@ -10,7 +10,7 @@ import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwner
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { IM_DEFAULT_SETTINGS } from '../../../src/shared/imDefaultSettings';
 import { resolveAutomaticImSettings } from '../../../src/shared/imAutomaticModel';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { forbid, mountPage, subscription } from '../../ui-page/harness';
 
 const provider: ProviderView = {
   ...BUNDLED_CATALOG.providers.find((p) => p.id === 'openai')!,
@@ -123,8 +123,10 @@ void mountPage({
         }),
         onProvidersChanged: subscription('providers'),
       },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       botImConnection: {
         list: async () => connectionList(),
+        remove: forbid('botImConnection.remove'),
         setFeishuReplySetting: async ({ id, setting, enabled }: { id: string; setting: string; enabled: boolean }) => {
           if (id === 'personal') personalFeishuReply = { ...personalFeishuReply, [setting]: enabled };
           else connections = connections.map((row: { id: string; feishuReply?: object }) =>

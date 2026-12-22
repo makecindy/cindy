@@ -58,6 +58,7 @@ describe('sessionActiveTurn', () => {
         active_turn_started_at INTEGER,
         active_turn_pid INTEGER,
         last_turn_ended_at INTEGER,
+        last_turn_inbox_policy TEXT,
         list_preview TEXT,
         list_preview_role TEXT,
         list_message_count INTEGER,
@@ -533,7 +534,40 @@ describe('sessionActiveTurn', () => {
     expect(notified).toHaveBeenCalledWith('s-notify', {
       activeTurnStartedAt: row!.active_turn_started_at,
       lastTurnEndedAt: row!.last_turn_ended_at,
+      lastTurnInboxPolicy: null,
     }, undefined);
+  });
+
+  it('persists the last turn inbox policy, notifies only on change, and carries it on the turn-ended patch', async () => {
+    const {
+      drainSessionActiveTurnWrites, markSessionTurnEnded, markSessionTurnStarted, recordSessionTurnInboxPolicy,
+      setOnSessionTurnEndedPersisted,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-policy');
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    markSessionTurnStarted('s-policy');
+    void recordSessionTurnInboxPolicy('s-policy', 'silent');
+    markSessionTurnEnded('s-policy');
+    await drainSessionActiveTurnWrites('s-policy');
+    await recordSessionTurnInboxPolicy('s-policy', 'silent');
+    const row = await client.queryOne<{ last_turn_inbox_policy: string | null; last_turn_ended_at: number }>(
+      'SELECT last_turn_inbox_policy, last_turn_ended_at FROM sessions WHERE id = ?', ['s-policy'],
+    );
+    expect(row?.last_turn_inbox_policy).toBe('silent');
+    expect(patches).toEqual([
+      { lastTurnInboxPolicy: 'silent' },
+      { activeTurnStartedAt: expect.any(Number), lastTurnEndedAt: row!.last_turn_ended_at, lastTurnInboxPolicy: 'silent' },
+    ]);
+
+    await recordSessionTurnInboxPolicy('s-policy', null);
+    expect(patches).toHaveLength(3);
+    expect(patches[2]).toEqual({ lastTurnInboxPolicy: null });
+    expect((await client.queryOne<{ p: string | null }>(
+      'SELECT last_turn_inbox_policy AS p FROM sessions WHERE id = ?', ['s-policy'],
+    ))?.p).toBeNull();
   });
 
   it('freezes the notify context before an async barrier settles', async () => {
@@ -566,7 +600,7 @@ describe('sessionActiveTurn', () => {
     const newerEndedAt = Date.now() - 1000;
     await seedSession(client, 's-notify-max', { startedAt: newerEndedAt - 500, endedAt: newerEndedAt });
     const notified: number[] = [];
-    setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
+    setOnSessionTurnEndedPersisted((_sid, patch) => { if ('lastTurnEndedAt' in patch) notified.push(patch.lastTurnEndedAt); });
 
     markSessionTurnEnded('s-notify-max', newerEndedAt - 60_000);
     await vi.waitFor(() => expect(notified.length).toBe(1));
@@ -598,7 +632,7 @@ describe('sessionActiveTurn', () => {
     const client = createTestDbClient();
     await seedSession(client, 's-notify-ack');
     const notified: number[] = [];
-    setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
+    setOnSessionTurnEndedPersisted((_sid, patch) => { if ('lastTurnEndedAt' in patch) notified.push(patch.lastTurnEndedAt); });
 
     markSessionTurnStarted('s-notify-ack');
     const endedAt = await ackSessionTurnEndedDurable('s-notify-ack');
@@ -850,6 +884,7 @@ describe('sessionActiveTurn', () => {
     expect(patch).toHaveBeenCalledExactlyOnceWith(h.id, {
       activeTurnStartedAt: h.startedAt,
       lastTurnEndedAt: h.oldEndedAt,
+      lastTurnInboxPolicy: null,
     }, undefined);
     expect(await readMarks(h.db, h.id)).toEqual({
       active_turn_started_at: h.startedAt, last_turn_ended_at: h.oldEndedAt,

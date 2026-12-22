@@ -26,7 +26,7 @@ describe('send enqueue weak-network retry ordering', () => {
     expect(delivery).toContain('record.retrySafe && projection.inputDeliveryVersion === 1');
     const projectionRead = delivery.indexOf('projection = await deps.projection(record);');
     const recheck = delivery.indexOf("if (retryWithDurableDelivery && await confirmHistory(true, true) === 'handled') return;");
-    const missCheck = delivery.indexOf('await confirmMissing();', recheck);
+    const missCheck = delivery.indexOf('await checkDelivery()', recheck);
     const enqueue = delivery.indexOf('deps.enqueue(record');
     expect(projectionRead).toBeGreaterThan(-1);
     expect(recheck).toBeGreaterThan(-1);

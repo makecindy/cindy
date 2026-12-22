@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import type { GhostHarnessUsage } from "@cindy/plugin-protocol";
 import type { ProviderView } from "@cindy/model-providers/registry";
@@ -14,7 +14,15 @@ import {
   subscriptionQuotaOverview,
 } from "@cindy/maker-shared/subscription-selection";
 import { isSharedTaskPeer } from "@cindy/device-link";
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from "@/auth/authOwnerGeneration";
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from "@/device-link/selfHostedRelayRouting";
 import { isProviderShareAgentDeviceId } from "./providerShareAgentDevice";
 import {
   hasCachedPluginEngineCatalogue,
@@ -38,6 +46,17 @@ import {
 } from "@cindy/maker-shared/subscription-capacity";
 import type { BalancePool } from "./mobileMixedBalance";
 import {
+  deleteCachedModelQuota,
+  getCachedModelQuota,
+  getCachedPluginEngineUsage,
+  getModelQuotaCacheRevision,
+  invalidateModelQuotaCacheForDevice,
+  putCachedModelQuota,
+  putCachedPluginEngineUsage,
+  subscribeModelQuotaCache,
+  type CachedQuotaValue,
+} from "./mobileModelQuotaCache";
+import {
   mobileCycleQuota,
   mobileQuotaSource,
   mobileWeeklyQuota,
@@ -45,19 +64,11 @@ import {
   type QuotaSource,
 } from "./mobileModelRowPresentation";
 
-type QuotaValue = {
-  source: QuotaSource;
-  raw: unknown;
-  id?: string;
-  accountKey?: string;
-  accountIdentity?: string | null;
-  plan?: string | null;
-  capacity?: SubscriptionCapacityEstimate[];
-  usage?: BalanceAccountUsage;
-  members?: QuotaValue[];
-  pool?: BalancePool;
-};
+type QuotaValue = CachedQuotaValue;
 type QuotaValues = Record<string, QuotaValue>;
+
+const getAuthOwnerGeneration = () => getMobileAuthOwner().generation;
+const REOPEN_REVALIDATE_DEBOUNCE_MS = 10_000;
 type PickerPool = {
   boundAccountId?: string | null;
   providerId: string;
@@ -278,6 +289,7 @@ interface QuotaFetchEngine {
   inFlightTokens: Set<number>;
   completedSpec: Map<string, string>;
   knownSpecByKey: Map<string, string>;
+  knownItemByKey: Map<string, QuotaSourceItem>;
   queue: QuotaSourceItem[];
   queuedByKey: Map<string, string>;
   syncSources: (
@@ -315,6 +327,21 @@ export function useMobileModelQuotas(
   pluginEngines?: readonly MobilePluginEngine[],
 ) {
   const pluginEngineQuotas = useMobilePluginEngineQuotas(scope, visible, pluginEngines);
+  const cacheRevision = useSyncExternalStore(
+    subscribeModelQuotaCache,
+    getModelQuotaCacheRevision,
+    getModelQuotaCacheRevision,
+  );
+  const ownerGeneration = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    getAuthOwnerGeneration,
+    getAuthOwnerGeneration,
+  );
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
   const deviceId = useMemo(() => parseScopeDeviceId(scope), [scope]);
   const { invoke } = useDeviceLinkActions();
   const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId || undefined);
@@ -378,9 +405,23 @@ export function useMobileModelQuotas(
   }
   prevVisibleRef.current = visible;
   const openEpoch = openEpochRef.current;
-  const fence = useMemo(
-    () => JSON.stringify([scope, taskId, visible, openEpoch, status, connectionEpoch]),
-    [scope, taskId, visible, openEpoch, status, connectionEpoch],
+  const prevConnectionEpochRef = useRef<{ scope: string; epoch: number } | null>(null);
+  const reconnectedOnRender =
+    prevConnectionEpochRef.current !== null
+    && prevConnectionEpochRef.current.scope === scope
+    && prevConnectionEpochRef.current.epoch !== connectionEpoch;
+  const pendingReconnectRefreshRef = useRef(false);
+  if (reconnectedOnRender) {
+    pendingReconnectRefreshRef.current = true;
+  }
+  prevConnectionEpochRef.current = { scope, epoch: connectionEpoch };
+  const displayFence = useMemo(
+    () => JSON.stringify([scope, taskId, ownerGeneration, relayGeneration]),
+    [scope, taskId, ownerGeneration, relayGeneration],
+  );
+  const fetchFence = useMemo(
+    () => JSON.stringify([scope, taskId, visible, openEpoch, status, connectionEpoch, ownerGeneration, relayGeneration]),
+    [scope, taskId, visible, openEpoch, status, connectionEpoch, ownerGeneration, relayGeneration],
   );
   const [state, setState] = useState<{
     fence: string;
@@ -390,30 +431,36 @@ export function useMobileModelQuotas(
   }>();
   const [now, setNow] = useState(Date.now);
 
-  const activeValues = useMemo<QuotaValues | undefined>(() => {
-    if (!visible || state?.fence !== fence) return undefined;
+  const { activeValues, activeSettled } = useMemo<{
+    activeValues: QuotaValues | undefined;
+    activeSettled: ReadonlySet<string> | undefined;
+  }>(() => {
+    void cacheRevision;
+    if (!visible) return { activeValues: undefined, activeSettled: undefined };
+    const stateMatches = state?.fence === displayFence;
     let filtered: QuotaValues | undefined;
-    for (const [key, value] of Object.entries(state.values)) {
-      const expectedSpec = sourceSpecByKey.get(key);
-      if (expectedSpec !== undefined && state.specs[key] === expectedSpec) {
+    const settled = new Set<string>();
+    for (const row of sourceRows) {
+      if (stateMatches && state.specs[row.key] === row.spec) {
+        if (row.key in state.values) {
+          if (!filtered) filtered = {};
+          filtered[row.key] = state.values[row.key]!;
+        }
+        if (state.settled.has(row.key)) {
+          settled.add(row.key);
+        }
+        continue;
+      }
+      const sourceTaskId = row.deviceId === deviceId ? taskId : undefined;
+      const cached = getCachedModelQuota(row.deviceId, row.id, sourceTaskId, row.spec);
+      if (cached) {
         if (!filtered) filtered = {};
-        filtered[key] = value;
+        filtered[row.key] = cached.value;
+        settled.add(row.key);
       }
     }
-    return filtered;
-  }, [visible, state, fence, sourceSpecByKey]);
-
-  const activeSettled = useMemo<ReadonlySet<string> | undefined>(() => {
-    if (!visible || state?.fence !== fence) return undefined;
-    const next = new Set<string>();
-    for (const key of state.settled) {
-      const expectedSpec = sourceSpecByKey.get(key);
-      if (expectedSpec !== undefined && state.specs[key] === expectedSpec) {
-        next.add(key);
-      }
-    }
-    return next;
-  }, [visible, state, fence, sourceSpecByKey]);
+    return { activeValues: filtered, activeSettled: settled };
+  }, [visible, state, displayFence, sourceRows, deviceId, taskId, cacheRevision]);
 
   const clockSnapshot = useRef({
     values: {} as QuotaValues,
@@ -508,8 +555,14 @@ export function useMobileModelQuotas(
       }
       return;
     }
+    const owner = getMobileAuthOwner();
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
+    const forceReconnectRefresh = pendingReconnectRefreshRef.current;
+    pendingReconnectRefreshRef.current = false;
+    const initialItemsByKey = new Map<string, QuotaSourceItem>();
+    for (const row of sourceRowsRef.current) initialItemsByKey.set(row.key, row);
     const engine: QuotaFetchEngine = {
-      fence,
+      fence: fetchFence,
       active: true,
       nextToken: 0,
       deviceEpochs: new Map(),
@@ -517,6 +570,7 @@ export function useMobileModelQuotas(
       inFlightTokens: new Set(),
       completedSpec: new Map(),
       knownSpecByKey: new Map(sourceSpecByKeyRef.current),
+      knownItemByKey: initialItemsByKey,
       queue: [],
       queuedByKey: new Map(),
       syncSources: () => {},
@@ -637,18 +691,28 @@ export function useMobileModelQuotas(
     };
 
     let active = true;
-    const isCurrentEngine = () => active && engine.active && engineRef.current === engine;
+    const isCurrentEngine = () =>
+      active
+      && engine.active
+      && engineRef.current === engine
+      && isMobileAuthOwnerCurrent(owner)
+      && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration;
 
     const invalidateKeys = (keys: ReadonlySet<string>) => {
       if (keys.size === 0) return;
       for (const key of keys) {
+        const known = engine.knownItemByKey.get(key);
+        if (known) {
+          const sourceTaskId = known.deviceId === deviceIdRef.current ? taskIdRef.current : undefined;
+          deleteCachedModelQuota(known.deviceId, known.id, sourceTaskId);
+        }
         engine.completedSpec.delete(key);
         engine.inFlightByKey.delete(key);
         engine.queuedByKey.delete(key);
       }
       engine.queue = engine.queue.filter((item) => !keys.has(item.key));
       setState((previous) => {
-        if (previous?.fence !== fence) return previous;
+        if (previous?.fence !== displayFence) return previous;
         let changed = false;
         const nextValues: QuotaValues = {};
         for (const [k, v] of Object.entries(previous.values)) {
@@ -671,7 +735,7 @@ export function useMobileModelQuotas(
           if (nextSettled.delete(key)) changed = true;
         }
         return changed
-          ? { fence, values: nextValues, specs: nextSpecs, settled: nextSettled }
+          ? { fence: displayFence, values: nextValues, specs: nextSpecs, settled: nextSettled }
           : previous;
       });
     };
@@ -705,11 +769,25 @@ export function useMobileModelQuotas(
               sourceSpecByKeyRef.current.get(item.key) === item.spec &&
               AppState.currentState === "active";
             if (stillCurrent) {
+              const completedAt = Date.now();
+              const sourceTaskId = item.deviceId === deviceIdRef.current ? taskIdRef.current : undefined;
               engine.completedSpec.set(item.key, item.spec);
+              if (result !== undefined) {
+                putCachedModelQuota(
+                  owner,
+                  capturedRelayGeneration,
+                  item.deviceId,
+                  item.id,
+                  sourceTaskId,
+                  item.spec,
+                  result,
+                  completedAt,
+                );
+              }
               setState((previous) => {
-                const prevValues = previous?.fence === fence ? previous.values : {};
-                const prevSpecs = previous?.fence === fence ? previous.specs : {};
-                const prevSettled = previous?.fence === fence ? previous.settled : undefined;
+                const prevValues = previous?.fence === displayFence ? previous.values : {};
+                const prevSpecs = previous?.fence === displayFence ? previous.specs : {};
+                const prevSettled = previous?.fence === displayFence ? previous.settled : undefined;
                 const nextSettled = new Set(prevSettled);
                 nextSettled.add(item.key);
                 const nextSpecs = { ...prevSpecs, [item.key]: item.spec };
@@ -719,12 +797,23 @@ export function useMobileModelQuotas(
                 } else if (prevSpecs[item.key] === item.spec) {
                   nextValues = prevValues;
                 } else {
-                  const { [item.key]: _stale, ...rest } = prevValues;
-                  nextValues = rest;
+                  const cachedFallback = getCachedModelQuota(
+                    item.deviceId,
+                    item.id,
+                    sourceTaskId,
+                    item.spec,
+                    completedAt,
+                  );
+                  if (cachedFallback) {
+                    nextValues = { ...prevValues, [item.key]: cachedFallback.value };
+                  } else {
+                    const { [item.key]: _stale, ...rest } = prevValues;
+                    nextValues = rest;
+                  }
                 }
-                return { fence, values: nextValues, specs: nextSpecs, settled: nextSettled };
+                return { fence: displayFence, values: nextValues, specs: nextSpecs, settled: nextSettled };
               });
-              setNow(Date.now());
+              setNow(completedAt);
             }
             if (isCurrentEngine()) {
               pump();
@@ -740,16 +829,35 @@ export function useMobileModelQuotas(
         timer = undefined;
       }
     };
-    const refreshAll = () => {
+    const refreshAll = (respectQuickReopenDebounce = false) => {
       if (!isCurrentEngine() || AppState.currentState !== "active") return;
       const items = sourceRowsRef.current;
       if (items.length === 0) return;
       engine.completedSpec.clear();
-      enqueue(items, true);
+      if (!respectQuickReopenDebounce) {
+        enqueue(items, true);
+        return;
+      }
+      const nowMs = Date.now();
+      const staleItems: QuotaSourceItem[] = [];
+      for (const item of items) {
+        const sourceTaskId = item.deviceId === deviceIdRef.current ? taskIdRef.current : undefined;
+        const cached = getCachedModelQuota(item.deviceId, item.id, sourceTaskId, item.spec, nowMs);
+        if (cached && !cached.fromDisk && nowMs - cached.fetchedAt < REOPEN_REVALIDATE_DEBOUNCE_MS) {
+          engine.completedSpec.set(item.key, item.spec);
+        } else {
+          staleItems.push(item);
+        }
+      }
+      if (staleItems.length > 0) {
+        enqueue(staleItems, true);
+      } else {
+        ensurePollingTimer();
+      }
     };
     const ensurePollingTimer = () => {
       if (timer === undefined && AppState.currentState === "active" && sourceRowsRef.current.length > 0) {
-        timer = setInterval(refreshAll, 30000);
+        timer = setInterval(() => refreshAll(false), 30000);
       }
     };
     const enqueue = (items: readonly QuotaSourceItem[], force = false, prioritize = false) => {
@@ -792,6 +900,7 @@ export function useMobileModelQuotas(
         invalidateKeys(staleKeys);
       }
       engine.knownSpecByKey = new Map(specByKey);
+      engine.knownItemByKey = new Map(items.map((item) => [item.key, item]));
       if (items.length > 0) {
         const replaced = staleKeys.size > 0 ? items.filter((item) => staleKeys.has(item.key)) : [];
         const rest = staleKeys.size > 0 ? items.filter((item) => !staleKeys.has(item.key)) : items;
@@ -802,17 +911,18 @@ export function useMobileModelQuotas(
       }
     };
 
-    const resume = () => {
+    const resume = (respectQuickReopenDebounce = false) => {
       stopTimers();
       if (!isCurrentEngine() || AppState.currentState !== "active") return;
-      refreshAll();
+      refreshAll(respectQuickReopenDebounce);
       ensurePollingTimer();
     };
-    resume();
+    resume(!forceReconnectRefresh);
 
     const unsubscribeAccounts = subscribeRemoteSubscriptionAccountsChanged(
       (changedDeviceId) => {
         if (!isCurrentEngine()) return;
+        invalidateModelQuotaCacheForDevice(changedDeviceId);
         const affected = sourceRowsRef.current.filter((row) => row.deviceId === changedDeviceId);
         if (affected.length === 0) return;
         engine.deviceEpochs.set(changedDeviceId, (engine.deviceEpochs.get(changedDeviceId) ?? 0) + 1);
@@ -822,7 +932,7 @@ export function useMobileModelQuotas(
     );
 
     const app = AppState.addEventListener("change", (value) => {
-      if (value === "active") resume();
+      if (value === "active") resume(false);
       else stopTimers();
     });
 
@@ -838,12 +948,12 @@ export function useMobileModelQuotas(
       app.remove();
       unsubscribeAccounts();
     };
-  }, [fence, visible, status, invoke]);
+  }, [fetchFence, displayFence, visible, status, invoke]);
 
   useEffect(() => {
     if (!visible || status !== "online") return;
     engineRef.current?.syncSources(sourceRows, sourceSpecByKey);
-  }, [visible, status, fence, sourcesKey, sourceRows, sourceSpecByKey]);
+  }, [visible, status, fetchFence, sourcesKey, sourceRows, sourceSpecByKey]);
 
   const quotas = useMemo<Record<string, PresentedQuotaValue>>(() => {
     if (!visible) return EMPTY_QUOTAS;
@@ -937,6 +1047,21 @@ function useMobilePluginEngineQuotas(
   visible: boolean,
   engines: readonly MobilePluginEngine[] | undefined,
 ): Readonly<Record<string, GhostHarnessUsage>> {
+  const cacheRevision = useSyncExternalStore(
+    subscribeModelQuotaCache,
+    getModelQuotaCacheRevision,
+    getModelQuotaCacheRevision,
+  );
+  const ownerGeneration = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    getAuthOwnerGeneration,
+    getAuthOwnerGeneration,
+  );
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
   const deviceId = useMemo(() => parseScopeDeviceId(scope), [scope]);
   const { invoke } = useDeviceLinkActions();
   const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId || undefined);
@@ -995,9 +1120,13 @@ function useMobilePluginEngineQuotas(
       ]),
     );
   }, [visible, engines, deviceId, pluginCacheVersion]);
-  const binding = useMemo(
-    () => (visible ? JSON.stringify([scope, visible, status, connectionEpoch, targets]) : ""),
-    [scope, visible, status, connectionEpoch, targets],
+  const displayBinding = useMemo(
+    () => (visible ? JSON.stringify([scope, targets, ownerGeneration, relayGeneration]) : ""),
+    [scope, visible, targets, ownerGeneration, relayGeneration],
+  );
+  const fetchBinding = useMemo(
+    () => (visible ? JSON.stringify([scope, visible, status, connectionEpoch, targets, ownerGeneration, relayGeneration]) : ""),
+    [scope, visible, status, connectionEpoch, targets, ownerGeneration, relayGeneration],
   );
   const [state, setState] = useState<{
     binding: string;
@@ -1008,29 +1137,55 @@ function useMobilePluginEngineQuotas(
     if (!visible || status !== "online" || targets === "[]") return;
     const owner = getMobileAuthOwner();
     if (!owner.accountId) return;
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     let active = true;
     const items = JSON.parse(targets) as [string, string, string][];
     void Promise.all(
       items.map(async ([choiceKey, targetDeviceId, key]) => {
         const usage = await pluginUsageReader.read(owner, targetDeviceId, key, () =>
-          isMobileAuthOwnerCurrent(owner)
+          isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
             ? invoke<unknown>(targetDeviceId, "maker:get-plugin-engine-usage", [key])
             : undefined,
         ).result;
-        return [choiceKey, usage] as const;
+        return [choiceKey, targetDeviceId, key, usage] as const;
       }),
     ).then((entries) => {
-      if (!active || !isMobileAuthOwnerCurrent(owner)) return;
+      if (!active || !isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration) return;
+      const nowMs = Date.now();
       const values: Record<string, GhostHarnessUsage> = {};
-      for (const [choiceKey, usage] of entries) {
-        if (usage) values[choiceKey] = usage;
+      for (const [choiceKey, targetDeviceId, key, usage] of entries) {
+        if (usage) {
+          values[choiceKey] = usage;
+          putCachedPluginEngineUsage(owner, capturedRelayGeneration, targetDeviceId, key, usage, nowMs);
+        }
       }
-      setState({ binding, values });
+      setState({ binding: displayBinding, values });
     });
     return () => {
       active = false;
     };
-  }, [binding, visible, status, targets, invoke]);
+  }, [fetchBinding, displayBinding, visible, status, targets, invoke]);
 
-  return visible && state?.binding === binding ? state.values : EMPTY_PLUGIN_QUOTAS;
+  return useMemo(() => {
+    void cacheRevision;
+    void ownerGeneration;
+    void relayGeneration;
+    if (!visible || targets === "[]") return EMPTY_PLUGIN_QUOTAS;
+    const owner = getMobileAuthOwner();
+    const stateValues = state?.binding === displayBinding ? state.values : undefined;
+    const items = JSON.parse(targets) as [string, string, string][];
+    let merged: Record<string, GhostHarnessUsage> | undefined;
+    for (const [choiceKey, targetDeviceId, key] of items) {
+      const value =
+        stateValues?.[choiceKey]
+        ?? (owner.accountId ? pluginUsageReader.peek(owner, targetDeviceId, key) : null)
+        ?? getCachedPluginEngineUsage(targetDeviceId, key)?.usage
+        ?? null;
+      if (value) {
+        if (!merged) merged = {};
+        merged[choiceKey] = value;
+      }
+    }
+    return merged ?? EMPTY_PLUGIN_QUOTAS;
+  }, [visible, targets, state, displayBinding, cacheRevision, ownerGeneration, relayGeneration]);
 }

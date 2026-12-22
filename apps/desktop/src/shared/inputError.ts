@@ -46,3 +46,13 @@ export function isPiPromptRpcTimeoutError(data: unknown): boolean {
     value => typeof value === 'string' && /pi rpc timeout after \d+ms: prompt\b/i.test(value),
   );
 }
+
+export function isClaudeInvalidImageError(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const rec = data as { message?: unknown; sdkError?: unknown; errorStatus?: unknown };
+  return [rec.message, rec.sdkError].some(value =>
+    typeof value === 'string' &&
+    (rec.errorStatus === 400 || /^API Error: 400\b/.test(value)) &&
+    /\bThe image data you provided does not represent a valid image\b/i.test(value),
+  );
+}

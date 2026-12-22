@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createProviderOAuthOwners, runProviderQuotaAction, type ProviderOAuthRendererSender } from './providerCredentialCommandsCore.js';
 import { captureProviderDiscovery } from '../maker-host/providerProbeCommandsCore.js';
 import { isGlmApiBase, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
@@ -35,6 +36,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
 import type {
@@ -147,15 +149,15 @@ function requireProviderOAuthOwnerId(value: unknown, required = false): string |
 
 function requireProviderOAuthLoginOptions(value: unknown): {
   ownerId?: string;
-  method?: 'browser' | 'device';
+  method?: 'browser' | 'device' | 'local';
 } {
   if (value === undefined) return {};
   const options = providerOAuthOptions(value);
-  if (options.method !== undefined && options.method !== 'browser' && options.method !== 'device')
-    throwIpcError('INVALID_PARAMS', 'method must be browser or device');
+  if (options.method !== undefined && options.method !== 'browser' && options.method !== 'device' && options.method !== 'local')
+    throwIpcError('INVALID_PARAMS', 'method must be browser, device or local');
   return {
     ownerId: requireProviderOAuthOwnerId(options.ownerId),
-    method: options.method as 'browser' | 'device' | undefined,
+    method: options.method as 'browser' | 'device' | 'local' | undefined,
   };
 }
 
@@ -206,6 +208,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   detectProvider?(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<DeploymentDetectionResult>;
   refreshBuiltinModels: ProviderModelRefreshPorts['refreshBuiltinModels'];
   requestModelsAutoRefresh: ProviderModelRefreshPorts['requestModelsAutoRefresh'];
+  requestByokPickerRefresh?(): void;
   rediscoverModels: ProviderModelRefreshPorts['rediscoverModels'];
   assertTrustedSender?(event: unknown): void;
   isTrustedSender?(event: unknown): boolean;
@@ -214,7 +217,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
     providerId: string,
     isCurrent: () => boolean,
     onBrowserUrl?: (url: string | null) => void,
-    method?: 'browser' | 'device',
+    method?: 'browser' | 'device' | 'local',
     onDeviceCode?: (code: { userCode: string; verificationUrl: string; expiresAt: number }) => void,
   ): Promise<{
     ok: boolean;
@@ -229,7 +232,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
     providerId: string,
     agent: AgentKind,
   ): { baseUrl: string; modelsUrl: string | null; catalogPresetId?: string } | null;
-  scanLocalCli(): Promise<LocalCliDetection[]>;
+  scanLocalCli(includeLocalPi?: boolean): Promise<LocalCliDetection[]>;
   setModelsDisabled(providerId: string, modelIds: readonly string[], disabled: boolean): void;
   setProviderDisabled(providerId: string, disabled: boolean): void;
   getDisabledProviders?(): Record<string, boolean>;
@@ -596,7 +599,10 @@ export function registerProviderHandlers(
   });
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, async (event, trigger: unknown) => {
     const remote = deps.isRemoteContextRead?.() === true;
-    if (!remote) assertTrustedProviderMutationSender(event);
+    if (!remote) {
+      assertTrustedProviderMutationSender(event);
+      if (trigger === 'model-selector-open' && deps.isTrustedSender?.(event)) deps.requestByokPickerRefresh?.();
+    }
     return modelRefresh.autoRefresh(trigger, { remote });
   });
 
@@ -1713,7 +1719,7 @@ export function registerProviderHandlers(
     connectionTests.set(sender, operation);
     const owner = captureProviderOwnerSession();
     const abort = () => controller.abort();
-    sender.once?.('destroyed', abort);
+    const offDestroyed = onceWebContentsEvent(sender, 'destroyed', abort);
     try {
       const result = await deps.testConnection(parsed, controller.signal);
       if (controller.signal.aborted || !providerMutationOwnerMatches(owner)) return { ok: false, latencyMs: 0, decision: 'cancelled' };
@@ -1723,7 +1729,7 @@ export function registerProviderHandlers(
       throwIpcError('INVALID_PARAMS', 'invalid provider connection test');
     }
     finally {
-      sender.removeListener?.('destroyed', abort);
+      offDestroyed();
       if (connectionTests.get(sender) === operation) connectionTests.delete(sender);
     }
   });
@@ -1750,13 +1756,13 @@ export function registerProviderHandlers(
     detections.set(sender, operation);
     const owner = captureProviderOwnerSession();
     const abort = () => controller.abort();
-    sender.once?.('destroyed', abort);
+    const offDestroyed = onceWebContentsEvent(sender, 'destroyed', abort);
     try {
       const result = await deps.detectProvider?.(parsed, controller.signal);
       if (controller.signal.aborted || !providerMutationOwnerMatches(owner)) return { candidates: [], reason: 'insufficient_evidence' };
       return result ?? { candidates: [], reason: 'insufficient_evidence' };
     } finally {
-      sender.removeListener?.('destroyed', abort);
+      offDestroyed();
       if (detections.get(sender) === operation) detections.delete(sender);
     }
   });
@@ -1832,9 +1838,9 @@ export function registerProviderHandlers(
   };
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_FETCH, fetchModelsFromInput);
 
-  registry.handle(MAKER_INVOKE.PROVIDER_LOCAL_CLI_SCAN, async () => {
+  registry.handle(MAKER_INVOKE.PROVIDER_LOCAL_CLI_SCAN, async event => {
     try {
-      return { detections: await deps.scanLocalCli() };
+      return { detections: await deps.scanLocalCli(deps.isTrustedSender?.(event) === true) };
     } catch {
       return { detections: [] as LocalCliDetection[] };
     }
@@ -1862,6 +1868,8 @@ export function registerProviderHandlers(
       const { ownerId, method } = requireProviderOAuthLoginOptions(rawOptions);
       const sender = providerOAuthRendererSender(event);
       const management = cloudManagementExecution();
+      if (method === 'local' && (id !== PI_GOOGLE_AI_ULTRA_PROVIDER || !ownerId || !sender || management))
+        throwIpcError('PERMISSION_DENIED', 'Local Pi sign-in requires its initiating window');
       if (method === 'device' && !ownerId && !management)
         throwIpcError('INVALID_PARAMS', 'device login requires an initiating window');
       if (ownerId && !sender) {

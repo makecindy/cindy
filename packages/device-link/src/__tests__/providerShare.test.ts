@@ -7,6 +7,7 @@ import {
   encodeScopedEnvelope,
 } from '../providerShareEnvelope.js';
 import {
+  PROVIDER_SHARE_LINK_TTL_MS,
   buildProviderShareLink,
   parseProviderShareInvitationIntent,
   parseProviderShareLink,
@@ -176,6 +177,25 @@ describe('provider share api', () => {
         displayName: 'Guest', avatarUrl: null, region: 'global', pairingCode: '0042', createdAt: expiresAt, expiresAt }] }] })
       .listOwned()).rejects.toThrow('Invalid provider share link id');
   });
+
+  it('uses a 24h link ttl, parses optional unused links on owned shares, and revokes links by digest', async () => {
+    expect(PROVIDER_SHARE_LINK_TTL_MS).toBe(24 * 60 * 60_000);
+    const createdAt = '2026-12-18T00:00:00.000Z';
+    const expiresAt = '2026-12-19T00:00:00.000Z';
+    const digest = 'b'.repeat(64);
+    const withLinks = await api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt, members: [], requests: [],
+      links: [{ linkId: digest, createdAt, expiresAt }] }] }).listOwned();
+    expect(withLinks[0].links).toEqual([{ linkId: digest, createdAt, expiresAt }]);
+    const withoutLinks = await api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt, members: [], requests: [] }] }).listOwned();
+    expect(withoutLinks[0].links).toBeUndefined();
+    const calls: Array<{ path: string; body?: unknown }> = [];
+    const revoked = await api({ linkId: digest, status: 'withdrawn' }, calls).revokeLink(digest);
+    expect(revoked).toEqual({ linkId: digest, status: 'withdrawn' });
+    expect(calls[0]).toEqual({ path: `/api/device-link/provider-shares/links/${digest}/revoke`, body: {} });
+    await expect(api({ linkId: digest, status: 'withdrawn' }).revokeLink('not-a-digest')).rejects.toThrow('Invalid provider share link id');
+  });
 });
 
 describe('provider share received catalogs', () => {
@@ -244,8 +264,35 @@ describe('provider share identity scrubbing', () => {
     };
     expect(scrubSharedProvider(provider)).toEqual({ id: 'openai-2', name: 'OpenAI', connected: true });
     expect(JSON.stringify(scrubSharedProviderCatalog({ providers: [provider], providerOrder: ['openai-2'] }))).not.toContain('alice');
+    const upstreamGuide = { hint: 'Local-only hint', description: 'Local-only explanation' };
+    const publicModels = { pi: [{ id: 'chat' }] };
+    const catalog = scrubSharedProviderCatalog({ providers: [{ id: 'byok-a', upstreamGuide,
+      models: { pi: [{ id: 'chat', upstreamGuide }] }, byokPluginModels: [{ id: 'plugin', upstreamGuide }],
+    }] });
+    expect(catalog).toEqual({ providers: [{ id: 'byok-a', models: publicModels, byokPluginModels: [{ id: 'plugin' }] }] });
     expect(scrubSharedProvider({ id: 'anthropic', name: 'Anthropic', group: { members: [{ label: 'Mini' }] } }))
       .toEqual({ id: 'anthropic', name: 'Anthropic' });
+  });
+
+  it('removes application links and guide copy from a shared BYOK catalog', async () => {
+    const { scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
+    const lock = { state: 'requires_application', reason: 'revoked' };
+    const upstreamAccess = { ...lock, applyUrl: 'https://apply.example.test/request?invite=fixture' };
+    const upstreamGuide = { hint: 'Local hint', description: 'Local instructions' };
+    const catalog = scrubSharedProviderCatalog({ providers: [{
+      id: 'byok-a', upstreamAccess, upstreamGuide,
+      models: { pi: [{ id: 'chat', upstreamAccess, upstreamGuide }] },
+      byokPluginModels: [{ id: 'plugin', upstreamAccess, upstreamGuide }],
+    }] });
+    expect(catalog).toEqual({ providers: [{
+      id: 'byok-a', upstreamAccess: lock,
+      models: { pi: [{ id: 'chat', upstreamAccess: lock }] },
+      byokPluginModels: [{ id: 'plugin', upstreamAccess: lock }],
+    }] });
+    const serialized = JSON.stringify(catalog);
+    expect(serialized).not.toContain('upstreamGuide');
+    expect(serialized).not.toContain('applyUrl');
+    expect(serialized).not.toContain('apply.example.test');
   });
 
   it('keeps only a sane group size for guests', async () => {

@@ -1,5 +1,7 @@
+import type { CatalogInvoke } from './providerShareCommandsCore.js';
 import {
   PROVIDER_METADATA_TRUST_MS,
+  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_SHARE_AUTHORITY_GRACE_MS,
   isProviderAccessDeniedError,
   providerShareHostPeer,
@@ -32,8 +34,16 @@ const MAX_CONSENT_DIAGNOSTICS = 128;
 const SHARE_DEVICE_PREFIX = 'share:';
 const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
 
+export function providerCatalogLinkOpen(appVersion: string) {
+  return {
+    controllerName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
+    protocolVersion: 1,
+    appVersion,
+    capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+  };
+}
+
 type Region = 'cn' | 'global';
-type ConsentSkipFailure = 'not-current' | 'retained' | 'share-not-found' | 'status-paused' | 'member-mismatch';
 
 export interface ProviderShareGuestEvents {
   catalogChanged?(agentDeviceId: string): void;
@@ -75,6 +85,34 @@ export interface ProviderShareGuestCrossRegion {
   stop(): void;
 }
 
+export interface PeerCatalog {
+  readonly region: Region;
+  readonly ownerKey: string;
+  readonly ownerLifetime: number;
+  readonly shares: readonly ProviderShareReceived[];
+  readonly invoke: CatalogInvoke | null;
+  accessEpoch?(shareId: string): number;
+  assertCurrent(): void;
+}
+
+export function captureCrossRegionCatalog(view: Omit<PeerCatalog, 'accessEpoch' | 'assertCurrent'>,
+  available: () => boolean, epoch: (row: ProviderShareReceived) => number): PeerCatalog | null {
+  if (!available()) return null;
+  const members = new Map(view.shares.map(share => [share.shareId, share]));
+  function assertCurrent() {
+    if (!available()) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+  }
+  return {
+    ...view, assertCurrent,
+    accessEpoch(id) {
+      assertCurrent();
+      const member = members.get(id);
+      if (!member) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+      return epoch(member);
+    },
+  };
+}
+
 export interface ProviderShareGuestPorts {
   isAuthenticated(): boolean;
   authRealm(): Region;
@@ -88,9 +126,8 @@ export interface ProviderShareGuestPorts {
   onAuthorityObservation: typeof onProviderShareAuthorityObservation;
   crossRegion: ProviderShareGuestCrossRegion;
   prefs: {
-    captureRemoval(shareId: string): () => Promise<void>;
     isCredentialConsentSkipped(shareId: string, mode?: 'diagnostic'): boolean;
-    prune(present: ReadonlySet<string>, confirmedRegions: readonly Region[]): Promise<void> | void;
+    retryRemovals(): Promise<void> | void;
   };
   invalidateMetadata(target: string, options?: { keepDenialNotifications: true }): void;
   resetStandbyBackoff(options: { shareId: string }): void;
@@ -104,7 +141,7 @@ export interface ProviderShareGuestSession {
   refreshMembership(): Promise<void>;
   settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
   shareOfMember(memberId: string): string | null;
-  noteLeft(shareId: string | null, memberId: string): void;
+  noteLeft(shareId: string, memberId: string): void;
   dropMember(memberId: string): Promise<void> | void;
 }
 
@@ -146,6 +183,7 @@ interface ViewAnchor extends ProviderListTime {
   order: number;
   region: Region;
   expired?: true;
+  awakeView?: { id: string; order: number; suspendedMs: number; expired?: true };
 }
 
 export const PROVIDER_SHARE_UNAVAILABLE_MESSAGE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
@@ -190,20 +228,19 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   let leftMemberSequence = 0;
   type DepartureReceipts = { ids: Set<string>; revision: number };
   const pendingDepartures = new Map<string, DepartureReceipts>();
-  const consentDiagnostics = new Map<string, { reason: ConsentSkipFailure; at: number }>();
+  const consentDiagnostics = new Map<string, number>();
 
-  function declineCredentialConsentSkip(shareId: string, reason: ConsentSkipFailure): false {
+  function declineAfterExplicitLeave(shareId: string): false {
     const at = performance.now();
-    const previous = consentDiagnostics.get(shareId);
-    if (previous?.reason === reason && at - previous.at < CONSENT_DIAGNOSTIC_INTERVAL_MS) return false;
+    if (at - (consentDiagnostics.get(shareId) ?? -Infinity) < CONSENT_DIAGNOSTIC_INTERVAL_MS) return false;
     if (!ports.prefs.isCredentialConsentSkipped(shareId, 'diagnostic')) return false;
     consentDiagnostics.delete(shareId);
     if (consentDiagnostics.size >= MAX_CONSENT_DIAGNOSTICS) {
       const oldest = consentDiagnostics.keys().next().value;
       if (oldest !== undefined) consentDiagnostics.delete(oldest);
     }
-    consentDiagnostics.set(shareId, { reason, at });
-    log.info('shared provider credential consent skip declined', { shareRef: shareId.slice(0, 8), reason });
+    consentDiagnostics.set(shareId, at);
+    log.info('shared provider credential consent skip declined', { shareRef: shareId.slice(0, 8), reason: 'explicitly-left' });
     return false;
   }
 
@@ -221,6 +258,21 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     ));
     if (remainingMs === 0) anchor.expired = true;
     return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
+  }
+
+  function displayAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
+    const at = providerListTime(true);
+    if (anchor.suspendedMs === undefined || at.suspendedMs === undefined) return viewAnchorBudget(anchor);
+    const view = anchor.awakeView ??= { id: anchor.id, order: anchor.order, suspendedMs: anchor.suspendedMs };
+    const remainingMs = view.expired ? 0 : Math.max(0, PROVIDER_METADATA_TRUST_MS - providerListElapsed(anchor, at));
+    if (remainingMs === 0) {
+      view.expired = true;
+    } else if (at.suspendedMs > view.suspendedMs && !getPowerSleepTime(at.mono).suspended) {
+      view.order = ++viewAnchorSequence;
+      view.id = anchor.id + ':awake:' + view.order;
+      view.suspendedMs = at.suspendedMs;
+    }
+    return { id: view.id, order: view.order, remainingMs, generatedAt: at.wall };
   }
 
   function current(rt: Runtime): boolean {
@@ -248,10 +300,6 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function membershipConfirmedRegions(rt: Runtime): Region[] {
     return [...(rt.listConfirmed ? [ports.authRealm()] : []),
       ...cross.membershipConfirmedRegions()];
-  }
-
-  function trustCleanupConfirmedRegions(rt: Runtime): Region[] {
-    return rt.listConfirmed ? membershipConfirmedRegions(rt) : [];
   }
 
   function isShareLocallyUnavailable(rt: Runtime, shareId: string): boolean {
@@ -312,14 +360,10 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     const unavailable = unavailableShareIds(rt);
     for (const share of received) {
       if (unavailable.has(share.shareId)) continue;
-      const previous = rt.knownMembers.get(share.shareId);
-      if (previous && previous !== share.memberId) {
-        void ports.prefs.captureRemoval(share.shareId)().catch(() => undefined);
-      }
       rt.knownMembers.set(share.shareId, share.memberId);
     }
     const notified = JSON.stringify([fingerprint, confirmedRegions(rt), cross.isReceivedComplete(), [...unavailable]]);
-    const pruning = ports.prefs.prune(new Set(received.map(share => share.shareId)), trustCleanupConfirmedRegions(rt));
+    const retry = ports.prefs.retryRemovals();
     const notify = () => {
       if (!current(rt)) return;
       const changed = notified !== notifiedFingerprint;
@@ -335,7 +379,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       }
     };
     notify();
-    return pruning;
+    return retry;
   }
 
   const peerRestartListeners = new Set<(event: ProviderSharePeerRestartEvent) => void>();
@@ -618,12 +662,12 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         anchors.push(anchor);
       }
       const oldest = anchors.reduce((a, b) => (a.order <= b.order ? a : b));
-      const budget = viewAnchorBudget(oldest);
-      const remainingMs = Math.min(...anchors.map(anchor => viewAnchorBudget(anchor).remainingMs));
+      const budget = displayAnchorBudget(oldest);
+      const remainingMs = Math.min(...anchors.map(anchor => displayAnchorBudget(anchor).remainingMs));
       return { [activeRegion]: { ...budget, remainingMs } };
     }
     if (rt.viewAnchor && rt.viewAnchor.region === activeRegion) {
-      return { [activeRegion]: viewAnchorBudget(rt.viewAnchor) };
+      return { [activeRegion]: displayAnchorBudget(rt.viewAnchor) };
     }
     return {};
   }
@@ -635,9 +679,10 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       active: () => runtime === rt && !rt.stopped,
       refreshMembership: () => refreshReceivedSharesAfterCurrent('already-member', rt),
       settled: (state, preview) => rt.events.settled(state, preview),
-      shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
+      shareOfMember: memberId => allReceived(rt).find(share => share.memberId === memberId)?.shareId
+        ?? [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
-        if (shareId) rt.leftShareIds.add(shareId);
+        rt.leftShareIds.add(shareId);
         const ids = pendingDepartures.get(rt.departureScope)?.ids ?? new Set<string>();
         ids.add(memberId);
         pendingDepartures.set(rt.departureScope, { ids, revision: ++leftMemberSequence });
@@ -710,13 +755,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {
       const rt = runtime;
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
-      if (shareId === null) return false;
-      if (!rt || !current(rt)) return declineCredentialConsentSkip(shareId, 'not-current');
-      if (rt.retained.has(shareId)) return declineCredentialConsentSkip(shareId, 'retained');
-      const share = findReceivedShare(shareId);
-      if (!share) return declineCredentialConsentSkip(shareId, 'share-not-found');
-      if (share.status !== 'active') return declineCredentialConsentSkip(shareId, 'status-paused');
-      if (rt.knownMembers.get(shareId) !== share.memberId) return declineCredentialConsentSkip(shareId, 'member-mismatch');
+      if (shareId === null || !ports.isAuthenticated() || ports.isBoundaryPending() ||
+        !ports.ownerPushStamp().dataOwnerId) return false;
+      if (rt && current(rt) && rt.leftShareIds.has(shareId)) return declineAfterExplicitLeave(shareId);
       if (!ports.prefs.isCredentialConsentSkipped(shareId)) return false;
       consentDiagnostics.delete(shareId);
       return true;
@@ -762,10 +803,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       const localUnavailable = () => isShareLocallyUnavailable(rt, shareId) || requiresFreshAuthority(rt, shareId)
         || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
       if (options?.retryDirectory) {
-        if (rt.leftShareIds.has(shareId) || (!localUnavailable() && !cross.isShareListUnavailable(shareId))) {
-          return resolveRemoteAgentTarget(agentDeviceId);
-        }
-        if (localUnavailable()) {
+        if (rt.leftShareIds.has(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
+        const missing = !allReceived(rt).some(share => share.shareId === shareId);
+        if (localUnavailable() || (missing && !cross.isShareListUnavailable(shareId))) {
           if (rt.refreshing) {
             await rt.refreshing;
           } else if (performance.now() >= rt.nextCatalogRetryAt) {

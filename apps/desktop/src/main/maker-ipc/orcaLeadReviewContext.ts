@@ -10,8 +10,8 @@ type ReviewSession = Pick<Session, 'instanceId' | 'remoteHostId' | 'agentDeviceI
 function turnStamp(session: ReviewSession): string | null {
   const permission = session.stablePermissionModeState;
   const plan = session.stablePlanModeState;
-  if (permission?.mode !== 'auto' || plan?.enabled !== false || !session.isTurnRunning()) return null;
-  return JSON.stringify([session.instanceId, session.getTurnGeneration(), permission.generation, plan.generation]);
+  if (permission?.mode !== 'auto' || !plan || !session.isTurnRunning()) return null;
+  return JSON.stringify([session.instanceId, session.getTurnGeneration(), permission.generation, plan.enabled, plan.generation]);
 }
 
 function unverified(request: AutoReviewRequest): AutoReviewRequest {

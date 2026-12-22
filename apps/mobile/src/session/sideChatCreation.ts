@@ -1,9 +1,16 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { clearComposerDraft } from './composerDraftStore';
 import { createNewSessionId } from './newSessionCreation';
 import { remoteSessionStore } from './remoteSessionStore';
+import {
+  captureSideChatsCacheScope,
+  isSideChatsCacheScopeCurrent,
+  removeCachedSideChatRow,
+  upsertCachedSideChatRow,
+} from './sideChatsCache';
 import type { RemoteSession } from './types';
 
 type Device = { deviceId: string; deviceName: string };
@@ -90,6 +97,37 @@ export function readSideChatCreationSession(childId: string, deviceIds: readonly
     && deviceIds.some(deviceId => row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId));
 }
 
+function cacheDeviceIdsForSideChat(
+  deviceId: string,
+  parentId: string,
+  row?: RemoteSession | null,
+): string[] {
+  const storedParent = readSideChatCreationSession(parentId, [deviceId]);
+  const ids = new Set<string>();
+  for (const candidate of [
+    deviceId,
+    row?.canonicalDeviceId,
+    row?.deviceLinkDeviceId,
+    storedParent?.canonicalDeviceId,
+    storedParent?.deviceLinkDeviceId,
+  ]) {
+    const trimmed = candidate?.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return [...ids];
+}
+
+function captureCacheTargets(deviceId: string, parentId: string, row?: RemoteSession) {
+  const ids = cacheDeviceIdsForSideChat(deviceId, parentId, row);
+  const source = captureSideChatsCacheScope(deviceId.trim());
+  const authorized = revokedDevicesStore.captureRevocationCheck();
+  return (confirmed?: RemoteSession) => {
+    if (!isSideChatsCacheScopeCurrent(source)) return [];
+    const targets = confirmed ? cacheDeviceIdsForSideChat(deviceId, parentId, confirmed) : ids;
+    return targets.filter(authorized).map(captureSideChatsCacheScope).filter(scope => scope !== null);
+  };
+}
+
 export async function retrySideChatCreation(
   childId: string,
   device: Device,
@@ -111,6 +149,7 @@ async function runSideChatCreation(
   const parentId = child.parentSessionId;
   const owner = getMobileAuthOwner();
   const { deviceId, deviceName } = device;
+  const cacheTargets = captureCacheTargets(deviceId, parentId, child);
   const key = storageKey(owner, deviceId, parentId);
   const operation = operationKey(key, owner, child.id);
   if (running.has(operation) || discarded.has(operation)) return;
@@ -139,12 +178,19 @@ async function runSideChatCreation(
       throw new Error('Unexpected side chat identity');
     }
     remoteSessionStore.upsertDeviceSession(deviceId, deviceName, ready);
+    const confirmed = readSideChatCreationSession(child.id, [deviceId]) ?? ready;
+    for (const cacheScope of cacheTargets(confirmed)) {
+      upsertCachedSideChatRow(cacheScope.deviceId, parentId, confirmed, cacheScope);
+    }
   } catch (error) {
     if (!isMobileAuthOwnerCurrent(owner) || discarded.has(operation)) return;
     const mirrored = readSideChatCreationSession(child.id, [deviceId]);
     if (!mirrored || mirrored.pendingLocalCreation) {
       remoteSessionStore.upsertDeviceSession(deviceId, deviceName, { ...pending, sideChatCreationError: sideChatErrorKey(error) });
       return;
+    }
+    for (const cacheScope of cacheTargets(mirrored)) {
+      upsertCachedSideChatRow(cacheScope.deviceId, parentId, mirrored, cacheScope);
     }
   } finally {
     running.delete(operation);
@@ -171,12 +217,17 @@ export async function discardPendingSideChat(
   const parentId = child.parentSessionId;
   if (!parentId) return;
   const owner = getMobileAuthOwner();
+  const stored = readSideChatCreationSession(child.id, [deviceId]);
+  const cacheTargets = captureCacheTargets(deviceId, parentId, stored);
   const key = storageKey(owner, deviceId, parentId);
   const operation = operationKey(key, owner, child.id);
   if (running.has(operation)) discarded.add(operation);
   clearComposerDraft(child.id);
   await updateSaved(key, rows => rows.filter(row => row.id !== child.id)).catch(() => {});
   if (!isMobileAuthOwnerCurrent(owner)) return;
+  for (const cacheScope of cacheTargets()) {
+    removeCachedSideChatRow(cacheScope.deviceId, parentId, child.id, cacheScope);
+  }
   if (options?.applyStoreRemoval !== false) {
     remoteSessionStore.applySessionPatch(deviceId, child.id, { status: 'deleted' });
   }

@@ -26,7 +26,7 @@ const inert = Object.fromEntries([
   ['components/sidebar/UpdateBanner', 'FloatingUpdateBanner'],
   ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog'],
   ['components/auth/LegalTermsUpdateGate', 'LegalTermsUpdateGate'],
-  ['hooks/usePendingAlertAttention', 'usePendingAlertAttention'],
+  ['hooks/usePendingAlertAttention', 'usePendingAlertAttention,noteSessionTurnStartedForAlerts,refreshPendingAlerts'],
   ['hooks/useCorruptionRestoredToast', 'useCorruptionRestoredToast'],
   ['hooks/useSchemaDriftWarningToast', 'useSchemaDriftWarningToast'],
   ['hooks/useVoiceInputShortcutRecoveryToast', 'useVoiceInputShortcutRecoveryToast'],
@@ -40,7 +40,7 @@ const inert = Object.fromEntries([
 export default {
   name: 'plugin-global-route', entry: './fixture.tsx', viewport: { width: 960, height: 640 },
   real: 'MainLayout (including initial collapsed state and visibility events), openPluginUiView, global tabs, LayoutRoot, RightSidebar and fixed show controls',
-  notCovered: 'Actual plugin installation, MCP App communication, native OS window lifecycle. Unrelated background UI/hosts are inert; the iframe is labeled fixture content.',
+  notCovered: 'Companion verification is driven by fixture controls. Actual plugin installation, Interactive view communication, native OS window lifecycle. Unrelated background UI/hosts are inert; the iframe is labeled fixture content.',
   stubs: {
     ...inert,
     'src/renderer/features/remote-device/ControlledBanner': 'const empty = []; export const ControlledBanner = () => null; export const useControlledBy = () => empty;',
@@ -56,8 +56,18 @@ export default {
       import React from 'react';
       import { useGlobalTabs } from '@/features/right-sidebar/globalTabs';
       import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
-      export function RightSidebarShell({ onCloseSidebar }) {
+      export function RightSidebarShell({ onCloseSidebar, groupId }) {
         const tabs = useGlobalTabs();
+        const c = window.__uiPage.ctx.case;
+        if (c === 'companion-switch') {
+          return groupId === 'left' ? React.createElement('div', { className: 'p-4' }, '全局插件主视图') : null;
+        }
+        if (c === 'companion-switch-right' || c === 'companion-switch-right-explicit') {
+          if (groupId === 'left') return null;
+          return React.createElement(React.Fragment, null,
+            React.createElement(RightSidebarToggle, { action: 'close', collapsed: false, onToggle: onCloseSidebar }),
+            React.createElement('div', { className: 'p-4', 'data-testid': 'global-main-view' }, '全局插件主视图'));
+        }
         return tabs.length ? React.createElement(React.Fragment, null,
           React.createElement(RightSidebarToggle, { action: 'close', collapsed: false, onToggle: onCloseSidebar }),
           React.createElement('iframe', { title: '全局插件页面',
@@ -65,19 +75,89 @@ export default {
           srcDoc: '<!doctype html><html style="color-scheme:' + window.__uiPage.ctx.theme +
             ';font-family:system-ui"><body style="background:Canvas;color:CanvasText"><h1>全局具名页</h1><p>隔离验收内容</p></body></html>' })) : null;
       }`,
-    'src/renderer/features/right-sidebar/TabGroupPanel': 'export const tabGroupPanelComponent = () => () => null;',
   },
   cases: {
+    'companion-switch': { about: 'Already visible global plugin keeps its width across a read-only companion handoff' },
+    'companion-switch-right': {
+      about: 'Already visible right-docked global plugin main view (default side) keeps its width across a read-only companion handoff',
+      storage: { 'right-tabs-preferred-width:partner': '420' },
+    },
+    'companion-switch-right-explicit': {
+      about: 'Already visible right-docked global plugin main view (side: right) keeps its width across a read-only companion handoff',
+      storage: { 'right-tabs-preferred-width:partner': '420' },
+    },
     default: { about: 'Cold start on /plugins: explicit open, collapse, reopen and remove the named global page' },
     task: { about: 'The existing task-route sidebar stays visible' },
   },
   async ready(page) { await page.getByRole('button', { name: '打开全局页' }).waitFor(); },
   async check(page, ui) {
+    const companionRight = ui.case === 'companion-switch-right' || ui.case === 'companion-switch-right-explicit';
     if (ui.case === 'default') {
       assert.equal(await page.getByTitle('全局插件页面').count(), 0);
       assert.equal(await page.getByTestId('right-sidebar-fixed-trigger').count(), 0);
     }
+    if (companionRight) await page.locator('[data-panel-drag-root="right-tabs"]').waitFor({ state: 'attached' });
     await page.getByRole('button', { name: '打开全局页' }).click();
+    if (ui.case === 'companion-switch') {
+      const panel = page.locator('[data-tab-group="left"]');
+      await panel.waitFor({ state: 'visible' });
+      const width = () => panel.evaluate(el => el.getBoundingClientRect().width);
+      const initial = await width();
+      assert.ok(initial > 0);
+      await page.getByRole('button', { name: '切换伙伴' }).click();
+      await page.getByText('伙伴 B · 正在核验，只读').waitFor();
+      await ui.capture('during-verification');
+      assert.equal(await width(), initial);
+      assert.equal(await panel.locator('xpath=ancestor::*[@inert]').count(), 0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      assert.equal(await width(), initial);
+      await page.getByRole('button', { name: '离开对话' }).click();
+      await page.waitForFunction(() => document.querySelector('[data-tab-group="left"]')?.closest('[inert]') != null);
+      assert.equal(await width(), 0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      await panel.waitFor({ state: 'visible' });
+      assert.equal(await width(), initial);
+      return;
+    }
+    if (companionRight) {
+      const pane = page.locator('[data-panel-drag-root="right-tabs"]');
+      const marker = page.getByTestId('global-main-view');
+      const width = () => pane.evaluate(el => el.getBoundingClientRect().width);
+      const waitWidth = (expected) => page.waitForFunction(
+        (value) => (document.querySelector('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0) === value,
+        expected);
+      await waitWidth(420);
+      const initial = await width();
+      assert.equal(initial, 420);
+      assert.equal(await marker.count(), 1);
+      await page.getByRole('button', { name: '切换伙伴' }).click();
+      await page.getByText('伙伴 B · 正在核验，只读').waitFor();
+      await ui.capture('during-verification-right');
+      assert.equal(await width(), initial);
+      assert.equal(await marker.count(), 1);
+      assert.equal(await pane.locator('xpath=ancestor::*[@inert]').count(), 0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      await page.getByText('伙伴 B', { exact: true }).waitFor();
+      assert.equal(await width(), initial);
+      await pane.getByRole('button', {
+        name: await ui.t('rightSidebar.tabs.controls.closeAria'), exact: true,
+      }).click();
+      await waitWidth(0);
+      await page.getByRole('button', { name: '切换伙伴' }).click();
+      await page.getByText('伙伴 B · 正在核验，只读').waitFor();
+      assert.equal(await width(), 0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      assert.equal(await width(), 0);
+      await page.getByRole('button', { name: '打开全局页' }).click();
+      await waitWidth(initial);
+      assert.equal(await width(), initial);
+      await page.getByRole('button', { name: '离开对话' }).click();
+      await waitWidth(0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      await waitWidth(initial);
+      assert.equal(await width(), initial);
+      return;
+    }
     const frame = page.getByTitle('全局插件页面');
     await frame.waitFor({ state: 'attached' });
     const rect = await frame.boundingBox();

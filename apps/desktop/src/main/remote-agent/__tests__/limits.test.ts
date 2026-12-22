@@ -202,6 +202,7 @@ describe('provider computer session limits', () => {
     await expect(host.handle('device-c', request())).rejects.toThrow('[REMOTE_AGENT_BUSY] [TOTAL_LIMIT]');
   });
   it('does not multiply capacity with different relay identifiers', async () => {
+    limits = { perDevice: 2, total: 3, ownerPerDevice: 100, ownerTotal: 100 };
     const host = makeHost();
     await host.handle('group-device', request(undefined, { relay: 'aaaaaaaaaaaaaaaa' }));
     await host.handle('group-device', request(undefined, { relay: 'bbbbbbbbbbbbbbbb' }));

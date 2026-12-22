@@ -10,10 +10,10 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { serializeAuthSessionRecord, type AuthMembership, type AuthRegion } from '@cindy/auth-client';
-import { hostIpcPath, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcArgs, checkHostIpcValue, findHostIpcEntry, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { emptyAuthAccountVault, writeAuthAccountVaultToStore, writePassportSessionToVaultCore } from '../../../desktop/src/main/authAccountVaultCore.js';
-import { AUTH_SESSION_KEY, LEGACY_REFRESH_TOKEN_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
+import { ACCOUNT_DELETION_RECEIPT_KEY, AUTH_SESSION_KEY, LEGACY_REFRESH_TOKEN_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefreshCommit.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../desktop/src/main/hostWindowRoleCore.js';
@@ -27,7 +27,9 @@ import { createHostAccountSwitcher } from '../auth/account-switch.js';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.ts';
-import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
+import { wave4AccountSafetyFamily } from '../assembly/wave4-account-safety.js';
+import { wireWave4AccountSafety, type Wave4AccountSafetyServices } from '../assembly/wiring/wave4-account-safety.js';
+import type { HostIpcBinding, HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { createHostServer } from '../server.mjs';
@@ -99,9 +101,10 @@ function readHeader(headers: RequestInit['headers'], name: string): string | und
   return entry?.[1];
 }
 
-const challenge: HostIpcEntry = { channel: 'auth:account-deletion:request-challenge', sender: 'trusted-app-renderer', contractVersion: 1,
-  audience: ['local'], access: 'write', nativeOnly: true, documentScope: 'connection', params: [], result: { type: 'json' } };
-const confirm: HostIpcEntry = { ...challenge, timeoutMs: 180_000, channel: 'auth:account-deletion:confirm', params: [{ type: 'json' }] };
+const challenge = requireValue(findHostIpcEntry('auth:account-deletion:request-challenge'));
+const confirm = requireValue(findHostIpcEntry('auth:account-deletion:confirm'));
+const status = requireValue(findHostIpcEntry('auth:account-deletion:get-status'));
+const clear = requireValue(findHostIpcEntry('auth:account-deletion:clear-receipt'));
 
 function temporaryCodec() {
   const aes = randomBytes(32);
@@ -231,6 +234,7 @@ async function fixture(t: TestContext) {
     void owners.retire();
     if (!state.detached) confirmations.retireDocuments();
   }));
+  let queries = 0;
   const account: AccountInput = {
     configDir: tmp, buildRegion: 'cn', deviceId: () => 'device', owner,
     accessToken: () => pair.accessToken, withRefreshFlight: (_, renew) => renew(), logWarn() {},
@@ -258,32 +262,38 @@ async function fixture(t: TestContext) {
       if (pathname.endsWith('/challenge')) return { ok: true, status: 200, json: async () => ({
         challengeId: randomUUID(), receiptToken: randomUUID(), channel: 'sms', maskedTarget: '***', expiresAt,
       }) };
+      if (pathname.endsWith('/deletion/status')) {
+        queries++;
+        return { ok: true, status: 200, json: async () => pending };
+      }
       assert.ok(pathname.endsWith('/deletion/confirm'));
       state.confirms++;
       state.respond?.();
       return { ok: true, status: 200, json: async () => pending };
     },
   };
-  (await owners.beginStartup())({
-    current,
-    rotate: () => { throw new Error('unused'); },
-    im: { official: () => null },
-    batch: { realm: () => state.realm, account },
-  });
-  const invoke = (ctx: HostIpcHandlerContext, entry: HostIpcEntry, args: readonly unknown[]) => {
-    const scope = requireValue(owners.capture(ctx));
-    const operation = requireValue(scope.operation('accountMarket', entry.channel));
-    return operation(args);
-  };
+  async function start(input: AccountInput) {
+    (await owners.beginStartup())({
+      current,
+      rotate: () => { throw new Error('unused'); },
+      im: { official: () => null },
+      batch: { realm: () => state.realm, account: input },
+    });
+  }
+  await start(account);
+  const ports = wireWave4AccountSafety({ captureWave4: owners.capture } as unknown as Wave4AccountSafetyServices);
+  const bindings: Record<string, HostIpcBinding> = wave4AccountSafetyFamily.bind(ports as never);
   const deps: Parameters<typeof createHostIpcRoute>[0] = {
-    instanceId: 'host', entries: [challenge, confirm], readOwnerStamp: getActiveDataOwnerPushStamp,
+    instanceId: 'host', entries: [challenge, confirm, status, clear], readOwnerStamp: getActiveDataOwnerPushStamp,
     deletionReplies: true, assertWritable() { assert.ok(!state.held); },
     bindings: {
-      [challenge.channel]: (args: readonly unknown[], ctx: HostIpcHandlerContext) => invoke(ctx, challenge, args),
+      [challenge.channel]: bindings[challenge.channel],
+      [status.channel]: bindings[status.channel],
+      [clear.channel]: bindings[clear.channel],
       async [confirm.channel](args: readonly unknown[], ctx: HostIpcHandlerContext) {
         state.ctx = ctx;
         try {
-          const value = await invoke(ctx, confirm, args);
+          const value = await bindings[confirm.channel]!(args, ctx);
           state.result = value;
           return value;
         } catch (error) { state.error = error; throw error; }
@@ -387,7 +397,13 @@ async function fixture(t: TestContext) {
   assert.ok(isObject(issued) && isObject(issued.value) && typeof issued.value.challengeId === 'string');
   const args = [{ challengeId: issued.value.challengeId, code: '123456' }];
   const submit = (target: { id: string; signal: AbortSignal } = doc) => proxy.invoke(confirm, args, target);
-  return { state, doc, store, hold, submit, page, proxy,
+  return { state, doc, store, hold, submit, page, proxy, issue, queries: () => queries,
+    async reopen() {
+      await owners.retire();
+      const disk = await createCredentialStore({ userDataDir: profile, codec });
+      await start({ ...account, store: disk, deletion: { ...requireValue(account.deletion), store: disk } });
+      return { disk, doc: page() };
+    },
     switchInstance() { deps.instanceId = 'other'; },
     switchStream() { connection = { ...connection }; },
     replaceLease() { lease = { ...real }; },
@@ -400,6 +416,60 @@ async function fixture(t: TestContext) {
     },
   };
 }
+
+test('deletion contracts restrict the caller, challenge size and public receipt fields', () => {
+  for (const entry of [confirm, status, clear]) {
+    assert.deepEqual(entry.audience, ['local']);
+    assert.equal(entry.nativeOnly, true);
+    assert.equal(entry.sender, 'trusted-app-renderer');
+    assert.equal(entry.documentScope, 'connection');
+    assert.equal(entry.access, entry === status ? 'read' : 'write');
+  }
+  const input = { challengeId: randomUUID(), code: '123456' };
+  for (const bad of [{ receiptToken: randomUUID() }, { code: '1234567' }, { challengeId: 'a'.repeat(257) }])
+    assert.ok(checkHostIpcArgs(confirm, [{ ...input, ...bad }]));
+  for (const entry of [confirm, status])
+    assert.ok(checkHostIpcValue(entry.result, { success: true, value: { ...pending, receiptToken: randomUUID() } }));
+});
+
+test('a concurrent challenge or confirmation reports busy and another window cannot clear the pending receipt', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  f.state.drain = () => { entered.resolve(); return resume.promise; };
+  const first = f.submit();
+  await entered.promise;
+  try {
+    const busy = { success: false, code: 'ACCOUNT_DELETION_BUSY' };
+    assert.deepEqual(await f.submit(), busy);
+    const other = f.page();
+    assert.deepEqual(await f.issue(other), busy);
+    await assert.rejects(f.proxy.invoke(clear, [], other));
+    assert.equal(f.state.confirms, 0);
+  } finally { resume.resolve(); }
+  assert.deepEqual(await first, { success: true, value: pending });
+  assert.equal(f.state.confirms, 1);
+});
+
+test('a fresh owner reads and clears only its own persisted receipt without submitting the old challenge', async t => {
+  const f = await fixture(t);
+  const { disk, doc } = await f.reopen();
+  const own = requireValue(disk.read(ACCOUNT_DELETION_RECEIPT_KEY));
+  assert.deepEqual(await f.proxy.invoke(status, [], doc), { success: true, value: pending });
+  assert.equal(f.queries(), 1);
+  const foreign = JSON.stringify({ ...JSON.parse(own), authIdentity: 'passport-B' });
+  disk.write(ACCOUNT_DELETION_RECEIPT_KEY, foreign);
+  const empty = { success: true, value: null };
+  assert.deepEqual(await f.proxy.invoke(status, [], doc), empty);
+  await f.proxy.invoke(clear, [], doc);
+  assert.equal(disk.read(ACCOUNT_DELETION_RECEIPT_KEY), foreign);
+  assert.equal(f.queries(), 1);
+  disk.write(ACCOUNT_DELETION_RECEIPT_KEY, own);
+  await f.proxy.invoke(clear, [], doc);
+  assert.equal(disk.read(ACCOUNT_DELETION_RECEIPT_KEY), null);
+  assert.deepEqual(await f.proxy.invoke(status, [], doc), empty);
+  assert.equal(f.queries(), 1);
+  assert.equal(f.state.confirms, 0);
+});
 
 test('original signed window receives the exact committed result once across hold and runtime retirement', async t => {
   const f = await fixture(t);
@@ -490,6 +560,13 @@ for (const reason of ['lost reply', 'stream replacement', 'ticket retirement', '
     await assert.rejects(f.submit(), /RESULT_UNKNOWN/);
     assert.equal(f.state.status, 200);
     assert.equal(f.state.posts, 1);
+    if (reason === 'lost reply') {
+      f.state.received = undefined;
+      await assert.rejects(f.submit());
+      const { disk } = await f.reopen();
+      assert.ok(disk.read(ACCOUNT_DELETION_RECEIPT_KEY));
+      assert.equal(disk.read(AUTH_SESSION_KEY), null);
+    }
     assert.equal(f.state.finished, 1);
     assert.equal(f.state.confirms, 1);
     assert.equal(f.store.read(AUTH_SESSION_KEY), null);

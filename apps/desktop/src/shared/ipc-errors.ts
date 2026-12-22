@@ -218,6 +218,9 @@ export type IpcErrorCode =
   | 'SSH_PASSPHRASE_REQUIRED'
   | 'SSH_HOST_KEY_MISMATCH'
   | 'SSH_CONNECT_FAILED'
+  | 'SSH_CONNECT_TIMEOUT'
+  | 'SSH_HANDSHAKE_TIMEOUT'
+  | 'SSH_AUTH_TIMEOUT'
   | 'SSH_AUTH_FAILED'
   | 'SSH_CONFIG_IO_FAILED'
   | 'SSH_CONFIG_CONCURRENT_MODIFICATION'
@@ -325,6 +328,8 @@ export type IpcErrorCode =
   | 'SHARE_WORKTREE_NOT_GIT'
   | 'SHARE_WORKTREE_FAILED'
   | 'WORKTREE_REFERENCES_UNVERIFIED'
+  | 'WORKTREE_IN_USE'
+  | 'WORKTREE_STATE_CHANGED'
   | 'THEME_NOT_A_FILE'
   | 'THEME_FILE_TOO_LARGE'
   | 'THEME_UNSUPPORTED_FILE'
@@ -490,6 +495,9 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SSH_PASSPHRASE_REQUIRED',
   'SSH_HOST_KEY_MISMATCH',
   'SSH_CONNECT_FAILED',
+  'SSH_CONNECT_TIMEOUT',
+  'SSH_HANDSHAKE_TIMEOUT',
+  'SSH_AUTH_TIMEOUT',
   'SSH_AUTH_FAILED',
   'SSH_CONFIG_IO_FAILED',
   'SSH_CONFIG_CONCURRENT_MODIFICATION',
@@ -605,6 +613,8 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SHARE_WORKTREE_NOT_GIT',
   'SHARE_WORKTREE_FAILED',
   'WORKTREE_REFERENCES_UNVERIFIED',
+  'WORKTREE_IN_USE',
+  'WORKTREE_STATE_CHANGED',
   'THEME_NOT_A_FILE',
   'THEME_FILE_TOO_LARGE',
   'THEME_UNSUPPORTED_FILE',
@@ -627,8 +637,9 @@ export function isIpcErrorCode(code: unknown): code is IpcErrorCode {
 export function createIpcError(
   code: IpcErrorCode,
   message: string,
+  options?: { cause?: unknown },
 ): Error & { code: IpcErrorCode } {
-  const err = new Error(`[${code}] ${message}`) as Error & { code: IpcErrorCode };
+  const err = new Error(`[${code}] ${message}`, options) as Error & { code: IpcErrorCode };
   err.code = code;
   return err;
 }
