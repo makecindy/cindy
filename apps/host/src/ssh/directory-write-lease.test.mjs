@@ -577,6 +577,47 @@ test('SSH directory: link retargeted during staging cannot publish to either pre
     assert.deepEqual(fs.readdirSync(local).sort(), ['first.json', 'second.json']);
   });
 
+test('background SSH writes try once on contention', async t => {
+  const f = fixture(t);
+  const lockPath = sshDirectoryWriterLockPath(f.homeDir);
+  await withSecurityBoundaryLock(lockPath, { label: 'ssh-directory-writer' }, async status => {
+    assert.ok(status.held);
+    const link = t.mock.method(fsp, 'link');
+    await assert.rejects(withSshDirectoryWriteLease(f.options, async () => assert.fail('Unexpected write')), { reason: 'busy' });
+    assert.equal(link.mock.calls.filter(call => call.arguments[1] === lockPath).length, 1);
+  });
+});
+
+test('a user edit rechecks admission after acquiring the lock and releases it on rejection', async t => {
+  const f = fixture(t);
+  const location = await checkSshDirectoryLocation(f.options);
+  const lockPath = sshDirectoryWriterLockPath(f.homeDir);
+  const link = fsp.link;
+  const publish = t.mock.method(fsp, 'link', async (from, to) => {
+    await link(from, to);
+    if (to === lockPath) f.revokeWrite();
+  });
+  await assert.rejects(location.withWriteLease(f.options.captureWriteAdmission(),
+    async () => assert.fail('Unexpected write'), 'user-edit'), /Owner or hold generation changed/);
+  publish.mock.restore();
+  await withSshDirectoryWriteLease(f.options, async lease => lease.assertCurrent());
+});
+
+test('a user edit does not retry failed lock I/O or replay a failed write', async t => {
+  const f = fixture(t);
+  const location = await checkSshDirectoryLocation(f.options);
+  const edit = work => location.withWriteLease(f.options.captureWriteAdmission(), work, 'user-edit');
+  const publish = t.mock.method(fsp, 'link', async () => { throw Object.assign(new Error('I/O failure'), { code: 'EIO' }); });
+  await assert.rejects(edit(async () => assert.fail('Unexpected write')), { reason: 'unavailable' });
+  assert.equal(publish.mock.callCount(), 1);
+  publish.mock.restore();
+  const failure = Object.assign(new Error('write failed'), { code: 'EBUSY' });
+  const write = t.mock.fn(async () => { throw failure; });
+  await assert.rejects(edit(write), error => error === failure);
+  assert.equal(write.mock.callCount(), 1);
+  await withSshDirectoryWriteLease(f.options, async lease => lease.assertCurrent());
+});
+
 test('Desktop device host reads and restores hold the same SSH directory lock as Host writes', async t => {
   const f = fixture(t);
   const lockPath = sshDirectoryWriterLockPath(f.homeDir);

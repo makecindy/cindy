@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
@@ -6,6 +7,8 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { readSshConfigDetailed } from '@cindy/maker-remote-ssh';
+import { readSshHostPrefsSnapshot } from '../../../../desktop/src/main/remote-ssh/sshHostPrefsCore.js';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
 import { CLOUD_CLIENT_CHANNELS as c } from '../../../../desktop/src/shared/cloudSettingsChannels.js';
 import { cloudClientOpenSchema } from '../../../../desktop/src/shared/cloudSettingsClient.js';
@@ -89,7 +92,7 @@ test('cloud sessions project committed realm and device, rotate access and retir
   assert.equal(calls.length, 3);
 });
 
-test('directory edits reload the original SSH pool without connecting and reject a retired pool', async t => {
+async function directoryFixture(t: TestContext) {
   const { root, window, lifetime, lease, cleanup } = await fixture(t);
   const homeDir = join(root, 'home');
   const sshDir = join(homeDir, '.ssh');
@@ -123,6 +126,50 @@ test('directory edits reload the original SSH pool without connecting and reject
     registerSettingsReply: check => checks.push(check) }, lease);
   const ops = bind({ source: 'local', current: () => true }, lifetime.signal);
   const host = { id: 'sample', hostname: 'one.invalid', user: 'fixture' };
+  return { homeDir, profileDir: window.profileDir, configFiles, pool, ops, checks, host, cleanup, retire() { live = false; } };
+}
+
+test('one Host add keeps the configuration and preferences written by a Desktop process holding the lock for one second', async t => {
+  const { homeDir, profileDir, configFiles, pool, ops, checks, host, cleanup } = await directoryFixture(t);
+  const desktop = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import { addManagedHostWithInclude } from '@cindy/maker-remote-ssh';
+    import { sshDirectoryWriterLockPath, withSshDirectoryWriterLock } from '../desktop/src/main/remote-ssh/sshDirectoryWriterLockCore.ts';
+    import { commitSshHostPrefs } from '../desktop/src/main/remote-ssh/sshHostPrefsCore.ts';
+    const [, home, profile, user, managed] = process.argv;
+    await withSshDirectoryWriterLock(async () => {
+      process.send('locked');
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      await addManagedHostWithInclude({ id: 'desktop', hostname: 'desktop.invalid', user: 'fixture', port: 22,
+        authMethod: 'agent', managedByCindy: true, source: 'ssh-config' }, user, managed);
+      await commitSshHostPrefs(profile, { type: 'patch', hostId: 'desktop', patch: { displayName: 'Desktop' } },
+        { warn() {} }, { assertWritable() {} });
+    }, { lockPath: sshDirectoryWriterLockPath(home) });
+  `, homeDir, profileDir, configFiles.user, configFiles.managed], {
+    cwd: new URL('../../../', import.meta.url), stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exited = once(desktop, 'exit');
+  cleanup.push(async () => {
+    if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill();
+    await exited;
+  });
+  const [message] = await Promise.race([once(desktop, 'message'), exited]);
+  assert.equal(message, 'locked');
+  const added = await ops.add({ ...host, displayName: 'Host' });
+  assert.equal(added.host?.config.id, host.id);
+  assert.deepEqual(await exited, [0, null]);
+  checks[0]!();
+  const parsed = await readSshConfigDetailed(configFiles.user, { managedConfigPath: configFiles.managed });
+  assert.equal(parsed.diagnostic, null);
+  assert.deepEqual(parsed.hosts.map(row => row.id).sort(), ['desktop', host.id]);
+  assert.equal(pool.get('desktop')?.config.hostname, 'desktop.invalid');
+  assert.equal(pool.get(host.id)?.config.hostname, host.hostname);
+  const { prefs } = readSshHostPrefsSnapshot(profileDir, { warn() {} }, true);
+  assert.equal(prefs.desktop?.displayName, 'Desktop');
+  assert.equal(prefs[host.id]?.displayName, 'Host');
+});
+
+test('directory edits reload the original SSH pool without connecting and reject a retired pool', async t => {
+  const { ops, checks, pool, host, configFiles, retire } = await directoryFixture(t);
   const added = await ops.add({ ...host, displayName: 'First' });
   assert.ok(added.host);
   assert.equal(added.host.config.displayName, 'First');
@@ -145,7 +192,7 @@ test('directory edits reload the original SSH pool without connecting and reject
   const before = await fs.readFile(configFiles.managed);
   assert.throws(checks[2]!);
   checks[3]!();
-  live = false;
+  retire();
   assert.throws(checks[3]!);
   await assert.rejects(ops.add(host));
   assert.deepEqual(await fs.readFile(configFiles.managed), before);
