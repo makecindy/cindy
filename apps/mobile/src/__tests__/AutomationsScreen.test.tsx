@@ -1478,4 +1478,105 @@ describe('AutomationsScreen', () => {
     expect(search?.getAttribute('data-autocapitalize')).toBe('none');
     expect(search?.getAttribute('data-autocorrect')).toBe('false');
   });
+
+  it('ages detail sheet relative timestamps with the 30s now tick while the sheet stays open', async () => {
+    vi.useFakeTimers();
+    const base = Date.parse('2026-12-20T02:00:00.000Z');
+    vi.setSystemTime(base);
+    foreground.state = 'active';
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return [{
+          id: 'sched-tick',
+          name: 'Tick Watch',
+          prompt: 'Watch the clock',
+          kind: 'cron',
+          cronExpr: '0 9 * * *',
+          timezone: 'Asia/Shanghai',
+          recurring: true,
+          status: 'active',
+          lastFiredAt: base - 5.5 * 60_000,
+          nextFireAt: base + 90 * 60_000,
+        }] satisfies RemoteSchedule[];
+      }
+      if (channel === 'maker:schedule:list-runs') {
+        return [{
+          id: 'tick-run-1',
+          scheduleId: 'sched-tick',
+          firedAt: base - 5.5 * 60_000,
+          status: 'success',
+        }] satisfies RemoteScheduleRun[];
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" initialScheduleId="sched-tick" />));
+    await flush();
+
+    const detailHeader = () => container.querySelector('[data-testid="automations.detail"]');
+    expect(detailHeader()?.textContent).toContain('上次 5 分钟前 · 2 小时后');
+
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+    });
+    await flush();
+
+    expect(detailHeader()?.textContent).toContain('上次 6 分钟前 · 1 小时后');
+    expect(detailHeader()?.textContent).not.toContain('2 小时后');
+
+    const deliver = (state: string) => act(async () => {
+      foreground.state = state;
+      foreground.listeners.forEach((listener) => listener(state));
+    });
+    await deliver('background');
+    await act(async () => { vi.advanceTimersByTime(70 * 60_000); });
+    expect(detailHeader()?.textContent).toContain('上次 6 分钟前 · 1 小时后');
+
+    await deliver('active');
+    expect(detailHeader()?.textContent).toContain('上次 1 小时前 · 20 分钟后');
+    expect(detailHeader()?.textContent).not.toContain('6 分钟前');
+  });
+
+  it('keeps a run fired within the current minute unread in the open detail sheet', async () => {
+    vi.useFakeTimers();
+    const base = Date.parse('2026-12-20T02:00:45.000Z');
+    vi.setSystemTime(base);
+    foreground.state = 'active';
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return [{
+          id: 'sched-fresh',
+          name: 'Fresh Watch',
+          prompt: 'Watch the clock',
+          kind: 'cron',
+          cronExpr: '0 9 * * *',
+          timezone: 'Asia/Shanghai',
+          recurring: true,
+          status: 'active',
+          lastFiredAt: base - 35_000,
+          nextFireAt: base + 90 * 60_000,
+        }] satisfies RemoteSchedule[];
+      }
+      if (channel === 'maker:schedule:list-runs') {
+        return [{
+          id: 'fresh-run-1',
+          scheduleId: 'sched-fresh',
+          sessionId: 'sess-fresh',
+          firedAt: base - 35_000,
+          status: 'success',
+        }] satisfies RemoteScheduleRun[];
+      }
+      if (channel === 'maker:schedule:mark-run-read') return { ok: true };
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" initialScheduleId="sched-fresh" />));
+    await flush();
+
+    const runRow = container.querySelector('[data-testid="automations.run.fresh-run-1"] > div') as HTMLDivElement;
+    expect(runRow.textContent).toContain('automations.detail.unread');
+    await act(async () => runRow.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:mark-run-read', ['fresh-run-1']);
+  });
 });

@@ -98,6 +98,7 @@ function runDotColor(status: RemoteScheduleRun['status'], colors: ThemeColors): 
 
 interface NativeRunRowProps {
   run: RemoteScheduleRun;
+  nowBucket: number;
   online: boolean;
   rowBackground: string;
   unreadLabel: string;
@@ -108,6 +109,7 @@ interface NativeRunRowProps {
 
 const NativeRunRow = memo(function NativeRunRow({
   run,
+  nowBucket,
   online,
   rowBackground,
   unreadLabel,
@@ -117,8 +119,8 @@ const NativeRunRow = memo(function NativeRunRow({
 }: NativeRunRowProps) {
   const { colors } = useTheme();
   const runSummary = useMemo(
-    () => summarizeRun(run, Date.now(), automationsPresentationLocalizer),
-    [run],
+    () => summarizeRun(run, Math.max(nowBucket * 60_000, Date.now()), automationsPresentationLocalizer),
+    [run, nowBucket],
   );
   const canOpen = Boolean(run.sessionId);
   const canDelete = runSummary.canDelete && online;
@@ -237,6 +239,7 @@ const NativeRunRow = memo(function NativeRunRow({
 
 function AutomationDetailNativeSections({
   item,
+  nowMs,
   detailLoading = false,
   detailError = null,
   runs,
@@ -273,9 +276,11 @@ function AutomationDetailNativeSections({
   const visibleRuns = useMemo(() => displayRunsForMobile(runs), [runs]);
   const unreadCount = useMemo(() => countUnreadRuns(runs), [runs]);
   const isRunning = runs.some((run) => run.status === 'running');
+  const detailNowMs = nowMs ?? Date.now();
+  const nowBucket = Math.floor(detailNowMs / 60_000);
   const summary = useMemo(
-    () => summarizeSchedule(schedule, runs, Date.now(), automationsPresentationLocalizer),
-    [schedule, runs],
+    () => summarizeSchedule(schedule, runs, detailNowMs, automationsPresentationLocalizer),
+    [schedule, runs, detailNowMs],
   );
   const tone = automationStatusTone(schedule.status, isRunning);
   const isProjectManaged = schedule.source === 'project';
@@ -707,6 +712,7 @@ function AutomationDetailNativeSections({
             <NativeRunRow
               key={run.id}
               run={run}
+              nowBucket={nowBucket}
               online={online}
               rowBackground={rowBackground}
               unreadLabel={unreadLabel}
