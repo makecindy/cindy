@@ -335,6 +335,112 @@ describe('multiplexed poll', () => {
     expect(kept.text()).toBe('{"n":1}\n{"n":2}\n');
   });
 
+  it.each(['retained', 'missing', 'access revoked', 'share paused', 'expired'] as const)(
+    'keeps upgrade recovery on the original read until the run is %s', async outcome => {
+      vi.useFakeTimers();
+      const host = fakeHost();
+      const sink = collector(randomUUID());
+      const stream = host.add(sink.run.runId);
+      stream.append({ text: 'before' });
+      const recoverAuthorization = vi.fn(async () => {});
+      if (outcome === 'access revoked' || outcome === 'share paused') {
+        sink.run.recoverAuthorization = recoverAuthorization;
+      }
+      let failure: { code: string; message: string } | undefined;
+      const invoke = remoteAgentInvoker('host', async (_device, _channel, args) => failure
+        ? { ok: false, error: failure }
+        : { ok: true, result: await host.invoke(args) });
+      const poller = new RemoteAgentPoller(invoke);
+      try {
+        poller.register(sink.run);
+        await vi.advanceTimersByTimeAsync(1);
+        const cursor = Buffer.byteLength(sink.text());
+        expect(cursor).toBeGreaterThan(0);
+        expect(isRetryableLinkError(new Error('CINDY_APP_UPGRADING'))).toBe(false);
+        failure = { code: 'IPC_ERROR', message: 'CINDY_APP_UPGRADING' };
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(sink.lost).toBeNull();
+        expect(poller.size).toBe(1);
+        if (outcome === 'expired') {
+          await vi.advanceTimersByTimeAsync(65_000);
+          failure = { code: 'DEVICE_OFFLINE', message: 'device offline' };
+          await vi.advanceTimersByTimeAsync(25_000);
+          expect(sink.lost).toBeNull();
+          failure = { code: 'IPC_ERROR', message: 'CINDY_APP_UPGRADING' };
+          await vi.advanceTimersByTimeAsync(REMOTE_AGENT_READ_GIVE_UP_MS - 100_000);
+          expect(sink.lost?.reason).toBe('unreachable');
+          return;
+        }
+        failure = undefined;
+        if (outcome === 'missing') host.runs.delete(sink.run.runId);
+        if (outcome === 'access revoked') failure = { code: 'ACCESS_REVOKED', message: 'access revoked' };
+        if (outcome === 'share paused') failure = { code: 'ACCESS_REVOKED', message: '[REMOTE_AGENT_SHARE_PAUSED] share paused' };
+        stream.append({ text: 'after' });
+        stream.end();
+        poller.wake();
+        await vi.advanceTimersByTimeAsync(1);
+        if (outcome === 'access revoked' || outcome === 'share paused') {
+          expect(sink.lost?.reason).toBe('read-failed');
+          expect(sink.lost?.error.code).toBe(outcome === 'share paused' ? 'REMOTE_AGENT_SHARE_PAUSED' : 'REMOTE_AGENT_ACCESS_DENIED');
+          expect(recoverAuthorization).not.toHaveBeenCalled();
+          return;
+        }
+        expect(host.calls.at(-1)?.runs).toEqual([{ runId: sink.run.runId, cursor }]);
+        if (outcome === 'missing') expect(sink.lost?.reason).toBe('missing');
+        else {
+          expect(sink.lost).toBeNull();
+          expect(sink.done).toBe(true);
+          expect(sink.text()).toBe('{"text":"before"}\n{"text":"after"}\n');
+        }
+      } finally {
+        poller.unregister(sink.run.runId);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('resets the upgrade outage budget only after a successful read', async () => {
+    vi.useFakeTimers();
+    const host = fakeHost();
+    const sink = collector(randomUUID());
+    const stream = host.add(sink.run.runId);
+    stream.append({ sequence: 1 });
+    let failure: { code: string; message: string } | undefined;
+    const upgrading = { code: 'IPC_ERROR', message: 'CINDY_APP_UPGRADING' };
+    const offline = { code: 'DEVICE_OFFLINE', message: 'device offline' };
+    const poller = new RemoteAgentPoller(remoteAgentInvoker('host', async (_peer, _channel, args) => failure
+      ? { ok: false, error: failure }
+      : { ok: true, result: await host.invoke(args) }));
+    try {
+      poller.register(sink.run);
+      await vi.advanceTimersByTimeAsync(1);
+      failure = upgrading;
+      await vi.advanceTimersByTimeAsync(35_000);
+      failure = offline;
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(sink.lost).toBeNull();
+      failure = undefined;
+      stream.append({ sequence: 2 });
+      poller.wake();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sink.text()).toBe('{"sequence":1}\n{"sequence":2}\n');
+      failure = offline;
+      await vi.advanceTimersByTimeAsync(25_000);
+      failure = upgrading;
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(sink.lost).toBeNull();
+      failure = undefined;
+      stream.append({ sequence: 3 });
+      stream.end();
+      poller.wake();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sink.done).toBe(true);
+      expect(sink.text()).toBe('{"sequence":1}\n{"sequence":2}\n{"sequence":3}\n');
+    } finally {
+      poller.unregister(sink.run.runId);
+    }
+  });
+
   it.each(['DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE'])('ends refused polls and bounds a persistent %s outage', async code => {
     const refused = collector(randomUUID());
     new RemoteAgentPoller(async () => {
