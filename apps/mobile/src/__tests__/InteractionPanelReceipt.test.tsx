@@ -7,6 +7,7 @@ import {
   PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  askQuestionOptions,
   classifyAskUserCard,
 } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
@@ -15,9 +16,10 @@ import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
+import { encodeMultiSelectAnswer, mergeAskFollowUpIntoDraft, normalizeAskQuestions } from '@/session/interactionModel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
-import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft, readPluginPublishDraft, savePluginPublishDraft } from '@/session/interactionDraftStore';
+import { askQuestionsIdentity, clearAllInteractionDrafts, readAskUserDraft, readAskUserDraftFor, readPlanReviewDraft, readPluginPublishDraft, saveAskUserDraft, savePluginPublishDraft } from '@/session/interactionDraftStore';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/chatFilePathContext';
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
@@ -1022,6 +1024,86 @@ it('marks only offered answers in history and sends the original follow-up optio
   await act(async () => choice.click());
   await click('message.askUserCard.followUpSubmit');
   expect(onFollowUp).toHaveBeenCalledWith({ requestId, questions: [followUp], answers: { again: raw } });
+});
+
+it('keeps the ticks and text left unconfirmed on another question when a follow-up hands an answer over', async () => {
+  const handoverId = 'codex:test:handover';
+  const questions = [
+    { id: 'q1', question: 'Colors?', multiSelect: true, options: [{ label: 'Red' }, { label: 'Green' }] },
+    { id: 'q2', question: 'Second?', options: [{ label: 'Blue' }, { label: 'Yellow' }] },
+  ];
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'ask_user_question', requestId: handoverId, questions } }]);
+  await act(async () => root.render(<Harness />));
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.showCustomButton');
+  await type('interaction.ask.customInput', 'A darker shade');
+  await act(async () => root.render(null));
+  const left = readAskUserDraft(handoverId);
+  expect(left?.answers).toEqual({});
+  expect(left?.selectedLabels).toEqual(['Red']);
+  expect(left?.customInput).toBe('A darker shade');
+  const live = normalizeAskQuestions(questions);
+  const identity = askQuestionsIdentity(live);
+  saveAskUserDraft(handoverId, mergeAskFollowUpIntoDraft(live, { q2: 'Blue' }, readAskUserDraftFor(handoverId, identity), identity));
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-testid="interaction.ask.question"]')?.textContent).toBe('Second?');
+  await click('interaction.ask.step.0');
+  expect(host.querySelector('[data-testid="interaction.ask.question"]')?.textContent).toBe('Colors?');
+  expect(host.querySelector('[data-testid="interaction.ask.option.1"] [data-testid="interaction.ask.checkbox.checked"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="interaction.ask.option.2"] [data-testid="interaction.ask.checkbox.checked"]')).toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.customInput"]')?.value).toBe('A darker shade');
+});
+
+it('shows and resends typed text that repeats a hidden free-text option in a handed-over multi-select answer', async () => {
+  const otherId = 'codex:test:hidden-other';
+  const questions = [
+    { id: 'q1', question: 'Colors?', multiSelect: true, options: [{ label: 'Blue' }, { label: 'Yellow' }, { label: 'Other' }] },
+  ];
+  const live = normalizeAskQuestions(questions);
+  const answer = encodeMultiSelectAnswer(askQuestionOptions(live[0]), new Set(['Blue']), 'Other');
+  saveAskUserDraft(otherId, mergeAskFollowUpIntoDraft(live, { q1: answer }, null, askQuestionsIdentity(live)));
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'ask_user_question', requestId: otherId, questions } }]);
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-testid="interaction.ask.option.1"] [data-testid="interaction.ask.checkbox.checked"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="interaction.ask.option.3"]')).toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.customInput"]')?.value).toBe('Other');
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction.mock.calls[0][1]).toMatchObject({ kind: 'ask_user_question', answers: { q1: answer } });
+});
+
+it('keeps a handed-over answer on the card and sendable as a supplement after the live question is withdrawn', async () => {
+  const withdrawnId = 'codex:test:handover-withdrawn';
+  const questions = [
+    { id: 'q1', question: 'First?', options: [{ label: 'Red' }, { label: 'Green' }] },
+    { id: 'q2', question: 'Second?', options: [{ label: 'Blue' }, { label: 'Yellow' }] },
+  ];
+  remoteSessionStore.setPendingInteractions('s1', [{ persistId: 'original-row', request: {
+    kind: 'ask_user_question', requestId: withdrawnId, delivery: 'async', questions,
+  } }]);
+  const live = normalizeAskQuestions(questions);
+  remoteSessionStore.protectAsyncQuestion('s1', remoteSessionStore.getVisiblePendingInteractions('s1')[0]);
+  saveAskUserDraft(withdrawnId, mergeAskFollowUpIntoDraft(live, { q2: 'Blue' }, null, askQuestionsIdentity(live)));
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-testid="interaction.ask.question"]')?.textContent).toBe('Second?');
+  expect(host.querySelector('[data-testid="interaction.ask.option.1"] [data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  await act(async () => remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+    sessionId: 's1', requestId: withdrawnId, reason: 'question_withdrawn', withdrawalReason: 'Already handled',
+  }));
+  expect(host.querySelector('[data-testid="interaction.ask.card"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="interaction.ask.withdrawn"]')?.textContent).toBe('interaction.panel.withdrawnDraft');
+  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="interaction.ask.textInput"]')?.value).toBe('Blue');
+  resolveInteraction.mockResolvedValue({ accepted: false });
+  asyncReply.aroundMessagesByClientId.mockResolvedValue([{ clientId: 'original-row', role: 'ask_user',
+    content: { requestId: withdrawnId, status: 'cancelled', withdrawalReason: 'Already handled' } }]);
+  asyncReply.getSession.mockResolvedValue({ id: 's1', agentKind: 'codex', model: 'test', effort: 'medium' });
+  asyncReply.input.steer.mockResolvedValue(false);
+  asyncReply.input.enqueue.mockResolvedValue(remoteSessionStore.getInputProjection('s1'));
+  await click('interaction.ask.submitButton');
+  expect(asyncReply.input.enqueue).toHaveBeenCalledOnce();
+  expect(asyncReply.input.enqueue.mock.calls[0][1].text).toContain('Blue');
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([]);
+  expect(readAskUserDraft(withdrawnId)).toBeNull();
 });
 
 it('replaces a model-authored "Other" option with the single host custom input', async () => {

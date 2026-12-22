@@ -1,4 +1,8 @@
 import {
+  answerKey as sharedAnswerKey,
+  askQuestionOptions as sharedAskQuestionOptions,
+  encodeMultiSelectAnswer as sharedEncodeMultiSelectAnswer,
+  encodeSingleSelectAnswer as sharedEncodeSingleSelectAnswer,
   interactionKind as sharedInteractionKind,
   interactionPriority,
   normalizeAskQuestions as sharedNormalizeAskQuestions,
@@ -8,11 +12,13 @@ import {
   readRequestId as sharedReadRequestId,
   remoteInteractionHandling as sharedRemoteInteractionHandling,
   selectActivePendingInteraction as sharedSelectActivePendingInteraction,
+  selectionFromAnswer as sharedSelectionFromAnswer,
+  type AskQuestion,
   type PendingInteractionLike,
   type PermissionReviewPresentation,
 } from '@cindy/maker-shared/interaction';
 import { i18n } from '@/i18n';
-import { askQuestionsIdentity, readAskUserDraftFor } from '@/session/interactionDraftStore';
+import { askQuestionsIdentity, readAskUserDraftFor, type AskUserDraft } from '@/session/interactionDraftStore';
 
 export {
   answerKey,
@@ -187,6 +193,72 @@ export function buildCollapsedPendingInteractionPresentation(input: {
       title: summaryText ?? input.queueTitle,
     }),
     summaryText,
+  };
+}
+
+function withoutAskKey(keys: string[] | undefined, key: string): string[] | undefined {
+  if (!keys?.includes(key)) return keys;
+  return keys.filter((entry) => entry !== key);
+}
+
+function commitAskDraftBuffer(question: AskQuestion, draft: AskUserDraft): AskUserDraft {
+  const options = sharedAskQuestionOptions(question);
+  const isMulti = question.multiSelect === true;
+  const canCombineSingleAnswer = !isMulti && options.length > 0 && !question.answerConstraints;
+  const key = sharedAnswerKey(question);
+  const previous = draft.answers[key];
+  const wasSkipped = draft.skippedKeys?.includes(key) === true;
+  const hasSelection = options.some((option) => draft.selectedLabels.includes(option.label))
+    || draft.customInput.trim().length > 0;
+  const selectedOption = canCombineSingleAnswer
+    ? options.find((option) => draft.selectedLabels.includes(option.label))?.label ?? ''
+    : '';
+  const buffer = isMulti
+    ? (hasSelection ? sharedEncodeMultiSelectAnswer(options, new Set(draft.selectedLabels), draft.customInput) : '')
+    : canCombineSingleAnswer
+      ? sharedEncodeSingleSelectAnswer(selectedOption, draft.customInput.trim())
+      : draft.showCustomInput || options.length === 0 ? draft.customInput.trim() : previous ?? '';
+  const empty = buffer.trim().length === 0;
+  if (empty ? wasSkipped && (previous ?? '') === '' : buffer === previous && !wasSkipped) return draft;
+  const answers = { ...draft.answers };
+  if (empty) delete answers[key];
+  else answers[key] = buffer;
+  return {
+    ...draft,
+    answers,
+    confirmedKeys: withoutAskKey(draft.confirmedKeys, key),
+    skippedKeys: withoutAskKey(draft.skippedKeys, key),
+  };
+}
+
+export function mergeAskFollowUpIntoDraft(
+  questions: AskQuestion[],
+  answers: Record<string, string>,
+  existing: AskUserDraft | null,
+  questionsIdentity: string,
+): AskUserDraft {
+  const existingIndex = Math.min(Math.max(existing?.currentIndex ?? 0, 0), Math.max(0, questions.length - 1));
+  const answeredIndex = questions.findIndex((question) => Boolean(answers[sharedAnswerKey(question)]?.trim()));
+  const kept = existing && answeredIndex >= 0 && answeredIndex !== existingIndex
+    ? commitAskDraftBuffer(questions[existingIndex], existing)
+    : existing;
+  const merged = { ...kept?.answers, ...answers };
+  const skippedKeys = (kept?.skippedKeys ?? []).filter((key) => !answers[key]?.trim());
+  const selection = answeredIndex >= 0
+    ? sharedSelectionFromAnswer(
+      { ...questions[answeredIndex], options: sharedAskQuestionOptions(questions[answeredIndex]) },
+      merged[sharedAnswerKey(questions[answeredIndex])],
+    )
+    : null;
+  return {
+    answers: merged,
+    ...(kept?.confirmedKeys !== undefined ? { confirmedKeys: kept.confirmedKeys } : {}),
+    ...(skippedKeys.length ? { skippedKeys } : {}),
+    currentIndex: answeredIndex >= 0 ? answeredIndex : existingIndex,
+    customInput: selection?.customInput ?? existing?.customInput ?? '',
+    questionsIdentity,
+    selectedLabels: selection ? [...selection.selectedLabels] : [...(existing?.selectedLabels ?? [])],
+    showCustomInput: selection ? selection.showCustomInput : existing?.showCustomInput ?? false,
   };
 }
 

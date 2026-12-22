@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteSyncCoordinator, waitForCachedSubscription } from '@/device-link/remoteSyncTask';
 import { createLowPriorityReadGate, type LatestReadHandle } from '@/device-link/lowPriorityReadGate';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
@@ -9,6 +9,19 @@ import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowle
 import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { PendingInteraction } from '@/session/types';
+import {
+  isPendingInteractionCollapsed,
+  mergeAskFollowUpIntoDraft,
+  normalizeAskQuestions,
+  readRequestId,
+} from '@/session/interactionModel';
+import {
+  askQuestionsIdentity,
+  clearAllInteractionDrafts,
+  readAskUserDraft,
+  readAskUserDraftFor,
+  saveAskUserDraft,
+} from '@/session/interactionDraftStore';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
@@ -880,5 +893,97 @@ describe('destructive remote history pushes', () => {
     expect(view.isActive()).toBe(operation !== 'archive');
     if (operation === 'clear') expect(store.invalidateSessionMessageWindow).toHaveBeenCalledWith('s', 'device-a');
     view.setActive(false);
+  });
+});
+
+describe('history ask-user follow-up hand-over', () => {
+  const questions = [
+    { id: 'q1', question: 'First?', options: [{ label: 'Red' }, { label: 'Green' }] },
+    { id: 'q2', question: 'Second?', options: [{ label: 'Blue' }, { label: 'Yellow' }] },
+  ];
+  const askRequest = (requestId: string): PendingInteraction => ({
+    request: { kind: 'ask_user_question', requestId, delivery: 'async', questions },
+  });
+  const bindings = (pending: PendingInteraction[]) => ({
+    sessionId: 's1', canUseComposer: true, pending,
+    readRequestId, isPendingInteractionCollapsed, normalizeAskQuestions, mergeAskFollowUpIntoDraft,
+    askQuestionsIdentity, readAskUserDraftFor, saveAskUserDraft, remoteSessionStore, collapsedPendingRequestIds: [],
+    setPendingInteractionActiveRequestId: vi.fn(), togglePendingInteractionCollapse: vi.fn(),
+    currentSession: { id: 's1' }, remoteSessionRunning: false, inputProjection: { queuePaused: false },
+    formatAsyncQuestionSupplement: () => 'answer', formatAsyncQuestionReplyDisplay: () => 'answer',
+    bytesToHex: () => 'digest', sha256: () => [], isExecutionPausedLocks: () => false,
+    setError: vi.fn(), formatRemoteError: String,
+  });
+
+  beforeEach(() => {
+    clearAllInteractionDrafts();
+    remoteSessionStore.clear();
+  });
+  afterEach(() => remoteSessionStore.clear());
+
+  it('hands a follow-up for a still pending question over to the live card draft', async () => {
+    const setPendingInteractionActiveRequestId = vi.fn();
+    const submit = pageCallback('handleFollowUpAskUser', {
+      ...bindings([askRequest('r1')]), setPendingInteractionActiveRequestId,
+    });
+    await expect(submit({ requestId: 'r1', questions: [questions[1]], answers: { q2: 'Blue' } })).resolves.toBe(true);
+    expect(readAskUserDraft('r1')?.answers.q2).toBe('Blue');
+    expect(readAskUserDraftFor('r1', askQuestionsIdentity(normalizeAskQuestions(questions)))).toMatchObject({
+      answers: { q2: 'Blue' }, currentIndex: 1, selectedLabels: ['Blue'], showCustomInput: false,
+    });
+    expect(setPendingInteractionActiveRequestId).toHaveBeenCalledWith('r1');
+  });
+
+  it('keeps a handed-over follow-up reachable when the live async question is withdrawn before it is confirmed', async () => {
+    remoteSessionStore.setPendingInteractions('s1', [askRequest('r1')]);
+    const submit = pageCallback('handleFollowUpAskUser', {
+      ...bindings(remoteSessionStore.getVisiblePendingInteractions('s1')),
+    });
+    await expect(submit({ requestId: 'r1', questions: [questions[1]], answers: { q2: 'Blue' } })).resolves.toBe(true);
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([
+      { retainedDraft: true, request: { requestId: 'r1' } },
+    ]);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+      sessionId: 's1', requestId: 'r1', reason: 'question_withdrawn', withdrawalReason: 'Already answered elsewhere',
+    });
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([
+      { retainedDraft: true, request: { requestId: 'r1', withdrawalReason: 'Already answered elsewhere' } },
+    ]);
+    expect(readAskUserDraftFor('r1', askQuestionsIdentity(normalizeAskQuestions(questions)))?.answers.q2).toBe('Blue');
+  });
+
+  it('leaves a blocking live question unprotected when it takes the follow-up', async () => {
+    remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'ask_user_question', requestId: 'r1', questions } }]);
+    const submit = pageCallback('handleFollowUpAskUser', {
+      ...bindings(remoteSessionStore.getVisiblePendingInteractions('s1')),
+    });
+    await expect(submit({ requestId: 'r1', questions: [questions[1]], answers: { q2: 'Blue' } })).resolves.toBe(true);
+    expect(readAskUserDraft('r1')?.answers.q2).toBe('Blue');
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')[0]?.retainedDraft).toBeUndefined();
+  });
+
+  it('sends a follow-up for a request that is no longer pending', async () => {
+    const answer = {
+      clientId: 'answer', text: 'answer', persistedContent: 'answer', workingDir: '/task', model: 'm', createOpts: {},
+      chatMessage: { clientId: 'answer', role: 'user', content: 'answer' },
+    };
+    const enqueue = vi.fn(async () => ({ sessionId: 's1', pendingQueue: [answer], queuePaused: false }));
+    const setPendingInteractionActiveRequestId = vi.fn();
+    const setError = vi.fn();
+    const submit = pageCallback('handleFollowUpAskUser', {
+      ...bindings([]), setPendingInteractionActiveRequestId, setError,
+      maker: { input: { steer: vi.fn(async () => false), enqueue, resume: vi.fn() } },
+      remoteSessionStore, buildQueuedTextMessage: () => answer,
+    });
+    try {
+      await expect(submit({ requestId: 'late', questions: [questions[1]], answers: { q2: 'Blue' } })).resolves.toBe(true);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(setError).not.toHaveBeenCalled();
+      expect(setPendingInteractionActiveRequestId).not.toHaveBeenCalled();
+      expect(readAskUserDraft('late')).toBeNull();
+      expect(remoteSessionStore.getInputProjection('s1').pendingQueue.map((row) => row.clientId)).toEqual(['answer']);
+    } finally {
+      remoteSessionStore.clear();
+    }
   });
 });
