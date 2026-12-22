@@ -67,7 +67,7 @@ describe('pluginHarnessModelProxy', () => {
           updatedAt: '2026-12-21T12:00:00.000Z',
           interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
             profile.id === 'minimax-cn-anthropic-messages'
-              ? { ...profile, requestPath: '/v1/messages' }
+              ? { ...profile, baseUrl: 'https://api.minimaxi.com/anthropic/', requestPath: '/v1/messages' }
               : profile,
           ),
         },

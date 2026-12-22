@@ -740,14 +740,14 @@ function miniMaxRegistryProxyLimits(
     presets, modelRegistry, publishedPresets: getPublishedProviderPresets(),
   });
   const projectedTarget = resolveCustomRuntimeTarget(projected, agent, upstreamModelId);
-  if (!projectedTarget || projectedTarget.protocol !== protocol || projectedTarget.baseUrl !== baseUrl
+  if (!projectedTarget || projectedTarget.protocol !== protocol
       || protocol === 'google-generative-ai') {
     return {};
   }
   const incomingPath = allowedInferencePath(protocol);
   const endpoint = resolveUpstreamEndpointUrl({ protocol, upstreamBaseUrl: baseUrl, requestPath }, incomingPath);
   const projectedEndpoint = resolveUpstreamEndpointUrl({
-    protocol, upstreamBaseUrl: baseUrl, requestPath: projectedTarget.requestPath,
+    protocol, upstreamBaseUrl: projectedTarget.baseUrl, requestPath: projectedTarget.requestPath,
   }, incomingPath);
   if (endpoint !== projectedEndpoint) return {};
   return hostModelProxyLimits(projected.models[agent]?.find(model => model.id === upstreamModelId));
