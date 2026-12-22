@@ -1116,7 +1116,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   );
   const adoptedKeysRef = useRef(new Map<string, string>());
   for (const [messageId, clientId] of replacements) adoptedKeysRef.current.set(messageId, pendingBotGroupMessageId(clientId));
-  const activePendingShares = useMemo(() => pendingShares.filter(item => {
+  const pendingShareEntries = useMemo(() => pendingShares.filter(item => {
     if (!isDataOwnerGenerationCurrent(item.owner) || state.kind !== 'ready' || item.revision !== state.group.historyRevision) return false;
     const real = realMessages.find(message => message.id === item.receiptId || (message.isSelf !== false && message.authorKind === 'user'
       && message.threadShare?.status === 'available' && message.threadShare.messageId === item.sourceId));
@@ -1124,10 +1124,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return !real;
   }), [pendingShares, realMessages, state]);
   useEffect(() => {
-    const active = new Set(activePendingShares);
+    const active = new Set(pendingShareEntries);
     const retired = new Set(pendingShares.filter(item => !active.has(item)));
     if (retired.size) setPendingShares(previous => previous.filter(item => !retired.has(item)));
-  }, [activePendingShares, pendingShares]);
+  }, [pendingShareEntries, pendingShares]);
+  const activePendingShares = useMemo(
+    () => accessRefused ? [] : pendingShareEntries,
+    [accessRefused, pendingShareEntries],
+  );
   const rows = useStableRows(useMemo<BotGroupTimelineMessage[]>(
     () => [...interleaveBotGroupOutbox(realMessages, separate ? [] : pending).map((row) => {
       if (row.entry) {
@@ -1142,8 +1146,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       return local && row.message.isSelf !== false && !row.message.deleted
         ? { ...row.message, attachments: mergeBotGroupLocalAttachments(row.message.attachments, local) }
         : row.message;
-    }), ...(separate || accessRefused ? [] : activePendingShares.map(item => item.row))],
-    [realMessages, pending, localAttachments, activePendingShares, separate, accessRefused],
+    }), ...(separate ? [] : activePendingShares.map(item => item.row))],
+    [realMessages, pending, localAttachments, activePendingShares, separate],
   ));
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);
