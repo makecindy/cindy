@@ -315,8 +315,10 @@ async function customMcpServerExists(id: string): Promise<boolean> {
 async function createCustomMcpServer(
   config: CustomMcpConfig,
   now: number = Date.now(),
+  admit?: () => void,
 ): Promise<CustomMcpConfig> {
   assertWritable?.();
+  admit?.();
   const c = normalizeConfig(config);
   const db = getDbClient().drizzle;
   const agg = await db
@@ -325,6 +327,7 @@ async function createCustomMcpServer(
     .get();
   const nextOrder = (agg?.maxOrder ?? -1) + 1;
   assertWritable?.();
+  admit?.();
   await db.insert(customMcpServers).values({
     id: c.id,
     name: c.name,

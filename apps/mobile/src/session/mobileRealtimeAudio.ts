@@ -240,7 +240,7 @@ async function startCustomNativeRealtimeAudio(
   const currentCapture = new Promise<void>((resolve) => { releaseCapture = resolve; });
   customNativeCaptureReleased = previousCapture.then(() => currentCapture);
   try {
-    await waitForPreviousCaptureOrAbort(previousCapture, options.signal);
+    await waitForCaptureOrAbort(previousCapture, options.signal);
   } catch (error) {
     releaseCapture();
     throw error;
@@ -818,25 +818,17 @@ function createRealtimeAudioAbortError(): Error {
   return error;
 }
 
-function waitForPreviousCaptureOrAbort(
-  previousCapture: Promise<void>,
+function waitForCaptureOrAbort<T>(
+  capture: Promise<T>,
   signal?: AbortSignal,
-): Promise<void> {
-  if (!signal) return previousCapture;
-  if (signal.aborted) return Promise.reject(createRealtimeAudioAbortError());
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const onAbort = (): void => {
-      if (settled) return;
-      settled = true;
-      reject(createRealtimeAudioAbortError());
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    void previousCapture.then(() => {
-      if (settled) return;
-      settled = true;
+): Promise<T> {
+  if (!signal) return capture;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createRealtimeAudioAbortError());
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    void capture.then(resolve, reject).finally(() => {
       signal.removeEventListener('abort', onAbort);
-      resolve();
     });
   });
 }
@@ -906,6 +898,7 @@ export async function startMobileVoiceCallAudio(options: {
   playbackSampleRate?: number;
   allowBackground?: boolean;
   canStart?: () => boolean;
+  signal?: AbortSignal;
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
   onError?: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
   onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
@@ -959,7 +952,7 @@ export async function startMobileVoiceCallAudio(options: {
     releaseCapture = resolve;
   });
   await previousCapture;
-  if (options.canStart && !options.canStart()) {
+  if (options.signal?.aborted || (options.canStart && !options.canStart())) {
     releaseCapture();
     throw new Error('call_ended');
   }
@@ -1030,7 +1023,7 @@ export async function startMobileVoiceCallAudio(options: {
         }),
       );
     }
-    const input = await binding.module.start({
+    const nativeStart = binding.module.start({
       sampleRate: options.sampleRate ?? 16_000,
       bufferSize: DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId,
@@ -1038,6 +1031,7 @@ export async function startMobileVoiceCallAudio(options: {
       ...(options.allowBackground ? { allowBackground: true } : {}),
       playbackSampleRate: options.playbackSampleRate ?? 24_000,
     });
+    const input = await waitForCaptureOrAbort(nativeStart, options.signal);
     logMobileVoice('debug', 'voice call capture input', {
       captureId, backend: input?.backend, inputPortTypes: input?.inputPortTypes,
       inputSampleRate: input?.inputSampleRate, inputChannels: input?.inputChannels,
@@ -1047,7 +1041,11 @@ export async function startMobileVoiceCallAudio(options: {
   } catch (error) {
     stopped = true;
     try {
-      subscriptions.forEach((subscription) => subscription.remove());
+      try {
+        subscriptions.forEach((subscription) => subscription.remove());
+      } finally {
+        if (options.signal?.aborted) await binding.module.stop().catch(() => undefined);
+      }
     } finally {
       releaseCapture();
     }

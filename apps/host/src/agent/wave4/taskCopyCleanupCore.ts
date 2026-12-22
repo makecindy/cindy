@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { parsePeerAttachmentRef, parseTaskMigrationRequest, type MigrationFiles } from '@cindy/device-link';
 import { copyDigest } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import type { RestoredBindings } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
 import { maxRepository } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 import { TaskCopyPeerDiscardError } from '../../device-link/taskCopyPeerAttachmentCore.js';
+import { readBindingBasis } from './taskBindingsCore.js';
 import type { OutgoingCopy, TaskSettlement } from './taskSendCore.js';
 
 export const peerExpiresParts = (error: unknown) => error instanceof TaskCopyPeerDiscardError && error.peerExpires;
@@ -20,6 +22,7 @@ function checksumFor(record: OutgoingCopy, owner: string, progress: Progress) {
     ...(record.move ? [record.peerMove, record.autoContinue] : []),
     ...(record.peerGit !== undefined ? [record.peerGit] : []),
     ...(record.peerImages !== undefined ? [record.peerImages] : []),
+    ...(record.peerBindings !== undefined || record.bindingBasis !== undefined ? [record.peerBindings ?? null, record.bindingBasis ?? null] : []),
   ])).digest('hex');
 }
 
@@ -53,6 +56,7 @@ function checkManifest(record: PendingCopy, owner: string) {
   if (images !== undefined && (Array.isArray(files) || !Array.isArray(images) || images.length > 128 ||
       new Set(images).size !== images.length ||
       images.some(url => typeof url !== 'string' || !/^cindy-media:\/\/blobs\/[a-f0-9]{64}\.(?:png|webp|jpg)$/.test(url)))) invalid();
+  checkBindingMark(record);
   const tickets = new Set<string>();
   const take = (ref: string, sha256?: string, size?: number) => {
     const peer = parsePeerAttachmentRef(ref);
@@ -82,10 +86,22 @@ function checkManifest(record: PendingCopy, owner: string) {
   return { files, refs, next, outcome, receive };
 }
 
+export function checkBindingMark(record: OutgoingCopy) {
+  if (record.peerBindings !== undefined && (!record.move || !/^[a-f0-9]{64}$/.test(record.peerBindings) || !record.bindingBasis))
+    invalid();
+  if (record.bindingBasis === undefined) return;
+  if (!record.move) invalid();
+  try {
+    readBindingBasis(record.bindingBasis, record.sessionId);
+  } catch {
+    invalid();
+  }
+}
+
 export async function settleTaskCopy(input: {
   owner: string; record: PendingCopy; settlement: TaskSettlement;
   cancel: boolean; retry?: boolean; signal: AbortSignal; check(): void; publish(record: OutgoingCopy): void;
-  finishMove?(record: OutgoingCopy, check: () => void): Promise<void>;
+  finishMove?(record: OutgoingCopy, check: () => void, restored?: RestoredBindings): Promise<Partial<OutgoingCopy> | void>;
   beforeResend?(): Promise<() => void>;
 }): Promise<OutgoingCopy> {
   const { record, settlement, owner, signal } = input;
@@ -100,7 +116,7 @@ export async function settleTaskCopy(input: {
   if (plan && settlement.peer !== record.targetDeviceId) invalid();
   const resend = input.retry && !input.cancel && plan && !plan.outcome ? plan.receive : undefined;
   if (resend && !input.beforeResend) invalid();
-  const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
+  const { stage, restored } = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
   preSend();
   if (plan) {
     if ((plan.outcome && plan.outcome !== stage) || (Array.isArray(plan.files) && stage !== 'cancelled')) invalid();
@@ -124,9 +140,9 @@ export async function settleTaskCopy(input: {
   const { peerCleanup, ...rest } = record;
   if (record.move && stage === 'complete') {
     if (!plan?.receive || !input.finishMove) invalid();
-    await input.finishMove(rest, preSend);
+    const finished = await input.finishMove(rest, preSend, restored);
     preSend();
-    return { ...rest, stage, finalized: true };
+    return { ...rest, ...finished, stage, finalized: true };
   }
   return { ...rest, stage };
 }

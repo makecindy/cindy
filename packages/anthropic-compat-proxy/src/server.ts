@@ -842,6 +842,7 @@ function forward(
   headerDelete?: readonly string[],
   responseObserver?: ResponseObserver,
   transformResponse?: ResponseTransform,
+  rewriteErrorResponse?: ProxyOptions['rewriteErrorResponse'],
   clientModel = '',
   outboundProxy?: ResolvedOutboundProxy,
   pathOverride?: string,
@@ -1011,12 +1012,30 @@ function forward(
       if (v !== undefined) respHeaders[k] = v;
     }
     const status = upstreamRes.statusCode ?? 502;
+    let rewrite: ReturnType<NonNullable<ProxyOptions['rewriteErrorResponse']>> = null;
+    if (rewriteErrorResponse && status >= 400 && !skipRecovery) {
+      try {
+        rewrite = rewriteErrorResponse({
+          reqId,
+          method,
+          url: path,
+          upstreamBase: formatUpstreamBase(actualTarget),
+          status,
+          requestHeaders: headers,
+          outboundHeaders: actualHeaders,
+          responseHeaders: flattenResponseHeaders(upstreamRes.headers),
+          requestBody: pendingBody ?? Buffer.alloc(0),
+        });
+      } catch {
+        logger.warn?.('error response rewrite selection failed', { reqId, status });
+      }
+    }
 
     const candidateRules = skipRecovery ? [] : recoveryRules.filter((rule) =>
       (rule.statusCodes?.includes(status) ?? (status === 400 || status === 422)) &&
       rule.enabled() && (canRetry || rule.unrecoverableCode),
     );
-    const boundedErrorBody = status === 404 || recoveryRules.some(
+    const boundedErrorBody = !!rewrite || status === 404 || recoveryRules.some(
       (rule) => rule.boundedErrorBody && rule.statusCodes?.includes(status),
     );
     const recoveryBodyLimit = boundedErrorBody ? RECOVERY_ERROR_BODY_LIMIT_BYTES : Infinity;
@@ -1059,7 +1078,7 @@ function forward(
           forward(
             target, method, path, headers, recovered, clientRes, logger,
             recoveryRules, reqId, false, overrideTarget, headerOverride,
-            headerDelete, responseObserver, transformResponse, clientModel,
+            headerDelete, responseObserver, transformResponse, rewriteErrorResponse, clientModel,
             outboundProxy, pathOverride, responseToolUseIds, threadMintedIdCache,
             requestDeclaredStream, beforeRetryFn, forwardLifecycle,
           );
@@ -1078,7 +1097,7 @@ function forward(
       })();
       return;
     }
-    if (activeRules.length > 0 || recover413 || recoverSize400) {
+    if (activeRules.length > 0 || recover413 || recoverSize400 || (rewrite && !(contentLength > recoveryBodyLimit))) {
       const chunks: Buffer[] = [];
       let bufferedBytes = 0;
       const failBufferedResponse = (
@@ -1168,7 +1187,7 @@ function forward(
               forward(
                 target, method, path, headers, recovered, clientRes, logger,
                 recoveryRules, reqId, false, overrideTarget, headerOverride,
-                headerDelete, responseObserver, transformResponse, clientModel,
+                headerDelete, responseObserver, transformResponse, rewriteErrorResponse, clientModel,
                 outboundProxy, pathOverride, responseToolUseIds, threadMintedIdCache,
                 requestDeclaredStream, beforeRetryFn, forwardLifecycle,
               );
@@ -1229,6 +1248,7 @@ function forward(
               headerDelete,
               responseObserver,
               transformResponse,
+              rewriteErrorResponse,
               clientModel,
               outboundProxy,
               pathOverride,
@@ -1330,10 +1350,21 @@ function forward(
           clientRes.end(JSON.stringify({ error: { code: recoveryCode, message: recoveryCode } }));
           return;
         }
+        let replacement: Buffer | null = null;
+        try {
+          replacement = rewrite?.(errBody) ?? null;
+        } catch {
+          logger.warn?.('error response rewrite failed', { reqId, status });
+        }
+        if (replacement) {
+          delete respHeaders['content-encoding'];
+          delete respHeaders['transfer-encoding'];
+          respHeaders['content-length'] = String(replacement.length);
+        }
         if (!clientRes.headersSent) {
           clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
         }
-        clientRes.end(errBody);
+        clientRes.end(replacement ?? errBody);
       };
       const onError = (err: Error) => failBufferedResponse('error', err);
       const onAborted = () => failBufferedResponse('aborted');
@@ -2995,6 +3026,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         route.headerDelete,
         opts.responseObserver,
         opts.transformResponse,
+        opts.rewriteErrorResponse,
         '',
         outbound,
         route.pathOverride,
@@ -3083,6 +3115,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         return opts.responseObserver?.(ctx) ?? null;
       },
       opts.transformResponse,
+      opts.rewriteErrorResponse,
       clientModel,
       outbound,
       route.pathOverride,
