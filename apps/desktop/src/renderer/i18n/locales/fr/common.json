@@ -1469,7 +1469,10 @@
       "fixedHint": "Redimensionner la fenêtre ne changera que le zoom. La résolution d’origine sera rétablie à la déconnexion.",
       "applyResolution": "Appliquer la résolution",
       "windowResolutionHint": "Redimensionnez la fenêtre pour ajuster la résolution et les proportions de l’écran distant. La résolution d’origine est rétablie à la déconnexion.",
-      "resolutionHint": "Les changements de résolution s'appliquent au moniteur distant réel."
+      "resolutionHint": "Les changements de résolution s'appliquent au moniteur distant réel.",
+      "switchInputSource": "Changer la méthode de saisie distante",
+      "localIme": "Utiliser la méthode de saisie locale",
+      "localImeHint": "Utilise par défaut la méthode de saisie de l’ordinateur distant. Activez cette option s’il ne dispose pas d’une méthode de saisie adaptée."
     },
     "settingUnsupported": "Cet ordinateur ne prend pas encore en charge ce paramètre",
     "privacyScreen": "Écran de confidentialité pendant la connexion",

@@ -183,6 +183,7 @@ export class RemoteDesktopService {
           version: 1,
           enabled,
           canControl,
+          ...(canControl ? { extendedKeys: true } : {}),
           ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
           platform: this.adapter.platform,
           displays,

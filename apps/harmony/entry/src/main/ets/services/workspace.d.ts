@@ -93,13 +93,13 @@ export interface PicturePoint { x: number; y: number }
 export interface PictureRegion { x0: number; y0: number; x1: number; y1: number }
 export interface PreparedPicture { annotation?:DraftAnnotation; replaceId?:string; uri: string; name: string; regions?: PictureRegion[]; annotated?: boolean }
 export interface PreviewAsset { url: string; path?: string; dispose?: () => Promise<void> }
-export interface DesktopConnection { displays:Row[];displayId:string;clipboard:boolean; canControl: boolean; controlling: boolean; width: number; height: number }
+export interface DesktopConnection { displays:Row[];displayId:string;clipboard:boolean; canControl: boolean; controlling: boolean; width: number; height: number; platform?: string; switchInputSourceSupported?: boolean; extendedKeys?: boolean }
 export interface DesktopPoint { x: number; y: number }
 export interface DesktopInput { kind: string; x?: number; y?: number; dx?: number; dy?: number; button?: number; down?: boolean; code?: string; text?: string }
 export interface DesktopViewer {
   offer(sdp:string):Promise<string>;iceServers():Promise<string>;clipboard(action:string,text?:string):Promise<string>;
   connect(displayId?:string): Promise<DesktopConnection>; control(enabled: boolean): Promise<boolean>; heartbeat(): Promise<boolean>;
-  input(events: DesktopInput[]): Promise<void>; frame(): Promise<string>; stop(): Promise<void>;
+  input(events: DesktopInput[]): Promise<void>; switchInputSource(): Promise<boolean>; frame(): Promise<string>; stop(): Promise<void>;
 }
 export interface ProjectMark { image?: string; emoji?: string; letters?: string; color?: string }
 export interface GuestMember { id: string; name: string; joinedAt: number }

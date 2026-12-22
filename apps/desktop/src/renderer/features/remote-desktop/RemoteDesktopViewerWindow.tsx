@@ -19,6 +19,7 @@ import {
   Maximize2,
   Clipboard,
   Shield,
+  Languages,
   ZoomIn,
   ZoomOut,
   X,
@@ -213,13 +214,15 @@ export function RemoteDesktopViewerWindow() {
       controller.current?.releaseInput();
       void api.inputFocus(generation.current, false).catch(() => {});
     };
+    const isRemoteInput = (target: EventTarget | null) => {
+      const id = (target as HTMLElement | null)?.id;
+      return id === 'stage' || id === 'keyboard-input';
+    };
     const focus = (event: FocusEvent) => {
-      void api
-        .inputFocus(generation.current, (event.target as HTMLElement)?.id === 'keyboard-input')
-        .catch(() => {});
+      void api.inputFocus(generation.current, isRemoteInput(event.target)).catch(() => {});
     };
     const focusOut = (event: FocusEvent) => {
-      if ((event.target as HTMLElement)?.id !== 'keyboard-input') return;
+      if (!isRemoteInput(event.target) || isRemoteInput(event.relatedTarget)) return;
       void api.inputFocus(generation.current, false).catch(() => {});
     };
     document.addEventListener('focusin', focus);
@@ -448,58 +451,59 @@ export function RemoteDesktopViewerWindow() {
             )}
           </div>
         </div>
-        {!state?.target?.handoff && (
+        {!state?.target?.screen && (
           <div
             className="remote-viewer-toolgroup"
             role="group"
             aria-label={t('remoteDesktop.viewer.controlGroup')}
           >
-            {state?.caps?.workspaceNavigation ? (
-              <>
-                <ViewerTool
-                  label={t('remoteDesktop.workspaceLeft')}
-                  disabled={!state.controlling || state.controlPending}
-                  onClick={() => workspaceAction('workspaceLeft')}
-                >
-                  <WorkspaceLeftIcon size={16} />
-                </ViewerTool>
-                <ViewerTool
-                  label={t('remoteDesktop.workspaceRight')}
-                  disabled={!state.controlling || state.controlPending}
-                  onClick={() => workspaceAction('workspaceRight')}
-                >
-                  <WorkspaceRightIcon size={16} />
-                </ViewerTool>
-              </>
-            ) : (
-              <>
-                <ViewerTool
-                  label={t('remoteDesktop.allWindows')}
-                  disabled={!state?.controlling || state.controlPending}
-                  onClick={() =>
-                    controller.current?.keys(
-                      state?.caps?.platform === 'darwin'
-                        ? ['ControlLeft', 'ArrowUp']
-                        : ['MetaLeft', 'Tab'],
-                    )
-                  }
-                >
-                  <AllWindowsIcon size={16} />
-                </ViewerTool>
-                <ViewerTool
-                  label={t('remoteDesktop.showDesktop')}
-                  disabled={!state?.controlling || state.controlPending}
-                  onClick={() =>
-                    controller.current?.keys(
-                      state?.caps?.platform === 'darwin' ? ['F11'] : ['MetaLeft', 'KeyD'],
-                    )
-                  }
-                >
-                  <ShowDesktopIcon size={16} />
-                </ViewerTool>
-              </>
-            )}
-            {state?.caps?.omarchyMenu && (
+            {!state?.target?.handoff &&
+              (state?.caps?.workspaceNavigation ? (
+                <>
+                  <ViewerTool
+                    label={t('remoteDesktop.workspaceLeft')}
+                    disabled={!state.controlling || state.controlPending}
+                    onClick={() => workspaceAction('workspaceLeft')}
+                  >
+                    <WorkspaceLeftIcon size={16} />
+                  </ViewerTool>
+                  <ViewerTool
+                    label={t('remoteDesktop.workspaceRight')}
+                    disabled={!state.controlling || state.controlPending}
+                    onClick={() => workspaceAction('workspaceRight')}
+                  >
+                    <WorkspaceRightIcon size={16} />
+                  </ViewerTool>
+                </>
+              ) : (
+                <>
+                  <ViewerTool
+                    label={t('remoteDesktop.allWindows')}
+                    disabled={!state?.controlling || state.controlPending}
+                    onClick={() =>
+                      controller.current?.keys(
+                        state?.caps?.platform === 'darwin'
+                          ? ['ControlLeft', 'ArrowUp']
+                          : ['MetaLeft', 'Tab'],
+                      )
+                    }
+                  >
+                    <AllWindowsIcon size={16} />
+                  </ViewerTool>
+                  <ViewerTool
+                    label={t('remoteDesktop.showDesktop')}
+                    disabled={!state?.controlling || state.controlPending}
+                    onClick={() =>
+                      controller.current?.keys(
+                        state?.caps?.platform === 'darwin' ? ['F11'] : ['MetaLeft', 'KeyD'],
+                      )
+                    }
+                  >
+                    <ShowDesktopIcon size={16} />
+                  </ViewerTool>
+                </>
+              ))}
+            {!state?.target?.handoff && state?.caps?.omarchyMenu && (
               <ViewerTool
                 label={t('remoteDesktop.omarchyMenu')}
                 disabled={!state.controlling || state.controlPending}
@@ -508,6 +512,15 @@ export function RemoteDesktopViewerWindow() {
                 <OmarchyMenuIcon size={16} />
               </ViewerTool>
             )}
+            <ViewerTool
+              label={t('remoteDesktop.viewer.switchInputSource')}
+              disabled={
+                !state?.controlling || state.controlPending || Boolean(state.preferences.localIme)
+              }
+              onClick={() => void controller.current?.switchInputSource()}
+            >
+              <Languages size={16} />
+            </ViewerTool>
           </div>
         )}
         <div className="remote-viewer-zoom-group" role="group" aria-label={t('remoteDesktop.fit')}>
@@ -824,6 +837,22 @@ export function RemoteDesktopViewerWindow() {
               )}
               {(state?.caps?.hostMute || state?.preferences.hostMute) && preference('hostMute')}
             </div>
+            {!state?.target?.screen && (
+              <div className="remote-viewer-panel-section">
+                <label className="remote-viewer-toggle-row" htmlFor="viewer-local-ime">
+                  <span>{t('remoteDesktop.viewer.localIme')}</span>
+                  <Switch
+                    id="viewer-local-ime"
+                    checked={Boolean(state?.preferences.localIme)}
+                    disabled={!state?.ready || state.closing}
+                    onCheckedChange={(localIme) =>
+                      void controller.current?.preference({ localIme })
+                    }
+                  />
+                </label>
+                <p>{t('remoteDesktop.viewer.localImeHint')}</p>
+              </div>
+            )}
             <div className="remote-viewer-panel-section">
               <FormField
                 label={t('remoteDesktop.viewer.connectionRoute')}
@@ -1022,14 +1051,23 @@ export function RemoteDesktopViewerWindow() {
             <img id="cursor-image" alt="" />
           </div>
         </div>
-        <textarea
-          id="keyboard-input"
-          autoCapitalize="off"
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          aria-label={t('remoteDesktop.viewer.inputHint')}
-        />
+        <div
+          className="remote-viewer-ime-bar"
+          data-composing={state?.composition?.active && state.composition.text ? 'true' : undefined}
+          aria-live="polite"
+        >
+          {state?.composition?.active && state.composition.text && (
+            <span className="remote-viewer-ime-text">{state.composition.text}</span>
+          )}
+          <textarea
+            id="keyboard-input"
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-label={t('remoteDesktop.viewer.inputHint')}
+          />
+        </div>
         <div id="mouse-buttons" hidden>
           <Button variant="secondary" id="mouse-left" />
           <Button variant="secondary" id="mouse-right" />

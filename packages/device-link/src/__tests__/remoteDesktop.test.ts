@@ -23,8 +23,15 @@ it("validates physical display switches and keeps window moves out of raw input"
     expect(() => parseRemoteDesktopRequest({ ...request, serial })).toThrow("INVALID_REQUEST");
   expect(() => parseRemoteDesktopRequest({ ...request, displayId: "" })).toThrow("INVALID_REQUEST");
   expect(isDesktopInput({ kind: "moveWindowHere", displayId: "2" })).toBe(false);
+  expect(isDesktopInput({ kind: "switchInputSource" })).toBe(false);
   expect(parseRemoteDesktopRequest({ op: "moveWindowHere", lease: "lease", displayId: "2" }))
     .toEqual({ op: "moveWindowHere", lease: "lease" });
+  expect(parseRemoteDesktopRequest({ op: "switchInputSource", lease: "lease" }))
+    .toEqual({ op: "switchInputSource", lease: "lease" });
+  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest({ op: "switchInputSource", lease: "lease" }))).toBe(true);
+  for (const code of ["CapsLock", "ShiftRight", "ControlRight", "AltRight", "MetaRight"]) {
+    expect(isDesktopInput({ kind: "key", code, down: true })).toBe(true);
+  }
 });
 
 it('normalizes Agent-Net hello names to the relay metadata contract', () => {

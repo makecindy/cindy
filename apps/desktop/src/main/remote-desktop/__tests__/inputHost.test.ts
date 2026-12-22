@@ -1210,3 +1210,57 @@ it('releases the macOS system lock shortcut while --lock-screen runs and restore
     vi.unstubAllGlobals();
   }
 });
+
+it('switches input source through the macOS helper and handles ok and unswitched replies', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const native = childProcess();
+  const ack = (line: string) => native.child.stdout.emit('data', Buffer.from(line));
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: async () => '/test/helper',
+    spawn: () => {
+      void Promise.resolve().then(() => ack('ready\n'));
+      return native.typed;
+    },
+  });
+  try {
+    await host.start('1');
+    const first = host.switchInputSource();
+    await flush();
+    expect(native.child.stdin.write).toHaveBeenLastCalledWith(
+      '[{"kind":"switchInputSource"}]\n',
+      expect.any(Function),
+    );
+    ack('ok\n');
+    await expect(first).resolves.toBe(true);
+    const second = host.switchInputSource();
+    await flush();
+    ack('unswitched\n');
+    await expect(second).resolves.toBe(false);
+  } finally {
+    host.stop();
+    native.exit();
+    await host.release();
+  }
+});
+
+it('switches input source through the Windows service connection', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce('ok\n')
+    .mockResolvedValueOnce('unswitched\n')
+    .mockResolvedValueOnce('ok\n');
+  const connection = { request, close: vi.fn() };
+  vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+  const host = new DesktopInputHost(vi.fn());
+  try {
+    await host.start('1');
+    await expect(host.switchInputSource()).resolves.toBe(true);
+    expect(request).toHaveBeenNthCalledWith(1, '[{"kind":"switchInputSource"}]');
+    await expect(host.switchInputSource()).resolves.toBe(false);
+  } finally {
+    host.stop();
+    await host.release();
+  }
+});

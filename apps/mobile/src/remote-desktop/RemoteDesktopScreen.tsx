@@ -231,9 +231,13 @@ const LABELS: Record<string, string> = {
   PageUp: "PgUp",
   PageDown: "PgDn",
   ControlLeft: "Ctrl",
+  ControlRight: "Ctrl",
   AltLeft: "Alt",
+  AltRight: "Alt",
   ShiftLeft: "Shift",
+  ShiftRight: "Shift",
   MetaLeft: "Meta",
+  MetaRight: "Meta",
   ArrowLeft: "←",
   ArrowRight: "→",
   ArrowUp: "↑",
@@ -592,6 +596,7 @@ export function RemoteDesktopSession({
   const [showMouseButtons, setShowMouseButtons] = useMouseButtonsPreference();
   const [keyboard, setKeyboard] = useState(false);
   const [fullKeys, setFullKeys] = useState(false);
+  const [compositionText, setCompositionText] = useState("");
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
   const [fieldTap, setFieldTap] = useState<{ lease: string; sequence: number } | null>(null);
   const fullKeysRef = useRef(fullKeys);
@@ -730,6 +735,7 @@ export function RemoteDesktopSession({
   useEffect(() => {
     const enabled = keyboard && !fullKeys && focused && canInput;
     if (!enabled) {
+      setCompositionText("");
       send({ type: "keyboard", enabled: false });
       Keyboard.dismiss();
       return;
@@ -1561,6 +1567,8 @@ export function RemoteDesktopSession({
           width: next.display.width,
           height: next.display.height,
           fillHeight: landscape,
+          extendedKeys: result.extendedKeys === true,
+          macKeyboard: Platform.OS === "ios",
           audio:
             result.systemAudio &&
             videoSettingsRef.current.audio &&
@@ -2582,6 +2590,14 @@ export function RemoteDesktopSession({
         });
         break;
       }
+      case "composition": {
+        setCompositionText(
+          message.active === true && typeof message.text === "string"
+            ? message.text
+            : "",
+        );
+        break;
+      }
       case "fieldTap": {
         if (caps?.editableClick && canInput && !keyboard && Number.isSafeInteger(message.sequence))
           setFieldTap({ lease: current.lease, sequence: message.sequence as number });
@@ -3544,14 +3560,17 @@ export function RemoteDesktopSession({
     if (caps?.platform === "darwin") {
       const mac: Record<string, string> = {
         ControlLeft: "Control",
+        ControlRight: "Control",
         AltLeft: "Option",
+        AltRight: "Option",
         MetaLeft: "Command",
+        MetaRight: "Command",
         Enter: "Return",
         Delete: "⌦",
       };
       if (mac[code]) return mac[code];
     }
-    if (code === "MetaLeft")
+    if (code === "MetaLeft" || code === "MetaRight")
       return caps?.platform === "win32"
         ? "Win"
         : caps?.platform === "linux"
@@ -3993,6 +4012,45 @@ export function RemoteDesktopSession({
     },
     [resetKeySurfaceState, send],
   );
+  const switchRemoteInputSource = useCallback(async () => {
+    const current = active.current;
+    if (
+      !current ||
+      !current.controlling ||
+      viewOnlyRef.current ||
+      !frameReady ||
+      screenPlugin
+    )
+      return;
+    if (
+      capsRef.current?.deviceId === deviceId &&
+      capsRef.current.value.switchInputSource
+    ) {
+      const switched = await viewerSession.current
+        ?.switchInputSource()
+        .catch(() => false);
+      if (switched) return;
+    }
+    if (
+      active.current !== current ||
+      !current.controlling ||
+      viewOnlyRef.current
+    )
+      return;
+    const keys =
+      capsRef.current?.value.platform === "win32"
+        ? ["MetaLeft", "Space"]
+        : ["ControlLeft", "Space"];
+    send({
+      type: "events",
+      events: [
+        ...keys.map((code) => ({ kind: "key" as const, code, down: true })),
+        ...[...keys]
+          .reverse()
+          .map((code) => ({ kind: "key" as const, code, down: false })),
+      ],
+    });
+  }, [deviceId, frameReady, screenPlugin, send, viewerSession]);
   const keySurface = {
     onKeyDown: (code: string) => {
       const feedback = remotePresentation?.keyFeedbackForSkin
@@ -4004,6 +4062,12 @@ export function RemoteDesktopSession({
       void feedback?.catch(() => {});
     },
     platform: caps?.platform,
+    extendedKeys: caps?.extendedKeys === true,
+    onSwitchInputSource: screenPlugin
+      ? undefined
+      : () => {
+          void switchRemoteInputSource();
+        },
     enabled: canInput && appState === "active",
     allowInput: foldKeyInputAllowed,
     resyncRef: keyResync,
@@ -4862,6 +4926,40 @@ export function RemoteDesktopSession({
           />
         </View>
       )}
+      {keyboard && !panelKeys && compositionText.length > 0 && (
+        <Animated.View
+          testID="remoteDesktop.imePreedit"
+          pointerEvents="none"
+          style={[
+            styles.imePreeditAnchor,
+            landscapeKeyboardOverlay && keyboardMotion.panelStyle,
+            {
+              bottom:
+                (foldLayout
+                  ? geometry.height - foldControls.y - foldControls.height
+                  : 0) +
+                (keyboardPanelHeight || KEY_BAR_HEIGHT) +
+                spacing.xs,
+            },
+            foldLayout && {
+              left: foldControls.x,
+              right: undefined,
+              width: foldControls.width,
+            },
+          ]}
+        >
+          <View style={styles.imePreeditPill}>
+            <Text
+              testID="remoteDesktop.imePreeditText"
+              numberOfLines={1}
+              ellipsizeMode="head"
+              style={styles.imePreeditText}
+            >
+              {compositionText}
+            </Text>
+          </View>
+        </Animated.View>
+      )}
       {keyboard && (
         <Animated.View
           testID="remoteDesktop.keyboardPanel"
@@ -5167,6 +5265,27 @@ const makeStyles = (colors: ThemeColors) =>
       height: KEY_BAR_HEIGHT,
       alignItems: "center",
       justifyContent: "center",
+    },
+    imePreeditAnchor: {
+      position: "absolute",
+      left: spacing.md,
+      right: spacing.md,
+      alignItems: "center",
+      zIndex: 4,
+    },
+    imePreeditPill: {
+      maxWidth: "90%",
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.pill,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    imePreeditText: {
+      color: colors.textPrimary,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
     },
   });
 

@@ -1469,7 +1469,10 @@
       "fixedHint": "Redimensionar a janela só altera o zoom. A resolução original será restaurada ao desconectar.",
       "applyResolution": "Aplicar resolução",
       "windowResolutionHint": "Redimensione a janela para ajustar a resolução e a proporção da tela remota. Ao desconectar, a resolução original é restaurada.",
-      "resolutionHint": "As alterações de resolução afetam o monitor físico remoto."
+      "resolutionHint": "As alterações de resolução afetam o monitor físico remoto.",
+      "switchInputSource": "Alternar método de entrada remoto",
+      "localIme": "Usar método de entrada local",
+      "localImeHint": "Por padrão, usa o método de entrada do computador remoto. Ative esta opção quando o computador remoto não tiver um método de entrada compatível."
     },
     "settingUnsupported": "Este computador ainda não oferece suporte a esta configuração",
     "privacyScreen": "Tela de privacidade durante a conexão",

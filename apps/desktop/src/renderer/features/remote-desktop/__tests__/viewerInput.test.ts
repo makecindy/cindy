@@ -429,7 +429,7 @@ it('does not replay queued post-paste input or restore released modifiers after 
   vi.advanceTimersByTime(34);
   const paste = messages.find((m) => m.type === 'clipboardIntent')!;
   down('KeyA');
-  input.blur();
+  stage.blur();
   messages = [];
   vi.advanceTimersByTime(34);
   expect(events()).toEqual([]);
@@ -594,7 +594,7 @@ it('forgets Command-held keys when the picture loses keyboard focus', () => {
     input.dispatchEvent(new KeyboardEvent(type, { code, metaKey, bubbles: true }));
   key('keydown', 'MetaLeft', true);
   key('keydown', 'KeyC', true);
-  input.blur();
+  stage.blur();
   pointer('pointerdown');
   pointer('pointerup');
   messages = [];
@@ -761,11 +761,102 @@ it('continues input over relay after the input channel closes without replacing 
   expect(close).not.toHaveBeenCalled();
   expect(messages.some((message) => message.type === 'fallback')).toBe(false);
 });
-it('commits IME text once and never forwards local toolbar keyboard input', () => {
+it('forwards raw physical keys through stage focus by default so the remote IME composes natively', () => {
   pointer('pointerdown');
   pointer('pointerup');
+  expect(document.activeElement).toBe(stage);
+  messages = [];
+  for (const [code, key] of [
+    ['KeyF', 'f'],
+    ['KeyD', 'Process'],
+    ['Space', ' '],
+    ['Digit1', '1'],
+    ['Backspace', 'Backspace'],
+    ['Enter', 'Enter'],
+  ] as const) {
+    const down = new KeyboardEvent('keydown', { code, key, bubbles: true, cancelable: true });
+    stage.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    stage.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true, cancelable: true }));
+  }
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'text')).toEqual([]);
+  expect(events().filter((e) => e.kind === 'key').map((e) => (e.down ? '+' : '-') + e.code)).toEqual([
+    '+KeyF',
+    '-KeyF',
+    '+KeyD',
+    '-KeyD',
+    '+Space',
+    '-Space',
+    '+Digit1',
+    '-Digit1',
+    '+Backspace',
+    '-Backspace',
+    '+Enter',
+    '-Enter',
+  ]);
+  stage.blur();
+  messages = [];
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().some((e) => e.kind === 'key' && e.code === 'KeyA')).toBe(false);
+});
+
+it('gates CapsLock and right-side modifiers on extendedKeys and taps CapsLock on macOS keydown and keyup', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'key')).toEqual([
+    { kind: 'key', code: 'ShiftLeft', down: true },
+    { kind: 'key', code: 'ShiftLeft', down: false },
+  ]);
+
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    extendedKeys: true,
+    macKeyboard: true,
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'key').map((e) => (e.down ? '+' : '-') + e.code)).toEqual([
+    '+ShiftRight',
+    '-ShiftRight',
+    '+ControlRight',
+    '-ControlRight',
+    '+CapsLock',
+    '-CapsLock',
+    '+CapsLock',
+    '-CapsLock',
+  ]);
+});
+
+it('commits local IME text once, reports live composition preedit, and restores focus via focusInput', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  viewer.receive({ type: 'inputMode', localIme: true });
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
-  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  expect(document.activeElement).toBe(input);
+  messages = [];
+  input.dispatchEvent(new CompositionEvent('compositionstart', { data: 'n', bubbles: true }));
+  input.value = '\u200bni hao';
+  input.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'ni hao', bubbles: true }));
   input.dispatchEvent(
     new KeyboardEvent('keydown', {
       code: 'KeyN',
@@ -774,13 +865,24 @@ it('commits IME text once and never forwards local toolbar keyboard input', () =
       bubbles: true,
     }),
   );
-  input.value = '你好';
+  input.value = '\u200b你好';
   input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  expect(
+    messages.filter((m) => m.type === 'composition').map(({ active, text }) => ({ active, text })),
+  ).toEqual([
+    { active: true, text: 'n' },
+    { active: true, text: 'ni hao' },
+    { active: false, text: '' },
+  ]);
   expect(events().filter((e) => e.kind === 'text')).toEqual([{ kind: 'text', text: '你好' }]);
   input.blur();
   document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true }));
   vi.advanceTimersByTime(34);
   expect(events().some((e) => e.kind === 'key' && e.code === 'KeyA')).toBe(false);
+  viewer.receive({ type: 'focusInput' });
+  expect(document.activeElement).toBe(input);
+  viewer.receive({ type: 'inputMode', localIme: false });
+  expect(document.activeElement).toBe(stage);
 });
 it('releases held buttons on window blur and disposal removes all timers', () => {
   pointer('pointerdown');

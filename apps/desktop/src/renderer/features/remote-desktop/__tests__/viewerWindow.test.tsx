@@ -15,6 +15,7 @@ const lifecycle = vi.hoisted(() => ({
   fit: vi.fn(),
   actualSize: vi.fn(),
   keys: vi.fn(),
+  switchInputSource: vi.fn(async () => true),
   workspaceAction: vi.fn(async () => {}),
   resolutionModes: vi.fn(async (): Promise<unknown[]> => []),
   fixedResolution: vi.fn(async () => {}),
@@ -45,6 +46,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     fit = lifecycle.fit;
     actualSize = lifecycle.actualSize;
     keys = lifecycle.keys;
+    switchInputSource = lifecycle.switchInputSource;
     workspaceAction = lifecycle.workspaceAction;
     resolutionModes = lifecycle.resolutionModes;
     fixedResolution = lifecycle.fixedResolution;
@@ -112,6 +114,7 @@ it.each(clipboardNotices)('shows %s briefly without retry', async (notice) => {
       clipboardSync: true,
       lockOnExit: false,
       connectionRoute: 'auto',
+      localIme: false,
     },
     turnAvailable: null,
     safety: { privacyActive: false, notice, clipboardProgress: null },
@@ -221,6 +224,7 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
       clipboardSync: false,
       lockOnExit: false,
       connectionRoute: 'auto',
+      localIme: false,
     },
     turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
@@ -307,6 +311,7 @@ it('hides view-only controls and enables desktop actions only after control is c
       clipboardSync: false,
       lockOnExit: false,
       connectionRoute: 'auto',
+      localIme: false,
     },
     turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
@@ -469,6 +474,7 @@ it.each([
         clipboardSync: false,
         lockOnExit: false,
         connectionRoute: 'auto',
+        localIme: false,
       },
       turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
@@ -573,6 +579,7 @@ it('announces an active privacy screen without a banner or toolbar setting marke
         clipboardSync: true,
         lockOnExit: false,
         connectionRoute: 'auto',
+        localIme: false,
       },
       turnAvailable: null,
       safety: { privacyActive: true, notice: null, clipboardProgress: null },
@@ -729,10 +736,17 @@ it('releases shortcut capture when the picture input loses focus programmaticall
   });
   const view = render(<RemoteDesktopViewerWindow />);
   await act(async () => {});
+  const stage = view.container.querySelector<HTMLDivElement>('#stage')!;
   const input = view.container.querySelector<HTMLTextAreaElement>('#keyboard-input')!;
+  act(() => stage.focus());
+  expect(inputFocus).toHaveBeenLastCalledWith(1, true);
   act(() => input.focus());
   expect(inputFocus).toHaveBeenLastCalledWith(1, true);
   act(() => input.blur());
+  expect(inputFocus).toHaveBeenLastCalledWith(1, false);
+  act(() => stage.focus());
+  expect(inputFocus).toHaveBeenLastCalledWith(1, true);
+  act(() => stage.blur());
   expect(inputFocus).toHaveBeenLastCalledWith(1, false);
 });
 
@@ -785,6 +799,7 @@ it('offers native and follow window with confirmed dimensions and no separate mo
       clipboardSync: false,
       lockOnExit: false,
       connectionRoute: 'auto',
+      localIme: false,
     },
     turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
@@ -897,6 +912,7 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
         clipboardSync: false,
         lockOnExit: false,
         connectionRoute: 'auto',
+        localIme: false,
       },
       turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
@@ -980,6 +996,7 @@ it('switches connection route from Display & Sound and explains when relay has n
       clipboardSync: false,
       lockOnExit: false,
       connectionRoute: 'auto',
+      localIme: false,
     },
     turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
@@ -1041,7 +1058,7 @@ it('offers only pasting text in a 代输入 window view, and explains a paste sh
   const snapshot: ViewerSnapshot = {
     preferences: {
       audio: true, idleTimeoutMinutes: 5, privacyScreen: false, hostMute: false, clipboardSync: true,
-      lockOnExit: false, connectionRoute: 'auto',
+      lockOnExit: false, connectionRoute: 'auto', localIme: false,
     },
     turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
@@ -1075,4 +1092,89 @@ it('offers only pasting text in a 代输入 window view, and explains a paste sh
   expect(lifecycle.clipboard).toHaveBeenCalledWith('paste');
   await act(async () => lifecycle.update?.({ ...snapshot, pasteFailure: { code: 'CLIPBOARD_EMPTY', attempt: 1 } }));
   await waitFor(() => expect(screen.getByText(i18n.t('remoteDesktop.viewer.clipboardEmpty'))).toBeDefined());
+});
+
+it('exposes the remote input source switcher, local IME toggle, and visible composition preedit bar', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  const view = render(<RemoteDesktopViewerWindow />);
+  const snapshot: ViewerSnapshot = {
+    target: { deviceId: 'host', name: 'Mac' },
+    status: 'live',
+    error: null,
+    controlling: true,
+    controlPending: false,
+    caps: {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: [{ id: 'one', name: 'Display', width: 1920, height: 1080 }],
+      extendedKeys: true,
+      switchInputSource: true,
+    },
+    displayId: 'one',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    ready: true,
+    preferences: {
+      audio: false,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+      localIme: false,
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+    composition: null,
+  };
+  await act(async () => lifecycle.update?.(snapshot));
+  const switcher = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.switchInputSource'),
+  });
+  expect((switcher as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(switcher);
+  expect(lifecycle.switchInputSource).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.displayPanel') }));
+  const panel = within(screen.getByRole('dialog', { name: i18n.t('remoteDesktop.viewer.displayPanel') }));
+  const toggle = panel.getByRole('switch', { name: i18n.t('remoteDesktop.viewer.localIme') });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(toggle);
+  expect(lifecycle.preference).toHaveBeenCalledWith({ localIme: true });
+
+  await act(async () =>
+    lifecycle.update?.({
+      ...snapshot,
+      preferences: { ...snapshot.preferences, localIme: true },
+      composition: { active: true, text: 'fang dong' },
+    }),
+  );
+  expect((switcher as HTMLButtonElement).disabled).toBe(true);
+  const imeBar = view.container.querySelector<HTMLDivElement>('.remote-viewer-ime-bar')!;
+  expect(imeBar.getAttribute('data-composing')).toBe('true');
+  expect(imeBar.textContent).toContain('fang dong');
 });

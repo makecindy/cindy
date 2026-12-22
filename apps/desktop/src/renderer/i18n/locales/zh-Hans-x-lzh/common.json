@@ -1439,7 +1439,10 @@
       "fixedHint": "设后拖曳窗缘，仅缩放画面。断开连线，远端复原。",
       "applyResolution": "设定解析度",
       "windowResolutionHint": "拖曳窗缘，远端之解析度与纵横比随之而变。断开连线，远端屏幕复原。",
-      "resolutionHint": "改分辨率，将及远程之实际显示器。"
+      "resolutionHint": "改分辨率，将及远程之实际显示器。",
+      "switchInputSource": "切远端输入法",
+      "localIme": "用本机输入法",
+      "localImeHint": "默认径用远方之机输入法。若远端未备所需输入法，可启此项。"
     },
     "settingUnsupported": "此机端尚不支持此设置",
     "privacyScreen": "连时启隐私画面",

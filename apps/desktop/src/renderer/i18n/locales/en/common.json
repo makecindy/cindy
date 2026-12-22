@@ -1451,7 +1451,10 @@
       "fixedHint": "Resizing the window will only scale the picture. Disconnecting restores the original resolution.",
       "applyResolution": "Apply resolution",
       "windowResolutionHint": "Resize this window to change the remote display’s resolution and aspect ratio. Disconnecting restores its original resolution.",
-      "resolutionHint": "Resolution changes affect the actual remote monitor."
+      "resolutionHint": "Resolution changes affect the actual remote monitor.",
+      "switchInputSource": "Switch remote input method",
+      "localIme": "Use local input method",
+      "localImeHint": "Uses the remote computer’s input method by default. Turn this on when the remote computer has no matching input method."
     },
     "settingUnsupported": "This computer does not support this setting yet",
     "privacyScreen": "Privacy screen while connected",

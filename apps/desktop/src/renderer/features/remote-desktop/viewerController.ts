@@ -83,6 +83,7 @@ export interface ViewerSnapshot {
   pasteFailure?: { code: string; attempt: number } | null;
   screen?: RemoteDesktopLeaseScreen | null;
   screenSize?: Size | null;
+  composition?: { active: boolean; text: string } | null;
 }
 
 function liveScreenShape(value: unknown): Size | null {
@@ -497,6 +498,7 @@ export class DesktopViewerController {
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       fittedDisplay: null,
       displayChangeFailed: false,
+      composition: null,
     });
   }
   private async connect({ takeover = false, skipResolution = false } = {}): Promise<void> {
@@ -560,6 +562,8 @@ export class DesktopViewerController {
         trickleIce: caps.trickleIce === true,
         audio: caps.systemAudio && this.state.settings.audio,
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
+        extendedKeys: caps.extendedKeys === true,
+        localIme: this.state.preferences.localIme === true,
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
         pasteOnHost: !!this.scope.target?.handoff,
       });
@@ -685,7 +689,7 @@ export class DesktopViewerController {
       if (this.copyTimer) clearTimeout(this.copyTimer);
       this.copyTimer = null;
     }
-    this.publish({ controlling });
+    this.publish({ controlling, ...(controlling ? {} : { composition: null }) });
     this.runtime.receive({ type: 'control', enabled: controlling });
     if (controlling) {
       if (this.state.fittedDisplay) this.scheduleWindowResize();
@@ -874,7 +878,13 @@ export class DesktopViewerController {
     try {
       const preferences = await this.api.preferences?.(scope.generation, patch);
       if (this.scope !== scope || this.disposed || !preferences) return;
-      if (revision === this.preferenceRevision) this.publish({ preferences });
+      if (revision === this.preferenceRevision) {
+        this.publish({
+          preferences,
+          ...(preferences.localIme ? {} : { composition: null }),
+        });
+        this.runtime.receive({ type: 'inputMode', localIme: preferences.localIme === true });
+      }
       void this.refreshSafety();
     } catch {
       if (this.scope === scope)
@@ -1049,6 +1059,27 @@ export class DesktopViewerController {
         .map((code) => ({ kind: 'key' as const, code, down: false })),
     ];
     this.runtime.receive({ type: 'events', events });
+  }
+  async switchInputSource(): Promise<boolean> {
+    if (
+      !this.state.controlling ||
+      this.state.controlPending ||
+      this.scope.target?.screen ||
+      this.state.preferences.localIme
+    )
+      return false;
+    const epoch = this.epoch;
+    let switched = false;
+    if (this.state.caps?.switchInputSource) {
+      switched = await this.session.switchInputSource().catch(() => false);
+      if (epoch !== this.epoch || this.disposed || !this.state.controlling) return false;
+    }
+    if (!switched) {
+      this.keys(['ControlLeft', 'Space']);
+      switched = true;
+    }
+    this.runtime.receive({ type: 'focusInput' });
+    return switched;
   }
   async workspaceAction(action: 'workspaceLeft' | 'workspaceRight' | 'omarchyMenu'): Promise<void> {
     const lease = this.session.lease;
@@ -1508,6 +1539,12 @@ export class DesktopViewerController {
       case 'windowDisplay':
         this.windowDisplay(message);
         break;
+      case 'composition': {
+        const text = typeof message.text === 'string' ? message.text : '';
+        const active = message.active === true && text.length > 0;
+        this.publish({ composition: active ? { active: true, text } : null });
+        break;
+      }
       case 'inputOverflow':
         this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
         break;

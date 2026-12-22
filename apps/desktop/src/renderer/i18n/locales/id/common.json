@@ -1451,7 +1451,10 @@
       "fixedHint": "Mengubah ukuran jendela hanya mengubah skala gambar. Resolusi semula dipulihkan saat koneksi terputus.",
       "applyResolution": "Terapkan resolusi",
       "windowResolutionHint": "Ubah ukuran jendela untuk menyesuaikan resolusi dan rasio layar jarak jauh. Resolusi semula dipulihkan saat koneksi terputus.",
-      "resolutionHint": "Perubahan resolusi memengaruhi monitor jarak jauh yang sebenarnya."
+      "resolutionHint": "Perubahan resolusi memengaruhi monitor jarak jauh yang sebenarnya.",
+      "switchInputSource": "Ganti metode input jarak jauh",
+      "localIme": "Gunakan metode input lokal",
+      "localImeHint": "Secara default menggunakan metode input komputer jarak jauh. Aktifkan jika komputer jarak jauh tidak memiliki metode input yang sesuai."
     },
     "settingUnsupported": "Komputer ini belum mendukung pengaturan ini",
     "privacyScreen": "Penutup layar saat terhubung",

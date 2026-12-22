@@ -1439,7 +1439,10 @@
       "fixedHint": "拖动窗口只缩放画面，断开后恢复原分辨率。",
       "applyResolution": "应用分辨率",
       "windowResolutionHint": "选择“跟随窗口”后，远端分辨率和比例会随窗口大小变化，断开连接后自动恢复。",
-      "resolutionHint": "分辨率修改会影响远端的实际显示器。"
+      "resolutionHint": "分辨率修改会影响远端的实际显示器。",
+      "switchInputSource": "切换远端输入法",
+      "localIme": "使用本地输入法",
+      "localImeHint": "默认直接使用远端电脑的输入法。远端未安装对应输入法时可开启。"
     },
     "settingUnsupported": "当前电脑端暂不支持此设置",
     "privacyScreen": "连接时打开隐私屏",
