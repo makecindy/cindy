@@ -393,6 +393,7 @@ export interface HostDeviceLinkPorts {
   schedules?: ReturnType<typeof createScheduleOperations>;
   botProfiles?: ReturnType<typeof import('./ipc-bindings/bot-profiles.js').createBotProfilesDeviceLinkBindings>;
   inboxCompletion?: HostInboxCompletionPorts;
+  readDeviceInfo?(): Promise<DeviceInfo>;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
   isBusyForProjectArchive(sessionId: string): boolean;
@@ -2589,7 +2590,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const lookup = createDnsFallbackLookup({ log });
   let deviceInfo: DeviceInfo | undefined;
   let deviceInfoReady: Promise<void> | undefined;
-  const prepareDeviceInfo = () => deviceInfoReady ??= readHostDeviceInfo().then(
+  const prepareDeviceInfo = () => deviceInfoReady ??= (deps.readDeviceInfo ?? readHostDeviceInfo)().then(
     info => { deviceInfo = info; },
     () => undefined,
   );
