@@ -1148,6 +1148,7 @@
     "artifacts": "결과물",
     "direct": "동반자 간 메시지",
     "settings": "모델 및 권한",
+    "confirmToggleOff": "끄기",
     "search": "메시지 검색",
     "models": "모델 후보 목록",
     "permissions": "작업 권한",

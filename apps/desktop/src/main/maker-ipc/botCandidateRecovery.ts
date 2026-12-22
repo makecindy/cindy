@@ -20,7 +20,7 @@ import {
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
-import { isBillingDepletionError, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, isGatewayBudgetRejection, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 import type { ModelGroupFailureCooldownKind } from '../model-groups/sourceCooldown.js';
 
@@ -149,7 +149,7 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
 }
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
-  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
@@ -261,7 +261,7 @@ function withoutCoolingDetails(signals: InterruptedTurnErrorSignals): Interrupte
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
-  if (input.reason === ACP_ACTION_REQUIRED_REASON) return null;
+  if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   input = withoutCoolingDetails(input);
   const reason = input.reason ?? '';
