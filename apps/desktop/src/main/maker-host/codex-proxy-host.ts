@@ -4272,7 +4272,10 @@ async function createCodexProxyHandle(
       .then(available => available && current() ? identity : undefined, () => undefined);
   }
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
-    requestDispatchedAt.set(ctx.headers, Date.now());
+    const headersKey = ctx.headers;
+    const stampDispatch = () => {
+      requestDispatchedAt.set(headersKey, Date.now());
+    };
     if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
       const threadId = selectedThreadIdFromHeaders(ctx.headers);
       if (threadId && threadToSession.has(threadId)) {
@@ -4293,6 +4296,31 @@ async function createCodexProxyHandle(
         providerId: customProviderId ?? gatewayProviderIdForRewrittenModel(model) ?? context.providerId ?? guestProviderId
           ?? (gatewayProviderIdForRewrittenModel(model) ? null : (frozenAuthInjection ?? getCodexProxyAuthInjection()) === 'oauth-bearer' ? 'openai' : null),
       }, ctx);
+      if (decision?.localHandler) {
+        const innerLocalHandler = decision.localHandler;
+        decision = {
+          ...decision,
+          localHandler: (args) => {
+            stampDispatch();
+            return innerLocalHandler(args);
+          },
+        };
+      }
+      const withDispatchStamp = (finalDecision: RoutingDecision | null): RoutingDecision | null => {
+        stampDispatch();
+        if (!finalDecision || finalDecision.localHandler || !finalDecision.transformRequestBody) {
+          return finalDecision;
+        }
+        const prevTransform = finalDecision.transformRequestBody;
+        return {
+          ...finalDecision,
+          transformRequestBody: async (raw, transformCtx) => {
+            const result = await prevTransform(raw, transformCtx);
+            stampDispatch();
+            return result;
+          },
+        };
+      };
       const finishForward = (decision: RoutingDecision | null): RoutingDecision | null => {
         if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
           && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
@@ -4322,11 +4350,11 @@ async function createCodexProxyHandle(
           } };
         }
         if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
-          return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+          return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
         if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
-        if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
-        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
-        return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+        if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return withDispatchStamp(decision);
+        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return withDispatchStamp(decision);
+        return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
       };
       const policy = ports.withRuntimeModelRequestPolicy;
       if (!policy || !context.sessionId || guestProviderId) return finishForward(decision);

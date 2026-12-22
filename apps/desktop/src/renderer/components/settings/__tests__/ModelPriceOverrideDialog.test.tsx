@@ -668,4 +668,44 @@ describe('ModelPriceOverrideDialog', () => {
     ).toBeNull();
   });
 
+  it('disables the inline time-of-use switch while a save is in flight', async () => {
+    const deepseekView = {
+      ...priceView('deepseek-chat'),
+      target: { providerId: 'deepseek', agent: 'pi' as const, modelId: 'deepseek-chat' },
+      timeOfUseSchedule: 'deepseek-official' as const,
+    };
+    let resolveSave!: (value: typeof deepseekView) => void;
+    getModelPriceOverride.mockResolvedValueOnce(deepseekView);
+    setModelPriceOverride.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSave = resolve; }),
+    );
+    render(
+      <ModelPriceOverrideDialog
+        provider={{ ...provider, id: 'deepseek', name: 'DeepSeek' }}
+        row={row('deepseek-chat')}
+        open
+        presentation="inline"
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const toggle = (await screen.findByRole('switch', {
+      name: 'settings.providers.models.priceOverride.timeOfUse',
+    })) as HTMLButtonElement;
+    expect(toggle.disabled).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.disabled).toBe(true));
+    expect(setModelPriceOverride).toHaveBeenCalledOnce();
+    resolveSave({
+      ...deepseekView,
+      effective: {
+        ...deepseekView.effective!,
+        timeOfUse: {
+          schedule: 'deepseek-official',
+          offPeak: { inputPerMtok: 1, outputPerMtok: 5 },
+        },
+      },
+    });
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+  });
+
 });

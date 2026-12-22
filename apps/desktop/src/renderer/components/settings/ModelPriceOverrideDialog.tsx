@@ -445,7 +445,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
           <span>{t('settings.providers.models.priceOverride.timeOfUse')}</span>
           <Switch
             checked={form.timeOfUseEnabled}
-            disabled={unavailable || !canWriteCurrency}
+            disabled={unavailable || saving || !canWriteCurrency}
             onCheckedChange={toggleTimeOfUse}
             aria-label={t('settings.providers.models.priceOverride.timeOfUse')}
           />

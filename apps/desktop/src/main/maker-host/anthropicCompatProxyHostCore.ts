@@ -1007,13 +1007,39 @@ function createModelRoutingTransform(): RoutingTransform {
     };
     const finalize = (resolved: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
       if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
-      claudeRequestDispatchedAt.set(ctx.headers, Date.now());
+      const headersKey = ctx.headers;
+      const stampDispatch = () => {
+        claudeRequestDispatchedAt.set(headersKey, Date.now());
+      };
       requestSizeProviders.set(ctx.headers, fastIdentities.get(ctx.headers)?.providerId ?? 'xd');
       resolved = withSubscriptionFastRequestPolicy(resolved, fastIdentities.get(ctx.headers) ?? {}, ctx);
-      const finish = (decision: RoutingDecision | null) => withOwnerBoundaryDispatchGate(
-        refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
-        ctx,
-      );
+      if (resolved?.localHandler) {
+        const innerLocalHandler = resolved.localHandler;
+        resolved = {
+          ...resolved,
+          localHandler: (args) => {
+            stampDispatch();
+            return innerLocalHandler(args);
+          },
+        };
+      }
+      const finish = (decision: RoutingDecision | null): RoutingDecision | null => {
+        const gated = withOwnerBoundaryDispatchGate(
+          refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
+          ctx,
+        );
+        stampDispatch();
+        if (!gated || gated.localHandler || !gated.transformRequestBody) return gated;
+        const prevTransform = gated.transformRequestBody;
+        return {
+          ...gated,
+          transformRequestBody: async (raw, transformCtx) => {
+            const result = await prevTransform(raw, transformCtx);
+            stampDispatch();
+            return result;
+          },
+        };
+      };
       const runtimePluginIdentity = runtimePluginIdentities.get(ctx.headers);
       const policy = ports.withRuntimeModelRequestPolicy;
       if (!policy || !runtimePluginIdentity) return finish(resolved);
