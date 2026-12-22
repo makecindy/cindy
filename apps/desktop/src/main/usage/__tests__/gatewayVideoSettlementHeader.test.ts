@@ -48,6 +48,19 @@ describe('video settlement response projection', () => {
     }, 202), 'creation')).toEqual({ mode: 'final', settlement: null });
   });
 
+  it('uses each Cindy settlement field ahead of its legacy equivalent', () => {
+    expect(readGatewayVideoBilling(response({
+      'X-Xindong-Billing-Mode': 'legacy',
+      'X-Xindong-Settlement-Ref': 'old-ref',
+      'X-Xindong-Settlement-State': 'pending',
+      'X-Xindong-Currency': 'USD',
+      'X-Xindong-Charged-Amount': '9',
+      'X-Xindong-Settlement-Id': 'old-id',
+      'X-Xindong-Settlement-Outcome': 'old-outcome',
+      ...Object.fromEntries(Object.entries(completeHeaders).map(([name, value]) => [name.replace('X-Xindong-', 'Cindy-'), value])),
+    }))).toEqual(readGatewayVideoBilling(response(completeHeaders)));
+  });
+
   it('preserves exact decimal charged amount and uses ref separately from settlement id', () => {
     expect(readGatewayVideoBilling(response(completeHeaders))).toEqual({
       mode: 'final',

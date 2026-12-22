@@ -135,6 +135,7 @@ export interface ImageFixtureOptions {
   syncing?: boolean;
   video?: readonly string[];
   mediaRequest?: boolean;
+  billingHeaders?: 'legacy' | 'both' | 'cindy';
 }
 
 export interface FixtureVideoTask {
@@ -199,7 +200,15 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
     const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
-      res.writeHead(status, { 'content-type': 'application/json', ...headers });
+      const { billingHeaders = 'legacy' } = options;
+      const replyHeaders: Record<string, string> = { 'content-type': 'application/json' };
+      for (const [name, value] of Object.entries(headers)) {
+        const cindyName = name === 'X-Nova-AIGateway-Billing' ? 'Cindy-Media-Billing'
+          : name.startsWith('X-Xindong-') ? name.replace('X-Xindong-', 'Cindy-') : undefined;
+        if (!cindyName || billingHeaders !== 'cindy') replyHeaders[name] = value;
+        if (cindyName && billingHeaders !== 'legacy') replyHeaders[cindyName] = value;
+      }
+      res.writeHead(status, replyHeaders);
       res.end(JSON.stringify(body));
     };
     if (req.method === 'GET' && url.pathname === '/api/model-access/models') {

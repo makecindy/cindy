@@ -4,7 +4,7 @@ import type { CindyEvaluateToolRequest } from 'cindy-tools';
 import { GatewayConnectionError } from '../model-access/gatewayConnectionCore.js';
 import type { UtilityTextRequestOptions } from '../utility-model/oneShotCandidatesCore.js';
 import { computeGatewayTurnCost } from '../usage/turnCostCalculator.js';
-import { parseGatewayMediaBillingHeader } from '../usage/gatewayMediaBillingHeader.js';
+import { gatewayMediaBillingHeaderValue, parseGatewayMediaBillingHeader } from '../usage/gatewayMediaBillingHeader.js';
 import type { GatewayMediaBillingRecorder } from '../usage/gatewayMediaBillingCore.js';
 import type { DecisionModelExecution } from '../../shared/decisionModels.js';
 import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
@@ -242,7 +242,7 @@ export function createEvaluationService(ports: EvaluationServicePorts) {
         response = await dispatch();
         if (response.status === 401) connection.onUnauthorized();
       }
-      const actualBilling = parseGatewayMediaBillingHeader(response.headers.get('X-Nova-AIGateway-Billing'))
+      const actualBilling = parseGatewayMediaBillingHeader(gatewayMediaBillingHeaderValue(response.headers))
         ? recordBilling(response) : undefined;
       let data: Record<string, unknown>;
       try {

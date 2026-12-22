@@ -96,6 +96,18 @@ describe('Gateway media billing', () => {
     expect(parseGatewayMediaBillingHeader(header)).toBeNull();
   });
 
+  it('records the Cindy billing once even when the old header is also present', async () => {
+    const record = await prepareGatewayMediaBilling({ model: 'request-model' });
+    const res = new Response(null, { headers: {
+      'Cindy-Media-Billing': encode({ cost: 0.75 }),
+      'X-Nova-AIGateway-Billing': encode({ cost: 5 }),
+    } });
+    await Promise.all([record(res), record(res)]);
+    expect(mocks.tx).toHaveBeenCalledExactlyOnceWith(
+      'usage.recordMediaSpend', expect.objectContaining({ amount: 0.75, currency: 'CNY' }),
+    );
+  });
+
   it('records the exact header cost once before body parsing, with captured currency and Host task', async () => {
     mocks.tx.mockResolvedValue({ legacyUsd: 0, amount: 3.5, currency: 'CNY', approximate: 0 });
     const record = await prepareGatewayMediaBilling({

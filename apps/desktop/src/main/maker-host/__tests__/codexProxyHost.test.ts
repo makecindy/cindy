@@ -9774,7 +9774,12 @@ describe('codex proxy host', () => {
     );
   });
 
-  it('logs safe structural diagnostics when a 2xx Responses SSE stream closes before a terminal event', async () => {
+  it.each([
+    ['legacy', { 'x-litellm-call-id': 'legacy-call' }, 'legacy-call'],
+    ['both', { 'x-litellm-call-id': 'legacy-call', 'cindy-call-id': 'cindy-call' }, 'cindy-call'],
+    ['cindy', { 'cindy-call-id': 'cindy-call' }, 'cindy-call'],
+    ['missing', {}, ''],
+  ] as const)('logs safe structural diagnostics when a 2xx Responses SSE stream closes early (%s)', async (_variant, traceHeaders, trace) => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
@@ -9793,7 +9798,7 @@ describe('codex proxy host', () => {
       requestHeaders: { 'thread-id': 'thread-sse-drop' },
       responseHeaders: {
         'content-type': 'text/event-stream; charset=utf-8',
-        'x-litellm-call-id': 'litellm-call-1',
+        ...traceHeaders,
         'llm_provider-x-aigateway-request-id': 'aigw-req-1',
         'llm_provider-x-request-id': 'upstream-req-1',
         'x-litellm-model-group': 'auto',
@@ -9824,7 +9829,9 @@ describe('codex proxy host', () => {
     expect(line).toMatch(/parsedJsonFrameCount\s+:\s+1/);
     expect(line).toMatch(/unparsedFrameCount\s+:\s+2/);
     expect(line).toMatch(/hadTrailingIncompleteFrame\s+:\s+true/);
-    expect(line).toContain('litellm-call-1');
+    if (trace) expect(line).toContain(trace);
+    if (trace !== 'legacy-call') expect(line).not.toContain('legacy-call');
+    expect(line).not.toContain('byok-openai-codex/gpt-6.2-sol');
     expect(line).toContain('aigw-req-1');
     expect(line).toContain('upstream-req-1');
     expect(line).not.toContain('SECRET_COOKIE_SHOULD_NOT_LOG');
@@ -12254,6 +12261,8 @@ it.each([
     expect(host.getCodexBudgetResponse('session-a', 'thread-b', 'turn')).toBeUndefined();
     expect(host.getCodexBudgetResponse('session-b', 'thread-b', 'turn')).toBeUndefined();
     (await start('thread-a', '', budgetBody, 'false'))();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toEqual({ requestId: null });
+    (await start('thread-a', '', budgetBody))();
     expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toEqual({ requestId: null });
     (await start('thread-a', '', budgetBody, 'true'))();
     expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toBeUndefined();

@@ -98,7 +98,8 @@ export interface CindyProxySearchDeps {
 
 function requestIdOf(response: Response): string | undefined {
   return (
-    response.headers.get('x-litellm-call-id') ?? response.headers.get('x-request-id') ?? undefined
+    response.headers.get('cindy-call-id') ?? response.headers.get('x-litellm-call-id')
+      ?? response.headers.get('x-request-id') ?? undefined
   );
 }
 

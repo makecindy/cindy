@@ -12,20 +12,22 @@ const notCharged = (f: Awaited<ReturnType<typeof imageFixture>>) => {
   assert.equal(f.a.gallery(), 0);
 };
 
-test('a gateway image lands in the plugin gallery and is billed to the task that asked for it', async t => {
-  const f = await imageFixture(t);
-  f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
-  const result = await f.send({ kind: 'gen_image', prompt: 'a calm blue fox', callId: 'call-1' });
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.model, gatewayImage);
-  assert.match(String(result.url), /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.png$/);
-  assert.deepEqual([result.width, result.height], [40, 24]);
-  assert.deepEqual(f.gw.paths, ['/images/generations']);
-  assert.deepEqual(f.a.galleryHashes(), [result.hash]);
-  assert.equal(f.a.invocations(), 1);
-  assert.equal(f.a.charged(), 0.25);
-  assert.equal(f.a.sessionCost('task-1'), 0.25);
-});
+for (const billingHeaders of ['legacy', 'both', 'cindy'] as const) {
+  test(`a gateway image lands in the plugin gallery and is billed to the task that asked for it (${billingHeaders})`, async t => {
+    const f = await imageFixture(t, { billingHeaders });
+    f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+    const result = await f.send({ kind: 'gen_image', prompt: 'a calm blue fox', callId: 'call-1' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.model, gatewayImage);
+    assert.match(String(result.url), /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.png$/);
+    assert.deepEqual([result.width, result.height], [40, 24]);
+    assert.deepEqual(f.gw.paths, ['/images/generations']);
+    assert.deepEqual(f.a.galleryHashes(), [result.hash]);
+    assert.equal(f.a.invocations(), 1);
+    assert.equal(f.a.charged(), 0.25);
+    assert.equal(f.a.sessionCost('task-1'), 0.25);
+  });
+}
 
 test('tiers and explicit gateway models pick models the way Desktop does', async t => {
   const f = await imageFixture(t);

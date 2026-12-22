@@ -8,7 +8,7 @@ import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
 } from '../device-link/broadcast-tap.js';
-import { parseGatewayMediaBillingHeader } from './gatewayMediaBillingHeader.js';
+import { gatewayMediaBillingHeaderValue, parseGatewayMediaBillingHeader } from './gatewayMediaBillingHeader.js';
 import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from './gatewayVideoSettlementHeader.js';
 import type { MessageTurnCostPayload } from '../../shared/turnCostPayload.js';
 import type { SessionSpendPayload } from '../sessionSpendBroadcasterCore.js';
@@ -95,7 +95,7 @@ export async function prepareGatewayMediaBillingWith(
       }
     }
     if (!response.ok) return;
-    const value = response.headers.get('X-Nova-AIGateway-Billing');
+    const value = gatewayMediaBillingHeaderValue(response.headers);
     const estimated = input.estimatedBilling?.();
     const actual = parseGatewayMediaBillingHeader(value);
     const billing = actual ?? (estimated ? { cost: estimated.amount } : null);
