@@ -1,12 +1,17 @@
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { SignJWT, createLocalJWKSet } from 'jose';
-import { expect, it, vi } from 'vitest';
-import { MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, sharingAccountPayload } from '@cindy/agent-net-protocol';
+import { afterEach, expect, it, vi } from 'vitest';
+import { MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, resetAgentNetClockOffsets, sharingAccountPayload } from '@cindy/agent-net-protocol';
 import { generateIdentity, signature } from '@cindy/agent-net-relay';
 import { createAgentNetSharingAuth } from '@cindy/agent-net-relay/sharing-auth';
 import { createProviderShareMembershipReader, PROVIDER_SHARE_MEMBERSHIPS_PATH } from '../sharingMemberships.js';
 import { AgentNetSharingError } from '../sharingClient.js';
+
+afterEach(() => {
+  vi.useRealTimers();
+  resetAgentNetClockOffsets();
+});
 
 const base = 'https://agent-net.example.test';
 const issuer = 'https://auth.example.test';
@@ -121,4 +126,58 @@ it('refuses insecure or credential-bearing servers before contacting them', asyn
   for (const unsafe of ['http://agent-net.example.test', 'https://user:pass@agent-net.example.test', 'https://agent-net.example.test/?x=1'])
     await expect(server.reader.read(unsafe)).rejects.toThrow('SECURE_AGENT_NET_URL_REQUIRED');
   expect(server.calls('/api/agent-net/info')).toBe(0);
+});
+
+it('calibrates clock offset from /api/agent-net/info and retries once on 401 without discarding the identity card', async () => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T08:00:00.000Z').getTime();
+  vi.setSystemTime(serverNow + 135_000);
+  const identity = generateIdentity('membership-skew');
+  const issueCard = vi.fn(async () => {
+    const iat = Math.floor(serverNow / 1000);
+    const card = ['e30', Buffer.from(JSON.stringify({ iat, exp: iat + 300 })).toString('base64url'), 'sig'].join('.');
+    return { card, expiresAt: new Date((iat + 300) * 1000).toISOString() };
+  });
+
+  const warmStatuses: number[] = [];
+  const warmReader = createProviderShareMembershipReader({
+    signer: { identity, sign: async value => signature(identity.signingPrivateKey, value), random: async () => randomBytes(18).toString('base64url') },
+    hash: bytes => createHash('sha256').update(bytes).digest(),
+    getIdentityCard: issueCard,
+    assertCurrent() {},
+    fetch: vi.fn(async (url, init) => {
+      const target = new URL(String(url));
+      const headers = { date: new Date(serverNow).toUTCString() };
+      if (target.pathname === '/api/agent-net/info') return json(200, { features: [PROVIDER_SHARE_MEMBERSHIPS_FEATURE] }, headers);
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      const decoded = JSON.parse(Buffer.from(auth.slice('AgentNetAccount '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+      const valid = Math.abs(decoded.proof.at - serverNow) <= 90_000;
+      warmStatuses.push(valid ? 200 : 401);
+      return valid ? json(200, { memberships: [membership] }, headers) : json(401, { error: { code: 'ACCOUNT_AUTH_INVALID' } }, headers);
+    }) as typeof fetch,
+  });
+  await expect(warmReader.read('https://membership-warm.example.test')).resolves.toEqual([membership]);
+  expect(warmStatuses).toEqual([200]);
+
+  const coldStatuses: number[] = [];
+  const coldCard = vi.fn(issueCard);
+  const coldReader = createProviderShareMembershipReader({
+    signer: { identity, sign: async value => signature(identity.signingPrivateKey, value), random: async () => randomBytes(18).toString('base64url') },
+    hash: bytes => createHash('sha256').update(bytes).digest(),
+    getIdentityCard: coldCard,
+    assertCurrent() {},
+    fetch: vi.fn(async (url, init) => {
+      const target = new URL(String(url));
+      if (target.pathname === '/api/agent-net/info') return json(200, { features: [PROVIDER_SHARE_MEMBERSHIPS_FEATURE] });
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      const decoded = JSON.parse(Buffer.from(auth.slice('AgentNetAccount '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+      const headers = { date: new Date(serverNow).toUTCString() };
+      const valid = Math.abs(decoded.proof.at - serverNow) <= 90_000;
+      coldStatuses.push(valid ? 200 : 401);
+      return valid ? json(200, { memberships: [membership] }, headers) : json(401, { error: { code: 'ACCOUNT_AUTH_INVALID' } }, headers);
+    }) as typeof fetch,
+  });
+  await expect(coldReader.read('https://membership-cold.example.test')).resolves.toEqual([membership]);
+  expect(coldStatuses).toEqual([401, 200]);
+  expect(coldCard).toHaveBeenCalledTimes(1);
 });

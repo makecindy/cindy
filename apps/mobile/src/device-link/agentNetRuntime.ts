@@ -7,7 +7,7 @@ import {
   resolveUdpServerCandidatesPortable, resolveUdpServerPortable,
   type SessionConfig, type SessionHandle,
 } from '@cindy/agent-net/portable';
-import { agentNetStunServer } from '@cindy/agent-net-protocol';
+import { agentNetStunServer, extractDateHeader, syncAgentNetClockOffset } from '@cindy/agent-net-protocol';
 import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
 import { resetPlaybackRates } from './peerVideoQuality';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -201,7 +201,8 @@ function readRelayInfo(base: string): Promise<RelayInfo> {
   entry.pending = (async () => {
     let interval = RELAY_INFO_RETRY_MS;
     try {
-      const response = await fetch(base + '/api/agent-net/info', { signal: abort.signal });
+      const response = await fetch(base + '/api/agent-net/info', { redirect: 'error', signal: abort.signal });
+      if (!response.redirected) syncAgentNetClockOffset(base, extractDateHeader(response.headers));
       if (response.ok) {
         const info = await response.json();
         entry.selfHosted = info?.mode === 'self-hosted';

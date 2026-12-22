@@ -3,12 +3,15 @@ import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, signature, verifyCertificate } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, type DelegationRequest } from '@cindy/agent-net-protocol';
+import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, resetAgentNetClockOffsets, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { PortableAgentNetClient, type BinarySocket } from '../portableClient.js';
 import { readNativeMedia } from '../nativeMedia.js';
 import type { NativeEnginePort } from '../nativeTransport.js';
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  resetAgentNetClockOffsets();
+});
 
 it('sends the App label in portable presence and accepts additive directory metadata', async () => {
   const identity = generateIdentity('app-controller'), { bootstrap } = createPrivateNetwork('App metadata', identity);
@@ -804,4 +807,349 @@ it.each(['portable', 'node'] as const)('syncs clock offset from Date header and 
   await expect(value.api.request('GET', '/directory')).resolves.toEqual({ devices: [] });
   expect(timestamps).toHaveLength(2);
   expect(timestamps[1]! - timestamps[0]!).toBeGreaterThanOrEqual(serverSkewMs - 2_000);
+});
+
+it.each(['portable', 'node'] as const)('reuses synced clock offset across newly constructed %s clients when local clock is 135s fast', async kind => {
+  vi.useFakeTimers();
+  const baseNow = new Date('2026-12-23T00:00:00.000Z').getTime();
+  const fastSkewMs = 135_000;
+  vi.setSystemTime(baseNow + fastSkewMs);
+  const relayUrl = `https://skew-reuse-${kind}.example.test`;
+  const identity = generateIdentity(`skew-${kind}`);
+  const { bootstrap } = createPrivateNetwork('Clock reuse', identity);
+  const attempts: Array<{ clientIndex: number; status: number; at: number }> = [];
+  let activeClient = 1;
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (_url, init) => {
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+    const serverNow = Date.now() - fastSkewMs;
+    const valid = Math.abs(decoded.proof.at - serverNow) <= 90_000;
+    const status = valid ? 200 : 401;
+    attempts.push({ clientIndex: activeClient, status, at: decoded.proof.at });
+    if (!valid) {
+      return Response.json(
+        { error: { code: 'PROOF_INVALID', message: 'Invalid signature' } },
+        { status: 401, headers: { date: new Date(serverNow).toUTCString() } },
+      );
+    }
+    return Response.json({ devices: [] }, { headers: { date: new Date(serverNow).toUTCString() } });
+  });
+  const makeClient = () => kind === 'node'
+    ? new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub })
+    : new PortableAgentNetClient(relayUrl, {
+        identity,
+        sign: async text => signature(identity.signingPrivateKey, text),
+        random: async () => Buffer.alloc(32, 23).toString('base64url'),
+      }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+        verifyCertificate,
+        assertCurrent() {},
+        fetch: fetchStub,
+        sha256: value => createHash('sha256').update(value).digest('base64url'),
+        createWebSocket() { throw new Error('unused'); },
+      });
+
+  activeClient = 1;
+  await expect(makeClient().request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  activeClient = 2;
+  await expect(makeClient().request('GET', '/directory')).resolves.toEqual({ devices: [] });
+
+  expect(attempts.map(entry => [entry.clientIndex, entry.status])).toEqual([
+    [1, 401],
+    [1, 200],
+    [2, 200],
+  ]);
+});
+
+it.each(['portable', 'node'] as const)('isolates clock offsets per relay, clears offset when clock returns accurate, and preserves accurate behavior (%s)', async kind => {
+  vi.useFakeTimers();
+  let serverTimeA = new Date('2026-12-23T01:00:00.000Z').getTime();
+  const serverTimeB = serverTimeA;
+  vi.setSystemTime(serverTimeA + 135_000);
+  const relayA = `https://relay-a-${kind}.example.test`;
+  const relayB = `https://relay-b-${kind}.example.test`;
+  const identity = generateIdentity(`iso-${kind}`);
+  const { bootstrap } = createPrivateNetwork('Relay isolation', identity);
+  const log: Array<{ host: string; at: number; status: number }> = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (url, init) => {
+    const host = new URL(String(url)).host;
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+    const serverNow = host.startsWith('relay-a-') ? serverTimeA : serverTimeB + 135_000;
+    const valid = Math.abs(decoded.proof.at - serverNow) <= 90_000;
+    const status = valid ? 200 : 401;
+    log.push({ host, at: decoded.proof.at, status });
+    if (!valid) {
+      return Response.json(
+        { error: { code: 'PROOF_INVALID' } },
+        { status: 401, headers: { date: new Date(serverNow).toUTCString() } },
+      );
+    }
+    return Response.json({ devices: [] }, { headers: { date: new Date(serverNow).toUTCString() } });
+  });
+  const makeClient = (base: string) => kind === 'node'
+    ? new AgentNetClient(base, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub })
+    : new PortableAgentNetClient(base, {
+        identity,
+        sign: async text => signature(identity.signingPrivateKey, text),
+        random: async () => Buffer.alloc(32, 29).toString('base64url'),
+      }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+        verifyCertificate,
+        assertCurrent() {},
+        fetch: fetchStub,
+        sha256: value => createHash('sha256').update(value).digest('base64url'),
+        createWebSocket() { throw new Error('unused'); },
+      });
+
+  await expect(makeClient(relayA).request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  await expect(makeClient(relayA).request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  await expect(makeClient(relayB).request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  expect(log.map(entry => [entry.host.slice(0, 7), entry.status])).toEqual([
+    ['relay-a', 401],
+    ['relay-a', 200],
+    ['relay-a', 200],
+    ['relay-b', 200],
+  ]);
+  expect(log[3]!.at).toBe(Date.now());
+
+  serverTimeA = Date.now();
+  await expect(makeClient(relayA).request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  await expect(makeClient(relayA).request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  expect(log.at(-1)!.status).toBe(200);
+  expect(log.at(-1)!.at).toBe(Date.now());
+});
+
+it.each(['portable', 'node'] as const)('calibrates clock offset and retries once on cold-start %s websocket upgrade 401', async kind => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T02:00:00.000Z').getTime();
+  vi.setSystemTime(serverNow + 135_000);
+  const relayUrl = `https://ws-skew-${kind}.example.test`;
+  const identity = generateIdentity(`ws-skew-${kind}`);
+  const { bootstrap } = createPrivateNetwork('WS skew', identity);
+  const devices = [{ certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: false, capabilities: [] }];
+  const wsAttempts: number[] = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async () => Response.json(
+    { protocolVersion: 2, mode: 'official' },
+    { status: 200, headers: { date: new Date(serverNow).toUTCString() } },
+  ));
+  const createClient = () => kind === 'node'
+    ? new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, {
+        fetch: fetchStub,
+        createWebSocket: (_url, options) => {
+          const auth = String((options.headers as Record<string, string>).authorization ?? '');
+          const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+          wsAttempts.push(decoded.proof.at);
+          const ws = Object.assign(new EventEmitter(), {
+            readyState: 1, bufferedAmount: 0,
+            send() {}, close() {}, terminate() {},
+          });
+          ws.on('newListener', (event) => {
+            if (event !== 'message') return;
+            queueMicrotask(() => {
+              if (Math.abs(decoded.proof.at - serverNow) > 90_000) {
+                ws.emit('unexpected-response', {}, {
+                  statusCode: 401,
+                  headers: { date: new Date(serverNow).toUTCString() },
+                  resume() {},
+                });
+              } else {
+                ws.emit('message', Buffer.from(JSON.stringify({
+                  type: 'hello', deviceId: identity.deviceId, protocolVersion: 2, devices, delegations: [],
+                })), false);
+              }
+            });
+          });
+          return ws as never;
+        },
+      })
+    : new PortableAgentNetClient(relayUrl, {
+        identity,
+        sign: async text => signature(identity.signingPrivateKey, text),
+        random: async () => Buffer.alloc(32, 31).toString('base64url'),
+      }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+        verifyCertificate,
+        assertCurrent() {},
+        fetch: fetchStub,
+        sha256: value => createHash('sha256').update(value).digest('base64url'),
+        createWebSocket: (_url, headers) => {
+          const auth = headers.authorization ?? '';
+          const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+          wsAttempts.push(decoded.proof.at);
+          let receive: BinarySocket['onmessage'] = null;
+          let fail: BinarySocket['onerror'] = null;
+          let dispatched = false;
+          const dispatch = () => {
+            if (dispatched) return;
+            if (Math.abs(decoded.proof.at - serverNow) > 90_000) {
+              if (!fail) return;
+              dispatched = true;
+              queueMicrotask(() => fail?.({ message: 'HTTP 401 Unauthorized' }));
+            } else {
+              if (!receive) return;
+              dispatched = true;
+              queueMicrotask(() => receive?.({
+                data: JSON.stringify({
+                  type: 'hello', deviceId: identity.deviceId, protocolVersion: 2, devices, delegations: [],
+                }),
+              }));
+            }
+          };
+          return {
+            readyState: 1, bufferedAmount: 0, binaryType: '', onclose: null,
+            get onmessage() { return receive; },
+            set onmessage(cb) { receive = cb; dispatch(); },
+            get onerror() { return fail; },
+            set onerror(cb) { fail = cb; dispatch(); },
+            send() {},
+            close() {},
+          };
+        },
+      });
+
+  const first = await createClient().connect();
+  first.close();
+  const second = await createClient().connect();
+  second.close();
+  expect(wsAttempts).toHaveLength(3);
+  expect(Math.abs(wsAttempts[1]! - serverNow)).toBeLessThanOrEqual(2_000);
+  expect(Math.abs(wsAttempts[2]! - serverNow)).toBeLessThanOrEqual(2_000);
+});
+
+it.each(['portable', 'node'] as const)('handles concurrent cold-start requests under 135s fast clock without dropping the second caller (%s)', async kind => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T02:15:00.000Z').getTime();
+  vi.setSystemTime(serverNow + 135_000);
+  const relayUrl = `https://concurrent-skew-${kind}.example.test`;
+  const identity = generateIdentity(`concurrent-${kind}`);
+  const { bootstrap } = createPrivateNetwork('Concurrent skew', identity);
+  const pending: Array<() => void> = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (_url, init) => {
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+    const valid = Math.abs(decoded.proof.at - serverNow) <= 90_000;
+    if (!valid && pending.length < 2) {
+      await new Promise<void>(resolve => {
+        pending.push(resolve);
+        if (pending.length === 2) {
+          for (const release of pending) release();
+        }
+      });
+    }
+    const headers = { date: new Date(serverNow).toUTCString() };
+    if (!valid) return Response.json({ error: { code: 'PROOF_INVALID' } }, { status: 401, headers });
+    return Response.json({ devices: [] }, { headers });
+  });
+  const makeClient = () => kind === 'node'
+    ? new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub })
+    : new PortableAgentNetClient(relayUrl, {
+        identity,
+        sign: async text => signature(identity.signingPrivateKey, text),
+        random: async () => Buffer.alloc(32, 37).toString('base64url'),
+      }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+        verifyCertificate,
+        assertCurrent() {},
+        fetch: fetchStub,
+        sha256: value => createHash('sha256').update(value).digest('base64url'),
+        createWebSocket() { throw new Error('unused'); },
+      });
+
+  const [first, second] = await Promise.all([
+    makeClient().request('GET', '/directory'),
+    makeClient().request('GET', '/directory'),
+  ]);
+  expect(first).toEqual({ devices: [] });
+  expect(second).toEqual({ devices: [] });
+  expect(fetchStub).toHaveBeenCalledTimes(4);
+});
+
+it('falls back to /api/agent-net/info on node websocket upgrade 401 when the upgrade response omits Date', async () => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T02:30:00.000Z').getTime();
+  vi.setSystemTime(serverNow + 135_000);
+  const relayUrl = 'https://ws-nodate-node.example.test';
+  const identity = generateIdentity('ws-nodate');
+  const { bootstrap } = createPrivateNetwork('WS no-date', identity);
+  const devices = [{ certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: false, capabilities: [] }];
+  const wsAttempts: number[] = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (url, init) => {
+    expect(String(url)).toBe(relayUrl + '/api/agent-net/info');
+    expect(init?.redirect).toBe('error');
+    return Response.json({ protocolVersion: 2 }, { status: 200, headers: { date: new Date(serverNow).toUTCString() } });
+  });
+  const client = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, {
+    fetch: fetchStub,
+    createWebSocket: (_url, options) => {
+      const auth = String((options.headers as Record<string, string>).authorization ?? '');
+      const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+      wsAttempts.push(decoded.proof.at);
+      const ws = Object.assign(new EventEmitter(), {
+        readyState: 1, bufferedAmount: 0,
+        send() {}, close() {}, terminate() {},
+      });
+      ws.on('newListener', (event) => {
+        if (event !== 'message') return;
+        queueMicrotask(() => {
+          if (Math.abs(decoded.proof.at - serverNow) > 90_000) {
+            ws.emit('unexpected-response', {}, { statusCode: 401, headers: {}, resume() {} });
+          } else {
+            ws.emit('message', Buffer.from(JSON.stringify({
+              type: 'hello', deviceId: identity.deviceId, protocolVersion: 2, devices, delegations: [],
+            })), false);
+          }
+        });
+      });
+      return ws as never;
+    },
+  });
+
+  const uplink = await client.connect();
+  uplink.close();
+  expect(fetchStub).toHaveBeenCalledTimes(1);
+  expect(wsAttempts).toHaveLength(2);
+  expect(Math.abs(wsAttempts[1]! - serverNow)).toBeLessThanOrEqual(2_000);
+});
+
+it.each(['portable', 'node'] as const)('calibrates and retries media read/chunk 401 PROOF_INVALID once on cold start (%s)', async kind => {
+  vi.useFakeTimers();
+  const serverNow = new Date('2026-12-23T02:45:00.000Z').getTime();
+  vi.setSystemTime(serverNow + 135_000);
+  const relayUrl = `https://media-skew-${kind}.example.test`;
+  const identity = generateIdentity(`media-skew-${kind}`);
+  const { bootstrap } = createPrivateNetwork('Media skew', identity);
+  const statuses: number[] = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (url, init) => {
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const decoded = JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: { at: number } };
+    const headers = { date: new Date(serverNow).toUTCString() };
+    if (Math.abs(decoded.proof.at - serverNow) > 90_000) {
+      statuses.push(401);
+      return Response.json({ error: { code: 'PROOF_INVALID' } }, { status: 401, headers });
+    }
+    statuses.push(200);
+    if (init?.method === 'PUT') return Response.json({ received: 4, complete: true }, { headers });
+    return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers });
+  });
+  if (kind === 'node') {
+    const client = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
+    const res = await client.mediaResponse('m1');
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+    const second = new AgentNetClient(relayUrl, identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchStub });
+    await expect(second.putMediaChunk('m2', 0, new Uint8Array([5, 6, 7, 8]))).resolves.toEqual({ received: 4, complete: true });
+    expect(statuses).toEqual([401, 200, 200]);
+  } else {
+    const makePortable = () => new PortableAgentNetClient(relayUrl, {
+      identity,
+      sign: async text => signature(identity.signingPrivateKey, text),
+      random: async () => Buffer.alloc(32, 41).toString('base64url'),
+    }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      fetch: fetchStub,
+      sha256: value => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket() { throw new Error('unused'); },
+    });
+    const bytes = await makePortable().withMediaResponse('m1', 'bytes=0-3', async res => new Uint8Array(await res.arrayBuffer()));
+    expect(bytes).toEqual(new Uint8Array([1, 2, 3, 4]));
+    await expect(makePortable().putMediaChunk('m2', 0, new Uint8Array([5, 6, 7, 8]))).resolves.toEqual({ received: 4, complete: true });
+    expect(statuses).toEqual([401, 200, 200]);
+  }
 });
