@@ -1,5 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  __testing as dataOwnerTesting,
+  getDataOwnerGeneration,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import {
+  ROUTED_CATALOG_NEGATIVE_TTL_MS,
+  captureRoutedCatalogReadTicket,
+  clearControlledLocationsAuthority,
+  clearRoutedCatalogNegativeCacheForTaskDevice,
+  isRoutedCatalogNegativelyCached,
+  noteControlledLocationsDiscovered,
+  noteRoutedCatalogRefusal,
+  setControlledLocationsAuthority,
+} from '@/lib/routedCatalogAvailability';
 import { ensureProviderShareReceivedStarted, resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import * as providers from '@/hooks/useDeviceProviders';
 import type { ProviderShareReceived } from '@cindy/device-link';
@@ -863,6 +877,153 @@ describe('unavailable routed share negative caching and recovery', () => {
     } finally {
       holdOldRefusal.resolve();
       off();
+    }
+  });
+
+  it('preserves negative refusals on unchanged location observations, clears genuinely added sources, and handles initial mount races safely', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      setDataOwnerGeneration('owner-loc', 1);
+      const owner = getDataOwnerGeneration();
+      const host = 'task-host';
+      const routeA = modelCatalogKey('share:a', host)!;
+      const routeB = modelCatalogKey('share:b', host)!;
+      const routeAbsent = modelCatalogKey('share:absent-first', host)!;
+      const routeLateAbsence = modelCatalogKey('share:late-absence', host)!;
+      const routeLateAccess = modelCatalogKey('share:late-access', host)!;
+      const routeExpired = modelCatalogKey('share:expired-first', host)!;
+      const accessDenied = new Error('[PROVIDER_ACCESS_DENIED] access denied');
+      const sourceUnavailable = new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+
+      noteRoutedCatalogRefusal(captureRoutedCatalogReadTicket(routeExpired), sourceUnavailable);
+      vi.advanceTimersByTime(ROUTED_CATALOG_NEGATIVE_TTL_MS + 1);
+      noteRoutedCatalogRefusal(captureRoutedCatalogReadTicket(routeA), accessDenied);
+      noteRoutedCatalogRefusal(captureRoutedCatalogReadTicket(routeAbsent), sourceUnavailable);
+      const inFlightAfterExpiry = captureRoutedCatalogReadTicket(routeExpired);
+      const inFlightLateAbsence = captureRoutedCatalogReadTicket(routeLateAbsence);
+      const inFlightLateAccess = captureRoutedCatalogReadTicket(routeLateAccess);
+
+      setControlledLocationsAuthority(
+        owner,
+        host,
+        new Set(['share:a', 'share:absent-first', 'share:late-absence', 'share:late-access', 'share:expired-first']),
+      );
+      expect(isRoutedCatalogNegativelyCached(routeA)).toBe(true);
+      expect(isRoutedCatalogNegativelyCached(routeAbsent)).toBe(false);
+      noteRoutedCatalogRefusal(inFlightLateAbsence, sourceUnavailable);
+      expect(isRoutedCatalogNegativelyCached(routeLateAbsence)).toBe(false);
+      noteRoutedCatalogRefusal(inFlightLateAccess, accessDenied);
+      expect(isRoutedCatalogNegativelyCached(routeLateAccess)).toBe(true);
+      noteRoutedCatalogRefusal(inFlightAfterExpiry, accessDenied);
+      expect(isRoutedCatalogNegativelyCached(routeExpired)).toBe(true);
+
+      const inFlightDuringUnchanged = captureRoutedCatalogReadTicket(routeB);
+      setControlledLocationsAuthority(owner, host, new Set(['share:a', 'share:b', 'share:absent-first', 'share:expired-first']));
+      expect(isRoutedCatalogNegativelyCached(routeA)).toBe(true);
+      noteRoutedCatalogRefusal(inFlightDuringUnchanged, accessDenied);
+      expect(isRoutedCatalogNegativelyCached(routeB)).toBe(false);
+
+      const secondReadB = captureRoutedCatalogReadTicket(routeB);
+      setControlledLocationsAuthority(owner, host, new Set(['share:a', 'share:b', 'share:absent-first', 'share:expired-first']));
+      noteRoutedCatalogRefusal(secondReadB, accessDenied);
+      expect(isRoutedCatalogNegativelyCached(routeB)).toBe(true);
+
+      noteControlledLocationsDiscovered(owner, host, new Set(['share:a', 'share:b', 'share:absent-first', 'share:expired-first']));
+      expect(isRoutedCatalogNegativelyCached(routeA)).toBe(true);
+      expect(isRoutedCatalogNegativelyCached(routeB)).toBe(true);
+
+      noteControlledLocationsDiscovered(owner, host, new Set(['share:a', 'share:b', 'share:absent-first', 'share:expired-first']));
+      expect(isRoutedCatalogNegativelyCached(routeA)).toBe(true);
+      expect(isRoutedCatalogNegativelyCached(routeB)).toBe(true);
+
+      clearControlledLocationsAuthority(owner, host);
+      setControlledLocationsAuthority(owner, host, new Set(['share:a', 'share:b', 'share:absent-first', 'share:expired-first']));
+      expect(isRoutedCatalogNegativelyCached(routeA)).toBe(true);
+      expect(isRoutedCatalogNegativelyCached(routeB)).toBe(true);
+
+      setControlledLocationsAuthority(owner, host, new Set(['share:a']));
+      const staleBeforeReappear = captureRoutedCatalogReadTicket(routeB);
+      noteControlledLocationsDiscovered(owner, host, new Set(['share:a', 'share:b']));
+      expect(isRoutedCatalogNegativelyCached(routeA)).toBe(true);
+      expect(isRoutedCatalogNegativelyCached(routeB)).toBe(false);
+      noteRoutedCatalogRefusal(staleBeforeReappear, accessDenied);
+      expect(isRoutedCatalogNegativelyCached(routeB)).toBe(false);
+
+      clearRoutedCatalogNegativeCacheForTaskDevice(host);
+      expect(isRoutedCatalogNegativelyCached(routeA)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fences an in-flight absence refusal after first locations discovery without suppressing an in-flight access refusal', async () => {
+    const host = 'task-host';
+    const absenceSource = 'share:late-absence-live';
+    const accessSource = 'share:late-access-live';
+    const routeAbsence = modelCatalogKey(absenceSource, host)!;
+    const routeAccess = modelCatalogKey(accessSource, host)!;
+    const holdAbsence = deferred();
+    const holdAccess = deferred();
+    let absenceCall = 0;
+    let accessCall = 0;
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+        const request = args[0] as { agentDeviceId?: string; channel?: string };
+        if (request?.agentDeviceId === absenceSource) {
+          absenceCall += 1;
+          if (absenceCall === 1) {
+            await holdAbsence.promise;
+            throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+          }
+          return request.channel === 'maker:provider:list'
+            ? { providers: [{ id: 'recovered-absence', name: 'Recovered', connected: true, agents: ['codex'], models: { codex: [] } }] }
+            : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+        }
+        if (request?.agentDeviceId === accessSource) {
+          accessCall += 1;
+          if (accessCall === 1) {
+            await holdAccess.promise;
+            throw new Error('[PROVIDER_ACCESS_DENIED] access denied');
+          }
+          throw new Error('[PROVIDER_ACCESS_DENIED] access denied');
+        }
+      }
+      return channel === 'maker:provider:list'
+        ? { providers: [] }
+        : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    const offAbsence = providers.subscribeDeviceProviders(routeAbsence, () => {});
+    const offAccess = providers.subscribeDeviceProviders(routeAccess, () => {});
+    try {
+      const owner = getDataOwnerGeneration();
+      const pendingAbsence = providers.prefetchDeviceProviders(routeAbsence);
+      const pendingAccess = providers.prefetchDeviceProviders(routeAccess);
+      await vi.waitFor(() => {
+        expect(absenceCall).toBe(1);
+        expect(accessCall).toBe(1);
+      });
+
+      setControlledLocationsAuthority(owner, host, new Set([absenceSource, accessSource]));
+
+      holdAbsence.resolve();
+      holdAccess.resolve();
+      await Promise.all([pendingAbsence, pendingAccess]);
+
+      expect(isRoutedCatalogNegativelyCached(routeAbsence)).toBe(false);
+      expect(isRoutedCatalogNegativelyCached(routeAccess)).toBe(true);
+
+      await refreshRemoteCatalogSnapshot(absenceSource);
+      expect(providers.getCachedDeviceProviders(routeAbsence)?.providers[0]?.id).toBe('recovered-absence');
+
+      const accessCallsBeforePoll = accessCall;
+      await refreshRemoteCatalogSnapshot(accessSource);
+      expect(accessCall).toBe(accessCallsBeforePoll);
+    } finally {
+      holdAbsence.resolve();
+      holdAccess.resolve();
+      offAbsence();
+      offAccess();
     }
   });
 });
