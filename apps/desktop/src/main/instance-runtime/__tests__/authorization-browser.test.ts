@@ -47,8 +47,8 @@ describe('cloud authorization target ownership', () => {
     let bootCloses = 0;
     h.call.mockImplementation(async (method, params) => {
       if (method === 'Target.closeTarget' && params?.targetId === 'boot') {
-        if (++bootCloses === 1) return { success: true }; // acknowledged, still enumerated
-        h.targets.delete('boot'); // destroyed after the cleanup snapshot
+        if (++bootCloses === 1) return { success: true };
+        h.targets.delete('boot');
         if (failure === 'throw') throw new Error('target disappeared');
         return { success: false };
       }

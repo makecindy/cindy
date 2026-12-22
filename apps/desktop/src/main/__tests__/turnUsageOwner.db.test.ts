@@ -24,12 +24,14 @@ import { wireSessionToIpc } from '../maker-ipc/register.js';
 import { setImmediate } from 'node:timers/promises';
 import { getModelUsageSince } from '../localDb/dailyModelUsage.js';
 import { readAgentTodayUsage, recordModelTurnUsage } from '../usageBroadcaster.js';
+import { createRemoteAgentHandle, type RemoteAgentLink } from '../remote-agent/controller/proxyHandle.js';
+import { ExecutorWorkspace } from '../remote-agent/executor/workspace.js';
+import type { RemoteAgentRunClient } from '../remote-agent/controller/runClient.js';
 
 const noop = () => {};
 const logger = { trace: noop, debug: noop, info: noop, warn: noop, error: noop, fatal: noop, child: () => logger };
 
 async function databases() {
-  // These are dedicated temporary profiles, including in an embedded developer worktree.
   vi.stubEnv('XDT_OFFICIAL_SHARED_PROFILE', '0');
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'l340-'));
@@ -86,7 +88,7 @@ function delayModelCommitAck(client: DbClient) {
   return { committed, resume };
 }
 
-function bindSession(id: string, agentKind: 'codex' | 'claude-code' | 'pi', beforeTurn?: (session: Session) => Promise<void>) {
+function bindSession(id: string, agentKind: 'codex' | 'claude-code' | 'pi' | 'acp', beforeTurn?: (session: Session) => Promise<void>) {
   type Packet = { event: AgentEvent; consumed(): void };
   let next = Promise.withResolvers<Packet | null>();
   let running = false;
@@ -114,21 +116,18 @@ function bindSession(id: string, agentKind: 'codex' | 'claude-code' | 'pi', befo
     async send(vendorIdle = true) {
       expect((await session.send('test')).accepted).toBe(true);
       if (!vendorIdle) return;
-      running = false; // The vendor may be idle before its terminal packet arrives.
+      running = false;
     },
     deliver(event: AgentEvent) {
       const consumed = Promise.withResolvers<void>();
       next.resolve({ event, consumed: consumed.resolve });
-      return consumed.promise; // Session has classified this packet and requested the next one.
+      return consumed.promise;
     },
   };
 }
 
 
-// L340, desktop db tier. A provider completes an actual Session.send after the committed
-// account changes. Both databases contain the same task ID. The old generation fence also
-// dropped this receipt on a forced same-account renewal. Exercise the real recorder and SQL.
-it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account that started its turn', async kind => {
+it.each(['codex', 'claude-code', 'pi', 'acp'] as const)('settles %s against the account that started its turn', async kind => {
   const { a, b } = await databases();
   const id = randomUUID();
   for (const db of [a.db, b.db]) {
@@ -137,6 +136,8 @@ it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account
   const turn = bindSession(id, kind);
   const finish = async (n: number) => {
     const data = kind === 'codex' ? { usage: { promptTokens: 7, completionTokens: 3 } }
+      : kind === 'acp' ? { type: 'acp/prompt_end', usageModel: 'fixture',
+        usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheCreationTokens: 0 } }
       : kind === 'pi' ? { usage: { settlementId: String(n), receipts: [{ id: String(n), model: 'fixture',
         recordedAt: Date.now(), inputTokens: 7, outputTokens: 3, unpriced: true }] } }
       : { modelUsageCumulativeStartsAtZero: true,
@@ -144,6 +145,7 @@ it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account
     await turn.deliver({ type: 'done', source: kind, data } as AgentEvent);
     await setImmediate();
   };
+  const total = (db: typeof a.db) => db.prepare('SELECT total_token_usage FROM sessions WHERE id=?').pluck().get(id);
   const daily = (db: typeof a.db) => db.prepare('SELECT tokens FROM daily_session_usage WHERE session_id=?').pluck().all(id);
   const models = (db: typeof a.db) => db.prepare('SELECT SUM(input_tokens) + SUM(output_tokens) FROM daily_model_usage').pluck().get();
   await turn.send();
@@ -154,18 +156,17 @@ it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account
   await finish(2);
   expect.soft(daily(a.db)).toEqual([20]);
   expect.soft(models(a.db)).toBe(20);
+  expect(total(a.db)).toBe(20);
   await turn.send();
   commitActiveAppSession('cloud', 'b');
   b.activate();
   await finish(3);
   expect(daily(b.db)).toEqual([]);
   expect(models(b.db)).toBeNull();
+  expect(total(b.db)).toBe(0);
 });
 
 
-// Desktop db tier. Neither an identical task id nor reconnecting the old client may
-// restore a turn after a real mode/owner transition; a new connection of the same
-// committed identity, including one opened after wiring, remains eligible.
 it.each(['return to A', 'sign out', 'cloud to local', 'local to cloud', 'same connection replaced',
   'DB becomes ready', 'switched during prepare'] as const)('settles a real Codex completion when %s', async scenario => {
   const { a, b, open } = await databases();
@@ -181,14 +182,14 @@ it.each(['return to A', 'sign out', 'cloud to local', 'local to cloud', 'same co
   const turn = bindSession(id, 'codex', scenario === 'switched during prepare' ? async () => {
     commitActiveAppSession('cloud', 'b'); b.activate();
   } : undefined);
-  if (scenario === 'DB becomes ready') a.activate(); // real lease admission also requires a database
+  if (scenario === 'DB becomes ready') a.activate();
   await turn.send();
   switch (scenario) {
     case 'return to A':
       commitActiveAppSession('cloud', 'b'); b.activate();
       commitActiveAppSession('cloud', 'a'); a.activate(); break;
     case 'sign out':
-      commitActiveAppSession('signed-out'); break; // outgoing DB deliberately remains installed
+      commitActiveAppSession('signed-out'); break;
     case 'cloud to local':
       commitActiveAppSession('local'); local.activate(); break;
     case 'local to cloud':
@@ -211,9 +212,6 @@ it.each(['return to A', 'sign out', 'cloud to local', 'local to cloud', 'same co
   }
 });
 
-// Two independently committed writes. Pause only the acknowledgement from SQLite.
-// A same-account renewal must finish the daily task write; a genuine switch
-// keeps the model transaction and starts no follow-up against either account.
 it.each(['renew', 'switch'] as const)('resumes an acknowledged-in-SQLite model write on %s', async scenario => {
   const { a, b } = await databases();
   const id = randomUUID();
@@ -238,8 +236,6 @@ it.each(['renew', 'switch'] as const)('resumes an acknowledged-in-SQLite model w
 });
 
 
-// A real runtime may have an older vendor turn, a preparation that never dispatches,
-// or provider-initiated work. Only the accepted event should change the SQL totals.
 it('retains the original turn through a cancelled reservation and an engine-initiated continuation', async () => {
   const { a } = await databases();
   const id = randomUUID();
@@ -263,8 +259,6 @@ it('retains the original turn through a cancelled reservation and an engine-init
   expect(a.db.prepare('SELECT tokens FROM daily_session_usage WHERE session_id=?').pluck().get(id)).toBe(20);
 });
 
-// Same-owner generation repair while a real turn is running. Observe the posted frame
-// with the renderer's actual owner check and read the assistant's durable usage metadata.
 it('delivers completed Codex usage only to the renewed window and patches its assistant message', async () => {
   const { a } = await databases();
   const id = randomUUID();
@@ -294,7 +288,6 @@ it('delivers completed Codex usage only to the renewed window and patches its as
   expect(rows.map(row => JSON.parse(String(row)).turnUsageDetails?.totalTokens)).toContain(10);
 });
 
-// Non-turn model writes use the existing API without a Session or a signed-in window.
 it('records an independently submitted model delta through the original direct API', async () => {
   const { a } = await databases();
   commitActiveAppSession('signed-out');
@@ -303,8 +296,6 @@ it('records an independently submitted model delta through the original direct A
   expect(a.db.prepare('SELECT input_tokens+output_tokens FROM daily_model_usage').pluck().all()).toEqual([10]);
 });
 
-// #12433 (db): an explicit zero report needs a persisted ACP model row.
-// The existing direct API coverage only writes a nonzero Codex delta.
 it('persists an explicitly reported zero ACP turn in the model ledger', async () => {
   const { a } = await databases();
   setActiveLedgerCurrency('USD');
@@ -313,7 +304,6 @@ it('persists an explicitly reported zero ACP turn in the model ledger', async ()
     inputTokensDelta: 0, outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0 });
   expect(a.db.prepare('SELECT agent_kind, model, input_tokens + output_tokens + cache_read_tokens + cache_create_tokens AS tokens FROM daily_model_usage').all())
     .toEqual([{ agent_kind: 'acp', model: 'gemini-4-hydrogen', tokens: 0 }]);
-  // Old ACP rows predate the quote marker. Adding a priced turn must keep the missing-price fact.
   a.db.prepare('UPDATE daily_model_usage SET acp_missing_price=NULL').run();
   const money = { amount: 0.013841, currency: 'USD', approximate: true, kind: 'value-estimate' } as const;
   await recordModelTurnUsage({ agentKind: 'acp', model: 'gemini-4-hydrogen', money,
@@ -325,13 +315,10 @@ it('persists an explicitly reported zero ACP turn in the model ledger', async ()
 });
 
 
-// A cumulative-only Claude packet has no per-request segments. Keep the established
-// process baseline and original pay-as-you-go model route over a same-account repair.
 it('writes the charged Claude cost delta once after a same-owner repair', async () => {
   const { a } = await databases();
   const id = randomUUID();
   a.db.prepare("INSERT INTO sessions(id,source,status,created_at,updated_at,model) VALUES (?,'desktop','active',1,1,'fixture')").run(id);
-  // The only synthetic provider is admitted by the fixture catalog.
   const route = vi.spyOn(routeGuard, 'verdictForModelRoute').mockResolvedValue({ kind: 'pass' });
   const currency = vi.spyOn(pricing, 'getGatewayAccountCurrency').mockResolvedValue('USD');
   onTestFinished(() => { route.mockRestore(); currency.mockRestore(); });
@@ -355,8 +342,6 @@ it('writes the charged Claude cost delta once after a same-owner repair', async 
   expect(messages.map(value => JSON.parse(String(value))?.turnCostUsd).filter(Boolean)).toEqual([2]);
 });
 
-// Observe a real DB model read that predates the account switch. The synchronous
-// task token write is valid; continuations awakened afterward must not start a model write.
 it('keeps accepted tokens while pricing/model lookup was pending at account switch', async () => {
   const { a, b } = await databases();
   const id = randomUUID();
@@ -380,8 +365,6 @@ it('keeps accepted tokens while pricing/model lookup was pending at account swit
   }
 });
 
-// The message patch and both sides of a schedule ledger correction are a single
-// admitted operation. Switch at the actual SQLite UPDATE, before the ledger opens.
 it('finishes the admitted message and both scheduled runs in A after switch', async () => {
   const { a, b, open } = await databases();
   const { createLifecycleDbClientManager } = await import('../localDb/client/lifecycleDbClient.js');
@@ -431,8 +414,6 @@ it('finishes the admitted message and both scheduled runs in A after switch', as
   }
 });
 
-// Pi receipts are idempotent at the SQLite ledger. Keep the first billing route
-// and confirmed currency for replays across same-account window/client repairs.
 it('deduplicates the same Pi settlement and keeps its confirmed currency after reconnect', async () => {
   const { a, open } = await databases();
   const id = randomUUID();
@@ -452,7 +433,6 @@ it('deduplicates the same Pi settlement and keeps its confirmed currency after r
   expect(a.db.prepare('SELECT cost_currency FROM daily_model_usage').pluck().all()).toEqual(['CNY']);
 });
 
-// Desktop DB tier. Provider cumulative counters span real sends and account changes.
 function seedUsageSession(id: string, ...owners: Awaited<ReturnType<typeof databases>>['a'][]) {
   for (const owner of owners) owner.db.prepare("INSERT INTO sessions(id,source,status,created_at,updated_at,model) VALUES (?,'desktop','active',1,1,'fixture')").run(id);
 }
@@ -547,8 +527,6 @@ it.each(['logout','cloud to local','local to cloud'] as const)('rejects both run
   }
 });
 
-// DB tier: the same vendor process outlives an account switch. Inspect the
-// production provider ledger and the group report queued for the other device.
 it.each(['claude-code', 'codex', 'pi'] as const)('isolates denied provider and group receipts for %s', async kind => {
   const { a, b } = await databases();
   const id = randomUUID();
@@ -606,4 +584,313 @@ it.each(['claude-code', 'codex', 'pi'] as const)('isolates denied provider and g
     expect.soft(samples.reduce((total, row) => total + row.outputTokens, 0)).toBe(3);
   }
   expect(notice).toHaveBeenCalled();
+});
+
+async function openRemoteUsageSession(agentKind: 'acp' | 'claude-code' | 'codex', model: string) {
+  const { a } = await databases();
+  const id = randomUUID();
+  a.db
+    .prepare(
+      "INSERT INTO sessions(id,source,status,created_at,updated_at,agent_kind,model,agent_device_id) VALUES (?,'desktop','active',1,1,?,?,'share:remote-host')",
+    )
+    .run(id, agentKind === 'claude-code' ? 'cc' : agentKind, model);
+  const started = {
+    id: randomUUID(),
+    agentKind,
+    model,
+    shadowDir: '',
+    methods: [],
+    state: {},
+  };
+  let activeRunId = 'run-1';
+  const makeClient = (runId: string) =>
+    ({
+      runId,
+      callWithId: async () => undefined,
+      call: async () => undefined,
+      close: async () => undefined,
+    }) as unknown as RemoteAgentRunClient;
+  const link: RemoteAgentLink = {
+    live: async () => makeClient(activeRunId),
+    ensure: async () => makeClient(activeRunId),
+    begin: () => () => undefined,
+    close: async () => undefined,
+  };
+  const controller = createRemoteAgentHandle({
+    link,
+    runId: activeRunId,
+    started,
+    workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+    recordApproval() {},
+    newId: randomUUID,
+    dispose: async () => undefined,
+  });
+  const session = new Session({
+    id,
+    agentKind,
+    agentDeviceId: 'share:remote-host',
+    workDir: os.tmpdir(),
+    handle: controller.handle,
+    capabilities: { sameTurnSteer: { supported: true } } as never,
+    logger,
+    turnStallMs: 0,
+  });
+  wireSessionToIpc(session);
+  onTestFinished(async () => {
+    await session.close();
+  });
+
+  const dailySessionTokens = () =>
+    Number(a.db.prepare('SELECT COALESCE(SUM(tokens), 0) FROM daily_session_usage WHERE session_id=?').pluck().get(id));
+  const sessionTotalTokens = () =>
+    Number(a.db.prepare('SELECT COALESCE(total_token_usage, 0) FROM sessions WHERE id=?').pluck().get(id));
+
+  function reconnect(runId: string) {
+    activeRunId = runId;
+    controller.onReconnected(started, runId);
+  }
+  return { a, id, session, controller, reconnect, dailySessionTokens, sessionTotalTokens };
+}
+
+it.each([
+  ['acp', 'gemini-4-neon', 'acp-plugin:_root__cindy-antigravity-acp:agy'],
+  ['claude-code', 'claude-opus-4-6', 'anthropic'],
+] as const)('keeps shared %s task and daily totals aligned across reconnects', async (kind, model, provider) => {
+  const { a, id, session, controller, reconnect, dailySessionTokens, sessionTotalTokens } =
+    await openRemoteUsageSession(kind, model);
+  const window = new BrowserWindow({ show: false });
+  const send = vi.spyOn(window.webContents, 'send');
+  const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([window]);
+  onTestFinished(() => { send.mockRestore(); windows.mockRestore(); });
+  setSessionProvider(id, provider);
+  onTestFinished(() => { setSessionProvider(id, null); });
+  const dailyModelTokens = a.db.prepare(
+    'SELECT SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) FROM daily_model_usage WHERE agent_kind=?',
+  ).pluck();
+  const turns = [[100, 135], [100, 270], [50, 355], [170, 560]] as const;
+  for (const [index, [inputTokens, expected]] of turns.entries()) {
+    if (index) reconnect('run-' + (index + 1));
+    expect((await session.send('turn ' + (index + 1))).accepted).toBe(true);
+    const data = kind === 'acp' ? {
+      type: 'acp/prompt_end', status: 'completed', usageModel: model,
+      usage: { inputTokens, outputTokens: 10, cacheReadTokens: 20, cacheCreationTokens: 5 },
+    } : {
+      modelUsageCumulativeStartsAtZero: index === 0,
+      modelUsage: { [model]: { inputTokens, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 5, costUSD: 0 } },
+      usageSegmentsComplete: true,
+      usageSegments: [{ id: 'msg_1:__main__', model, inputTokens, outputTokens: 10, cacheReadTokens: 20, cacheCreateTokens: 5 }],
+    };
+    controller.onEvent({ type: 'done', source: kind, data });
+    await vi.waitFor(() => {
+      expect(dailySessionTokens()).toBe(expected);
+      expect(dailyModelTokens.get(kind)).toBe(expected);
+      expect(sessionTotalTokens()).toBe(expected);
+      const updates = send.mock.calls.filter(([channel]) => channel === 'usage:session-tokens-changed');
+      expect(updates).toHaveLength(index + 1);
+      expect(updates.at(-1)?.[1]).toEqual({ sessionId: id, totalTokens: expected });
+    });
+  }
+});
+
+it('records all remote Codex tokens across idle-reclaim reconnects when a legacy host resets segment IDs', async () => {
+  const { a, session, controller, reconnect, dailySessionTokens, sessionTotalTokens } =
+    await openRemoteUsageSession('codex', 'gpt-6.3-astra');
+  let activeRunId = 'run-1';
+  const beforeCodexToday = await codexTotal();
+  const dailyModelTokens = () =>
+    Number(
+      a.db
+        .prepare(
+          "SELECT COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens), 0) FROM daily_model_usage WHERE agent_kind='codex' AND model='gpt-6.3-astra'",
+        )
+        .pluck()
+        .get(),
+    );
+
+  expect((await session.send('turn 1')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'account_usage',
+      source: 'codex',
+      data: {
+        type: 'codex/usage_receipt',
+        isSubagent: true,
+        usage: {
+          promptTokens: 180,
+          completionTokens: 20,
+          cachedTokens: 0,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex-child:0:1', inputTokens: 180, outputTokens: 20, cacheReadTokens: 0, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 100,
+          completionTokens: 50,
+          cachedTokens: 850,
+          cacheCreationTokens: 0,
+          segments: [
+            { id: 'codex:0:1', inputTokens: 40, outputTokens: 20, cacheReadTokens: 340, cacheCreateTokens: 0 },
+            { id: 'codex:0:2', inputTokens: 60, outputTokens: 30, cacheReadTokens: 510, cacheCreateTokens: 0 },
+          ],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(dailySessionTokens()).toBe(1200);
+    expect(dailyModelTokens()).toBe(1200);
+    expect(sessionTotalTokens()).toBe(1200);
+  });
+
+  expect((await session.send('turn 2')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'account_usage',
+      source: 'codex',
+      data: {
+        type: 'codex/usage_receipt',
+        usage: {
+          promptTokens: 50,
+          completionTokens: 10,
+          cachedTokens: 240,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex:0:3', inputTokens: 50, outputTokens: 10, cacheReadTokens: 240, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 110,
+          completionTokens: 30,
+          cachedTokens: 560,
+          cacheCreationTokens: 0,
+          segments: [
+            { id: 'codex:0:3', inputTokens: 50, outputTokens: 10, cacheReadTokens: 240, cacheCreateTokens: 0 },
+            { id: 'codex:0:4', inputTokens: 60, outputTokens: 20, cacheReadTokens: 320, cacheCreateTokens: 0 },
+          ],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(dailySessionTokens()).toBe(1900);
+    expect(dailyModelTokens()).toBe(1900);
+    expect(sessionTotalTokens()).toBe(1900);
+  });
+
+  activeRunId = 'run-2';
+  reconnect(activeRunId);
+  expect((await session.send('turn 3 after idle reclaim')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'account_usage',
+      source: 'codex',
+      data: {
+        type: 'codex/usage_receipt',
+        isSubagent: true,
+        usage: {
+          promptTokens: 120,
+          completionTokens: 30,
+          cachedTokens: 0,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex-child:0:1', inputTokens: 120, outputTokens: 30, cacheReadTokens: 0, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 80,
+          completionTokens: 20,
+          cachedTokens: 400,
+          cacheCreationTokens: 0,
+          segments: [
+            { id: 'codex:0:1', inputTokens: 30, outputTokens: 10, cacheReadTokens: 160, cacheCreateTokens: 0 },
+            { id: 'codex:0:2', inputTokens: 50, outputTokens: 10, cacheReadTokens: 240, cacheCreateTokens: 0 },
+          ],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(dailySessionTokens()).toBe(2550);
+    expect(dailyModelTokens()).toBe(2550);
+    expect(sessionTotalTokens()).toBe(2550);
+  });
+
+  activeRunId = 'run-3';
+  reconnect(activeRunId);
+  let turn4DoneDelivered = false;
+  const unsubscribeTurn4Done = session.onEvent((event) => {
+    if (event.type === 'done') turn4DoneDelivered = true;
+  });
+  onTestFinished(unsubscribeTurn4Done);
+  expect((await session.send('turn 4 terminal error with usage')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'error',
+      source: 'codex',
+      data: {
+        isTerminal: true,
+        message: 'upstream interrupted',
+        usage: {
+          promptTokens: 20,
+          completionTokens: 5,
+          cachedTokens: 75,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex:0:1', inputTokens: 20, outputTokens: 5, cacheReadTokens: 75, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 20,
+          completionTokens: 5,
+          cachedTokens: 75,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex:0:1', inputTokens: 20, outputTokens: 5, cacheReadTokens: 75, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(turn4DoneDelivered).toBe(true);
+    expect(dailySessionTokens()).toBe(2650);
+    expect(dailyModelTokens()).toBe(2650);
+    expect(sessionTotalTokens()).toBe(2650);
+  });
+  await setImmediate();
+  expect(dailySessionTokens()).toBe(2650);
+  expect(dailyModelTokens()).toBe(2650);
+  expect(sessionTotalTokens()).toBe(2650);
+  expect((await codexTotal()) - beforeCodexToday).toBe(2650);
 });

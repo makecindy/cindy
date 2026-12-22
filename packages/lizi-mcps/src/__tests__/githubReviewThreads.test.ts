@@ -1,15 +1,3 @@
-/**
- * github-client listPullRequestReviewThreads —— 回归测试(PR #558 follow-up)。
- *
- * github-client 包本身无测试基建(零依赖、只有 build 脚本),故在 @cindy/mcps(已有
- * vitest 且依赖该 client)里通过 stub 全局 fetch 覆盖这个 GraphQL 方法的几处易错逻辑:
- *  - null-guard:不存在的 PR(pullRequest: null)抛 GithubApiError(status=404),
- *    让上层 toolCatch 归类成 NOT_FOUND(本次 follow-up 一并修的映射)。
- *  - pageInfo 透传(分页 hasNextPage / endCursor 原样带回)。
- *  - commentsTruncated(totalCount > 已取回条数时置 true)。
- *  - comment.id 取自可为 null 的 databaseId。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GithubClient, GithubApiError } from '@cindy/github-client';
 
@@ -91,7 +79,7 @@ describe('listPullRequestReviewThreads', () => {
                       path: 'b.ts',
                       line: 2,
                       comments: {
-                        totalCount: 80, // > 已取回的 1 条 → 截断
+                        totalCount: 80,
                         nodes: [{ databaseId: null, body: 'y', createdAt: '2026-01-02', author: null }],
                       },
                     },
@@ -106,7 +94,6 @@ describe('listPullRequestReviewThreads', () => {
     const res = await client().listPullRequestReviewThreads(1);
     expect(res.threads[0].commentsTruncated).toBe(false);
     expect(res.threads[1].commentsTruncated).toBe(true);
-    // databaseId 为 null 时 comment.id 应原样为 null,不崩。
     expect(res.threads[1].comments[0].id).toBeNull();
     expect(res.threads[1].comments[0].author).toBeNull();
   });

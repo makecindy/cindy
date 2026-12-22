@@ -131,7 +131,6 @@ describe('useSubagentRunStatusIndex', () => {
     await waitFor(() => expect(result.current.get('toolu_1')).toBe('running'));
     rerender({ sessionId: 's2' });
     expect(result.current.get('toolu_1')).toBeUndefined();
-    // Let the s2 read settle inside act so it cannot leak into the next test.
     await waitFor(() => expect(result.current.size).toBe(0));
   });
 });

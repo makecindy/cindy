@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import {
   clearRateHistoryCache,
   emptyRateHistory,
@@ -7,7 +8,7 @@ import {
   recordTokenSpeed,
   saveCachedRateHistory,
 } from '@/features/cc-agent/lib/runningTokenRateHistory';
-import { binThinkingMarks, formatThinkingShare, readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, thinkingStrokeLength, traceHasChart } from '@cindy/maker-shared/usage-format';
+import { binThinkingMarks, formatThinkingShare, readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, thinkingStrokeLength, traceHasChart, traceHasPlot } from '@cindy/maker-shared/usage-format';
 
 const input = { startedAt: 1, outputTokens: 0, generationDurationMs: 0, generationReliable: true };
 const begin = () => recordRunningTokenRate(emptyRateHistory(null), input);
@@ -61,7 +62,6 @@ describe('running speed history', () => {
       outputTokens: 100,
       generationDurationMs: 1000,
     });
-    // A new turn starts its own chart, like the turn figures shown beside it.
     const newTurn = recordRunningTokenRate(first, { ...input, startedAt: 2 });
     expect(newTurn.samples).toEqual([]);
     expect(newTurn.latestRate).toBeNull();
@@ -197,7 +197,6 @@ describe('per-session speed history cache', () => {
       generationDurationMs: 1000,
     });
     for (let n = 0; n < 20; n++) saveCachedRateHistory(`cap-${n}`, history);
-    // 读 s0 让它变成最近使用，下一个新会话应淘汰 s1 而不是 s0。
     expect(loadCachedRateHistory('cap-0')).not.toBeNull();
     saveCachedRateHistory('cap-20', history);
     expect(loadCachedRateHistory('cap-1')).toBeNull();
@@ -353,7 +352,6 @@ describe('host token speed (Pi extension algorithm)', () => {
     history = recordTokenSpeed(history, { startedAt: 1, speed: speed(60, 2000, false) });
     expect(history.latestRate).toBe(100);
     expect(history.samples).toHaveLength(1);
-    // The figures beside the chart are this turn's: the chart is too.
     history = recordTokenSpeed(history, { startedAt: 2, speed: speed(50, 1100) });
     expect(history.samples.map((sample) => sample.durationMs)).toEqual([1100]);
   });
@@ -449,9 +447,6 @@ describe('host token speed (Pi extension algorithm)', () => {
   });
 });
 
-// 生产入口：recordTokenSpeed（状态栏速度图的历史）与 binThinkingMarks（图上的推理笔画）。
-// 规则依据：宿主随速度快照上报最近一次完成的模型请求；同一快照每秒重复到达多次，
-// 图上只能多出一笔，且「上报 0」（没推理就直接回答）与「没上报」必须可区分。unit。
 describe('finished requests on the speed chart', () => {
   const speed = (elapsedMs: number, request?: { index: number; atMs: number; thinkingTokens?: number; outputTokens?: number }) => ({
     rate: 50, average: 50, tokens: Math.round(elapsedMs / 20), elapsedMs, streaming: true,
@@ -471,9 +466,7 @@ describe('finished requests on the speed chart', () => {
       { durationMs: 3400, thinkingTokens: 0, requests: 1 },
       { durationMs: 3900, thinkingTokens: null, requests: 1 },
     ]);
-    // The turn's share covers the requests that reported a split: 516 of 1,720, not of 6,720.
     expect(formatThinkingShare(history.turnThinkingTokens!, history.turnThinkingOutputTokens!)).toBe('30%');
-    // The next turn starts its own share.
     history = recordTokenSpeed(history, { startedAt: 2, speed: speed(900, { index: 1, atMs: 800, thinkingTokens: 0, outputTokens: 200 }) });
     expect([history.turnThinkingTokens, history.turnThinkingOutputTokens]).toEqual([0, 200]);
   });
@@ -482,7 +475,6 @@ describe('finished requests on the speed chart', () => {
     expect(formatThinkingShare(0, 1000)).toBe('0%');
     expect(formatThinkingShare(4, 1000)).toBe('<1%');
     expect(formatThinkingShare(310, 1000)).toBe('31%');
-    // No output to divide by: no share, rather than a made-up one.
     expect(formatThinkingShare(0, 0)).toBeNull();
   });
 
@@ -491,14 +483,10 @@ describe('finished requests on the speed chart', () => {
       { startedAt: 1, speed: speed(1500, { index: 1, atMs: 1500, thinkingTokens: 900, outputTokens: 1000 }) });
     history = recordTokenSpeed(history,
       { startedAt: 2, speed: speed(1100, { index: 1, atMs: 1000, thinkingTokens: 0, outputTokens: 200 }) });
-    // A turn that answered without reasoning reads 0%, with no earlier turn's long stroke beside it.
     expect(history.marks).toEqual([{ durationMs: 1000, thinkingTokens: 0, requests: 1 }]);
     expect(formatThinkingShare(history.turnThinkingTokens!, history.turnThinkingOutputTokens!)).toBe('0%');
   });
 
-  // Seen in the desktop app: a new turn's first status has no host speed yet, so the counter
-  // path records it first. It moved the chart to the new turn without clearing it, and the
-  // host speed that followed was drawn after the last turn's curve and strokes.
   it('starts the next turn with an empty chart when its first status carries no host speed', () => {
     let history = recordTokenSpeed(emptyRateHistory(null),
       { startedAt: 1, speed: speed(1500, { index: 1, atMs: 1500, thinkingTokens: 0, outputTokens: 1000 }) });
@@ -521,7 +509,6 @@ describe('finished requests on the speed chart', () => {
   });
 
   it('draws a turn of any length with a fixed number of strokes', () => {
-    // 140 requests, one per second; every tenth one thinks.
     const marks = Array.from({ length: 140 }, (_, i) => ({
       durationMs: (i + 1) * 1000, thinkingTokens: i % 10 === 0 ? 1000 : 0, requests: 1,
     }));
@@ -530,7 +517,6 @@ describe('finished requests on the speed chart', () => {
     expect(columns[0]).toEqual({ column: 0, thinkingTokens: 1000 });
     expect(columns.at(-1)?.column).toBe(27);
     expect(columns.reduce((sum, column) => sum + (column.thinkingTokens ?? 0), 0)).toBe(14_000);
-    // Three requests stay three strokes; one that reported no split has no amount, not zero.
     expect(binThinkingMarks([
       { durationMs: 1000, thinkingTokens: 512, requests: 1 },
       { durationMs: 50_000, thinkingTokens: null, requests: 1 },
@@ -541,25 +527,22 @@ describe('finished requests on the speed chart', () => {
 
   it('gives a finished turn no chart when it has neither a curve nor reported reasoning', () => {
     const base = { durationMs: 900, requests: 1, reportedOutputTokens: 0 };
-    // One reading is no curve, and -1 means the provider reported no split: an empty frame otherwise.
     expect(traceHasChart({ ...base, speed: [[800, 40]], marks: [[900, -1, 1]] })).toBe(false);
     expect(traceHasChart({ ...base, speed: [[400, 40], [800, 50]], marks: [[900, -1, 1]] })).toBe(true);
-    // A reported zero is still something to show: the request answered without thinking.
     expect(traceHasChart({ ...base, speed: [], marks: [[900, 0, 1]] })).toBe(true);
+    const turnOnly = { durationMs: 900, requests: 2, speed: [] as Array<[number, number]>, marks: [[900, -1, 1]] as Array<[number, number, number]>, reportedOutputTokens: 300, reportedThinkingTokens: 210 };
+    expect(traceHasPlot(turnOnly)).toBe(false);
+    expect(traceHasChart(turnOnly)).toBe(true);
   });
 
   it('keeps a request without reasoning visible beside a very long think', () => {
     expect(thinkingStrokeLength(0, 20_000, 20, 1.5)).toBe(1.5);
     expect(thinkingStrokeLength(20_000, 20_000, 20, 1.5)).toBe(20);
-    // Square-root scale: a think forty times shorter is still a readable stroke, not a sliver.
     expect(thinkingStrokeLength(500, 20_000, 20, 1.5)).toBeGreaterThan(3);
   });
 });
 
 
-// Production recordTokenSpeed, regression #11543: a view opening after several requests
-// must recover the host's whole-turn share and marks. Existing cases observe every request.
-// Minimal input is one snapshot with index 3 and three completed requests. Tier: unit.
 it('restores missed requests and the whole-turn reasoning share from a host trace', () => {
   const trace = { durationMs: 3000, requests: 3, speed: [],
     marks: [[1000, 10, 1], [2000, 20, 1], [3000, 0, 1]] as Array<[number, number, number]>,
@@ -575,8 +558,6 @@ it('restores missed requests and the whole-turn reasoning share from a host trac
   expect(readTokenSpeedSnapshot(speed)?.trace).toEqual(trace);
 });
 
-// Unit: a late or reconnecting viewer receives only a paused wire snapshot.
-// Its chart and original expiry must match a viewer that saw the request finish.
 it('restores measured rates from a paused host without renewing their freshness', () => {
   const speed = readTokenSpeedSnapshot({
     rate: 9, average: 9, tokens: 500, elapsedMs: 10_000, streaming: false,
@@ -595,7 +576,6 @@ it('restores measured rates from a paused host without renewing their freshness'
   expect(recordTokenSpeed(repeated, { startedAt: 2, speed: summary }).latestRate).toBeNull();
 });
 
-// Unit: converting age at receipt covers skew, delayed rendering, and duplicate host frames.
 it.each([1_000, 3_000_000])('preserves expiry across local rendering and replay with host timestamp %i', (measuredAt) => {
   const raw = { rate: 42, average: 40, tokens: 500, elapsedMs: 10_000, streaming: false,
     measurement: { latest: { kind: 'request', rate: 42, atMs: 9_000, measuredAt }, average: 40, sampleAgeMs: 20_000 } };
@@ -603,4 +583,73 @@ it.each([1_000, 3_000_000])('preserves expiry across local rendering and replay 
   const duplicate = receiveTokenSpeedSnapshot(raw, received, 200_000)!;
   const opened = recordTokenSpeed(emptyRateHistory(null), { startedAt: 1, speed: duplicate, now: 210_000 });
   expect(opened.latestSampleAt).toBe(80_000);
+});
+
+it.each([
+  { reportedThinkingTokens: 2_793, reportedOutputTokens: 3_096, expectedShare: '90%' },
+  { reportedThinkingTokens: 0, reportedOutputTokens: 500, expectedShare: '0%' },
+])('restores whole-turn reasoning share from trace.reportedThinkingTokens ($expectedShare) when marks are unsplit', ({
+  reportedThinkingTokens,
+  reportedOutputTokens,
+  expectedShare,
+}) => {
+  const speed = readTokenSpeedSnapshot({
+    rate: 45, average: 45, tokens: reportedOutputTokens, elapsedMs: 10_000, streaming: false,
+    trace: {
+      durationMs: 10_000, requests: 2, speed: [[5_000, 40], [10_000, 45]],
+      marks: [[5_000, -1, 1], [10_000, -1, 1]],
+      reportedOutputTokens, reportedThinkingTokens,
+    },
+  })!;
+  expect(speed.trace?.reportedThinkingTokens).toBe(reportedThinkingTokens);
+  const restored = recordTokenSpeed(emptyRateHistory(1), { startedAt: 1, speed });
+  expect(restored.turnThinkingTokens).toBe(reportedThinkingTokens);
+  expect(restored.turnThinkingOutputTokens).toBe(reportedOutputTokens);
+  expect(formatThinkingShare(restored.turnThinkingTokens!, restored.turnThinkingOutputTokens!)).toBe(expectedShare);
+  expect(restored.marks?.every((mark) => mark.thinkingTokens === null)).toBe(true);
+});
+
+describe('running token rate properties from fix history', () => {
+  const turnArb = fc.record({
+    reports: fc.array(fc.record({
+      durationStep: fc.integer({ min: 0, max: 4_000 }),
+      tokenStep: fc.integer({ min: 0, max: 400 }),
+      reliable: fc.boolean(),
+      restart: fc.boolean(),
+    }), { minLength: 1, maxLength: 12 }),
+  });
+
+  it('keeps each turn\'s chart to its own measured intervals and its peak to their maximum', () => {
+    fc.assert(fc.property(fc.array(turnArb, { minLength: 1, maxLength: 4 }), (turns) => {
+      let history = emptyRateHistory(null);
+      for (const [turnIndex, turn] of turns.entries()) {
+        const startedAt = 1_700_000_000_000 + turnIndex * 3_600_000;
+        let durationMs = 0;
+        let outputTokens = 0;
+        const rates: number[] = [];
+        for (const report of turn.reports) {
+          if (report.restart) { durationMs = report.durationStep; outputTokens = report.tokenStep; }
+          else { durationMs += report.durationStep; outputTokens += report.tokenStep; }
+          const previousLast = history.samples.at(-1);
+          history = recordRunningTokenRate(history, {
+            startedAt, outputTokens, generationDurationMs: durationMs,
+            generationReliable: report.reliable, now: startedAt + 1,
+          });
+          const last = history.samples.at(-1);
+          if (last && last !== previousLast) rates.push(last.rate);
+          expect(history.startedAt).toBe(startedAt);
+          expect(history.samples.length).toBeLessThanOrEqual(rates.length);
+          for (const sample of history.samples) {
+            expect(Number.isFinite(sample.rate)).toBe(true);
+            expect(sample.rate).toBeGreaterThanOrEqual(0);
+          }
+          for (let index = 1; index < history.samples.length; index += 1) {
+            expect(history.samples[index].durationMs).toBeGreaterThan(history.samples[index - 1].durationMs);
+          }
+          expect(history.peak).toBe(rates.length ? Math.max(...rates) : 0);
+          if (history.latestRate !== null) expect(rates).toContain(history.latestRate);
+        }
+      }
+    }), { seed: 0x6c01, numRuns: 300 });
+  });
 });

@@ -29,7 +29,6 @@ export type AgentNetRtcBridgeEvent =
 const CONNECTION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_MAX_PEERS = 16;
 const REPLY_TIMEOUT_MS = 10_000;
-/** Per-session cap on datagrams queued across IPC between caller and host runtime. */
 const MAX_IPC_INFLIGHT_BYTES = 512 * 1024;
 const IPC_ACK_BATCH_BYTES = 64 * 1024;
 
@@ -40,10 +39,6 @@ function toUint8Array(value: unknown): Uint8Array | null {
   return null;
 }
 
-/**
- * Caller-side bridge implementing `AgentNetRtcRuntime` over an arbitrary message channel
- * (Electron IPC main ↔ capture window, or Node main ↔ agent-net worker thread).
- */
 export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
   const maxPeers = options.maxPeers ?? DEFAULT_MAX_PEERS;
   let transport: ((command: AgentNetRtcBridgeCommand) => void) | undefined;
@@ -54,6 +49,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
     writable: boolean;
     ipcCongested: boolean;
     inflightBytes: number;
+    earlyDatagrams: Uint8Array[];
   }>();
   const pending = new Map<
     string,
@@ -72,7 +68,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       }
     }
     if (notify) {
-      try { transport?.({ id: String(++nextId), connection, action: 'close' }); } catch { /* host gone */ }
+      try { transport?.({ id: String(++nextId), connection, action: 'close' }); } catch { }
     }
     entry.events.closed(reason);
   };
@@ -109,7 +105,14 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       if (!transport || sessions.has(connection) || sessions.size >= maxPeers) {
         throw new Error('RTC_RUNTIME_UNAVAILABLE');
       }
-      const entry = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0 };
+      const entry: {
+        events: AgentNetRtcSessionEvents;
+        open: boolean;
+        writable: boolean;
+        ipcCongested: boolean;
+        inflightBytes: number;
+        earlyDatagrams: Uint8Array[];
+      } = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0, earlyDatagrams: [] };
       sessions.set(connection, entry);
       return {
         offer: (iceServers) => invoke(connection, { action: 'offer', iceServers: [...iceServers] }),
@@ -178,6 +181,13 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
           entry.inflightBytes = 0;
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
           entry.events.open({ route });
+          if (entry.earlyDatagrams.length > 0 && sessions.get(e.connection) === entry) {
+            const buffered = entry.earlyDatagrams.splice(0);
+            for (const frame of buffered) {
+              if (sessions.get(e.connection) !== entry || !entry.open) break;
+              entry.events.datagram(frame);
+            }
+          }
         }
       } else if (e.type === 'route') {
         if (entry.open) {
@@ -201,7 +211,12 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         close(e.connection, false, typeof e.reason === 'string' ? e.reason : 'channel-closed');
       } else if (e.type === 'datagram') {
         const frame = toUint8Array(e.frame);
-        if (!entry.open || !frame || frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) {
+        if (!frame || frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) {
+          return;
+        }
+        if (!entry.open) {
+          if (entry.earlyDatagrams.length >= 16) entry.earlyDatagrams.shift();
+          entry.earlyDatagrams.push(frame);
           return;
         }
         entry.events.datagram(frame);
@@ -210,10 +225,6 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
   };
 }
 
-/**
- * Host-side bridge executing `AgentNetRtcBridgeCommand`s against a concrete `AgentNetRtcRuntime`.
- * Disposal closes ONLY the sessions owned by this host (never globally suspending a shared runtime).
- */
 export function createAgentNetRtcHost(
   runtime: AgentNetRtcRuntime,
   emit: (event: AgentNetRtcBridgeEvent) => void,
@@ -228,7 +239,7 @@ export function createAgentNetRtcHost(
     if (!session) return;
     sessions.delete(connection);
     pendingAckBytes.delete(connection);
-    try { session.close(); } catch { /* ignore */ }
+    try { session.close(); } catch { }
   };
 
   return {

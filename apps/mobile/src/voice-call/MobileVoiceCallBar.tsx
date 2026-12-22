@@ -1,17 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, Easing, Pressable, StyleSheet, View } from 'react-native';
 import {
+  ActivityIndicator,
+  Animated,
+  AppState,
+  Easing,
+  I18nManager,
+  Pressable,
+  StyleSheet,
+  View,
+  type GestureResponderHandlers,
+  type Insets,
+} from 'react-native';
+import {
+  ArrowUp,
+  ArrowUpRight,
+  ChevronUp,
   CircleAlert,
-  FileText,
   Hand,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   PhoneOff,
   RefreshCw,
+  Square,
   X,
 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { playHaptic, type HapticKind } from '@/platform/haptics';
 import { formatVoiceRecordingTime } from '@/session/sessionDurationFormat';
 import {
   fontWeight,
@@ -32,16 +49,37 @@ import type {
 } from './MobileVoiceCallController';
 import {
   mobileVoiceCallStore,
+  useMobileVoiceCallLevel,
   useMobileVoiceCallState,
 } from './mobileVoiceCallStore';
+import { resolveMobileVoicePreviewLine } from './mobileVoicePreview';
 
 const BAR_WEIGHTS = [0.45, 0.78, 1.0, 0.72, 0.42] as const;
 const BAR_MIN_HEIGHT = 4;
 const BAR_MAX_HEIGHT = 18;
 const BAR_MIN_SCALE = BAR_MIN_HEIGHT / BAR_MAX_HEIGHT;
 const CONTROL_BUTTON_SIZE = 36;
+const FLOATING_CONTROL_BUTTON_SIZE = 32;
 const WAVEFORM_BAR_WIDTH = 3;
 const STATUS_DOT_SIZE = 8;
+
+function withHaptic(kind: HapticKind, action: () => void): () => void {
+  return () => {
+    playHaptic(kind);
+    action();
+  };
+}
+
+function floatingControlHitSlop(afterControl: boolean, isLast: boolean): Insets {
+  const start = afterControl ? spacing.xs : spacing.sm;
+  const vertical = { bottom: spacing.sm, top: spacing.sm };
+  if (!isLast) {
+    return I18nManager.isRTL ? { ...vertical, right: start } : { ...vertical, left: start };
+  }
+  return I18nManager.isRTL
+    ? { ...vertical, left: spacing.md, right: start }
+    : { ...vertical, left: start, right: spacing.md };
+}
 
 function useIsAppActive(): boolean {
   const [active, setActive] = useState(() => AppState.currentState === 'active');
@@ -57,6 +95,12 @@ function useIsAppActive(): boolean {
 type Props = {
   mode: 'inline' | 'floating';
   onOpenSession?: () => void;
+  onCollapse?: () => void;
+  showGrabber?: boolean;
+  dragPanHandlers?: GestureResponderHandlers;
+  canStopTask?: boolean;
+  stoppingTask?: boolean;
+  onStopTask?: () => void;
 };
 
 function useCallDurationSeconds(startedAtMs: number | null, active: boolean): number {
@@ -97,6 +141,8 @@ function resolveErrorMessageKey(code: MobileVoiceCallErrorCode | null): string {
       return 'message.voiceCall.error.hostOffline';
     case 'invalid_companion':
       return 'message.voiceCall.error.invalidCompanion';
+    case 'invalid_session':
+      return 'message.voiceCall.error.invalidSession';
     case 'connection':
     default:
       return 'message.voiceCall.error.connection';
@@ -131,35 +177,18 @@ function resolvePhaseLabelKey(snapshot: MobileVoiceCallSnapshot): string {
   }
 }
 
-function resolvePreviewLine(
-  snapshot: MobileVoiceCallSnapshot,
-  fallbackHint: string,
-): string {
-  const live = snapshot.transcript.trim();
-  if (live) return live;
-  const turns = snapshot.callRecord?.turns;
-  if (turns && turns.length > 0) {
-    for (let i = turns.length - 1; i >= 0; i -= 1) {
-      const text = turns[i]?.text?.trim();
-      if (text) return text;
-    }
-  }
-  return fallbackHint;
-}
-
 function VoiceLevelBars({
   phase,
-  level,
   muted,
   reconnecting,
   active,
 }: {
   phase: MobileVoiceCallPhase;
-  level: number;
   muted: boolean;
   reconnecting: boolean;
   active: boolean;
 }) {
+  const level = useMobileVoiceCallLevel();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const anims = useRef(BAR_WEIGHTS.map(() => new Animated.Value(BAR_MIN_SCALE))).current;
@@ -174,9 +203,6 @@ function VoiceLevelBars({
   }, [colors, phase, muted, reconnecting]);
 
   useEffect(() => {
-    // Pause waveform animations while the phone screen is locked/backgrounded (e.g. CarPlay
-    // audio background mode) and always use transform scaleY with useNativeDriver: true so
-    // animations never trigger JS-driven Fabric setNativeProps / ShadowTree commits.
     if (!active) {
       anims.forEach((val) => val.stopAnimation());
       return undefined;
@@ -239,8 +265,14 @@ function VoiceLevelBars({
   );
 }
 
-export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
-  const { t } = useTranslation();
+export function MobileVoiceCallPill({
+  onExpand,
+  panHandlers,
+}: {
+  onExpand: () => void;
+  panHandlers?: GestureResponderHandlers;
+}) {
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { target, snapshot, startedAtMs } = useMobileVoiceCallState();
@@ -258,11 +290,87 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
 
   if (!target || snapshot.phase === 'idle') return null;
 
+  const durationLabel = startedAtMs
+    ? formatVoiceRecordingTime(durationSeconds)
+    : t(resolvePhaseLabelKey(snapshot));
+
+  return (
+    <View {...panHandlers}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('message.voiceCall.actions.expand')}
+        onPress={withHaptic('selection', onExpand)}
+        style={({ pressed }) => [styles.collapsedPill, pressed && styles.infoAreaPressed]}
+        testID="voiceCall.collapsedPill"
+      >
+        <VoiceLevelBars
+          phase={snapshot.phase}
+          muted={snapshot.muted}
+          reconnecting={Boolean(snapshot.reconnecting)}
+          active={appActive}
+        />
+        <Text style={styles.collapsedPillLabel} numberOfLines={1}>
+          {durationLabel}
+        </Text>
+        <Maximize2
+          size={iconSize.xs}
+          strokeWidth={iconStroke.regular}
+          color={colors.textSecondary}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
+export function MobileVoiceCallBar({
+  mode,
+  onOpenSession,
+  onCollapse,
+  showGrabber = true,
+  dragPanHandlers,
+  canStopTask = false,
+  stoppingTask = false,
+  onStopTask,
+}: Props) {
+  const { t, i18n } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const { target, snapshot, startedAtMs } = useMobileVoiceCallState();
+  const appActive = useIsAppActive();
+
+  const isLive =
+    snapshot.phase === 'listening' ||
+    snapshot.phase === 'thinking' ||
+    snapshot.phase === 'preparing' ||
+    snapshot.phase === 'speaking' ||
+    snapshot.phase === 'connecting' ||
+    snapshot.phase === 'microphone';
+
+  const durationSeconds = useCallDurationSeconds(startedAtMs, isLive && appActive);
+
+  if (!target || snapshot.phase === 'idle') return null;
+
+  const isFloating = mode === 'floating';
+  const actionIconSize = isFloating ? iconSize.sm : iconSize.md;
+  const buttonStyle = isFloating ? styles.floatingIconButton : styles.iconButton;
+
   const canRetry =
     snapshot.phase === 'paused' ||
     (snapshot.phase === 'error' && snapshot.error !== 'unsupported_native');
   const canInterrupt =
     snapshot.phase === 'speaking' || snapshot.phase === 'preparing';
+  const canFinishUtterance =
+    !isFloating &&
+    snapshot.mode === 'speech' &&
+    snapshot.phase === 'listening' &&
+    snapshot.transcript.trim().length > 0;
+  const stopTaskShown = Boolean(canStopTask && onStopTask);
+  const interruptShown = !canFinishUtterance && canInterrupt;
+  const muteShown = isLive;
+  const collapseShown = isFloating && Boolean(onCollapse);
+  const controlHitSlop = (afterControl: boolean, isLast = false) =>
+    isFloating ? floatingControlHitSlop(afterControl, isLast) : spacing.xs;
+  const actionsHitSlop = isFloating ? floatingControlHitSlop(false, true) : undefined;
   const showErrorBanner = snapshot.phase === 'error';
   const showPausedBanner = snapshot.phase === 'paused';
   const showReconnectBanner = Boolean(snapshot.reconnecting) && !showErrorBanner;
@@ -271,16 +379,22 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
     snapshot.speakerFiltered && !showErrorBanner && !showPausedBanner && !showReconnectBanner && !showFarewellBanner;
 
   const statusLabel = t(resolvePhaseLabelKey(snapshot));
-  const previewText = resolvePreviewLine(
-    snapshot,
-    snapshot.muted
+  const isOrdinarySession = target.kind === 'session' || !target.botId;
+  const assistantLabel = isOrdinarySession ? 'Cindy' : target.botName;
+  const preview = resolveMobileVoicePreviewLine({
+    transcript: snapshot.transcript,
+    callRecord: snapshot.callRecord,
+    youLabel: t('message.voiceCall.you'),
+    assistantLabel,
+    fallbackHint: snapshot.muted
       ? t('message.voiceCall.hint.muted')
-      : t('message.voiceCall.hint.speakNow'),
-  );
+      : t('message.voiceCall.hint.tapForMore'),
+    locale: i18n.resolvedLanguage ?? i18n.language,
+  });
   const durationLabel = startedAtMs ? formatVoiceRecordingTime(durationSeconds) : '';
 
   const handlePrimaryPress = () => {
-    if (mode === 'floating' && onOpenSession) {
+    if (isFloating && onOpenSession) {
       onOpenSession();
     } else {
       mobileVoiceCallStore.toggleTranscript();
@@ -289,14 +403,21 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
 
   return (
     <View
+      {...(isFloating ? dragPanHandlers : undefined)}
       style={[
         styles.container,
-        mode === 'floating' ? styles.containerFloating : styles.containerInline,
+        isFloating ? styles.containerFloating : styles.containerInline,
         showErrorBanner && styles.containerError,
       ]}
-      testID={mode === 'floating' ? 'voiceCall.floatingBar' : 'voiceCall.inlineBar'}
+      testID={isFloating ? 'voiceCall.floatingBar' : 'voiceCall.inlineBar'}
       accessibilityLiveRegion="polite"
     >
+      {isFloating && showGrabber ? (
+        <View style={styles.floatingGrabberRow} accessible={false}>
+          <View style={styles.floatingGrabber} />
+        </View>
+      ) : null}
+
       {showErrorBanner ? (
         <View style={styles.bannerRow}>
           <CircleAlert
@@ -409,11 +530,11 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
       ) : null}
 
       {!showErrorBanner ? (
-        <View style={styles.mainRow}>
+        <View style={[styles.mainRow, isFloating && styles.mainRowFloating]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={
-              mode === 'floating'
+              isFloating
                 ? t('message.voiceCall.actions.openConversation')
                 : t('message.voiceCall.actions.showTranscript')
             }
@@ -423,7 +544,6 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
           >
             <VoiceLevelBars
               phase={snapshot.phase}
-              level={snapshot.level}
               muted={snapshot.muted}
               reconnecting={Boolean(snapshot.reconnecting)}
               active={appActive}
@@ -431,32 +551,92 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
             <View style={styles.textColumn}>
               <View style={styles.titleLine}>
                 <Text style={styles.primaryLabel} numberOfLines={1}>
-                  {mode === 'floating'
-                    ? t('message.voiceCall.inCallWith', { name: target.botName })
-                    : statusLabel}
+                  {isFloating ? target.botName : statusLabel}
                 </Text>
                 {durationLabel ? (
                   <Text style={styles.durationLabel}>{durationLabel}</Text>
                 ) : null}
+                <View style={styles.cueContainer} accessible={false}>
+                  {isFloating ? (
+                    <ArrowUpRight
+                      size={iconSize.xs}
+                      strokeWidth={iconStroke.regular}
+                      color={colors.textTertiary}
+                    />
+                  ) : (
+                    <>
+                      <Text style={styles.cueLabel} numberOfLines={1}>
+                        {t('message.voiceCall.actions.more')}
+                      </Text>
+                      <ChevronUp
+                        size={iconSize.xs}
+                        strokeWidth={iconStroke.regular}
+                        color={colors.textTertiary}
+                      />
+                    </>
+                  )}
+                </View>
               </View>
               <Text style={styles.previewLabel} numberOfLines={1} ellipsizeMode="tail">
-                {mode === 'floating' ? statusLabel : previewText}
+                {isFloating ? (preview.hasSpeech ? preview.text : statusLabel) : preview.text}
               </Text>
             </View>
           </Pressable>
 
-          <View style={styles.actions}>
-            {canInterrupt ? (
+          <View hitSlop={actionsHitSlop} style={styles.actions}>
+            {canStopTask && onStopTask ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('message.voiceCall.actions.stopTask')}
+                hitSlop={controlHitSlop(false)}
+                disabled={stoppingTask}
+                onPress={onStopTask}
+                style={({ pressed }) => [buttonStyle, pressed && styles.iconButtonPressed]}
+                testID="voiceCall.stopTaskButton"
+              >
+                {stoppingTask ? (
+                  <ActivityIndicator size="small" color={colors.textPrimary} />
+                ) : (
+                  <Square
+                    size={iconSize.xs}
+                    strokeWidth={iconStroke.regular}
+                    color={colors.textPrimary}
+                    fill={colors.textPrimary}
+                  />
+                )}
+              </Pressable>
+            ) : null}
+
+            {canFinishUtterance ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('message.voiceCall.actions.sendUtterance')}
+                hitSlop={spacing.xs}
+                onPress={withHaptic('commit', () => mobileVoiceCallStore.finishUtterance())}
+                style={({ pressed }) => [
+                  buttonStyle,
+                  styles.sendUtteranceButton,
+                  pressed && styles.iconButtonPressed,
+                ]}
+                testID="voiceCall.finishUtteranceButton"
+              >
+                <ArrowUp
+                  size={actionIconSize}
+                  strokeWidth={iconStroke.medium}
+                  color={colors.ctaText}
+                />
+              </Pressable>
+            ) : canInterrupt ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('message.voiceCall.actions.interrupt')}
-                hitSlop={spacing.xs}
-                onPress={() => mobileVoiceCallStore.interrupt()}
-                style={({ pressed }) => [styles.iconButton, pressed && styles.iconButtonPressed]}
+                hitSlop={controlHitSlop(stopTaskShown)}
+                onPress={withHaptic('commit', () => mobileVoiceCallStore.interrupt())}
+                style={({ pressed }) => [buttonStyle, pressed && styles.iconButtonPressed]}
                 testID="voiceCall.interruptButton"
               >
                 <Hand
-                  size={iconSize.md}
+                  size={actionIconSize}
                   strokeWidth={iconStroke.regular}
                   color={colors.textPrimary}
                 />
@@ -472,10 +652,10 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
                     : t('message.voiceCall.actions.mute')
                 }
                 accessibilityState={{ selected: snapshot.muted }}
-                hitSlop={spacing.xs}
-                onPress={() => mobileVoiceCallStore.toggleMute()}
+                hitSlop={controlHitSlop(stopTaskShown || interruptShown)}
+                onPress={withHaptic('selection', () => mobileVoiceCallStore.toggleMute())}
                 style={({ pressed }) => [
-                  styles.iconButton,
+                  buttonStyle,
                   snapshot.muted && styles.iconButtonMuted,
                   pressed && styles.iconButtonPressed,
                 ]}
@@ -483,13 +663,13 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
               >
                 {snapshot.muted ? (
                   <MicOff
-                    size={iconSize.md}
+                    size={actionIconSize}
                     strokeWidth={iconStroke.regular}
                     color={colors.destructive}
                   />
                 ) : (
                   <Mic
-                    size={iconSize.md}
+                    size={actionIconSize}
                     strokeWidth={iconStroke.regular}
                     color={colors.textPrimary}
                   />
@@ -499,37 +679,39 @@ export function MobileVoiceCallBar({ mode, onOpenSession }: Props) {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('message.voiceCall.actions.showTranscript')}
-              hitSlop={spacing.xs}
-              onPress={() => mobileVoiceCallStore.toggleTranscript()}
-              style={({ pressed }) => [styles.iconButton, pressed && styles.iconButtonPressed]}
-              testID="voiceCall.transcriptButton"
-            >
-              <FileText
-                size={iconSize.md}
-                strokeWidth={iconStroke.regular}
-                color={colors.textSecondary}
-              />
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
               accessibilityLabel={t('message.voiceCall.actions.end')}
-              hitSlop={spacing.xs}
-              onPress={() => mobileVoiceCallStore.endCall()}
+              hitSlop={controlHitSlop(stopTaskShown || interruptShown || muteShown, !collapseShown)}
+              onPress={withHaptic('commit', () => mobileVoiceCallStore.endCall())}
               style={({ pressed }) => [
-                styles.iconButton,
+                buttonStyle,
                 styles.endButton,
                 pressed && styles.iconButtonPressed,
               ]}
               testID="voiceCall.endButton"
             >
               <PhoneOff
-                size={iconSize.md}
+                size={actionIconSize}
                 strokeWidth={iconStroke.regular}
                 color={colors.destructive}
               />
             </Pressable>
+
+            {isFloating && onCollapse ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('message.voiceCall.actions.collapse')}
+                hitSlop={controlHitSlop(true, true)}
+                onPress={withHaptic('selection', onCollapse)}
+                style={({ pressed }) => [styles.collapseButton, pressed && styles.iconButtonPressed]}
+                testID="voiceCall.collapseButton"
+              >
+                <Minimize2
+                  size={iconSize.sm}
+                  strokeWidth={iconStroke.regular}
+                  color={colors.textSecondary}
+                />
+              </Pressable>
+            ) : null}
           </View>
         </View>
       ) : null}
@@ -555,6 +737,33 @@ const makeStyles = (colors: ThemeColors) =>
     },
     containerError: {
       borderColor: colors.errorBorder,
+    },
+    floatingGrabberRow: {
+      alignItems: 'center',
+      paddingTop: 5,
+    },
+    floatingGrabber: {
+      backgroundColor: colors.sheetGrabber,
+      borderRadius: radius.pill,
+      height: 3,
+      width: 28,
+    },
+    collapsedPill: {
+      alignItems: 'center',
+      backgroundColor: colors.surfaceElevated,
+      borderColor: colors.border,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      flexDirection: 'row',
+      gap: spacing.sm,
+      height: 40,
+      paddingHorizontal: spacing.md,
+    },
+    collapsedPillLabel: {
+      ...textStyles.caption,
+      color: colors.textPrimary,
+      fontVariant: ['tabular-nums'],
+      fontWeight: fontWeight.medium,
     },
     bannerRow: {
       alignItems: 'center',
@@ -631,6 +840,12 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
     },
+    mainRowFloating: {
+      minHeight: 50,
+      paddingHorizontal: spacing.md,
+      paddingTop: spacing.xs,
+      paddingBottom: spacing.sm,
+    },
     infoArea: {
       alignItems: 'center',
       borderRadius: radius.control,
@@ -662,9 +877,9 @@ const makeStyles = (colors: ThemeColors) =>
       minWidth: 0,
     },
     titleLine: {
-      alignItems: 'baseline',
+      alignItems: 'center',
       flexDirection: 'row',
-      gap: spacing.sm,
+      gap: spacing.xs,
     },
     primaryLabel: {
       ...textStyles.bodySmall,
@@ -676,6 +891,16 @@ const makeStyles = (colors: ThemeColors) =>
       ...textStyles.caption,
       color: colors.textTertiary,
       fontVariant: ['tabular-nums'],
+    },
+    cueContainer: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: 2,
+      marginLeft: 'auto',
+    },
+    cueLabel: {
+      ...textStyles.caption,
+      color: colors.textTertiary,
     },
     previewLabel: {
       ...textStyles.footnote,
@@ -693,6 +918,24 @@ const makeStyles = (colors: ThemeColors) =>
       height: CONTROL_BUTTON_SIZE,
       justifyContent: 'center',
       width: CONTROL_BUTTON_SIZE,
+    },
+    floatingIconButton: {
+      alignItems: 'center',
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      height: FLOATING_CONTROL_BUTTON_SIZE,
+      justifyContent: 'center',
+      width: FLOATING_CONTROL_BUTTON_SIZE,
+    },
+    collapseButton: {
+      alignItems: 'center',
+      borderRadius: radius.control,
+      height: FLOATING_CONTROL_BUTTON_SIZE,
+      justifyContent: 'center',
+      width: 24,
+    },
+    sendUtteranceButton: {
+      backgroundColor: colors.cta,
     },
     iconButtonMuted: {
       borderColor: colors.borderStrong,

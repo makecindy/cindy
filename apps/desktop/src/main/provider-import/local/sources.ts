@@ -1,8 +1,3 @@
-/**
- * Saved API settings only: no CLI execution, OAuth adoption, source writes or network.
- * Format references: yetone/magpie internal/provider/importapps.go, import_codex.go,
- * import_opencode.go at 0024660445ab8ac64a381cda3ce8f63c6932bc6f (MIT).
- */
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -77,7 +72,6 @@ export const SOURCE_IDS: LocalProviderSource[] = [
   'opencode',
 ];
 
-/** Bound reads through the opened handle; source errors never escape to renderer/logs. */
 async function textFile(path: string): Promise<string> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
@@ -99,13 +93,11 @@ async function textFile(path: string): Promise<string> {
     await handle.close();
   }
 }
-/** Carries only a public issue code, never a path or raw parser message. */
 class SourceError extends Error {
   constructor(readonly issue: LocalProviderIssue) {
     super(issue);
   }
 }
-/** Reuse the existing string-aware JSONC reader; no evaluation or substitution. */
 export function staticJson(text: string): unknown {
   return JSON.parse(stripJsonComments(text));
 }
@@ -200,9 +192,6 @@ function endpoint(
     models: models(ms),
   };
 }
-// Claude CLI modes are not API model IDs. Only resolve aliases using mappings
-// saved in this file; account/provider defaults require runtime discovery.
-// https://code.claude.com/docs/en/model-config
 function claudeStaticModels(value: unknown, env: ObjectMap): string[] {
   const id = str(value).trim();
   const alias = id.replace(/\[1m\]$/, '');
@@ -213,7 +202,6 @@ function claudeStaticModels(value: unknown, env: ObjectMap): string[] {
   const family = alias === 'best' ? 'opus' : alias;
   if (['opus', 'sonnet', 'haiku', 'fable'].includes(family)) {
     const mapped = str(env[`ANTHROPIC_DEFAULT_${family.toUpperCase()}_MODEL`]).trim();
-    // An unresolved/self-referential alias is not a statically known wire ID.
     return mapped &&
       !['default', 'inherit', 'opusplan', 'best', 'opus', 'sonnet', 'haiku', 'fable'].includes(
         mapped.replace(/\[1m\]$/, ''),
@@ -271,8 +259,6 @@ function codex(config: ObjectMap, key = ''): LocalSourceEntry[] {
   const profiles = Object.values(obj(config.profiles)).map(obj);
   const entries = Object.entries(obj(config.model_providers)).map(([id, raw]) => {
     const p = obj(raw);
-    // auth.json belongs to OpenAI auth, not to arbitrary selected providers.
-    // Never substitute it for an unresolved env key or command-backed token.
     const openAiKey =
       config.model_provider === id &&
       p.requires_openai_auth === true &&
@@ -332,8 +318,6 @@ function generic(ref: string, name: string, app: string, raw: ObjectMap): LocalS
   const opts = obj(raw.options);
   if (app === 'gemini') {
     const env = obj(raw.env);
-    // Gemini CLI stores an SDK root, whereas Cindy's explicit wire route includes
-    // the API version. Keep a relay prefix and any explicit supported version.
     const root = (
       str(env.GOOGLE_GEMINI_BASE_URL) || 'https://generativelanguage.googleapis.com'
     ).replace(/\/+$/, '');
@@ -390,7 +374,6 @@ function configRoot(c: LocalSourceContext): string {
       ? c.env.APPDATA || join(c.home, 'AppData', 'Roaming')
       : c.env.XDG_CONFIG_HOME || join(c.home, '.config');
 }
-/** One bounded SELECT is a SQLite snapshot and includes WAL; never immutable mode. */
 async function database(path: string, query: string): Promise<ObjectMap[]> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
@@ -593,8 +576,6 @@ async function read(
     const type = str(row.type),
       known = OFFICIAL[type];
     const format = str(row.api_format);
-    // Alma's Responses toggle refines its OpenAI format; it does not change
-    // the Anthropic/Gemini families into Responses.
     const wire =
       format === 'anthropic' || type === 'anthropic'
         ? 'anthropic-messages'

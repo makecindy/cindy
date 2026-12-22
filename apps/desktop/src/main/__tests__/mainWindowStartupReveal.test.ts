@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`createStartupReveal`（bootstrap-electron 冷启动呈现主窗口
- *   的唯一决策点）；可观察结果是主窗口被显示给用户这件事只发生一次，且在
- *   `ready-to-show` 不来时也会发生。
- * - Bug／规则依据：#13996。Ubuntu GNOME Wayland 下首次点图标后主窗口一直不出现，
- *   必须再点一次（第二个实例的 `show()` 才把窗口映射上）。冷启动只有 `ready-to-show`
- *   一个触发点，而它是渲染首帧的回声 —— 窗口从没显示过时可能永远没有首帧。
- * - 现有覆盖缺口：之前没有测试覆盖「冷启动主窗口何时被显示」这条路径，
- *   `mainWindowFullscreenStartup.test.ts` 只覆盖显示之后的全屏恢复。
- * - 最小失败输入：`ready-to-show` 永不到达（窗口从没显示 → 没有首帧），修复前主窗口
- *   永远不显示；修复后文档加载完 + 兜底延迟到达时窗口照样显示一次。
- * - tier：unit（进程内依赖注入 + 假定时器，不需要真实桌面）。
- * - 实测耗时：本机单独运行约 1 秒（`pnpm --dir apps/desktop exec vitest run <本文件>`）。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -54,7 +39,6 @@ function createHarness(options: { destroyed?: boolean } = {}) {
     timers,
     cancel,
     reveal,
-    /** Run every fallback timer that was not cancelled. */
     runFallbacks: () => {
       for (const timer of timers) {
         if (!timer.cancelled) timer.callback();

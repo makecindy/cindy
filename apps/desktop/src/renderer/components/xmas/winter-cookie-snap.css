@@ -1,0 +1,46 @@
+.composer-send[data-cookie-broken] { opacity: 1; background: transparent; }
+.composer-send[data-cookie-broken] > span:not(.winter-send-art) { visibility: hidden; }
+.composer-send[data-cookie-broken] > .winter-send-art { opacity: 1; transform: none; transition: none; overflow: visible; }
+.composer-send[data-cookie-broken] .ws-cookie { visibility: hidden; }
+
+.ws-snap-half {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  background: url('./assets/winter-cookie-snap.webp') 0 0 / 200% 100% no-repeat;
+}
+.ws-snap-left  { --kick: -7.5%; --lift: -3.8%; --tilt: -12.5deg; transform-origin: 47% 68%; }
+.ws-snap-right { --kick: 7.8%;  --lift: .8%;   --tilt: 10deg;    transform-origin: 53% 67%; background-position-x: 100%; }
+
+:is(.composer-send[data-cookie-broken], .ws-snap-feedback) .ws-snap-half { visibility: visible; }
+
+.winter-send-art.ws-snap-feedback {
+  position: fixed;
+  inset: auto;
+  z-index: var(--z-page-float, 20);
+  opacity: 1;
+  transform: none;
+  transition: none;
+  pointer-events: none;
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.composer-send[data-cookie-broken], .ws-snap-feedback) .ws-snap-half {
+    animation: ws-snap-break 380ms var(--motion-ease-out, cubic-bezier(.16, 1, .3, 1)) both;
+  }
+}
+
+@keyframes ws-snap-break {
+  0% { transform: none; }
+  14% { transform: translateY(1.8%) scale(1.02, .96); animation-timing-function: var(--motion-ease-out, cubic-bezier(.16, 1, .3, 1)); }
+  56% { transform: translate(calc(var(--kick) * 1.12), calc(var(--lift) * 1.15)) rotate(calc(var(--tilt) * 1.12)); animation-timing-function: ease-out; }
+  80% { transform: translate(calc(var(--kick) * .96), calc(var(--lift) + 1.4%)) rotate(calc(var(--tilt) * .94)); animation-timing-function: ease-in-out; }
+  100% { transform: translate(var(--kick), calc(var(--lift) + 1%)) rotate(var(--tilt)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.composer-send[data-cookie-broken], .ws-snap-feedback) .ws-snap-half {
+    transform: translate(var(--kick), calc(var(--lift) + 1%)) rotate(var(--tilt));
+  }
+}

@@ -1,7 +1,3 @@
-/**
- * Desktop assembly for 「允许被远程调用」of plugin-provided task engines.
- * Delegates to pluginEngineRemoteUseCore.ts over Desktop's remote-provider-access-store.
- */
 import { isRemoteProviderInvocationAllowed, setRemoteProviderInvocationEnabled } from './remote-provider-access-store.js';
 import {
   createPluginEngineRemoteUse,
@@ -20,6 +16,7 @@ export const {
   pluginEngineRemoteUse,
   isPluginEngineOfferedRemotely,
   isPluginEngineOfferedToGuests,
+  supportsPluginEngineHostToolsOnly,
   hasPluginEngineOfferedRemotely,
   setPluginEngineRemoteUse,
 } = desktopRemoteUse;

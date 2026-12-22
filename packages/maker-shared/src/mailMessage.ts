@@ -1,18 +1,14 @@
 import { parseMailAttachmentItems, type GhostCardFormField, type MailAttachmentItem } from './ghostCardForm.js';
 
-/** Mail providers return data; Cindy owns the read-only presentation. */
 export interface MailReaderDeclaration {
   tool: string;
   hosts: string[];
-  /** The reader accepts markRead:true for an explicit user opening, never background reads. */
   markRead?: true;
 }
-/** Host-issued instance reference. Never inferred from a plugin name or URL. */
 export interface MailReaderChoice { id: string; name: string; namespace: string | null }
 export interface MailPreviewResult {
   supported: boolean;
   message?: MailMessage;
-  /** Host-verified card in this task, for an explicitly opened saved draft. */
   draftCallId?: string;
   error?: string;
   providerId?: string;
@@ -61,9 +57,7 @@ export interface MailMessage {
   bodyText: string;
   bodyHtml: string;
   attachments: MailAttachmentItem[];
-  /** Optional exact-email contact photos. Older providers/clients may omit/ignore these. */
   participantPhotos?: { email: string; url: string }[];
-  /** Optional, chronological metadata only. Bodies are read on explicit expansion. */
   conversation?: MailConversation;
   conversationUnavailable?: boolean;
   markReadFailed?: boolean;
@@ -128,12 +122,10 @@ export function parseMailMessage(value: unknown): MailMessage | null {
   } as unknown as MailMessage;
 }
 
-/** Conservative display lookup: never infer an email from a person's name. */
 export function mailParticipantEmail(address: string): string | undefined {
   const email = (/<([^<>]+)>\s*$/.exec(address)?.[1] || address).trim().toLowerCase();
   return email.length <= 320 && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/.test(email) ? email : undefined;
 }
-/** Reuse the compose card's HTML, recipients, CID and attachment renderers, with no actions. */
 export function mailMessageFields(mail: MailMessage, label: (key: string) => string): GhostCardFormField[] {
   return [
     ...(['to', 'cc', 'bcc'] as const).map(name => ({ name, label: label(name), value: mail[name], kind: 'recipients' as const, row: 'recipients' })),

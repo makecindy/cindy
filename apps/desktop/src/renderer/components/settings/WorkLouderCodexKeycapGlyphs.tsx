@@ -1,11 +1,3 @@
-/**
- * Codex Micro keycap glyphs.
- *
- * The artwork is a 1:1 copy of the glyphs the Codex desktop client draws on its
- * own keycaps, so a key here looks exactly like the same key over there. Do not
- * swap these for lookalikes from a generic icon set: several of them (codex,
- * openai, worktree, confetti, brain) have no equivalent anywhere else.
- */
 import type { ReactElement, SVGProps } from 'react';
 
 import type { WorkLouderCodexKeycapId } from '../../../shared/workLouderCodex';
@@ -480,10 +472,6 @@ function XCircleGlyph(props: GlyphProps) {
   );
 }
 
-/**
- * Which glyph each keycap wears, mirroring Codex's own keycap catalogue.
- * `null` marks the blank keycaps, which Codex draws as a small empty square.
- */
 const KEYCAP_GLYPHS: Record<WorkLouderCodexKeycapId, ((props: GlyphProps) => ReactElement) | null> =
   {
     FAST: LightningOutlineGlyph,
@@ -527,7 +515,6 @@ const KEYCAP_GLYPHS: Record<WorkLouderCodexKeycapId, ((props: GlyphProps) => Rea
     YEET: null,
   };
 
-/** Literal legends Codex silk-screens onto keycaps instead of a glyph. */
 const KEYCAP_LEGENDS: Partial<Record<WorkLouderCodexKeycapId, string>> = {
   YOLO: ':yolo:',
   YEET: ':yeet:',
@@ -542,7 +529,6 @@ export function WorkLouderCodexKeycapGlyph({
 }) {
   const legend = KEYCAP_LEGENDS[keycapId];
   if (legend) {
-    // Codex silk-screens this legend at 0.68rem; text-10 is the nearest step on our ladder.
     return (
       <span className="font-mono text-10 font-medium tracking-[0]" aria-hidden="true">
         {legend}
@@ -555,7 +541,6 @@ export function WorkLouderCodexKeycapGlyph({
     return (
       <span
         aria-hidden="true"
-        // 插画内部的形状，不是控件框（DESIGN.md §5 插画登记）
         className="size-3 rounded-sm border border-[var(--border-default)]"
       />
     );

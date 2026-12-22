@@ -24,6 +24,12 @@ describe('workflow display author transport', () => {
     }
     expect(() => parseGetPluginResponse({ schemaVersion: PLUGIN_API_SCHEMA_VERSION, plugin: { ...plugin(), publisherKind: 'forged' } })).toThrow(PluginProtocolError);
   });
+  it('carries the same optional category through list and detail responses', () => {
+    const value = { ...plugin(), marketCategory: 'creative' };
+    expect(parseGetPluginResponse({ schemaVersion: PLUGIN_API_SCHEMA_VERSION, plugin: value }).plugin.marketCategory).toBe('creative');
+    expect(parseListPluginsResponse({ schemaVersion: PLUGIN_API_SCHEMA_VERSION, plugins: [value], nextCursor: null }).plugins[0].marketCategory).toBe('creative');
+    expect(parseGetPluginResponse({ schemaVersion: PLUGIN_API_SCHEMA_VERSION, plugin: plugin() }).plugin.marketCategory).toBeUndefined();
+  });
   it('preserves the complete nickname without changing the legacy manifest author', () => {
     const value = plugin('名'.repeat(100));
     const response = parseGetPluginResponse({ schemaVersion: PLUGIN_API_SCHEMA_VERSION, plugin: value });

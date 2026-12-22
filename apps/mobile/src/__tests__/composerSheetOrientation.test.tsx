@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { ComposerSheet } from '../session/ComposerSheet.ios';
 import { CompanionSheet } from '../session/CompanionSheet.ios';
 import { FormSheet } from '../session/FormSheet.ios';
+import { hasActiveNativeModal } from '../session/nativeModalPresentation';
+import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import { ScrollView as RNScrollView } from 'react-native';
 import { onGeometryChange, presentationDetents } from '@expo/ui/swift-ui/modifiers';
 const state = vi.hoisted(() => ({ width: 402, height: 874, sheet: null as any, formScreen: null as any, formStack: null as any }));
@@ -71,10 +73,6 @@ vi.mock('@/theme', () => ({ spacing: { sm: 8, lg: 16 }, iconSize: { lg: 20 }, us
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// PR #7036: existing cases omit aboveContent and never deliver native geometry.
-// Unit coverage exercises the real ComposerSheet's photo visibility and resizing;
-// zero width followed by 653 -> 500 models opening and resizing a Duo sheet.
-// This protects the RN state bridge, while native clipping is checked on-device.
 it('shows the photo strip only after measurement and follows changes to the sheet width', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -126,8 +124,16 @@ it('selects a supported native detent when opening and rotating a menu', () => {
   } finally { act(() => root.unmount()); }
 });
 
-// #7658: native appearance/dismissal events guard focus and opening the created group.
-// RN Modal + ScreenStack swallowed row touches on-device; this mock rejects that nesting.
+it('opens only at the large detent when asked, and keeps medium and large by default', () => {
+  const root = createRoot(document.createElement('div'));
+  try {
+    act(() => root.render(<ComposerSheet visible title="" nativeContent largeOnly onClose={() => {}} footer={<span>Allow</span>}><span>List</span></ComposerSheet>));
+    expect(presentationDetents).toHaveBeenLastCalledWith(['large'], { selection: 'large' });
+    act(() => root.render(<ComposerSheet visible title="" nativeContent onClose={() => {}} footer={<span>Allow</span>}><span>List</span></ComposerSheet>));
+    expect(presentationDetents).toHaveBeenLastCalledWith(['medium', 'large'], { selection: 'medium' });
+  } finally { act(() => root.unmount()); }
+});
+
 it('keeps native form actions outside the roster and waits for completed dismissal', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -185,7 +191,6 @@ it('keeps native form actions outside the roster and waits for completed dismiss
   } finally { act(() => root.unmount()); }
 });
 
-// DOM mocks cover composition; native scrolling needs simulator/device acceptance.
 it('composes a content-sized RN bridge inside the native scroll component and a sibling footer', () => {
   state.width = 402; state.height = 874;
   const container = document.createElement('div');
@@ -216,13 +221,11 @@ it('keeps self-scrolling companion pages on the existing RN viewport path', () =
     expect(viewport?.querySelector('[data-preserve-position="0"]')?.textContent).toBe('Todo');
     expect(viewport?.textContent).toContain('Save');
     expect(viewport?.querySelector('[data-rn-scroll]')?.textContent).not.toContain('Save');
-    // The hosted viewport keeps the large layout; a medium detent would push the footer off screen.
     expect(presentationDetents).toHaveBeenLastCalledWith(['large'], { selection: 'large' });
   } finally { act(() => root.unmount()); }
 });
 
 
-// #6947: per-row editMode never exposes native handles; it belongs on the Form/List.
 it.each([false, true])('applies requested edit mode to the native container (plain list: %s)', (nativeList) => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -240,4 +243,66 @@ it.each([false, true])('applies requested edit mode to the native container (pla
     render(false);
     expect(modifiers()).toContainEqual({ environment: { key: 'editMode', value: 'inactive' } });
   } finally { act(() => root.unmount()); }
+});
+
+it('tracks ComposerSheet and FormSheet through dismissal completion and records lifecycle logs', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+  const onClose = vi.fn();
+  const onClosed = vi.fn();
+  try {
+    act(() => root.render(
+      <ComposerSheet visible title="" nativeContent testID="session.modelSheet" onClose={onClose} onClosed={onClosed}>
+        <span>Models</span>
+      </ComposerSheet>,
+    ));
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.sheet.onIsPresentedChange(false));
+    expect(onClose).toHaveBeenCalledOnce();
+    act(() => root.render(
+      <ComposerSheet visible={false} title="" nativeContent testID="session.modelSheet" onClose={onClose} onClosed={onClosed}>
+        <span>Models</span>
+      </ComposerSheet>,
+    ));
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.sheet.onDismiss());
+    expect(onClosed).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(false);
+
+    const formClosed = vi.fn();
+    const renderForm = (visible: boolean) => act(() => root.render(
+      <FormSheet visible={visible} title="Project" testID="session.projectSettings" onClose={vi.fn()} onClosed={formClosed}
+        leadingAction={{ label: 'Close', onPress: vi.fn(), testID: 'close' }}
+        trailingAction={{ label: 'Save', onPress: vi.fn(), testID: 'save' }}>
+        <span>Fields</span>
+      </FormSheet>,
+    ));
+    renderForm(true);
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.formScreen.onAppear());
+    renderForm(false);
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => state.formStack.onFinishTransitioning());
+    expect(formClosed).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(false);
+
+    const phases = logs
+      .filter(entry => entry.scope === 'lifecycle' && entry.args[0] === 'native sheet presentation')
+      .map(entry => `${(entry.args[1] as { name?: string })?.name}:${(entry.args[1] as { phase?: string })?.phase}`);
+    expect(phases).toEqual([
+      'session.modelSheet:present',
+      'session.modelSheet:close-requested',
+      'session.modelSheet:dismissing',
+      'session.modelSheet:dismissed',
+      'session.projectSettings:present',
+      'session.projectSettings:shown',
+      'session.projectSettings:dismissing',
+      'session.projectSettings:dismissed',
+    ]);
+  } finally {
+    setMobileDebugSink(undefined);
+    act(() => root.unmount());
+  }
 });

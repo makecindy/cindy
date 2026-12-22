@@ -13,14 +13,10 @@ function setup(markRead: unknown = undefined) {
   const call = vi.fn<Parameters<typeof createMailReader>[0]['call']>(async () => ({ ok: true, result: message }));
   const authorize = vi.fn(async () => {});
   let current = true;
-  // Raw values also exercise declarations retained from an older manifest validator.
   const reader = createMailReader({ plugins: () => [{ ...plugin, reader: { ...plugin.reader, ...(markRead === undefined ? {} : { markRead }) } as MailReaderDeclaration }], call, authorize, captureScope: () => () => current });
   return { reader, call, authorize, expire: () => { current = false; } };
 }
 describe('common mailbox reader', () => {
-  // Unit: the production native-open callback must close its call-bound Host
-  // capability even if scope/approval changes or dispatch rejects. Previous
-  // tests mocked card lifecycle away and only covered a successful current read.
   it.each(['owner', 'disabled', 'approval', 'dispatch-error', 'resolve-error'])('finalizes the native call after %s invalidation', async boundary => {
     let ownerCurrent = true, approval = 'v1';
     const ghost = { manifest: { id: plugin.id, mail: true, mailReader: plugin.reader, tools: [{ name: 'read_mail' }] },
@@ -49,9 +45,6 @@ describe('common mailbox reader', () => {
     else expect((await result).message).toEqual(message);
     expect(cards.inFlightCallInfoOf('native-read')).toBeNull();
   });
-  // Regression: native reads mixed an exact installation key with a logical
-  // namespace query, so new root/organization installs never reached the tool.
-  // Exercise the production host adapter; previous tests mocked its call away.
   it('dispatches native reads to the selected physical installation', async () => {
     for (const namespace of [null, 'team']) {
       const instanceKey = namespace === null ? '_root__test-mail' : '_ns__team__test-mail';
@@ -80,8 +73,6 @@ describe('common mailbox reader', () => {
       expect(invoked).toHaveBeenCalledWith(instanceKey);
     }
   });
-  // Unit regression: probes used to intercept links for an unconfigured plugin.
-  // Existing provider-choice tests only covered at least one ready reader.
   it('leaves links to the browser without a ready reader and explains restored tabs without calling tools', async () => {
     const f = setup(), url = 'https://mail.example.com/m';
     let plugins: MailReaderPlugin[] = [];
@@ -117,7 +108,6 @@ describe('common mailbox reader', () => {
     await provider.get!({ controllerDeviceId: 'controller' }, { ...request, query: 'open' });
     expect(f.call.mock.calls.at(-1)).toHaveLength(4);
   });
-  // Opening may mark read; probing, AI reads and neighboring preloads must not.
   it('passes read intent only for an authorized opening with an opted-in provider', async () => {
     const f = setup(true), url = 'https://mail.example.com/m';
     await f.reader('session', url, false, true);
@@ -144,7 +134,6 @@ describe('common mailbox reader', () => {
     await expect(f.reader('session', 'https://mail.example.com/m', true, true)).rejects.toThrow('Forbidden');
     expect(f.call).not.toHaveBeenCalled();
   });
-  // New optional history must survive IPC without trusting a plugin's foreign-host URL.
   it('validates conversation links while retaining a readable selected message', async () => {
     const f = setup();
     const summary = { messageId: 'm', from: 'A', date: '', subject: 'S', snippet: 'Hi', url: 'https://mail.example.com/message/m' };
@@ -173,7 +162,6 @@ describe('common mailbox reader', () => {
     f.call.mockImplementation(async () => { f.expire(); return { ok: true, result: message }; });
     await expect(f.reader('session', 'https://mail.example.com/a', true)).rejects.toThrow();
   });
-  // A draft link must open the Host-bound editor, while AI/preload reads stay inert.
   it('returns only Host-verified draft cards for explicit openings, including remote transport', async () => {
     const f = setup(), url = 'https://mail.example.com/draft';
     f.call.mockResolvedValue({ ok: true, result: { ...message, draftCallId: 'forged' }, draftCallId: 'owned-card' });
@@ -192,8 +180,6 @@ describe('common mailbox reader', () => {
     await expect(f.reader('session', 'https://mail.example.com/a', true)).rejects.toThrow('Forbidden');
     expect(f.call).not.toHaveBeenCalled();
   });
-  // Duplicate namespaces must not block the sole configured reader, and must
-  // never cause a chosen thread to switch providers after readiness changes.
   it('uses only the sole ready provider and asks before reading when several are usable', async () => {
     let plugins = [{ ...plugin, name: 'Mail', ready: true }, { ...plugin, namespace: 'team', name: 'Mail', ready: false }];
     const f = setup(), reader = createMailReader({ plugins: () => plugins, call: f.call, authorize: f.authorize, captureScope: () => () => true });

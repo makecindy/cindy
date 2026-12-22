@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="cindy_shortcuts_scheme" translatable="false">cindy</string>
+  <string name="cindy_shortcut_create_label">Cindy Shortcut</string>
+  <string name="cindy_shortcut_create_title">Choose Cindy Shortcut</string>
+  <string name="cindy_shortcut_pick_computer">Choose Computer</string>
+  <string name="cindy_shortcut_pick_buddy">Choose Buddy</string>
+  <string name="cindy_shortcut_computer_auto">Automatic (Primary Online)</string>
+  <string name="cindy_shortcut_buddy_default">Cindy (Default)</string>
+  <string name="cindy_shortcut_voice_new_task_short">Voice Task</string>
+  <string name="cindy_shortcut_voice_new_task_long">Voice New Task</string>
+  <string name="cindy_shortcut_voice_new_task_named">Voice · %1$s</string>
+  <string name="cindy_shortcut_voice_call_short">Voice Call</string>
+  <string name="cindy_shortcut_voice_call_long">Voice Call with Cindy</string>
+  <string name="cindy_shortcut_call_named">Call %1$s</string>
+  <string name="cindy_shortcut_new_task_short">New Task</string>
+  <string name="cindy_shortcut_new_task_long">New Task</string>
+  <string name="cindy_shortcut_new_task_named">Task · %1$s</string>
+  <string name="cindy_shortcut_pending_tasks_short">Pending Tasks</string>
+  <string name="cindy_shortcut_pending_tasks_long">Open Pending Tasks</string>
+  <string name="cindy_shortcut_remote_desktop_short">Remote Desktop</string>
+  <string name="cindy_shortcut_remote_desktop_long">Open Remote Desktop</string>
+  <string name="cindy_shortcut_remote_desktop_named">Desktop · %1$s</string>
+  <string name="cindy_shortcut_usage_short">Usage &amp; Quota</string>
+  <string name="cindy_shortcut_usage_long">Usage &amp; Quota</string>
+  <string name="cindy_shortcut_automations_short">Automations</string>
+  <string name="cindy_shortcut_automations_long">Open Automations</string>
+  <string name="cindy_tile_voice_new_task_label">Cindy Voice</string>
+  <string name="cindy_tile_voice_new_task_subtitle">New Task</string>
+  <string name="cindy_tile_voice_call_label">Cindy Call</string>
+  <string name="cindy_tile_voice_call_subtitle">Voice Call</string>
+  <string name="cindy_tile_pending_tasks_label">Cindy Tasks</string>
+  <string name="cindy_tile_pending_tasks_subtitle">Pending</string>
+  <string name="cindy_tile_status_waiting">%1$d waiting</string>
+  <string name="cindy_tile_status_unread">%1$d unread</string>
+  <string name="cindy_tile_status_running">%1$d running</string>
+  <string name="cindy_tile_status_all_clear">All clear</string>
+</resources>

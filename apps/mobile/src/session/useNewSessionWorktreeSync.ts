@@ -1,3 +1,4 @@
+import { remoteWorktreeProjectKey, type WorktreeMode } from "@cindy/maker-shared/worktree-paths";
 import {
   useCallback,
   useEffect,
@@ -36,6 +37,7 @@ export interface PendingWorktreePreferenceAuthority {
 }
 
 export interface WorktreeCreateIntentSnapshot {
+  onDemand?: true;
   applicable: boolean;
   enabled: boolean;
   target: { deviceId: string; workingDir: string };
@@ -46,6 +48,9 @@ export interface WorktreeCreateIntentSnapshot {
 }
 
 export interface NewSessionWorktreeSyncInput {
+  canDeferWorktree?: boolean;
+  worktreeModeByProject?: Readonly<Record<string, WorktreeMode>>;
+  saveProjectWorktreeMode?: (key: string, mode: WorktreeMode) => void;
   selectedDeviceId: string;
   connectionEpoch: number;
   presenceVersion: number;
@@ -76,11 +81,14 @@ export interface NewSessionWorktreeSyncInput {
   worktreeBranchTargetRef: RefObject<{ deviceId: string; workingDir: string }>;
   worktreeEligibilityRef: RefObject<NewSessionWorktreeEligibility>;
   worktreeSourceBranchRef: RefObject<string>;
+  allowDeferred?: boolean;
 }
 
-/** Keep the draft's explicit choice independent of host preference writes and echoes. */
 export function useNewSessionWorktreeSync({
   selectedDeviceId,
+  canDeferWorktree = false,
+  worktreeModeByProject,
+  saveProjectWorktreeMode,
   connectionEpoch,
   presenceVersion,
   deviceLinkStatus,
@@ -104,19 +112,27 @@ export function useNewSessionWorktreeSync({
   worktreeBranchTargetRef,
   worktreeEligibilityRef,
   worktreeSourceBranchRef,
+  allowDeferred = false,
 }: NewSessionWorktreeSyncInput) {
   const worktreePreference =
     useRemoteNewMakerWorktreePreference(selectedDeviceId);
 
-  // Defaults are advisory. A choice made in this draft wins over later host pushes.
-  const worktreeChoicesRef = useRef(new Map<string, boolean>());
+  const worktreeChoicesRef = useRef(new Map<string, { enabled: boolean; onDemand: boolean }>());
 
   const [, setWorktreeChoiceVersion] = useState(0);
 
-  const worktreeEnabled =
-    (selectedDeviceId
-      ? worktreeChoicesRef.current.get(selectedDeviceId)
-      : undefined) ?? worktreePreference.enabled;
+  const projectKey = draft.workspaceKind === "project" && saveProjectWorktreeMode
+    ? remoteWorktreeProjectKey(selectedDeviceId, worktreeEligibility.status === "eligible"
+      ? worktreeEligibility.baseRepo : draft.workingDir)
+    : null;
+  const projectMode = projectKey ? worktreeModeByProject?.[projectKey] : undefined;
+  const activeChoice = projectMode
+    ? { enabled: projectMode !== "main", onDemand: projectMode === "on-demand" }
+    : projectKey ? worktreePreference : worktreeChoicesRef.current.get(selectedDeviceId) ?? worktreePreference;
+  const worktreeEnabled = activeChoice.enabled;
+  const worktreeOnDemand = activeChoice.onDemand === true;
+  const worktreeOnDemandRef = useRef(worktreeOnDemand);
+  worktreeOnDemandRef.current = worktreeOnDemand;
 
   const worktreeEnabledRef = useRef(worktreeEnabled);
 
@@ -130,7 +146,6 @@ export function useNewSessionWorktreeSync({
 
   const worktreePreferenceWriteSeqRef = useRef(0);
 
-  // Serialize writes of the next default independently of the current draft.
   const worktreePreferenceWriteTargetRef = useRef<string | null>(null);
 
   const [
@@ -179,8 +194,6 @@ export function useNewSessionWorktreeSync({
     worktreePreferenceSaving ||
     (worktreeEligibility.status !== "eligible" && !worktreeEnabled);
 
-  // caption 会多占一行、把上方选择器顶起，只在它解释「已勾选但创建被拦」时显示：
-  // 探测中不显示；未勾选时创建不受资格影响，恢复中 / 探测失败也不显示。
   const worktreeCaptionKey =
     worktreeEnabled && worktreeEligibility.status !== "probing"
       ? worktreeEligibilityCaptionKey(worktreeEligibility)
@@ -191,12 +204,13 @@ export function useNewSessionWorktreeSync({
       applicable: worktreeApplicable,
       enabled: worktreeEnabled,
       eligibility: worktreeEligibility,
-      // Saving a default does not change the explicit parameters of this request.
       preferenceSaving: false,
+      allowDeferred,
     }) ||
     (worktreeEnabled &&
       (worktreeBranchPreferenceSaving ||
-        (worktreeEligibility.status === "eligible" &&
+        (!allowDeferred &&
+          worktreeEligibility.status === "eligible" &&
           !worktreeBranchPreferenceReady) ||
         (worktreeBranchPreferenceTransactionRef.current?.key ===
           worktreeBranchPreferenceKey &&
@@ -237,6 +251,7 @@ export function useNewSessionWorktreeSync({
       worktreePreference.revision <= transaction.revisionAtStart
     )
       return;
+    worktreeChoicesRef.current.delete(transaction.deviceId);
     worktreePreferenceTransactionRef.current = null;
     if (worktreePreferenceWriteTargetRef.current === transaction.deviceId) {
       worktreePreferenceWriteTargetRef.current = null;
@@ -258,9 +273,6 @@ export function useNewSessionWorktreeSync({
       worktreePreference.revision > transaction.revisionAtStart &&
       worktreePreference.enabled !== transaction.enabled
     ) {
-      // The host echoed a different authoritative value. Do not silently use
-      // it for this Create attempt: release the active spinner, retain the
-      // user's requested value as an unknown obligation, and allow a retry.
       worktreePreferenceAuthorityUnknownByDeviceRef.current.set(
         selectedDeviceId,
         {
@@ -308,39 +320,57 @@ export function useNewSessionWorktreeSync({
         applicable:
           target.deviceId.length > 0 && target.workingDir.trim().length > 0,
         enabled: worktreeEnabledRef.current,
+        ...(worktreeOnDemandRef.current ? { onDemand: true } : {}),
         target,
         eligibility,
-        sourceBranch: worktreeSourceBranchRef.current,
+        sourceBranch: worktreeBranchPreferenceReadyKeyRef.current !== null
+          && worktreeBranchPreferenceReadyKeyRef.current === worktreeBranchPreferenceSyncKeyRef.current
+          ? worktreeSourceBranchRef.current : "",
         branchPreferenceKey,
         branchPreferenceSyncKey: worktreeBranchPreferenceSyncKeyRef.current,
       };
-    }, []);
+    }, [worktreeBranchPreferenceReadyKeyRef, worktreeBranchPreferenceSyncKeyRef]);
 
   const isWorktreeCreateIntentCurrent = useCallback(
-    (intent: WorktreeCreateIntentSnapshot): boolean => {
+    (intent: WorktreeCreateIntentSnapshot, defer = false): boolean => {
       if (!intent.applicable) return true;
       const currentTarget = worktreeBranchTargetRef.current;
       if (
-        deviceLinkStatusRef.current !== "online" ||
         currentTarget.deviceId !== intent.target.deviceId ||
         currentTarget.workingDir.trim() !== intent.target.workingDir.trim()
       )
         return false;
-      // ineligible 目标不创建 worktree,无需等偏好同步/就绪——提前返回,
-      // 避免偏好 GET 在途时被下方偏好守卫拦截;与 enabled 无关(2026-08-07 裁决)。
-      // 但快照不能替代实时状态:await 期间同目标可能被重探回 probing/eligible/
-      // detect-failed,旧 ineligible 快照必须复核 live ref 仍为 ineligible 才放行,
-      // 否则回到 fail closed(探测未定不等于确认不合格)。
       if (!intent.enabled) return true;
       if (intent.eligibility.status === "ineligible") {
         return worktreeEligibilityRef.current.status === "ineligible";
       }
-      // The click captures the displayed choice. Background defaults and persistence
-      // ACKs cannot invalidate an already submitted request.
-      // ineligible 已在前面提前返回,此处只可能是 eligible(2026-08-07 裁决)。
+      if (defer) {
+        if (
+          intent.eligibility.status === "unsupported" ||
+          intent.eligibility.status === "detect-failed"
+        ) {
+          return false;
+        }
+        const currentEligibility = worktreeEligibilityRef.current;
+        if (
+          currentEligibility.status === "unsupported" ||
+          currentEligibility.status === "detect-failed"
+        ) {
+          return false;
+        }
+        const branchTransaction = worktreeBranchPreferenceTransactionRef.current;
+        return (
+          worktreeBranchPreferenceWriteTargetRef.current !==
+            intent.branchPreferenceKey &&
+          !(
+            branchTransaction?.key === intent.branchPreferenceKey &&
+            (branchTransaction.status === "writing" ||
+              branchTransaction.status === "unknown")
+          )
+        );
+      }
+      if (deviceLinkStatusRef.current !== "online") return false;
       if (intent.eligibility.status !== "eligible") return false;
-      // 与 ineligible 快照同理:eligible 快照也必须复核 live 资格仍是同一 repo 的
-      // eligible,await 期间被重探成别的状态或换了 repo 都不能继续建 worktree。
       const currentEligibility = worktreeEligibilityRef.current;
       if (
         currentEligibility.status !== "eligible" ||
@@ -348,8 +378,6 @@ export function useNewSessionWorktreeSync({
       )
         return false;
       const branchTransaction = worktreeBranchPreferenceTransactionRef.current;
-      // A missing branch snapshot may only be a pending read, not host consent
-      // to use the detected branch. Checkbox defaults remain independent.
       return (
         worktreeBranchPreferenceReadyKeyRef.current ===
           intent.branchPreferenceSyncKey &&
@@ -367,16 +395,10 @@ export function useNewSessionWorktreeSync({
     [],
   );
 
-  // —— worktree 勾选播种:选中设备后读工作端 get-new-maker-defaults 的 worktreeEnabled
-  // (vendor 无关,agentKind 只是通道入参,经 ref 读当前值,不因切 agent 重播)。
-  // 设备切换 / 链路重连重新播种;老被控端 / 缺字段 / 拉取失败只保留当前镜像。
-  // 全新设备在 store 中没有镜像时本来就是默认未勾选,无需失败路径代替宿主写值。
   const worktreeSeedAgentKindRef = useRef(draft.agentKind);
 
   worktreeSeedAgentKindRef.current = draft.agentKind;
 
-  // Read the host capability through a ref: probing a different directory must
-  // not cancel a device-wide defaults request. Old hosts need no missing-field retry.
   const worktreeHostSupportsRecoveryKeyDiscardRef = useRef(
     worktreeHostSupportsRecoveryKeyDiscard,
   );
@@ -401,8 +423,6 @@ export function useNewSessionWorktreeSync({
         if (!cancelled) setWorktreeSeedRetryNonce((value) => value + 1);
       }, 1_500);
     };
-    // 与上面 detect effect 同款:先建链再拉,包瞬态重试——app 后台恢复时 relay 常在
-    // 重连窗口,裸调会抛 NOT_CONNECTED 并把工作端持久化的勾选偏好静默播种成未勾。
     void withTransientRemoteRetry(
       async () => {
         await openLink(selectedDeviceId);
@@ -417,7 +437,6 @@ export function useNewSessionWorktreeSync({
           worktreePreferenceSyncKeyRef.current !== syncKey
         )
           return;
-        // 请求发出后若已收到更晚的 push / 用户点击，旧 pull 不再有覆盖权。
         if (
           remoteSessionStore.getNewMakerWorktreePreference(selectedDeviceId)
             .revision !== preferenceRevisionAtStart
@@ -425,10 +444,10 @@ export function useNewSessionWorktreeSync({
           return;
         const classification = classifyWorktreePreferenceSeed(defaults);
         if (classification.status === "ready") {
-          // Update only the host mirror. Explicit draft choices remain separate.
           remoteSessionStore.setNewMakerWorktreePreference(
             selectedDeviceId,
             classification.enabled,
+            defaults?.worktreeMode === "on-demand",
           );
           return;
         }
@@ -436,9 +455,6 @@ export function useNewSessionWorktreeSync({
           classification.status === "missing" &&
           worktreeHostSupportsRecoveryKeyDiscardRef.current === false
         ) {
-          // Old hosts cannot persist this preference and also lack the recovery
-          // capability marker. A new host can transiently return `{}` before its
-          // renderer cache arrives; keep the last mirror and retry in that case.
           return;
         }
         scheduleRetry();
@@ -453,7 +469,6 @@ export function useNewSessionWorktreeSync({
         if (isWorktreeChannelNotAllowedError(error)) {
           return;
         }
-        // A failed defaults read leaves the displayed value usable for creation.
         scheduleRetry();
       });
     return () => {
@@ -471,8 +486,6 @@ export function useNewSessionWorktreeSync({
     openLink,
   ]);
 
-  // Saving the next default is independent of using this draft's explicit choice.
-  // An accepted write may never echo back; release the control after 10 seconds.
   useEffect(() => {
     if (!worktreePreferenceSavingDeviceId || !worktreePreferenceAwaitingEcho)
       return;
@@ -498,10 +511,7 @@ export function useNewSessionWorktreeSync({
     return () => clearTimeout(timer);
   }, [worktreePreferenceSavingDeviceId, worktreePreferenceAwaitingEcho]);
 
-  // 用户显式点击开关:先写工作端,工作端接受后才更新手机内存镜像。
-  // 资格不满足导致的禁用不会走到这里 —— 环境因素不抹掉用户偏好;
-  // 写入失败也不在手机上制造一份假的持久状态。
-  const toggleWorktree = useCallback(() => {
+  const selectWorktreeMode = useCallback((onDemand?: boolean) => {
     if (
       creatingRef.current ||
       !selectedDeviceId ||
@@ -510,11 +520,16 @@ export function useNewSessionWorktreeSync({
     )
       return;
     const targetDeviceId = selectedDeviceId;
-    const next = !worktreeEnabledRef.current;
-    worktreeChoicesRef.current.set(targetDeviceId, next);
+    const next = onDemand !== undefined || !worktreeEnabledRef.current;
+    const deferred = next && (onDemand ?? canDeferWorktree);
+    worktreeOnDemandRef.current = deferred;
     worktreeEnabledRef.current = next;
+    if (projectKey && saveProjectWorktreeMode) {
+      saveProjectWorktreeMode(projectKey, !next ? "main" : deferred ? "on-demand" : "immediate");
+      return;
+    }
+    worktreeChoicesRef.current.set(targetDeviceId, { enabled: next, onDemand: deferred });
     setWorktreeChoiceVersion((value) => value + 1);
-    // 播种在途回包不得覆盖用户显式选择(seq 作废旧回包)。
     worktreeSeedSeqRef.current += 1;
     const preferenceRevisionAtStart =
       remoteSessionStore.getNewMakerWorktreePreference(targetDeviceId).revision;
@@ -534,8 +549,6 @@ export function useNewSessionWorktreeSync({
       revisionAtStart: preferenceRevisionAtStart,
       status: "writing",
     };
-    // Switching devices may replace a write that is still awaiting ACK/echo.
-    // Preserve its uncertainty in the existing per-device reconciliation map.
     const previousTransaction = worktreePreferenceTransactionRef.current;
     if (
       previousTransaction &&
@@ -551,7 +564,6 @@ export function useNewSessionWorktreeSync({
       setWorktreePreferenceAuthorityVersion((value) => value + 1);
     }
     worktreePreferenceTransactionRef.current = transaction;
-    // Serialize preference writes; Create/Goal use the synchronous draft choice above.
     worktreePreferenceWriteTargetRef.current = targetDeviceId;
     setWorktreePreferenceSavingDeviceId(targetDeviceId);
     const releaseWrite = () => {
@@ -592,10 +604,9 @@ export function useNewSessionWorktreeSync({
       try {
         const outcome = await applyWorktreePreferenceOnHost({
           enabled: next,
-          apply: maker.applyNewMakerWorktreePref,
-          // unsupported 可能是“有偏好写穿、缺安全 worktree 能力”，也可能是最老端
-          // 连偏好 channel 都没有：先写 host；只有后者且用户明确点 OFF 时才清手机
-          // 保留的旧 ON 镜像。断连/超时不降级，仍保留 ON + fail closed。
+          apply: deferred
+            ? (enabled) => maker.applyNewMakerWorktreePref(enabled, "on-demand")
+            : maker.applyNewMakerWorktreePref,
           allowUnsupportedDisableFallback:
             !next && worktreeEligibility.status === "unsupported",
           mirror: (enabled) => {
@@ -606,6 +617,7 @@ export function useNewSessionWorktreeSync({
               remoteSessionStore.setNewMakerWorktreePreference(
                 targetDeviceId,
                 enabled,
+                deferred,
               );
             }
             const accepted =
@@ -622,26 +634,24 @@ export function useNewSessionWorktreeSync({
         });
         if (worktreePreferenceWriteSeqRef.current !== writeSeq) return;
         if (outcome === "accepted") {
-          // Main acknowledged the broadcast; track persistence separately from creation.
           transaction.status = "reconciling";
           setWorktreeSeedRetryNonce((value) => value + 1);
         }
       } catch (error) {
         if (worktreePreferenceWriteSeqRef.current !== writeSeq) return;
         if (isWorktreeChannelNotAllowedError(error)) {
-          // Explicit old-channel rejection proves this ON request did not
-          // commit. Keep the rendered value and let the user continue.
           releaseWrite();
           return;
         }
-        // Lost ACK / disconnect may have committed remotely. Reconcile the default
-        // via push/GET, while the explicit draft choice remains usable.
         markAuthorityUnknown();
       }
     })();
   }, [
     maker,
     selectedDeviceId,
+    projectKey,
+    canDeferWorktree,
+    saveProjectWorktreeMode,
     worktreeEnabled,
     worktreePreferenceSaving,
     worktreeEligibility.status,
@@ -649,15 +659,17 @@ export function useNewSessionWorktreeSync({
   const prepareWorktreeCreateIntent = useCallback(
     (
       onError: (key: string) => void,
+      defer = allowDeferred,
     ): WorktreeCreateIntentSnapshot | undefined => {
       const intent = captureWorktreeCreateIntent();
-      if (!isWorktreeCreateIntentCurrent(intent)) {
+      if (!isWorktreeCreateIntentCurrent(intent, defer)) {
         onError(resolveWorktreeCreateErrorKey());
         return undefined;
       }
       return intent;
     },
     [
+      allowDeferred,
       captureWorktreeCreateIntent,
       isWorktreeCreateIntentCurrent,
       resolveWorktreeCreateErrorKey,
@@ -674,7 +686,9 @@ export function useNewSessionWorktreeSync({
     resolveWorktreeCreateErrorKey,
     captureWorktreeCreateIntent,
     isWorktreeCreateIntentCurrent,
-    toggleWorktree,
+    toggleWorktree: () => selectWorktreeMode(),
+    selectWorktreeMode,
+    worktreeOnDemand,
     worktreePreferenceSaving,
     worktreePreferenceAuthorityUnknown,
     prepareWorktreeCreateIntent,

@@ -1,7 +1,3 @@
-// Integration tier: real sandboxed Chromium, shared GhostRuntime and page API.
-// Covers owner/installation revocation, cross-plugin storage, network denial and
-// logic/panel separation; fake BrowserWindow tests cannot prove these boundaries.
-// Run with an isolated browser binary, never a user's browser/profile.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';

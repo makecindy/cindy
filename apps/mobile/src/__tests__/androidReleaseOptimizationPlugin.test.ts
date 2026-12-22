@@ -10,8 +10,12 @@ const nodeFs = require('node:fs') as typeof import('node:fs');
 const buildExpoConfig = require('../../app.config.js') as () => {
   plugins: Array<string | [string, Record<string, unknown>]>;
 };
-const { enableDefaultProguardOptimizations } = require('../../plugins/with-android-release-optimization.js') as {
+const {
+  enableDefaultProguardOptimizations,
+  configureAndroidReleasePackaging,
+} = require('../../plugins/with-android-release-optimization.js') as {
   enableDefaultProguardOptimizations: (source: string) => string;
+  configureAndroidReleasePackaging: (source: string) => string;
 };
 
 const ISOLATED_ENV_PATTERN = /^(?:EXPO_PUBLIC_|CINDY_|EAS_|XDT_)/i;
@@ -107,9 +111,6 @@ function parsePaxHeader(data: Buffer): { path?: string; size?: number } {
   return metadata;
 }
 
-// Read archive entries directly in memory instead of shelling out to `tar`:
-// GNU tar on Windows/MSYS2 misinterprets drive letters (`D:\...`) as remote
-// hosts and external process churn caused 20s+ timeouts under CI parallelism.
 function readEntryFromTgz(archivePath: string, entryPath: string): string {
   const tarBuffer = gunzipSync(readFileSync(archivePath));
   let offset = 0;
@@ -164,8 +165,6 @@ function readEntryFromTgz(archivePath: string, entryPath: string): string {
 
 describe('Android release R8 configuration', () => {
   it.each(['cn', 'global', 'dev'] as const)('enables code and resource shrinking for %s', (region) => {
-    // Resolve the real dynamic Expo config without inheriting build-machine
-    // identity, credentials, or private region configuration from the test runner.
     const config = resolveExpoConfigForRegion(region);
     const buildPropertiesEntry = config.plugins.find(
       (item): item is [string, Record<string, unknown>] => Array.isArray(item) && item[0] === 'expo-build-properties',
@@ -197,5 +196,23 @@ describe('Android release R8 configuration', () => {
 
   it('stops prebuild when the default rule-file contract changes', () => {
     expect(() => enableDefaultProguardOptimizations("proguardFiles 'custom.pro'")).toThrow(/Expo template/);
+  });
+
+  it('configures locale filters, resource excludes, and uncompressed .cgz assets idempotently on the Expo template', () => {
+    const templatePath = resolve(dirname(require.resolve('expo/package.json')), 'template.tgz');
+    const template = readEntryFromTgz(templatePath, 'package/android/app/build.gradle');
+    const configured = configureAndroidReleasePackaging(template);
+    expect(configured).toContain('resourceConfigurations += [');
+    expect(configured).toContain('"zh-rCN"');
+    expect(configured).toContain('"b+zh+Hans"');
+    expect(configured).toContain('org/apache/commons/codec/language/bm/**');
+    expect(configured).toContain('META-INF/androidx/**/LICENSE.txt');
+    expect(configured).toContain('noCompress += ["cgz"]');
+    expect(configureAndroidReleasePackaging(configured)).toBe(configured);
+
+    const stale = configured
+      .replace(/resourceConfigurations \+= \[[^\]]*\]/, 'resourceConfigurations += ["en"]')
+      .replace(/excludes \+= \[[^\]]*\]/, 'excludes += ["org/apache/commons/codec/language/bm/**"]');
+    expect(configureAndroidReleasePackaging(stale)).toBe(configured);
   });
 });

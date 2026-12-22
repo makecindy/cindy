@@ -40,10 +40,10 @@ function complete(): void {
 }
 
 function useHarness(sessionId: string, ready: typeof READY,
-  predict: (revision: number, isCurrent: () => boolean) => Promise<string | null>) {
+  predict: (revision: number, isCurrent: () => boolean) => Promise<string | null>, snapshotRevision?: number) {
   const recommendation = usePromptRecommendation(sessionId);
   usePromptRecommendationPrediction({
-    sessionId, recommendation, canPredict: isComposerReadyForPromptRecommendation(ready), predict,
+    sessionId, recommendation, snapshotRevision, canPredict: isComposerReadyForPromptRecommendation(ready), predict,
   });
   return recommendation;
 }
@@ -59,8 +59,6 @@ afterEach(() => {
 });
 
 describe('composer prediction lifecycle', () => {
-  // Unit: the transport-only test cannot verify the hook's current-request fence
-  // or whether a recovered response actually becomes a visible-ready recommendation.
   it.each(['recover', 'dismiss'] as const)('timeout recovery stays attached to its live candidate: %s', async outcome => {
     const api = { predictNextPrompt: vi.fn()
       .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] slow'))
@@ -131,4 +129,18 @@ describe('composer prediction lifecycle', () => {
     expect(hook.result.current).toBeUndefined();
     expect(predict).not.toHaveBeenCalled();
   });
+});
+
+it('recovers an idle snapshot without a running or done event and reuses it on reopen', async () => {
+  const predict = vi.fn(async () => 'Recovered');
+  const hook = renderHook(({ draft }) => useHarness('a', { ...READY, hasMessage: draft }, predict, 200), {
+    initialProps: { draft: true },
+  });
+  expect(predict).not.toHaveBeenCalled();
+  await act(async () => hook.rerender({ draft: false }));
+  expect(hook.result.current?.prompt).toBe('Recovered');
+  hook.unmount();
+  const reopened = renderHook(() => useHarness('a', READY, predict, 200));
+  expect(reopened.result.current?.prompt).toBe('Recovered');
+  expect(predict).toHaveBeenCalledTimes(1);
 });

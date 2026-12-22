@@ -1,12 +1,5 @@
 import type { ProviderRuntimeModelConfig } from '@cindy/model-providers';
 
-/**
- * Rebase saved model routes when editing their connection endpoint. Routes that
- * used the connection base follow its full URL; independent paths keep their
- * protocol/path overrides on the new origin. Always compare with the saved base,
- * not intermediate keystrokes, so clearing/retyping or reverting is lossless.
- * Unrelated or invalid routes remain subject to Main's existing validation.
- */
 export function modelsAfterProviderEndpointEdit(
   models: ProviderRuntimeModelConfig[],
   previousBaseUrl: string | undefined,

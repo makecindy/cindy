@@ -1,4 +1,3 @@
-/** Native placement data only; complex pages continue to use the MCP Apps SDK. */
 export interface PluginUiTarget { sessionId?: string | null; clientId?: string }
 export interface PluginUiInterest extends PluginUiTarget { instanceId: string; id: string }
 export interface PluginUiControlItem { id: string; title: string; icon?: string; disabled?: boolean; visible?: boolean }

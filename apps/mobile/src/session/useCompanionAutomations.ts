@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Alert } from 'react-native';
 import { resolveRemoteText, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
 import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
@@ -9,16 +10,12 @@ type DeviceLink = ReturnType<typeof useDeviceLink>;
 
 export interface CompanionAutomationRow { id: string; title: RemoteText; subtitle?: RemoteText; on: boolean }
 
-/**
- * The teammate's automations shown in place on its settings home (2026-11-10 owner): each with its
- * timing and a switch that applies at once. Read from the host page `settings:<id>/automations`;
- * a host whose page has no switches yields null, so the caller keeps its row to that page.
- */
 export function useCompanionAutomations(input: {
   invoke: DeviceLink['invoke']; openLink: DeviceLink['openLink']; deviceId: string; deviceName: string;
   botRef: RemoteResourceRef | null; resourceId?: string; online: boolean; visible: boolean; binding: string; locale: string;
 }) {
   const { invoke, openLink, deviceId, deviceName, botRef, resourceId, online, visible, binding, locale } = input;
+  const { t } = useTranslation();
   const [data, setData] = useState<CompanionProfileData | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState(false);
@@ -58,12 +55,11 @@ export function useCompanionAutomations(input: {
   };
   const toggle = (id: string, on: boolean) => {
     const confirmation = panel?.action?.confirmation;
-    // Same as the Automations page: pausing stops runs in progress, so it asks first.
     if (!on && confirmation) {
       const text = (value?: RemoteText) => value === undefined ? undefined : resolveRemoteText(value, locale);
       Alert.alert(text(confirmation.title) ?? '', text(confirmation.body), [
-        { text: resolveRemoteText({ fallback: 'Cancel', translations: { 'zh-CN': '取消', 'zh-TW': '取消', ja: 'キャンセル', ko: '취소', es: 'Cancelar', fr: 'Annuler', de: 'Abbrechen', 'pt-PT': 'Cancelar', 'pt-BR': 'Cancelar', 'zh-Hant-x-lzh': '罷', 'zh-Hans-x-lzh': '罢' } }, locale), style: 'cancel' },
-        { text: text(confirmation.confirmLabel) ?? 'OK', style: 'destructive', onPress: () => void apply(id, on) },
+        { text: t('devices.common.cancel'), style: 'cancel' },
+        { text: text(confirmation.confirmLabel) ?? t('devices.companionProfile.confirmToggleOff'), style: 'destructive', onPress: () => void apply(id, on) },
       ]);
       return;
     }

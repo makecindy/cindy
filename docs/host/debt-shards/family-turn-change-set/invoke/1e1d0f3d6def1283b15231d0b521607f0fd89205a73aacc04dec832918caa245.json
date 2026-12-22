@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:turn-change-set:apply",
+  "row": "| `maker:turn-change-set:apply` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

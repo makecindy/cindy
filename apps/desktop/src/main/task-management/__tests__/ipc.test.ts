@@ -6,8 +6,6 @@ import { markResourceUsageWebContentsId } from '../../resource-usage-window/regi
 import { markRemoteDesktopViewer } from '../../remote-desktop-viewer/registry.js';
 import { markRsbWindowWebContentsId } from '../../right-sidebar-window/registry.js';
 
-// #10310, unit: engine/store tests cannot validate renderer ownership or combine
-// multiple windows. Minimal boundary is a late report from the previous login.
 const h = vi.hoisted(() => ({
   handle: vi.fn(),
   configure: vi.fn(),
@@ -116,8 +114,6 @@ it('waits for all windows, retains both kinds of protection and invalidates them
   expect(protection().ready).toBe(false);
 });
 
-// Normal startup prewarms these trusted utility windows. They never mount
-// MainLayout, so waiting for their reports used to block every real task view.
 it('does not wait for the prewarmed utility renderers to report task protection', async () => {
   const utilityIds = [101, 102, 103];
   markResourceUsageWebContentsId(101);
@@ -168,8 +164,6 @@ it('treats unreported remote drafts and a reloading window as unknown', async ()
   expect(protection().ready).toBe(false);
 });
 
-// #10310 startup follow-up: a first protection report previously started a scan
-// immediately. Exercise the real IPC adapter and scheduler with a fake clock.
 it('starts the grace period only after all main views mount; reports and wake cannot bypass it', async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   expect(h.check).not.toHaveBeenCalled();

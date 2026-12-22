@@ -7,11 +7,12 @@ import type {
 export type ActiveMobileVoiceCallTarget = {
   deviceId: string;
   deviceName: string;
-  botId: string;
+  botId?: string;
   botName: string;
+  kind?: 'companion' | 'session';
   sessionId: string;
-  /** Call initiation surface; CarPlay calls stay alive across phone screen lock. */
-  origin?: 'phone' | 'carplay';
+  origin?: 'phone' | 'carplay' | 'watch';
+  watchAudioMode?: 'watch_audio' | 'phone_audio';
 };
 
 export type MobileVoiceCallStoreState = {
@@ -20,14 +21,17 @@ export type MobileVoiceCallStoreState = {
   transcriptOpen: boolean;
   settingsOpen: boolean;
   inlineOwner: { deviceId: string; sessionId: string } | null;
+  floatingDockTopInset: number;
   startedAtMs: number | null;
   carPlayConnected: boolean;
+  watchConnected: boolean;
 };
 
 type HostHandlers = {
   start(target: ActiveMobileVoiceCallTarget): void;
   toggleMute(): void;
   interrupt(): void;
+  finishUtterance(): void;
   end(): void;
   cancelExitCountdown(): void;
   retry(): void;
@@ -55,9 +59,13 @@ let state: MobileVoiceCallStoreState = {
   transcriptOpen: false,
   settingsOpen: false,
   inlineOwner: null,
+  floatingDockTopInset: 0,
   startedAtMs: null,
   carPlayConnected: false,
+  watchConnected: false,
 };
+
+let level = 0;
 
 let pendingSettingsAfterTranscript = false;
 
@@ -68,6 +76,7 @@ const questionStateBySession = new Map<
   { pending: boolean; target: MobileVoiceCallQuestionTarget | null }
 >();
 const listeners = new Set<() => void>();
+const levelListeners = new Set<() => void>();
 
 function sessionKey(deviceId: string, sessionId: string): string {
   return `${deviceId}\u0000${sessionId}`;
@@ -78,7 +87,15 @@ function emit(): void {
     try {
       listener();
     } catch {
-      /* Keep store updates isolated from listener errors. */
+    }
+  }
+}
+
+function emitLevel(): void {
+  for (const listener of levelListeners) {
+    try {
+      listener();
+    } catch {
     }
   }
 }
@@ -86,6 +103,21 @@ function emit(): void {
 function setState(patch: Partial<MobileVoiceCallStoreState>): void {
   state = { ...state, ...patch };
   emit();
+}
+
+function snapshotEqualsIgnoringLevel(
+  prev: MobileVoiceCallSnapshot,
+  next: MobileVoiceCallSnapshot,
+): boolean {
+  const prevKeys = Object.keys(prev);
+  const nextKeys = Object.keys(next);
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of nextKeys) {
+    if (key === 'level') continue;
+    const field = key as keyof MobileVoiceCallSnapshot;
+    if (prev[field] !== next[field]) return false;
+  }
+  return true;
 }
 
 function syncInlineOwner(): void {
@@ -110,8 +142,19 @@ export const mobileVoiceCallStore = {
     };
   },
 
+  subscribeLevel(listener: () => void): () => void {
+    levelListeners.add(listener);
+    return () => {
+      levelListeners.delete(listener);
+    };
+  },
+
   getState(): MobileVoiceCallStoreState {
     return state;
+  },
+
+  getLevel(): number {
+    return level;
   },
 
   bindHost(next: HostHandlers | null): void {
@@ -121,6 +164,11 @@ export const mobileVoiceCallStore = {
   setCarPlayConnected(connected: boolean): void {
     if (state.carPlayConnected === connected) return;
     setState({ carPlayConnected: connected });
+  },
+
+  setWatchConnected(connected: boolean): void {
+    if (state.watchConnected === connected) return;
+    setState({ watchConnected: connected });
   },
 
   setTargetAndSnapshot(
@@ -139,12 +187,37 @@ export const mobileVoiceCallStore = {
     if (target == null) {
       pendingSettingsAfterTranscript = false;
     }
-    setState({
-      target,
-      snapshot,
-      startedAtMs,
-      ...(target == null ? { transcriptOpen: false, settingsOpen: false } : {}),
-    });
+    const levelChanged = !Object.is(level, snapshot.level);
+    const nonLevelChanged =
+      state.target !== target ||
+      state.startedAtMs !== startedAtMs ||
+      (target == null &&
+        (state.transcriptOpen || state.settingsOpen || state.floatingDockTopInset !== 0)) ||
+      !snapshotEqualsIgnoringLevel(state.snapshot, snapshot);
+    if (levelChanged) {
+      level = snapshot.level;
+    }
+    if (nonLevelChanged) {
+      setState({
+        target,
+        snapshot,
+        startedAtMs,
+        ...(target == null
+          ? { transcriptOpen: false, settingsOpen: false, floatingDockTopInset: 0 }
+          : {}),
+      });
+    } else if (levelChanged) {
+      state = { ...state, snapshot };
+    }
+    if (levelChanged) {
+      emitLevel();
+    }
+  },
+
+  setFloatingDockTopInset(inset: number): void {
+    const normalized = Number.isFinite(inset) && inset > 0 ? Math.round(inset) : 0;
+    if (state.floatingDockTopInset === normalized) return;
+    setState({ floatingDockTopInset: normalized });
   },
 
   startCall(target: ActiveMobileVoiceCallTarget): boolean {
@@ -161,6 +234,10 @@ export const mobileVoiceCallStore = {
     handlers?.interrupt();
   },
 
+  finishUtterance(): void {
+    handlers?.finishUtterance();
+  },
+
   endCall(): void {
     pendingSettingsAfterTranscript = false;
     setState({ transcriptOpen: false, settingsOpen: false });
@@ -172,7 +249,18 @@ export const mobileVoiceCallStore = {
   },
 
   retryCall(): void {
-    handlers?.retry();
+    const snapshot = state.snapshot;
+    const target = state.target;
+    if (!handlers || !target) return;
+    if (snapshot.phase !== 'error' && snapshot.phase !== 'paused') return;
+    mobileVoiceCallStore.setTargetAndSnapshot(target, {
+      ...snapshot,
+      phase: 'connecting',
+      error: null,
+      reconnecting: null,
+      exitCountdown: null,
+    });
+    handlers.retry();
   },
 
   openTranscript(): void {
@@ -259,12 +347,10 @@ export const mobileVoiceCallStore = {
     return questionStateBySession.get(sessionKey(deviceId, sessionId))?.target ?? null;
   },
 
-  /** Returns true when a call bar should be visible (active, paused, or displaying a call error). */
   isActiveOrVisible(current: MobileVoiceCallStoreState = state): boolean {
     return current.target !== null && current.snapshot.phase !== 'idle';
   },
 
-  /** Reset helper for tests. */
   reset(): void {
     handlers = null;
     pendingSettingsAfterTranscript = false;
@@ -276,10 +362,19 @@ export const mobileVoiceCallStore = {
       transcriptOpen: false,
       settingsOpen: false,
       inlineOwner: null,
+      floatingDockTopInset: 0,
       startedAtMs: null,
       carPlayConnected: false,
+      watchConnected: false,
     };
+    const levelChanged = !Object.is(level, 0);
+    if (levelChanged) {
+      level = 0;
+    }
     emit();
+    if (levelChanged) {
+      emitLevel();
+    }
   },
 };
 
@@ -288,5 +383,21 @@ export function useMobileVoiceCallState(): MobileVoiceCallStoreState {
     mobileVoiceCallStore.subscribe,
     mobileVoiceCallStore.getState,
     mobileVoiceCallStore.getState,
+  );
+}
+
+export function useMobileVoiceFloatingTopInset(): number {
+  return useSyncExternalStore(
+    mobileVoiceCallStore.subscribe,
+    () => mobileVoiceCallStore.getState().floatingDockTopInset,
+    () => mobileVoiceCallStore.getState().floatingDockTopInset,
+  );
+}
+
+export function useMobileVoiceCallLevel(): number {
+  return useSyncExternalStore(
+    mobileVoiceCallStore.subscribeLevel,
+    mobileVoiceCallStore.getLevel,
+    mobileVoiceCallStore.getLevel,
   );
 }

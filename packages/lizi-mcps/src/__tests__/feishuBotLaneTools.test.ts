@@ -1,7 +1,3 @@
-/**
- * cindy_feishu_bot 轮次内直通工具:作用域 fail closed、目标钉死、主人 / 成员分档、
- * call_api 的接口族与目标钳制、Open API 错误形态。
- */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +29,6 @@ function fakeTransport(overrides: Partial<FeishuBotLaneTransport> = {}) {
     removeMessageReaction: vi.fn(async () => undefined),
     getChatInfo: vi.fn(async () => ({ name: '产品群', chat_mode: 'group' })),
     listChatMembers: vi.fn(async () => ({ items: [{ memberId: 'ou_a', name: 'A' }], memberTotal: 1, nextPageToken: null })),
-    // 默认: 任何别的消息都在别的群里。
     getMessage: vi.fn(async (id: string) => ({ message_id: id, chat_id: id === 'om_same' ? 'oc_here' : 'oc_other' })),
     pinMessage: vi.fn(async () => undefined),
     unpinMessage: vi.fn(async () => undefined),
@@ -58,12 +53,14 @@ function scopeOf(im: FeishuBotLaneTransport, overrides: Partial<FeishuBotLaneSco
   };
 }
 
-async function harness(getLaneScope?: () => FeishuBotLaneScope | null) {
+async function harness(getLaneScope?: () => FeishuBotLaneScope | null, getReplyFileScope?: () => { sendFile(path: string, name?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }> } | null, hasScheduledCardDelivery?: () => boolean) {
   const server = createFeishuBotMcpServer({
     getChatId: () => 'oc_here',
     sendFile: vi.fn(async () => ({ ok: true })),
     sendMessage: vi.fn(async () => ({ ok: true, messageId: 'om_x' })),
+    hasScheduledCardDelivery,
     ...(getLaneScope ? { getLaneScope } : {}),
+    ...(getReplyFileScope ? { getReplyFileScope } : {}),
   });
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'feishu-lane-test', version: '0.0.0' });
@@ -79,6 +76,36 @@ async function harness(getLaneScope?: () => FeishuBotLaneScope | null) {
 }
 
 describe('cindy_feishu_bot 轮次内直通工具', () => {
+  it('directs only call_api to interactive_card while scheduled delivery is registered', async () => {
+    let registered = true;
+    const h = await harness(() => null, undefined, () => registered);
+    const args = { method: 'GET', path: '/open-apis/im/v1/messages' };
+    try {
+      const hint = (await h.call('call_api', args)).payload;
+      expect(hint).toMatchObject({
+        errorCode: 'NO_ACTIVE_FEISHU_SCOPE',
+        error: expect.stringContaining('如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。'),
+      });
+      const ordinary = (await h.call('send_text', { text: 'hello' })).payload;
+      expect(ordinary.error).not.toContain('interactive_card');
+      registered = false;
+      expect((await h.call('call_api', args)).payload).toEqual(ordinary);
+    } finally { await h.close(); }
+  });
+  it('background reply sends only files and requires a confirmed receipt', async () => {
+    const sendFile = vi.fn(async (): Promise<{ ok: boolean; messageId?: string }> => ({ ok: true, messageId: 'om_background' }));
+    let active = true;
+    const h = await harness(() => null, () => active ? { sendFile } : null);
+    try {
+      expect((await h.call('send_file', { path: '/report.md' })).payload).toEqual({ ok: true, messageId: 'om_background' });
+      expect((await h.call('send_text', { text: 'no' })).payload.errorCode).toBe('NO_ACTIVE_FEISHU_SCOPE');
+      expect((await h.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/other' })).payload.errorCode).toBe('NO_ACTIVE_FEISHU_SCOPE');
+      sendFile.mockResolvedValueOnce({ ok: true });
+      expect((await h.call('send_file', { path: '/report.md' })).payload.errorCode).toBe('DELIVERY_UNKNOWN');
+      active = false;
+      expect((await h.call('send_file', { path: '/report.md' })).payload.errorCode).toBe('NO_ACTIVE_FEISHU_SCOPE');
+    } finally { await h.close(); }
+  });
   it('未注入作用域读取器时 server 形态不变(只有 list_tools / call_tool)', async () => {
     const h = await harness();
     expect((await h.client.listTools()).tools.map((t) => t.name).sort()).toEqual(['call_tool', 'list_tools']);
@@ -117,7 +144,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await h.close();
   });
 
-  it('指定别的 message_id 时先确认它在本 chat; 群轮次(即使主人)不能碰别的群, 主人私聊可以', async () => {
+  it('指定别的 message_id 时先确认它在本 chat; 群轮次(即使用户)不能碰别的群, 本人私聊可以', async () => {
     const im = fakeTransport();
     const group = await harness(() => scopeOf(im));
     const denied = await group.call('set_reaction', { emoji_type: 'THUMBSUP', message_id: 'om_elsewhere' });
@@ -126,7 +153,6 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     expect(im.reactToMessage).not.toHaveBeenCalled();
     const same = await group.call('set_reaction', { emoji_type: 'THUMBSUP', message_id: 'om_same' });
     expect(same.payload).toEqual({ ok: true, messageId: 'om_same', reactionId: 'rx_1' });
-    // 缺省落在触发消息上。
     expect((await group.call('set_reaction', { emoji_type: 'DONE' })).payload).toMatchObject({ messageId: 'om_trigger' });
     await group.close();
 
@@ -135,7 +161,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await dm.close();
   });
 
-  it('置顶 / 取消置顶 / 撤回需要主人触发; 成员触发 PERMISSION_DENIED', async () => {
+  it('置顶 / 取消置顶 / 撤回需要用户触发; 成员触发 PERMISSION_DENIED', async () => {
     const im = fakeTransport();
     const guest = await harness(() => scopeOf(im, { requesterIsOwner: false }));
     for (const [name, args] of [
@@ -147,7 +173,6 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
       expect(r.payload.errorCode).toBe('PERMISSION_DENIED');
     }
     expect(im.pinMessage).not.toHaveBeenCalled();
-    // 成员仍可发消息 / 表情 / 读信息。
     expect((await guest.call('send_text', { text: 'ok' })).payload.ok).toBe(true);
     expect((await guest.call('get_chat', { include_members: true })).payload).toMatchObject({
       ok: true, chatId: 'oc_here', requesterIsOwner: false, chat: { name: '产品群' }, members: { memberTotal: 1 },
@@ -167,7 +192,6 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     expect((await guest.call('call_api', { method: 'DELETE', path: '/open-apis/im/v1/chats/oc_here/members' })).payload.errorCode).toBe('PERMISSION_DENIED');
     expect((await guest.call('call_api', { method: 'GET', path: 'im/v1/chats/oc_here' })).payload.errorCode).toBe('INVALID_PATH');
     expect((await guest.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/oc_here' })).payload.ok).toBe(true);
-    // 发消息: receive_id 自动钉到当前 chat。
     const sent = await guest.call('call_api', {
       method: 'POST', path: '/open-apis/im/v1/messages', data: { msg_type: 'text', content: '{"text":"hi"}' },
     });
@@ -181,7 +205,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await guest.close();
   });
 
-  it('call_api: 群轮次里主人也不能把目标指到别的 chat / 别人私聊; 主人私聊轮次放开', async () => {
+  it('call_api: 群轮次里用户也不能把目标指到别的 chat / 别人私聊; 本人私聊轮次放开', async () => {
     const im = fakeTransport();
     const group = await harness(() => scopeOf(im));
     expect((await group.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/oc_other' })).payload.errorCode).toBe('PERMISSION_DENIED');
@@ -189,7 +213,6 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
       method: 'POST', path: '/open-apis/im/v1/messages', params: { receive_id_type: 'open_id' }, data: { receive_id: 'ou_x', msg_type: 'text', content: '{}' },
     })).payload.errorCode).toBe('PERMISSION_DENIED');
     expect((await group.call('call_api', { method: 'GET', path: '/open-apis/im/v1/messages', params: { container_id_type: 'chat', chat_id: 'oc_other' } })).payload.errorCode).toBe('PERMISSION_DENIED');
-    // 带 message_id 的路径按归属校验。
     expect((await group.call('call_api', { method: 'PATCH', path: '/open-apis/im/v1/messages/om_elsewhere', data: { content: '{}' } })).payload.errorCode).toBe('PERMISSION_DENIED');
     expect((await group.call('call_api', { method: 'PATCH', path: '/open-apis/im/v1/messages/om_trigger/urgent_app', data: { user_id_list: [] } })).payload.ok).toBe(true);
     await group.close();
@@ -199,9 +222,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await dm.close();
   });
 
-  // 回归(PR #6289 review): 消息列表接口按 container_id 选对话, 之前只钉 chat_id, 群成员触发的
-  // 轮次能借 `GET messages?container_id=<别的群>` 读别的群历史。
-  it('call_api: container_id / container_id_type 也钉在当前 chat; 主人私聊轮次不受限', async () => {
+  it('call_api: container_id / container_id_type 也钉在当前 chat; 本人私聊轮次不受限', async () => {
     const im = fakeTransport();
     const guest = await harness(() => scopeOf(im, { requesterIsOwner: false }));
     for (const params of [
@@ -233,9 +254,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await dm.close();
   });
 
-  // 回归(PR #6289 review): send_file 之前把任意本机路径交给 transport, 群成员可借 bot 把
-  // ~/.ssh 之类的文件发进群; 现与 Telegram send_media 一致, 非主人只能发工作目录内(按 realpath)的文件。
-  it('send_file: 非主人只能发工作目录内的真实文件(symlink 越界也拦); 主人不受限', async () => {
+  it('send_file: 非本人只能发工作目录内的真实文件(symlink 越界也拦); 用户不受限', async () => {
     const root = mkdtempSync(join(tmpdir(), 'feishu-lane-'));
     try {
       const workingDir = join(root, 'work');
@@ -247,7 +266,6 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
       writeFileSync(inside, 'ok');
       writeFileSync(outside, 'secret');
       const linkDir = join(workingDir, 'outside-link');
-      // Resolve a real file through a directory link; Windows junctions need no symlink privilege.
       symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
 
       const im = fakeTransport();
@@ -261,7 +279,6 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
       expect(im.sendFile).toHaveBeenLastCalledWith('g/oc_here', realpathSync.native(inside), undefined);
       await guest.close();
 
-      // 没有工作目录的非主人轮次一律拒绝。
       const noDir = await harness(() => scopeOf(im, { requesterIsOwner: false }));
       expect((await noDir.call('send_file', { path: inside })).payload.errorCode).toBe('PERMISSION_DENIED');
       await noDir.close();
@@ -273,6 +290,23 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('lists Open API permission subjects without preselecting an ambiguous combination', async () => {
+    const refusal = Object.assign(new FakeFeishuApiError(99991672, 403, 'https://untrusted.example'), {
+      missingPermissions: ['im:message.group_msg', 'im:message:readonly'],
+      permissionApp: { service: 'lark', appId: 'cli_0123456789abcdef' },
+    });
+    const im = fakeTransport({ callApi: vi.fn().mockRejectedValue(refusal) });
+    const h = await harness(() => scopeOf(im));
+    try {
+      const api = await h.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/oc_here' });
+      expect(api.payload).toMatchObject({ code: 99991672, errorCode: 'FEISHU_API_ERROR' });
+      expect(api.payload.msg).toContain('[权限管理](https://open.larksuite.com/app/cli_0123456789abcdef/auth)');
+      expect(api.payload.msg).toContain('im:message.group_msg、im:message:readonly');
+      expect(api.payload.msg).not.toContain('?q=');
+      expect(api.payload.msg).not.toContain('untrusted.example');
+    } finally { await h.close(); }
   });
 
   it('Open API 失败以业务码 + msg 回给模型; 其它异常不泄内部细节', async () => {

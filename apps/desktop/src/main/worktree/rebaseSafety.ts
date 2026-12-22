@@ -3,7 +3,6 @@ import { lstat } from 'node:fs/promises';
 
 type GitRead = (...args: string[]) => Promise<string>;
 
-/** Refuse automatic history rewriting when it could drop merge-only edits or overwrite ignored files. */
 export async function isSafeAutomaticRebase(
   checkoutPath: string,
   localRef: string,
@@ -14,7 +13,6 @@ export async function isSafeAutomaticRebase(
     const base = (await git('merge-base', localRef, remoteRef)).trim();
     if (!base) return false;
     if ((await git('rev-list', '--min-parents=2', `${base}..${localRef}`)).trim()) return false;
-    // Only remote additions can collide with an ignored local path. Tree-only diff avoids blob reads.
     const added = (
       await git('diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', base, remoteRef)
     )

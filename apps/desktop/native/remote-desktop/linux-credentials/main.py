@@ -9,17 +9,15 @@ import signal
 import stat
 import sys
 
-# -I disables cwd, PYTHONPATH and user-site imports. Only these packaged sibling
-# modules are added; the profile directory is never a Python import location.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 def harden():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     libc = ctypes.CDLL(None)
-    if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+    if libc.prctl(4, 0, 0, 0, 0) != 0:
         raise RuntimeError()
-    if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
+    if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0:
         raise RuntimeError()
 
 

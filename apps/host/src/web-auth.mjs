@@ -1,8 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-/** Browser access is granted only after a local, bearer-authenticated pairing.
- * Codes are single-use; session cookies are unrelated to the profile API token.
- */
 export function createWebAuth({ now = Date.now } = {}) {
   const codes = new Map();
   const sessions = new Map();
@@ -49,7 +46,6 @@ export function createWebAuth({ now = Date.now } = {}) {
   };
 }
 
-/** An untrusted Host header must never turn loopback into a DNS-rebinding API. */
 export function isLoopbackRequest(request) {
   try {
     const host = new URL(`http://${request.headers.host}`);

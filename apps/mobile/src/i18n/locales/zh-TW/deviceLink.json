@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "電腦連線狀態",
+    "connecting": "正在連線",
+    "waiting": "正在等候可用的電腦",
+    "connected": "已連線到電腦",
+    "offline": "連線已中斷"
+  },
   "cachedHistory": {
     "title": "電腦未連線",
     "hint": "可查看已快取內容，更多內容需電腦上線後載入。"
@@ -95,6 +102,7 @@
     "linkNotOpen": "與遠端電腦的連線已中斷，正在重新連線。",
     "accountChanged": "Codex 帳號或工作區已變更，請重新整理配額後再次確認。",
     "offerExpired": "Codex 重設憑證已失效，請重新整理配額後再次確認。",
+    "taskBusyArchiveBlocked": "當前任務仍在執行或有背景工作未結束，請先停止後再歸檔。",
     "preconditionFailed": "操作條件已變更，請重新整理後再次確認。",
     "transient": "網路或遠端電腦暫時不可用，可以稍後重新同步。",
     "callFailed": "遠端呼叫沒有完成。請稍後重試。",

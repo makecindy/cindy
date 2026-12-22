@@ -1,4 +1,3 @@
-// Stereo float32 at the context's 48 kHz. Emit 20 ms at a time, without playback.
 class RecordingPcm extends AudioWorkletProcessor {
   buffer = new Float32Array(1920);
   at = 0;

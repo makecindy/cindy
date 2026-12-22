@@ -2,10 +2,6 @@ import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import { withScheduler } from './_shared.js';
 
-/**
- * schedule_list_event_sources: the plugin events an automation on this computer can choose.
- * Rules: docs/product-rules/plugin-event-triggers.md.
- */
 export function registerScheduleListEventSourcesTool(registry: SchedulerToolRegistry, deps: SchedulerMcpDeps): void {
   const list = deps.pluginEventSources;
   if (!list) return;

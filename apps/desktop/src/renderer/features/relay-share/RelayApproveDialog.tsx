@@ -1,8 +1,3 @@
-/**
- * 有人用分享链接申请加入中转时的审批弹窗,结构同供应商分享的审批:申请方、配对码核对、同意后会怎样。
- * 右上角 × 与 Esc = 稍后处理,申请留在中转那一行里(中转上 10 分钟内有效)。
- * 配对证明对不上这台电脑给出的链接时只能拒绝。
- */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Monitor, Smartphone, UserRound } from 'lucide-react';
@@ -32,7 +27,6 @@ export function RelayApproveDialog({
 }: {
   request: SelfHostedRelayPairRequestView;
   relayName: string;
-  /** 处理完或稍后处理:关闭并显示队列里的下一条。 */
   onClose: () => void;
   returnFocusTo?: HTMLElement | null;
 }) {
@@ -41,7 +35,6 @@ export function RelayApproveDialog({
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
   const device = request.deviceName;
   const requestedAt = request.requestedAt ? Date.parse(request.requestedAt) : NaN;
-  // 其他账号的申请:同意的是「让这个账号在中转上有自己的线路」,不是让设备加入你的设备。
   const account = request.accountName ?? null;
 
   const decide = async (approve: boolean) => {
@@ -52,7 +45,6 @@ export function RelayApproveDialog({
       const result = await api.command({ type: 'decide', requestId: request.requestId, approve });
       if (result.error) {
         toast.error(t(`settings.remoteControl.relay.errors.${result.error}`));
-        // 申请已不在(过期、被撤回或在别处处理了):不再停在这条上。
         if (!result.state.pendingRequests.some((item) => item.requestId === request.requestId)) onClose();
         else setBusy(null);
         return;

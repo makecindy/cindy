@@ -97,7 +97,6 @@ function resolveColor(theme: Theme, id: string): string {
   return alias ? resolveColor(theme, alias[1]) : value;
 }
 
-// The approved alpha is scoped to the track; theme aliases still resolve for older themes.
 describe.each([
   ['cindy-light', 'rgba(0, 0, 0, 0.06)', '#FDFDF8', '#F0F0EB'],
   ['cindy-dark', 'rgba(0, 0, 0, 0.25)', '#353535', '#3B3B3B'],
@@ -132,7 +131,7 @@ describe('Segmented edge cases', () => {
     fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' });
     expect(document.activeElement).toBe(tabs[2]);
     expect(change).toHaveBeenLastCalledWith('c');
-    expect(tabs[0].getAttribute('aria-selected')).toBe('true'); // controlled: caller has not accepted yet
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     fireEvent.click(tabs[1]);
     expect(change).toHaveBeenCalledTimes(1);
   });
@@ -187,8 +186,6 @@ describe('Segmented edge cases', () => {
   });
 });
 
-// Owner decision #8 (2026-11-23): four density presets drive the track and option heights;
-// a caller's explicit height still wins for the scenes not yet assigned to a preset.
 describe('Segmented density', () => {
   it.each([
     [{}, '32px', '28px'],

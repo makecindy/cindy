@@ -1,17 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * sessionRenameAiFill.test.ts
- * ---------------------------------------------------------------------------
- * 回归覆盖(AI 改名结果只填入编辑框、不直接生效):
- * - Magic 按钮生成成功 → 标题填入输入框(经 onValueChange),不调用 onCommit,
- *   且 generating 复位(spinner 消失,可再次生成);
- * - 填入后用户 Enter → 才以填入的标题提交;
- * - 填入后用户 Escape → onCancel,标题不生效;
- * - 生成期间编辑被终结(组件卸载)→ 迟到结果被 mountedRef 守卫丢弃。
- * - 侧栏 active 反相底色上,input 与 Magic 按钮统一使用 active foreground。
- */
-
 import { createElement, useState } from 'react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +27,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** 受控 value 的最小宿主:模拟调用方的 draft state。 */
 function Harness(props: { onCommit: (raw: string) => void; onCancel: () => void }) {
   const [value, setValue] = useState('旧标题');
   return createElement(SessionRenameInput, {
@@ -83,7 +70,6 @@ describe('SessionRenameInput AI rename fills edit state', () => {
     expect(input.classList.contains('border-[var(--focus-ring)]')).toBe(false);
     expect(input.classList.contains('ring-2')).toBe(false);
 
-    // Tab 到 Magic 后 Shift+Tab 回到 input：这是键盘聚焦，应出现蓝色软环。
     fireEvent.blur(input, { relatedTarget: button });
     fireEvent.focus(button);
     fireEvent.blur(button, { relatedTarget: input });
@@ -92,11 +78,9 @@ describe('SessionRenameInput AI rename fills edit state', () => {
     expect(input.classList.contains('ring-[var(--focus-ring-soft)]')).toBe(true);
     expect(onCommit).not.toHaveBeenCalled();
 
-    // 鼠标在输入框或 Magic 上继续操作时隐去蓝环，保留中性描边。
     fireEvent.pointerDown(button);
     expect(input.classList.contains('ring-2')).toBe(false);
 
-    // Magic 在胶囊输入框端头用正圆，与外轮廓同心（DESIGN.md §5），并补键盘 focus-visible 反馈。
     expect(button.classList.contains('rounded-full')).toBe(true);
     expect(button.classList.contains('rounded')).toBe(false);
     expect(button.classList.contains('focus-visible:ring-2')).toBe(true);
@@ -143,8 +127,6 @@ describe('SessionRenameInput AI rename fills edit state', () => {
     const input = container.querySelector('input')!;
     const button = container.querySelector('button')!;
 
-    // 指针在 input 按下后拖出，pointerup 不再落回 input；Tab 到 Magic 时的 blur
-    // 必须清掉该标记，Shift+Tab 回来仍应识别为键盘聚焦并显示蓝环。
     fireEvent.pointerDown(input);
     fireEvent.blur(input, { relatedTarget: button });
     fireEvent.focus(button);
@@ -161,7 +143,6 @@ describe('SessionRenameInput AI rename fills edit state', () => {
     const onCommit = vi.fn();
     const { input, container } = await renderAndGenerate(onCommit, () => {});
     expect(onCommit).not.toHaveBeenCalled();
-    // generating 已复位:spinner 消失(回到 Sparkles),用户可继续编辑或再次生成
     expect(container.querySelector('.animate-spin')).toBeNull();
 
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -216,9 +197,6 @@ describe('SessionRenameInput AI rename fills edit state', () => {
   });
 
   it('double-click inside the input does not bubble to the row double-click', async () => {
-    // 侧栏行的 onDoubleClick 是"进入改名"入口:dblclick 冒泡出去会
-    // setEditValue(displayTitle) 把 AI 刚填入的草稿打回旧值,且其
-    // preventDefault 会吃掉浏览器默认的双击选词(实测回归)。
     const rowDoubleClick = vi.fn();
     vi.mocked(regenerateSessionTitleFor).mockResolvedValue({ title: 'AI 标题' });
     const { container } = render(
@@ -255,10 +233,8 @@ describe('SessionRenameInput AI rename fills edit state', () => {
     }));
 
     fireEvent.click(container.querySelector('button')!);
-    // 生成未返回时用户终结编辑(Escape/提交)→ 调用方关闭编辑态、组件卸载
     unmount();
     resolveTitle({ title: 'AI 标题' });
-    // 让 handleAiRename 的 await 续体跑完
     await Promise.resolve();
     await Promise.resolve();
 

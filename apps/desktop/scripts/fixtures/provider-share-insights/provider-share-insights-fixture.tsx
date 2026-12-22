@@ -139,7 +139,6 @@ void mountPage({
         },
       ],
     };
-    // A second account in the owner's subscription pool, with a model-specific weekly window.
     const pooledAccount: ProviderShareQuotaAccount = {
       ...subscriptionAccount,
       windows: [
@@ -180,7 +179,7 @@ void mountPage({
           return visibility;
         case 'set-visibility':
           visibility = { ...visibility, ...cmd.visibility };
-          return visibility; // fixture memory only
+          return visibility;
         case 'insights':
           return {
             version: 1,

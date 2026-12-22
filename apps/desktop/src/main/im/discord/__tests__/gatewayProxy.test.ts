@@ -21,6 +21,14 @@ const { logLines, resolveProxy, secrets } = vi.hoisted(() => ({
   secrets: new Map<string, string>(),
 }));
 
+vi.mock('node:dns/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:dns/promises')>(),
+  lookup: async (hostname: string) => {
+    if (hostname !== 'discord.com') throw new Error('Unexpected DNS lookup in Discord fixture');
+    return [{ address: '93.184.216.34', family: 4 }];
+  },
+}));
+
 vi.mock('electron', async (importOriginal) => {
   const actual = await importOriginal<typeof import('electron')>();
   return {
@@ -29,8 +37,6 @@ vi.mock('electron', async (importOriginal) => {
   };
 });
 
-// Only the outbound dependency and Discord assemblies are under test. Keep
-// management, media, and database startup outside this network fixture.
 vi.mock('../../../host-settings/managementAuthorization', () => ({ openManagementAuthorization: vi.fn() }));
 vi.mock('../../../host-settings/managementCalls', () => ({ registerCloudImCall: vi.fn() }));
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
@@ -185,8 +191,6 @@ describe('Desktop Discord Gateway proxy (loopback integration)', () => {
     await new Promise<void>(resolve => gateway.close(() => resolve()));
   });
 
-  // #14000 follow-up: exercise both main-process assemblies with the real REST
-  // discovery and patched SDK, including a different authority in RESUME.
   it.each([
     ['personal', 'env'],
     ['companion', 'system'],
@@ -248,9 +252,6 @@ describe('Desktop Discord Gateway proxy (loopback integration)', () => {
     }
   });
 
-  // Production entry: the desktop personal Discord assembly's historical
-  // attachment downloader. Minimal failure input: a Discord CDN 302. The
-  // guarded fetch must reject it before the target is requested (unit tier).
   it('desktop Discord history attachments reject CDN redirects without a proxy', async () => {
     for (const key of proxyKeys) vi.stubEnv(key, undefined);
     resolveProxy.mockResolvedValue('DIRECT');

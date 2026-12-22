@@ -17,8 +17,6 @@ describe('model source projection after a process restart', () => {
       current.getActiveCatalog().providers.find(p => p.id === persisted.id)!.models.pi![0];
     expect(modelOf(catalog).discoveredSource?.providerId).toBe('Account A');
 
-    // Persisted DB bytes can survive after the credential store was changed but
-    // before its config transaction completed. A new Main has no proof of A.
     const diskSnapshot = JSON.parse(JSON.stringify(persisted)) as CustomProviderConfig;
     // reset-modules: simulate a fresh Main process with a new provenance epoch and catalog cache.
     vi.resetModules();

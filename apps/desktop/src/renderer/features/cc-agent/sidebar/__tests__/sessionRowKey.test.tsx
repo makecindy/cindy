@@ -46,7 +46,6 @@ describe('sidebar session row identity', () => {
     const { rerender } = render(renderRows([task('a'), local, task('b'), remote]));
     expect(rows()).toEqual(['local:a', 'local:task-1', 'local:b', 'pc-2:task-1']);
 
-    // 归档本机那条后列表重排：同 key 时 React 会漏删旧行，留下一条点不掉的残影。
     rerender(renderRows([task('b'), remote, task('a')]));
     expect(rows()).toEqual(['local:b', 'pc-2:task-1', 'local:a']);
   });

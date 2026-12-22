@@ -1,13 +1,7 @@
-/**
- * /harnesses: where a plugin publishes whether its declared task engines can run right now.
- *
- * Same shape as /models: free of Electron, called from the cindy-ghost:// handler. The body replaces
- * the stored list as a whole; an unchanged list writes nothing and notifies nobody, so a plugin can
- * publish every time it starts or its settings page opens. Only metadata is stored — never a command.
- */
 import {
   parseGhostHarnessAvailability,
   storedGhostHarnessAvailability,
+  type GhostHarnessAvailability,
   type GhostHarnessDecl,
 } from '@cindy/plugin-protocol';
 
@@ -23,10 +17,9 @@ export async function handleGhostHarnessesRequest(args: {
   method: string;
   readBodyText: () => Promise<string>;
   isCurrent: () => boolean;
-  /** Null when the plugin is not installed; undefined when the manifest declares no harnesses. */
   declared: () => readonly GhostHarnessDecl[] | undefined | null;
   store: GhostHarnessesEndpointStore;
-  onChanged: () => void;
+  onChanged: (previous: readonly GhostHarnessAvailability[], current: readonly GhostHarnessAvailability[]) => void;
 }): Promise<{ status: number; body?: string }> {
   const { ghostId, method, store } = args;
   if (!args.isCurrent()) return { status: 403 };
@@ -35,10 +28,7 @@ export async function handleGhostHarnessesRequest(args: {
   if (method !== 'GET' && method !== 'PUT') return { status: 405 };
   if (!declared?.length) return json(403, { error: 'Declare "harnesses" in ghost.json before publishing availability' });
   const ids = declared.map((harness) => harness.id);
-  // Stored data is re-validated on read: an entry for an engine the current manifest no longer
-  // declares (or a damaged file) is not returned as if it were still published.
-  const current = storedGhostHarnessAvailability(store.read(ghostId), ids);
-  if (method === 'GET') return json(200, { harnesses: current });
+  if (method === 'GET') return json(200, { harnesses: storedGhostHarnessAvailability(store.read(ghostId), ids) });
   let raw: unknown;
   try {
     raw = JSON.parse(await args.readBodyText());
@@ -48,9 +38,10 @@ export async function handleGhostHarnessesRequest(args: {
   if (!args.isCurrent()) return { status: 403 };
   const parsed = parseGhostHarnessAvailability(raw, ids);
   if (!parsed.ok) return json(400, { error: parsed.reason });
+  const current = storedGhostHarnessAvailability(store.read(ghostId), ids);
   if (JSON.stringify(current) !== JSON.stringify(parsed.harnesses)) {
     store.write(ghostId, { harnesses: parsed.harnesses });
-    args.onChanged();
+    args.onChanged(current, parsed.harnesses);
   }
   return json(200, { harnesses: parsed.harnesses });
 }
