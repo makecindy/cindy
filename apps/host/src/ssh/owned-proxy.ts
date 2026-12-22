@@ -5,14 +5,17 @@ import {
   stopProxyCodexDaemon, writeRemoteMarker,
 } from '../../../desktop/src/main/remote-ssh/agentProxyMarkerCore.js';
 import { managedSshTransport } from './managed-transport.js';
+import type { createCodexRestarts } from './codex-restarts.js';
 
+type TargetCheck = (() => void) & { identity: string };
 type ProxyPref = SshHostAgentProxyPref | undefined | null;
 export type CodexDaemonRestart = { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed' };
 
 export function createOwnedProxy(ports: {
   pref(id: string): ProxyPref;
-  live(id: string): boolean;
-  capture(host: RemoteHost): Promise<() => void>;
+  live(id: string, login?: boolean): boolean;
+  capture(host: RemoteHost): Promise<TargetCheck>;
+  login: ReturnType<typeof createCodexRestarts>;
   changed(host: RemoteHost): void;
   retirement: AbortSignal;
 }) {
@@ -25,7 +28,14 @@ export function createOwnedProxy(ports: {
   const resumable = new Map<string, { host: RemoteHost; key: string }>();
   const pending = new Map<string, { host: RemoteHost; restart: boolean }>();
   const liveTurnStarted = new Error('SSH proxy change deferred for a live turn');
-  const restarts = new Map<string, { host: RemoteHost; run: Promise<CodexDaemonRestart> }>();
+  const waiting = new Set<string>();
+  function setWaiting(host: RemoteHost, value: boolean) {
+    if (waiting.has(host.id) === value) return;
+    if (value) waiting.add(host.id);
+    else waiting.delete(host.id);
+    ports.changed(host);
+  }
+  const restarts = new Map<string, { host: RemoteHost; version: string; run: Promise<CodexDaemonRestart> }>();
   function serialize<T>(id: string, work: () => Promise<T>) {
     const next = (queued.get(id) ?? Promise.resolve()).then(work);
     const done = next.then(() => {}, () => {});
@@ -129,13 +139,23 @@ export function createOwnedProxy(ports: {
     const io = managedSshTransport(host, check, signal);
     const pref = ports.pref(host.id);
     const desired = pref?.enabled ? buildAgentProxyMarkerContent(resolveAgentProxyUrl(pref)) : null;
+    check();
+    const record = ports.login.read(host.id);
+    if (record) pendingFor(host);
     const original = await readRemoteMarker(io);
     check();
     const markerChanged = original !== (desired?.trim() ?? null);
     const existing = pending.get(host.id);
-    const needsRestart = markerChanged || (existing?.host === host && existing.restart);
+    const login = record ? await ports.login.verify(host, record, io, await ports.capture(host)) : null;
+    check();
+    if (record && !login) ports.login.clear(host.id, record, check);
+    if (!login) setWaiting(host, false);
+    const needsRestart = !!login || markerChanged || (existing?.host === host && existing.restart);
     const { changes, key } = forwardPlan(host, pref);
-    if ((needsRestart || changes) && ports.live(host.id)) return deferForLiveTurn(host);
+    if ((needsRestart || changes) && ports.live(host.id, !!login)) {
+      if (login) setWaiting(host, true);
+      return deferForLiveTurn(host);
+    }
     const entry = needsRestart || changes ? pendingFor(host) : existing;
     if (needsRestart && entry) {
       const wasUnconfirmed = entry.restart;
@@ -144,10 +164,11 @@ export function createOwnedProxy(ports: {
         await writeRemoteMarker(io, original);
         entry.restart = wasUnconfirmed;
       };
-      entry.restart = true;
+      entry.restart = markerChanged || wasUnconfirmed;
       const beforeStop = () => {
         check();
-        if (ports.live(host.id)) throw liveTurnStarted;
+        login?.();
+        if (ports.live(host.id, !!login)) throw liveTurnStarted;
         if (JSON.stringify(ports.pref(host.id)) !== key) throw new Error('SSH proxy configuration changed');
       };
       let stopped;
@@ -156,6 +177,7 @@ export function createOwnedProxy(ports: {
         beforeStop();
         stopped = await stopProxyCodexDaemon(managedSshTransport(host, check, signal, beforeStop));
       } catch (error) {
+        if (login) setWaiting(host, true);
         await restore().catch(() => {});
         if (error === liveTurnStarted) {
           check();
@@ -163,11 +185,16 @@ export function createOwnedProxy(ports: {
         }
         throw error;
       }
-      if (stopped.exitCode !== 0) {
+      if (stopped.exitCode !== 0 || stopped.signal) {
+        if (login) setWaiting(host, true);
         await restore();
         return { markerChanged: true, daemonRestarted: false };
       }
       entry.restart = false;
+      if (record && login) {
+        ports.login.clear(host.id, record, check);
+        setWaiting(host, false);
+      }
     }
     const { deferred } = await ready(host, check, pref);
     check();
@@ -175,24 +202,31 @@ export function createOwnedProxy(ports: {
     if (entry?.host === host) pending.delete(host.id);
     return { markerChanged, daemonRestarted: needsRestart };
   }
-  function restartCodex(host: RemoteHost, check: () => void, signal?: AbortSignal): Promise<CodexDaemonRestart> {
+  function restartCodex(host: RemoteHost, check: TargetCheck, version: string, signal: AbortSignal, admit: () => void): Promise<CodexDaemonRestart> {
     const queuedRestart = restarts.get(host.id);
-    if (queuedRestart?.host === host) return queuedRestart.run;
+    if (queuedRestart?.host === host && queuedRestart.version === version) return queuedRestart.run;
     const run = serialize(host.id, async (): Promise<CodexDaemonRestart> => {
       if (restarts.get(host.id)?.run === run) restarts.delete(host.id);
-      pendingFor(host).restart = true;
-      if (ports.live(host.id)) return { ok: true, deferred: true };
+      admit();
+      ports.login.save(host, check.identity, version, check);
+      pendingFor(host);
+      if (ports.live(host.id, true)) {
+        setWaiting(host, true);
+        return { ok: true, deferred: true };
+      }
       const result = await reconcile(host, check, signal);
       if ('deferredForLiveTurn' in result && result.deferredForLiveTurn) return { ok: true, deferred: true };
       return result.daemonRestarted ? { ok: true } : { ok: false, reason: 'pkill_failed' };
     });
-    restarts.set(host.id, { host, run });
+    restarts.set(host.id, { host, version, run });
     return run;
   }
   return {
+    waiting: (id: string) => waiting.has(id),
     state: (id: string) => states.get(id) ?? null,
     restartCodex,
     invalidate: (id: string) => serialize(id, async () => {
+      waiting.delete(id);
       pending.delete(id);
       await clearForward(id);
     }),

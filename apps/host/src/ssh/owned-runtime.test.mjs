@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -13,6 +13,7 @@ import { createOwnedSshRuntime } from './owned-runtime.ts';
 async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, writeMarker = () => 0, beforeStop = () => {}, stopGate } = {}) {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'owned-ssh-proxy-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
+  const identity = { account: 'account-a', fingerprint: 'fixture', version: 'a'.repeat(64), available: true };
   const config = { id: 'fixture', hostname: 'fixture.invalid' };
   const agentProxy = { enabled: true, mode: 'tunnel', localHost: '127.0.0.1', localPort: 7890, remotePort: 17893 };
   const writePrefs = proxy => writeFile(sshHostPrefsPath(profileDir), JSON.stringify({ [config.id]: { agentProxy: proxy } }));
@@ -33,13 +34,14 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
     snapshot: () => ({ config, status }),
     async captureReadyHostKey() {
       const captured = epoch;
-      return { fingerprint: 'fixture', assertCurrent() {
+      return { fingerprint: identity.fingerprint, assertCurrent() {
         if (epoch !== captured || status !== 'ready') throw new Error('SSH connection changed');
       } };
     },
     async exec(_command, options) {
       if (options.label === 'kill-codex-daemon') { beforeStop(); await stopGate?.(); }
       options.beforeDispatch?.();
+      if (options.label === 'codex-login-version') return { stdout: identity.version, exitCode: 0 };
       let exitCode = 0;
       if (options.label === 'write-agent-proxy-marker') {
         markerWrites.push(options.input.trim());
@@ -58,23 +60,42 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
   };
   const pool = {
     get: () => host,
+    ownerId: () => identity.account,
     assertReplyIdentity: assertCurrent,
     captureAdmission: () => assertCurrent,
     captureActionTarget: async () => assertCurrent,
-    directory: { list: () => [host.snapshot()], onStatus(listener) { onStatus = listener; return () => {}; } },
+    directory: {
+      list: () => [host.snapshot()],
+      onStatus(listener) { onStatus = listener; return () => {}; },
+      async hydrate(configs) { assert.deepEqual(configs, []); },
+    },
   };
   const session = { id: 'live-session', remoteHostId: config.id, isTurnRunning: live };
-  const runtime = createOwnedSshRuntime(pool, {
+  const start = () => createOwnedSshRuntime(pool, {
     profileDir, homeDir: profileDir, controlDisabled: () => false,
-    maker: () => ({ listActiveSessions: () => [session] }), busy: () => false,
+    maker: () => identity.available ? { listActiveSessions: () => [session] } : undefined, busy: () => false,
     publish(channel, payload) { if (channel === 'maker:remote-ssh:status-changed') statuses.push(payload); },
     logger: { warn() {} },
   }, { profile: realpathSync.native(profileDir), assertCurrent }, new AbortController().signal);
+  let runtime = start();
   t.after(() => runtime.close());
   return {
     agentProxy, trace, admissions, statuses, markerWrites, writePrefs,
-    afterTurnSettled: runtime.afterTurnSettled,
-    restartCodex: () => runtime.restartCodex(host),
+    identity, config, profileDir,
+    reload: () => runtime.reload(),
+    afterTurnSettled: () => runtime.afterTurnSettled(),
+    restartCodex: () => runtime.restartCodex(host, identity.version),
+    async interrupt(reason) {
+      status = reason;
+      onStatus(host.snapshot());
+      epoch++;
+      await setImmediate();
+    },
+    async restartHost() {
+      await runtime.close();
+      runtime = start();
+      await setImmediate();
+    },
     async connect() {
       status = 'ready';
       onStatus(host.snapshot());
@@ -262,7 +283,7 @@ test('owned SSH proxy does not rebuild a live forward from env or installer whil
     },
   };
   const proxy = createOwnedProxy({
-    pref: () => pref, live: () => live, capture: async () => check, changed() {}, retirement: new AbortController().signal,
+    login: { read: () => null }, pref: () => pref, live: () => live, capture: async () => check, changed() {}, retirement: new AbortController().signal,
   });
   t.after(() => proxy.close());
   await proxy.reconcile(host, check);
@@ -363,4 +384,144 @@ test('Codex login sync reports a failed daemon stop and retries it after the nex
   assert.equal(stops, 2);
   await fixture.afterTurnSettled();
   assert.equal(stops, 2);
+});
+
+for (const reason of ['failed', 'disconnected', 'Host restart']) {
+  test('Codex login restart survives ' + reason + ' and repeated ready events', async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    let live = false;
+    let stops = 0;
+    const f = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+    await f.connect();
+    live = true;
+    assert.deepEqual(await f.restartCodex(), { ok: true, deferred: true });
+    if (reason === 'Host restart') await f.restartHost();
+    else await f.interrupt(reason);
+    t.mock.timers.tick(300_000);
+    await f.connect();
+    await f.afterTurnSettled();
+    assert.equal(stops, 0);
+    const waiting = f.statuses.at(-1).codexRestartPending;
+    live = false;
+    await Promise.all([f.connect(), f.connect(), f.afterTurnSettled()]);
+    assert.equal(stops, 1);
+    assert.equal(waiting, true);
+    assert.ok(!f.statuses.at(-1).codexRestartPending);
+    await f.restartHost();
+    await f.afterTurnSettled();
+    assert.equal(stops, 1);
+  });
+}
+
+test('failed Codex stop remains retryable across Host restarts', async t => {
+  let attempts = 0;
+  const f = await ownedProxyFixture(t, { stopDaemon: () => ++attempts === 1 ? 3 : 0 });
+  await f.connect();
+  assert.equal((await f.restartCodex()).ok, false);
+  await f.restartHost();
+  await f.afterTurnSettled();
+  await f.connect();
+  assert.equal(attempts, 2);
+});
+
+for (const field of ['account', 'fingerprint', 'hostname', 'version']) {
+  test('a changed ' + field + ' cannot replay a deferred Codex restart', async t => {
+    let live = true;
+    let stops = 0;
+    const f = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+    await f.connect();
+    await f.restartCodex();
+    if (field === 'hostname') f.config.hostname = 'replacement.invalid';
+    else f.identity[field] = 'b'.repeat(64);
+    live = false;
+    await f.afterTurnSettled();
+    await f.restartHost();
+    assert.equal(stops, 0);
+    assert.ok(!f.statuses.at(-1).codexRestartPending);
+  });
+}
+
+test('only the latest login survives and no login or identity is stored in the restart record', async t => {
+  let live = true;
+  let stops = 0;
+  const f = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+  await f.connect();
+  await f.restartCodex();
+  f.identity.version = 'b'.repeat(64);
+  await f.restartCodex();
+  const dir = path.join(f.profileDir, 'ssh-codex-restarts');
+  const files = await readdir(dir);
+  assert.equal(files.length, 1);
+  const record = await readFile(path.join(dir, files[0]), 'utf8');
+  assert.match(record, /^[a-f0-9]{64}:[a-f0-9]{64}$/);
+  assert.ok(!record.includes(f.identity.version));
+  await f.interrupt('failed');
+  live = false;
+  await Promise.all([f.connect(), f.connect()]);
+  assert.equal(stops, 1);
+  assert.deepEqual(await readdir(dir), []);
+});
+
+test('replacing the local login invalidates the pending remote restart', async t => {
+  let live = true;
+  let stops = 0;
+  const f = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+  const dir = path.join(f.profileDir, 'codex-home');
+  await mkdir(dir);
+  const file = path.join(dir, 'auth.json');
+  await writeFile(file, 'initial fixture');
+  await f.connect();
+  await f.restartCodex();
+  await writeFile(file, 'replacement fixture');
+  live = false;
+  await f.afterTurnSettled();
+  assert.equal(stops, 0);
+  assert.ok(!f.statuses.at(-1).codexRestartPending);
+});
+
+test('a turn beginning at recovered Codex stop dispatch still prevents interruption', async t => {
+  let live = true;
+  let stops = 0;
+  let start = true;
+  const f = await ownedProxyFixture(t, {
+    live: () => live, stopDaemon() { stops++; },
+    beforeStop() { if (start) { live = true; start = false; } },
+  });
+  await f.connect();
+  await f.restartCodex();
+  await f.interrupt('disconnected');
+  live = false;
+  await f.connect();
+  assert.equal(stops, 0);
+  live = false;
+  await f.afterTurnSettled();
+  assert.equal(stops, 1);
+});
+
+test('Host startup waits until the running task state is available', async t => {
+  let stops = 0;
+  const f = await ownedProxyFixture(t, { stopDaemon() { stops++; } });
+  await f.connect();
+  f.identity.available = false;
+  assert.deepEqual(await f.restartCodex(), { ok: true, deferred: true });
+  await f.restartHost();
+  assert.equal(stops, 0);
+  f.identity.available = true;
+  await f.connect();
+  assert.equal(stops, 1);
+});
+
+test('directory reload discards a removed alias even if it later returns with the same key', async t => {
+  let live = true;
+  let stops = 0;
+  const f = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+  await f.connect();
+  await f.restartCodex();
+  await f.interrupt('disconnected');
+  const snapshot = await f.reload();
+  assert.equal(snapshot.diagnostic, null);
+  live = false;
+  await f.connect();
+  assert.equal(stops, 0);
+  assert.ok(!f.statuses.at(-1).codexRestartPending);
 });

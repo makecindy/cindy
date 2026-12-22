@@ -9,6 +9,7 @@ import { readSshDeviceAccessRecord, type SshDeviceTargetRecord } from '../../../
 import { remoteClaudeEnv } from '../../../desktop/src/main/remote-ssh/remoteClaudeEnvCore.js';
 import { captureSshActionTarget } from './explicit-action.js';
 import { createOwnedManagers, type ManagerLogger } from './owned-managers.js';
+import { createCodexRestarts, forgetCodexRestart } from './codex-restarts.js';
 import { createOwnedProxy } from './owned-proxy.js';
 import type { createHostSshPool } from './pool.js';
 
@@ -46,12 +47,17 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
     const identity = await captureSshActionTarget(pool, host);
     const validate = () => { check(); identity.assertTarget(); };
     validate();
-    return validate;
+    return Object.assign(validate, { identity: identity.identity });
   }
   let directoryTail = Promise.resolve();
   const proxy = createOwnedProxy({
+    login: createCodexRestarts(services.profileDir, services.homeDir, pool.ownerId),
     pref: id => readSshHostPrefsSnapshot(services.profileDir, services.logger).prefs[id]?.agentProxy,
-    live: id => (services.maker()?.listActiveSessions() ?? []).some(s => s.remoteHostId === id && (services.busy(s.id) || s.isTurnRunning())),
+    live(id, login) {
+      const maker = services.maker();
+      if (!maker) return !!login;
+      return maker.listActiveSessions().some(s => s.remoteHostId === id && (services.busy(s.id) || s.isTurnRunning()));
+    },
     capture: captureHost,
     retirement: signal,
     changed: host => publishStatus(host.snapshot()),
@@ -81,6 +87,7 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
       warn: (msg, ctx) => services.logger.warn(msg, ctx),
       async invalidate(id, check) {
         check();
+        forgetCodexRestart(services.profileDir, id);
         await proxy.invalidate(id);
         check();
         api.dismissPending(id, 'cc');
@@ -120,7 +127,9 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
   function publishStatus(snapshot: ReturnType<RemoteHost['snapshot']>) {
     try {
       current();
-      services.publish('maker:remote-ssh:status-changed', api.project(snapshot));
+      const row = api.project(snapshot);
+      services.publish('maker:remote-ssh:status-changed', proxy.waiting(snapshot.config.id)
+        ? { ...row, codexRestartPending: true } : row);
     } catch { return; }
   }
   const pending = new Set<Promise<void>>();
@@ -181,9 +190,10 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
       try { current(); } catch { return; }
       await proxy.retryDeferred();
     },
-    async restartCodex(host: RemoteHost) {
+    async restartCodex(host: RemoteHost, version: string, admit: () => void = current) {
       const check = await captureHost(host);
-      return proxy.restartCodex(host, check, signal);
+      admit();
+      return proxy.restartCodex(host, check, version, signal, admit);
     },
     withCaller<T>(check: () => void, action: () => T) { return callers.run(check, action); },
     list: api.list, reload: api.reload, listPending: api.listPending, dismissPending: api.dismissPending,

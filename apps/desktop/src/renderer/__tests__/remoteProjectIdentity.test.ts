@@ -199,6 +199,25 @@ describe('remoteSshHostsStore', () => {
     expect(remoteSshHostsStore.get()).toEqual([freshHost]);
   });
 
+  it('keeps a pending restart across list refresh only for the same connection and account', async () => {
+    let push!: (value: RemoteHostSnapshot) => void;
+    const remoteSsh = { onStatusChanged(fn: typeof push) { push = fn; } };
+    vi.stubGlobal('window', { electronAPI: { remoteSsh } });
+    vi.resetModules();
+    const { remoteSshHostsStore: store } = await import('@/lib/remoteSshHostsStore');
+    const { setDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');
+    const host = { ...sshHost('remote'), statusChangedAt: 42 };
+    push({ ...host, codexRestartPending: true });
+    expect(store.replace([host])[0]?.codexRestartPending).toBe(true);
+    expect(store.replace([{ ...host, statusChangedAt: 43 }])[0]?.codexRestartPending).toBeUndefined();
+    push({ ...host, codexRestartPending: true });
+    setDataOwnerGeneration('other');
+    expect(store.replace([host])[0]?.codexRestartPending).toBeUndefined();
+    push({ ...host, codexRestartPending: true });
+    push(host);
+    expect(store.replace([host])[0]?.codexRestartPending).toBeUndefined();
+  });
+
   it('removes a deleted host from the shared snapshot', () => {
     remoteSshHostsStore.replace([sshHost('keep'), sshHost('remove')]);
 

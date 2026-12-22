@@ -247,6 +247,11 @@ function HostRow({
         >
           {subtitle}
         </span>
+        {snap.codexRestartPending && (
+          <span className="text-12" style={{ color: 'var(--settings-integration-subtitle)' }}>
+            {t('settings.remote.toast.codexSyncDeferred')}
+          </span>
+        )}
         {!snap.config.managedByCindy && (
           <span className="text-11" style={{ color: 'var(--settings-integration-subtitle)' }}>
             {t(snap.config.managedAliasConflict
@@ -1058,11 +1063,11 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
   }, []);
 
   const applyListResult = useCallback((res: RemoteSshListResult) => {
-    latestSnapshotsRef.current = new Map(res.hosts.map((h) => [h.config.id, h]));
-    setHosts(res.hosts);
+    const hosts = remoteSshHostsStore.replace(res.hosts);
+    latestSnapshotsRef.current = new Map(hosts.map((h) => [h.config.id, h]));
+    setHosts(hosts);
     setConfigWarningCount(res.warningCount ?? 0);
     setConfigDiagnostic(res.diagnostic?.kind ?? null);
-    remoteSshHostsStore.replace(res.hosts);
   }, []);
 
   const refresh = useCallback(async () => {

@@ -16,6 +16,7 @@ import { readSshHostPrefsSnapshot } from '../../../../desktop/src/main/remote-ss
 import { requireObject, requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { checkSshDirectoryLocation, sshDirectoryPaths, SshDirectoryWriteUnavailableError,
   type withSshDirectoryWriteLease } from '../../ssh/directory-write-lease.js';
+import { forgetCodexRestart } from '../../ssh/codex-restarts.js';
 import { pathRevision, type createHostSshPool } from '../../ssh/pool.js';
 
 export interface SshSettingsPorts {
@@ -175,6 +176,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
         throw error;
       }
       locked.assertCurrent();
+      if (committedConfig) forgetCodexRestart(directory.profileDir, id);
       const current = committedConfig ? await captureDeviceHostConfig(files, id) : initial;
       const seen = current.host;
       if (!config ? !!seen : !seen || !matchesInput(seen, config) || (committedConfig && !seen.managedByCindy))

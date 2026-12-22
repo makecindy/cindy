@@ -248,6 +248,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     },
     captureAdmission: captureDialAdmission,
     assertReplyIdentity,
+    ownerId: () => { assertReplyIdentity(); return ports.owner().dataOwnerId; },
     async assertConfigured(config: HostConfig) {
       const check = captureDialAdmission();
       const current = await readTarget(config.id);

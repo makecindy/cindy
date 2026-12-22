@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { checkRemoteCodexAuth, pushRemoteCodexAuth, type RemoteHost } from '@cindy/maker-remote-ssh';
@@ -21,7 +22,7 @@ interface StatusPorts extends SessionRequestPorts {
   homeDir: string;
   accountInfo(): { homedir: string; cliAuthPath: string };
   pool(): ReturnType<typeof createHostSshPool> | null;
-  restart?(): ((host: RemoteHost) => Promise<CodexDaemonRestart>) | null;
+  restart?(): ((host: RemoteHost, version: string, admit: () => void) => Promise<CodexDaemonRestart>) | null;
 }
 
 export const SSH_CODEX_SYNC_CHANNEL = 'maker:remote-ssh:sync-codex-auth';
@@ -82,9 +83,13 @@ export function createSshCodexStatus(ports: StatusPorts) {
         path.basename(cliAuthPath) !== 'auth.json' || realpathSync.native(profile) !== lease.profile) unavailable();
     let completed = false;
     let publishing = false;
+    let version: string | undefined;
     const local = localStatus(path.join(lease.profile, 'codex-home', 'auth.json'), cliAuthPath, sync ? async (host, content) => {
       publishing = true;
-      try { await pushRemoteCodexAuth(host, content); } finally { publishing = false; }
+      try {
+        await pushRemoteCodexAuth(host, content);
+        version = createHash('sha256').update(content).digest('hex');
+      } finally { publishing = false; }
     } : undefined);
     const current = () => {
       signal.throwIfAborted();
@@ -132,7 +137,8 @@ export function createSshCodexStatus(ports: StatusPorts) {
           },
         }, check, { select: local.select, inspect: checkRemoteCodexAuth, restart: restart ? async (_connection, assertCurrent) => {
           assertCurrent();
-          const outcome = await restart(host);
+          if (!version) unavailable();
+          const outcome = await restart(host, version, assertCurrent);
           assertCurrent();
           return outcome;
         } : readOnly });

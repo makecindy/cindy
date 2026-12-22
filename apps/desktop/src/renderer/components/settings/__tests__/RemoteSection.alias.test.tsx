@@ -267,3 +267,19 @@ it('copies a device host\'s terminal command from its row, with the device card\
   await act(async () => {});
   expect(failed).toHaveBeenCalledWith('settings.remoteControl.sshAccess.copyFailed');
 });
+
+it('clears the Codex restart notice when the host reports completion', async () => {
+  let update!: (snap: RemoteHostSnapshot) => void;
+  const host = { ...legacyHost, status: 'ready' as const };
+  vi.stubGlobal('electronAPI', {
+    remoteSsh: {
+      list: async () => ({ hosts: [host] }),
+      onStatusChanged(fn: typeof update) { update = fn; return () => {}; },
+    },
+  });
+  await act(async () => { render(<RemoteSection />); });
+  act(() => update({ ...host, codexRestartPending: true }));
+  expect(screen.getByText('settings.remote.toast.codexSyncDeferred')).toBeTruthy();
+  act(() => update(host));
+  expect(screen.queryByText('settings.remote.toast.codexSyncDeferred')).toBeNull();
+});

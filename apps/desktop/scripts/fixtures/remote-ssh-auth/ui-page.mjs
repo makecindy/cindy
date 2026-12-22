@@ -47,6 +47,10 @@ export default {
       about: 'Agent signed but authentication did not complete; two identity files, underlying cause only on hover',
       data: scenario('agent-signed-not-accepted', 'agentSignedNotAccepted'),
     },
+    'codex-restart': {
+      about: '远端登录已同步，Host 等待任务结束后重启 Codex',
+      data: { host: { ...host, status: 'ready', codexRestartPending: true } },
+    },
     'not-loaded': {
       about: 'No pinned identity loaded in ssh-agent; local action hint',
       data: scenario('agent-not-loaded', 'agentNotLoaded'),
@@ -66,6 +70,11 @@ export default {
     await page.getByText('SSH example', { exact: true }).waitFor();
   },
   async check(page, ui) {
+    if (ui.data.host.codexRestartPending) {
+      await page.getByText(await ui.t('settings.remote.toast.codexSyncDeferred'), { exact: true }).waitFor();
+      await ui.capture('codex-restart');
+      return;
+    }
     const detail = ui.data.failed.authFailure;
     let expected = cause;
     let expectedTitle = cause;
