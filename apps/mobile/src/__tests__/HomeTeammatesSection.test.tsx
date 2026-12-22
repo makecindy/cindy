@@ -767,7 +767,7 @@ it('clears the partner done dot when the conversation is opened from outside the
   expect(cell().getAttribute('aria-label')).toContain('avatarStatus.done');
 
   const conversation = createRoot(document.createElement('div'));
-  const OpenedFromNotification = () => { usePartnerConversationVisit({ enabled: true, deviceId: 'host', botId: 'bot' }); return null; };
+  const OpenedFromNotification = () => { usePartnerConversationVisit({ enabled: true, userId: 'owner', deviceId: 'host', botId: 'bot' }); return null; };
   await act(async () => conversation.render(el(OpenedFromNotification)));
   expect(h.openTeammate).not.toHaveBeenCalled();
   expect(cell().getAttribute('aria-label')).not.toContain('avatarStatus.done');

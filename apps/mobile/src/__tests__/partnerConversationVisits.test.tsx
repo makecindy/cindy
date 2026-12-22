@@ -33,8 +33,8 @@ const summaryOf = (done: string[]) => ({
   awaitingCount: 0, errorCount: 0, unreadDoneCount: done.length, unreadDoneKeys: done,
 }) as any;
 
-function Conversation({ deviceId = 'mac' }: { deviceId?: string }) {
-  usePartnerConversationVisit({ enabled: true, deviceId, botId: 'helper' });
+function Conversation({ deviceId = 'mac', userId = USER }: { deviceId?: string; userId?: string }) {
+  usePartnerConversationVisit({ enabled: true, userId, deviceId, botId: 'helper' });
   return null;
 }
 function Home({ summary }: { summary: ReturnType<typeof summaryOf> }) {
@@ -47,7 +47,7 @@ function Home({ summary }: { summary: ReturnType<typeof summaryOf> }) {
 let home: Root; let chat: Root;
 const at = (ms: number) => vi.setSystemTime(ms);
 const showHome = (summary: ReturnType<typeof summaryOf>) => act(async () => home.render(el(Home, { summary })));
-const openChat = (deviceId?: string) => act(async () => chat.render(el(Conversation, { deviceId })));
+const openChat = (deviceId?: string, userId?: string) => act(async () => chat.render(el(Conversation, { deviceId, userId })));
 const leaveChat = () => act(async () => chat.render(null));
 const dotShown = (summary: ReturnType<typeof summaryOf>) => hasUnacknowledgedPartnerTaskDone(summary, {
   partnerKey: PARTNER_KEY, acknowledgements: getMobilePartnerTaskDoneAckMap(USER),
@@ -122,6 +122,17 @@ it('leaves the same partner on another computer alone', async () => {
   const finished = summaryOf([completionKey('report', 2_000)]);
   await showHome(finished);
   await openChat('other-mac');
+  expect(dotShown(finished)).toBe(true);
+});
+
+it('does not let a visit by another signed-in account clear this account\'s dot', async () => {
+  at(5_000);
+  await openChat('mac', 'previous-account');
+  at(6_000);
+  await leaveChat();
+
+  const finished = summaryOf([completionKey('report', 2_000)]);
+  await showHome(finished);
   expect(dotShown(finished)).toBe(true);
 });
 

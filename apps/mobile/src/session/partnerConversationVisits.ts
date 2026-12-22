@@ -12,8 +12,8 @@ const visits = new Map<string, PartnerConversationVisit>();
 const listeners = new Set<() => void>();
 let revision = 0;
 
-function visitKey(deviceId: string, botId: string): string {
-  return JSON.stringify([deviceId, botId]);
+function visitKey(userId: string, deviceId: string, botId: string): string {
+  return JSON.stringify([userId, deviceId, botId]);
 }
 
 function emit(): void {
@@ -42,13 +42,14 @@ function completionEndedAtMs(completionKey: string): number | null {
 
 export function usePartnerConversationVisit(input: {
   enabled: boolean;
+  userId: string;
   deviceId: string;
   botId: string;
 }): void {
-  const { enabled, deviceId, botId } = input;
+  const { enabled, userId, deviceId, botId } = input;
   useEffect(() => {
-    if (!enabled || !deviceId || !botId) return undefined;
-    const key = visitKey(deviceId, botId);
+    if (!enabled || !userId || !deviceId || !botId) return undefined;
+    const key = visitKey(userId, deviceId, botId);
     const visit = visits.get(key) ?? { activeCount: 0, seenThroughMs: 0 };
     visit.activeCount += 1;
     visits.set(key, visit);
@@ -58,7 +59,7 @@ export function usePartnerConversationVisit(input: {
       visit.seenThroughMs = Math.max(visit.seenThroughMs, Date.now());
       emit();
     };
-  }, [botId, deviceId, enabled]);
+  }, [botId, deviceId, enabled, userId]);
 }
 
 export function usePartnerConversationVisitAcknowledgements(input: {
@@ -73,7 +74,7 @@ export function usePartnerConversationVisitAcknowledgements(input: {
     if (!summaries) return;
     for (const row of rows) {
       if (row.item.ref.kind !== 'bot') continue;
-      const visit = visits.get(visitKey(row.host.deviceId, row.item.ref.id));
+      const visit = visits.get(visitKey(userId, row.host.deviceId, row.item.ref.id));
       const partnerKey = keyForRow(row);
       const summary = summaries.get(partnerKey);
       if (!visit || !summary) continue;
