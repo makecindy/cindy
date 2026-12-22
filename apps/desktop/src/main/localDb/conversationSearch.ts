@@ -33,6 +33,7 @@ import { botProfiles, botSessionLinks, messages, projectAliases, sessions, sessi
 import { prepareChatHistorySearch } from './chatHistorySearch.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
+  buildExplicitAllTokensMessagesFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   isSingleUnderscoreIdentifier,
@@ -243,6 +244,7 @@ export async function searchConversations(
     const seenMessageIds = new Set<string>();
     const explicitJoin = parsedQuery.all ? 'AND' : 'OR';
     const phraseMatch = buildExplicitMessagesFtsMatch(parsedQuery.terms, explicitJoin);
+    const allTokensMatch = buildExplicitAllTokensMessagesFtsMatch(parsedQuery.terms, explicitJoin);
     const fallbackMatch = buildExplicitFallbackMessagesFtsMatch(parsedQuery.terms, explicitJoin);
     const compareExplicitHits = (a: { createdAt: number; id: string }, b: { createdAt: number; id: string }) =>
       b.createdAt - a.createdAt || b.id.localeCompare(a.id);
@@ -292,11 +294,15 @@ export async function searchConversations(
       }
       return capped;
     };
-    const phraseCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
-    let poolCapped = phraseCapped;
-    if (!phraseCapped && fallbackMatch !== phraseMatch) {
-      const fallbackCapped = await scanExplicitMatches(fallbackMatch, EXPLICIT_CONTENT_MAX_PAGES);
-      poolCapped = phraseCapped || fallbackCapped;
+    let poolCapped = await scanExplicitMatches(phraseMatch, EXPLICIT_CONTENT_MAX_PAGES);
+    if (!poolCapped && phraseMatch !== null) {
+      const seenMatches = new Set<string>([phraseMatch]);
+      for (const nextMatch of [allTokensMatch, fallbackMatch]) {
+        if (!nextMatch || seenMatches.has(nextMatch)) continue;
+        seenMatches.add(nextMatch);
+        poolCapped = await scanExplicitMatches(nextMatch, EXPLICIT_CONTENT_MAX_PAGES);
+        if (poolCapped) break;
+      }
     }
     const hits = [...hitsBySession.values()]
       .flat()

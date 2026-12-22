@@ -519,6 +519,39 @@ describe('explicit task search', () => {
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
+  it('finds older structured JSON phrase hits before broad explicit fallback saturates on single-token noise', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'structured-old', 100, null);
+      insertSearchSession(db, 'noise', 5000, null);
+      add(
+        'old-json',
+        'structured-old',
+        JSON.stringify([{ type: 'text', text: 'login' }, { type: 'text', text: 'error' }]),
+        100,
+      );
+      for (let index = 0; index < 1005; index++) {
+        add(`login-fine-${index}`, 'noise', `login fine ${index}`, 1000 + index);
+      }
+
+      const matchAll = await searchConversations({ query: '+ "login error"' });
+      expect(matchAll.results.map((item) => item.session.id)).toEqual(['structured-old']);
+      expect(matchAll.poolCapped).toBe(true);
+
+      const quoted = await searchConversations({ query: '"login error"' });
+      expect(quoted.results.map((item) => item.session.id)).toEqual(['structured-old']);
+      expect(quoted.poolCapped).toBe(true);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
   it('skips vector noise for single underscore identifiers and promotes exact literal content matches', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);

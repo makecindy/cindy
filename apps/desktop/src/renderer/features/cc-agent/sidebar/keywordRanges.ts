@@ -5,8 +5,8 @@ export interface KeywordRange {
   end: number;
 }
 
-const KEYWORD_TOKEN_RE =
-  /(?:_+)?[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*(?:_+[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*)*(?:_+)?/gu;
+const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
+const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -22,9 +22,9 @@ function extractHighlightTokens(query: string): string[] {
     return [...new Set(parsed.terms.map((term) => term.text).filter((text) => text.length > 0))]
       .sort((a, b) => b.length - a.length);
   }
-  const baseTokens = [...new Set(query.match(KEYWORD_TOKEN_RE) ?? [])]
+  const baseTokens = [...new Set(query.match(KEYWORD_TOKEN_RUN_RE) ?? [])]
     .map((token) => token.trim())
-    .filter((token) => token.length > 0);
+    .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token));
   if (baseTokens.length === 0) return [];
   const trimmed = query.trim();
   const tokens = trimmed && !baseTokens.includes(trimmed)

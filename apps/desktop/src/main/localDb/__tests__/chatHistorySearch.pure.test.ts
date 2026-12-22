@@ -5,6 +5,7 @@ import {
   buildFtsMatch,
   buildMessagesFtsMatch,
   buildMessagesFtsPhrase,
+  buildExplicitAllTokensMessagesFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   extractMessagesFtsTokens,
@@ -180,6 +181,19 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
     ).toBe('"ios build manifest"* AND "hotfix"*');
     expect(buildExplicitMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
     expect(buildExplicitMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'AND')).toBe('"cache"*');
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }], 'AND')).toBe(
+      '"login" AND "error"',
+    );
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }], 'OR')).toBe(
+      '"login" AND "error"',
+    );
+    expect(
+      buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }, { text: 'disk full' }], 'OR'),
+    ).toBe('("login" AND "error") OR ("disk" AND "full")');
+    expect(
+      buildExplicitAllTokensMessagesFtsMatch([{ text: 'login error' }, { text: 'cache' }], 'AND'),
+    ).toBe('"login" AND "error" AND "cache"');
+    expect(buildExplicitAllTokensMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
     expect(buildExplicitFallbackMessagesFtsMatch([{ text: 'os_build_manifest' }], 'OR')).toBe(
       '"os" OR "build" OR "manifest"',
     );
@@ -189,10 +203,12 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
     expect(buildExplicitFallbackMessagesFtsMatch([{ text: '🔥' }, { text: 'cache' }], 'OR')).toBeNull();
   });
 
-  it('超长下划线标识符在完整子词边界截断且提取 SQL 安全字面量', () => {
+  it('超长下划线标识符在完整子词边界截断且纯下划线长串保持线性返回空', () => {
     const overlong = `foo_${'a'.repeat(253)}`;
     expect(extractMessagesFtsTokens(overlong)).toEqual(['foo']);
     expect(buildMessagesFtsMatch(overlong)).toBe('"foo"');
+    expect(extractMessagesFtsTokens('_'.repeat(40_000))).toEqual([]);
+    expect(extractMessagesFtsTokens(`${'_'.repeat(300)}a`)).toEqual([]);
     expect(extractSqlLowerLiteralUnderscoreTokens('IOS_Build_Manifest 中文_Tag Ü_Build')).toEqual([
       'ios_build_manifest',
       '中文_tag',

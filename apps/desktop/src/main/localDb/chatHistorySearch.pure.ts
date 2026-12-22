@@ -36,8 +36,8 @@ const FTS_TOKEN_CAP = 32;
 const FTS_TOKEN_CHAR_CAP = 256;
 const FTS_MATCH_CHAR_CAP = 2_048;
 const FTS_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*/gu;
-const COMPOUND_FTS_TOKEN_RE =
-  /(?:_+)?[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*(?:_+[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*)*(?:_+)?/gu;
+const COMPOUND_FTS_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
+const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 const TRAILING_PREFIX_CHAR_RE = /[\p{L}\p{N}]$/u;
 const TRAILING_HAN_CHAR_RE = /\p{Script=Han}$/u;
 
@@ -77,11 +77,12 @@ function extractRawFtsSubTokens(text: string): string[] {
 }
 
 export function extractMessagesFtsTokens(query: string): string[] {
-  const tokens = query.match(COMPOUND_FTS_TOKEN_RE);
+  const tokens = query.match(COMPOUND_FTS_RUN_RE);
   if (!tokens || tokens.length === 0) return [];
   const capped = tokens
+    .filter((token) => HAS_LETTER_OR_NUMBER_RE.test(token))
     .map(capCompoundTokenChars)
-    .filter((token) => token.length > 0);
+    .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token));
   return [...new Set(capped)].slice(0, FTS_TOKEN_CAP);
 }
 
@@ -231,6 +232,28 @@ export function buildExplicitMessagesFtsMatch(
   return joinQuotedTokens(phrases, join);
 }
 
+export function buildExplicitAllTokensMessagesFtsMatch(
+  terms: readonly { text: string }[],
+  join: 'AND' | 'OR',
+): string | null {
+  if (terms.length === 0) return null;
+  const termClauses: string[] = [];
+  for (const term of terms) {
+    const subTokens = [...new Set(extractRawFtsSubTokens(term.text))];
+    if (subTokens.length === 0) {
+      if (join === 'OR') return null;
+      continue;
+    }
+    const quoted = subTokens.map((token) => quoteFtsToken(cjkSeg(token) ?? token));
+    const wrap = join === 'OR' && terms.length > 1 && quoted.length > 1;
+    const clause = joinQuotedTokens(quoted, 'AND', wrap ? FTS_MATCH_CHAR_CAP - 2 : FTS_MATCH_CHAR_CAP);
+    if (!clause) continue;
+    termClauses.push(wrap ? `(${clause})` : clause);
+  }
+  if (termClauses.length === 0) return null;
+  return joinQuotedTokens(termClauses, join);
+}
+
 export function buildExplicitFallbackMessagesFtsMatch(
   terms: readonly { text: string }[],
   join: 'AND' | 'OR',
@@ -244,20 +267,25 @@ export function buildExplicitFallbackMessagesFtsMatch(
       continue;
     }
     const quoted = subTokens.map((token) => quoteFtsToken(cjkSeg(token) ?? token));
-    const clause = joinQuotedTokens(quoted, 'OR');
+    const wrap = join === 'AND' && quoted.length > 1;
+    const clause = joinQuotedTokens(quoted, 'OR', wrap ? FTS_MATCH_CHAR_CAP - 2 : FTS_MATCH_CHAR_CAP);
     if (!clause) continue;
-    termClauses.push(join === 'AND' && quoted.length > 1 ? `(${clause})` : clause);
+    termClauses.push(wrap ? `(${clause})` : clause);
   }
   if (termClauses.length === 0) return null;
   return joinQuotedTokens(termClauses, join);
 }
 
-function joinQuotedTokens(quoted: readonly string[], join: 'AND' | 'OR'): string | null {
+function joinQuotedTokens(
+  quoted: readonly string[],
+  join: 'AND' | 'OR',
+  maxChars: number = FTS_MATCH_CHAR_CAP,
+): string | null {
   const sep = ` ${join} `;
   let out = '';
   for (const part of quoted) {
     const next = out ? `${out}${sep}${part}` : part;
-    if (next.length > FTS_MATCH_CHAR_CAP) break;
+    if (next.length > maxChars) break;
     out = next;
   }
   return out.length > 0 ? out : null;

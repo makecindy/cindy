@@ -317,8 +317,8 @@ function preferredObjectText(obj: Record<string, unknown>): string {
     .join(' ');
 }
 
-const KEYWORD_TOKEN_RE =
-  /(?:_+)?[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*(?:_+[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*)*(?:_+)?/gu;
+const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
+const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -354,9 +354,9 @@ function primaryKeywordRange(text: string, query: string): { start: number; end:
     ].sort((a, b) => b.length - a.length);
     return findRangesForTokens(text, explicitTokens)[0] ?? null;
   }
-  const tokens = [...new Set(query.match(KEYWORD_TOKEN_RE) ?? [])]
+  const tokens = [...new Set(query.match(KEYWORD_TOKEN_RUN_RE) ?? [])]
     .map((token) => token.trim())
-    .filter((token) => token.length > 0)
+    .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token))
     .sort((a, b) => b.length - a.length);
   if (tokens.length === 0) return null;
   const trimmed = query.trim();
