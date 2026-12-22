@@ -154,6 +154,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const attempts = new Map<string, number>();
   const inFlight = new Set<string>();
   const requireProjection = new Set<string>();
+  const anchorReads = new Set<string>();
+  const anchorWakes = new Map<string, { timedOut: boolean }>();
   const id = (r: DurableOutboxRecord) =>
     JSON.stringify([r.deviceId, r.item.sessionId, r.item.clientId]);
   const current = (r: DurableOutboxRecord) =>
@@ -259,6 +261,25 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         return;
       }
       if (current(record)) await finish();
+    };
+    const recoverHistoryAnchor = async () => {
+      const key = id(record);
+      const canRead = () => current(record) && deps.canRun(record) && !deps.retainedInView?.(record);
+      if (!canRead()) return;
+      const observed = deps.observedHistory?.(record);
+      if (isDurableHistoryAnchor(observed)) return await finishHistory(false, observed);
+      const wakeState = anchorWakes.get(record.deviceId) ?? { timedOut: false };
+      if (observed || wakeState.timedOut || anchorReads.has(key)) return;
+      anchorWakes.set(record.deviceId, wakeState);
+      anchorReads.add(key);
+      const epoch = deps.connectionEpoch?.(record.deviceId);
+      const history = await readHistory(record).catch((error: unknown) => {
+        if (hasRemoteCode(error, 'INVOKE_TIMEOUT')) wakeState.timedOut = true;
+        return undefined;
+      });
+      if (history?.kind !== 'found' || !history.anchor || !canRead()
+        || deps.connectionEpoch?.(record.deviceId) !== epoch) return;
+      await finishHistory(false, history.anchor);
     };
     const holdForHistoryConfirmation = () => update({
       state: 'failed',
@@ -583,7 +604,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         await finishHistory(true);
         return;
       }
-      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) return;
+      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) {
+        if (!record.historyAnchor) await recoverHistoryAnchor();
+        return;
+      }
       if (!current(record)) return;
       const clearBoundaryAtSend = record.clearBoundaryMs;
       const firstAttempt = !resending && neverSent(record);
@@ -1061,6 +1085,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const MAX_IN_FLIGHT = 2;
   const historyOnly = (record: DurableOutboxRecord) => hasDurableOwnership(record)
     && !record.cancelRequested && !isDurableOutboxSettled(record);
+  const needsAnchor = (record: DurableOutboxRecord) => historyOnly(record)
+    && record.historyConfirmed === true && !record.retrySafe && !record.historyAnchor;
   let historyInFlight = false;
   async function run(): Promise<void> {
     if (stopped || !deps.isCurrent()) return;
@@ -1092,16 +1118,19 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if ((due.get(key) ?? 0) > Date.now() && (!manualRequest(record) || attempted.has(record))) continue;
         candidates.set(key, record);
       }
-      for (const entries of [attempts, due, requireProjection, rotation]) {
+      for (const entries of [attempts, due, requireProjection, rotation, anchorReads]) {
         for (const key of entries.keys()) {
           if (!liveKeys.has(key) && !inFlight.has(key)) entries.delete(key);
         }
       }
       const capacity = MAX_IN_FLIGHT - inFlight.size;
+      let waitingSends = [...candidates.values()].filter(record => !historyOnly(record)).length;
       for (const key of rotation) {
         if (work.length === capacity) break;
         const candidate = candidates.get(key);
         if (!candidate) continue;
+        if (!historyOnly(candidate)) waitingSends--;
+        else if (needsAnchor(candidate) && waitingSends >= capacity - work.length) continue;
         if (historyOnly(candidate)) {
           if (historyInFlight) continue;
           historyInFlight = true;
@@ -1142,11 +1171,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     wake(deviceId?: string) {
       if (!deviceId) {
         due.clear();
+        anchorReads.clear();
+        anchorWakes.clear();
         return;
       }
+      anchorWakes.delete(deviceId);
       const prefix = `[${JSON.stringify(deviceId)},`;
-      for (const key of due.keys()) {
-        if (key.startsWith(prefix)) due.delete(key);
+      for (const entries of [due, anchorReads]) {
+        for (const key of entries.keys()) {
+          if (key.startsWith(prefix)) entries.delete(key);
+        }
       }
     },
     run,
