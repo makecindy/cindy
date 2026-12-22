@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test, { type TestContext } from 'node:test';
 import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
@@ -90,6 +91,53 @@ test('a duplicate request with the same intent joins the pending owner, and a wi
   assert.deepEqual(await host.started, { source: 'control', intent: 'uninstall', handoff: false });
   if (pending.status === 'accepted') { pending.withdraw(); pending.start(); }
   assert.equal(host.owners.length, 1);
+});
+
+async function deliverThroughHandler(server: ReturnType<typeof createHostServer>, body: Record<string, unknown>, closeWhileReading: boolean) {
+  const response = Object.assign(new EventEmitter(), {
+    destroyed: false, closed: false, status: 0,
+    setHeader() {}, writeHead(status: number) { this.status = status; }, end() {},
+  });
+  const hangUp = () => { response.destroyed = response.closed = true; response.emit('close'); };
+  const request = Object.assign(new EventEmitter(), {
+    method: 'POST', url: '/control/stop',
+    headers: { host: '127.0.0.1:43210', authorization: 'Bearer ' + token },
+    socket: { localPort: 43210, remoteAddress: '127.0.0.1' },
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(JSON.stringify({ instanceId, ...body }));
+      if (closeWhileReading) hangUp();
+    },
+  });
+  await (server.listeners('request')[0] as (request: unknown, response: unknown) => Promise<void>)(request, response);
+  return { response, hangUp };
+}
+
+test('a stop whose reply closed while its body was read claims nothing, so later stops and signals keep their own intent', async t => {
+  const host = await receiver(t);
+  const early = await deliverThroughHandler(host.server, { reason: 'user' }, true);
+  assert.equal(early.response.status, 0);
+  assert.equal(host.hostStop.claimStop('upgrade').status, 'accepted');
+  assert.equal(host.owners.length, 0);
+
+  const signalled = await receiver(t);
+  await deliverThroughHandler(signalled.server, { reason: 'uninstall' }, true);
+  signalled.target.emit('SIGTERM');
+  assert.deepEqual(await signalled.started, { source: 'sigterm', intent: null, handoff: true });
+
+  const held = await receiver(t);
+  const pending = held.hostStop.claimStop('user');
+  await deliverThroughHandler(held.server, { reason: 'user' }, true);
+  await deliverThroughHandler(held.server, { upgrade: true }, true);
+  assert.equal(held.hostStop.claimStop('upgrade').status, 'conflict');
+  if (pending.status === 'accepted') pending.start();
+  assert.deepEqual(await held.started, { source: 'control', intent: 'user', handoff: false });
+
+  const delivered = await receiver(t);
+  const late = await deliverThroughHandler(delivered.server, { reason: 'user' }, false);
+  assert.equal(late.response.status, 202);
+  late.hangUp();
+  assert.equal(delivered.hostStop.claimStop('upgrade').status, 'accepted');
+  assert.equal(delivered.owners.length, 0);
 });
 
 test('an idle SIGTERM keeps its own handoff eligibility while SIGINT, ownership loss and internal stops never gain it', async t => {

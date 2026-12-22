@@ -685,6 +685,7 @@ export function createHostServer(input) {
         }
         const intent = readControlStopIntent(body);
         if (!intent.ok) { send(response, 400, { error: intent.error }); return; }
+        if (response.destroyed || response.closed) return;
         const claim = deps.claimStop(intent.intent);
         if (claim.status === 'conflict') { send(response, 409, { error: 'stop_intent_conflict' }); return; }
         if (claim.status === 'stopping') { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
