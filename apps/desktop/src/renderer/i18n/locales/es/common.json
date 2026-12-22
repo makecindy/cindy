@@ -1573,7 +1573,10 @@
       "detachToNewWindow": "Separar en ventana nueva",
       "dropToMergeSlot": "Suelta para unir aquí",
       "dragToMergeHint": "Suelta para unir {{display}} en la ventana de destino",
-      "dragChildToMergeHint": "Arrastra {{display}} a otra barra de pestañas para unir"
+      "dragChildToMergeHint": "Arrastra {{display}} a otra barra de pestañas para unir",
+      "switchInputSource": "Cambiar el método de entrada remoto",
+      "localIme": "Usar el método de entrada local",
+      "localImeHint": "De forma predeterminada se usa el método de entrada de la computadora remota. Activa esta opción si no tiene un método de entrada compatible."
     },
     "settingUnsupported": "Esta computadora aún no admite esta configuración",
     "privacyScreen": "Pantalla de privacidad durante la conexión",

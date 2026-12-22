@@ -1543,7 +1543,10 @@
       "detachToNewWindow": "別ウィンドウに分離",
       "dropToMergeSlot": "ドロップして統合",
       "dragToMergeHint": "離すと {{display}} を対象ウィンドウに統合します",
-      "dragChildToMergeHint": "{{display}} を他のタブバーにドラッグして統合"
+      "dragChildToMergeHint": "{{display}} を他のタブバーにドラッグして統合",
+      "switchInputSource": "リモートの入力ソースを切り替え",
+      "localIme": "ローカルの入力メソッドを使用",
+      "localImeHint": "既定ではリモートのコンピュータの入力メソッドを使用します。リモートに対応する入力メソッドがない場合にオンにしてください。"
     },
     "settingUnsupported": "このパソコンはまだこの設定に対応していません",
     "privacyScreen": "接続中にプライバシースクリーンを表示",

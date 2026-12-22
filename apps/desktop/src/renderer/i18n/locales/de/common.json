@@ -1555,7 +1555,10 @@
       "detachToNewWindow": "In neuem Fenster lösen",
       "dropToMergeSlot": "Zum Zusammenführen loslassen",
       "dragToMergeHint": "Loslassen, um {{display}} ins Zielfenster zu holen",
-      "dragChildToMergeHint": "{{display}} auf eine andere Tab-Leiste ziehen zum Zusammenführen"
+      "dragChildToMergeHint": "{{display}} auf eine andere Tab-Leiste ziehen zum Zusammenführen",
+      "switchInputSource": "Entfernte Eingabemethode wechseln",
+      "localIme": "Lokale Eingabemethode verwenden",
+      "localImeHint": "Standardmäßig wird die Eingabemethode des entfernten Computers verwendet. Aktiviere diese Option, wenn dort keine passende Eingabemethode installiert ist."
     },
     "settingUnsupported": "Dieser Computer unterstützt diese Einstellung noch nicht",
     "privacyScreen": "Sichtschutz während der Verbindung",

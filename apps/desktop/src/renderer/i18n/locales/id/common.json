@@ -1555,7 +1555,10 @@
       "detachToNewWindow": "Pisahkan ke jendela baru",
       "dropToMergeSlot": "Lepaskan untuk gabung di sini",
       "dragToMergeHint": "Lepaskan untuk menggabungkan {{display}} ke jendela tujuan",
-      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan"
+      "dragChildToMergeHint": "Seret {{display}} ke bilah tab lain untuk menggabungkan",
+      "switchInputSource": "Ganti metode input jarak jauh",
+      "localIme": "Gunakan metode input lokal",
+      "localImeHint": "Secara default menggunakan metode input komputer jarak jauh. Aktifkan jika komputer jarak jauh tidak memiliki metode input yang sesuai."
     },
     "settingUnsupported": "Komputer ini belum mendukung pengaturan ini",
     "privacyScreen": "Penutup layar saat terhubung",

@@ -1543,7 +1543,10 @@
       "detachToNewWindow": "分离到独立窗口",
       "dropToMergeSlot": "松手合并到此窗口",
       "dragToMergeHint": "松手将 {{display}} 合并到目标窗口",
-      "dragChildToMergeHint": "将 {{display}} 拖到其他窗口标签栏以合并"
+      "dragChildToMergeHint": "将 {{display}} 拖到其他窗口标签栏以合并",
+      "switchInputSource": "切换远端输入法",
+      "localIme": "使用本地输入法",
+      "localImeHint": "默认直接使用远端电脑的输入法。远端未安装对应输入法时可开启。"
     },
     "settingUnsupported": "当前电脑端暂不支持此设置",
     "privacyScreen": "连接时打开隐私屏",

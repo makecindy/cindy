@@ -1543,7 +1543,10 @@
       "detachToNewWindow": "分離到獨立視窗",
       "dropToMergeSlot": "放開以合併至此視窗",
       "dragToMergeHint": "放開以將 {{display}} 合併到目標視窗",
-      "dragChildToMergeHint": "將 {{display}} 拖到其他視窗分頁列以合併"
+      "dragChildToMergeHint": "將 {{display}} 拖到其他視窗分頁列以合併",
+      "switchInputSource": "切換遠端輸入法",
+      "localIme": "使用本機輸入法",
+      "localImeHint": "預設直接使用遠端電腦的輸入法。遠端未安裝對應輸入法時可開啟。"
     },
     "settingUnsupported": "目前電腦端尚不支援此設定",
     "privacyScreen": "連線時開啟隱私畫面",
