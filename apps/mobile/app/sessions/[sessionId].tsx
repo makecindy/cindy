@@ -1295,15 +1295,63 @@ function composerDraftScopeKey(sessionId: string, routeDraft: string | null): st
   return JSON.stringify([sessionId, routeDraft ?? '']);
 }
 
+function createTailContinuationAttempts() {
+  const requests = new Map<string, symbol>();
+  const listeners = new Set<() => void>();
+  const notify = () => { for (const listener of listeners) listener(); };
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    isPending: (scope: string) => requests.has(scope),
+    begin(scope: string) {
+      if (requests.has(scope)) return null;
+      const token = Symbol();
+      requests.set(scope, token);
+      notify();
+      return () => {
+        if (requests.get(scope) !== token) return;
+        requests.delete(scope);
+        notify();
+      };
+    },
+  };
+}
+
+type TailContinuationAttempts = ReturnType<typeof createTailContinuationAttempts>;
+
+function useTailContinuationScope(
+  attempts: TailContinuationAttempts,
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  deviceId: string,
+  sessionId: string,
+) {
+  const scope = JSON.stringify([owner.accountKey, owner.generation, deviceId, sessionId]);
+  const committedScope = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    committedScope.current = scope;
+    return () => { committedScope.current = null; };
+  }, [scope]);
+  const isCurrent = useCallback(() => committedScope.current === scope, [scope]);
+  const isPending = useCallback(() => attempts.isPending(scope), [attempts, scope]);
+  const busy = useSyncExternalStore(attempts.subscribe, isPending, isPending);
+  const begin = useCallback(() => attempts.begin(scope), [attempts, scope]);
+  return { begin, busy, isCurrent, isPending };
+}
+
 const MemoizedSessionScreenContent = memo(SessionScreenContent);
 
 export default function SessionScreen() {
+  const [tailContinuationAttempts] = useState(createTailContinuationAttempts);
   return (
-    <SessionTaskLayout>{(chrome) => <MemoizedSessionScreenContent {...chrome} />}</SessionTaskLayout>
+    <SessionTaskLayout>{(chrome) => <MemoizedSessionScreenContent {...chrome} tailContinuationAttempts={tailContinuationAttempts} />}</SessionTaskLayout>
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind, tailContinuationAttempts }: SessionTaskChrome & {
+  tailContinuationAttempts: TailContinuationAttempts;
+}) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const renderMessageScroll = useCallback(
@@ -9892,11 +9940,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ]);
 
   const [tailInterruptAcked, setTailInterruptAcked] = useState(false);
-  const [tailBannerBusy, setTailBannerBusy] = useState(false);
+  const tailContinuation = useTailContinuationScope(tailContinuationAttempts, outboxOwner, deviceId, sessionId);
+  const tailBannerBusy = tailContinuation.busy;
   const [retryHiddenTailClientId, setRetryHiddenTailClientId] = useState<string | null>(null);
   useEffect(() => {
     setTailInterruptAcked(false);
-    setTailBannerBusy(false);
     setRetryHiddenTailClientId(null);
   }, [sessionId]);
   const tailContinuationInFlight = useMemo(
@@ -9938,22 +9986,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     errorId: pluginEngineTask && status === 'online' && !isSharedTaskPeer(deviceId) && tailBannerState?.kind === 'error-tail'
       ? tailBannerState.clientId : undefined,
   });
-  const sendTailContinuation = useCallback(async (errorClientId: string | null, interrupted: boolean, freshSession?: RemoteSession) => {
+  const enqueueTailContinuation = useCallback(async (errorClientId: string | null, interrupted: boolean, freshSession?: RemoteSession) => {
     const sessionAtSend = freshSession ?? currentSession;
-    if (tailBannerBusy || !sessionId || isHistoryRecoveryPending()) return;
+    if (!sessionId || isHistoryRecoveryPending()) return;
     if (!sessionAtSend || sessionAtSend.cacheSeeded) {
       setError(t('session.screen.sessionNotSyncedRetry'));
       return;
     }
-    invalidateHistoryRecoveryNavigation();
-    const prompt = interrupted ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
-    setTailBannerBusy(true);
-    if (errorClientId) {
-      setRetryHiddenTailClientId(errorClientId);
-    } else {
-      setTailInterruptAcked(true);
-    }
     try {
+      invalidateHistoryRecoveryNavigation();
+      const prompt = interrupted ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
+      if (errorClientId) {
+        setRetryHiddenTailClientId(errorClientId);
+      } else {
+        setTailInterruptAcked(true);
+      }
       const queued = buildQueuedTextMessage(sessionAtSend, prompt);
       queued.createOpts = { ...queued.createOpts, planMode: false };
       const projectionEpochAtRequestStart =
@@ -9965,6 +10012,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         projectionEpochAtRequestStart,
       );
     } catch (err) {
+      if (!tailContinuation.isCurrent()) return;
       if (errorClientId) {
         setRetryHiddenTailClientId((current) =>
           current === errorClientId ? null : current,
@@ -9973,10 +10021,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setTailInterruptAcked(false);
       }
       setError(formatRemoteError(err));
-    } finally {
-      setTailBannerBusy(false);
     }
-  }, [currentSession, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, maker, sessionId, t, tailBannerBusy]);
+  }, [currentSession, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, maker, sessionId, t, tailContinuation.isCurrent]);
+  const sendTailContinuation = useCallback(async (errorClientId: string | null, interrupted: boolean) => {
+    if (!sessionId || isHistoryRecoveryPending()) return;
+    const finish = tailContinuation.begin();
+    if (!finish) return;
+    try {
+      await enqueueTailContinuation(errorClientId, interrupted);
+    } finally {
+      finish();
+    }
+  }, [enqueueTailContinuation, isHistoryRecoveryPending, sessionId, tailContinuation.begin]);
   const continueTailBanner = useCallback(async () => {
     const state = tailBannerState;
     if (!state) return;
@@ -9986,8 +10042,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
   }, [sendTailContinuation, tailBannerState]);
   const applyPluginGroupSwitch = useCallback(async () => {
-    if (!pluginGroupSwitchOffer || tailBannerBusy || tailBannerState?.kind !== 'error-tail' || isHistoryRecoveryPending()) return;
-    setTailBannerBusy(true);
+    if (!pluginGroupSwitchOffer || !sessionId
+      || tailBannerState?.kind !== 'error-tail' || isHistoryRecoveryPending()) return;
+    const finish = tailContinuation.begin();
+    if (!finish) return;
     try {
       if (!await acceptMobilePluginGroupSwitchOffer(invoke, deviceId, sessionId, pluginGroupSwitchOffer.memberKey)) {
         setError(t('session.providerGroupRebalance.pluginSwitchUnavailable'));
@@ -9998,13 +10056,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setError(t('session.providerGroupRebalance.pluginSwitchUnavailable'));
         return;
       }
-      await sendTailContinuation(tailBannerState.clientId, false, fresh);
+      await enqueueTailContinuation(tailBannerState.clientId, false, fresh);
     } catch (error) {
       setError(formatRemoteError(error));
     } finally {
-      setTailBannerBusy(false);
+      finish();
     }
-  }, [pluginGroupSwitchOffer, tailBannerBusy, tailBannerState, isHistoryRecoveryPending, invoke, deviceId, sessionId, maker, sendTailContinuation, t]);
+  }, [pluginGroupSwitchOffer, tailBannerState, isHistoryRecoveryPending, invoke, deviceId, sessionId, maker,
+    enqueueTailContinuation, t, tailContinuation.begin]);
   const retryErrorClientId = useMemo(() => {
     if (isSessionTailContinuationSuppressed({
       projection: inputProjection,

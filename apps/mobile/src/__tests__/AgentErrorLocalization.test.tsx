@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { act, createElement, Fragment, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
@@ -923,4 +924,301 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
 
   await act(async () => render('acp-plugin:ordinary:droid'));
   expect(host.textContent).toContain(i18n.t('chat.subscriptionAccountError.loginRequired'));
+});
+
+function compileTailContinuationForUi() {
+  const path = 'app/sessions/[sessionId].tsx';
+  const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const blocks = new Map<string, string>();
+  const names = ['tailContinuationAttemptRef', 'tailContinuation', 'tailBannerBusy', 'enqueueTailContinuation', 'sendTailContinuation', 'continueTailBanner', 'applyPluginGroupSwitch'];
+  const functions = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name
+      && ['SessionScreen', 'createTailContinuationAttempts', 'useTailContinuationScope'].includes(node.name.text)) {
+      functions.set(node.name.text, node.getText(source).replace(/^export default /, ''));
+    }
+    if (ts.isVariableStatement(node)) for (const declaration of node.declarationList.declarations) {
+      const name = declaration.name.getText(source);
+      if (names.includes(name) && declaration.initializer && !ts.isArrayBindingPattern(declaration.name)) {
+        blocks.set(name, 'const ' + declaration.getText(source) + ';');
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (!blocks.has('sendTailContinuation') || !blocks.has('continueTailBanner') || !functions.has('SessionScreen')) {
+    throw new Error('Missing task continuation callbacks');
+  }
+  const compile = (text: string) => ts.transpileModule(text, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, jsxFactory: 'createElement' },
+  }).outputText;
+  const hooks = { createElement, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore };
+  const scope = functions.get('useTailContinuationScope') ?? '';
+  const content = compile(scope + '\n' + names.map(name => blocks.get(name) ?? '').join('\n'));
+  const route = compile((functions.get('createTailContinuationAttempts') ?? '') + '\n' + functions.get('SessionScreen'));
+  const invoke = (code: string, env: Record<string, unknown>) => {
+    const bindings = { ...hooks, ...env };
+    return new Function(...Object.keys(bindings), code)(...Object.values(bindings));
+  };
+  return {
+    useTail: (env: Record<string, unknown>) => invoke(content
+      + 'return { onContinue: continueTailBanner, onPluginSwitch: applyPluginGroupSwitch, busy: tailBannerBusy };', env) as {
+        onContinue: () => Promise<void>;
+        onPluginSwitch: () => Promise<void>;
+        busy: boolean;
+      },
+    makeRoute: (env: Record<string, unknown>) => invoke(route + 'return SessionScreen;', env) as ComponentType,
+    scoped: blocks.has('tailContinuation'),
+  };
+}
+
+it.each(['error-tail', 'interrupted'] as const)('starts just one ordinary %s continuation before busy commits and permits a retry after failure', async kind => {
+  const { useTail, makeRoute, scoped } = compileTailContinuationForUi();
+  let rejectFirst!: (reason: Error) => void;
+  const pending = new Promise<void>((_, reject) => { rejectFirst = reject; });
+  let completed = false;
+  let nextClient = 0;
+  const enqueue = vi.fn(async () => completed ? { pendingQueue: [] } : pending);
+  const t = (key: string) => key;
+  const tailBannerState = kind === 'error-tail' ? {
+    kind, clientId: 'synthetic-error', text: 'Temporary issue', continueKind: 'error', retryable: true,
+  } as const : { kind: 'interrupted' } as const;
+  function Scenario({ tailContinuationAttempts }: { tailContinuationAttempts?: unknown }) {
+    const [localBusy, setTailBannerBusy] = useState(false);
+    const [hiddenError, setRetryHiddenTailClientId] = useState<string | null>(null);
+    const [interruptAcked, setTailInterruptAcked] = useState(false);
+    const [error, setError] = useState('');
+    const { onContinue, busy } = useTail({
+      tailContinuationAttempts, tailBannerState, ...(scoped ? {} : { tailBannerBusy: localBusy }),
+      tailPluginSwitchBusy: localBusy, setTailBannerBusy, setRetryHiddenTailClientId,
+      outboxOwner: { accountKey: 'synthetic-owner', generation: 1 },
+      pluginGroupSwitchOffer: null, invoke: vi.fn(), deviceId: 'device',
+      setTailInterruptAcked, setError, sessionId: 'synthetic-session', currentSession: { id: 'synthetic-session' },
+      invalidateHistoryRecoveryNavigation: () => {}, isHistoryRecoveryPending: () => false,
+      buildQueuedTextMessage: () => ({ clientId: 'fixture-enqueue-' + ++nextClient }),
+      maker: { input: { enqueue } }, remoteSessionStore: {
+        captureInputProjectionAuthorityEpoch: () => 0, setInputProjectionIfCurrent: () => {},
+      },
+      formatRemoteError: (error: Error) => error.message, t,
+      CONTINUE_AFTER_APP_EXIT_PROMPT: 'continue after pause', CONTINUE_AFTER_ERROR_PROMPT: 'continue after error',
+    });
+    return <>
+      <SessionTailBanner state={tailBannerState} busy={busy} onContinue={onContinue} onDismiss={vi.fn()} />
+      <output data-testid="test.continuationState">{JSON.stringify([error, hiddenError, interruptAcked])}</output>
+    </>;
+  }
+  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="session.tailBanner.continue"]')!;
+  const status = () => JSON.parse(host.querySelector('[data-testid="test.continuationState"]')!.textContent!);
+  const Route = makeRoute({
+    SessionTaskLayout: ({ children }: { children: (chrome: object) => ReactNode }) => children({}),
+    MemoizedSessionScreenContent: Scenario,
+  });
+  act(() => root.render(<Route />));
+  expect(button().disabled).toBe(false);
+  act(() => {
+    button().click();
+    button().click();
+  });
+  const countBeforeFailure = enqueue.mock.calls.length;
+  expect(button().disabled).toBe(true);
+  expect(status().slice(1)).toEqual(kind === 'error-tail' ? ['synthetic-error', false] : [null, true]);
+  completed = true;
+  await act(async () => rejectFirst(new Error('synthetic failure')));
+  expect(button().disabled).toBe(false);
+  expect(status()).toEqual(['synthetic failure', null, false]);
+  expect(countBeforeFailure).toBe(1);
+  await act(async () => button().click());
+  expect(enqueue).toHaveBeenCalledTimes(2);
+});
+
+it('keeps one continuation for the same task across in-place drawer remounts and permits a deliberate retry after failure', async () => {
+  const fixture = makeTailDrawerFixture();
+  fixture.show({ id: 'A' });
+  act(() => fixture.button().click());
+  fixture.show({ id: 'B' });
+  expect(fixture.button().disabled).toBe(false);
+  act(() => fixture.button().click());
+  fixture.show({ id: 'A' });
+  const returnedWhilePending = fixture.button().disabled;
+  act(() => fixture.button().click());
+  expect(fixture.requests.map(request => request.id)).toEqual(['A', 'B']);
+  expect(returnedWhilePending).toBe(true);
+  expect(fixture.requests.map(request => request.clientId)).toEqual(['drawer-client-1', 'drawer-client-2']);
+  fixture.show({ id: 'B' });
+  await act(async () => fixture.requests[0]!.reject(new Error('A failed')));
+  expect(fixture.button().disabled).toBe(true);
+  await act(async () => fixture.requests[1]!.succeed());
+  expect(fixture.button().disabled).toBe(false);
+  fixture.show({ id: 'A' });
+  expect(fixture.button().disabled).toBe(false);
+  act(() => fixture.button().click());
+  expect(fixture.requests.map(request => request.id)).toEqual(['A', 'B', 'A']);
+  await act(async () => fixture.requests[2]!.succeed());
+});
+
+it.each([
+  { device: 'second-device' }, { key: 'second-owner' }, { generation: 2 },
+])('keeps another drawer scope available while the same task id is busy (%j)', async changes => {
+  const fixture = makeTailDrawerFixture();
+  fixture.show({ id: 'A' });
+  act(() => fixture.button().click());
+  fixture.show({ id: 'A', ...changes });
+  expect(fixture.button().disabled).toBe(false);
+  act(() => fixture.button().click());
+  await act(async () => fixture.requests[0]!.reject(new Error('old scope failed')));
+  expect(fixture.button().disabled).toBe(true);
+  expect(fixture.requests.map(request => request.clientId)).toEqual(['drawer-client-1', 'drawer-client-2']);
+  await act(async () => fixture.requests[1]!.succeed());
+  expect(fixture.button().disabled).toBe(false);
+});
+
+it('continues once after the existing plugin switch accepts and returns the replacement session', async () => {
+  const fixture = makeTailDrawerFixture({ plugin: true });
+  fixture.show({ id: 'A' });
+  await act(async () => fixture.plugin().click());
+  expect(fixture.switchOffer).toHaveBeenCalledOnce();
+  expect(fixture.requests.map(request => request.id)).toEqual(['A']);
+  expect(fixture.button().disabled).toBe(true);
+  await act(async () => fixture.requests[0]!.succeed());
+  expect(fixture.button().disabled).toBe(false);
+});
+
+it('finishes the confirmed plugin continuation on its original task after visiting another drawer task', async () => {
+  let accept!: () => void;
+  const approval = new Promise<boolean>(resolve => { accept = () => resolve(true); });
+  const fixture = makeTailDrawerFixture({ plugin: true, approvePlugin: () => approval });
+  fixture.show({ id: 'A' });
+  act(() => fixture.plugin().click());
+  fixture.show({ id: 'B' });
+  expect(fixture.button().disabled).toBe(false);
+  expect(fixture.requests).toHaveLength(0);
+  await act(async () => accept());
+  expect(fixture.requests.map(request => request.id)).toEqual(['A']);
+  expect(fixture.button().disabled).toBe(false);
+  fixture.show({ id: 'A' });
+  expect(fixture.button().disabled).toBe(true);
+  await act(async () => fixture.requests[0]!.succeed());
+  expect(fixture.button().disabled).toBe(false);
+});
+
+type TailDrawerScope = { id: string; device: string; key: string; generation: number };
+
+function makeTailDrawerFixture({
+  plugin = false, approvePlugin = async () => true, readFresh = async (id: string) => ({ id, agentKind: 'acp-plugin' }),
+}: { plugin?: boolean; approvePlugin?: () => Promise<boolean>; readFresh?: (id: string) => Promise<{ id: string; agentKind: string }> } = {}) {
+  const { useTail, makeRoute, scoped } = compileTailContinuationForUi();
+  const requests: Array<{ id: string; clientId: string; succeed: () => void; reject: (error: Error) => void }> = [];
+  let nextClient = 0;
+  const switchOffer = vi.fn(approvePlugin);
+  let visibleScope: TailDrawerScope = { id: 'A', device: 'host-device', key: 'account', generation: 1 };
+  const enqueue = vi.fn((id: string, input: { clientId: string }) => new Promise((resolve, reject) => {
+    requests.push({ id, clientId: input.clientId, succeed: () => resolve({ pendingQueue: [] }), reject });
+  }));
+  function Content({ visible, tailContinuationAttempts }: { visible: TailDrawerScope; tailContinuationAttempts?: unknown }) {
+    const sessionId = visible.id;
+    const deviceId = visible.device;
+    const outboxOwner = { accountKey: visible.key, generation: visible.generation };
+    const [localBusy, setTailBannerBusy] = useState(false);
+    const tailBannerState = resolveSessionTailBanner({
+      messages: [row('Temporary upstream error')],
+      session: null, projection: { error: null, credentialSwitchWait: null },
+      isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+      interruptAcked: false, hiddenErrorClientIds: new Set(),
+    })!;
+    const maker = { input: { enqueue }, getSession: () => readFresh(sessionId) };
+    const { onContinue, onPluginSwitch, busy } = useTail({
+      tailContinuationAttempts, sessionId, deviceId, outboxOwner, tailBannerState,
+      ...(scoped ? {} : { tailBannerBusy: localBusy }),
+      tailPluginSwitchBusy: localBusy, setTailBannerBusy,
+      setRetryHiddenTailClientId: vi.fn(), setTailInterruptAcked: vi.fn(), setError: vi.fn(),
+      currentSession: { id: sessionId },
+      invalidateHistoryRecoveryNavigation: vi.fn(), isHistoryRecoveryPending: () => false,
+      buildQueuedTextMessage: () => ({ clientId: 'drawer-client-' + ++nextClient }),
+      maker, remoteSessionStore: { captureInputProjectionAuthorityEpoch: () => 0, setInputProjectionIfCurrent: vi.fn() },
+      formatRemoteError: (error: Error) => error.message, t: (key: string) => key,
+      CONTINUE_AFTER_APP_EXIT_PROMPT: 'continue after pause', CONTINUE_AFTER_ERROR_PROMPT: 'continue after error',
+      pluginGroupSwitchOffer: plugin ? { memberKey: 'fixture-member' } : null, invoke: vi.fn(),
+      acceptMobilePluginGroupSwitchOffer: switchOffer,
+      isPluginEngineSessionKind: () => true, matchesMobilePluginGroupMember: () => true,
+    });
+    return <SessionTailBanner state={tailBannerState} busy={busy} onContinue={onContinue} onDismiss={vi.fn()}
+      providerGroupSwitchOffer={plugin ? { label: 'Switch and continue', onPress: () => void onPluginSwitch() } : null} />;
+  }
+  const Route = makeRoute({
+    SessionTaskLayout: ({ children }: { children: (chrome: object) => ReactNode }) =>
+      <Fragment key={JSON.stringify(visibleScope)}>{children({ visible: visibleScope })}</Fragment>,
+    MemoizedSessionScreenContent: Content,
+  });
+  return {
+    show: (value: Partial<TailDrawerScope> & { id: string }) => {
+      visibleScope = { device: 'host-device', key: 'account', generation: 1, ...value };
+      act(() => root.render(<Route />));
+    },
+    button: () => host.querySelector<HTMLButtonElement>('[data-testid="session.tailBanner.continue"]')!,
+    plugin: () => host.querySelector<HTMLButtonElement>('[data-testid="session.tailBanner.providerGroupSwitch"]')!,
+    requests,
+    switchOffer,
+  };
+}
+
+it('returning to A before its confirmed plugin preflight finishes cannot send the same continuation twice', async () => {
+  let approve!:()=>void;
+  const approval=new Promise<boolean>(resolve=>{approve=()=>resolve(true);});
+  const f=makeTailDrawerFixture({plugin:true,approvePlugin:()=>approval});
+  f.show({id:'A'}); act(()=>f.plugin().click());
+  f.show({id:'B'}); expect(f.requests).toHaveLength(0);
+  f.show({id:'A'});
+  if (!f.button().disabled) {
+    act(()=>f.button().click());
+    await act(async()=>f.requests[0]!.succeed());
+  }
+  await act(async()=>approve());
+  const calls=f.requests.map(x=>[x.id,x.clientId]);
+  await act(async()=>{ for(const x of f.requests)x.succeed(); });
+  expect(calls).toEqual([['A','drawer-client-1']]);
+});
+
+it.each(['declined', 'failed'] as const)('%s switch releases same A on return for a deliberate Retry', async outcome => {
+  let settle!: () => void;
+  const pending = new Promise<boolean>((resolve, reject) => {
+    settle = () => outcome === 'declined' ? resolve(false) : reject(new Error('Synthetic host result'));
+  });
+  const f = makeTailDrawerFixture({ plugin: true, approvePlugin: () => pending });
+  f.show({ id: 'A' });
+  act(() => { f.plugin().click(); f.plugin().click(); });
+  expect(f.switchOffer).toHaveBeenCalledOnce();
+  f.show({ id: 'B', device: 'other-host', generation: 2 });
+  expect(f.button().disabled).toBe(false);
+  f.show({ id: 'A' });
+  const retainedLease = f.button().disabled;
+  await act(async () => settle());
+  expect(f.requests).toHaveLength(0);
+  expect(f.button().disabled).toBe(false);
+  act(() => f.button().click());
+  expect(f.requests.map(r => r.id)).toEqual(['A']);
+  await act(async () => f.requests[0]!.succeed());
+  expect(retainedLease).toBe(true);
+});
+
+it('holds after host decision while fresh A is pending, does not block B or lose accepted A', async () => {
+  let returnFresh!: () => void;
+  const pending = new Promise<{ id: string; agentKind: string }>(resolve => {
+    returnFresh = () => resolve({ id: 'A', agentKind: 'acp-plugin' });
+  });
+  const f = makeTailDrawerFixture({ plugin: true, readFresh: () => pending });
+  f.show({ id: 'A' });
+  await act(async () => f.plugin().click());
+  expect(f.switchOffer).toHaveBeenCalledOnce();
+  f.show({ id: 'B' });
+  expect(f.button().disabled).toBe(false);
+  act(() => f.button().click());
+  await act(async () => f.requests[0]!.succeed());
+  f.show({ id: 'A' });
+  const retainedLease = f.button().disabled;
+  await act(async () => returnFresh());
+  expect(f.requests.map(r => r.id)).toEqual(['B', 'A']);
+  expect(f.button().disabled).toBe(true);
+  await act(async () => f.requests[1]!.succeed());
+  expect(f.button().disabled).toBe(false);
+  expect(retainedLease).toBe(true);
 });
