@@ -166,10 +166,13 @@ fn code(s: &str) -> Option<u16> {
 fn is_lock_chord(keys: &HashSet<u16>, vk: u16, down: bool) -> bool {
     down
         && vk == b'L' as u16
-        && keys.contains(&0x5b)
+        && (keys.contains(&0x5b) || keys.contains(&0x5c))
         && !keys.contains(&0xa0)
+        && !keys.contains(&0xa1)
         && !keys.contains(&0xa2)
+        && !keys.contains(&0xa3)
         && !keys.contains(&0xa4)
+        && !keys.contains(&0xa5)
 }
 
 fn release(keys: &mut HashSet<u16>, buttons: &mut HashSet<u64>) {
@@ -539,14 +542,19 @@ mod input_batch_tests {
 
     #[test]
     fn detects_only_clean_win_l_chord_for_lock() {
-        let mut keys = HashSet::new();
-        keys.insert(0x5b);
-        assert!(is_lock_chord(&keys, b'L' as u16, true));
-        assert!(!is_lock_chord(&keys, b'L' as u16, false));
-        assert!(!is_lock_chord(&keys, b'D' as u16, true));
-        keys.insert(0xa2);
-        assert!(!is_lock_chord(&keys, b'L' as u16, true));
-        keys.clear();
+        for win in [0x5b, 0x5c] {
+            let mut keys = HashSet::new();
+            keys.insert(win);
+            assert!(is_lock_chord(&keys, b'L' as u16, true));
+            assert!(!is_lock_chord(&keys, b'L' as u16, false));
+            assert!(!is_lock_chord(&keys, b'D' as u16, true));
+            for modifier in [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5] {
+                keys.insert(modifier);
+                assert!(!is_lock_chord(&keys, b'L' as u16, true));
+                keys.remove(&modifier);
+            }
+        }
+        let keys = HashSet::new();
         assert!(!is_lock_chord(&keys, b'L' as u16, true));
     }
 
