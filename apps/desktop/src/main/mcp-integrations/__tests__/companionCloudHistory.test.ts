@@ -1144,6 +1144,60 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       expect(pageQueries).toEqual([3, 2]);
     });
 
+    it.each([
+      ['asc', 'no copies', 0, 0], ['asc', 'preferred copies', 6, 1], ['asc', 'the leading source', 1, 5], ['asc', 'all leading sources', 3, 5],
+      ['desc', 'no copies', 0, 0], ['desc', 'preferred copies', 6, 1], ['desc', 'the leading source', 1, 5], ['desc', 'all leading sources', 3, 5],
+    ] as const)('reads one %s body per selected source when %s are rewound', async (order, _case, rewoundSources, rewoundCopies) => {
+      const cloud = Array.from({ length: 6 }, (_, index) => ({
+        id: `s${index}`, seq: String(index + 1), role: 'assistant' as const, text: `s${index}`, createdAt: 1_000,
+      }));
+      const copies = ['a', 'b', 'c', 'd', 'e'];
+      for (const message of cloud) {
+        for (const copy of copies) {
+          insertLocalMessage({
+            ...message, id: `${copy}-${message.id}`, sessionId: 'bot-a-main', clientId: `chat-direct:${copy}:${message.id}`,
+            content: JSON.stringify(`body:${copy}-${message.id}`),
+          });
+        }
+      }
+      const sources = order === 'asc' ? cloud : [...cloud].reverse();
+      const statementBodies: string[][] = [];
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '7' })),
+        readLocalMessages: async (args, db) => {
+          const rewind = h.sqlite!.prepare('UPDATE messages SET rewind_at = 2000 WHERE id = ?');
+          for (const { id } of sources.slice(0, rewoundSources)) {
+            for (const copy of copies.slice(0, rewoundCopies)) rewind.run(`${copy}-${id}`);
+          }
+          const prepare = h.sqlite!.prepare.bind(h.sqlite!);
+          const spy = vi.spyOn(h.sqlite!, 'prepare').mockImplementation((source: string) => {
+            const statement = prepare(source);
+            const all = statement.all.bind(statement);
+            statement.all = (...params: unknown[]) => {
+              const rows = all(...params);
+              statementBodies.push(rows.flatMap((row) => Object.values(row as object))
+                .filter((value): value is string => typeof value === 'string' && value.startsWith('"body:'))
+                .map((value) => (JSON.parse(value) as string).slice('body:'.length)));
+              return rows;
+            };
+            return statement;
+          });
+          try {
+            return await getMessagesForHistory(args, db);
+          } finally {
+            spy.mockRestore();
+          }
+        },
+      });
+      const survivingCopy = rewoundCopies === copies.length ? 'a' : copies[rewoundCopies]!;
+      const skipped = rewoundCopies === copies.length ? rewoundSources : 0;
+      const expected = sources.slice(skipped, skipped + 3).map(({ id }) => `${survivingCopy}-${id}`);
+      const result = await getMessages(baseArgs({ order, limit: 2 }));
+      expect(result).toMatchObject({ ok: true, page: { items: expected.slice(0, 2).map((id) => ({ id })), hasMore: true } });
+      expect(statementBodies.flat().sort()).toEqual([...expected].sort());
+      expect(statementBodies).toHaveLength(skipped > 0 ? 3 : 2);
+    });
+
     it.each(['asc', 'desc'] as const)('keeps %s room sequence when equal-timestamp chunks are imported between pages', async (order) => {
       const cloud = ['z', 'a', 'm'].map((id, index) => ({
         id, seq: String(9 + index), role: 'assistant' as const, text: id, createdAt: 1_000,
