@@ -120,6 +120,7 @@ function offsetMintedId(id: string, used: ReadonlySet<string>): string | null {
   if (!match) return null;
   const digits = match[1];
   const name = id.slice(0, id.length - digits.length - 1);
+  if (name === 'call') return null;
   let xCount = 1;
   let candidate = `${name}_${'x'.repeat(xCount)}${digits}`;
   while (used.has(candidate)) {
