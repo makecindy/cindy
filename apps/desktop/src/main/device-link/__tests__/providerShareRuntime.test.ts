@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildAgentNetSharingInvitation } from '@cindy/agent-net';
 import {
   PROVIDER_METADATA_TRUST_MS,
   providerShareGuestPeer,
@@ -67,7 +68,7 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => true } }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => { state.settingsReads(); return { remoteControlEnabled: state.remoteControl, revokedControllers: state.revokedControllers }; } }));
 vi.mock('../providerShareApi.js', () => ({
-  resolveAgentNetProviderShareLink: () => null,
+  resolveAgentNetProviderShareLink: vi.fn(() => null),
   providerShareApi: {
     preview: vi.fn(),
     sendRequest: vi.fn(),
@@ -96,7 +97,8 @@ vi.mock('../providerShareCrossRegion.js', async (importOriginal) => ({
   crossRegionLeave: vi.fn(async () => false),
 }));
 
-import { providerShareApi } from '../providerShareApi';
+import { createIpcError } from '../../../shared/ipc-errors';
+import { providerShareApi, resolveAgentNetProviderShareLink } from '../providerShareApi';
 import { ProviderShareListContinuity, ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from '../providerShareListContinuity';
 import { crossRegionLeave } from '../providerShareCrossRegion';
 import {
@@ -1357,6 +1359,68 @@ describe('provider share guest routing', () => {
     await expect(receiveRemoteProviderShare({ operation: 'accept', link })).resolves.toEqual({ status: 'approved' });
     expect(send).toHaveBeenCalledTimes(1);
     expect(findReceivedShare('share-1')?.memberId).toBe('m1');
+  });
+
+  it.each(['preview', 'accept'] as const)('tells the phone whether the joined share is paused on %s', async (operation) => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    const encryptedLink = buildAgentNetSharingInvitation({
+      v: 2, kind: 'provider-share', invitation: 'C'.repeat(43), networkId: 'network-1', rootPublicKey: 'A'.repeat(43),
+      resourceId: 'share-1', hostDeviceId: 'owner-mac', region: 'global',
+    }, 'https://device-link.cindy.app');
+    const alreadyMember = async () => { throw createIpcError('PROVIDER_SHARE_ALREADY_MEMBER', 'member'); };
+    const publicLink = 'https://device-link.cindy.app/provider-share/join#' + 'D'.repeat(43);
+    const agentNetApi = { ...providerShareApi, preview: alreadyMember, sendRequest: alreadyMember };
+    vi.mocked(resolveAgentNetProviderShareLink).mockImplementation(link => link === encryptedLink
+      ? { invitation: 'C'.repeat(43), api: agentNetApi } : null);
+    try {
+      state.received = [received('active')];
+      await refreshReceivedShares('initial');
+      state.received = [received('paused')];
+      await expect(receiveRemoteProviderShare({ operation, link: encryptedLink })).resolves.toEqual({ status: 'member', memberStatus: 'paused' });
+      state.received = [received('active')];
+      await expect(receiveRemoteProviderShare({ operation, link: encryptedLink })).resolves.toEqual({ status: 'member', memberStatus: 'active' });
+      state.received = [];
+      await expect(receiveRemoteProviderShare({ operation, link: encryptedLink })).resolves.toEqual({ status: 'member' });
+      state.received = [received('paused')];
+      vi.mocked(providerShareApi.preview).mockImplementationOnce(alreadyMember);
+      if (operation === 'accept') vi.mocked(providerShareApi.sendRequest).mockImplementationOnce(alreadyMember);
+      await expect(receiveRemoteProviderShare({ operation, link: publicLink })).resolves.toEqual({ status: 'member' });
+    } finally {
+      vi.mocked(resolveAgentNetProviderShareLink).mockImplementation(() => null);
+    }
+  });
+
+  it.each([
+    { operation: 'preview', failure: 'retained row' },
+    { operation: 'accept', failure: 'retained row' },
+    { operation: 'preview', failure: 'failed list' },
+    { operation: 'accept', failure: 'failed list' },
+  ] as const)('omits an outdated member status on $operation after a $failure refresh', async ({ operation, failure }) => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    const active = received('active');
+    state.received = [active];
+    await refreshReceivedShares('initial');
+    const link = buildAgentNetSharingInvitation({
+      v: 2, kind: 'provider-share', invitation: 'C'.repeat(43), networkId: 'network-1', rootPublicKey: 'A'.repeat(43),
+      resourceId: 'share-1', hostDeviceId: 'owner-mac', region: 'global',
+    }, 'https://device-link.cindy.app');
+    const alreadyMember = async () => { throw createIpcError('PROVIDER_SHARE_ALREADY_MEMBER', 'member'); };
+    const api = { ...providerShareApi, sendRequest: alreadyMember, preview: operation === 'preview' ? alreadyMember
+      : async () => ({ ...active, state: 'unused' as const, expiresAt: '2027-01-01T00:00:00Z' }) };
+    vi.mocked(resolveAgentNetProviderShareLink).mockReturnValue({ invitation: 'C'.repeat(43), identityCard: 'card', api });
+    try {
+      state.received = [received('paused')];
+      const list = vi.spyOn(providerShareApi, 'listReceived');
+      if (failure === 'failed list') list.mockRejectedValueOnce(new Error('unavailable'));
+      else list.mockResolvedValueOnce(Object.assign([active], {
+        authorityIncomplete: true as const, retainedShareIds: ['share-1'], shareBudgets: [{ shareId: 'share-1', remainingMs: 60_000 }],
+      }));
+      await expect(receiveRemoteProviderShare({ operation, link })).resolves.toEqual({ status: 'member' });
+      expect(findReceivedShare('share-1')?.status).toBe(failure === 'retained row' ? 'active' : undefined);
+      await expect(receiveRemoteProviderShare({ operation, link })).resolves.toEqual({ status: 'member', memberStatus: 'paused' });
+    } finally {
+      vi.mocked(resolveAgentNetProviderShareLink).mockImplementation(() => null);
+    }
   });
 
   it('keeps only the controlled cause code when an invitation fails', async () => {

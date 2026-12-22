@@ -1,3 +1,4 @@
+import { parseAgentNetSharingInvitation } from '@cindy/agent-net';
 import type {
   ProviderShareInvitationIntent,
   ProviderShareLinkPreview,
@@ -83,7 +84,7 @@ export interface ProviderShareGuestRequestSources {
     setCredentialConsent(shareId: string, region: Region, skip: boolean, guard: () => void): Promise<void>;
     credentialConsentSkipped(shareId: string): boolean;
   };
-  findReceivedShare(shareId: string): ProviderShareReceived | null | undefined;
+  findReceivedShare(shareId: string, options?: { confirmedOnly?: true }): ProviderShareReceived | null | undefined;
   directoryRegion(share: ProviderShareReceived): Region;
   pollMs?: number;
   warn?(message: string, meta: Record<string, unknown>): void;
@@ -178,7 +179,11 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     } catch (error) {
       if (rt.current() && isIpcError(error)) {
         switch (error.code) {
-          case 'PROVIDER_SHARE_ALREADY_MEMBER': return { status: 'member' };
+          case 'PROVIDER_SHARE_ALREADY_MEMBER': {
+            const shareId = parseAgentNetSharingInvitation(link, 'provider-share')?.receipt.resourceId;
+            const share = shareId && sources.findReceivedShare(shareId, { confirmedOnly: true });
+            return { status: 'member', ...(share ? { memberStatus: share.status } : {}) };
+          }
           case 'PROVIDER_SHARE_SELF': return { status: 'self' };
           case 'PROVIDER_SHARE_LINK_EXPIRED':
           case 'PROVIDER_SHARE_LINK_USED':

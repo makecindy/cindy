@@ -187,7 +187,7 @@ const requests = createProviderShareGuestRequests({
     setCredentialConsent: (shareId, region, skip) => setProviderShareCredentialConsentFromIpc(shareId, region, skip),
     credentialConsentSkipped: shareId => isProviderShareCredentialConsentSkipped(shareId),
   },
-  findReceivedShare: shareId => findReceivedShare(shareId),
+  findReceivedShare: (shareId, options) => findReceivedShare(shareId, options),
   directoryRegion: share => providerShareDirectoryRegion(share),
   warn: (message, meta) => log.warn(message, meta),
 });
