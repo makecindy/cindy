@@ -13,6 +13,7 @@ interface PendingWireSpawn {
   title?: string;
   description?: string;
   model?: string;
+  completed?: boolean;
 }
 interface Child {
   id: string;
@@ -53,7 +54,8 @@ const MAX_RECENT_ACTIVITIES = 6;
 const MAX_SEEN_TOOL_IDS = 1024;
 const MAX_SUMMARY_CHARS = 2000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UUID_GLOBAL_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const LABELED_SPAWN_UUID_RE =
+  /\b(?:conversation[_\s-]?id|child(?:[_\s-]?session)?[_\s-]?id|subagent(?:[_\s-]?session)?[_\s-]?id|session[_\s-]?id)["'`*]*\s*[:=]\s*["'`*]*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/gi;
 const WIRE_CHILD_TOOL_ID_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i;
 const SPAWN_ID_KEYS = [
   'conversationId',
@@ -131,8 +133,6 @@ function extractSpawnedChildIdFromValue(
 ): string | undefined {
   if (depth > 4 || value == null) return undefined;
   if (typeof value === 'string') {
-    const exact = normalizeUuid(value, root);
-    if (exact) return exact;
     const trimmed = value.trim();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
@@ -145,8 +145,9 @@ function extractSpawnedChildIdFromValue(
     if (!allowFreeText) return undefined;
     const distinct = new Map<string, string>();
     const rootLower = root.toLowerCase();
-    for (const match of value.matchAll(UUID_GLOBAL_RE)) {
-      const candidate = match[0];
+    for (const match of value.matchAll(LABELED_SPAWN_UUID_RE)) {
+      const candidate = match[1];
+      if (!candidate) continue;
       const lower = candidate.toLowerCase();
       if (lower !== rootLower && !distinct.has(lower)) {
         distinct.set(lower, candidate);
@@ -310,6 +311,7 @@ export class AcpSubagents {
     for (const child of this.children.values()) {
       this.terminateWireChild(root, child, stopReason);
     }
+    this.claimedSpawnChildren.clear();
   }
 
   beginTurn() {
@@ -547,6 +549,14 @@ export class AcpSubagents {
     }
   }
 
+  private hasOpenCorrelatedInvocation(childId: string): boolean {
+    const lowered = childId.toLowerCase();
+    for (const claimedId of this.claimedSpawnChildren.values()) {
+      if (claimedId.toLowerCase() === lowered) return true;
+    }
+    return false;
+  }
+
   private rememberClaimedSpawn(spawnKey: string, childId: string) {
     if (!this.claimedSpawnChildren.has(spawnKey) && this.claimedSpawnChildren.size >= MAX_PENDING_WIRE_SPAWNS) {
       const oldest = this.claimedSpawnChildren.keys().next().value;
@@ -559,7 +569,9 @@ export class AcpSubagents {
     if (this.pendingSpawns.size !== 1) return undefined;
     const [key, spawn] = this.pendingSpawns.entries().next().value!;
     this.pendingSpawns.delete(key);
-    this.rememberClaimedSpawn(key, childId);
+    if (!spawn.completed) {
+      this.rememberClaimedSpawn(key, childId);
+    }
     return spawn;
   }
 
@@ -645,6 +657,7 @@ export class AcpSubagents {
       title: role ?? typeName ?? existing?.title,
       description: prompt ?? existing?.description,
       model: model ?? existing?.model,
+      completed: status === 'completed' || existing?.completed,
     };
     const spawnedChildId = extractSpawnedChildId(update, root);
     if (spawnedChildId) {
@@ -653,10 +666,10 @@ export class AcpSubagents {
       const child = this.ensureWireChild(root, spawnedChildId, replay, entry, parentForChild);
       if (status === 'completed') {
         this.claimedSpawnChildren.delete(spawnKey);
-        if (!replay && !this.inTurn) {
+        if (!replay && !this.inTurn && child && !this.hasOpenCorrelatedInvocation(child.id)) {
           this.terminateWireChild(root, child, 'end_turn', true);
         }
-      } else if (!replay && child) {
+      } else if (!replay && child?.confirmedRunning) {
         this.rememberClaimedSpawn(spawnKey, child.id);
       }
       return;
@@ -669,7 +682,7 @@ export class AcpSubagents {
       }
       if (status === 'completed') {
         this.claimedSpawnChildren.delete(spawnKey);
-        if (!replay && !this.inTurn) {
+        if (!replay && !this.inTurn && claimedChild && !this.hasOpenCorrelatedInvocation(claimedChild.id)) {
           this.terminateWireChild(root, claimedChild, 'end_turn', true);
         }
       }
@@ -969,6 +982,7 @@ export class AcpSubagents {
       child.wireBridged
       && child.finishPendingAfterTurn
       && child.confirmedRunning
+      && !this.hasOpenCorrelatedInvocation(child.id)
       && events.some((event) => event.type === 'tool_result_full')
     ) {
       this.terminateWireChild(root, child, 'end_turn', true);
@@ -986,14 +1000,14 @@ export class AcpSubagents {
         child.translator.pruneSettledTools();
         continue;
       }
-      if (carryOpen && child.translator.openToolCount() > 0) {
+      if (carryOpen && (child.translator.openToolCount() > 0 || this.hasOpenCorrelatedInvocation(child.id))) {
         child.finishPendingAfterTurn = true;
         child.translator.pruneSettledTools();
         continue;
       }
       this.terminateWireChild(root, child, stopReason);
     }
-    if (stopReason !== 'end_turn') {
+    if (!carryOpen) {
       this.pendingSpawns.clear();
       this.claimedSpawnChildren.clear();
       this.observedManageKills.clear();

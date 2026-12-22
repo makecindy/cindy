@@ -1840,6 +1840,224 @@ describe('openAcpSession handshake', () => {
     expect(earlyKilledUpdates.some(u => u.status === 'completed')).toBe(false);
   });
 
+  it('keeps wire-bridged children running across post-turn tool gaps while their correlated invoke_subagent stays open', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const multiUuid = 'aaaaaaaa-1111-4222-8333-111111111111';
+    const fallbackUuid = 'bbbbbbbb-1111-4222-8333-222222222222';
+
+    session.send({ type: 'user', content: 'run multi-step background worker' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_multi',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Multi-Step Worker', Prompt: 'Run two sequential tools' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${multiUuid}:call_step_1`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_completed_before_tool',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Async Fallback Worker', Prompt: 'Launch and return immediately' },
+      rawOutput: 'Launched in background',
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${fallbackUuid}:call_only_step`,
+      title: 'grep_search',
+      kind: 'search',
+      status: 'in_progress',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${fallbackUuid}:call_only_step`,
+      status: 'completed',
+      rawOutput: 'found match',
+    });
+    const updatesFor = (title: string) =>
+      events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === title);
+    await vi.waitFor(() => {
+      expect(updatesFor('Async Fallback Worker').at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${multiUuid}:call_step_1`,
+      status: 'completed',
+      rawOutput: 'step 1 done',
+    });
+    await vi.waitFor(() => {
+      expect(
+        updatesFor('Multi-Step Worker').some(u =>
+          ((u.recentActivities as AcpRecord[] | undefined) ?? []).some(
+            a => a.id === `${multiUuid}:call_step_1` && a.status === 'completed',
+          ),
+        ),
+      ).toBe(true);
+    });
+    expect(updatesFor('Multi-Step Worker').some(u => u.status === 'completed')).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${multiUuid}:call_step_2`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${multiUuid}:call_step_2`,
+      status: 'completed',
+      rawOutput: 'step 2 done',
+    });
+    await vi.waitFor(() => {
+      expect(
+        updatesFor('Multi-Step Worker').some(u =>
+          ((u.recentActivities as AcpRecord[] | undefined) ?? []).some(
+            a => a.id === `${multiUuid}:call_step_2` && a.status === 'completed',
+          ),
+        ),
+      ).toBe(true);
+    });
+    expect(updatesFor('Multi-Step Worker').some(u => u.status === 'completed')).toBe(false);
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_multi',
+      status: 'completed',
+      rawOutput: 'both steps finished',
+    });
+    await vi.waitFor(() => {
+      expect(updatesFor('Multi-Step Worker').at(-1)).toMatchObject({
+        provider: 'acp',
+        status: 'completed',
+        usage: expect.objectContaining({ toolUses: 2 }),
+      });
+    });
+    expect(updatesFor('Multi-Step Worker').filter(u => u.status === 'completed')).toHaveLength(1);
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+  });
+
+  it('ignores unlabeled UUIDs in invoke_subagent result text while accepting explicit labeled identity markers', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const dataRecordUuid = '11111111-2222-4333-8444-555555555555';
+    const bareUuid = '22222222-3333-4444-8555-666666666666';
+    const realChildUuid = '33333333-4444-4555-8666-777777777777';
+    const labeledChildUuid = '44444444-5555-4666-8777-888888888888';
+
+    session.send({ type: 'user', content: 'test invoke_subagent uuid filtering' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_unlabeled_data_uuid',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Record Creator', Prompt: 'Create database record', Model: 'flash' },
+      rawOutput: `Created database record ${dataRecordUuid}`,
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_unlabeled_data_uuid',
+      rawOutput: bareUuid,
+      status: 'in_progress',
+    });
+    await vi.waitFor(() => {
+      expect(
+        events.some(
+          event => event.type === 'tool_use' && (event.data as AcpRecord).toolUseId === 'call_unlabeled_data_uuid',
+        ),
+      ).toBe(true);
+    });
+    expect(events.filter(event => event.type === 'agent_task_update')).toHaveLength(0);
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${realChildUuid}:call_db_write`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${realChildUuid}:call_db_write`,
+      status: 'completed',
+      rawOutput: 'inserted row',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_unlabeled_data_uuid',
+      status: 'completed',
+      rawOutput: `Created database record ${dataRecordUuid}`,
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_labeled_uuid',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Labeled Worker', Prompt: 'Inspect docs' },
+      rawOutput: `Started worker (child_session_id=${labeledChildUuid})`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    const taskUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord);
+    const spawnedIds = new Set(
+      taskUpdates.flatMap(u => ((u.subagentObservation as AcpRecord | undefined)?.providerRunIds as string[] | undefined) ?? []),
+    );
+    expect(spawnedIds.has(dataRecordUuid)).toBe(false);
+    expect(spawnedIds.has(bareUuid)).toBe(false);
+    expect(spawnedIds.has(realChildUuid)).toBe(true);
+    expect(spawnedIds.has(labeledChildUuid)).toBe(true);
+
+    const recordCreatorFinal = taskUpdates.filter(u => u.title === 'Record Creator').at(-1);
+    expect(recordCreatorFinal).toMatchObject({
+      provider: 'acp',
+      title: 'Record Creator',
+      description: 'Create database record',
+      model: 'flash',
+      status: 'completed',
+    });
+    const labeledFinal = taskUpdates.filter(u => u.title === 'Labeled Worker').at(-1);
+    expect(labeledFinal).toMatchObject({
+      provider: 'acp',
+      title: 'Labeled Worker',
+      status: 'completed',
+    });
+
+    await session.close();
+    await ended;
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],
