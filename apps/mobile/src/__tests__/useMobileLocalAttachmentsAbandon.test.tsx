@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { scheduleAndroidAttachmentPickerFocus } from '@/session/scheduleAndroidAttachmentPickerFocus';
 import { i18n } from '@/i18n';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
@@ -26,7 +29,10 @@ const runtime = vi.hoisted(() => ({
   durablePreviewUri: null as string | null,
 }));
 
-vi.mock('react-native', () => ({ Platform: { get OS() { return runtime.platform; } } }));
+vi.mock('react-native', () => ({
+  Platform: { get OS() { return runtime.platform; } },
+  AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
+}));
 vi.mock('react-i18next', async (importOriginal) => {
   const t = (key: string) => key;
   return { ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t }) };
@@ -126,6 +132,99 @@ function mount(scopeKey: string, upload?: UseMobileLocalAttachmentsOptions['uplo
     rerender: (scope: string) => act(() => root.render(<Harness scope={scope} />)),
   };
 }
+
+function getSessionPickerFocusCallback(bindings: {
+  setContextSheetOpen: (open: boolean) => void;
+  requestAnimationFrame: (callback: () => void) => void;
+  composerInputRef: { current: { focus: () => void } | null };
+  Platform: { OS: string };
+  navigation: { isFocused: () => boolean };
+  cancelAttachmentPickerFocusRef: { current: (() => void) | null };
+  scheduleAndroidAttachmentPickerFocus: typeof scheduleAndroidAttachmentPickerFocus;
+}): () => void {
+  const path = 'app/sessions/[sessionId].tsx';
+  const page = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  function findCallback(node: ts.Node): ts.Expression | undefined {
+    if (ts.isCallExpression(node) && node.expression.getText(page) === 'useMobileLocalAttachments') {
+      const options = node.arguments[0];
+      if (options && ts.isObjectLiteralExpression(options)) {
+        const onPicked = options.properties.find((prop): prop is ts.PropertyAssignment =>
+          ts.isPropertyAssignment(prop) && prop.name.getText(page) === 'onPicked');
+        if (onPicked) return onPicked.initializer;
+      }
+    }
+    return ts.forEachChild(node, findCallback);
+  }
+  const callback = findCallback(page);
+  if (!callback) throw new Error('Cannot find the session attachment picker callback.');
+  const code = ts.transpileModule('const onPicked = ' + callback.getText(page), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function(...Object.keys(bindings), code + '\nreturn onPicked;')(...Object.values(bindings));
+}
+
+describe('Android session attachment picker focus', () => {
+  it.each([
+    ['restores typing after document selection', 'android', 'document', 'active'],
+    ['restores typing after photo selection', 'android', 'photo', 'active'],
+    ['does not focus a covered conversation', 'android', 'document', 'covered'],
+    ['does not focus the composer of a different conversation', 'android', 'document', 'switched'],
+    ['does not restore focus when selection is cancelled', 'android', 'cancelled', 'active'],
+    ['keeps focus restoration for a successful iOS selection', 'ios', 'document', 'active'],
+  ] as const)('%s', async (_label, platform, source, phase) => {
+    runtime.platform = platform;
+    const harness = mount('session-a');
+    const firstInput = { focus: vi.fn() };
+    const secondInput = { focus: vi.fn() };
+    const frames: (() => void)[] = [];
+    const bindings = {
+      setContextSheetOpen: vi.fn(),
+      requestAnimationFrame: (callback: () => void) => { frames.push(callback); },
+      composerInputRef: { current: firstInput },
+      Platform: { OS: platform },
+      navigation: { isFocused: vi.fn(() => true) },
+      cancelAttachmentPickerFocusRef: { current: null } as { current: (() => void) | null },
+      scheduleAndroidAttachmentPickerFocus,
+    };
+    harness.options.onPicked = getSessionPickerFocusCallback(bindings);
+    harness.rerender('session-a');
+
+    const cancelled = source === 'cancelled';
+    if (source === 'photo') {
+      runtime.pickPhotos.mockResolvedValue(null);
+      runtime.pickLibrary.mockResolvedValue({ canceled: false, assets: [{
+        uri: 'file:///cache/ImagePicker/sample.png', fileName: 'sample.png', fileSize: 5, mimeType: 'image/png',
+        width: 10, height: 10,
+      }] });
+    } else {
+      runtime.pickDocument.mockResolvedValue(cancelled
+        ? { canceled: true, assets: null }
+        : { canceled: false, assets: [{ uri: 'file:///cache/DocumentPicker/report.pdf', name: 'report.pdf', size: 5 }] });
+    }
+    await act(async () => {
+      if (source === 'photo') await harness.latest().addImages('library');
+      else await harness.latest().addDocument();
+    });
+    expect(harness.options.onPickerSettled).toHaveBeenCalledOnce();
+    expect(harness.options.onError).toHaveBeenCalledExactlyOnceWith(null);
+    expect(harness.latest().pendingUploads).toHaveLength(cancelled ? 0 : 1);
+    expect(frames).toHaveLength(cancelled ? 0 : 1);
+    if (cancelled) expect(bindings.setContextSheetOpen).not.toHaveBeenCalled();
+    else expect(bindings.setContextSheetOpen).toHaveBeenCalledExactlyOnceWith(false);
+    expect(firstInput.focus).not.toHaveBeenCalled();
+    if (phase === 'covered') bindings.navigation.isFocused.mockReturnValue(false);
+    if (phase === 'switched') {
+      act(() => harness.latest().discardAllPendingUploadsForScopeChange());
+      harness.rerender('session-b');
+      bindings.composerInputRef.current = secondInput;
+    }
+
+    act(() => frames.splice(0).forEach(callback => callback()));
+    expect(firstInput.focus).toHaveBeenCalledTimes(!cancelled && phase === 'active' ? 1 : 0);
+    expect(secondInput.focus).not.toHaveBeenCalled();
+    bindings.cancelAttachmentPickerFocusRef.current?.();
+  });
+});
 
 const imageCandidate = (name: string, onAbandoned: () => void): MobileLocalAttachmentUploadCandidate => ({
   kind: 'image',

@@ -783,6 +783,7 @@ import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
+import { scheduleAndroidAttachmentPickerFocus } from '@/session/scheduleAndroidAttachmentPickerFocus';
 import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
   getSentMessageImagePreview,
@@ -1689,6 +1690,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [sessionId]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const composerAnnotationsRef = useRef<UseComposerImageAnnotationsResult | null>(null);
+  const cancelAttachmentPickerFocusRef = useRef<(() => void) | null>(null);
+  useFocusEffect(useCallback(() => () => {
+    cancelAttachmentPickerFocusRef.current?.();
+    cancelAttachmentPickerFocusRef.current = null;
+  }, []));
   const {
     pendingUploads,
     pastePlaceholderCount,
@@ -1737,7 +1743,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     onPickerSettled: () => { resumeHomeMoveIfIdle(); },
     onPicked: () => {
       setContextSheetOpen(false);
-      requestAnimationFrame(() => composerInputRef.current?.focus());
+      if (Platform.OS !== 'android') {
+        requestAnimationFrame(() => composerInputRef.current?.focus());
+        return;
+      }
+      cancelAttachmentPickerFocusRef.current?.();
+      cancelAttachmentPickerFocusRef.current = null;
+      const input = composerInputRef.current;
+      if (!input || !navigation.isFocused()) return;
+      cancelAttachmentPickerFocusRef.current = scheduleAndroidAttachmentPickerFocus(
+        input, () => navigation.isFocused() && composerInputRef.current === input, requestAnimationFrame,
+      );
     },
   });
   useEffect(() => {

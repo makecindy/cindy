@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { Platform } from 'react-native';
+import { scheduleAndroidAttachmentPickerFocus } from '@/session/scheduleAndroidAttachmentPickerFocus';
 import { resolveVoiceDraftAtFinish } from '@/session/mobileVoiceInput';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, replaceComposerTextRange, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
@@ -23,6 +24,24 @@ const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const pageCallbacks = new Map<string, string>();
 function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSource) {
+  if (sourceFile === pageSource && ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useMobileLocalAttachments') {
+    const options = node.arguments[0];
+    if (options && ts.isObjectLiteralExpression(options)) {
+      const picked = options.properties.find((prop): prop is ts.PropertyAssignment =>
+        ts.isPropertyAssignment(prop) && prop.name.getText(sourceFile) === 'onPicked');
+      if (picked) pageCallbacks.set('onAttachmentPicked', ts.transpileModule(`(${picked.initializer.getText(sourceFile)})`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText);
+    }
+  }
+  if (sourceFile === pageSource && ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useFocusEffect') {
+    const callback = node.arguments[0];
+    if (callback?.getText(sourceFile).includes('cancelAttachmentPickerFocusRef')) {
+      pageCallbacks.set('onAttachmentPickerFocus', ts.transpileModule(`(${callback.getText(sourceFile)})`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText);
+    }
+  }
   if (sourceFile === pageSource && ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === 'onBackgroundEditRefined') {
     pageCallbacks.set('onBackgroundEditRefined', ts.transpileModule(`(${node.initializer.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -127,7 +146,10 @@ vi.mock('@/platform/gestureHandler', () => {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
+const focusCleanup = new Set<() => void>();
 afterEach(() => {
+  focusCleanup.forEach(cleanup => cleanup());
+  focusCleanup.clear();
   act(() => root?.unmount()); root = undefined; bridge.inject.mockReset();
   bridge.requestFocus.mockReset(); bridge.writeImage.mockReset(); bridge.deleteImage.mockReset(); bridge.state = 'active'; bridge.mounts = 0; bridge.clipboard.mockReset(); vi.useRealTimers();
   Platform.OS = 'ios';
@@ -1053,6 +1075,109 @@ it('retains structural endpoints when only a zero-width quote is selected', () =
   expect(ref.current?.getSelection('')).toEqual({ start: 0, end: 0, atomRange: { start: 0, end: 1 } });
   send({ type: 'change', documentId: page.id, document: textComposerDocument('') });
   expect(ref.current?.getSelection('')).toEqual({ start: 0, end: 0 });
+});
+
+function attachmentPicker(composerInputRef: { current: ComposerRichInputHandle | null }, isFocused = vi.fn(() => true)) {
+  const frames: (() => void)[] = [];
+  const cancelAttachmentPickerFocusRef = { current: null as (() => void) | null };
+  const bindings = {
+    setContextSheetOpen: vi.fn(), composerInputRef, Platform, navigation: { isFocused },
+    cancelAttachmentPickerFocusRef, scheduleAndroidAttachmentPickerFocus,
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    useCallback: (callback: () => () => void) => callback,
+  };
+  const onPicked = pageCallback('onAttachmentPicked', bindings);
+  const leave = pageCallbacks.has('onAttachmentPickerFocus')
+    ? pageCallback('onAttachmentPickerFocus', bindings)()
+    : () => {};
+  focusCleanup.add(() => cancelAttachmentPickerFocusRef.current?.());
+  return {
+    leave,
+    pick: () => act(() => onPicked()),
+    frame: () => act(() => frames.splice(0).forEach(callback => callback())),
+    queuedFrames: () => frames.length,
+  };
+}
+
+it.each([
+  ['same editor', 1],
+  ['covered route', 0],
+  ['replaced editor', 0],
+  ['explicit focus', 1],
+] as const)('revalidates Android attachment focus at WebView readiness: %s', (state, expected) => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  const input = ref.current!;
+  const composerInputRef = { current: input };
+  const visible = vi.fn(() => true);
+  const picker = attachmentPicker(composerInputRef, visible);
+  picker.pick();
+  expect(picker.queuedFrames()).toBe(1);
+  picker.frame();
+  expect(page.focus).not.toHaveBeenCalled();
+  expect(bridge.requestFocus).not.toHaveBeenCalled();
+
+  const replacement = { ...input, focus: vi.fn() };
+  if (state === 'replaced editor') composerInputRef.current = replacement;
+  if (state === 'covered route' || state === 'explicit focus') visible.mockReturnValue(false);
+  if (state === 'explicit focus') act(() => input.focus());
+  send({ type: 'ready' });
+  expect(page.focus).toHaveBeenCalledTimes(expected);
+  expect(bridge.requestFocus).toHaveBeenCalledTimes(expected);
+  expect(replacement.focus).not.toHaveBeenCalled();
+});
+
+it('rejects a picker result received while its conversation is covered even if it returns before the frame', () => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  const isFocused = vi.fn(() => false);
+  const picker = attachmentPicker(ref, isFocused);
+  picker.pick();
+  isFocused.mockReturnValue(true);
+  picker.frame();
+  send({ type: 'ready' });
+  expect(page.focus).not.toHaveBeenCalled();
+  expect(bridge.requestFocus).not.toHaveBeenCalled();
+});
+
+it.each(['ready while backgrounded', 'ready after resuming', 'route returned'] as const)(
+  'does not revive previously foreground Android picker focus: %s', (state) => {
+    Platform.OS = 'android';
+    const { ref, page, send } = mount();
+    const visible = vi.fn(() => true);
+    const picker = attachmentPicker(ref, visible);
+    picker.pick();
+    picker.frame();
+    if (state === 'route returned') {
+      visible.mockReturnValue(false);
+      act(() => picker.leave());
+      visible.mockReturnValue(true);
+    } else {
+      appState('background');
+      if (state === 'ready after resuming') appState('active');
+    }
+    send({ type: 'ready' });
+    expect(page.focus).not.toHaveBeenCalled();
+    expect(bridge.requestFocus).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])('waits for the native picker to return to a usable Activity (late=%s)', late => {
+  Platform.OS = 'android';
+  vi.useFakeTimers();
+  const { ref, page, send } = mount();
+  const picker = attachmentPicker(ref);
+  appState('background');
+  picker.pick();
+  send({ type: 'ready' });
+  picker.frame();
+  expect(page.focus).not.toHaveBeenCalled();
+  if (late) vi.setSystemTime(Date.now() + 1000);
+  else act(() => vi.advanceTimersByTime(120));
+  appState('active');
+  picker.frame();
+  expect(page.focus).toHaveBeenCalledTimes(late ? 0 : 1);
+  expect(bridge.requestFocus).toHaveBeenCalledTimes(late ? 0 : 1);
 });
 
 it('keeps pending caret intent on first ready but does not replay it on reload', () => {

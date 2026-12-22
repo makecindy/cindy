@@ -53,7 +53,7 @@ export interface ComposerRichInputHandle {
   applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean }): void;
   applyDocumentAndSetSelection(document: ComposerDocument, offset: number, options?: { continuingVoiceEdit: true }): void;
   blur(): void;
-  focus(): void;
+  focus(options?: { isCurrent: () => boolean }): void;
   insertNode(node: ComposerNode): void;
 }
 
@@ -132,6 +132,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       caret?: { nodeIndex: number; offset: number };
     } | null>(null);
     const pendingFocusRef = useRef(false);
+    const pendingFocusIsCurrentRef = useRef<(() => boolean) | undefined>(undefined);
     const pendingKeyboardRef = useRef<(() => boolean) | undefined>(undefined);
     const pendingNodeInsertionsRef = useRef<ComposerNode[]>([]);
     const pendingImagePastesRef = useRef(new Map<string, PendingImagePaste>());
@@ -199,6 +200,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       rejectSnapshot(pendingSnapshotRef.current?.intent === 'detach'
         ? new Error('COMPOSER_WEBVIEW_REBUILT') : undefined);
       pendingFocusRef.current = false;
+      pendingFocusIsCurrentRef.current = undefined;
       pendingKeyboardRef.current = undefined;
       if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
       const failedPastes = [...pendingImagePastesRef.current.values()];
@@ -220,10 +222,12 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'default',
       }),
     }), [generation]);
-    const focusEditor = useCallback(() => {
+    const focusEditor = useCallback<ComposerRichInputHandle['focus']>((options) => {
+      if (options && !options.isCurrent()) return;
       if (!readyRef.current) {
         recovery.onInteraction();
         pendingFocusRef.current = true;
+        pendingFocusIsCurrentRef.current = options?.isCurrent;
         return;
       }
       inject('window.cindyComposer.focus();');
@@ -231,7 +235,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     }, [inject, recovery.onInteraction]);
     const handleTouchStart = useCallback(() => {
       if (hidden || !editable) return;
-      if (recovery.onInteraction()) pendingFocusRef.current = true;
+      if (recovery.onInteraction()) {
+        pendingFocusRef.current = true;
+        pendingFocusIsCurrentRef.current = undefined;
+      }
     }, [editable, hidden, recovery.onInteraction]);
     const applyDocument = useCallback((
       value: ComposerDocument,
@@ -373,6 +380,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         },
         blur: () => {
           pendingFocusRef.current = false;
+          pendingFocusIsCurrentRef.current = undefined;
           pendingKeyboardRef.current = undefined;
           if (pendingDocumentRef.current?.focusAfter) {
             pendingDocumentRef.current = {
@@ -534,6 +542,9 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         for (const node of pendingNodeInsertions) {
           inject(`window.cindyComposer.insertNode(${JSON.stringify(node)});`);
         }
+        const pendingFocusIsCurrent = pendingFocusIsCurrentRef.current;
+        pendingFocusIsCurrentRef.current = undefined;
+        if (pendingFocusIsCurrent && !pendingFocusIsCurrent()) pendingFocusRef.current = false;
         if (pendingFocusRef.current) {
           pendingFocusRef.current = false;
           focusEditor();
