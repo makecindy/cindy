@@ -7,6 +7,7 @@ import { importExecution, importRuntime } from './sessionImportOwnership.js';
 
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
 import { peerEditionUserDataDirs } from './peerEditions.js';
 import { scanCandidateDirectories } from './scanCandidateDirectories.js';
@@ -205,9 +206,11 @@ export function mergeScannedSessions(params: {
   const wrappers: SourceSession[] = [];
 
   const registerCandidate = (scanned: SourceSession, key: string) => {
-    const peerDialogue = !!scanned.cwd && isPeerEditionDialoguePath(scanned.cwd, env);
-    const cindyDialogue = peerDialogue || (!!scanned.cwd && isOwnEditionDialoguePath(scanned.cwd, env));
-    const s = cindyDialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
+    const normalizedCwd = normalizeWorkingDirForStorage(scanned.cwd);
+    const peerDialogue = !!normalizedCwd && isPeerEditionDialoguePath(normalizedCwd, env);
+    const cindyDialogue = peerDialogue || (!!normalizedCwd && isOwnEditionDialoguePath(normalizedCwd, env));
+    const group = groupFor(normalizedCwd, scanned.dialogue === true || cindyDialogue, env);
+    const s = group.dialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
     sessions.set(key, s);
     if (imported.has(key)) {
       hiddenCounts.imported += 1;
@@ -218,7 +221,6 @@ export function mergeScannedSessions(params: {
     const ranByThisEdition = s.ranByCindy === true && s.peerEdition !== true && !sharedClaudeDialogue;
     const hidden = ranByThisEdition || isDeletedCindyNative ? 'cindy' : hiddenCategoryFor(s.cwd, env);
     if (hidden) hiddenCounts[hidden] += 1;
-    const group = groupFor(s.cwd, s.dialogue === true, env);
     const candidate: ImportCandidate = {
       key,
       source: s.source,

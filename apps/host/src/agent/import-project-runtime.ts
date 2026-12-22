@@ -1,6 +1,7 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/dialogue-workspace-settings.js';
+import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { codexImportedThreadModelProviderId } from '../../../desktop/src/main/maker-host/codex-credential-switch.js';
 import { createCodexLocalSessions } from '../../../desktop/src/main/maker-host/codexLocalSessionsCore.js';
 import { getNewMakerModelTuning, getSelectedNewMakerPluginEngine, getSelectedNewMakerRoute } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
@@ -27,6 +28,12 @@ export function createHostImportRuntime(profile: string, assertOwner: () => void
   const codex = createCodexLocalSessions({ getUserDataDir: () => profile, assertCurrent: check });
   return {
     scanPaths: () => ({ userData: profile, appData: resolveHostAppDataDir(), dialogues: dialogueWorkspaceRoots() }),
+    allocateDialogueWorkspace(sessionId, nowMs, onLeafCreated) {
+      check();
+      const dir = ensureDialogueWorkspaceDir(sessionId, nowMs, onLeafCreated);
+      check();
+      return dir;
+    },
     async resolveRoute(native, preferred, pickPluginRoute) {
       check();
       const owner = activeOwnerScopeKey();

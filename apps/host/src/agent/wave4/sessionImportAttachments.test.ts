@@ -753,6 +753,7 @@ test('desktop message sink skips missing or unreadable local images without logg
   const ingested: Buffer[] = [];
   installImportRuntime({
     scanPaths: () => ({ userData: f.profile, appData: f.base, dialogues: [], homeDir: f.home }),
+    allocateDialogueWorkspace: (sessionId) => path.join(f.profile, 'dialogues', sessionId),
     startProbe: () => { throw Error('unexpected probe'); },
     resolveRoute: async () => ({ agentKind: 'cc', model: 'test', providerId: null, effort: 'high', permissionMode: 'ask' }),
     sessionCreated() {},

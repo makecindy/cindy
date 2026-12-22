@@ -21,16 +21,53 @@ const h = vi.hoisted(() => ({
   send: vi.fn(),
   tap: vi.fn(),
   read: vi.fn<(source: SourceSession) => AsyncIterable<NormalizedMessage>>(),
-  nativeAdapter: null as null | { native: 'codex'; materialize: () => Promise<{ sdkSessionId: string }>; verify: () => Promise<{ ok: true }> },
-  commits: [] as Array<{ mode?: string; sessionPatch?: { sdkSessionId: string | null } }>,
+  nativeAdapter: null as null | {
+    native: 'codex';
+    materialize: (source: SourceSession) => Promise<{ sdkSessionId: string }>;
+    verify: (materialized: { sdkSessionId: string }, source: SourceSession) => Promise<{ ok: true }>;
+  },
+  begins: [] as Array<{ session?: { workingDir: string | null; workspaceKind: string }; record?: { originalCwd: string | null } }>,
+  cards: [] as Array<{ originalCwd: string | null }>,
+  commits: [] as Array<{ mode?: string; sessionPatch?: { sdkSessionId: string | null; workingDir?: string } }>,
+  allocated: [] as Array<{ sessionId: string; nowMs: number; dir: string }>,
+  removedDirs: [] as string[],
+  dirStats: new Map<string, { dev: bigint; ino: bigint; isDirectory: () => boolean }>(),
+  nextIno: 1n,
   settled: () => {},
 }));
 
 vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
 vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
+vi.mock('../../localDb/dialogueWorkspace.js', async original => ({
+  ...await original<typeof import('../../localDb/dialogueWorkspace.js')>(),
+  ensureDialogueWorkspaceDir: (sessionId: string, nowMs: number, onLeafCreated?: (dir: string, identity: { dev: bigint; ino: bigint }) => void) => {
+    const dir = path.posix.join('/managed-dialogues', h.owner, sessionId);
+    const identity = { dev: 7n, ino: h.nextIno++ };
+    h.dirStats.set(dir, { ...identity, isDirectory: () => true });
+    h.allocated.push({ sessionId, nowMs, dir });
+    onLeafCreated?.(dir, identity);
+    return dir;
+  },
+}));
 vi.mock('node:fs', async original => {
   const fs = await original<typeof import('node:fs')>();
-  return { ...fs, default: { ...fs, mkdirSync: vi.fn() }, promises: { ...fs.promises, stat: async () => null } };
+  return {
+    ...fs,
+    default: {
+      ...fs,
+      mkdirSync: vi.fn(),
+      lstatSync: ((target: unknown, options?: unknown) => {
+        const key = String(target);
+        if (h.dirStats.has(key)) return h.dirStats.get(key);
+        return fs.lstatSync(target as never, options as never);
+      }) as typeof fs.lstatSync,
+    },
+    promises: {
+      ...fs.promises,
+      stat: async () => null,
+      rmdir: async (dir: string) => { h.removedDirs.push(dir); },
+    },
+  };
 });
 vi.mock('../../utils/atomicWriteFile.js', () => ({ atomicWriteFileSync: vi.fn(), readAtomicFileSync: vi.fn() }));
 vi.mock('../../appSessionState.js', async original => ({
@@ -82,11 +119,22 @@ vi.mock('../scan.js', () => ({
 vi.mock('../sources/index.js', () => ({ adapterFor: () => ({ label: 'Example', read: h.read, ...h.nativeAdapter }) }));
 vi.mock('../handoff.js', () => ({ buildImportHandoffMarker: async () => undefined }));
 vi.mock('../writer.js', () => ({
-  runImportTx: async (args: { action: string; sessionId?: string; unhide?: boolean; mode?: string; sessionPatch?: { sdkSessionId: string | null } }) => {
+  runImportTx: async (args: {
+    action: string;
+    sessionId?: string;
+    unhide?: boolean;
+    mode?: string;
+    session?: { workingDir: string | null; workspaceKind: string };
+    record?: { originalCwd: string | null };
+    sessionPatch?: { sdkSessionId: string | null; workingDir?: string };
+  }) => {
+    if (args.action === 'begin') h.begins.push({ session: args.session, record: args.record });
     if (args.action === 'commit') h.commits.push({ mode: args.mode, sessionPatch: args.sessionPatch });
     if (args.action === 'commit' && args.unhide && args.sessionId) h.visible.add(args.sessionId);
   },
-  writeImportCards: async () => {},
+  writeImportCards: async (args: { meta: { originalCwd: string | null } }) => {
+    h.cards.push({ originalCwd: args.meta.originalCwd });
+  },
   createMessageSink: () => ({
     written: 0, firstCreatedAt: 1, lastCreatedAt: 1,
     async push() { this.written++; },
@@ -112,7 +160,8 @@ function source(id: string, project = false, archived = false): string {
 beforeEach(() => {
   h.owner = 'owner-a'; h.epoch++;
   h.sources.clear(); h.visible.clear();
-  h.nativeAdapter = null; h.commits.length = 0;
+  h.nativeAdapter = null; h.begins.length = 0; h.cards.length = 0; h.commits.length = 0;
+  h.allocated.length = 0; h.removedDirs.length = 0; h.dirStats.clear(); h.nextIno = 1n;
   h.visibleAtNotification.length = 0;
   h.checkDirectory.mockReset().mockResolvedValue(false);
   h.send.mockReset(); h.tap.mockReset();
@@ -222,9 +271,98 @@ describe('import completion notifications without an import page', () => {
     expect(h.nativeAdapter.materialize).toHaveBeenCalledOnce();
     expect(h.nativeAdapter.verify).toHaveBeenCalledOnce();
     expect(h.commits).toEqual([
-      { mode: 'handoff', sessionPatch: { sdkSessionId: null } },
-      { mode: 'native', sessionPatch: { sdkSessionId: 'shared-thread' } },
+      { mode: 'handoff', sessionPatch: { sdkSessionId: null, workingDir: expect.stringContaining('/managed-dialogues/owner-a/') } },
+      { mode: 'native', sessionPatch: { sdkSessionId: 'shared-thread', workingDir: expect.stringContaining('/managed-dialogues/owner-a/') } },
     ]);
+  });
+
+  it('allocates an isolated owner dialogue workspace for imported Cindy dialogues while keeping originalCwd as metadata', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    const materializedCwds: Array<string | null> = [];
+    const verifiedCwds: Array<string | null> = [];
+    h.nativeAdapter = {
+      native: 'codex',
+      materialize: vi.fn(async (src: SourceSession) => {
+        materializedCwds.push(src.cwd);
+        return { sdkSessionId: 'mat-thread' };
+      }),
+      verify: vi.fn(async (_mat, src: SourceSession) => {
+        verifiedCwds.push(src.cwd);
+        return { ok: true as const };
+      }),
+    };
+    const foreignDialogueDir = '/peer-edition/owners/other-user/dialogues/2026-12/chat-1';
+    const foreignKey = 'pi:peer-dialogue';
+    h.sources.set(foreignKey, {
+      source: 'pi', sourceSessionId: 'peer-dialogue', title: 'Peer chat', cwd: foreignDialogueDir,
+      dialogue: true, createdAt: 1, updatedAt: 2, archived: false, sizeBytes: 10, locator: 'peer-dialogue',
+    });
+    const blankCwdKey = 'claude:blank-cwd';
+    h.sources.set(blankCwdKey, {
+      source: 'claude', sourceSessionId: 'blank-cwd', title: 'Blank cwd', cwd: '   ',
+      dialogue: false, createdAt: 1, updatedAt: 2, archived: false, sizeBytes: 10, locator: 'blank-cwd',
+    });
+    const job = await startImport([foreignKey, blankCwdKey]);
+    await done.promise;
+
+    expect(job.items.map((item) => item.status)).toEqual(['ready', 'ready']);
+    expect(h.allocated).toHaveLength(2);
+    const foreignAlloc = h.allocated[0]!.dir;
+    const blankAlloc = h.allocated[1]!.dir;
+    expect(foreignAlloc).toContain('/managed-dialogues/owner-a/');
+    expect(foreignAlloc).not.toBe(foreignDialogueDir);
+    expect(h.begins[0]).toMatchObject({
+      session: { workingDir: foreignAlloc, workspaceKind: 'dialogue' },
+      record: { originalCwd: foreignDialogueDir },
+    });
+    expect(h.begins[1]).toMatchObject({
+      session: { workingDir: blankAlloc, workspaceKind: 'dialogue' },
+      record: { originalCwd: '   ' },
+    });
+    expect(materializedCwds).toEqual([foreignAlloc, blankAlloc]);
+    expect(verifiedCwds).toEqual([foreignAlloc, blankAlloc]);
+    expect(h.cards).toEqual([{ originalCwd: foreignDialogueDir }, { originalCwd: '   ' }]);
+    expect(h.removedDirs).toEqual([]);
+  });
+
+  it('removes a newly created empty dialogue directory only when its filesystem identity still matches', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    h.read.mockImplementation(async function* () {
+      throw new Error('broken stream');
+    });
+    const job = await startImport([source('fails-empty')]);
+    await done.promise;
+    expect(job.items[0]?.status).toBe('failed');
+    expect(h.allocated).toHaveLength(1);
+    expect(h.removedDirs).toEqual([h.allocated[0]!.dir]);
+
+    h.allocated.length = 0;
+    h.removedDirs.length = 0;
+    const doneReplaced = deferred(); h.settled = doneReplaced.resolve;
+    h.read.mockImplementation(async function* () {
+      const created = h.allocated[0]!.dir;
+      h.dirStats.set(created, { dev: 7n, ino: 9999n, isDirectory: () => true });
+      throw new Error('broken stream after replace');
+    });
+    await startImport([source('fails-replaced')]);
+    await doneReplaced.promise;
+    expect(h.removedDirs).toEqual([]);
+  });
+
+  it('allocates distinct workspace leaves for different owners importing the same dialogue source', async () => {
+    const doneA = deferred(); h.settled = doneA.resolve;
+    await startImport([source('shared-source')]);
+    await doneA.promise;
+    const leafA = h.allocated[0]!.sessionId;
+
+    h.owner = 'owner-b';
+    h.epoch++;
+    const doneB = deferred(); h.settled = doneB.resolve;
+    await startImport([source('shared-source')]);
+    await doneB.promise;
+    const leafB = h.allocated[1]!.sessionId;
+
+    expect(leafA).not.toBe(leafB);
   });
 
   it('routes preferred ACP plugin engines for Antigravity, DeepSeek, and selected local plugin engine', () => {

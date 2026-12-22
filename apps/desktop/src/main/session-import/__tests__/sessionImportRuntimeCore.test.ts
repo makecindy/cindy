@@ -29,6 +29,7 @@ function fixture() {
     codex: () => codex, media: () => media, modelProvider: (provider, model) => provider + '/' + model,
     appPath: name => name === 'userData' ? '/profile' : null,
     dialogues: () => ['/workspace'],
+    allocateDialogueWorkspace: (sessionId) => `/workspace/${sessionId}`,
   });
   return { runtime, preferred, fallback, listPluginEngineViews, codex, media, sendProgress, sessionCreated };
 }

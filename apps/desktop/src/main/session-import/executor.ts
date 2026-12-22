@@ -38,6 +38,32 @@ class ImportEmptyError extends Error {
   }
 }
 
+class DialogueWorkspaceAllocationError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(`DIALOGUE_WORKSPACE_ALLOCATION_FAILED:${code}`);
+    this.code = code;
+  }
+}
+
+function dialogueWorkspaceLeaf(sessionId: string, owner: string, requestId: string): string {
+  const scope = createHash('sha256').update(`${owner}\0${requestId}\0${sessionId}`).digest('hex').slice(0, 12);
+  return `${sessionId}-${scope}`;
+}
+
+async function cleanupCreatedDialogueDir(
+  created: { dir: string; identity: { dev: bigint; ino: bigint } } | null,
+  admitted: () => boolean,
+): Promise<void> {
+  if (!created || !admitted()) return;
+  try {
+    const current = fs.lstatSync(created.dir, { bigint: true, throwIfNoEntry: false });
+    if (!current || !current.isDirectory() || current.dev !== created.identity.dev || current.ino !== created.identity.ino) return;
+    await fsp.rmdir(created.dir);
+  } catch {
+  }
+}
+
 interface Job {
   view: ImportJobView;
   owner: string;
@@ -247,7 +273,7 @@ function itemView(job: Job, key: string): ImportItemView {
 
 async function dirExists(dir: string | null): Promise<boolean> {
   if (!dir) return false;
-  const stat = await fsp.stat(dir).catch(() => null);
+  const stat = await fsp.stat(dir, { bigint: true }).catch(() => null);
   return !!stat?.isDirectory();
 }
 
@@ -278,14 +304,40 @@ async function importOne(
     Object.assign(item, { status: 'queued' });
     return;
   }
-  const cwd = normalizeWorkingDirForStorage(source.cwd) ?? source.cwd;
+  const normalizedSourceCwd = normalizeWorkingDirForStorage(source.cwd);
+  const isDialogue = source.dialogue === true || !normalizedSourceCwd;
   const now = Date.now();
   item.sessionId = sessionId;
   item.harness = route.agentKind;
   item.harnessLabel = route.harnessLabel ?? null;
+  let createdDialogueDir: { dir: string; identity: { dev: bigint; ino: bigint } } | null = null;
   try {
-    const exists = source.dialogue || !source.cwd || await checkDirectory(source.cwd);
-    const directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
+    let workingDir: string;
+    let allocatedDialogueDir: string | null = null;
+    let directoryIssue: ImportItemIssue | null;
+    if (isDialogue) {
+      if (signal.aborted) throw new Error('cancelled');
+      job.request.preSend();
+      const leaf = dialogueWorkspaceLeaf(sessionId, job.owner, job.view.requestId);
+      try {
+        allocatedDialogueDir = job.runtime.allocateDialogueWorkspace(leaf, job.view.startedAt, (dir, identity) => {
+          createdDialogueDir = { dir, identity };
+        });
+      } catch (allocError) {
+        if (allocError instanceof ImportAdmissionError) throw allocError;
+        const errnoCode = allocError && typeof allocError === 'object' && 'code' in allocError && typeof allocError.code === 'string'
+          ? allocError.code
+          : 'UNKNOWN';
+        throw new DialogueWorkspaceAllocationError(errnoCode);
+      }
+      job.request.preSend();
+      workingDir = normalizeWorkingDirForStorage(allocatedDialogueDir) ?? allocatedDialogueDir;
+      directoryIssue = null;
+    } else {
+      const exists = await checkDirectory(source.cwd!);
+      directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
+      workingDir = normalizedSourceCwd;
+    }
     if (signal.aborted) throw new Error('cancelled');
     job.request.preSend();
     await runImportTx({
@@ -294,8 +346,8 @@ async function importOne(
       session: {
         id: sessionId,
         title: source.title,
-        workingDir: cwd,
-        workspaceKind: source.dialogue ? 'dialogue' : 'project',
+        workingDir,
+        workspaceKind: isDialogue ? 'dialogue' : 'project',
         model: route.model || 'default',
         providerId: route.providerId,
         effort: route.effort,
@@ -318,11 +370,15 @@ async function importOne(
       },
     });
 
+    const effectiveSource = isDialogue && allocatedDialogueDir
+      ? { ...source, cwd: allocatedDialogueDir }
+      : source;
+
     let materialized: NativeMaterialization | null = null;
     if (adapter.native && adapter.materialize && !source.conversationOnly) {
       item.step = 'copy';
       emit(job);
-      materialized = await adapter.materialize(source, {
+      materialized = await adapter.materialize(effectiveSource, {
         cindySessionId: sessionId,
         ownerId: job.ownerId, assertCurrent: job.request.preSend, pathFor: importExecution.getStore()?.pathFor,
         signal,
@@ -364,7 +420,7 @@ async function importOne(
     let sdkSessionId: string | null = null;
     let nativeIssue: ImportItemIssue | null = null;
     if (materialized && adapter.verify) {
-      const outcome = await adapter.verify(materialized, source).catch((err) => ({
+      const outcome = await adapter.verify(materialized, effectiveSource).catch((err) => ({
         ok: false as const,
         reason: 'native-unloadable' as const,
         detail: err instanceof Error ? err.message : String(err),
@@ -411,7 +467,7 @@ async function importOne(
       mode,
       issue: directoryIssue ?? nativeIssue,
       unhide: true,
-      sessionPatch: { sdkSessionId },
+      sessionPatch: { sdkSessionId, ...(isDialogue ? { workingDir } : {}) },
       ...(marker ? { marker } : {}),
     });
     Object.assign(item, {
@@ -427,10 +483,14 @@ async function importOne(
       throw error instanceof ImportAdmissionError ? error : new ImportAdmissionError('Import admission changed', { cause: error });
     };
     pause(err);
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      await cleanupCreatedDialogueDir(createdDialogueDir, () => importAdmitted(job));
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     log.warn('session import item failed', { key, cancelled: signal.aborted, error: message });
     await runImportTx({ action: 'abort', sessionId, requestId: job.view.requestId }).catch(pause);
+    await cleanupCreatedDialogueDir(createdDialogueDir, () => importAdmitted(job));
     const cancelled = signal.aborted;
     Object.assign(item, {
       status: cancelled ? 'cancelled' : 'failed',
