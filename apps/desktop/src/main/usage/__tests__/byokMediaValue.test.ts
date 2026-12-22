@@ -2,14 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import type { ModelPriceQuote } from '../../../shared/regionalMoney.js';
 
-const mocks = vi.hoisted(() => ({ scopeCurrent: true, warn: vi.fn() }));
+const mocks = vi.hoisted(() => ({ scopeCurrent: true }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerStamp: 'owner-1' }),
   isDataOwnerBroadcastScopeCurrent: () => mocks.scopeCurrent,
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: mocks.warn }) }));
 
-import { byokMediaValue, mediaUsageTokens, recordByokMediaValueWith, type ByokMediaValuePorts } from '../byokMediaValueCore.js';
+import {
+  byokMediaValue,
+  captureByokMediaValueTurnWith,
+  mediaUsageTokens,
+  recordByokMediaValueWith,
+  type ByokMediaValuePorts,
+} from '../byokMediaValueCore.js';
 import { extractEstimatedSessionValueEntries } from '../../localDb/ipc/messages.js';
 
 const quote = (patch: Partial<ModelPriceQuote> = {}): ModelPriceQuote => ({
@@ -53,6 +58,7 @@ describe('recordByokMediaValueWith', () => {
   let meta: Record<string, unknown>;
   let db: DbClient;
   let ports: ByokMediaValuePorts & { broadcastTurnCostPayload: ReturnType<typeof vi.fn> };
+  const target = { sessionId: 'session-1', clientId: 'user-1', key: 'invocation-1', modelName: 'Google 生图 v4' };
   beforeEach(() => {
     mocks.scopeCurrent = true;
     meta = { mediaValueEstimates: [{ amount: 1, currency: 'CNY', approximate: true, kind: 'value-estimate' }], other: true };
@@ -62,44 +68,68 @@ describe('recordByokMediaValueWith', () => {
     } as unknown as DbClient;
     ports = {
       enqueueDurableWrite: async (_label, fn) => fn(),
-      captureMediaUserTurn: vi.fn(async () => ({ clientId: 'user-1' })),
+      captureMediaUserTurn: vi.fn(async () => ({ clientId: 'user-1', scheduleId: 'ignored' })),
       broadcastTurnCostPayload: vi.fn(),
       priceQuote: vi.fn(() => quote()),
       providerName: () => '腾讯云 TokenHub',
     };
   });
 
-  it('adds the value to the round\'s user message and pushes the new estimate', async () => {
-    await recordByokMediaValueWith(ports, { db, sessionId: 'session-1', providerId: 'byok-acme', modelId: 'byok-acme/clip', tokens: 108_000 });
+  it('captures the round at submission time through the durable queue', async () => {
+    const enqueue = vi.fn(async (_label: string, fn: () => unknown) => fn());
+    expect(await captureByokMediaValueTurnWith({ ...ports, enqueueDurableWrite: enqueue as ByokMediaValuePorts['enqueueDurableWrite'] }, db, 'session-1'))
+      .toEqual({ clientId: 'user-1' });
+    expect(enqueue).toHaveBeenCalledWith('byok-media-value-target', expect.any(Function));
+    ports.captureMediaUserTurn = vi.fn(async () => null);
+    expect(await captureByokMediaValueTurnWith(ports, db, 'session-1')).toBeNull();
+  });
+
+  it('adds the value to the submit-time user message under the model name and pushes the new estimate', async () => {
+    await recordByokMediaValueWith(ports, { db, target, providerId: 'byok-acme', modelId: 'byok-acme/clip', tokens: 108_000 });
     expect(ports.priceQuote).toHaveBeenCalledWith('byok-acme', 'byok-acme/clip');
+    expect(db.queryOne).toHaveBeenCalledWith(expect.any(String), ['session-1', 'user-1']);
+    expect(ports.captureMediaUserTurn).not.toHaveBeenCalled();
     expect(meta.other).toBe(true);
     expect(meta.mediaValueEstimates).toEqual([expect.objectContaining({ amount: expect.closeTo(2.08, 9), currency: 'CNY', kind: 'value-estimate' })]);
-    expect(meta.mediaValueDetails).toEqual([{ model: 'byok-acme/clip', category: 'additional', billingSource: 'provider', providerId: 'byok-acme',
-      providerName: '腾讯云 TokenHub', money: { amount: expect.closeTo(1.08, 9), currency: 'CNY', approximate: true, kind: 'value-estimate' } }]);
+    expect(meta.mediaValueDetails).toEqual([{ model: 'Google 生图 v4', category: 'additional', billingSource: 'provider', providerId: 'byok-acme',
+      providerName: '腾讯云 TokenHub', money: { amount: expect.closeTo(1.08, 9), currency: 'CNY', approximate: true, kind: 'value-estimate' },
+      valueKey: 'invocation-1' }]);
     expect(ports.broadcastTurnCostPayload).toHaveBeenCalledWith(
       { sessionId: 'session-1', clientId: 'user-1', mediaValueEstimates: meta.mediaValueEstimates }, { ownerStamp: 'owner-1' });
     expect(extractEstimatedSessionValueEntries([{ clientId: 'user-1', role: 'user', agentMeta: JSON.stringify(meta) }]))
       .toEqual([{ clientId: 'user-1', money: expect.objectContaining({ amount: expect.closeTo(2.08, 9), kind: 'value-estimate' }) }]);
   });
 
-  it('writes nothing without a price, a user turn or a current owner', async () => {
+  it('values one upstream task once, however many invocations complete it', async () => {
+    const input = { db, target, providerId: 'byok-acme', modelId: 'byok-acme/clip', tokens: 108_000 };
+    await recordByokMediaValueWith(ports, input);
+    await recordByokMediaValueWith(ports, input);
+    expect(db.exec).toHaveBeenCalledOnce();
+    expect(ports.broadcastTurnCostPayload).toHaveBeenCalledOnce();
+    await recordByokMediaValueWith(ports, { ...input, target: { ...target, key: 'invocation-2' } });
+    expect(db.exec).toHaveBeenCalledTimes(2);
+    expect((meta.mediaValueDetails as unknown[]).length).toBe(2);
+  });
+
+  it('writes nothing without a price, a target message or a current owner', async () => {
     ports.priceQuote = vi.fn(() => undefined);
-    await recordByokMediaValueWith(ports, { db, sessionId: 's', providerId: 'byok-acme', modelId: 'm', tokens: 10 });
-    expect(db.exec).not.toHaveBeenCalled();
+    await recordByokMediaValueWith(ports, { db, target, providerId: 'byok-acme', modelId: 'm', tokens: 10 });
+    expect(db.queryOne).not.toHaveBeenCalled();
     ports.priceQuote = vi.fn(() => quote());
-    ports.captureMediaUserTurn = vi.fn(async () => null);
-    await recordByokMediaValueWith(ports, { db, sessionId: 's', providerId: 'byok-acme', modelId: 'm', tokens: 10 });
+    db.queryOne = vi.fn(async () => undefined) as DbClient['queryOne'];
+    await recordByokMediaValueWith(ports, { db, target, providerId: 'byok-acme', modelId: 'm', tokens: 10 });
     expect(db.exec).not.toHaveBeenCalled();
-    ports.captureMediaUserTurn = vi.fn(async () => ({ clientId: 'user-1' }));
+    db.queryOne = vi.fn(async () => ({ agentMeta: JSON.stringify(meta) })) as DbClient['queryOne'];
     mocks.scopeCurrent = false;
-    await recordByokMediaValueWith(ports, { db, sessionId: 's', providerId: 'byok-acme', modelId: 'm', tokens: 10 });
+    await recordByokMediaValueWith(ports, { db, target, providerId: 'byok-acme', modelId: 'm', tokens: 10 });
     expect(db.exec).toHaveBeenCalledOnce();
     expect(ports.broadcastTurnCostPayload).not.toHaveBeenCalled();
   });
 
-  it('logs and swallows storage failures', async () => {
-    db.exec = vi.fn(async () => { throw new Error('disk full'); }) as DbClient['exec'];
-    await expect(recordByokMediaValueWith(ports, { db, sessionId: 's', providerId: 'byok-acme', modelId: 'm', tokens: 10 })).resolves.toBeUndefined();
-    expect(mocks.warn).toHaveBeenCalledWith('Failed to record BYOK media value', 'disk full');
+  it('leaves storage failures to the caller, which logs them once', async () => {
+    db.exec = vi.fn(async () => { throw new Error('disk full', { cause: new Error('SQLITE_FULL') }); }) as DbClient['exec'];
+    await expect(recordByokMediaValueWith(ports, { db, target, providerId: 'byok-acme', modelId: 'm', tokens: 10 }))
+      .rejects.toThrow('disk full');
+    expect(ports.broadcastTurnCostPayload).not.toHaveBeenCalled();
   });
 });

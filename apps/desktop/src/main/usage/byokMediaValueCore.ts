@@ -1,5 +1,5 @@
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { createLogger } from '../logger.js';
+import type { MediaValueTarget } from '../cindy-media/mediaInvocationStore.js';
 import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -15,8 +15,6 @@ import {
   MEDIA_VALUE_ESTIMATES_KEY,
   mediaValueEstimates,
 } from '../../shared/mediaValueEstimates.js';
-
-const log = createLogger('byokMediaValue');
 
 type OwnerBroadcastScope = ReturnType<typeof captureDataOwnerBroadcastScope>;
 
@@ -51,54 +49,57 @@ export interface ByokMediaValuePorts {
 
 export interface ByokMediaValueInput {
   db: DbClient;
-  sessionId: string;
+  target: MediaValueTarget;
   providerId: string;
   modelId: string;
   tokens: number;
   preSend?: () => void;
 }
 
+export async function captureByokMediaValueTurnWith(
+  ports: Pick<ByokMediaValuePorts, 'enqueueDurableWrite' | 'captureMediaUserTurn'>,
+  db: DbClient,
+  sessionId: string,
+): Promise<{ clientId: string } | null> {
+  const turn = await ports.enqueueDurableWrite('byok-media-value-target', () => ports.captureMediaUserTurn(db, sessionId));
+  return turn ? { clientId: turn.clientId } : null;
+}
+
 export async function recordByokMediaValueWith(ports: ByokMediaValuePorts, input: ByokMediaValueInput): Promise<void> {
   const money = byokMediaValue(input.tokens, ports.priceQuote(input.providerId, input.modelId));
   if (!money) return;
+  const { sessionId, clientId, key } = input.target;
   const ownerScope = captureDataOwnerBroadcastScope();
-  try {
-    const recorded = await ports.enqueueDurableWrite('byok-media-value', async () => {
-      const turn = await ports.captureMediaUserTurn(input.db, input.sessionId);
-      if (!turn) return null;
-      const row = await input.db.queryOne<{ agentMeta: string | null }>(
-        `SELECT agent_meta AS agentMeta FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user'`,
-        [input.sessionId, turn.clientId],
-      );
-      if (!row) return null;
-      let meta: Record<string, unknown> = {};
-      try {
-        const parsed: unknown = JSON.parse(row.agentMeta ?? '{}');
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) meta = parsed as Record<string, unknown>;
-      } catch {
-      }
-      const estimates = sumMoneyByCurrency([...mediaValueEstimates(meta), money]);
-      const providerName = ports.providerName(input.providerId);
-      const details = Array.isArray(meta[MEDIA_VALUE_DETAILS_KEY]) ? [...meta[MEDIA_VALUE_DETAILS_KEY] as unknown[]] : [];
-      details.push({
-        model: input.modelId, category: 'additional', billingSource: 'provider', providerId: input.providerId,
-        ...(providerName ? { providerName } : {}), money: { amount: money.amount, currency: money.currency, approximate: true, kind: 'value-estimate' },
-      });
-      await input.db.exec(
-        `UPDATE messages SET agent_meta = json_patch(
-          CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, ?)
-          WHERE session_id = ? AND client_id = ? AND role = 'user'`,
-        [JSON.stringify({ [MEDIA_VALUE_ESTIMATES_KEY]: estimates, [MEDIA_VALUE_DETAILS_KEY]: details }), input.sessionId, turn.clientId],
-        input.preSend,
-      );
-      return { clientId: turn.clientId, estimates };
-    });
-    if (!recorded || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-    ports.broadcastTurnCostPayload(
-      { sessionId: input.sessionId, clientId: recorded.clientId, mediaValueEstimates: recorded.estimates },
-      ownerScope,
+  const recorded = await ports.enqueueDurableWrite('byok-media-value', async () => {
+    const row = await input.db.queryOne<{ agentMeta: string | null }>(
+      `SELECT agent_meta AS agentMeta FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user'`,
+      [sessionId, clientId],
     );
-  } catch (error) {
-    log.warn('Failed to record BYOK media value', error instanceof Error ? error.message : String(error));
-  }
+    if (!row) return null;
+    let meta: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(row.agentMeta ?? '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) meta = parsed as Record<string, unknown>;
+    } catch {
+    }
+    const details = Array.isArray(meta[MEDIA_VALUE_DETAILS_KEY]) ? [...meta[MEDIA_VALUE_DETAILS_KEY] as unknown[]] : [];
+    if (details.some(detail => detail && typeof detail === 'object' && (detail as Record<string, unknown>).valueKey === key)) return null;
+    const estimates = sumMoneyByCurrency([...mediaValueEstimates(meta), money]);
+    const providerName = ports.providerName(input.providerId);
+    details.push({
+      model: input.target.modelName ?? input.modelId, category: 'additional', billingSource: 'provider', providerId: input.providerId,
+      ...(providerName ? { providerName } : {}), money: { amount: money.amount, currency: money.currency, approximate: true, kind: 'value-estimate' },
+      valueKey: key,
+    });
+    await input.db.exec(
+      `UPDATE messages SET agent_meta = json_patch(
+        CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, ?)
+        WHERE session_id = ? AND client_id = ? AND role = 'user'`,
+      [JSON.stringify({ [MEDIA_VALUE_ESTIMATES_KEY]: estimates, [MEDIA_VALUE_DETAILS_KEY]: details }), sessionId, clientId],
+      input.preSend,
+    );
+    return estimates;
+  });
+  if (!recorded || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
+  ports.broadcastTurnCostPayload({ sessionId, clientId, mediaValueEstimates: recorded }, ownerScope);
 }

@@ -13,7 +13,7 @@ import {
 } from './gatewayMediaBillingCore.js';
 
 export type { GatewayMediaBillingRecorder, GatewayVideoBillingTarget } from './gatewayMediaBillingCore.js';
-export { recordByokMediaValue } from './byokMediaValue.js';
+export { captureByokMediaValueTurn, recordByokMediaValue } from './byokMediaValue.js';
 
 const desktopPorts: GatewayMediaBillingPorts = {
   getGatewayMediaBillingCurrency: () => getGatewayMediaBillingCurrency(),

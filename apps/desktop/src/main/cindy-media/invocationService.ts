@@ -45,7 +45,10 @@ configureMediaInvocationRuntime({
     videoTaskContentUrl: (...args) => videoTaskContentUrl(...args),
   },
   prepareGatewayMediaBilling: async input => (await mediaBilling()).prepareGatewayMediaBilling(input),
-  recordByokMediaValue: async input => (await mediaBilling()).recordByokMediaValue(input),
+  byokMediaValue: {
+    captureTurn: async (db, sessionId) => (await mediaBilling()).captureByokMediaValueTurn(db, sessionId),
+    record: async input => (await mediaBilling()).recordByokMediaValue(input),
+  },
 });
 
 export { callCindyMedia } from './invocationServiceCore.js';

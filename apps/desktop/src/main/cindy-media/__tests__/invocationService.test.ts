@@ -5,6 +5,8 @@ import { buildUserProvider, type AgentKind, type MediaCapability } from '@cindy/
 import { parseMediaInvocationGuide, parsePreparedMediaInvocationGuide } from '../../../shared/mediaInvocation.js';
 import { customMediaGuideProtocol, resolveCustomMediaConnection } from '../../cindy-brain/customMediaConnection.js';
 import { videoConnectionRevision } from '../customVideoProtocol.js';
+import { buildByokPricing } from '../../model-access/byokPricing.js';
+import { modelPricingKey } from '../../../shared/modelPriceQuote.js';
 
 interface MockPreparedGuide extends Record<string, unknown> {
   modelId: string;
@@ -23,6 +25,8 @@ interface MockTransitionInput {
 
 const mocks = vi.hoisted(() => ({
   recordValue: vi.fn(),
+  captureValueTurn: vi.fn(),
+  warn: vi.fn(),
   activeCatalog: vi.fn(),
   localMode: false,
   currentUserId: 'media-user-0',
@@ -108,6 +112,7 @@ vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
 }));
 vi.mock('../../usage/gatewayMediaBilling.js', () => ({
   prepareGatewayMediaBilling: mocks.prepareBilling,
+  captureByokMediaValueTurn: mocks.captureValueTurn,
   recordByokMediaValue: mocks.recordValue,
 }));
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: mocks.activeCatalog }));
@@ -159,7 +164,7 @@ vi.mock('../blobStore.desktop.js', () => ({
 vi.mock('../../imageCacheStore.desktop.js', () => ({ resolveSafe: mocks.resolveLegacyImage }));
 vi.mock('../../videoCacheStore.js', () => ({ resolveSafe: mocks.resolveLegacyVideo }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ warn: mocks.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
   ServerApiError: class ServerApiError extends Error {
@@ -350,6 +355,8 @@ async function prepare(capability: MediaCapability = 'image.generate'): Promise<
 describe('Cindy Core media invocation state and security boundary', () => {
   beforeEach(() => {
     mocks.recordValue.mockReset().mockResolvedValue(undefined);
+    mocks.captureValueTurn.mockReset().mockResolvedValue({ clientId: 'user-1' });
+    mocks.warn.mockReset();
     mocks.activeCatalog.mockReset().mockReturnValue({ providers: [] });
     mocks.recordBilling.mockReset().mockResolvedValue(undefined);
     mocks.finishBilling.mockReset();
@@ -3880,17 +3887,33 @@ describe('Cindy Core media invocation state and security boundary', () => {
         Array(4).fill(`https://litellm.example/v1/wand/minimax-video-v2/tasks/${submit.task_id}`));
     });
 
-    it('企业媒体完成时按 Guide 的 usageTokensPath 记一次任务价值，重复请求不再计', async () => {
+    it('企业媒体完成时按提交时那一轮记一次任务价值，重复请求不再计', async () => {
       const { invocationId, model } = await setupTokenhub('tokenhub-si-image-v1', 'image_generation');
       const upstream = await tokenhubFixture('upstream/si-image/generation.b64.200.json');
       const { model: _upstreamModel, ...body } = await tokenhubFixture('upstream/si-image/generation.b64.request.json');
       mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
       expect(await callCindyMedia({ action: 'request', invocationId, body }, undefined, 'session-1')).toMatchObject({ ok: true, status: 'complete' });
+      expect(mocks.captureValueTurn).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'session-1');
       expect(mocks.recordValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        sessionId: 'session-1', providerId: 'byok-acme-tokenhub', modelId: model.id, tokens: upstream.tokenhub_usage.total_tokens,
+        target: { sessionId: 'session-1', clientId: 'user-1', key: invocationId, modelName: model.name },
+        providerId: 'byok-acme-tokenhub', modelId: model.id, tokens: upstream.tokenhub_usage.total_tokens,
       }));
       expect(await callCindyMedia({ action: 'request', invocationId, body }, undefined, 'session-1')).toMatchObject({ ok: true, status: 'complete' });
       expect(mocks.recordValue).toHaveBeenCalledOnce();
+    });
+
+    it('按目录单价键能取到记账型号的企业价格', async () => {
+      const { invocationId, model } = await setupTokenhub('tokenhub-si-image-v1', 'image_generation');
+      const upstream = await tokenhubFixture('upstream/si-image/generation.b64.200.json');
+      const { model: _upstreamModel, ...body } = await tokenhubFixture('upstream/si-image/generation.b64.request.json');
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
+      await callCindyMedia({ action: 'request', invocationId, body }, undefined, 'session-1');
+      const recorded = mocks.recordValue.mock.calls[0]![0] as { providerId: string; modelId: string };
+      const pricing = buildByokPricing([{ id: model.providerId, models: [], mediaModels: [{ id: model.id, name: model.name, mode: model.mode,
+        modalities: model.modalities, nativeApi: model.guideProtocol, inputCostPerToken: 0.00001, currency: 'CNY', costDiscount: 0.2 }] } as never]);
+      expect(pricing[recorded.providerId]?.[modelPricingKey(recorded.modelId)]).toMatchObject({
+        inputPerMtok: expect.closeTo(10, 9), currency: 'CNY', costDiscount: 0.2,
+      });
     });
 
     it('没有会话、没有 usageTokensPath 或上游没给用量时不记任务价值', async () => {
@@ -3907,10 +3930,60 @@ describe('Cindy Core media invocation state and security boundary', () => {
       const { tokenhub_usage: _usage, ...withoutUsage } = upstream;
       mocks.outboundFetch.mockResolvedValueOnce(Response.json(withoutUsage));
       expect(await callCindyMedia({ action: 'request', invocationId: noUsage.invocationId, body }, undefined, 'session-1')).toMatchObject({ status: 'complete' });
+      const noRound = await setupTokenhub('tokenhub-si-image-v1', 'image_generation');
+      mocks.captureValueTurn.mockResolvedValueOnce(null);
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
+      expect(await callCindyMedia({ action: 'request', invocationId: noRound.invocationId, body }, undefined, 'session-1')).toMatchObject({ status: 'complete' });
       expect(mocks.recordValue).not.toHaveBeenCalled();
     });
 
-    it('异步视频只在终态成功的那次查询记任务价值，取查询响应顶层的 tokenhub_usage', async () => {
+    it('记录失败只记一条日志，不影响已交付的结果', async () => {
+      const { invocationId } = await setupTokenhub('tokenhub-si-image-v1', 'image_generation');
+      const upstream = await tokenhubFixture('upstream/si-image/generation.b64.200.json');
+      const { model: _upstreamModel, ...body } = await tokenhubFixture('upstream/si-image/generation.b64.request.json');
+      mocks.captureValueTurn.mockRejectedValueOnce(new Error('queue closed'));
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
+      expect(await callCindyMedia({ action: 'request', invocationId, body }, undefined, 'session-1')).toMatchObject({ ok: true, status: 'complete' });
+      expect(mocks.recordValue).not.toHaveBeenCalled();
+      const second = await setupTokenhub('tokenhub-si-image-v1', 'image_generation');
+      mocks.recordValue.mockRejectedValueOnce(new Error('disk full', { cause: new Error('SQLITE_FULL') }));
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
+      expect(await callCindyMedia({ action: 'request', invocationId: second.invocationId, body }, undefined, 'session-1'))
+        .toMatchObject({ ok: true, status: 'complete' });
+      expect(mocks.warn).toHaveBeenCalledWith('media value round not captured', { error: 'queue closed' });
+      expect(mocks.warn).toHaveBeenCalledWith('media value not recorded', { error: expect.stringContaining('SQLITE_FULL') });
+    });
+
+    it('恢复调用沿用原调用那一轮和标识，多次恢复同一个付费结果只按同一个键记账', async () => {
+      const original = await setupTokenhub('tokenhub-si-image-v1', 'image_generation', (guide) => ({ ...guide,
+        operations: guide.operations.map((operation: Json) => ({ ...operation, response: { ...operation.response,
+          media: operation.response.media.map((media: Json) => ({ ...media, path: ['wrong'] })) } })) }));
+      const upstream = await tokenhubFixture('upstream/si-image/generation.b64.200.json');
+      const { model: _upstreamModel, ...body } = await tokenhubFixture('upstream/si-image/generation.b64.request.json');
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
+      expect(await callCindyMedia({ action: 'request', invocationId: original.invocationId, body }, undefined, 'session-1'))
+        .toMatchObject({ ok: false });
+      expect(mocks.rows.get(original.invocationId)?.state).toBe('pending');
+      const fixed = await tokenhubFixture('guides/tokenhub-si-image-v1.json');
+      const recover = async () => {
+        mocks.resolvedGuide.mockResolvedValueOnce({ source: 'official', protocol: 'tokenhub-si-image', value: { ...fixed, revision: 'fixed' } });
+        const next = await callCindyMedia({ action: 'prepare', providerId: original.model.providerId, modelId: original.model.id,
+          capability: original.capability, sourceInvocationId: original.invocationId });
+        expect(next).toMatchObject({ ok: true, status: 'pending', next_action: 'request' });
+        return String(next.invocation_id);
+      };
+      const first = await recover();
+      const second = await recover();
+      mocks.captureValueTurn.mockResolvedValue({ clientId: 'later-round' });
+      expect(await callCindyMedia({ action: 'request', invocationId: first, body: {} }, undefined, 'session-other')).toMatchObject({ ok: true, status: 'complete' });
+      expect(await callCindyMedia({ action: 'request', invocationId: second, body: {} }, undefined, 'session-other')).toMatchObject({ ok: true, status: 'complete' });
+      expect(mocks.captureValueTurn).toHaveBeenCalledOnce();
+      const target = { sessionId: 'session-1', clientId: 'user-1', key: original.invocationId, modelName: original.model.name };
+      expect(mocks.recordValue.mock.calls.map(([input]) => (input as { target: unknown }).target)).toEqual([target, target]);
+      expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('异步视频只在终态成功时记账，记到提交时那一轮，与查询来自哪个任务、期间是否插话或清空无关', async () => {
       const { invocationId } = await setupTokenhub('tokenhub-minimax-video-v2-v1', 'video_generation');
       const submit = await tokenhubFixture('upstream/minimax-video-v2/submit.200.json');
       const succeeded = await tokenhubFixture('upstream/minimax-video-v2/query.200.succeeded.json');
@@ -3920,13 +3993,21 @@ describe('Cindy Core media invocation state and security boundary', () => {
         .mockResolvedValueOnce(Response.json(succeeded))
         .mockResolvedValueOnce(new Response(MP4, { headers: { 'content-type': 'video/mp4' } }));
       const body = { content: [{ type: 'text', text: '灯塔' }], resolution: '480P', duration: 5, ratio: '16:9' };
+      mocks.captureValueTurn.mockResolvedValueOnce({ clientId: 'user-2' });
       await callCindyMedia({ action: 'request', invocationId, body }, undefined, 'session-2');
+      expect(JSON.parse(String(mocks.rows.get(invocationId)?.responseJson))).toMatchObject({
+        __cindyMediaReceipt: 'submission', valueTarget: { sessionId: 'session-2', clientId: 'user-2', key: invocationId },
+      });
+      mocks.captureValueTurn.mockResolvedValue(null);
       expect(await callCindyMedia({ action: 'poll', invocationId }, undefined, 'session-2')).toMatchObject({ status: 'pending' });
+      expect(JSON.parse(String(mocks.rows.get(invocationId)?.responseJson))).toMatchObject({ valueTarget: { clientId: 'user-2' } });
       expect(mocks.recordValue).not.toHaveBeenCalled();
-      expect(await callCindyMedia({ action: 'poll', invocationId }, undefined, 'session-2')).toMatchObject({ ok: true, status: 'complete' });
-      expect(await callCindyMedia({ action: 'poll', invocationId }, undefined, 'session-2')).toMatchObject({ ok: true, status: 'complete' });
+      expect(await callCindyMedia({ action: 'poll', invocationId }, undefined, 'session-other')).toMatchObject({ ok: true, status: 'complete' });
+      expect(await callCindyMedia({ action: 'poll', invocationId }, undefined, 'session-other')).toMatchObject({ ok: true, status: 'complete' });
+      expect(mocks.captureValueTurn).toHaveBeenCalledOnce();
       expect(mocks.recordValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        sessionId: 'session-2', providerId: 'byok-acme-tokenhub', tokens: succeeded.tokenhub_usage.total_tokens,
+        target: expect.objectContaining({ sessionId: 'session-2', clientId: 'user-2', key: invocationId }),
+        providerId: 'byok-acme-tokenhub', tokens: succeeded.tokenhub_usage.total_tokens,
       }));
       expect(succeeded.tokenhub_usage.total_tokens).not.toBe(succeeded.task.usage.total_tokens);
     });
