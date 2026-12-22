@@ -65,6 +65,7 @@ function fixture(t: TestContext, options: { caps?: RemoteAgentCaps } = {}) {
     accessCurrent: true, failComplete: false, captures: 0,
   };
   const listeners = new Set<() => void>();
+  const scopeListeners = new Set<() => void>();
   const reads: GuardedDeviceRead[] = [];
   const revoked: string[] = [];
   const changed: string[] = [];
@@ -87,6 +88,7 @@ function fixture(t: TestContext, options: { caps?: RemoteAgentCaps } = {}) {
         confirmedIds: () => state.confirmed,
         onChanged: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       },
+      onScopeChanged: listener => { scopeListeners.add(listener); return () => { scopeListeners.delete(listener); }; },
       shareDirectory: {
         captureShareGuestAccess: shareId => {
           state.captures++;
@@ -118,6 +120,11 @@ function fixture(t: TestContext, options: { caps?: RemoteAgentCaps } = {}) {
   }
   const file = () => JSON.parse(readFileSync(groupFile(), 'utf8')) as { groups: Record<string, ProviderGroupConfig>; reshareCleanups?: Record<string, string> };
   const cleanups = () => storage.groups.listProviderGroupReshareCleanups();
+  async function removeSharedWith(writer: ReturnType<typeof policy>): Promise<string> {
+    const before = active;
+    active = writer;
+    try { return await removeShared(); } finally { active = before; }
+  }
   async function removeShared(): Promise<string> {
     await storage.groups.writeProviderGroup('anthropic', config(LOCAL, FROM_A));
     await storage.groups.writeProviderGroup('anthropic', config(LOCAL));
@@ -132,14 +139,30 @@ function fixture(t: TestContext, options: { caps?: RemoteAgentCaps } = {}) {
     for (const [device, token] of Object.entries(left)) await storage.groups.completeProviderGroupReshareCleanup(device, token);
   });
   return {
-    storage, state, reads, revoked, changed, create, file, cleanups, removeShared,
+    storage, state, reads, revoked, changed, create, file, cleanups, removeShared, removeSharedWith,
     emitReceived: () => { for (const listener of listeners) listener(); },
+    emitScope: () => { for (const listener of scopeListeners) listener(); },
+    scopeListeners: () => scopeListeners.size,
     setPolicy(next: ReturnType<typeof policy> | null) { active = next; },
     policy: () => active,
   };
 }
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+async function until(done: () => boolean, ms = 30_000) {
+  const end = Date.now() + ms;
+  while (!done() && Date.now() < end) await new Promise(resolve => setImmediate(resolve));
+  return done();
+}
+async function debounced(t: TestContext, trigger: () => void | Promise<void>) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await trigger();
+    t.mock.timers.tick(1_000);
+  } finally {
+    t.mock.timers.reset();
+  }
+}
 
 test('removing a shared computer through the Host revokes the reshare on its computer and then deletes the cleanup record', async t => {
   const f = fixture(t);
@@ -380,6 +403,59 @@ test('nothing runs or writes before start, without a Host writer, or after stop'
   await reshare.sync('stopped');
   assert.equal(f.reads.length, 0);
   assert.equal(f.cleanups()['share:a1'], token);
+});
+
+test('a pass started from work queued inside a finished Host writer section still finishes the cleanup', async t => {
+  const f = fixture(t);
+  const reshare = f.create();
+  reshare.start();
+  const token = await f.removeShared();
+  f.state.fail = new Error('offline');
+  await reshare.sync('group');
+  assert.equal(f.cleanups()['share:a1'], token);
+  f.state.fail = null;
+  f.state.now += 61_000;
+  let later!: Promise<void>;
+  await f.storage.withWriter(async () => { later = new Promise(resolve => setImmediate(resolve)).then(() => reshare.sync('saved')); });
+  await later;
+  assert.deepEqual(f.cleanups(), {}, 'the pass that inherited the finished writer section deleted the record');
+  assert.equal(f.revoked.length, 1);
+});
+
+test('a Host that gets the writer only after start picks the pending cleanup up once the scope change is announced', async t => {
+  const f = fixture(t);
+  f.setPolicy(null);
+  const reshare = f.create();
+  reshare.start();
+  await f.removeSharedWith(policy());
+  await settle();
+  assert.equal(f.reads.length, 0);
+  f.setPolicy(policy());
+  await debounced(t, () => f.emitScope());
+  assert.equal(await until(() => Object.keys(f.cleanups()).length === 0 && !existsSync(lock())), true);
+  assert.equal(f.revoked.length, 1);
+  reshare.stop();
+  assert.equal(f.scopeListeners(), 0);
+});
+
+test('a scope retired by a writer handover hands the pending cleanup to the next scope without an outside call', async t => {
+  const f = fixture(t);
+  const reshare = f.create();
+  reshare.start();
+  const token = await f.removeShared();
+  f.state.hold = deferred<void>();
+  const pass = reshare.sync('group');
+  await settle();
+  f.setPolicy(policy());
+  const hold = f.state.hold;
+  f.state.hold = null;
+  await debounced(t, async () => {
+    hold.resolve();
+    await pass;
+    assert.equal(f.cleanups()['share:a1'], token);
+    await settle();
+  });
+  assert.equal(await until(() => Object.keys(f.cleanups()).length === 0 && !existsSync(lock())), true);
 });
 
 test('the group reshare executor stays dormant until the cutover package', () => {

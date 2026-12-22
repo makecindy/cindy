@@ -17,6 +17,7 @@ export interface HostGroupReshareSources {
   ownerKey(): string;
   isBoundaryPending(): boolean;
   received: HostGroupReshareReceived;
+  onScopeChanged(listener: () => void): () => void;
   shareDirectory: Pick<HostShareDirectory, 'captureShareGuestAccess'>;
   read(read: GuardedDeviceRead): Promise<InvokeResultPayload>;
   ownedShares?(): readonly ProviderShareOwned[] | null;
@@ -35,6 +36,7 @@ export function createHostGroupReshare(sources: HostGroupReshareSources) {
     groups: storage.groups,
     pruneBindings: (providerId, keep) => storage.bindings.pruneProviderGroupBindings(providerId, keep),
     received: sources.received,
+    onScopeChanged: sources.onScopeChanged,
     ...(sources.ownedShares ? { ownedShares: sources.ownedShares } : {}),
     async invoke(agentDeviceId, request, assertCurrent) {
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
