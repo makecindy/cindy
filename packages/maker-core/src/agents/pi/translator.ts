@@ -611,9 +611,9 @@ function applyUsage(
   const dispatchedAt = ctx.pendingRequestStartedAt.shift();
   const messageStartedAt = ctx.pendingMessageStartedAt.shift();
   const requestedAt =
-    (identity && identity !== 'ambiguous' ? identity.requestStartedAt : undefined) ??
     dispatchedAt ??
     observedRequestedAt ??
+    (identity && identity !== 'ambiguous' ? identity.requestStartedAt : undefined) ??
     messageStartedAt;
   if (!usage) return;
   const input = usage.input ?? 0;

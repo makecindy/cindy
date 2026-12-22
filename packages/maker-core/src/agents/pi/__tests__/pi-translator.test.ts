@@ -4038,4 +4038,39 @@ describe('Pi request dispatch timestamps', () => {
       disposePiTranslateContext(ctx);
     }
   });
+
+  it('prefers post-hook dispatchedAt over earlier controlModelRequest identity timestamp', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const dispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      expect(identity.requestStartedAt).toBeGreaterThan(0);
+      recordPiRequestStartedAt(ctx, dispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(dispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(dispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
 });
