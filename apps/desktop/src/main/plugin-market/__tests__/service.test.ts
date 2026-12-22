@@ -8962,6 +8962,54 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('preserves a replacement route consent hold when a stale automatic server update becomes a no-op', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify'] });
+    const replacement = summary({
+      id: 'cbbbbbbbbbbbbbbbbbbbbbbbb',
+      ghostId: item.ghostId,
+      scope: 'public',
+      organizationId: null,
+      currentRelease: { ...summary().currentRelease, id: 'replacement-release-2', version: '2.0.0' },
+    });
+    const oldManifest = manifest(item.ghostId, '1.0.0');
+    const replacementNext = manifest(item.ghostId, '2.0.0', ['notify', 'fs']);
+    const releaseMutation = deferred();
+    const mutations = (h.service as unknown as { mutations: Map<string, Promise<unknown>> }).mutations;
+    mutations.set(item.id, releaseMutation.promise);
+    const pendingStale = h.service.snapshot();
+    try {
+      await vi.waitFor(() => expect(mutations.get(item.id)).not.toBe(releaseMutation.promise));
+      h.ledger.upsertInstallation({
+        ...recordForTest(replacement),
+        releaseId: 'replacement-release-1',
+        version: '1.0.0',
+        manifestDigest: ghostManifestDigest(oldManifest),
+      });
+      h.api.read.mockResolvedValue({ plugins: [replacement], removals: [], currentOrganization: null });
+      h.api.detail.mockImplementation(async (pluginId: string) => {
+        if (pluginId === replacement.id) {
+          runtime.inspectedManifest = replacementNext;
+          return { ...replacement, currentRelease: { ...replacement.currentRelease, manifest: replacementNext } };
+        }
+        runtime.inspectedManifest = manifest(item.ghostId, '2.0.0', ['notify']);
+        return { ...item, currentRelease: { ...item.currentRelease, manifest: runtime.inspectedManifest } };
+      });
+      await h.service.snapshot({ legacyCatalog: true });
+      const replacementHold = h.service.listAutomaticUpdateAttention();
+      expect(replacementHold).toEqual([expect.objectContaining({
+        pluginId: replacement.id,
+        releaseKey: replacement.currentRelease.id,
+      })]);
+      releaseMutation.resolve();
+      await pendingStale;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(replacementHold);
+    } finally {
+      releaseMutation.resolve();
+      await pendingStale.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('reconciles a newer foreground catalog instead of joining an older in-flight snapshot', async () => {
     const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const releaseDetail = deferred();

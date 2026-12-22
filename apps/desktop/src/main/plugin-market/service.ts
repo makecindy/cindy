@@ -6322,7 +6322,7 @@ export class PluginMarketService {
       return 'rate-limited';
     }
     try {
-      await this.withMutation(summary.id, async () => {
+      const updated = await this.withMutation(summary.id, async () => {
         requireSameMarketOwner(owner);
         const freshLocal = this.localInstallSnapshot(ledger);
         const fresh = this.serverMarketBinding(summary, freshLocal);
@@ -6332,15 +6332,15 @@ export class PluginMarketService {
           (fresh.installState !== 'update-available' && !this.needsDefaultUiRecovery(summary, fresh, owner, ledger))
         ) {
           log.debug?.('Plugin update already reconciled', { pluginId: summary.id });
-          return;
+          return false;
         }
         const freshInstalled = fresh.ghost;
-        if (isPluginDowngrade(summary.currentRelease.version, freshInstalled)) return;
+        if (isPluginDowngrade(summary.currentRelease.version, freshInstalled)) return false;
         if (!freshInstalled) {
           log.warn('default plugin upgrade skipped because the installed record disappeared', {
             pluginId: summary.id,
           });
-          return;
+          return false;
         }
         if (freshInstalled.approval.state !== 'approved') {
           log.warn('automatic Plugin update skipped for unapproved install', {
@@ -6348,14 +6348,14 @@ export class PluginMarketService {
             ghostId: summary.ghostId,
             approvalState: freshInstalled.approval.state,
           });
-          return;
+          return false;
         }
         const detail = await this.api.detail(summary.id);
         requireSameMarketOwner(owner);
         assertDetailMatchesSummary(summary, detail);
         const consent = this.serverDefaultInstallUpdateConsent(owner, ledger, detail);
-        if (fresh.record?.byokManaged && (consent.mode !== 'exempt' || consent.reason !== 'byok-binding')) return;
-        if (fresh.installState === 'installed' && consent.mode !== 'exempt') return;
+        if (fresh.record?.byokManaged && (consent.mode !== 'exempt' || consent.reason !== 'byok-binding')) return false;
+        if (fresh.installState === 'installed' && consent.mode !== 'exempt') return false;
         await this.installDetail(
           detail,
           {
@@ -6384,9 +6384,10 @@ export class PluginMarketService {
           owner,
           ledger,
         );
+        return true;
       });
       this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
-      this.settleCompletedInstallAttention(summary.id, runtimeId, releaseKey, owner);
+      if (updated) this.clearAutomaticUpgradeConsentHold(retryKey, owner.generation, releaseKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {
@@ -6528,7 +6529,7 @@ export class PluginMarketService {
         owner,
       );
       this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
-      this.settleCompletedInstallAttention(projected.pluginId, runtimeId, releaseKey, owner);
+      this.clearAutomaticUpgradeConsentHold(retryKey, owner.generation, releaseKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {
