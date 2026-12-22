@@ -27,6 +27,47 @@ import {
   diffMcpFingerprints,
 } from '../../mcp-hot-mount.js';
 
+type PiErrorLayer = { name: string; code?: string };
+
+function controlledPiErrorField(value: unknown, fallback: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64 || !/^[A-Za-z0-9_.:-]+$/.test(value)) return fallback;
+  return value;
+}
+
+function summarizePiError(error: unknown): Record<string, unknown> {
+  const layers: PiErrorLayer[] = [];
+  const aggregateErrors: PiErrorLayer[] = [];
+  const seen = new Set<unknown>();
+  const readLayer = (value: unknown): PiErrorLayer => {
+    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown } : undefined;
+    return {
+      name: controlledPiErrorField(record?.name, value instanceof Error ? 'Error' : 'UnknownError'),
+      ...(record?.code !== undefined ? { code: controlledPiErrorField(record.code, 'UNKNOWN') } : {}),
+    };
+  };
+  const visit = (value: unknown, target: PiErrorLayer[]): void => {
+    if (!value || seen.has(value) || target.length >= 8) return;
+    seen.add(value);
+    target.push(readLayer(value));
+    if (value instanceof AggregateError) {
+      for (const entry of value.errors) {
+        if (aggregateErrors.length >= 8) break;
+        visit(entry, aggregateErrors);
+      }
+    }
+    const cause = value && typeof value === 'object' ? (value as { cause?: unknown }).cause : undefined;
+    if (cause !== undefined) visit(cause, layers);
+  };
+  visit(error, layers);
+  const first = layers[0] ?? { name: 'UnknownError' };
+  return {
+    errorName: first.name,
+    ...(first.code ? { errorCode: first.code } : {}),
+    ...(layers.length > 1 ? { causeChain: layers.slice(1) } : {}),
+    ...(aggregateErrors.length ? { aggregateErrors } : {}),
+  };
+}
+
 function joinRemotePosixPath(...parts: string[]): string {
   return path.posix.join(...parts);
 }
@@ -86,6 +127,7 @@ import {
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
   CINDY_PI_PLAN_CALL_STATUS,
+  CINDY_PI_QUESTION_SELECT_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -3451,6 +3493,8 @@ export class PiAgent extends BaseAgent {
         ...(next.model ? { model: next.model } : {}),
         ...(next.provider ? { provider: next.provider } : {}),
         modelRoutes: subagentModelRoutes,
+        ...(next.provider && nativeProviderById.get(next.provider)?.nativeAuth
+          ? { allowParentModelInheritance: false } : {}),
         ...(next.pending ? { pending: true } : {}),
       };
       const run = subagentRuntimeWriteChain.then(async (): Promise<boolean> => {
@@ -3477,6 +3521,21 @@ export class PiAgent extends BaseAgent {
       });
     }
 
+    const shouldReadLocalRoster = !(opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile) || hostedGuest)
+      && !(hosted && opts.ghostRosterSnapshot !== undefined);
+    let rosterSnapshot: { prompt: string; visibleCount: number | null } = { prompt: '', visibleCount: null };
+    if (shouldReadLocalRoster) {
+      try {
+        if (this.deps.getGhostRosterSnapshot) rosterSnapshot = this.deps.getGhostRosterSnapshot({ workingDir: opts.workingDir });
+        else if (this.deps.getGhostRosterPrompt) rosterSnapshot = { prompt: this.deps.getGhostRosterPrompt({ workingDir: opts.workingDir }), visibleCount: null };
+      } catch (err) {
+        this.deps.logger.warn('pi ghost roster snapshot failed, continuing with direct ghost calls', summarizePiError(err));
+        rosterSnapshot = { prompt: '', visibleCount: null };
+      }
+    }
+    let directGhostCall = true;
+    if (!remote && !hosted && !hardReadOnly && !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && opts.workingDir.trim() && rosterSnapshot.visibleCount === 0) directGhostCall = false;
+    const initialDirectGhostCall = directGhostCall;
     let mcpBridge: PiExtraSpawnConfig['mcpBridge'] = null;
     let mcpEnv: PiExtraSpawnConfig['mcpEnv'] = {};
     let disposeSessionCtx: (() => void) | undefined;
@@ -3538,6 +3597,7 @@ export class PiAgent extends BaseAgent {
           },
         );
         mcpBridge = extra?.mcpBridge ?? null;
+        if (mcpBridge && !directGhostCall) mcpBridge = { ...mcpBridge, directGhostCall: false };
         mcpEnv = extra?.mcpEnv ?? {};
         disposeSessionCtx = extra?.disposeSessionCtx;
         closeSessionInstance = extra?.closeSessionInstance;
@@ -3587,12 +3647,12 @@ export class PiAgent extends BaseAgent {
         });
       }
     }
-    const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+    const localGhostRoster = () => rosterSnapshot.prompt;
     const ghostRosterPrompt = opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
-        : localGhostRoster();
+        : rosterSnapshot.prompt;
     const promptSourceEntries: Array<[string, string | undefined]> = [
       ['delivery', reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt?.trim()],
       ['profile', reviewMode ? undefined : opts.botProfilePrompt?.trim()],
@@ -3902,6 +3962,7 @@ export class PiAgent extends BaseAgent {
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     const announcedPlanCalls = new Set<string>();
+    let nextSelectIsCindyQuestion = false;
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -5364,6 +5425,8 @@ export class PiAgent extends BaseAgent {
         localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          const cindyQuestionSelect = nextSelectIsCindyQuestion && event.type === 'extension_ui_request' && event.method === 'select';
+          nextSelectIsCindyQuestion = false;
           if (event.type === 'extension_ui_request' && event.method === 'input'
             && typeof event.title === 'string' && event.title.startsWith('cindy:project-query:')) {
             const owner = activeTurnPermissionPolicyOwner;
@@ -5517,6 +5580,11 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_QUESTION_SELECT_STATUS) {
+              const id = event.statusText;
+              nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
+              return;
+            }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
               const id = event.statusText;
               if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
@@ -5554,6 +5622,7 @@ export class PiAgent extends BaseAgent {
             }
             this.handleExtensionUiRequest(event, proc, () => ({
               resolver: interactionResolver,
+              cindyQuestionSelect,
               permissionMode,
               currentModelIds: [mutableModel, mutableWireModel],
               readNativeFast: (provider, model) => !requestPrefsClosed && nativeFastEnabled &&
@@ -7056,7 +7125,7 @@ export class PiAgent extends BaseAgent {
             Boolean(gatewaySubagentProxyToken));
         }
         for (const spec of nextProviders) {
-          if (spec.id === PI_PROVIDER_ID) continue;
+          if (spec.id === PI_PROVIDER_ID || spec.nativeAuth) continue;
           const source = spec.sourceProviderId ?? spec.id;
           if (this.deps.isNativeProviderSourceConnected?.(source) === false) continue;
           const wasRegistered = subagentProxyTokens.has(source);
@@ -7510,7 +7579,8 @@ export class PiAgent extends BaseAgent {
           buildContext(false, nextVendorOptions),
         );
         if (!nextExtra) return { status: 'requires-recycle' };
-        const nextBridge = nextExtra.mcpBridge ?? null;
+        let nextBridge = nextExtra.mcpBridge ?? null;
+        if (nextBridge && !initialDirectGhostCall && nextBridge.directGhostCall === undefined) nextBridge = { ...nextBridge, directGhostCall: false };
         const nextEnv = nextExtra.mcpEnv ?? {};
         const discardNext = (): void => {
           try { nextExtra.closeSessionInstance?.(); } catch {}
@@ -8882,6 +8952,7 @@ export class PiAgent extends BaseAgent {
     proc: PiRpcProcess,
     getPermissionCtx: () => {
       resolver: InteractionResolver | null;
+      cindyQuestionSelect: boolean;
       permissionMode: 'ask' | 'auto' | 'bypassPermissions';
       currentModelIds: readonly string[];
       readNativeFast?: (provider: string, model: string) => boolean;
@@ -9659,12 +9730,8 @@ export class PiAgent extends BaseAgent {
               : '';
       const question = [title || `Pi extension ${method}`, body].filter(Boolean).join('\n\n');
       const uiStrings = resolvePiExtensionUiStrings(this.deps);
-      const questionOptions =
-        method === 'select'
-          ? options.map((label) => ({ label }))
-          : method === 'confirm'
-            ? [{ label: uiStrings.confirm }, { label: uiStrings.cancel }]
-            : undefined;
+      const confirmChoices = method === 'confirm' ? [uiStrings.confirm, uiStrings.cancel] : undefined;
+      const questionOptions = method === 'select' ? options : confirmChoices;
       void Promise.resolve(
         context.resolver({
           kind: 'ask_user_question',
@@ -9673,7 +9740,12 @@ export class PiAgent extends BaseAgent {
             {
               question,
               header: title || 'Pi extension',
-              ...(questionOptions ? { options: questionOptions } : {}),
+              ...(questionOptions ? {
+                options: questionOptions.map((label) => ({ label })),
+                ...(!context.cindyQuestionSelect ? {
+                  answerConstraints: { required: false, ...(confirmChoices ? { choices: confirmChoices } : {}) },
+                } : {}),
+              } : {}),
             },
           ],
         }),
@@ -9685,11 +9757,14 @@ export class PiAgent extends BaseAgent {
           }
           const answer = decision.answers[question];
           if (method === 'confirm') {
-            if (answer === uiStrings.confirm || answer === uiStrings.cancel) context.recordUserClarification(question, answer);
+            const choice = decision.dismissed || decision.inProgress || decision.skippedKeys?.includes(question)
+              ? undefined
+              : answer;
+            if (choice === uiStrings.confirm || choice === uiStrings.cancel) context.recordUserClarification(question, choice);
             proc.send({
               type: 'extension_ui_response',
               id,
-              confirmed: answer === uiStrings.confirm,
+              confirmed: choice === uiStrings.confirm && choice !== uiStrings.cancel,
             });
             return;
           }

@@ -151,3 +151,41 @@ test('without Host request ports the guest stays quiet and reports that request 
   guest.requests.session().settled({ requestId: 'request-1', status: 'approved', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' }, null);
   assert.equal(guest.requests.find('a')?.shareId, 'a');
 });
+
+test('when one relay fails after a policy change, the shares it last confirmed stay hidden while the other sources show theirs', async t => {
+  const server = createParityServer();
+  const relay = { server: 'https://relay.fixture.invalid', networkId: 'account:fixture', rootPublicKey: 'r'.repeat(43) };
+  let relayReply: () => Promise<unknown> = async () => ({ shares: [{ ...parityRow('relayed-old'), hostDeviceId: 'owner-mac' }] });
+  let generation = 0;
+  const agentNet = (): ProviderShareListAgentNet => ({
+    device: () => 'host-fixture-device',
+    selected: () => ({ v: 2, kind: 'provider-share', resourceId: 'pending-resource', ...relay, region: 'global', hostDeviceId: 'host-fixture-device' }),
+    active: () => false, allowsLegacy: () => true, known: () => [], services: () => [], hosts: () => true,
+    read: () => relayReply(),
+    rememberHost: () => null, rememberGuest: () => null, rememberAliases: () => {}, retireGuest: () => {},
+  });
+  const { guest, authority } = hostShares(t, server, { agentNet, sharingPolicyGeneration: () => generation });
+  const visible = () => guest.list().map(share => share.shareId).sort();
+  server.reply({ rows: ['legacy'] });
+  guest.start();
+  await settle();
+  assert.deepEqual([guest.state(), visible()], ['confirmed', ['legacy', 'relayed-old']]);
+
+  generation++;
+  relayReply = async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); };
+  server.reply({ rows: ['legacy'] });
+  await guest.refresh('policy changed');
+  await settle();
+  assert.deepEqual(visible(), ['legacy'], 'the healthy server list is shown under the new policy');
+  assert.equal(guest.requests.find('relayed-old'), null, 'a row the failed relay confirmed under the old policy is not released');
+  assert.equal(guest.requests.find('legacy')?.shareId, 'legacy');
+  assert.deepEqual(['legacy', 'relayed-old', 'never-listed'].map(authority.confirmedShares()), [true, false, false],
+    'a share no current list holds is never treated as confirmed');
+  assert.deepEqual([guest.snapshot().unavailableShareIds, guest.state()], [['relayed-old'], 'unavailable']);
+
+  relayReply = async () => ({ shares: [] });
+  server.reply({ rows: ['legacy'] });
+  await guest.refresh('relay back');
+  await settle();
+  assert.deepEqual([guest.state(), visible()], ['confirmed', ['legacy']], 'the revoked relay share never comes back');
+});

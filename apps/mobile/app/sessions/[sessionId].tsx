@@ -968,11 +968,8 @@ import {
   type CollabSessionStateLike,
 } from '@/session/collabSessionNavigation';
 import type { RemoteSessionListItem } from '@/session/sessionList';
-import {
-  findMobileMessageSearchHits,
-  nextMessageSearchIndex,
-  normalizeMessageSearchIndex,
-} from '@/session/messageSearch';
+import { findMobileMessageSearchHits, nextMessageSearchIndex } from '@/session/messageSearch';
+import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSearchSelection';
 import {
   buildSearchLoadEarlierAction,
   findMobileRenderItemKeyByClientId,
@@ -1029,7 +1026,7 @@ import {
 import {
   createCachedRemoteMediaQueue,
   remoteMediaDiskSource,
-  sharedRemoteMediaDiskCache,
+  resolveImageShareUri,
   type CachedRemoteMediaQueue,
 } from '@/session/cachedRemoteMediaQueue';
 import { ChatFilePathContext, type ChatFilePathContextValue, type ChatFilePathTarget } from '@/session/chatFilePathContext';
@@ -1986,7 +1983,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const collapsedPendingRequestIds = useCollapsedPendingRequestIds(sessionId);
   const [pendingPlanViewerState, setPendingPlanViewerState] = useState<MobilePlanViewerState>('half');
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
   const [routeFocusedClientId, setRouteFocusedClientId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -5596,7 +5592,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : [],
     [renderItems, searchOpen, searchQuery],
   );
-  const activeSearchHit = activeSearchIndex >= 0 ? (searchHits[activeSearchIndex] ?? null) : null;
+  const { activeSearchHit, activeSearchIndex, setActiveSearchIndex } = useSessionMessageSearchSelection(
+    searchHits, searchQuery, JSON.stringify([deviceId, sessionId]),
+  );
   const routeFocusedItemKey = useMemo(
     () => findMobileRenderItemKeyByClientId(timelineItems, routeFocusedClientId),
     [timelineItems, routeFocusedClientId],
@@ -5630,7 +5628,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   const focusedMessageItemKey = activeSearchHit?.itemKey ?? jumpFocusedItemKey ?? routeFocusedItemKey;
   const focusedMessageRequestKey = activeSearchHit
-    ? `search:${searchQuery}:${activeSearchIndex}`
+    ? `search:${JSON.stringify([searchQuery, activeSearchHit.sourceKey])}`
     : jumpFocusedItemKey && jumpFocusTarget
       ? `jump:${jumpFocusTarget.seq}:${jumpFocusTarget.clientId}`
       : routeFocusedItemKey && routeFocusKey
@@ -5792,14 +5790,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [routeFocusedItemKey, routeFocusKey]);
 
   useEffect(() => {
-    setActiveSearchIndex(searchQuery.trim() && searchHits.length > 0 ? 0 : -1);
-  }, [searchQuery, searchHits.length]);
-
-  useEffect(() => {
-    setActiveSearchIndex((index) => normalizeMessageSearchIndex(searchHits.length, index));
-  }, [searchHits.length]);
-
-  useEffect(() => {
     if (!visualOpenSearch) return;
     setSearchOpen(true);
     if (visualSearchQuery !== null) setSearchQuery(visualSearchQuery);
@@ -5807,12 +5797,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const moveSearchHit = useCallback((direction: 'previous' | 'next') => {
     setActiveSearchIndex((index) => nextMessageSearchIndex(searchHits.length, index, direction));
-  }, [searchHits.length]);
+  }, [searchHits.length, setActiveSearchIndex]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setSearchQuery('');
-    setActiveSearchIndex(-1);
   }, []);
 
   const resolveRemoteMedia = useCallback(
@@ -5889,32 +5878,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
 
   const shareLightboxImage = useCallback(async (
-    media: { kind: 'image' | 'video' | 'audio'; url: string; previewable: boolean;
-      },
+    media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
     sizeBytes?: number,
   ) => {
     try {
       const effectiveMime = mimeType ?? imageMimeFromUrl(displayUri) ?? undefined;
-      let localUri = displayUri.startsWith('file://') ? displayUri : null;
-      const diskCache = localUri ? null : await sharedRemoteMediaDiskCache().catch(() => null);
-      if (!localUri && diskCache) {
-        const cached = await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null);
-        if (cached) {
-          localUri = cached.uri;
-        } else if (displayUri.startsWith('http')) {
-          if (media.previewable) {
-            localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
-          } else {
-            await diskCache.store(diskCacheSourceOf(media.url), displayUri, effectiveMime ?? 'image/jpeg', sizeBytes);
-            localUri = (await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null))?.uri ?? null;
-            if (!localUri) {
-              localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
-            }
-          }
-        }
-      }
+      const localUri = await resolveImageShareUri(media, displayUri, effectiveMime ?? 'image/jpeg', diskCacheSourceOf, sizeBytes);
       if (!localUri) throw new Error(t('session.screen.shareNoLocalImage'));
       const sharing = await import('expo-sharing');
       await sharing.shareAsync(localUri, effectiveMime ? { mimeType: effectiveMime } : undefined);

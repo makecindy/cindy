@@ -1287,7 +1287,7 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
   t.mock.timers.reset();
 
   boundaryPending = true;
-  assert.throws(() => queries.handleHostRequest('p1', { type: 'host-request', kind: 'control-points' }, ctx), /PLUGIN_PAGE_UNAVAILABLE/);
+  assert.throws(() => queries.handleHostRequest('p1', { type: 'host-request', kind: 'control-points' }, ctx, t.signal), /PLUGIN_PAGE_UNAVAILABLE/);
   boundaryPending = false;
   dbCurrent = false;
   const dbCut = await queries.handleTasksRequest('p1', { type: 'tasks-request', kind: 'list' }, ctx);

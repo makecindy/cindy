@@ -313,6 +313,7 @@ import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSession
 import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
+import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
 import { listProviderGroups, readProviderGroup } from '../provider-group/store.js';
 import { providerGroupReshare } from '../provider-group/reshareRuntime.js';
@@ -1870,7 +1871,7 @@ import {
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
-import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import { modelGroupSessionStart, resolveDesktopModelGroupLocationName } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { recordRouteSourceFailure } from '../model-groups/sourceCooldown.js';
@@ -9108,7 +9109,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let readPendingModelGroupTarget: ((sessionId: string) => ReturnType<typeof projectPendingModelGroupTarget>) | null = null;
   const projectTaskModelGroupBinding = (
     sessionId: string,
-    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
+    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null; sdkSessionId?: string | null },
   ) => {
     const deviceLink = getDeviceLinkInvokeContext();
     if (deviceLink?.sharedTask) return undefined;
@@ -9126,7 +9127,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
-        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId, target.sdkSessionId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
         includeRemoteAlignmentTarget: !deviceLink,
       });
@@ -12933,6 +12934,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
         assertOwnerCurrent,
+        modelGroupNoteText: {
+          t: key => t(key),
+          locale: () => getResolvedMainLocale(),
+          locationName: id => resolveDesktopModelGroupLocationName(id),
+        },
         getExistingSession: async (sessionId) => {
           const row = await getSessionRowSnapshotStrict(sessionId);
           return row ? { id: sessionId, ...row, turnElapsedMs: null, imAttached: false } : null;
@@ -13337,7 +13343,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     stop: (id, check) => remoteWorkerHost.stopOwnedRuntime(id, check),
     runtimeIdentity: id => maker.getSession(id) ?? undefined,
     isRuntimeAlive: id => !!maker.getSession(id) || hasPendingRemoteStart(id),
-    publishArchive: id => broadcastSessionPatched(id, { status: 'archived' }),
+    publishArchive: broadcastSessionPatched,
   });
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, remoteWorkerHost);
 
@@ -22606,6 +22612,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(signals.usageLimit ? { usageLimit: true } : {}),
       ...(signals.errorKind === 'auth' ? { sdkError: 'authentication_failed' } : {}),
     };
+    if (isGatewayBudgetRejection(normalizedSignals)) return false;
     const scope = signals.usageLimit ? 'connection' : modelGroupFailureScope(normalizedSignals);
     if (scope === null) return false;
     const accountUnavailable =

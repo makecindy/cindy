@@ -201,6 +201,29 @@ it('retains a paused checkpoint on revocation during settling and lets the origi
   expect(f.deleted).toEqual([]);
 });
 
+it('keeps both default-tag aliases busy after the pull stops until cancellation cleans its checkpoint', async () => {
+  await using f = await fixture();
+  const { pending } = await f.start();
+  const settling = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.state.settle = () => { settling.resolve(); return release.promise; };
+  const cancel = f.call('abort', 'cancel', 'fixture');
+  try {
+    await Promise.race([cancel, settling.promise]);
+    expect(await pending).toMatchObject({ stopped: 'cancel' });
+    expect(await f.store.read(name)).not.toBeNull();
+    for (const alias of [name, 'fixture']) {
+      await expect(f.call('pull', alias)).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    }
+  } finally {
+    release.resolve();
+    await cancel;
+  }
+  expect(await f.store.read(name)).toBeNull();
+  await expect(readFile(f.partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  await f.pause('fixture');
+});
+
 it('does not consume a replacement checkpoint or allow a second discard to race it', async () => {
   await using f = await fixture();
   await f.pause();

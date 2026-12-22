@@ -477,6 +477,8 @@ const BILLING_CODES = [
   'project_spend_limit_exceeded',
   'organization_usage_limit_exceeded',
   'insufficient_quota',
+  'budget_exceeded',
+  'insufficient_balance_error',
 ] as const;
 export type ProviderBillingCode = typeof BILLING_CODES[number] | 'payment_required';
 const billingCodes: ReadonlySet<string> = new Set(BILLING_CODES);
@@ -497,9 +499,10 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
     code = /(?:^|[\s,{])"code"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
     type = /(?:^|[\s,{])"type"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
   }
-  if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
   if (code === 'rate_limit_exceeded') return code;
-  return type === 'insufficient_quota' ? 'insufficient_quota' : undefined;
+  if (type === 'budget_exceeded' || type === 'insufficient_balance_error') return type;
+  if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
+  return type === 'insufficient_quota' ? type : undefined;
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {
