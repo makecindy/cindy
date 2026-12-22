@@ -199,6 +199,25 @@ describe('tx session.importShare', () => {
     expect(messages[2].rewind_at).toBe(1700000000400);
   });
 
+  it('rolls back a peer import and the first attachment grant if the second blob changed', () => {
+    db.exec(`
+      CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER);
+      CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, created_at INTEGER);
+      INSERT INTO media_blobs VALUES('first', '.png', 'image/png', 80, 0), ('other', '.png', 'image/png', 81, 0);
+      INSERT INTO media_refs VALUES('prior', 'first', 'session-attachment', 'local', 'local', 'user', 1);
+    `);
+    const input = validArgs();
+    const taskImages = ['first', 'other'].map(hash => ({ hash, id: 'ref-' + hash, ext: '.png', mimeType: 'image/png', bytes: 80 }));
+    Object.assign(input.args, { taskImages });
+    expect(() => tx(db, input)).toThrow('MIGRATION_ID_CONFLICT');
+    expect(db.prepare('SELECT id FROM sessions').all()).toEqual([]);
+    expect(db.prepare('SELECT id FROM messages').all()).toEqual([]);
+    expect(db.prepare('SELECT id FROM media_refs').pluck().all()).toEqual(['prior']);
+    taskImages[1].bytes = 81;
+    expect(tx(db, input)).toEqual({ messageCount: 3 });
+    expect(db.prepare('SELECT id FROM media_refs ORDER BY id').pluck().all()).toEqual(['prior', 'ref-first', 'ref-other']);
+  });
+
   it('mid-batch invalid row → zero writes (transaction rollback)', () => {
     const args = validArgs();
     (args.args.messages[1] as Record<string, unknown>).content = 42;

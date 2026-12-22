@@ -3,8 +3,10 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HomeViewSession } from '@/session/homeViewSession';
+import { taskListSessionTarget } from '@/session/sessionDrawerNavigation';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import {
+  conversationSearchOriginsFromDeviceModels,
   searchConversationsAcrossDevices,
   shouldReplaceListWithSearchResults,
   type ConversationSearchDeviceOrigin,
@@ -19,7 +21,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({ invoke }),
 }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: { getSessions: () => [] },
+  remoteSessionStore: { getSessions: () => [], getDeviceSessions: () => [] },
 }));
 vi.mock('@/session/conversationSearch', async (original) => ({
   ...(await original<typeof import('@/session/conversationSearch')>()),
@@ -260,6 +262,69 @@ describe('mobile search keeps the previous page while typing', () => {
 });
 
 describe('mobile search scope refresh', () => {
+  it.each(['mac', null])('limits retained hits and presses to the selected device when switching from %s', async (selectedDeviceId) => {
+    vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
+    const devices = [
+      { deviceId: 'mac', name: 'Mac', canOpen: true, state: 'ready' },
+      { deviceId: 'pc', name: 'PC', canOpen: true, state: 'ready' },
+    ] as const;
+    const select = (deviceId: string | null) => act(async () => root.render(
+      <Probe origins={conversationSearchOriginsFromDeviceModels(devices, { selectedDeviceId: deviceId })} />,
+    ));
+    const replies: ((value: ConversationSearchResponse) => void)[] = [];
+    invoke.mockImplementation(() => new Promise<ConversationSearchResponse>((resolve) => replies.push(resolve)));
+    const debounce = () => act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    const targets = () => search.results.map(item => taskListSessionTarget(item, () => null)?.deviceId);
+    await select(selectedDeviceId);
+    act(() => search.setQuery('needle'));
+    await debounce();
+    await act(async () => { for (const resolve of replies.splice(0)) resolve(page); });
+    expect(targets()).toEqual(selectedDeviceId ? ['mac'] : ['mac', 'pc']);
+    const mac = search.results[0]!;
+    const { canOpenSession } = search;
+    expect(canOpenSession(mac)).toBe(true);
+    act(() => search.setSortBy('activityDesc'));
+    await debounce();
+    const late = replies.splice(0);
+    expect(late).toHaveLength(selectedDeviceId ? 1 : 2);
+    await select('pc');
+    const retained = selectedDeviceId ? [] : ['pc'];
+    expect(targets()).toEqual(retained);
+    expect(canOpenSession(mac)).toBe(false);
+    expect(search.status).toBe('searching');
+    expect(search.query).toBe('needle');
+    expect(search.sortBy).toBe('activityDesc');
+    await debounce();
+    expect(invoke.mock.calls.at(-1)?.[0]).toBe('pc');
+    expect(replies).toHaveLength(1);
+    await act(async () => { for (const resolve of late) resolve(page); });
+    expect(targets()).toEqual(retained);
+    expect(canOpenSession(mac)).toBe(false);
+    expect(search.status).toBe('searching');
+    const hit = {
+      messageId: 'message', messageClientId: 'pc-client', role: 'assistant' as const,
+      createdAt: '2026-08-19T00:00:00.000Z', snippet: 'needle', preview: 'needle', score: 1, ftsRank: 1, vectorRank: null,
+    };
+    await act(async () => replies.shift()!({ ...page, results: [{
+      ...page.results[0]!, matchKind: 'content', contentHit: hit, contentHits: [hit],
+    }] }));
+    expect(search.status).toBe('ready');
+    expect(targets()).toEqual(['pc']);
+    expect(canOpenSession(mac)).toBe(false);
+    expect(canOpenSession(search.results[0]!)).toBe(true);
+    expect(taskListSessionTarget(search.results[0]!, () => null)).toMatchObject({
+      deviceId: 'pc', sessionId: mac.session.id, focusClientId: 'pc-client',
+    });
+    const pc = search.results[0]!;
+    await select('mac');
+    expect(targets()).toEqual([]);
+    await debounce();
+    await act(async () => replies.shift()!({ ...page, results: [] }));
+    expect(search.status).toBe('ready');
+    expect(targets()).toEqual([]);
+    expect(canOpenSession(pc)).toBe(false);
+  });
+
   it('shows the fast device before the slow device and stays loading until both finish', async () => {
     vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
     const replies = new Map<string, (value: ConversationSearchResponse) => void>();

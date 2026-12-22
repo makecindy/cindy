@@ -1351,7 +1351,7 @@ export function collectTaskImageGallery(
   for (const item of items) {
     liveKeys.add(item.key);
     const cached = cache?.entries.get(item.key);
-    if (cached?.item === item) {
+    if (cached && sameMediaSourceItem(cached.item, item)) {
       gallery.push(...cached.images);
       for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
       continue;
@@ -1855,12 +1855,7 @@ export function buildRenderItems(
     }
     if (!opts?.botSessionId) {
       for (const changeSet of changeSets) {
-        if (
-          !hasReviewableTurnChanges(changeSet) &&
-          !changeSet.incompleteReasons.includes('outside-workspace')
-        ) {
-          continue;
-        }
+        if (!hasReviewableTurnChanges(changeSet)) continue;
         items.push({
           type: 'turn_changes',
           key: `turnchanges-${changeSet.id}`,

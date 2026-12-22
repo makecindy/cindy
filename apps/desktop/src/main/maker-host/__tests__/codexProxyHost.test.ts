@@ -5657,6 +5657,53 @@ describe('codex proxy host', () => {
     setCustomProviders([]);
   });
 
+  it('sends a bundled Gemini Helium image request through the native Gemini adapter', async () => {
+    const host = await freshCodexProxyHost();
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const presets = BUNDLED_CATALOG.presets ?? [];
+    const preset = presets.find(candidate => candidate.id === 'google-gemini-api')!;
+    const runtime = preset.runtimes.codex!;
+    setCustomProviders([buildUserProvider({
+      id: 'gemini-helium-provider',
+      name: 'Gemini Helium Provider',
+      runtimes: { codex: {
+        baseUrl: runtime.baseUrl,
+        wireProtocol: runtime.wireProtocol,
+        catalogPresetId: preset.id,
+        models: [{ id: 'gemini-helium', name: 'Gemini Helium' }],
+      } },
+    }, { presets })]);
+    setCustomProviderKeyReader(() => 'fixture-gemini-key');
+    host.registerComposed('session-gemini-helium', 'thread-gemini-helium', 'PRODUCT_PROMPT');
+    setSessionProvider('session-gemini-helium', 'gemini-helium-provider');
+    const input = [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,eA==' }] }];
+    const body = { model: 'gemini-helium', input };
+    const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': 'thread-gemini-helium' } };
+    try {
+      const decision = await host.createModelRoutingTransform()(body, ctx);
+      if (!decision?.localHandler) throw new Error('expected native Gemini local handler');
+      await decision.localHandler({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: {} as never });
+      expect(mockState.createPiProviderFetch).toHaveBeenLastCalledWith(expect.objectContaining({
+        upstream: 'https://generativelanguage.googleapis.com/v1beta',
+        row: expect.objectContaining({
+          id: 'gemini-helium',
+          supportsImageInput: true,
+          execution: expect.objectContaining({ pi: expect.objectContaining({ api: 'google-generative-ai' }) }),
+        }),
+      }));
+      expect(mockState.handlePiProviderRequest).toHaveBeenLastCalledWith(
+        expect.any(Function), expect.objectContaining({ model: 'gemini-helium', input }), expect.anything(),
+      );
+    } finally {
+      clearSessionProvider('session-gemini-helium');
+      setCustomProviderKeyReader(() => null);
+      setCustomProviders([]);
+    }
+  });
+
   it('resets a removed search tool choice for Gemini Chat bridge turns', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');

@@ -149,6 +149,7 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
 
 export function createHostPluginGateway(options: GatewayOptions) {
   const { runtime } = options;
+  const imageCache = createImageCacheStore(() => options.profileDir);
   let inFlight = 0;
   let closed = false;
   let closeSettled = false;
@@ -222,7 +223,12 @@ export function createHostPluginGateway(options: GatewayOptions) {
     getGhostHandoffStore: () => runtime.handoff,
     blobStore: hostBlobStore,
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
-    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => options.profileDir)),
+    resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
+    ...(runtime.evaluation ? {
+      callEvaluate: runtime.evaluation.callEvaluate,
+      readEvaluationImageFile: runtime.evaluation.readEvaluationImageFile,
+      resolveEvaluationImage: (url: string) => imageCache.resolveSafe(url),
+    } : {}),
     getGhostGrantConfirmBridge: () => options.fileConfirmation,
     getGhostSetupCoordinator: () => runtime.authorization.coordinator,
     readGithubConnection: (...args) => runtime.readGithubConnection(...args),

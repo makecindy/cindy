@@ -144,7 +144,6 @@
     "preparing": "正在準備語音辨識…",
     "accessibilityAction": "按住說話",
     "notice": {
-      "notHeard": "沒聽清楚，再說一次",
       "micDenied": "需要先允許使用麥克風",
       "unsupported": "這台裝置暫時無法使用本機語音辨識",
       "failed": "沒能開始聆聽，請再按住試一次"

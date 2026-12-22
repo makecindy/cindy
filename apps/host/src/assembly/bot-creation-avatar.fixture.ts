@@ -196,6 +196,7 @@ export async function fixture(context: TestContext, options: { media?: 'none' | 
   });
 
   const hold = { held: false, generation: 1 };
+  const drain = { on: false };
   const admission = {
     readOwnerStamp: () => getActiveDataOwnerPushStamp(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending(),
@@ -203,6 +204,7 @@ export async function fixture(context: TestContext, options: { media?: 'none' | 
     assertWritable() {
       lease.assertCurrent();
       if (hold.held) throw createIpcError('PRECONDITION_FAILED', 'Profile held');
+      if (drain.on) throw createIpcError('PRECONDITION_FAILED', 'Owner writes are draining');
     },
   };
   const draftJson = {
@@ -395,6 +397,8 @@ export async function fixture(context: TestContext, options: { media?: 'none' | 
     a, gw, local, delivered, proxy, wire, openWindow, switchAccount, switchDatabase, holdGateway,
     hold() { hold.held = true; hold.generation += 1; },
     release() { hold.held = false; },
+    drainOwnerWrites() { drain.on = true; },
+    endOwnerWriteDrain() { drain.on = false; },
     async resubscribe() { stream = await subscribe(); },
     async reconnect() {
       streams.at(-1)!.abort();

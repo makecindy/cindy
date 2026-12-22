@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import { MinimizedVoiceToolbar, MinimizedVoiceTranscript } from '@/session/MinimizedVoiceComposer';
 import { dismissMobileVoiceOverlay, getMobileVoiceOverlaySnapshot, presentMobileVoiceOverlay, updateMobileVoiceOverlay } from '@/session/mobileVoiceOverlayStore';
@@ -18,7 +19,7 @@ vi.mock('react-native', () => {
   }) => createElement('button', { disabled, onClick: onPress, 'data-testid': testID }, children);
   return {
     ActivityIndicator: view,
-    Animated: { View: view, Value: class {} },
+    Animated: { View: view, Value: class { setValue() {} interpolate() {} } },
     AppState: { addEventListener: () => ({ remove: () => {} }) },
     BackHandler: { addEventListener: () => ({ remove: () => {} }) },
     Pressable: button,
@@ -29,7 +30,7 @@ vi.mock('react-native', () => {
   };
 });
 vi.mock('lucide-react-native', () => ({
-  ArrowUp: () => null, ChevronDown: () => null, ChevronUp: () => null,
+  Clock3: () => null, ArrowUp: () => null, ChevronDown: () => null, ChevronUp: () => null,
   Mic: () => null, Pencil: () => null, X: () => null,
 }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 34 }) }));
@@ -96,7 +97,28 @@ const strings = {
   minimize: 'Collapse',
 };
 
+it('only shows a send preview when there are words to display', () => {
+  const ui = mount(<VoiceSendPreview text="" />);
+  expect(ui.find('voice.pendingSend')).toBeNull();
+  ui.render(<VoiceSendPreview text="稍后到达的转写" />);
+  expect(ui.find('voice.pendingSend')?.textContent).toBe('稍后到达的转写');
+});
+
 describe('MobileVoiceOverlayHost', () => {
+  it('shows the controls immediately and waits for the first transcript before showing a bubble', () => {
+    const ui = mount(<MobileVoiceOverlayHost />);
+    act(() => {
+      presentMobileVoiceOverlay({ sessionId: 'voice', tapMode: false, minimizeSupported: false, limitSeconds: 180, strings, onAction: vi.fn() });
+    });
+    expect(ui.find('mobileVoiceOverlay.panel')).not.toBeNull();
+    expect(ui.find('mobileVoiceOverlay.bubble')).toBeNull();
+    expect(ui.find('mobileVoiceOverlay.root')?.textContent).not.toContain(strings.preparing);
+    act(() => {
+      updateMobileVoiceOverlay('voice', { settled: '', pending: '你好', level: 0.2, phase: 'preparing' });
+    });
+    expect(ui.find('mobileVoiceOverlay.bubble')?.textContent).toBe('你好');
+  });
+
   it.each(['minimize', 'minimizeBackdrop'])('offers %s while listening without a transcript bubble', action => {
     const onAction = vi.fn();
     const ui = mount(<MobileVoiceOverlayHost />);
