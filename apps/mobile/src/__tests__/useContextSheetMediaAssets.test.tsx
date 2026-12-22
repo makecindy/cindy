@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const platform = vi.hoisted(() => ({ os: 'ios' }));
 const mediaLibrary = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
-  getAssetsAsync: vi.fn(),
+  exeForMetadata: vi.fn(),
   getPermissionsAsync: vi.fn(),
 }));
 
@@ -13,15 +13,24 @@ vi.mock('react-native', () => ({
   Linking: { openSettings: vi.fn() },
   Platform: { get OS() { return platform.os; } },
 }));
+vi.mock('expo-media-library', () => ({
+  AssetField: {},
+  MediaSubtype: {},
+  MediaType: {},
+  Query: class {
+    contains() { return this; }
+    eq() { return this; }
+    limit() { return this; }
+    orderBy() { return this; }
+    exeForMetadata() { return mediaLibrary.exeForMetadata(); }
+  },
+}));
 vi.mock('expo-media-library/legacy', () => ({
   addListener: (listener: () => void) => {
     mediaLibrary.listeners.add(listener);
     return { remove: () => mediaLibrary.listeners.delete(listener) };
   },
-  getAssetsAsync: mediaLibrary.getAssetsAsync,
   getPermissionsAsync: mediaLibrary.getPermissionsAsync,
-  MediaType: { photo: 'photo' },
-  SortBy: { creationTime: 'creationTime' },
 }));
 vi.mock('expo-image-manipulator', () => ({
   ImageManipulator: { manipulate: vi.fn() },
@@ -31,7 +40,7 @@ vi.mock('@/i18n', () => ({
   i18n: { t: (key: string) => key },
 }));
 
-import { useContextSheetMediaAssets } from '@/session/useContextSheetMediaAssets';
+import { prefetchContextSheetMediaAssets, useContextSheetMediaAssets } from '@/session/useContextSheetMediaAssets';
 
 const LIBRARY_SIZE = 24;
 const library = Array.from({ length: LIBRARY_SIZE }, (_, index) => ({
@@ -41,14 +50,15 @@ const library = Array.from({ length: LIBRARY_SIZE }, (_, index) => ({
   width: 4032,
   height: 3024,
 }));
+const found = (assets: typeof library) => assets.map(({ uri, ...asset }) => ({ ...asset, id: uri }));
 
-function failNextRead(call: 'getPermissionsAsync' | 'getAssetsAsync') {
+function failNextRead(call: 'getPermissionsAsync' | 'exeForMetadata') {
   mediaLibrary[call].mockRejectedValueOnce(new Error('Photo library unavailable'));
 }
 
 beforeEach(() => {
   platform.os = 'ios';
-  mediaLibrary.getAssetsAsync.mockReset();
+  mediaLibrary.exeForMetadata.mockReset();
   mediaLibrary.getPermissionsAsync.mockReset();
   mediaLibrary.getPermissionsAsync.mockResolvedValue({ granted: true, accessPrivileges: 'all' });
 });
@@ -63,9 +73,9 @@ const notifyLibraryChanged = () => act(async () => mediaLibrary.listeners.forEac
 describe('useContextSheetMediaAssets', () => {
   it.each([
     ['getPermissionsAsync'],
-    ['getAssetsAsync'],
+    ['exeForMetadata'],
   ] as const)('已就绪的照片条在 %s 重新读取失败后保留缓存的 24 张', async (failing) => {
-    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library });
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
     const first = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
     await act(async () => {});
     expect(first.result.current.status).toBe('ready');
@@ -83,7 +93,7 @@ describe('useContextSheetMediaAssets', () => {
 
   it.each([
     ['getPermissionsAsync'],
-    ['getAssetsAsync'],
+    ['exeForMetadata'],
   ] as const)('首次读取在 %s 失败时仍是 unavailable 且没有资产', async (failing) => {
     failNextRead(failing);
     const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'screenshots' }));
@@ -96,39 +106,72 @@ describe('useContextSheetMediaAssets', () => {
 
   it('面板保持打开时，新授权的照片立即出现，取消授权的照片立即消失', async () => {
     mediaLibrary.getPermissionsAsync.mockResolvedValue({ granted: true, accessPrivileges: 'limited' });
-    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library.slice(2, 3) });
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library.slice(2, 3)));
     const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
     await act(async () => {});
     expect(result.current.assets).toEqual(library.slice(2, 3));
 
-    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library.slice(0, 3) });
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library.slice(0, 3)));
     await notifyLibraryChanged();
     expect(result.current.assets).toEqual(library.slice(0, 3));
 
-    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library.slice(1, 2) });
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library.slice(1, 2)));
     await notifyLibraryChanged();
     expect(result.current.assets).toEqual(library.slice(1, 2));
-    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledTimes(3);
+    expect(mediaLibrary.exeForMetadata).toHaveBeenCalledTimes(3);
   });
 
   it('读取期间连续到达的相册变化合并成一次补读，并以最新结果为准', async () => {
-    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: [] });
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce([]);
     const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
     await act(async () => {});
 
-    let finishRead!: (page: { assets: typeof library }) => void;
-    mediaLibrary.getAssetsAsync.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    let finishRead!: (assets: ReturnType<typeof found>) => void;
+    mediaLibrary.exeForMetadata.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
     for (let change = 0; change < 5; change += 1) await notifyLibraryChanged();
-    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledTimes(2);
+    expect(mediaLibrary.exeForMetadata).toHaveBeenCalledTimes(2);
 
-    mediaLibrary.getAssetsAsync.mockResolvedValueOnce({ assets: library });
-    await act(async () => { finishRead({ assets: library.slice(0, 1) }); });
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    await act(async () => { finishRead(found(library.slice(0, 1))); });
     expect(result.current.assets).toEqual(library);
-    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledTimes(3);
+    expect(mediaLibrary.exeForMetadata).toHaveBeenCalledTimes(3);
+  });
+
+  it('面板关着时预取到的新照片，再打开的第一帧就能看到', async () => {
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library.slice(1)));
+    const strip = renderHook(({ enabled }) => useContextSheetMediaAssets({ enabled, kind: 'recent' }), {
+      initialProps: { enabled: true },
+    });
+    await act(async () => {});
+    strip.rerender({ enabled: false });
+    expect(strip.result.current.assets).toEqual(library.slice(1));
+
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    await act(() => prefetchContextSheetMediaAssets('recent'));
+    mediaLibrary.exeForMetadata.mockReturnValueOnce(new Promise(() => {}));
+    strip.rerender({ enabled: true });
+    expect(strip.result.current.status).toBe('ready');
+    expect(strip.result.current.assets).toEqual(library);
+  });
+
+  it('较早开始却更晚返回的预取不会盖掉面板刚读到的新照片', async () => {
+    let finishPrefetch!: (assets: ReturnType<typeof found>) => void;
+    mediaLibrary.exeForMetadata.mockReturnValueOnce(new Promise((resolve) => { finishPrefetch = resolve; }));
+    const prefetching = prefetchContextSheetMediaAssets('recent');
+    await act(async () => {});
+
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    await act(async () => {
+      finishPrefetch(found(library.slice(1)));
+      await prefetching;
+    });
+    expect(result.current.assets).toEqual(library);
   });
 
   it('只在面板打开期间监听相册变化', async () => {
-    mediaLibrary.getAssetsAsync.mockResolvedValue({ assets: library });
+    mediaLibrary.exeForMetadata.mockResolvedValue(found(library));
     const strip = renderHook(({ enabled }) => useContextSheetMediaAssets({ enabled, kind: 'recent' }), {
       initialProps: { enabled: true },
     });
@@ -151,6 +194,6 @@ describe('useContextSheetMediaAssets', () => {
     await act(async () => {});
     expect(result.current.status).toBe(status);
     expect(mediaLibrary.listeners.size).toBe(0);
-    expect(mediaLibrary.getAssetsAsync).not.toHaveBeenCalled();
+    expect(mediaLibrary.exeForMetadata).not.toHaveBeenCalled();
   });
 });

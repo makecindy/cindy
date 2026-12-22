@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Linking, Platform } from 'react-native';
+import { AssetField, MediaSubtype, MediaType, Query } from 'expo-media-library';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { i18n } from '@/i18n';
 import { runMobileImageWork } from './mobileImageWorkQueue';
 import {
@@ -33,36 +35,74 @@ export interface UseContextSheetMediaAssetsResult {
   requestPermission: () => void;
 }
 
-const assetsCache = new Map<ContextSheetMediaKind, ContextSheetMediaAsset[]>();
-
+const NO_ASSETS: ContextSheetMediaAsset[] = [];
+const PHOTO_LIBRARY_URI_PREFIX = 'ph://';
 const DEFAULT_FIRST: Record<ContextSheetMediaKind, number> = { recent: 24, screenshots: 60 };
 
-async function fetchAssets(kind: ContextSheetMediaKind, first: number): Promise<ContextSheetMediaAsset[] | null> {
-  const page = await MediaLibrary.getAssetsAsync({
-    first,
-    mediaType: [MediaLibrary.MediaType.photo],
-    sortBy: [[MediaLibrary.SortBy.creationTime, false]],
-    ...(kind === 'screenshots'
-      ? { mediaSubtypes: ['screenshot' as MediaLibrary.MediaSubtype] }
-      : {}),
-  });
-  return page.assets.map((asset) => ({
-    id: asset.id,
-    filename: asset.filename,
-    uri: asset.uri,
-    width: asset.width,
-    height: asset.height,
-  }));
+const assetsCache = new Map<ContextSheetMediaKind, ContextSheetMediaAsset[]>();
+const cacheReadSeq = new Map<ContextSheetMediaKind, number>();
+const cacheListeners = new Set<() => void>();
+let lastReadSeq = 0;
+
+function subscribeAssetsCache(listener: () => void): () => void {
+  cacheListeners.add(listener);
+  return () => cacheListeners.delete(listener);
+}
+
+async function readPhotoPermission() {
+  const startedAt = performance.now();
+  const permission = await MediaLibrary.getPermissionsAsync(false, ['photo']);
+  return { permission, permissionMs: Math.round(performance.now() - startedAt) };
+}
+
+async function queryAssets(
+  kind: ContextSheetMediaKind,
+  first: number,
+  permissionMs: number,
+): Promise<ContextSheetMediaAsset[]> {
+  const startedAt = performance.now();
+  const query = new Query()
+    .eq(AssetField.MEDIA_TYPE, MediaType.IMAGE)
+    .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
+    .limit(first);
+  if (kind === 'screenshots') query.contains(AssetField.MEDIA_SUBTYPES, MediaSubtype.SCREENSHOT);
+  try {
+    const found = await query.exeForMetadata();
+    mobileDebugLog('info', 'performance', 'photo-library-query', {
+      kind,
+      count: found.length,
+      permissionMs,
+      queryMs: Math.round(performance.now() - startedAt),
+    });
+    return found.map((asset) => ({
+      id: asset.id.startsWith(PHOTO_LIBRARY_URI_PREFIX) ? asset.id.slice(PHOTO_LIBRARY_URI_PREFIX.length) : asset.id,
+      filename: asset.filename ?? '',
+      uri: asset.id,
+      width: asset.width ?? undefined,
+      height: asset.height ?? undefined,
+    }));
+  } catch (error) {
+    mobileDebugLog('warn', 'performance', 'photo-library-query-failed', { kind }, error);
+    throw error;
+  }
+}
+
+async function refreshAssetsCache(kind: ContextSheetMediaKind, first: number, permissionMs: number): Promise<void> {
+  const seq = ++lastReadSeq;
+  const assets = await queryAssets(kind, first, permissionMs);
+  if (seq < (cacheReadSeq.get(kind) ?? 0)) return;
+  cacheReadSeq.set(kind, seq);
+  assetsCache.set(kind, assets);
+  for (const listener of [...cacheListeners]) listener();
 }
 
 export async function prefetchContextSheetMediaAssets(kind: ContextSheetMediaKind = 'recent'): Promise<void> {
-  if (!canBrowsePhotoLibraryDirectly(Platform.OS) || assetsCache.has(kind)) return;
+  if (!canBrowsePhotoLibraryDirectly(Platform.OS)) return;
   try {
-    const permission = await MediaLibrary.getPermissionsAsync(false, ['photo']);
+    const { permission, permissionMs } = await readPhotoPermission();
     if (!permission.granted) return;
     if (Platform.OS === 'ios' && permission.accessPrivileges === 'limited') return;
-    const assets = await fetchAssets(kind, DEFAULT_FIRST[kind]);
-    if (assets) assetsCache.set(kind, assets);
+    await refreshAssetsCache(kind, DEFAULT_FIRST[kind], permissionMs);
   } catch {
   }
 }
@@ -72,9 +112,8 @@ export function useContextSheetMediaAssets(input: {
   kind: ContextSheetMediaKind;
   first?: number;
 }): UseContextSheetMediaAssetsResult {
-  const cached = assetsCache.get(input.kind);
-  const [status, setStatus] = useState<ContextSheetMediaStatus>(cached ? 'ready' : 'idle');
-  const [assets, setAssets] = useState<ContextSheetMediaAsset[]>(cached ?? []);
+  const cached = useSyncExternalStore(subscribeAssetsCache, () => assetsCache.get(input.kind));
+  const [readStatus, setReadStatus] = useState<ContextSheetMediaStatus>(cached ? 'ready' : 'idle');
   const [libraryReadable, setLibraryReadable] = useState(false);
   const loadSeqRef = useRef(0);
   const first = input.first ?? DEFAULT_FIRST[input.kind];
@@ -82,30 +121,28 @@ export function useContextSheetMediaAssets(input: {
   const load = useCallback(async (requestIfNeeded: boolean) => {
     const seq = ++loadSeqRef.current;
     if (!canBrowsePhotoLibraryDirectly(Platform.OS)) {
-      setStatus('unavailable');
+      setReadStatus('unavailable');
       return;
     }
     try {
-      let permission = await MediaLibrary.getPermissionsAsync(false, ['photo']);
+      const { permission: current, permissionMs } = await readPhotoPermission();
+      let permission = current;
       if (!permission.granted && permission.canAskAgain && requestIfNeeded) {
         permission = await MediaLibrary.requestPermissionsAsync(false, ['photo']);
       }
       if (seq !== loadSeqRef.current) return;
       setLibraryReadable(permission.granted);
       if (!permission.granted) {
-        setStatus('denied');
+        setReadStatus('denied');
         return;
       }
-      setStatus((current) => (current === 'ready' ? current : 'loading'));
-      const next = await fetchAssets(input.kind, first);
+      setReadStatus((previous) => (previous === 'ready' ? previous : 'loading'));
+      await refreshAssetsCache(input.kind, first, permissionMs);
       if (seq !== loadSeqRef.current) return;
-      const normalized = next ?? [];
-      assetsCache.set(input.kind, normalized);
-      setAssets(normalized);
-      setStatus('ready');
+      setReadStatus('ready');
     } catch {
       if (seq !== loadSeqRef.current) return;
-      setStatus((current) => (current === 'ready' && assetsCache.has(input.kind) ? current : 'unavailable'));
+      setReadStatus(assetsCache.has(input.kind) ? 'ready' : 'unavailable');
     }
   }, [first, input.kind]);
 
@@ -152,7 +189,8 @@ export function useContextSheetMediaAssets(input: {
     })();
   }, [load]);
 
-  return { assets, requestPermission, status };
+  const status = cached && (readStatus === 'idle' || readStatus === 'loading') ? 'ready' : readStatus;
+  return { assets: cached ?? NO_ASSETS, requestPermission, status };
 }
 
 const HEIC_EXT_PATTERN = /\.(heic|heif)$/i;
