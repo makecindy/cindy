@@ -3236,6 +3236,7 @@ function CCAgentSessionContent({
       }
       if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
         agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
+        accountId: session?.modelGroupCurrentBinding?.currentAccountId ?? session?.modelGroupBinding?.currentAccountId,
       }, result.route)) {
         const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
@@ -3312,7 +3313,8 @@ function CCAgentSessionContent({
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, uiLocale,
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId,
+    session?.modelGroupBinding?.currentAccountId, session?.modelGroupCurrentBinding?.currentAccountId, modelGroupsConfig, t, uiLocale,
     modelGroupSwitchLocationName, modelGroupsTaskDeviceId, noteSafetyRefusalModelSwitched]);
   const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
@@ -7886,6 +7888,7 @@ function CCAgentSessionContent({
                   denseToolbar={isCompactRail || embeddedDetail}
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
+                  focusOnOpen={focusComposerOnOpen && !disableAutofocus && paneFocused}
                   leadTeamEntry={showLeadTeamEntry && collabSessionId && rightSidebarDeviceLinkDeviceId !== undefined ? (
                     <OrcaLeadComposerTeam
                       key={JSON.stringify([collabSessionId, rightSidebarDeviceLinkDeviceId])}

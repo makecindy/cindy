@@ -16,6 +16,7 @@ export default {
     'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
+    'group-file-drop': { about: 'Drag and drop a PDF into ChatThreadPanel: overlay, composer highlight, removable draft chip and thread-only send' },
     'group-cache-pending': { about: 'Reopen a thread before its delayed image cache finishes; retain the image and newer text' },
     default: { about: 'Private topic opening with the same long source message' },
     unavailable: { about: 'Client mode explains why private topics are unavailable without offering retry' },
@@ -183,6 +184,37 @@ export default {
       assert.equal(sent.text, '');
       assert.equal(sent.attachments[0].name, 'photo.png');
       await send.waitFor({ state: 'visible' });
+      assert.equal(await send.isDisabled(), true);
+      await ui.capture('sent');
+      return;
+    }
+    if (ui.case === 'group-file-drop') {
+      await panel.evaluate((aside) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['%PDF-1.4 fixture'], 'report.pdf', { type: 'application/pdf' }));
+        aside.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        aside.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      });
+      await panel.getByTestId('bot-group-thread-drop-overlay').waitFor({ state: 'visible' });
+      await panel.getByTestId('bot-group-drop-hint').waitFor({ state: 'visible' });
+      await ui.capture('drag-overlay');
+      await panel.evaluate((aside) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['%PDF-1.4 fixture'], 'report.pdf', { type: 'application/pdf' }));
+        aside.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      });
+      await panel.getByTestId('bot-group-thread-drop-overlay').waitFor({ state: 'detached' });
+      await panel.getByText('report.pdf', { exact: true }).waitFor({ state: 'visible' });
+      await panel.getByRole('button', { name: 'Remove report.pdf', exact: true }).waitFor({ state: 'visible' });
+      const send = panel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true });
+      assert.equal(await send.isEnabled(), true);
+      await ui.capture('pdf-draft');
+      await send.click();
+      await page.waitForFunction(() => window.__threadSends.length === 1);
+      const [sent] = await page.evaluate(() => window.__threadSends);
+      assert.equal(sent.rootId, 'root');
+      assert.equal(sent.text, '');
+      assert.equal(sent.attachments[0].name, 'report.pdf');
       assert.equal(await send.isDisabled(), true);
       await ui.capture('sent');
       return;
