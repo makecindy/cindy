@@ -332,10 +332,22 @@ vi.mock("@/components/AppText", async () => ({
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({ accountGeneration: 1 }),
 }));
-vi.mock("@/session/usePluginResultCard", () => ({
-  usePluginResultCard: () => ({}),
-  useSessionPluginResource: () => ({ title: "Art" }),
-}));
+const pluginCardHarness = vi.hoisted(() => {
+  let value: Record<string, unknown> = {};
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    set: (next: Record<string, unknown>) => { value = next; for (const listener of [...listeners]) listener(); },
+  };
+});
+vi.mock("@/session/usePluginResultCard", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    usePluginResultCard: () => useSyncExternalStore(pluginCardHarness.subscribe, pluginCardHarness.get, pluginCardHarness.get),
+    useSessionPluginResource: () => ({ title: "Art" }),
+  };
+});
 vi.mock("@/session/remoteMediaDiskCacheExpo", () => ({
   downloadRemoteMediaShareTemp: vi.fn(),
 }));
@@ -487,6 +499,36 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+it("keeps the plugin card retry button visible but inert while the host is offline and re-enables it in place", () => {
+  const tool = { ...msg("card-call", { toolName: "mcp__cindy__ghost_call", toolUseId: "card-call" }, null), role: "tool_use" as const };
+  const result = { ...msg("card-result", { xdt_card_id: "card-root" }, null), role: "tool_result" as const, toolUseId: "card-call" };
+  const retry = vi.fn();
+  const cardState = (offline: boolean) => ({ blocks: [{ id: "text", primitive: "markdown", fallbackMarkdown: "Parent card" }], error: true, offline, retry });
+  let mounted: ReturnType<typeof mount> | undefined;
+  try {
+    pluginCardHarness.set(cardState(true));
+    mounted = mount([], { items: buildMobileMessageRenderItems([tool, result]) });
+    const card = () => mounted!.host.querySelector<HTMLElement>('[data-testid="message.pluginResultCard"]')!;
+    const button = () => card().querySelector<HTMLElement>(`[aria-label="${i18n.t("message.renderer.retryPreview")}"]`)!;
+    expect(card().textContent).toContain("Parent card");
+    expect(button().textContent).toBe(i18n.t("message.renderer.retryPreview"));
+    expect(button().getAttribute("aria-disabled")).toBe("true");
+    act(() => button().click());
+    expect(retry).not.toHaveBeenCalled();
+    const offlineCard = card();
+    const offlineButton = button();
+    act(() => pluginCardHarness.set(cardState(false)));
+    expect(card()).toBe(offlineCard);
+    expect(button()).toBe(offlineButton);
+    expect(button().hasAttribute("aria-disabled")).toBe(false);
+    act(() => button().click());
+    expect(retry).toHaveBeenCalledTimes(1);
+  } finally {
+    mounted?.unmount();
+    pluginCardHarness.set({});
+  }
 });
 
 it.each([

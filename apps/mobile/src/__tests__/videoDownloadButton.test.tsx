@@ -86,6 +86,30 @@ it('shows real transfer progress and allows retry after download failure', async
   await click(); expect(h.share).toHaveBeenCalledOnce();
 });
 
+it('keeps the percent but waits for a fresh speed sample when transfer progress resumes', async () => {
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  let finish!: (uri: string) => void;
+  h.download.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  try {
+    render('https://media.invalid/clip.mp4'); await click();
+    const sample = h.download.mock.calls[0][4];
+    act(() => sample(0, 4096));
+    now = 1000;
+    act(() => sample(1024, 4096));
+    expect(container.textContent).toContain('25% · 1.0 KB/s');
+    now = 61_000;
+    act(() => sample(1024, 4096));
+    expect(container.querySelector('button')!.textContent).toBe('25%');
+    now = 61_500;
+    act(() => sample(1536, 4096));
+    expect(container.textContent).toContain('37% · 1.0 KB/s');
+  } finally {
+    clock.mockRestore();
+    await act(async () => finish?.('file:///share/video.mp4'));
+  }
+});
+
 it('downloads the original while playing a preview and releases the stream on failure', async () => {
   const release = vi.fn();
   const resolveOriginal = vi.fn(async () => ({ url: 'http://127.0.0.1/original', release }));

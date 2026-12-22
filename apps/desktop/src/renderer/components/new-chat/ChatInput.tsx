@@ -734,6 +734,7 @@ interface ChatInputProps {
   moveDraftOnStorageKeyChange?: boolean;
   focusRequest?: unknown;
   shortcutFocusKey?: string;
+  focusOnOpen?: boolean;
   ownsHardwareComposerActions?: boolean;
   onOpenProjectSettings?: () => void;
   extraDirs?: string[];
@@ -1032,6 +1033,7 @@ export function ChatInput({
   focusOnStorageKeyChange = false,
   moveDraftOnStorageKeyChange = false,
   focusRequest,
+  focusOnOpen = false,
   shortcutFocusKey,
   ownsHardwareComposerActions: hardwareActionsEnabled = true,
   extraDirs,
@@ -3885,6 +3887,51 @@ export function ChatInput({
     if (focusRequest == null || !editor || editor.isDestroyed || !editor.isEditable || editor.isFocused) return;
     editor.commands.focus();
   }, [editor, focusRequest]);
+
+  const focusedOnOpenEditorRef = useRef<Editor | null>(null);
+  useEffect(() => {
+    if (!focusOnOpen || disableAutofocus || composerTypingLocked) return;
+    if (!editor || editor.isDestroyed || !hasHydratedRef.current) return;
+    if (focusedOnOpenEditorRef.current === editor) return;
+
+    const focusAtEndIfNeeded = (): boolean => {
+      if (editor.isDestroyed || !editor.isEditable) return false;
+      if (editor.isFocused) {
+        focusedOnOpenEditorRef.current = editor;
+        return true;
+      }
+      const endSelection = Selection.atEnd(editor.state.doc);
+      if (!editor.state.selection.eq(endSelection)) {
+        editor.view.dispatch(editor.state.tr.setSelection(endSelection).scrollIntoView());
+      } else {
+        editor.commands.scrollIntoView();
+      }
+      if (editor.view.dom.isConnected) {
+        editor.view.focus();
+      }
+      const activeEl = editor.view.dom.ownerDocument.activeElement;
+      if (
+        editor.isFocused ||
+        (activeEl !== null && editor.view.dom.contains(activeEl))
+      ) {
+        focusedOnOpenEditorRef.current = editor;
+        return true;
+      }
+      return false;
+    };
+
+    if (focusAtEndIfNeeded()) return;
+
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      focusAtEndIfNeeded();
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [composerHydrationGeneration, composerTypingLocked, disableAutofocus, editor, focusOnOpen]);
 
   const [pendingDraftSyncVersion, setPendingDraftSyncVersion] = useState(0);
 

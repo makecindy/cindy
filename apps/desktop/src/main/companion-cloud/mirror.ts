@@ -74,6 +74,7 @@ export function mirrorSourceLabel(meta: Record<string, unknown>): string | null 
 }
 
 export interface CompanionMirrorAttachment {
+  delivered?: boolean;
   id: string; name: string; category: 'image' | 'file'; mimeType: string; size: number; url: string | null; path: string | null;
 }
 
@@ -200,7 +201,7 @@ export function createCompanionMirror(deps: {
   rowsAfter: (sessionId: string, cursor: CompanionMirrorCursor, limit: number) => Promise<CompanionMirrorRow[]>;
   latestRows: (sessionId: string, limit: number) => Promise<CompanionMirrorRow[]>;
   uploadMedia?: CompanionMediaUpload;
-  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string, unavailable: (name: string) => void) => Promise<CompanionMirrorAttachment[]>;
   syncSince?: (botId: string) => number | undefined;
   sessionClearedAt?: (sessionId: string) => Promise<number | null>;
   log?: CompanionLog;
@@ -257,8 +258,9 @@ export function createCompanionMirror(deps: {
       const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];
       const uploaded: string[] = [];
       await guard();
+      const unavailable = new Set<string>();
       const replyFiles = row.role === 'assistant' && deps.uploadMedia && deps.replyAttachments
-        ? await deps.replyAttachments(botId, sessionId, row, mirrorMessageText(row, { placeholders: false }) ?? '').catch((error: unknown) => {
+        ? await deps.replyAttachments(botId, sessionId, row, mirrorMessageText(row, { placeholders: false }) ?? '', name => unavailable.add(name)).catch((error: unknown) => {
           deps.log?.warn('Companion reply files could not be listed', { code: errorCode(error) });
           return [];
         }) : [];
@@ -271,6 +273,7 @@ export function createCompanionMirror(deps: {
           uploaded.push(file.name);
         } catch (error) {
           if (isTransientAttachmentFailure(error)) throw error;
+          if (file.delivered) unavailable.add(file.name);
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
         }
       }
@@ -279,7 +282,8 @@ export function createCompanionMirror(deps: {
       const text = media.length
         ? [mirrorMessageText(row, { placeholders: false }) ?? '', ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n')
         : mirrorMessageText(row) ?? '';
-      const pieces = text ? splitMirrorText(mirrorUploadText(text)) : [''];
+      const body = [text, ...[...unavailable].map(name => '[附件未同步: ' + name + ']')].filter(Boolean).join('\n');
+      const pieces = body ? splitMirrorText(mirrorUploadText(body)) : [''];
       pieces.forEach((piece, n) => {
         const last = n === pieces.length - 1;
         const message: ImportMessage = {

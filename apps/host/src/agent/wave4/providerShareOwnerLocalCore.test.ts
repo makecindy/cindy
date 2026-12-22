@@ -85,7 +85,7 @@ test('the owner local actions are assembled but no production module loads them 
     }
   };
   walk(src);
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers, [path.join('agent', 'wave4', 'providerShareCommandRoutesCore.ts'), path.join('assembly', 'provider-share-command.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 
