@@ -18,6 +18,7 @@ import {
 } from "../run-isolated-test.mjs";
 
 const RUNNER_PATH = fileURLToPath(new URL("../run-isolated-test.mjs", import.meta.url));
+const COMPILE_CACHE = path.join("tmp", "node-compile-cache");
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -93,9 +94,15 @@ test("slimSandboxDirectory removes read-only heavy assets while keeping logs and
       fs.mkdirSync(cache, { recursive: true });
       fs.writeFileSync(path.join(cache, "17965-0a1b"), "{}", "utf8");
     }
-    const lookalike = path.join(sandbox, "tmp", "tsx-fixture", "case.ts");
-    fs.mkdirSync(path.dirname(lookalike), { recursive: true });
-    fs.writeFileSync(lookalike, "export {};\n", "utf8");
+    const compileCache = path.join(sandbox, COMPILE_CACHE);
+    fs.mkdirSync(path.join(compileCache, "v22-arm64"), { recursive: true });
+    fs.writeFileSync(path.join(compileCache, "v22-arm64", "0a1b"), "bytecode", "utf8");
+    const lookalikes = [path.join("tsx-fixture", "case.ts"), path.join("case-1", "node-compile-cache", "0a1b")]
+      .map((file) => path.join(sandbox, "tmp", file));
+    for (const lookalike of lookalikes) {
+      fs.mkdirSync(path.dirname(lookalike), { recursive: true });
+      fs.writeFileSync(lookalike, "export {};\n", "utf8");
+    }
 
     const nmPkg = path.join(sandbox, "repo", "node_modules", "ro-pkg");
     fs.mkdirSync(nmPkg, { recursive: true });
@@ -113,18 +120,15 @@ test("slimSandboxDirectory removes read-only heavy assets while keeping logs and
       fs.chmodSync(path.join(sandbox, "repo", "node_modules"), 0o500);
     }
 
+    const rebuildable = [depsTar, path.dirname(offlineDir), path.join(sandbox, "repo", "node_modules"), compileCache, ...caches].sort();
     const dry = slimSandboxDirectory(sandbox, { dryRun: true });
-    assert.equal(dry.removed.length, 5);
-    assert.equal(fs.existsSync(depsTar), true);
-    assert.deepEqual(caches.map((cache) => fs.existsSync(cache)), [true, true]);
+    assert.deepEqual(dry.removed.map((entry) => entry.path).sort(), rebuildable);
+    assert.deepEqual(rebuildable.filter((entry) => !fs.existsSync(entry)), []);
 
     const applied = slimSandboxDirectory(sandbox, { dryRun: false });
-    assert.equal(applied.removed.length, 5);
-    assert.deepEqual(caches.map((cache) => fs.existsSync(cache)), [false, false]);
-    assert.equal(fs.readFileSync(lookalike, "utf8"), "export {};\n");
-    assert.equal(fs.existsSync(depsTar), false);
-    assert.equal(fs.existsSync(path.join(sandbox, "offline-deps")), false);
-    assert.equal(fs.existsSync(path.join(sandbox, "repo", "node_modules")), false);
+    assert.deepEqual(applied.removed.map((entry) => entry.path).sort(), rebuildable);
+    assert.deepEqual(rebuildable.filter((entry) => fs.existsSync(entry)), []);
+    for (const lookalike of lookalikes) assert.equal(fs.readFileSync(lookalike, "utf8"), "export {};\n");
     assert.equal(fs.readFileSync(logFile, "utf8"), "trace\n");
     assert.equal(fs.readFileSync(outsideFile, "utf8"), "keep-me\n");
   } finally {
@@ -163,7 +167,7 @@ test("CLI blocks inherited GIT_DIR with exit 78 and slims heavy assets on failin
     );
     const probeScript = [
       "const fs = require('node:fs');",
-      "if ('TSX_DISABLE_CACHE' in process.env) process.exit(91);",
+      "if (process.env.TSX_DISABLE_CACHE !== '1') process.exit(91);",
       "if (Object.keys(process.env).some((k) => k.toUpperCase().startsWith('GIT_'))) process.exit(92);",
       "fs.writeFileSync(process.argv[1], 'kept-on-fail', 'utf8');",
       "process.exit(23);",
@@ -193,8 +197,11 @@ test("CLI blocks inherited GIT_DIR with exit 78 and slims heavy assets on failin
     assert.equal(fs.readFileSync(logPath, "utf8"), "kept-on-fail");
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
     assert.equal(receipt.exitCode, 23);
-    assert.equal("tsxDisableCache" in receipt, false);
-    assert.equal(receipt.cleanup.removed.length, 1);
+    assert.equal(receipt.tsxDisableCache, "1");
+    assert.deepEqual(
+      receipt.cleanup.removed.map((entry) => path.relative(sandbox, entry.path)),
+      ["node_modules", COMPILE_CACHE],
+    );
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
@@ -260,7 +267,7 @@ test("buildIsolatedEnv rejects extra environment values that override isolation 
   }
 });
 
-test("a tsx cache stays inside its own run and none is left behind in any cleanup mode", () => {
+test("each cleanup mode drops the tsx cache of its own run and only none keeps the node compile cache", () => {
   const root = makeTempDir("cindy-iso-tsx-");
   try {
     const shared = path.join(root, "shared-tmp");
@@ -271,18 +278,24 @@ test("a tsx cache stays inside its own run and none is left behind in any cleanu
       Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")),
     );
     Object.assign(env, { TMPDIR: shared, TEMP: shared, TMP: shared, TSX_DISABLE_CACHE: "1" });
-    const driver = [
+    const batch = ["first.test.cjs", "second.test.cjs"].map((name) => path.join(root, name));
+    fs.writeFileSync(batch[0], [
       "const { execFileSync } = require('node:child_process');",
       "const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');",
-      "const [probe, report] = process.argv.slice(1);",
-      "execFileSync(process.execPath, ['--import', 'tsx', probe]);",
+      "execFileSync(process.execPath, ['--import', 'tsx', process.env.PROBE]);",
       "const [name] = fs.readdirSync(os.tmpdir()).filter((entry) => entry.startsWith('tsx-'));",
       "const cache = path.join(os.tmpdir(), name);",
       "fs.cpSync(cache, path.join(os.tmpdir(), 'case-1', name), { recursive: true });",
-      "fs.writeFileSync(report, JSON.stringify(fs.readdirSync(cache)));",
-    ].join(" ");
+      "fs.writeFileSync(process.env.REPORT, JSON.stringify(fs.readdirSync(cache)));",
+    ].join("\n"), "utf8");
+    fs.writeFileSync(batch[1], "", "utf8");
 
-    for (const cleanup of ["slim", "all", "none"]) {
+    const compiled = (name) => path.join(root, name, COMPILE_CACHE, "earlier");
+    for (const name of ["another-run", "default", "all", "none"]) {
+      fs.mkdirSync(path.dirname(compiled(name)), { recursive: true });
+      fs.writeFileSync(compiled(name), "bytecode", "utf8");
+    }
+    for (const cleanup of ["default", "all", "none"]) {
       const sandbox = path.join(root, cleanup);
       const stale = path.join(sandbox, "tmp", TSX_CACHE_DIR_NAME, "stale");
       fs.mkdirSync(path.dirname(stale), { recursive: true });
@@ -291,10 +304,14 @@ test("a tsx cache stays inside its own run and none is left behind in any cleanu
       const report = path.join(root, cleanup + ".json");
       const run = spawnSync(
         process.execPath,
-        [RUNNER_PATH, "--sandbox", sandbox, "--cleanup", cleanup, "--", process.execPath, "-e", driver, probe, report],
+        [
+          RUNNER_PATH, "--sandbox", sandbox, ...(cleanup === "default" ? [] : ["--cleanup", cleanup]),
+          "--env", "PROBE=" + probe, "--env", "REPORT=" + report,
+          "--", process.execPath, "--test", "--test-concurrency=1", ...batch,
+        ],
         { cwd: path.dirname(RUNNER_PATH), env, encoding: "utf8" },
       );
-      assert.equal(run.status, 0, run.stderr);
+      assert.equal(run.status, 0, run.stdout + run.stderr);
       const cached = JSON.parse(fs.readFileSync(report, "utf8"));
       assert.ok(cached.length > 0, cleanup);
       assert.equal(cached.includes("stale"), false, cleanup);
@@ -302,6 +319,9 @@ test("a tsx cache stays inside its own run and none is left behind in any cleanu
       assert.deepEqual(left, [], cleanup);
       assert.equal(fs.existsSync(path.join(sandbox, "tmp", "case-1")), cleanup !== "all", cleanup);
       assert.equal(fs.existsSync(path.join(sandbox, "node_modules")), cleanup === "none", cleanup);
+      assert.equal(fs.existsSync(path.dirname(compiled(cleanup))), cleanup === "none", cleanup);
+      assert.equal(fs.existsSync(compiled(cleanup)), cleanup === "none", cleanup);
+      assert.equal(fs.existsSync(compiled("another-run")), true, cleanup);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -311,9 +331,11 @@ test("a tsx cache stays inside its own run and none is left behind in any cleanu
 test("a reused sandbox whose tmp is a link never loses files outside the sandbox", () => {
   const root = makeTempDir("cindy-iso-linked-tmp-");
   try {
-    const outside = path.join(root, "outside", TSX_CACHE_DIR_NAME, "kept");
-    fs.mkdirSync(path.dirname(outside), { recursive: true });
-    fs.writeFileSync(outside, "{}", "utf8");
+    const outside = [TSX_CACHE_DIR_NAME, "node-compile-cache"].map((dir) => path.join(root, "outside", dir, "kept"));
+    for (const file of outside) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "{}", "utf8");
+    }
     const sandbox = path.join(root, "sandbox");
     fs.mkdirSync(sandbox);
     fs.symlinkSync(path.join(root, "outside"), path.join(sandbox, "tmp"), process.platform === "win32" ? "junction" : "dir");
@@ -324,7 +346,7 @@ test("a reused sandbox whose tmp is a link never loses files outside the sandbox
         { encoding: "utf8" },
       );
       assert.equal(run.status, 0, run.stderr);
-      assert.equal(fs.existsSync(outside), true, cleanup);
+      assert.deepEqual(outside.map((file) => fs.existsSync(file)), [true, true], cleanup);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -570,8 +592,12 @@ test("only runs that start their test files in batches use a tsx cache", async (
     [["node", "--test", "src/**/*.test.ts"], 14, true],
     [["node", "--test"], 14, true],
     [["pnpm", "test"], 0, true],
+    [["pnpm.cmd", "--filter", "host", "test"], 0, true],
+    [["pnpm", "exec", "node", "--test", "src/**/*.test.ts"], 0, true],
     [["pnpm", "exec", "node", "--test", "a.test.ts"], 0, false],
-    [["sh", "-c", "node --test a.test.ts && echo done"], 0, false],
+    [["pnpm", "exec", "bash", "-c", "node --test a.test.ts; exit $?"], 0, false],
+    [["bash", "-c", "cd apps/host && node --test src/**/*.test.ts; exit $?"], 0, false],
+    [["node", "run-all.mjs"], 0, false],
     [["node", "--test", "--test-concurrency=4", ...four], 0, false, { CI: "1" }],
     [["node", "--test", "--test-concurrency=2", ...four], 0, true, { NODE_TEST_CONTEXT: "child-v8" }],
   ]) {

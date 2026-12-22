@@ -13,6 +13,7 @@ export const EXIT_ISOLATION_STOP = 78;
 export const EXIT_CLEANUP_INCOMPLETE = 79;
 export const HEAVY_DIR_NAMES = new Set(["node_modules", "offline-deps"]);
 export const HEAVY_FILE_NAMES = new Set(["deps.tar"]);
+const COMPILE_CACHE_PATH = path.join("tmp", "node-compile-cache");
 export const TSX_CACHE_DIR_NAME = `tsx-${process.geteuid ? process.geteuid() : os.userInfo().username}`;
 export const STRIPPED_ENV_KEYS = new Set([
   "LC_ALL",
@@ -79,7 +80,7 @@ export function buildIsolatedEnv({
   const xdgCache = path.join(root, "xdg-cache");
   const xdgConfig = path.join(root, "xdg-config");
   const xdgData = path.join(root, "xdg-data");
-  const compileCache = path.join(tmpDir, "node-compile-cache");
+  const compileCache = path.join(root, COMPILE_CACHE_PATH);
 
   const pathSep = platform === "win32" ? ";" : ":";
   const defaultPath = platform === "win32" ? "" : "/usr/bin:/bin";
@@ -207,6 +208,7 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false, tsxCacheOnly
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new Error(`sandbox root must be a physical directory: ${root}`);
   }
+  const compileCache = path.join(root, COMPILE_CACHE_PATH);
   const removed = [];
   const failed = [];
   const stack = [root];
@@ -234,7 +236,7 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false, tsxCacheOnly
       if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        const heavy = HEAVY_DIR_NAMES.has(entry.name);
+        const heavy = HEAVY_DIR_NAMES.has(entry.name) || fullPath === compileCache;
         if (entry.name === TSX_CACHE_DIR_NAME || (heavy && !tsxCacheOnly)) {
           if (!tryRemove(fullPath)) continue;
           removed.push({ kind: "dir", path: fullPath });
@@ -420,15 +422,19 @@ Runs a test command in an isolated environment:
   - Fails closed (exit 78) if any GIT_* variable is inherited (use --scrub-git-env to strip instead)
   - Isolates HOME, TMPDIR, XDG_*, and NODE_COMPILE_CACHE under the sandbox directory
   - Shares local node --test worker capacity with other tests and builds (CI and watch mode exempt)
-  - Keeps tsx out of the shared /tmp/tsx-<uid>: a run gets its own cache inside the sandbox TMPDIR,
-    deleted on exit in every cleanup mode, or TSX_DISABLE_CACHE=1 when the command names no more test
-    files than it has workers (they all start at once and have nothing to reuse)
-  - Strips heavy rebuildable assets (node_modules, offline-deps, deps.tar) on exit while keeping logs
+  - Keeps tsx out of the shared /tmp/tsx-<uid>: sets TSX_DISABLE_CACHE=1 unless test files start in
+    batches, that is node --test with more files than workers (or globs), or a package script such as
+    pnpm test that names no test file. Such a run gets its own tsx cache inside the sandbox TMPDIR,
+    deleted on exit in every cleanup mode
+  - Strips rebuildable assets (node_modules, offline-deps, deps.tar, tsx and node compile caches) on exit
+    while keeping logs
 
 Options:
   --sandbox <dir>         Sandbox root (auto-created under os.tmpdir() if omitted)
   --cwd <dir>             Working directory for the command (default: current directory)
-  --cleanup <mode>        slim (default) | all | none (keeps everything except the tsx cache)
+  --cleanup <mode>        slim (default): drop the rebuildable assets above; all: drop the whole sandbox;
+                          none: drop only the tsx cache, so the next run in the same --sandbox can reuse
+                          the node compile cache
   --strict-git-env        Reject inherited GIT_* variables with exit 78 (default)
   --scrub-git-env         Drop inherited GIT_* variables instead of failing
   --extra-path <dir>      Prepend directory to PATH (repeatable)

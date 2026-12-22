@@ -11,7 +11,8 @@ const valueFlags = new Set([
   "--test-global-setup", "--experimental-test-coverage-include",
 ]);
 const globPattern = /[*?\[{}]/;
-const namedTest = /\.(?:test|spec)\.[cm]?[jt]sx?\b/;
+const namedTest = /(?:^|[\s"'])[^\s"'*?\[{}]+\.(?:test|spec)\.[cm]?[jt]sx?\b/;
+const packageManager = /^(?:npm|pnpm|yarn)(?:\.(?:cmd|exe))?$/i;
 
 function testOptions(command) {
   if (!command?.length || !/^node(?:\.exe)?$/i.test(path.basename(command[0]))) return;
@@ -49,8 +50,8 @@ function testOptions(command) {
 }
 
 function startsInBatches(command, plan, workers) {
-  if (!plan) return !command.some(arg => namedTest.test(arg) && !globPattern.test(arg));
-  return plan.fileCount === undefined || plan.fileCount > workers;
+  if (plan) return plan.fileCount === undefined || plan.fileCount > workers;
+  return packageManager.test(path.basename(command[0])) && !command.some(arg => namedTest.test(arg));
 }
 
 export async function withNodeTestBudget(command, env, run, acquire = acquireLocalWorkBudget) {
