@@ -36,9 +36,8 @@ import {
   buildExplicitAllTokensMessagesFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
+  classifyVisibleFtsMatchTier,
   isSingleUnderscoreIdentifier,
-  visibleTextContainsLiteralQuery,
-  visibleTextMatchesAllMessagesFtsTokens,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure.js';
 import {
@@ -412,9 +411,10 @@ const CLOUD_SEARCH_HITS_PER_BOT = 3;
 const SQL_IN_CHUNK_SIZE = 400;
 
 function contentRelevanceScoreBoost(visibleText: string, query: string): number {
-  return visibleTextContainsLiteralQuery(visibleText, query)
+  const tier = classifyVisibleFtsMatchTier(visibleText, query);
+  return tier === 3
     ? EXACT_MATCH_SCORE_BOOST
-    : visibleTextMatchesAllMessagesFtsTokens(visibleText, query)
+    : tier === 2
       ? ALL_TOKENS_SCORE_BOOST
       : 0;
 }

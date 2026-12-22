@@ -227,4 +227,87 @@ describe('history FTS ranking through production search', () => {
     });
     expect(result.hits[0]?.messageId).toBe('literal-all-tokens');
   });
+
+  it('promotes OR-only normalized exact JSON matches even when AND or phrase stages fill the pool', async () => {
+    for (let i = 0; i < 400; i++) {
+      add(`bg-${i}`, 'a', 'assistant', 1000 + i, 'unrelated short status note');
+    }
+    const filler = ' filler'.repeat(200);
+    for (let i = 0; i < 151; i++) {
+      add(`and-long-${i}`, 'a', 'assistant', 5000 + i, `login${filler} error`);
+    }
+    const structuredJson = JSON.stringify([{ type: 'text', text: 'login\nerror' }]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('json-exact', 'json-exact', 'a', 'assistant', structuredJson, 2000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('json-exact', 'a', 'assistant', cjkSeg(structuredJson));
+
+    const fromAndPool = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(fromAndPool.hits[0]?.messageId).toBe('json-exact');
+    expect(fromAndPool.poolCapped).toBe(true);
+
+    for (let i = 0; i < 151; i++) {
+      add(`phrase-long-${i}`, 'a', 'assistant', 6000 + i, `login error${filler}`);
+    }
+    const fromPhrasePool = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(fromPhrasePool.hits.slice(0, 10).map((hit) => hit.messageId)).toContain('json-exact');
+    expect(fromPhrasePool.poolCapped).toBe(true);
+  });
+
+  it('pages past hidden single-word FTS hits and preserves raw truncation when hidden rows exceed the page budget', async () => {
+    const insertHidden = (id: string, at: number) => {
+      const hidden = JSON.stringify({
+        text: 'Done.',
+        files: [{ name: `login_${id}.log` }],
+      });
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, 'a', 'user', hidden, at, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(id, 'a', 'user', cjkSeg(hidden));
+    };
+    const filler = ' filler'.repeat(80);
+    for (let i = 0; i < 151; i++) insertHidden(`hidden-one-${i}`, 5000 + i);
+    add('visible-beyond-151', 'a', 'user', 1000, `login${filler}`);
+
+    const recovered = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'login',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(recovered.hits.map((hit) => hit.messageId)).toContain('visible-beyond-151');
+    expect(recovered.poolCapped).toBe(false);
+
+    db.prepare("DELETE FROM messages WHERE id = 'visible-beyond-151'").run();
+    db.prepare("DELETE FROM messages_fts WHERE message_id = 'visible-beyond-151'").run();
+    db.prepare("DELETE FROM messages WHERE id = 'a'").run();
+    db.prepare("DELETE FROM messages_fts WHERE message_id = 'a'").run();
+    for (let i = 151; i < 620; i++) insertHidden(`hidden-one-${i}`, 5000 + i);
+    add('visible-beyond-budget', 'a', 'user', 900, `login${filler}${filler}`);
+
+    const capped = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'login',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(capped.hits).toEqual([]);
+    expect(capped.poolCapped).toBe(true);
+  });
 });

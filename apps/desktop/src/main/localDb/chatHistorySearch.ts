@@ -19,11 +19,9 @@ import {
   fuseRRF,
   buildMessagesFtsMatch,
   buildMessagesFtsPhrase,
+  classifyVisibleFtsMatchTier,
   extractMessagesFtsTokens,
   extractSqlLowerLiteralUnderscoreTokens,
-  visibleTextContainsLiteralQuery,
-  visibleTextMatchesAllMessagesFtsTokens,
-  visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure';
 import {
   normalizeConversationContentPreview,
@@ -50,6 +48,7 @@ const ARM_POOL = 50;
 const VEC_OVERFETCH = 5;
 const FUSE_POOL_CAP = 100;
 const MAX_INTERNAL_POOL = 500;
+const MAX_VISIBLE_FTS_PAGES = 4;
 const CONTEXT_BATCH_SIZE = 16;
 const BUDGET_CONTEXT_BATCH_SIZE = 8;
 
@@ -60,6 +59,11 @@ interface ArmRow {
   createdAt: number;
   snippet: string | null;
   distance: number | null;
+}
+
+interface FtsArmResult {
+  rows: ArmRow[];
+  truncated: boolean;
 }
 
 interface HitMeta {
@@ -127,7 +131,8 @@ export async function prepareChatHistorySearch(
       poolCapped: false,
     });
   }
-  const ftsRows = await runFtsArm(args, workdirCandidates, readClient);
+  const fts = await runFtsArm(args, workdirCandidates, readClient);
+  const ftsRows = fts.rows;
   const vec = await runVectorArm(args, workdirCandidates, readClient);
 
   const metaById = new Map<string, HitMeta>();
@@ -161,8 +166,9 @@ export async function prepareChatHistorySearch(
   );
 
   const fusePoolLimit = clampInternalPoolLimit(args.fusePoolLimit, FUSE_POOL_CAP);
-  const poolCapped = fused.length > fusePoolLimit;
-  const pool = poolCapped ? fused.slice(0, fusePoolLimit) : fused;
+  const poolCapped =
+    fused.length > fusePoolLimit || (args.filterVisibleConversationHits === true && fts.truncated);
+  const pool = fused.length > fusePoolLimit ? fused.slice(0, fusePoolLimit) : fused;
   if (poolCapped) {
     log.info(
       JSON.stringify({
@@ -291,39 +297,54 @@ async function runFtsArm(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
   readClient: (() => DbClient) | undefined,
-): Promise<ArmRow[]> {
+): Promise<FtsArmResult> {
   const queryTokens = extractMessagesFtsTokens(args.query);
   const orMatch = buildMessagesFtsMatch(args.query, 'OR');
-  if (!orMatch) return [];
+  if (!orMatch) return { rows: [], truncated: false };
   const phraseMatch = buildMessagesFtsPhrase(args.query);
   const andMatch = buildMessagesFtsMatch(args.query, 'AND');
   const underscoreLiterals = extractSqlLowerLiteralUnderscoreTokens(args.query);
-  const stages: Array<{ match: string; requiredLiterals: readonly string[]; tier: 'phrase' | 'and' | 'or' }> = [];
+  const stages: Array<{ match: string; requiredLiterals: readonly string[]; stageTier: 1 | 2 | 3 }> = [];
   if (phraseMatch && phraseMatch !== orMatch) {
-    stages.push({ match: phraseMatch, requiredLiterals: underscoreLiterals, tier: 'phrase' });
+    stages.push({ match: phraseMatch, requiredLiterals: underscoreLiterals, stageTier: 3 });
   }
   if (andMatch && andMatch !== orMatch && andMatch !== phraseMatch) {
-    stages.push({ match: andMatch, requiredLiterals: underscoreLiterals, tier: 'and' });
+    stages.push({ match: andMatch, requiredLiterals: underscoreLiterals, stageTier: 2 });
   }
   stages.push({
     match: orMatch,
     requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
-    tier: 'or',
+    stageTier: 1,
   });
   const { clause, params } = buildFilterClause(args, workdirCandidates);
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
   const filterVisible = args.filterVisibleConversationHits === true;
+  const maxPages = filterVisible ? MAX_VISIBLE_FTS_PAGES : 1;
   try {
     const client = (readClient ?? getDbClient)();
-    const collected: ArmRow[] = [];
-    const seen = new Set<string>();
-    for (const stage of stages) {
-      if (collected.length >= limit) break;
+    type CandidateEntry = {
+      row: ArmRow;
+      tier: 1 | 2 | 3;
+      sourceRank: number;
+      sourceStage: number;
+    };
+    const candidates = new Map<string, CandidateEntry>();
+    const hiddenIds = new Set<string>();
+    let truncated = false;
+
+    for (let stageIndex = 0; stageIndex < stages.length; stageIndex += 1) {
+      const stage = stages[stageIndex]!;
       const literalClause = stage.requiredLiterals.map(() => 'AND instr(lower(m.content), ?) > 0').join('\n       ');
       const extraSelect = filterVisible
         ? ',\n           m.agent_meta  AS agentMeta,\n           length(m.content) AS contentLength'
         : '';
-      const sql = `
+      let stageAccepted = 0;
+      let stageTruncated = false;
+
+      for (let page = 0; page < maxPages; page += 1) {
+        const offset = page * limit;
+        const offsetClause = offset > 0 ? ' OFFSET ?' : '';
+        const sql = `
     SELECT m.id          AS messageId,
            m.session_id  AS sessionId,
            m.role        AS role,
@@ -337,48 +358,88 @@ async function runFtsArm(
        AND ${clause}
        ${literalClause}
      ORDER BY messages_fts.rank
-     LIMIT ?`;
-      const rows = await client.query<{
-        messageId: string;
-        sessionId: string;
-        role: string;
-        createdAt: number;
-        content: string;
-        agentMeta?: string | null;
-        contentLength?: number;
-      }>(sql, [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit]);
-      for (const r of rows) {
-        if (seen.has(r.messageId)) continue;
-        if (filterVisible && (r.contentLength ?? 0) <= SNIPPET_SOURCE_MAX_CHARS) {
-          const visibleText = visibleMessageTextForConversationSearch(r.role, r.content, r.agentMeta);
-          if (stage.tier === 'phrase') {
-            if (!visibleTextContainsLiteralQuery(visibleText, args.query)) continue;
-          } else if (stage.tier === 'and') {
-            if (!visibleTextMatchesAllMessagesFtsTokens(visibleText, args.query)) continue;
-          } else {
+     LIMIT ?${offsetClause}`;
+        const queryParams = offset > 0
+          ? [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit, offset]
+          : [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit];
+        const rows = await client.query<{
+          messageId: string;
+          sessionId: string;
+          role: string;
+          createdAt: number;
+          content: string;
+          agentMeta?: string | null;
+          contentLength?: number;
+        }>(sql, queryParams);
+
+        for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+          const r = rows[rowIndex]!;
+          if (hiddenIds.has(r.messageId)) continue;
+          const existing = candidates.get(r.messageId);
+          if (existing) {
+            stageAccepted += 1;
+            continue;
+          }
+          let tier: 1 | 2 | 3 = stage.stageTier;
+          if (filterVisible) {
+            const visibleText = visibleMessageTextForConversationSearch(r.role, r.content, r.agentMeta);
             const preview = normalizeConversationContentPreview(r.role, r.content, args.query, 180, r.agentMeta);
-            if (!preview.keywordMatchedVisibleText && !visibleTextMatchesMessagesFtsQuery(visibleText, args.query)) {
-              seen.add(r.messageId);
-              continue;
+            const visibleTier = classifyVisibleFtsMatchTier(
+              visibleText,
+              args.query,
+              preview.keywordMatchedVisibleText,
+            );
+            if ((r.contentLength ?? 0) <= SNIPPET_SOURCE_MAX_CHARS) {
+              if (visibleTier === 0) {
+                hiddenIds.add(r.messageId);
+                continue;
+              }
+              tier = visibleTier;
+            } else if (visibleTier !== 0 && visibleTier > tier) {
+              tier = visibleTier;
             }
           }
+          stageAccepted += 1;
+          candidates.set(r.messageId, {
+            row: {
+              messageId: r.messageId,
+              sessionId: r.sessionId,
+              role: r.role,
+              createdAt: r.createdAt,
+              snippet: buildSnippetFromContent(r.content, queryTokens),
+              distance: null,
+            },
+            tier,
+            sourceRank: offset + rowIndex,
+            sourceStage: stageIndex,
+          });
         }
-        seen.add(r.messageId);
-        collected.push({
-          messageId: r.messageId,
-          sessionId: r.sessionId,
-          role: r.role,
-          createdAt: r.createdAt,
-          snippet: buildSnippetFromContent(r.content, queryTokens),
-          distance: null,
-        });
-        if (collected.length >= limit) break;
+
+        if (rows.length < limit) {
+          stageTruncated = false;
+          break;
+        }
+        stageTruncated = true;
+        if (stageAccepted >= limit) break;
       }
+
+      if (stageTruncated) truncated = true;
     }
-    return collected;
+
+    const ranked = [...candidates.values()].sort(
+      (a, b) =>
+        b.tier - a.tier ||
+        a.sourceRank - b.sourceRank ||
+        a.sourceStage - b.sourceStage,
+    );
+    if (ranked.length > limit) truncated = true;
+    return {
+      rows: ranked.slice(0, limit).map((entry) => entry.row),
+      truncated,
+    };
   } catch (e) {
     log.warn(JSON.stringify({ event: 'chatHistorySearch.fts.error', error: String(e) }));
-    return [];
+    return { rows: [], truncated: false };
   }
 }
 

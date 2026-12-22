@@ -167,6 +167,19 @@ export function visibleTextContainsLiteralQuery(visibleText: string, query: stri
   return visibleText.toLowerCase().includes(trimmed.toLowerCase());
 }
 
+export type VisibleFtsMatchTier = 0 | 1 | 2 | 3;
+
+export function classifyVisibleFtsMatchTier(
+  visibleText: string,
+  query: string,
+  keywordMatchedVisibleText = false,
+): VisibleFtsMatchTier {
+  if (visibleTextContainsLiteralQuery(visibleText, query)) return 3;
+  if (visibleTextMatchesAllMessagesFtsTokens(visibleText, query)) return 2;
+  if (keywordMatchedVisibleText || visibleTextMatchesMessagesFtsQuery(visibleText, query)) return 1;
+  return 0;
+}
+
 function quoteFtsToken(token: string): string {
   return `"${token.replace(/"/g, '""')}"`;
 }

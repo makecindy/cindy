@@ -8,6 +8,7 @@ import {
   buildExplicitAllTokensMessagesFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
+  classifyVisibleFtsMatchTier,
   extractMessagesFtsTokens,
   extractSqlLowerLiteralUnderscoreTokens,
   isSingleUnderscoreIdentifier,
@@ -160,6 +161,11 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
     expect(visibleTextContainsLiteralQuery('edit Directory.Build.targets', 'directory.build.targets')).toBe(true);
     expect(visibleTextMatchesAllMessagesFtsTokens('Directory and targets for Build', 'Directory.Build.targets')).toBe(true);
     expect(visibleTextMatchesAllMessagesFtsTokens('Build only', 'Directory.Build.targets')).toBe(false);
+    expect(classifyVisibleFtsMatchTier('hit login error now', 'login error')).toBe(3);
+    expect(classifyVisibleFtsMatchTier('login ok then error', 'login error')).toBe(2);
+    expect(classifyVisibleFtsMatchTier('login fine', 'login error')).toBe(1);
+    expect(classifyVisibleFtsMatchTier('building targets', 'build target', true)).toBe(1);
+    expect(classifyVisibleFtsMatchTier('Done.', 'login error')).toBe(0);
   });
 
   it('显式引号检索按词项构造 FTS5 短语预筛，不拆成零散 OR', () => {
