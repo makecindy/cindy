@@ -143,6 +143,7 @@ vi.mock('../../git-context/githubSetupIpc.js', () => ({
   openGithubSignIn: githubSignIn.open,
   startGithubDeviceFlow: githubSignIn.startDeviceFlow,
 }));
+vi.mock('../../file-browser/remote-deps.js', () => ({ getRemoteFileBrowser: () => ({ request: vi.fn() }) }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(tmpUserData, ...parts),
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'member-1', generation: 7 }),

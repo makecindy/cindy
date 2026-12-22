@@ -1,6 +1,7 @@
 import {
   HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint, type HostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureCompanionProfileReplyScope, companionProfileIpcBindings, type CompanionProfileIpcPorts } from '../ipc-bindings/companion-profile.js';
 import type { createHostIpcRoute } from '../ipc-route.mjs';
@@ -19,6 +20,9 @@ async function invokeHostCompanionProfileFromDevice(
   });
   const finalizeReply = await response.prepareReply?.();
   const reply = finalizeReply ? finalizeReply() : response;
+  if (!reply.body.ok && reply.body.error.code === 'MODEL_VISIBILITY_NOT_READY') {
+    throw new RemoteResourceRegistryError('MODEL_VISIBILITY_NOT_READY', 'Model settings have not synced');
+  }
   if (!reply.body.ok) throw new Error(`[${reply.body.error.code}] ${reply.body.error.message}`);
   return reply.body.result;
 }

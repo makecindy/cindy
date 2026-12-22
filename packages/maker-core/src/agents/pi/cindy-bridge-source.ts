@@ -28,6 +28,7 @@ import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
+import { limitSkillPromptDescriptions } from './skill-prompt-budget.js';
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -3715,13 +3716,19 @@ class CindyMcpGateway {
     const server = typeof record.server === 'string' ? this.resolveServerName(record.server) : null;
     const tool = server && typeof record.tool === 'string'
       ? this.tools.get(mcpGatewayKey(server, record.tool)) : undefined;
-    // Only the host plugin gateway is in scope. Other MCP tools retain their
-    // server-owned validation and the generic call_tool envelope diagnostics.
-    if (!tool || tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
+    if (!tool) return null;
+    const args = recordInput(record.args);
+    if (tool.serverName === 'cindy_helper' && tool.name === 'call_tool'
+      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args') && Object.hasOwn(args, 'args2')
+      && !Object.hasOwn(recordInput(tool.inputSchema.properties), 'args2')) {
+      return 'Invalid send_to_session call: no message was sent. Received args.args2 instead of args.args. '
+        + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
+        + 'Keep the outer args unchanged.';
+    }
+    if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
     const schema = tool.inputSchema;
     const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
-    const args = recordInput(record.args);
     const missing = required.filter(key => !Object.prototype.hasOwnProperty.call(args, key));
     if (missing.length === 0) return null;
     return 'Invalid ' + tool.serverName + '/' + tool.name + ' parameters: missing '
@@ -5216,12 +5223,18 @@ export default async function cindyBridge(piApi: any) {
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
+  const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
   // shell environments and independent subagents strip it before spawning.
   const taskSystemPrompt = taskSystemPromptFile ? readFileSync(taskSystemPromptFile, 'utf8') : '';
   if (taskSystemPrompt) pi.on('before_agent_start', (event: any) => ({
     systemPrompt: event.systemPrompt + '\n\n' + taskSystemPrompt,
   }));
+  pi.on('before_agent_start', (event: any) => {
+    const systemPrompt = typeof event.systemPrompt === 'string' ? event.systemPrompt : '';
+    const limited = limitSkillPromptDescriptions(systemPrompt);
+    return limited === undefined ? undefined : { systemPrompt: limited };
+  });
   if (localHostToolsOnly) {
     const allowed = new Set(['cindy_mcp_list_tools', 'cindy_mcp_call_tool']);
     const isolate = () => pi.setActiveTools([...allowed]);
