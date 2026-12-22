@@ -1632,10 +1632,10 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(h.requests.at(-1)?.body).toMatchObject({ mentions: [] });
   });
 
-  it('keeps a qualified scheduled mention from binding a display-name alias', async () => {
+  it.each(['Pine', 'Nova (Dash)'])('keeps a qualified scheduled mention from binding %s', async name => {
     const h = createHarness({ extraMembers: [{
       ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
-      id: '10000000-0000-4000-8000-000000000099', name: 'Pine', displayName: 'Nova (Dash)',
+      id: '10000000-0000-4000-8000-000000000099', name, displayName: 'Nova (Dash)',
     }] });
     await h.service.postScheduledGroupMessage({
       groupId: ROOM_ALPHA, threadRootId: MSG_MAIN_USER, actorId: ASSISTANT_ID,
