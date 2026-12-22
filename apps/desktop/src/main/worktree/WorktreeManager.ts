@@ -1800,7 +1800,7 @@ async function createWorktreeInner(
           ? {
               baseRepo,
               branch,
-              preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
+              preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
               sourceCommit: await revParseCommit(baseRepo, checkoutSource),
             }
           : undefined);
