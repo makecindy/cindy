@@ -180,4 +180,259 @@ describe('message link source', () => {
     await settle();
     expect(view.container.textContent).toBe('Local body');
   });
+
+  function sequence(mock: typeof mocks.local) {
+    const requests: { release: (value: unknown) => void; fail: (error: Error) => void }[] = [];
+    mock.mockImplementation(() => new Promise((release, fail) => { requests.push({ release, fail }); }));
+    return requests;
+  }
+
+  async function reply(send: () => void): Promise<void> {
+    await act(async () => { send(); });
+    await settle();
+  }
+
+  const offline = () => act(() => remoteProjectsStore.clear());
+  const online = (deviceId: string) => act(() => mirror(deviceId));
+
+  it('reads again when its device returns after a late first body was dropped', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    offline();
+    await reply(() => requests[0]!.release(rows('Dropped body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    online('target');
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[1]!.release(rows('Returned body')));
+    expect(view.container.textContent).toBe('Returned body');
+    offline();
+    online('target');
+    await settle();
+    expect(view.container.textContent).toBe('Returned body');
+    expect(requests).toHaveLength(2);
+    expect(mocks.local).not.toHaveBeenCalled();
+  });
+
+  it('ignores a first body that arrives after the device returned', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    offline();
+    online('target');
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[1]!.release(rows('Current body')));
+    await reply(() => requests[0]!.release(rows('Earlier body')));
+    expect(view.container.textContent).toBe('Current body');
+    expect(requests).toHaveLength(2);
+  });
+
+  it('reads this device again once a remote with the same task id is gone', async () => {
+    const requests = sequence(mocks.local);
+    const view = render(<SessionLinkChip href={link('self')} />);
+    await settle();
+    online('other');
+    await reply(() => requests[0]!.release(rows('Dropped body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    offline();
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[1]!.release(rows('Local body')));
+    expect(view.container.textContent).toBe('Local body');
+    expect(mocks.remote).not.toHaveBeenCalled();
+  });
+
+  it('waits while another remote owns the same task id and reads once ownership returns', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    online('other');
+    act(() => remoteProjectsStore.markDeviceDisconnected('target'));
+    expect(remoteProjectsStore.getSessionDeviceId(SESSION)).toBe('other');
+    await reply(() => requests[0]!.release(rows('Dropped body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    expect(requests).toHaveLength(1);
+    act(() => remoteProjectsStore.removeDevice('other'));
+    online('target');
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[1]!.release(rows('target body')));
+    expect(view.container.textContent).toBe('target body');
+    expect(mocks.remote.mock.calls.every(([deviceId]) => deviceId === 'target')).toBe(true);
+  });
+
+  it('reads again after a failed read when the listed device reconnects', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    act(() => remoteProjectsStore.markDeviceDisconnected('target'));
+    await reply(() => requests[0]!.fail(new Error('offline')));
+    expect(requests).toHaveLength(1);
+    online('target');
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[1]!.release(rows('Reconnected body')));
+    expect(view.container.textContent).toBe('Reconnected body');
+  });
+
+  it('keeps a body that arrives while its listed device is disconnected', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    act(() => remoteProjectsStore.markDeviceDisconnected('target'));
+    await reply(() => requests[0]!.release(rows('Delivered body')));
+    expect(view.container.textContent).toBe('Delivered body');
+    online('target');
+    await settle();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('reads an unresolved message once per connection and never after unmount', async () => {
+    mirror('target');
+    mocks.remote.mockResolvedValue([]);
+    const href = link('target');
+    const view = render(<SessionLinkChip href={href} />);
+    await settle();
+    for (let update = 0; update < 3; update++) {
+      act(() => remoteProjectsStore.setDeviceSessions('target', 'target', [{ id: SESSION, title: `Title ${update}` } as Session]));
+      view.rerender(<SessionLinkChip href={href} />);
+      await settle();
+    }
+    expect(mocks.remote).toHaveBeenCalledTimes(1);
+    offline();
+    online('target');
+    await settle();
+    expect(mocks.remote).toHaveBeenCalledTimes(2);
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    view.unmount();
+    offline();
+    online('target');
+    await settle();
+    expect(mocks.remote).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not carry a body or a pending read over to another link', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    view.rerender(<SessionLinkChip href={link('self')} />);
+    await reply(() => requests[0]!.release(rows('target body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    view.rerender(<SessionLinkChip href={link('target')} />);
+    await settle();
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[1]!.release(rows('target body')));
+    expect(view.container.textContent).toBe('target body');
+    view.rerender(<SessionLinkChip href={link('ghost')} />);
+    await settle();
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    expect(requests).toHaveLength(2);
+  });
+
+  async function flap(deviceId: string, times: number): Promise<void> {
+    for (let round = 0; round < times; round++) {
+      act(() => remoteProjectsStore.markDeviceConnecting(deviceId));
+      online(deviceId);
+      await settle();
+    }
+  }
+
+  it('bounds reads across repeated reconnects and keeps the first verified body', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    await flap('target', 3);
+    expect(requests).toHaveLength(2);
+    await reply(() => requests[0]!.release(rows('First body')));
+    expect(view.container.textContent).toBe('First body');
+    await reply(() => requests[1]!.fail(new Error('timeout')));
+    expect(view.container.textContent).toBe('First body');
+    expect(requests).toHaveLength(2);
+  });
+
+  it('lets a newer body replace an earlier one but never the reverse', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    await flap('target', 1);
+    await reply(() => requests[0]!.release(rows('Earlier body')));
+    expect(view.container.textContent).toBe('Earlier body');
+    await reply(() => requests[1]!.release(rows('Newer body')));
+    expect(view.container.textContent).toBe('Newer body');
+    view.unmount();
+    const next = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    await flap('target', 2);
+    await reply(() => requests[3]!.release(rows('Newer body')));
+    await reply(() => requests[2]!.release(rows('Earlier body')));
+    expect(next.container.textContent).toBe('Newer body');
+    expect(requests).toHaveLength(4);
+  });
+
+  it('runs one merged read after pending reads fail, only while the source is connected', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    await flap('target', 4);
+    expect(requests).toHaveLength(2);
+    act(() => remoteProjectsStore.markDeviceDisconnected('target'));
+    await reply(() => requests[0]!.fail(new Error('offline')));
+    expect(requests).toHaveLength(2);
+    online('target');
+    await settle();
+    expect(requests).toHaveLength(3);
+    await flap('target', 2);
+    expect(requests).toHaveLength(3);
+    await reply(() => requests[1]!.fail(new Error('offline')));
+    expect(requests).toHaveLength(4);
+    await reply(() => requests[2]!.fail(new Error('offline')));
+    await reply(() => requests[3]!.fail(new Error('offline')));
+    expect(requests).toHaveLength(4);
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+  });
+
+  it.each([
+    ['account', () => setDataOwnerGeneration('another-owner', 2)],
+    ['device identity', () => setCurrentAuthDeviceId('another-device')],
+  ])('rejects every pending body from before the %s changed and still reads for the new one', async (_name, change) => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    await flap('target', 3);
+    const before = requests.length;
+    act(change);
+    await flap('target', 1);
+    expect(requests.length).toBeGreaterThan(before);
+    for (const request of requests.slice(0, before)) await reply(() => request.release(rows('Previous body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    await reply(() => requests.at(-1)!.release(rows('Current body')));
+    expect(view.container.textContent).toBe('Current body');
+    expect(mocks.local).not.toHaveBeenCalled();
+  });
+
+  it('rejects every pending body while another remote owns the task', async () => {
+    mirror('target');
+    const requests = sequence(mocks.remote);
+    const view = render(<SessionLinkChip href={link('target')} />);
+    await settle();
+    await flap('target', 3);
+    offline();
+    online('other');
+    await settle();
+    for (const request of [...requests]) await reply(() => request.release(rows('Previous body')));
+    expect(view.container.textContent).toBe(PLACEHOLDER);
+    expect(mocks.remote.mock.calls.every(([deviceId]) => deviceId === 'target')).toBe(true);
+  });
 });

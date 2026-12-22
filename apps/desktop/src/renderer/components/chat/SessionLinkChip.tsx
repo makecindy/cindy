@@ -15,7 +15,7 @@ import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionId
 import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
-import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteProjectSessions, useRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { remoteBotRouteForSession } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
@@ -29,6 +29,15 @@ import { useLinkContextMenu } from './useLinkContextMenu';
 import { activateInlineLinkFromKeyboard, isSeparateLinkActivation } from './linkInteraction';
 
 const MESSAGE_LINK_LABEL_MAX = 240;
+const MAX_PENDING_MESSAGE_READS = 2;
+
+interface MessageReads {
+  owner: ReturnType<typeof getDataOwnerGeneration>;
+  started: number;
+  pending: number;
+  acceptedRead: number;
+  readAgain: boolean;
+}
 
 export interface SessionLinkChipProps {
   href: string;
@@ -182,27 +191,57 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
 
   const remoteSession = remoteSessions.find((s) =>
     s.id === sessionId && (!targetDeviceId || s.deviceLinkDeviceId === targetDeviceId)) ?? null;
-  const knownSourceHrefRef = useRef<string | null>(null);
-  if (targetsOtherDevice && remoteSession) knownSourceHrefRef.current = href;
-  const sourceKnown = knownSourceHrefRef.current === href;
+  const sourceDeviceId = useRemoteSessionDeviceId(sessionId ?? undefined);
+  const remoteStatus = remoteSession?.deviceLinkConnectionStatus ?? 'connected';
+  const messageSourceReady = !targetDeviceId || (targetsOtherDevice && targetDeviceId !== 'local'
+    ? sourceDeviceId === targetDeviceId && remoteStatus === 'connected'
+    : sourceDeviceId === undefined);
   const messageSourceIdentity = targetDeviceId ? localDeviceId : null;
+  const messageReadsRef = useRef<MessageReads | null>(null);
+  const messageResolvedRef = useRef(false);
 
   useEffect(() => {
+    messageResolvedRef.current = false;
     setMessageText(null);
-    if (!sessionId || !messageClientId) return;
-    let cancelled = false;
-    (targetDeviceId
-      ? resolveSessionMessageText(sessionId, messageClientId, targetDeviceId)
-      : resolveSessionMessageText(sessionId, messageClientId))
-      .then((text) => {
-        if (!cancelled && text) setMessageText(text);
-      })
-      .catch(() => {
-      });
     return () => {
-      cancelled = true;
+      messageReadsRef.current = null;
     };
-  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity, sourceKnown]);
+  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity]);
+
+  useEffect(() => {
+    if (!sessionId || !messageClientId || !messageSourceReady || messageResolvedRef.current) return;
+    let reads = messageReadsRef.current;
+    if (!reads || !isDataOwnerGenerationCurrent(reads.owner)) {
+      reads = { owner: getDataOwnerGeneration(), started: 0, pending: 0, acceptedRead: 0, readAgain: false };
+      messageReadsRef.current = reads;
+    }
+    const current = reads;
+    const read = () => {
+      const readNumber = ++current.started;
+      current.pending += 1;
+      current.readAgain = false;
+      (targetDeviceId
+        ? resolveSessionMessageText(sessionId, messageClientId, targetDeviceId)
+        : resolveSessionMessageText(sessionId, messageClientId))
+        .catch(() => null)
+        .then((text) => {
+          current.pending -= 1;
+          if (messageReadsRef.current !== current) return;
+          if (text && readNumber > current.acceptedRead) {
+            current.acceptedRead = readNumber;
+            messageResolvedRef.current = true;
+            setMessageText(text);
+          } else if (current.readAgain && !messageResolvedRef.current) {
+            read();
+          }
+        });
+    };
+    if (current.pending < MAX_PENDING_MESSAGE_READS) read();
+    else current.readAgain = true;
+    return () => {
+      current.readAgain = false;
+    };
+  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity, messageSourceReady]);
 
   const remoteTitle = fetchedTitle ? null : remoteSession?.title?.trim() || null;
   const handleMouseDown = (event: MouseEvent<HTMLElement>) => {

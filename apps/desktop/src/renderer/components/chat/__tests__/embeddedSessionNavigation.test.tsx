@@ -62,6 +62,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => mocks.remoteSessions,
   useRemoteSessionTitle: () => null,
+  useRemoteSessionDeviceId: (sessionId?: string) => sessionId ? mocks.getSessionDeviceId(sessionId) : undefined,
   getSessionDeviceId: mocks.getSessionDeviceId,
   remoteProjectsStore: {
     getSessionDeviceId: mocks.getSessionDeviceId,
