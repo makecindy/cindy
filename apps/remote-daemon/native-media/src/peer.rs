@@ -78,6 +78,27 @@ fn h264_video_queue_status<T>(
     }
 }
 
+fn h264_video_queue_should_request_keyframe(
+    status: H264VideoQueueStatus,
+    was_full: &mut bool,
+) -> bool {
+    match status {
+        H264VideoQueueStatus::Sent => {
+            *was_full = false;
+            false
+        }
+        H264VideoQueueStatus::Full => {
+            if *was_full {
+                false
+            } else {
+                *was_full = true;
+                true
+            }
+        }
+        H264VideoQueueStatus::Closed => false,
+    }
+}
+
 const H264_BASELINE_FMTP: &str =
     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
@@ -1951,6 +1972,7 @@ impl MediaHost {
                             );
                             let mut timed_out = false;
                             let mut framer = H264StreamFramer::new();
+                            let mut video_queue_was_full = false;
                             let mut buf = vec![0u8; 64 * 1024];
                             let interaction_started = input_order.lock().await.interaction_started.clone();
                             let mut tick = tokio::time::interval(Duration::from_millis(16));
@@ -2019,16 +2041,19 @@ impl MediaHost {
                                                 }
                                             }
                                             let duration = Duration::from_millis(u64::from(pkt.duration_ms));
-                                            match h264_video_queue_status(video_tx.try_send((
+                                            let queue_status = h264_video_queue_status(video_tx.try_send((
                                                 pkt.payload,
                                                 duration,
                                                 pkt.hardware_uhd,
-                                            ))) {
-                                                H264VideoQueueStatus::Sent => {}
-                                                H264VideoQueueStatus::Full => {
-                                                    send_h264_child_cmd(&stdin_slot, b"k").await;
-                                                }
-                                                H264VideoQueueStatus::Closed => break 'capture,
+                                            )));
+                                            if queue_status == H264VideoQueueStatus::Closed {
+                                                break 'capture;
+                                            }
+                                            if h264_video_queue_should_request_keyframe(
+                                                queue_status,
+                                                &mut video_queue_was_full,
+                                            ) {
+                                                send_h264_child_cmd(&stdin_slot, b"k").await;
                                             }
                                         }
                                     }
@@ -2676,6 +2701,31 @@ mod tests {
             h264_video_queue_status(tx.try_send(vec![3u8])),
             H264VideoQueueStatus::Closed
         );
+    }
+
+    #[test]
+    fn h264_video_queue_requests_once_until_it_recovers() {
+        let mut was_full = false;
+        assert!(h264_video_queue_should_request_keyframe(
+            H264VideoQueueStatus::Full,
+            &mut was_full
+        ));
+        assert!(!h264_video_queue_should_request_keyframe(
+            H264VideoQueueStatus::Full,
+            &mut was_full
+        ));
+        assert!(!h264_video_queue_should_request_keyframe(
+            H264VideoQueueStatus::Sent,
+            &mut was_full
+        ));
+        assert!(h264_video_queue_should_request_keyframe(
+            H264VideoQueueStatus::Full,
+            &mut was_full
+        ));
+        assert!(!h264_video_queue_should_request_keyframe(
+            H264VideoQueueStatus::Closed,
+            &mut was_full
+        ));
     }
 
     #[tokio::test]
