@@ -8652,7 +8652,7 @@ function ToolMediaBlock({
 function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCallIds = [] }: {
   callId: string; sessionId: string; excludedUrls: string[]; actions: MessageActions; anchoredCallIds?: readonly string[];
 }) {
-  const { blocks, error, retry, hidden, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
+  const { blocks, error, retry, hidden, offline, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
   const styles = useMessageReadingStyles();
   const { t } = useTranslation();
@@ -8699,7 +8699,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
         <Text style={styles.detailText}>{t('message.renderer.loading')}</Text>
       ) : null}
     {error ? (
-        <MessageContentOpenButton onPress={retry} accessibilityLabel={t('message.renderer.retryPreview')}>
+        <MessageContentOpenButton onPress={retry} disabled={offline} accessibilityLabel={t('message.renderer.retryPreview')}>
       <Text style={styles.detailText}>{t('message.renderer.retryPreview')}</Text>
     </MessageContentOpenButton>
       ) : null}
