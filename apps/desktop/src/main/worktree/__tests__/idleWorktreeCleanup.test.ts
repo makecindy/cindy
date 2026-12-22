@@ -18,7 +18,7 @@ import {
   type IdleCleanupDeps,
 } from '../idleWorktreeCleanup';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
-import { GitExecError } from '../gitExec';
+import { gitExec, GitExecError, type GitExecOpts } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { readDirectoryIdentity } from '../residualRecovery';
 import * as worktreeStore from '../worktreeStore';
@@ -626,6 +626,44 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(overview.unavailableCount).toBe(unavailable);
     expect(logMocks.warn.mock.calls).toEqual(logged
       ? [['worktree repository check failed', { command: 'rev-parse', exitCode: 128 }]] : []);
+  });
+
+  describe('repository check failures from the real Git runner', () => {
+    const repositoryLine = (exitCode: number | null) => ['worktree repository check failed', { command: 'rev-parse', exitCode }];
+    const processLine = (gitCommand: string, detail: object) =>
+      ['execFile call failed', expect.objectContaining({ source: 'worktree.git', gitCommand, ...detail })];
+    const cases: Array<{ state: string; script?: string; mode?: number; opts?: GitExecOpts; lines: unknown[] }> = [
+      { state: 'missing', lines: [processLine('rev-parse', { code: 'ENOENT' }), ...(process.platform === 'win32' ? [] : [processLine('--version', { code: 'ENOENT' })])] },
+      { state: 'expired before launch', opts: { deadlineAtMs: 0 }, lines: [repositoryLine(null)] },
+      ...(process.platform === 'win32' ? [] : [
+        { state: 'not executable', script: '#!/bin/sh\n', mode: 0o644, lines: [processLine('rev-parse', { code: 'EACCES' })] },
+        { state: 'timed out', script: '#!/bin/sh\nexec /bin/sleep 30\n', opts: { timeoutMs: 100 }, lines: [processLine('rev-parse', { timedOut: true })] },
+        { state: 'killed', script: '#!/bin/sh\nkill -9 $$\n', lines: [processLine('rev-parse', { signal: 'SIGKILL' })] },
+        { state: 'exited with an error', script: '#!/bin/sh\necho "fatal: SECRET" >&2\nexit 128\n', lines: [repositoryLine(128)] },
+      ]),
+    ];
+
+    it.each(cases)('records each failed process once ($state)', async ({ script, mode, opts, lines }) => {
+      const { repo } = makeFixtureRepo();
+      const bin = path.join(root, `SECRET-bin-${++seq}`);
+      fs.mkdirSync(bin);
+      if (script) fs.writeFileSync(path.join(bin, 'git'), script, { mode: mode ?? 0o755 });
+      vi.stubEnv('PATH', bin);
+      try {
+        const overview = await listWorktreeStorageOverview({
+          gitExec: (args, cwd, options) => gitExec(args, cwd, { ...options, ...opts }),
+          probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false),
+          listKnownBaseRepos: async () => [], readActiveSessionPaths: async () => [],
+          listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+        }, undefined, { includeSizeTimestamp: true, demand: new AbortController().signal, requestedRepo: repo });
+        expect(overview).toMatchObject({ repos: [], unavailableCount: 1 });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(logMocks.warn.mock.calls).toEqual(lines);
+      const logged = JSON.stringify(logMocks.warn.mock.calls);
+      for (const value of ['SECRET', repo, root]) expect(logged).not.toContain(value);
+    });
   });
 
   describe('repeated repository check failures', () => {

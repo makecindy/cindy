@@ -282,6 +282,8 @@ export function _resetRepositoryCheckWarningsForTest(): void { repositoryCheckWa
 
 export function logRepositoryCheckFailure(error: unknown): void {
   if (!(error instanceof GitExecError) || error.aborted) return;
+  const expiredBeforeSpawn = error.timedOut && error.stderr === 'Git operation deadline exceeded';
+  if (error.exitCode === null && !expiredBeforeSpawn) return;
   const command = ['rev-parse', 'worktree'].find(name => error.args.includes(name)) ?? 'other';
   const { exitCode } = error;
   const epoch = getCurrentDbClientSnapshot()?.clientEpoch;

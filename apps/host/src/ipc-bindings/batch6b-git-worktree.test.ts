@@ -264,7 +264,7 @@ test('Host scoped overview distinguishes unchecked projects from confirmed empty
   assert.equal(await scan(':v2', [true]), undefined);
 });
 
-function captureMainLog() {
+function captureMainLog(scopes = ['idleWorktreeCleanup']) {
   if (!getCurrentMainLogPath()) {
     const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-log-'));
     initLogger({ logDir, isPackaged: true, level: 'info' });
@@ -273,7 +273,7 @@ function captureMainLog() {
   flushMainLogSync({ enterSyncMode: true });
   const read = () => fs.readFileSync(getCurrentMainLogPath(), 'utf8');
   const start = read().length;
-  return () => read().slice(start).split('\n').filter(line => line.includes('[idleWorktreeCleanup]'));
+  return () => read().slice(start).split('\n').filter(line => scopes.some(scope => line.includes(`[${scope}]`)));
 }
 
 test('Host records a damaged repository without its path or Git output, and not a plain directory', { timeout: 25_000 }, async t => {
@@ -299,6 +299,30 @@ test('Host records a damaged repository without its path or Git output, and not 
   const lines = logged();
   assert.equal(lines.length, 1);
   assert.match(lines[0], /worktree repository check failed \{ command: 'rev-parse', exitCode: 128 \}$/);
+});
+
+for (const state of ['missing', 'not executable']) test(`Host records one failed process when Git is ${state}`, {
+  timeout: 25_000, skip: state === 'not executable' && process.platform === 'win32',
+}, async t => {
+  const { root, repo, invoke } = await fixture(t);
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  if (state !== 'missing') fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\n', { mode: 0o644 });
+  const logged = captureMainLog(['idleWorktreeCleanup', 'exec-file-diagnostic']);
+  const previous = process.env.PATH;
+  process.env.PATH = bin;
+  try {
+    const { status, body } = await invoke('worktree:storage-overview:v3', [true, false, 'no-git-view', repo, { forceRefresh: true }]);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(body.result.repos, []);
+    assert.equal(body.result.unavailableCount, 1);
+  } finally {
+    process.env.PATH = previous;
+  }
+  const lines = logged();
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /\[exec-file-diagnostic\] execFile call failed/);
+  assert.ok(!lines[0].includes(root));
 });
 
 for (const wording of ['installed Git', 'not a git repository']) test(`Host counts an existing managed worktree whose gitdir vanished as unchecked, but not one of another account (${wording})`, { timeout: 30_000 }, async t => {
