@@ -178,41 +178,48 @@ function pruneDecodeFailures(now: number): void {
   }
 }
 
-async function isDecodeFailureSuppressed(artwork: string, key: string): Promise<boolean> {
+interface DecodeFailureSuppression {
+  suppressed: boolean;
+  blob?: Blob;
+}
+
+async function isDecodeFailureSuppressed(artwork: string, key: string): Promise<DecodeFailureSuppression> {
   const now = Date.now();
   pruneDecodeFailures(now);
   const record = decodeFailures.get(key);
   if (!record?.suppressUntil || record.suppressUntil <= now) {
     if (record?.suppressUntil) decodeFailures.delete(key);
-    return false;
+    return { suppressed: false };
   }
   let blob: Blob | null;
   try {
     blob = await readArtworkBlobShared(artwork);
   } catch {
     decodeFailures.delete(key);
-    return false;
+    return { suppressed: false };
   }
   if (!blob) {
     decodeFailures.delete(key);
-    return false;
+    return { suppressed: false };
   }
   const fingerprint = await artworkFingerprint(blob);
   if (!fingerprint || fingerprint !== record.fingerprint) {
     decodeFailures.delete(key);
-    return false;
+    return { suppressed: false, blob };
   }
   decodeFailures.delete(key);
   decodeFailures.set(key, record);
-  return true;
+  return { suppressed: true, blob };
 }
 
-async function readPortraitSample(artwork: string): Promise<ArtworkProcessingResult<Uint8ClampedArray>> {
-  let blob: Blob | null;
-  try {
-    blob = await readArtworkBlobShared(artwork);
-  } catch {
-    return { kind: 'read-failed' };
+async function readPortraitSample(artwork: string, suppliedBlob?: Blob): Promise<ArtworkProcessingResult<Uint8ClampedArray>> {
+  let blob = suppliedBlob ?? null;
+  if (!blob) {
+    try {
+      blob = await readArtworkBlobShared(artwork);
+    } catch {
+      return { kind: 'read-failed' };
+    }
   }
   if (!blob) return { kind: 'read-failed' };
 
@@ -312,9 +319,10 @@ export async function identifyLegacyPortraitSignature(
 async function resolvePortraitIdentity(artwork: string): Promise<PortraitRead> {
   if (!isFingerprintableArtwork(artwork)) return { settled: true, match: null };
   const key = identityKey(artwork);
-  if (await isDecodeFailureSuppressed(artwork, key)) return { settled: false, match: null };
+  const suppression = await isDecodeFailureSuppressed(artwork, key);
+  if (suppression.suppressed) return { settled: false, match: null };
   let table: PortraitFingerprintTable;
-  const read = await readPortraitSample(artwork);
+  const read = await readPortraitSample(artwork, suppression.blob);
   if (read.kind === 'read-failed') {
     decodeFailures.delete(key);
     return { settled: false, match: null };

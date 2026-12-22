@@ -25,11 +25,17 @@ const h = vi.hoisted(() => ({
   decodeCalls: 0,
   canvasFailures: 0,
   sampleFailures: 0,
+  failAtRead: new Map<string, number>(),
 }));
 
 vi.mock('@/lib/annotationBurnIn', () => ({
   loadImageSourceBase64: async (source: string) => {
     h.reads.push(source);
+    const readNumber = h.reads.filter((read) => read === source).length;
+    if (h.failAtRead.get(source) === readNumber) {
+      h.failAtRead.delete(source);
+      throw new Error('host image read failed');
+    }
     const remaining = h.failures.get(source) ?? 0;
     if (remaining > 0) {
       h.failures.set(source, remaining - 1);
@@ -167,6 +173,7 @@ beforeEach(async () => {
   h.decodeCalls = 0;
   h.canvasFailures = 0;
   h.sampleFailures = 0;
+  h.failAtRead.clear();
   vi.stubGlobal('createImageBitmap', async (blob: Blob, options?: { resizeWidth?: number; resizeHeight?: number }) => {
     h.decodeCalls += 1;
     if (h.decodeFailures > 0) {
@@ -338,6 +345,20 @@ describe('companion portrait identity', () => {
     h.sources.set(url, await storedPortrait());
 
     await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(h.decodeCalls).toBe(3);
+  });
+
+  it('reuses the replacement blob when the second shared read would fail', async () => {
+    const url = managedUrl(20);
+    h.sources.set(url, Buffer.from('corrupt-image-bytes'));
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    h.sources.set(url, await storedPortrait());
+    h.failAtRead.set(url, 4);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(readsOf(url)).toBe(3);
     expect(h.decodeCalls).toBe(3);
   });
 

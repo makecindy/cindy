@@ -60,7 +60,6 @@ function loadPortraitArt(index: number): Promise<string | null> {
     .catch(() => null)
     .then((art) => {
       if (art === null) {
-        // Drop failed results so a later remount can retry the gallery decode.
         portraitArt.delete(index);
         settledPortraitArt.delete(index);
       } else {
