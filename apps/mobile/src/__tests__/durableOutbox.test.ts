@@ -2043,12 +2043,46 @@ describe("app-owned delivery and reconciliation", () => {
     }).run();
     expect(downgraded.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true });
   });
+  it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
+    const first = await setup();
+    await first.store.add({
+      ...message(), state: 'host-owned', historyConfirmed: true,
+      historyAnchor: { createdAt: 'not-a-date', rowid: 1 },
+    });
+    const reloaded = await setup(first.storage);
+    expect(reloaded.store.getSnapshot()).toEqual([]);
+  });
   describe('confirmed non-durable sends without a history anchor', () => {
     const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
     const stuck = (clientId = 'id-1'): DurableOutboxRecord => ({ ...message(clientId), state: 'host-owned',
       historyConfirmed: true, retrySafe: false, enqueueStarted: true, prepared: { clientId } as QueuedRemoteMessage });
     const cacheHistory = async (record: DurableOutboxRecord, passed?: DurableHistoryAnchor) =>
       (passed ?? record.historyAnchor)?.rowid === anchor.rowid;
+
+    it.each([
+      { name: 'unmarked legacy row', fields: {}, reads: 0 },
+      { name: 'prepared but not enqueued', fields: { enqueueStarted: false, prepared: { clientId: 'id-1' } as QueuedRemoteMessage }, reads: 0 },
+      { name: 'legacy send timestamp', fields: { sendAtMs: 1 }, reads: 1 },
+      { name: 'legacy prepared send', fields: { prepared: { clientId: 'id-1' } as QueuedRemoteMessage }, reads: 1 },
+    ])('keeps observed history available for a $name and bounds lookups', async ({ fields, reads }) => {
+      const { store, deps } = await setup();
+      await store.add({ ...message(), state: 'host-owned', historyConfirmed: true, retrySafe: false, ...fields });
+      let observed = false;
+      deps.history.mockResolvedValue(anchor);
+      const runner = createDurableOutboxDelivery({
+        ...deps, cacheHistory, observedHistory: () => observed ? anchor : false,
+      });
+      await runner.run();
+      expect(deps.history).toHaveBeenCalledTimes(reads);
+      expect(store.getSnapshot()).toHaveLength(1 - reads);
+      observed = true;
+      runner.wake();
+      await runner.run();
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.history).toHaveBeenCalledTimes(reads);
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(deps.cleanup).toHaveBeenCalledOnce();
+    });
 
     it('recovers the anchor after a lost retry reply and a pushed row without rowid', async () => {
       const first = await setup();
@@ -2577,15 +2611,6 @@ describe("app-owned delivery and reconciliation", () => {
         expect(deps.enqueue).not.toHaveBeenCalled();
       });
     });
-  });
-  it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
-    const first = await setup();
-    await first.store.add({
-      ...message(), state: 'host-owned', historyConfirmed: true,
-      historyAnchor: { createdAt: 'not-a-date', rowid: 1 },
-    });
-    const reloaded = await setup(first.storage);
-    expect(reloaded.store.getSnapshot()).toEqual([]);
   });
   it('does not release a send if its owner changes while history is being cached', async () => {
     const { store, deps, deactivate } = await setup();

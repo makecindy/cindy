@@ -302,10 +302,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (!canRead()) return;
       const observed = deps.observedHistory?.(record);
       if (isDurableHistoryAnchor(observed)) return await finishHistory(false, observed);
+      if (observed || isDurableOutboxUnsent(record)) return;
       const wakeState = anchorWakes.get(record.deviceId) ?? { timedOut: false };
       const epoch = deps.connectionEpoch?.(record.deviceId);
       const link = peerLink(record.deviceId);
-      if (observed || wakeState.timedOut || anchorReads.has(key) || legacyConfirmedLinks.get(key) === link) return;
+      if (wakeState.timedOut || anchorReads.has(key) || legacyConfirmedLinks.get(key) === link) return;
       anchorWakes.set(record.deviceId, wakeState);
       anchorReads.add(key);
       const history = await readHistory(record).catch((error: unknown) => {
@@ -638,15 +639,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (record.retryAfterConfirmedMiss && record.state === 'sending') return await holdForHistoryConfirmation();
       const requested = record.historyConfirmation === 'requested';
       resending = requested || (record.retryAfterConfirmedMiss === true && record.state === 'queued' && !record.cancelRequested);
-      if (hasDurableOwnership(record) && !record.cancelRequested && deps.cacheHistory
-        && await deps.cacheHistory(record)) {
-        await finishHistory(true);
-        return;
+      if (historyOnly(record)) {
+        if (deps.cacheHistory && await deps.cacheHistory(record)) {
+          await finishHistory(true);
+          return;
+        }
+        if (needsAnchor(record)) return await recoverHistoryAnchor();
       }
-      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) {
-        if (!record.historyAnchor) await recoverHistoryAnchor();
-        return;
-      }
+      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) return;
       if (!current(record)) return;
       const clearBoundaryAtSend = record.clearBoundaryMs;
       const firstAttempt = !resending && neverSent(record);
