@@ -8,6 +8,8 @@ import { clearPresentationDateFormatters } from '@/i18n/dateFormatters';
 import { BotGroupThreadListSheet } from '@/session/BotGroupThreadListSheet';
 
 const native = vi.hoisted(() => ({
+  appState: 'active',
+  listeners: new Set<(state: string) => void>(),
   rowRenders: 0,
   rowPrefix: 'botGroup.threadIndex.row.',
   changeText: null as null | ((text: string) => void),
@@ -15,7 +17,13 @@ const native = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({
   ActivityIndicator: () => <i data-testid="spinner" />,
-  AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  AppState: {
+    get currentState() { return native.appState; },
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      native.listeners.add(listener);
+      return { remove: () => native.listeners.delete(listener) };
+    },
+  },
   Linking: { openURL: () => {} },
   Pressable: ({ children, onPress, testID }: { children?: ReactNode; onPress?: () => void; testID?: string }) => {
     if (testID?.startsWith(native.rowPrefix)) native.rowRenders += 1;
@@ -86,6 +94,7 @@ let root: Root;
 
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  native.appState = 'active';
   native.rowRenders = 0;
   native.changeText = null;
   clearPresentationDateFormatters();
@@ -102,6 +111,13 @@ afterEach(async () => {
 
 async function draw(overrides: Overrides = {}) {
   await act(async () => root.render(<BotGroupThreadListSheet {...sheetProps(overrides)} />));
+}
+
+async function changeAppState(state: 'active' | 'background') {
+  await act(async () => {
+    native.appState = state;
+    for (const listener of native.listeners) listener(state);
+  });
 }
 
 async function type(text: string) {
@@ -267,6 +283,38 @@ it('refreshes a relative time label when its value changes and leaves the rows w
   expect(timeText('minutes')).toBe(i18n.t('groupChat.thread.lastMinutes', { count: 8 }));
   expect(timeText('day')).toBe(deviceLocaleDate(now - 2 * DAY));
   expect(native.rowRenders).toBe(mounted + 4);
+});
+
+it.each([
+  [59_999, 0],
+  [60_000, 1],
+  [67_000, 1],
+  [96_000, 1],
+])('refreshes only changed times on resume %i ms after the reply without refetching', async (elapsed, minutes) => {
+  const repliedAt = Date.UTC(2026, 11, 22, 6, 45, 25);
+  vi.useFakeTimers({ toFake: ['Date'], now: repliedAt + 41_000 });
+  const threads = [
+    thread('target', repliedAt),
+    thread('newer', repliedAt + 40_000),
+    ...Array.from({ length: 28 }, (_, index) => thread(`old-${index}`, repliedAt - (index + 2) * DAY)),
+  ];
+  const listThreads = vi.fn(async () => ({ threads, hasMore: false, nextBefore: null }));
+  await draw({ listThreads });
+  const mounted = native.rowRenders;
+  const initial = i18n.t('groupChat.thread.lastMinutes', { count: 0 });
+  expect(rows()).toHaveLength(threads.length);
+  expect(timeText('target')).toBe(initial);
+
+  vi.setSystemTime(repliedAt + 46_000);
+  await changeAppState('background');
+  expect(native.rowRenders).toBe(mounted);
+  vi.setSystemTime(repliedAt + elapsed);
+  await changeAppState('active');
+
+  expect(timeText('target')).toBe(i18n.t('groupChat.thread.lastMinutes', { count: minutes }));
+  expect(timeText('newer')).toBe(initial);
+  expect(native.rowRenders).toBe(mounted + (minutes === 0 ? 0 : 1));
+  expect(listThreads).toHaveBeenCalledTimes(1);
 });
 
 it('re-renders the rows in the new language and keeps the calendar date in the device locale', async () => {

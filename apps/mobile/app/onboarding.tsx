@@ -125,6 +125,7 @@ export default function OnboardingScreen() {
   );
 
   const startDemo = useCallback(() => {
+    if (activePageRef.current >= pages.length - 1) return;
     stopDemo();
     setDemoPlaying(true);
     let next = activePageRef.current;
@@ -163,7 +164,12 @@ export default function OnboardingScreen() {
           translateX.stopAnimation();
         },
         onPanResponderMove: (_, gesture) => {
-          translateX.setValue(-activePageRef.current * width + gesture.dx);
+          const minTranslateX = -(pages.length - 1) * width;
+          const requestedTranslateX =
+            -activePageRef.current * width + gesture.dx;
+          translateX.setValue(
+            Math.max(minTranslateX, Math.min(0, requestedTranslateX)),
+          );
         },
         onPanResponderRelease: (_, gesture) => {
           const threshold = width * 0.18;
@@ -187,6 +193,7 @@ export default function OnboardingScreen() {
   const buttonLabel = t(
     isLastPage ? "onboarding.cindy3d.start" : "onboarding.cindy3d.next",
   );
+  const demoDisabled = isLastPage && !demoPlaying;
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
@@ -331,14 +338,17 @@ export default function OnboardingScreen() {
           </Pressable>
           <Pressable
             accessibilityRole="button"
+            accessibilityState={{ disabled: demoDisabled }}
             accessibilityLabel={t(
               demoPlaying
                 ? "onboarding.cindy3d.stopDemo"
                 : "onboarding.cindy3d.demo",
             )}
+            disabled={demoDisabled}
             onPress={demoPlaying ? stopDemo : startDemo}
             style={({ pressed }) => [
               styles.demoButton,
+              demoDisabled && styles.demoDisabled,
               pressed && styles.pressed,
             ]}
           >
@@ -493,6 +503,7 @@ function makeStyles({
       height: compact ? 45 : 54,
       justifyContent: "center",
     },
+    demoDisabled: { opacity: 0.5 },
     demoText: {
       color: colors.textSecondary,
       fontSize: typeScale.footnote,
