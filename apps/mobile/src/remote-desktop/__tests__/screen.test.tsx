@@ -5939,8 +5939,6 @@ describe("remote desktop controls", () => {
     ).toMatchObject({ audio: true });
     expect(host.textContent).not.toContain("remoteDesktop.audioUnavailable");
   });
-  // #4671 unit regression: the mounted Controls panel must clear both the
-  // measured toolbar and system navigation. Toolbar-only checks miss panel offsets.
   it("keeps the Android landscape toolbar and Controls outside the system navigation area", async () => {
     fixture.platform = "android";
     fixture.size = { width: 914, height: 411 };
