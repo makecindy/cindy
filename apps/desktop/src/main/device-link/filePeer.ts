@@ -36,6 +36,7 @@ export const {
   tryPeerFileRange,
   tryUploadPeerAttachment,
   taskCopyPeerPartLimit,
+  taskCopyPeerChunkCaps,
   tryPeerInvoke,
   __filePeerTesting
 } = core;
