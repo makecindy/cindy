@@ -2,6 +2,7 @@ import type { createRemoteModelAccessStore } from '../../../desktop/src/main/dev
 import { readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../../../desktop/src/main/remote-agent/host/limitsStore.js';
 import {
   createProviderShareLocalPolicy,
+  readableOwnerLimit,
   type ProviderShareLocalPolicySources,
 } from '../agent/wave4/providerShareLocalPolicyCore.js';
 
@@ -30,7 +31,7 @@ export function createHostProviderShareLocalPolicy(deps: HostProviderShareLocalP
     ...(deps.owner ? { owner: deps.owner } : {}),
     ...(deps.capturePolicy ? { capturePolicy: deps.capturePolicy } : {}),
     access: {
-      readOwnerLimit: providerId => access.read(providerId).ownerTokenLimit,
+      readOwnerLimit: providerId => readableOwnerLimit(access.read(providerId)),
       ...(access.setOwnerTokenLimit ? { setOwnerLimit: access.setOwnerTokenLimit.bind(access) } : {}),
       read: (providerId, memberId) => access.read(providerId, memberId),
       save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>

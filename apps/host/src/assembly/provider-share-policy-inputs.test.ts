@@ -158,6 +158,7 @@ function fixture(t: TestContext) {
     catalogChanged(id) { events.push('catalog:' + id); },
     providerChanged() { events.push('provider'); },
     subscriptionLogin: () => null,
+    standaloneLogin: () => 'not-applicable',
     accountKind: () => 'org',
     deviceLinkApiBaseUrl: () => 'device',
     modelAccessApiBaseUrl: () => 'model',
@@ -576,4 +577,68 @@ test('the dormant assembly reuses the command lifecycle and its lease for all te
     await command.stop();
   }
   assert.equal(bundle.execution.ownerTokenLimitAllows(engine), false);
+});
+
+test('an older reader can still project the original fields with the new owner marker present', async t => {
+  const f = fixture(t);
+  const rule = { models: ['m1'], members: { guest: ['m2'] }, ownerTokenLimitUnreadable: true };
+  await fs.promises.writeFile(f.file, JSON.stringify({ providers: { [engine]: rule } }), { flag: 'wx' });
+  const { models, providerModels, memberBudget, memberTokenLimit, ownerTokenLimit } = f.remoteModelAccess.read(engine, 'guest');
+  assert.deepEqual({ models, providerModels, memberBudget, memberTokenLimit, ownerTokenLimit }, {
+    models: ['m2'], providerModels: ['m1'], memberBudget: null, memberTokenLimit: null, ownerTokenLimit: null,
+  });
+});
+
+for (const [reason, rule] of Object.entries({
+  invalid: { members: {}, ownerTokenLimit: { ...limit, maxTokens: -1 } },
+  broken: { members: null, ownerTokenLimit: limit },
+  marked: { members: {}, unreadable: true },
+})) {
+  test('unreadable owner policy blocks routing and late dispatch until explicitly repaired: ' + reason, async t => {
+    const f = fixture(t);
+    const dispatch = f.execution.captureOwnerExecution(engine);
+    await fs.promises.writeFile(f.file, JSON.stringify({ providers: { [engine]: rule } }), { flag: 'wx' });
+    assert.equal(f.execution.ownerTokenLimitAllows(engine), false);
+    assert.throws(dispatch, unavailable);
+    assert.throws(() => f.execution.readOwnerTokenLimitStatus(engine), unavailable);
+    await assert.rejects(f.send({ action: 'get-owner-token-limit', providerId: engine }), unavailable);
+    const policy = f.makePolicy({ ...f.policy, owner: { ...f.policy.owner,
+      readStatus: () => memberTokenLimitStatus(f.party.tokenSnapshot(engine, 30), null) } });
+    await assert.rejects(policy(registration, 'get-owner-token-limit')!.prepare(
+      { action: 'get-owner-token-limit', providerId: engine }, scope), unavailable);
+    const repair = reason === 'invalid' ? limit : null;
+    await f.send({ ...ownerWrite, tokenLimit: repair });
+    assert.equal(f.execution.ownerTokenLimitAllows(engine), true);
+    assert.deepEqual(f.remoteModelAccess.read(engine).ownerTokenLimit, repair);
+    assert.equal(f.execution.readOwnerTokenLimitStatus(engine).limitTokens, repair?.maxTokens ?? null);
+  });
+}
+
+test('unrelated range, budget and member limit commits preserve the unreadable owner marker on disk', async t => {
+  const f = fixture(t);
+  const bad = { members: {}, ownerTokenLimit: 'bad' };
+  await fs.promises.writeFile(f.file, JSON.stringify({ providers: { [engine]: bad } }), { flag: 'wx' });
+  const budget = { rules: [{ id: 'a', models: ['astra'], maxPercent: 30 }], recommendedModel: 'terra',
+    basis: 'member-input-output-7d' as const, enabled: false };
+  const ok = () => {};
+  for (const write of [
+    () => f.remoteModelAccess.set(engine, ['m1'], undefined, ok),
+    () => f.remoteModelAccess.set(engine, null, 'guest', ok, budget),
+    () => f.remoteModelAccess.setTokenLimit(engine, 'guest', limit, ok),
+    () => f.remoteModelAccess.set(engine, null, 'guest', ok, null),
+    () => f.remoteModelAccess.setTokenLimit(engine, 'guest', null, ok),
+    () => f.remoteModelAccess.set(engine, null, undefined, ok),
+  ]) {
+    await write();
+    assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).providers[engine].ownerTokenLimitUnreadable, true);
+    assert.equal(f.execution.ownerTokenLimitAllows(engine), false);
+  }
+  f.state.beforeSave = async () => { f.state.ownerReady = false; };
+  await assert.rejects(f.send(ownerWrite), unavailable);
+  f.state.ownerReady = true;
+  assert.equal(f.execution.ownerTokenLimitAllows(engine), false);
+  f.state.beforeSave = async () => {};
+  await f.send({ ...ownerWrite, tokenLimit: null });
+  assert.equal(f.execution.ownerTokenLimitAllows(engine), true);
+  assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).providers[engine], undefined);
 });

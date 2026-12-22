@@ -33,7 +33,8 @@ export function readShareQuotaPool(providerId: string, inputs: SharePoolPlacemen
   const ref = inputs.resolve(providerId);
   if (!ref || ref.apiKey) return undefined;
   const pool = inputs.read(ref.kind);
-  if (!pool || (pool.disconnected && ref.providerId === ref.kind)) return undefined;
+  if (!pool) return undefined;
+  if (pool.disconnected && ref.providerId === ref.kind) return { kind: ref.kind, poolId: ref.kind, accounts: [] };
   const pinned = ref.providerId === ref.kind ? undefined : inputs.pinned(ref);
   const poolId = pinned ? inputs.placement(ref.kind, pinned) : ref.providerId;
   const accounts = pool.accounts.flatMap(row => {
@@ -54,6 +55,7 @@ export interface ShareQuotaInputs extends Pick<SharePolicyInputs, 'lifecycle' | 
   modelAccessApiBaseUrl(): string;
   deviceLinkApiBaseUrl(): string;
   quotaGeneration(): number;
+  standaloneLogin(providerId: string): ReturnType<SharePoolPlacement['login']> | 'not-applicable';
   pluginEngineSuspended: ProviderShareQuotaAccountPorts['pluginEngineSuspended'];
   pluginEnginePoolUsages: ProviderShareQuotaAccountPorts['pluginEnginePoolUsages'];
   pool(providerId: string): ShareQuotaPool | undefined;
@@ -73,11 +75,30 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
     return JSON.stringify([key, generation, inputs.accountKind(), inputs.deviceLinkApiBaseUrl(), inputs.modelAccessApiBaseUrl()]);
   }
 
-  function bind(key: string) {
+  class LoginChanged extends Error {}
+
+  function loginStamp(providerId: string) {
+    try {
+      const login = inputs.standaloneLogin(providerId);
+      if (login === 'not-applicable') return undefined;
+      if (!login?.usageFingerprint.trim() || !Number.isSafeInteger(login.generation) || login.generation < 0) return null;
+      return JSON.stringify([login.usageFingerprint, login.generation]);
+    } catch { return null; }
+  }
+
+  function bind(key: string, providerId: string, standalone: boolean, stamp: string | undefined) {
     const { check } = captureSharePolicyRuntime(inputs);
-    const assertCurrent = () => {
+    const assertAuthority = () => {
       check();
       if (key !== scopeKey()) changed();
+    };
+    const assertCurrent = () => {
+      assertAuthority();
+      if (standalone && loginStamp(providerId) !== stamp) throw new LoginChanged();
+    };
+    const subscription = <T>(read: () => Promise<T>) => {
+      if (!stamp) throw new LoginChanged();
+      return guarded(read);
     };
     async function guarded<T>(read: () => Promise<T>): Promise<T> {
       assertCurrent();
@@ -89,7 +110,7 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
     const subscriptionPoolUsages: ProviderShareQuotaAccountPorts['subscriptionPoolUsages'] = async providerId => {
       assertCurrent();
       const pool = inputs.pool(providerId);
-      if (!pool) return undefined;
+      if (!pool) return standalone ? undefined : [];
       if (!pool.accounts.length) return [];
       const seen = new Set<string>();
       const unique = pool.accounts.filter(account => {
@@ -119,9 +140,9 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
       pluginEngineSuspended: engine => { assertCurrent(); return inputs.pluginEngineSuspended(engine); },
       pluginEnginePoolUsages: id => guarded(() => inputs.pluginEnginePoolUsages(id)),
       subscriptionPoolUsages,
-      claudeSubscriptionUsage: (id, options) => guarded(() => usage.readClaudeSubscription(id, options)),
-      xaiSubscriptionUsage: id => guarded(() => usage.readXaiSubscription(id)),
-      codexRateLimits: id => guarded(() => usage.readCodexRateLimits(id)),
+      claudeSubscriptionUsage: (id, options) => subscription(() => usage.readClaudeSubscription(id, options)),
+      xaiSubscriptionUsage: id => subscription(() => usage.readXaiSubscription(id)),
+      codexRateLimits: id => subscription(() => usage.readCodexRateLimits(id)),
       personalCloudMember() {
         assertCurrent();
         const kind = inputs.accountKind() ?? changed();
@@ -141,27 +162,43 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
       claudeAccountQuotaClear: () => { assertCurrent(); return inputs.enterpriseQuota.readQuotaClear(); },
       now: Date.now,
     });
-    return { key, accounts, assertCurrent };
+    return { key, providerId, standalone, stamp, accounts, assertCurrent, assertAuthority };
   }
 
   let active: ReturnType<typeof bind> | undefined;
-  function reader() {
+  function reader(providerId: string, standalone: boolean) {
     const key = scopeKey();
-    if (active?.key === key) {
-      try { active.assertCurrent(); return active; } catch { active = undefined; }
+    const stamp = standalone ? loginStamp(providerId) : undefined;
+    if (stamp === null) {
+      active = undefined;
+      return null;
     }
-    return active = bind(key);
+    if (active?.key === key && active.providerId === providerId && active.standalone === standalone && active.stamp === stamp) {
+      try { active.assertAuthority(); return active; } catch { active = undefined; }
+    }
+    return active = bind(key, providerId, standalone, stamp);
   }
   return {
     async result(providerId: string): Promise<ProviderShareQuotaAccountResult> {
-      const entry = reader();
-      const poolStamp = () => pluginEngineKeyFromProviderId(providerId) ? undefined : JSON.stringify(inputs.pool(providerId));
+      const { check } = captureSharePolicyRuntime(inputs);
+      const plugin = pluginEngineKeyFromProviderId(providerId);
+      const poolStamp = () => plugin ? undefined : JSON.stringify(inputs.pool(providerId));
       const before = poolStamp();
-      const result = await entry.accounts.result(providerId);
-      entry.assertCurrent();
-      if (before !== poolStamp()) return emptyProviderShareQuotaAccount('unavailable');
-      entry.assertCurrent();
-      return result;
+      const entry = reader(providerId, !plugin && before === undefined);
+      check();
+      if (!entry) return emptyProviderShareQuotaAccount('unavailable');
+      try {
+        const result = await entry.accounts.result(providerId);
+        entry.assertCurrent();
+        if (before !== poolStamp()) return emptyProviderShareQuotaAccount('unavailable');
+        entry.assertCurrent();
+        return result;
+      } catch (error) {
+        if (!(error instanceof LoginChanged)) throw error;
+        entry.assertAuthority();
+        if (active === entry) active = undefined;
+        return emptyProviderShareQuotaAccount('unavailable');
+      }
     },
   };
 }

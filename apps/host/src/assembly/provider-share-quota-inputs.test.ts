@@ -65,6 +65,7 @@ function fixture() {
       } };
     },
     quotaGeneration: () => state.epoch,
+    standaloneLogin: id => id === 'xd' ? 'not-applicable' : { usageFingerprint: 'current', generation: 1 },
     accountKind: () => state.owner,
     deviceLinkApiBaseUrl: () => state.link,
     modelAccessApiBaseUrl: () => state.server,
@@ -410,4 +411,69 @@ test('old account usage keys are scoped to the actual account and require a matc
   f.state.pool = { kind: 'anthropic', poolId: 'anthropic', accounts: [{ id: 'default', identity: 'different', generation: 1 }] };
   assert.equal((await f.quota.result('anthropic')).state, 'unavailable');
   assert.deepEqual(keys, [['codex'], ['codex:codex-imported'], ['claude-code']]);
+});
+
+function standalone(id: string) {
+  const f = fixture();
+  const login = { usageFingerprint: 'opaque-profile', generation: 1 };
+  let available = true;
+  let count = 0;
+  const observe = () => { count++; f.state.afterRead(); };
+  f.inputs.standaloneLogin = () => available ? login : null;
+  f.inputs.usageService.readClaudeSubscription = async () => { observe(); return subscription(); };
+  f.inputs.usageService.readXaiSubscription = async () => {
+    observe();
+    return { updatedAt: Date.now(), creditUsagePercent: 36, resetsAt: Math.floor(Date.now() / 1000) + 900 };
+  };
+  f.inputs.usageService.readCodexRateLimits = async () => {
+    observe();
+    return { account: { email: null, accountId: null, planType: null }, rateLimits: bucket(),
+      rateLimitsByLimitId: null, rateLimitResetCredits: null, resetOffer: null };
+  };
+  return { ...f, login, readQuota: () => f.quota.result(id), count: () => count, logout: () => { available = false; } };
+}
+
+for (const id of ['anthropic', 'openai', 'xai']) {
+  test('standalone quota follows login identity and generation without changing the provider: ' + id, async () => {
+    const f = standalone(id);
+    const first = await f.readQuota();
+    assert.equal(first.state, 'ready');
+    assert.doesNotMatch(JSON.stringify(first), /opaque-profile|generation/);
+    assert.deepEqual(await f.readQuota(), first);
+    assert.equal(f.count(), 1);
+    f.login.usageFingerprint = 'other-profile';
+    assert.equal((await f.readQuota()).state, 'ready');
+    assert.equal(f.count(), 2);
+    f.login.generation++;
+    assert.equal((await f.readQuota()).state, 'ready');
+    assert.equal(f.count(), 3);
+    f.logout();
+    assert.equal((await f.readQuota()).state, 'unavailable');
+    assert.equal(f.count(), 3);
+  });
+
+  test('standalone quota with missing or changed login cannot supply windows: ' + id, async () => {
+    const f = standalone(id);
+    f.state.afterRead = () => { f.login.generation++; };
+    assert.equal((await f.readQuota()).state, 'unavailable');
+    f.state.afterRead = () => {};
+    assert.equal((await f.readQuota()).state, 'ready');
+    assert.equal(f.count(), 2);
+    const g = standalone(id);
+    g.logout();
+    assert.equal((await g.readQuota()).state, 'unavailable');
+    assert.equal(g.count(), 0);
+  });
+}
+
+test('disconnected primary and empty account pools never reuse standalone windows', async () => {
+  const f = standalone('anthropic'), p = placement();
+  assert.equal((await f.readQuota()).state, 'ready');
+  p.state.disconnected = true;
+  f.inputs.pool = id => readShareQuotaPool(id, p.inputs);
+  assert.equal((await f.readQuota()).state, 'unavailable');
+  p.state.disconnected = false;
+  p.state.loggedIn = false;
+  assert.equal((await f.readQuota()).state, 'unavailable');
+  assert.equal(f.count(), 1);
 });

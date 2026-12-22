@@ -8,7 +8,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { RemoteAgentLimitUsage } from '../../../../desktop/src/shared/remoteAgentLimits.js';
 import { createShareExecutionBudget } from './providerShareExecutionBudgetCore.js';
 import type { createShareLifecycleCore } from './providerShareLifecycleCore.js';
-import type { ProviderShareLocalMemberPorts, ShareOwnerLimitSource } from './providerShareLocalPolicyCore.js';
+import { readableOwnerLimit, type ProviderShareLocalMemberPorts, type ShareOwnerLimitSource } from './providerShareLocalPolicyCore.js';
 
 type Lifecycle = Pick<ReturnType<typeof createShareLifecycleCore>,
   'complete' | 'refresh' | 'memberExists' | 'captureMemberWrite'> & { runtimeKey(): string | null };
@@ -95,18 +95,22 @@ export function createSharePolicyInputs(inputs: SharePolicyInputs) {
     if (!lifecycle.complete()) unavailable();
   }
 
-  function ownerStatus(providerId: string) {
+  function checkedOwnerUsage(providerId: string, forReplacement: boolean) {
     const { check } = current();
     if (!isShareableProviderId(providerId)) unavailable();
     const store = party();
-    const policy = access.read(providerId).ownerTokenLimit;
+    const rule = access.read(providerId);
+    const policy = forReplacement ? null : readableOwnerLimit(rule);
     const status = memberTokenLimitStatus(store.tokenSnapshot(providerId, 30), policy);
     check();
     if (store !== party() || status.state === 'unavailable') unavailable();
     return status;
   }
 
+  const ownerStatus = (providerId: string) => checkedOwnerUsage(providerId, false);
+
   const owner: ShareOwnerLimitSource = {
+    assertUsageAvailable: providerId => { checkedOwnerUsage(providerId, true); },
     requireRunning: () => { current(); },
     refreshHost,
     async preloadUsage() { party(); },

@@ -36,7 +36,17 @@ export interface ProviderShareLocalMemberPorts extends ProviderShareModelAccessM
 }
 
 export type ShareOwnerLimitSource = Pick<OwnerTokenLimitCommandPorts,
-  'requireRunning' | 'refreshHost' | 'preloadUsage' | 'readStatus'>;
+  'requireRunning' | 'refreshHost' | 'preloadUsage' | 'readStatus'> & {
+    assertUsageAvailable?(providerId: string): void;
+  };
+
+export function readableOwnerLimit(rule: {
+  ownerTokenLimit: ReturnType<OwnerTokenLimitCommandPorts['readLimit']>;
+  ownerTokenLimitUnreadable?: true;
+}) {
+  if (rule.ownerTokenLimitUnreadable) throwIpcError('PRECONDITION_FAILED', 'Owner token limit could not be read');
+  return rule.ownerTokenLimit;
+}
 
 export interface ProviderShareLocalPolicySources {
   owner?: ShareOwnerLimitSource;
@@ -119,7 +129,11 @@ export function createProviderShareLocalPolicy(sources: ProviderShareLocalPolicy
       readStatus,
       setLimit(providerId, limit, check, assertOwner) {
         if (!setOwnerLimit) throwIpcError('PRECONDITION_FAILED', 'Owner token limit updates are unavailable');
-        const beforeWrite = () => { readStatus(providerId); check(); };
+        const beforeWrite = () => {
+          if (owner.assertUsageAvailable) owner.assertUsageAvailable(providerId);
+          else readStatus(providerId);
+          check();
+        };
         beforeWrite();
         return setOwnerLimit(providerId, limit, beforeWrite, assertOwner);
       },
