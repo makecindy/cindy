@@ -48,6 +48,7 @@ import {
   Keyboard,
   Linking,
   Image,
+  Platform,
   Pressable,
   type PressableProps,
   ScrollView,
@@ -55,6 +56,7 @@ import {
   View,
   useWindowDimensions,
   type LayoutChangeEvent,
+  type TextLayoutEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -2127,6 +2129,7 @@ function PlanReviewCard({
   const [feedbackOpen, setFeedbackOpen] = useState(() => readPlanReviewDraft(requestId)?.feedbackOpen ?? false);
   const [activeOutlineId, setActiveOutlineId] = useState<string | null>(null);
   const previewScrollRef = useRef<ScrollViewInstance | null>(null);
+  const outlineLayout = useRef<{ plan: string; offsets: Map<number, number> } | null>(null);
   const skipNextPlanDraftSaveRef = useRef(false);
   const filePath = planReviewFilePath(item.request);
   const originalPlan = planReviewPlan(item.request);
@@ -2173,11 +2176,26 @@ function PlanReviewCard({
     if (next !== 'minimized') setLastExpandedState(next);
   };
 
+  const measureOutline = useCallback(({ nativeEvent: { lines } }: TextLayoutEvent) => {
+    const offsets = new Map<number, number>();
+    let sourceLine = 1;
+    for (const line of lines) {
+      if (sourceLine === evidence.outlineItems[offsets.size]?.line) {
+        offsets.set(sourceLine, line.y);
+        if (offsets.size === evidence.outlineItems.length) break;
+      }
+      if (line.text.endsWith('\n')) sourceLine += 1;
+    }
+    outlineLayout.current = { plan: planText, offsets };
+  }, [evidence.outlineItems, planText]);
+
   const jumpToOutline = (entry: PlanReviewEvidencePresentation['outlineItems'][number]) => {
     setActiveOutlineId(entry.id);
     if (viewerState === 'minimized') updateViewerState(lastExpandedState);
+    const measured = outlineLayout.current;
+    const offset = measured?.plan === planText ? measured.offsets.get(entry.line) : undefined;
     previewScrollRef.current?.scrollTo({
-      y: Math.max(0, (entry.line - 1) * PLAN_PREVIEW_LINE_HEIGHT),
+      y: Math.max(0, offset ?? (entry.line - 1) * PLAN_PREVIEW_LINE_HEIGHT),
       animated: true,
     });
   };
@@ -2354,7 +2372,15 @@ function PlanReviewCard({
                     nestedScrollEnabled
                     testID="interaction.plan.preview"
                   >
-                    <Text selectable style={styles.planText}>{planText || t('interaction.panel.planEmpty')}</Text>
+                    <Text
+                      selectable
+                      style={styles.planText}
+                      onTextLayout={Platform.OS === 'android' && evidence.outlineItems.some((entry) => entry.line > 1)
+                        ? measureOutline
+                        : undefined}
+                    >
+                      {planText || t('interaction.panel.planEmpty')}
+                    </Text>
                   </ScrollView>
                 </>
               )}

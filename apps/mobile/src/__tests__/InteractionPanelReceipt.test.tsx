@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useLayoutEffect, useState, type ReactNode } from 'react';
+import { act, useLayoutEffect, useState, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -23,6 +23,7 @@ import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/ch
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
 import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
 import { classifyChatPathLinkTarget } from '@/session/chatPathCandidate';
+import { PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { Text } from '@/components/AppText';
 import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
 import { i18n } from '@/i18n';
@@ -34,6 +35,7 @@ vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: string }) => <span>{text}</span> }));
 
 const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
+const platform = vi.hoisted(() => ({ OS: 'ios' }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 const publishDirectory = vi.hoisted(() => vi.fn());
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ apiFetch: publishDirectory }) }));
@@ -72,16 +74,16 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
-    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+  const view = (tag: string) => ({ ref, children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+    ref?: Ref<HTMLElement>; children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
     accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+  }) => createElement(tag, { ref, onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
     'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
-  return { Platform: { OS: 'ios' }, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+  return { Platform: platform, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
     Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
@@ -136,6 +138,8 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.resetAllMocks();
   theme.mode = 'light';
+  platform.OS = 'ios';
+  textLayouts.clear();
   _clearRemotePathVerdictCache();
   evidence.openURL.mockResolvedValue(undefined);
   routeParams.deviceId = 'd1'; routeParams.sessionId = 's1';
@@ -1041,6 +1045,68 @@ it('shows the direct free-text input when every option is an "Other" entry', asy
     kind: 'ask_user_question',
     answers: { 'Which approach?': 'Something specific' },
   });
+});
+
+it.each(['android', 'ios'])('targets the same plan heading when a tablet pane reflows on %s', async (os) => {
+  platform.OS = os;
+  const heading = '# Review\r\n';
+  const chunk = '测'.repeat(18);
+  const paragraph = chunk.repeat(3) + '\r\n';
+  const plan = heading + paragraph.repeat(12) + '\r\n' + heading + 'End\r\n'.repeat(32);
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'plan_review', requestId, plan } }]);
+  const render = (width: number) => act(async () => root.render(
+    <PaneViewportProvider value={{ width, height: 720, x: 0, y: 0 }}><Harness companion /></PaneViewportProvider>,
+  ));
+  await render(960);
+  const preview = host.querySelector<HTMLElement>('[data-testid="interaction.plan.preview"]')!;
+  const scrollTo = vi.fn();
+  preview.scrollTo = scrollTo;
+  const jump = async (width: number, visualLines: string[], expected: number) => {
+    await render(width);
+    const lines = [heading, ...Array(12).fill(visualLines).flat(), '\r\n', heading, ...Array(32).fill('End\r\n')]
+      .map((text, i) => ({ text, y: i * 18 }));
+    textLayouts.get(plan)?.({ nativeEvent: { lines } });
+    const outline = host.querySelectorAll<HTMLButtonElement>('[data-testid="interaction.plan.outlineItem"]');
+    await act(async () => outline[1].click());
+    expect.soft(scrollTo).toHaveBeenLastCalledWith({ y: os === 'android' ? expected : 280, animated: true });
+    expect(host.querySelector('[data-testid="interaction.plan.preview"]')).toBe(preview);
+  };
+  await jump(960, [paragraph], 252);
+  await jump(360, [chunk, chunk, chunk + '\r\n'], 684);
+  await jump(960, [paragraph], 252);
+  await click('interaction.plan.outlineItem');
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 0, animated: true });
+  expect(resolveInteraction).not.toHaveBeenCalled();
+});
+
+it('does not reuse Android phone plan measurements after editing the same source line', async () => {
+  platform.OS = 'android';
+  const tail = '# Review\n' + 'Details\n'.repeat(40);
+  const plan = 'Original notes\n' + tail;
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'plan_review', requestId, plan } }]);
+  await act(async () => root.render(<Harness companion />));
+  const scrollTo = vi.fn();
+  const spyOnPreview = () => {
+    host.querySelector<HTMLElement>('[data-testid="interaction.plan.preview"]')!.scrollTo = scrollTo;
+  };
+  spyOnPreview();
+  textLayouts.get(plan)?.({ nativeEvent: { lines: [{ text: 'Original notes\n', y: 0 }, { text: '# Review\n', y: 18 }] } });
+  await click('interaction.plan.outlineItem');
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 18, animated: true });
+  await click('interaction.plan.editTab');
+  const wrapped = '修订后第一行较长的说明文字';
+  const revised = wrapped + '继续说明\n' + tail;
+  await type('interaction.plan.editor', revised);
+  await click('interaction.plan.editTab');
+  spyOnPreview();
+  await click('interaction.plan.outlineItem');
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 20, animated: true });
+  textLayouts.get(revised)?.({ nativeEvent: { lines: [
+    { text: wrapped, y: 0 }, { text: '继续说明\n', y: 24 }, { text: '# Review\n', y: 48 },
+  ] } });
+  await click('interaction.plan.outlineItem');
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 48, animated: true });
+  expect(resolveInteraction).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('preserves edited plan and feedback through rejected receipt (approve=%s)', async (approve) => {
