@@ -148,10 +148,11 @@ const log = createLogger('SessionItem');
 interface SidebarTitleMarqueeProps {
   children: ReactNode;
   className?: string;
+  emphasized?: boolean;
   title: string;
 }
 
-export function SidebarTitleMarquee({ children, className, title }: SidebarTitleMarqueeProps) {
+export function SidebarTitleMarquee({ children, className, emphasized = false, title }: SidebarTitleMarqueeProps) {
   const containerRef = useRef<HTMLSpanElement>(null);
   const trackRef = useRef<HTMLSpanElement>(null);
   const isHoveredRef = useRef(false);
@@ -259,6 +260,7 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
     <span
       ref={containerRef}
       data-sidebar-task-title
+      data-sidebar-task-emphasized={emphasized ? 'true' : undefined}
       className="sidebar-title-marquee min-w-0 max-w-full shrink overflow-hidden"
       title={title}
     >
@@ -1165,6 +1167,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           ) : null}
           <SidebarTitleMarquee
             title={displayTitle}
+            emphasized={emphasizeTitle}
             className={cn(
               isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground',
               emphasizeTitle && 'font-semibold',

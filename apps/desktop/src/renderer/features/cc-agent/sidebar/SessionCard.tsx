@@ -992,6 +992,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 )}>
                   <SidebarTitleMarquee
                     title={displayTitle}
+                    emphasized={emphasizeTitle}
                     className={cn(
                       'text-sm font-medium leading-[1.3]',
                       emphasizeTitle && 'font-semibold',
@@ -1228,6 +1229,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               ) : (
                 <SidebarTitleMarquee
                   title={displayTitle}
+                  emphasized={emphasizeTitle}
                   className={cn(
                     'text-12 font-semibold leading-[1.22] tracking-[-0.005em]',
                     isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground',

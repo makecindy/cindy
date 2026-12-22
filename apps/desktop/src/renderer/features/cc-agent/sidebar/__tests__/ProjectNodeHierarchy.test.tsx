@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { useEffect } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -160,5 +162,27 @@ describe('ProjectNode stronger hierarchy icons', () => {
     expect(view.queryByTestId('mock-project-icon')).toBeNull();
     expect(view.container.querySelector('[data-sidebar-project-icon="folder"]')).not.toBeNull();
     expect(view.container.querySelector('[data-sidebar-tree-chevron="true"]')).not.toBeNull();
+  });
+});
+
+describe('stronger hierarchy task title emphasis', () => {
+  it('preserves unread and busy emphasis across SessionItem, SessionCard, and globals.css', () => {
+    const sidebarDir = resolve(__dirname, '..');
+    const sessionItemSource = readFileSync(resolve(sidebarDir, 'SessionItem.tsx'), 'utf8');
+    const sessionCardSource = readFileSync(resolve(sidebarDir, 'SessionCard.tsx'), 'utf8');
+    const globalsSource = readFileSync(
+      resolve(__dirname, '..', '..', '..', '..', 'styles', 'globals.css'),
+      'utf8',
+    );
+
+    expect(sessionItemSource).toContain("data-sidebar-task-emphasized={emphasized ? 'true' : undefined}");
+    expect(sessionItemSource).toContain('emphasized={emphasizeTitle}');
+    expect(sessionCardSource.match(/emphasized=\{emphasizeTitle\}/g)).toHaveLength(2);
+    expect(globalsSource).toContain(
+      "[data-sidebar-stronger-hierarchy] [aria-current='page'] :is([data-sidebar-task-title]:not([data-sidebar-task-emphasized='true']), [data-sidebar-task-title]:not([data-sidebar-task-emphasized='true']) > span)",
+    );
+    expect(globalsSource).toContain(
+      "[data-sidebar-stronger-hierarchy] :is([data-sidebar-task-title][data-sidebar-task-emphasized='true'], [data-sidebar-task-title][data-sidebar-task-emphasized='true'] > span) {\n  font-weight: 600;\n}",
+    );
   });
 });
