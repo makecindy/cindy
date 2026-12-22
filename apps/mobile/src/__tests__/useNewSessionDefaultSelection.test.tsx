@@ -46,6 +46,10 @@ function Probe({
   selectedDeviceId = 'pc-a',
   preferredDefaultDevice = null,
   newSessionPreferences = null,
+  newSessionPreferencesLoaded = true,
+  touchedRuntime = false,
+  permissionMode = DEFAULT_NEW_SESSION_DRAFT.permissionMode,
+  onLatePermission,
   settleRuntime,
 }: {
   hostDraftDefaults: NewSessionHostDefaults | null;
@@ -53,10 +57,14 @@ function Probe({
   selectedDeviceId?: string;
   preferredDefaultDevice?: { deviceId: string } | null;
   newSessionPreferences?: NewSessionStoredPreferences | null;
+  newSessionPreferencesLoaded?: boolean;
+  touchedRuntime?: boolean;
+  permissionMode?: string;
+  onLatePermission?: (mode: string) => void;
   settleRuntime: (source: string, deviceId: string) => void;
 }) {
-  const [draft, setDraft] = useState<NewSessionDraft>({ ...DEFAULT_NEW_SESSION_DRAFT, agentKind });
-  const userTouchedRuntimeRef = useRef(false);
+  const [draft, setDraft] = useState<NewSessionDraft>({ ...DEFAULT_NEW_SESSION_DRAFT, agentKind, permissionMode });
+  const userTouchedRuntimeRef = useRef(touchedRuntime);
   const provider = {
     id: 'anthropic',
     name: 'Anthropic',
@@ -92,7 +100,7 @@ function Probe({
 
   useNewSessionDefaultSelection({
     newSessionPreferences,
-    newSessionPreferencesLoaded: true,
+    newSessionPreferencesLoaded,
     userTouchedRuntimeRef,
     preferredDefaultDevice,
     selectedDeviceId,
@@ -120,9 +128,10 @@ function Probe({
     capabilities: null,
     modelRows,
     modelSections: { connected: [provider], activeSourceId: 'anthropic' } as any,
+    onLatePermission,
   });
 
-  return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind });
+  return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind, 'data-permission': draft.permissionMode });
 }
 
 describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () => {
@@ -359,5 +368,40 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     expect(settleRuntime).toHaveBeenCalledTimes(1);
     expect(settleRuntime).toHaveBeenCalledWith('host-default', 'pc-b');
     expect(container.querySelector('span')?.getAttribute('data-model')).toBe('claude-sonnet-4');
+  });
+});
+
+describe('starting permission when preferences load after a model choice', () => {
+  const preferences: NewSessionStoredPreferences = {
+    agentKind: 'codex',
+    device: null,
+    workspaceKind: null,
+    lastPermissionMode: 'bypassPermissions',
+    permissionModeByAgent: {},
+    workingDirByDevice: {},
+    workspaceKindByDevice: {},
+    remoteAgentByDevice: {},
+  };
+
+  async function loadAfterChoice(permissionMode?: string) {
+    const onLatePermission = vi.fn();
+    const props = { hostDraftDefaults: null, settleRuntime: vi.fn(), touchedRuntime: true, onLatePermission, ...(permissionMode ? { permissionMode } : {}) };
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    expect(onLatePermission).not.toHaveBeenCalled();
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferences: preferences })); });
+    return { onLatePermission, span: container.querySelector('span')! };
+  }
+
+  it('applies the permission without replacing the chosen agent', async () => {
+    const { onLatePermission, span } = await loadAfterChoice();
+    expect(span.getAttribute('data-permission')).toBe('bypassPermissions');
+    expect(span.getAttribute('data-agent')).toBe('claude-code');
+    expect(onLatePermission).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+  });
+
+  it('keeps plan mode on and reports the permission to return to', async () => {
+    const { onLatePermission, span } = await loadAfterChoice('plan');
+    expect(span.getAttribute('data-permission')).toBe('plan');
+    expect(onLatePermission).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
   });
 });

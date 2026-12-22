@@ -75,9 +75,9 @@ export function peekNewSessionPreferences(): NewSessionStoredPreferences | null 
 
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
   const owner = getMobileAuthOwner();
+  const permissionRevision = defaultPermissionRevision;
   await Promise.all([writeChain, waitForSelfHostedRelayRoute()]);
   const relayGeneration = getSelfHostedRelayRouteGeneration();
-  const permissionRevision = defaultPermissionRevision;
   const preferences = await loadNewSessionPreferences(owner.accountKey);
   if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
     if (permissionRevision !== defaultPermissionRevision) return readNewSessionPreferences();

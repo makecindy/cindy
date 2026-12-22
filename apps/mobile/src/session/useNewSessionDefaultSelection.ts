@@ -71,6 +71,7 @@ export function useNewSessionDefaultSelection({
   capabilities,
   modelRows,
   modelSections,
+  onLatePermission,
 }: {
   newSessionPreferences: NewSessionStoredPreferences | null;
   newSessionPreferencesLoaded: boolean;
@@ -96,6 +97,7 @@ export function useNewSessionDefaultSelection({
   capabilities: MobileAgentCapabilities | null;
   modelRows: ProviderModelRow[];
   modelSections: ReturnType<typeof buildMobileModelSections>;
+  onLatePermission?: (mode: string) => void;
 }) {
   const storedAgentRestoreRef = useRef<StoredAgentRestoreState | null>(null);
   const autoDefaultSnapshotRef = useRef<string | undefined>(undefined);
@@ -355,7 +357,12 @@ export function useNewSessionDefaultSelection({
   useEffect(() => {
     if (!newSessionPreferencesLoaded || appliedPermissionMemoryRef.current) return;
     appliedPermissionMemoryRef.current = true;
-    if (newSessionPreferences?.agentKind) return;
+    const choseBeforeLoad = userTouchedRuntimeRef.current;
+    if (newSessionPreferences?.agentKind && !choseBeforeLoad) return;
+    if (choseBeforeLoad && newSessionPreferences?.lastPermissionMode) {
+      onLatePermission?.(newSessionPreferences.lastPermissionMode);
+    }
+    if (draft.permissionMode === 'plan') return;
     const rawRemembered =
       newSessionPreferences?.lastPermissionMode ?? newSessionPreferences?.permissionModeByAgent[draft.agentKind];
     const remembered = rawRemembered

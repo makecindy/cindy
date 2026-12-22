@@ -1846,6 +1846,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     capabilities,
     modelRows,
     modelSections,
+    onLatePermission: (mode) => {
+      setPluginEngineChoice((current) => (current ? { ...current, permissionMode: mode } : current));
+      if (prePlanPermissionModeRef.current) {
+        prePlanPermissionModeRef.current = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
+      }
+    },
   });
 
   useEffect(() => {
@@ -3127,10 +3133,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const targetCapabilities = await capabilitiesForSelection(config.agent, remoteDeviceId);
     if (!targetCapabilities || deviceAtStart !== selectedDeviceRef.current || sequence !== runtimeActionSeqRef.current) return false;
     const currentEffectivePermission = activePluginEngine?.permissionMode ?? draft.permissionMode;
+    const latestPreferences = newSessionPreferencesRef.current;
     const preferredPermission =
-      newSessionPreferences?.lastPermissionMode
+      latestPreferences?.lastPermissionMode
       ?? currentEffectivePermission
-      ?? newSessionPreferences?.permissionModeByAgent[config.agent]
+      ?? latestPreferences?.permissionModeByAgent[config.agent]
       ?? defaultPermissionModeForNewSessionAgent(config.agent);
     const permission = resolvePermissionModeForNewSessionAgent(
       config.agent,
@@ -3138,8 +3145,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       targetCapabilities.permissionModes.map((option) => option.id),
     );
     const hasRememberedPermission =
-      newSessionPreferences?.lastPermissionMode !== undefined
-      || newSessionPreferences?.permissionModeByAgent[config.agent] !== undefined
+      latestPreferences?.lastPermissionMode !== undefined
+      || latestPreferences?.permissionModeByAgent[config.agent] !== undefined
       || activePluginEngine !== null;
     if (permission !== currentEffectivePermission && !(await confirmFullAccessChange(currentEffectivePermission, permission, {
       restoringRememberedChoice: hasRememberedPermission,
@@ -3178,7 +3185,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
     });
     return true;
-  }, [creating, selectedDeviceId, capabilitiesForSelection, newSessionPreferences, activePluginEngine, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
+  }, [creating, selectedDeviceId, capabilitiesForSelection, activePluginEngine, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
 
   const selectPluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
@@ -4803,6 +4810,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       await waitHostDraftDefaults(selectedDeviceId, nextKind);
       if (selectedDeviceId !== selectedDeviceRef.current) return;
       if (seqAtTrigger !== runtimeActionSeqRef.current) return;
+      const latePermission = newSessionPreferences ? undefined : newSessionPreferencesRef.current?.lastPermissionMode;
+      const settledPermission = latePermission
+        ? resolvePermissionModeForNewSessionAgent(nextKind, latePermission)
+        : confirmed ? nextPermissionMode : null;
       setDraft((current) => {
         const rowsNow = flattenProviderSections(
           buildMobileModelSections({
@@ -4829,7 +4840,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           agentKind: next.agentKind,
           model: next.model,
           effort: next.effort,
-          permissionMode: confirmed ? nextPermissionMode : current.permissionMode,
+          permissionMode: settledPermission ?? current.permissionMode,
           providerId: next.providerId,
           fastMode: next.providerId
             && isFastRestorable(next.agentKind, next.providerId, next.model, rowsNow, targetAgentHasFast(selectedDeviceId, next.agentKind), rememberedFast)

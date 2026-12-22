@@ -328,6 +328,48 @@ describe('newSessionPreferenceStore', () => {
     vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => store.get(key) ?? null);
   });
 
+  it('re-reads preferences when saves were queued while the read was still waiting', async () => {
+    const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
+    const { peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences, saveNewTaskDefaultPermission } =
+      await import('@/session/newSessionPreferenceStore');
+    let staleReads = 0;
+    let finishRead = () => {};
+    vi.mocked(AsyncStorage.getItem).mockImplementation((key) => {
+      const value = store.get(key) ?? null;
+      if (!key.includes('.default-permission.') || value !== 'bypassPermissions') return Promise.resolve(value);
+      staleReads += 1;
+      return new Promise((resolve) => { finishRead = () => resolve(value); });
+    });
+    let finishFirst = () => {};
+    let finishSecond = () => {};
+    const write = (release: (finish: () => void) => void) => (key: string, value: string) => new Promise<void>((resolve) => {
+      release(() => { store.set(key, value); resolve(); });
+    });
+    const older = saveNewSessionPreferences({ lastPermissionMode: 'ask' });
+    const reading = readNewSessionPreferences();
+    const first = saveNewTaskDefaultPermission('bypassPermissions');
+    const second = saveNewTaskDefaultPermission('auto');
+    const setItem = vi.mocked(AsyncStorage.setItem);
+    setItem.mockImplementation((key, value) => {
+      if (value === 'bypassPermissions') { store.set(key, value); return write((finish) => { finishFirst = finish; })(key, value); }
+      if (value === 'auto') return write((finish) => { finishSecond = finish; })(key, value);
+      store.set(key, value);
+      return Promise.resolve();
+    });
+    await older;
+    await vi.waitFor(() => expect(staleReads).toBe(1));
+    finishFirst();
+    await first;
+    await vi.waitFor(() => expect(setItem).toHaveBeenLastCalledWith(expect.any(String), 'auto'));
+    finishSecond();
+    await second;
+    finishRead();
+    expect((await reading).defaultPermissionMode).toBe('auto');
+    expect(peekNewSessionPreferences()?.defaultPermissionMode).toBe('auto');
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => store.get(key) ?? null);
+    setItem.mockImplementation(async (key, value) => { store.set(key, value); });
+  });
+
   it('rejects a default permission save when signed out or when the account changes first', async () => {
     const { readNewSessionPreferences, saveNewTaskDefaultPermission } = await import('@/session/newSessionPreferenceStore');
     const saving = saveNewTaskDefaultPermission('bypassPermissions');
