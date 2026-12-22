@@ -308,6 +308,112 @@ describe("independent Android transcript viewport", () => {
     expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
   });
 
+  it("resumes at the live edge when a release never delivers a native momentum callback", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScroll", 620);
+    scroll("onScrollEndDrag", 620, 1620, -8);
+    scroll("onMomentumScrollBegin", 620);
+    scroll("onMomentumScrollEnd", 620);
+    scroll("onScrollBeginDrag", 620);
+    scroll("onScroll", 999);
+    scroll("onScrollEndDrag", 1000, 1620, 0);
+    delta(callRecord, "New transcription after an unpaired release");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(140));
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+    scroll("onMomentumScrollEnd", 1000);
+    drain();
+    expect(probes.moves).toHaveBeenCalledOnce();
+  });
+
+  it("does not interrupt native post-touch scrolling even when its begin sample is zero", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 999, 1620, 0);
+    scroll("onMomentumScrollBegin", 999, 1620, 0);
+    delta(callRecord, "Native post-touch result not available yet");
+    act(() => vi.advanceTimersByTime(260));
+    expect(probes.moves).not.toHaveBeenCalled();
+    scroll("onMomentumScrollEnd", 620);
+    delta(callRecord, "Native terminal measurement is away from the edge");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+  });
+
+  it("stays in history after an unpaired release away from the live edge", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScroll", 650);
+    scroll("onScrollEndDrag", 620, 1620, 0);
+    delta(callRecord, "Not enough to move the viewport");
+    act(() => vi.advanceTimersByTime(220));
+    scroll("onScroll", 995);
+    delta(callRecord, "A synthetic reflow is not a new user gesture");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+  });
+
+  it("waits for post-release native scroll samples to settle without any momentum callbacks", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 999, 1620, 0);
+    delta(callRecord, "Wait for the last measured offset");
+    act(() => vi.advanceTimersByTime(105));
+    scroll("onScroll", 997);
+    act(() => vi.advanceTimersByTime(35));
+    expect(probes.moves).not.toHaveBeenCalled();
+    scroll("onScroll", 620);
+    act(() => vi.advanceTimersByTime(130));
+    expect(probes.moves).not.toHaveBeenCalled();
+    delta(callRecord, "The last sample settled in history");
+    drain();
+    expect(probes.moves).not.toHaveBeenCalled();
+  });
+
+  it("does not replay a previous release after the visible call changes", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 1000, 1620, 0);
+    delta(callRecord, "Pending for prior call");
+    drain();
+    act(() => store.setTargetAndSnapshot(callTarget, makeSnapshot({callRecord, callId: "next-synthetic-call", transcript: "New visible call"})));
+    drain();
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+    act(() => vi.advanceTimersByTime(165));
+    expect(probes.moves).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a new gesture in charge when its predecessor never delivered a momentum callback", () => {
+    const { callRecord } = renderSheetWithTurns(30);
+    drain();
+    probes.moves.mockClear();
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScrollEndDrag", 1000, 1620, 0);
+    delta(callRecord, "Unconfirmed predecessor");
+    drain();
+    scroll("onTouchStart", 1000);
+    scroll("onScrollBeginDrag", 1000);
+    scroll("onScroll", 620);
+    act(() => vi.advanceTimersByTime(220));
+    expect(probes.moves).not.toHaveBeenCalled();
+    scroll("onScrollEndDrag", 1000, 1620, 0);
+    delta(callRecord, "A distinct latest return also has no callback");
+    act(() => vi.advanceTimersByTime(220));
+    expect(probes.moves).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  });
+
   it("continues tracking the last native inertia sample even with no reported fling velocity", () => {
     const { callRecord } = renderSheetWithTurns(30);
     drain();

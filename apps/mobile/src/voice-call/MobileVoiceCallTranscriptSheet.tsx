@@ -32,6 +32,13 @@ import {
 } from './mobileVoiceCallStore';
 
 const TRANSCRIPT_LIVE_EDGE_DISTANCE = 32;
+const TRANSCRIPT_RELEASE_QUIET_MS = 120;
+
+function clearTranscriptReleaseTimer(follow: { releaseTimer: ReturnType<typeof setTimeout> | null }) {
+  if (follow.releaseTimer === null) return;
+  clearTimeout(follow.releaseTimer);
+  follow.releaseTimer = null;
+}
 
 export function MobileVoiceCallTranscriptSheet() {
   const { target, transcriptOpen } = useMobileVoiceCallState();
@@ -77,11 +84,15 @@ function MobileVoiceCallTranscriptSheetContent({
     drag: false,
     momentum: false,
     released: false,
+    releaseTimer: null as ReturnType<typeof setTimeout> | null,
     pending: false,
   }), [transcriptOpen, followDevice, followSession, confirmedCall]);
   useLayoutEffect(() => {
     follow.active = transcriptOpen;
-    return () => { follow.active = false; };
+    return () => {
+      follow.active = false;
+      clearTranscriptReleaseTimer(follow);
+    };
   }, [follow, transcriptOpen]);
 
   const isLive =
@@ -149,6 +160,7 @@ function MobileVoiceCallTranscriptSheetContent({
     return true;
   };
   const interruptTranscriptMomentum = () => {
+    clearTranscriptReleaseTimer(follow);
     follow.momentum = false;
     follow.released = false;
     follow.pending = false;
@@ -162,27 +174,38 @@ function MobileVoiceCallTranscriptSheetContent({
     follow.drag = true;
     interruptTranscriptMomentum();
   };
+  const settleTranscriptRelease = (atLiveEdge: boolean) => {
+    const shouldCatchUp = follow.pending && atLiveEdge;
+    interruptTranscriptMomentum();
+    if (shouldCatchUp) scrollRef.current?.scrollToEnd({ animated: true });
+  };
+  const awaitNativeTranscriptMomentum = (edgeMeasured: boolean) => {
+    clearTranscriptReleaseTimer(follow);
+    follow.releaseTimer = setTimeout(() => {
+      if (follow.active && follow.released) settleTranscriptRelease(edgeMeasured && follow.atLatest);
+    }, TRANSCRIPT_RELEASE_QUIET_MS);
+  };
   const observeTranscriptScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (follow.active && (follow.drag || follow.momentum || follow.released)) readLiveEdge(event);
+    if (!follow.active || (!follow.drag && !follow.momentum && !follow.released)) return;
+    if (readLiveEdge(event) && follow.released) awaitNativeTranscriptMomentum(true);
   };
   const endTranscriptDrag = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!follow.active || !follow.drag) return;
-    readLiveEdge(event);
+    const edgeMeasured = readLiveEdge(event);
     follow.drag = false;
     follow.released = true;
+    awaitNativeTranscriptMomentum(edgeMeasured);
   };
   const beginTranscriptMomentum = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!follow.active || !follow.released) return;
+    clearTranscriptReleaseTimer(follow);
     follow.released = false;
     follow.momentum = true;
     readLiveEdge(event);
   };
   const endTranscriptMomentum = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!follow.active || (!follow.momentum && !follow.released)) return;
-    const atLiveEdge = readLiveEdge(event) && follow.atLatest;
-    const shouldCatchUp = follow.pending && atLiveEdge;
-    interruptTranscriptMomentum();
-    if (shouldCatchUp) scrollRef.current?.scrollToEnd({ animated: true });
+    settleTranscriptRelease(readLiveEdge(event) && follow.atLatest);
   };
 
   if (!target) return null;
