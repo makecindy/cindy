@@ -6,6 +6,7 @@ import {
   createDispatchBackedSessionCreateAndEnqueuePorts,
   runSessionCreateAndEnqueue,
 } from '../../desktop/src/main/maker-ipc/sessionCreateAndEnqueueCore.js';
+import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
@@ -1706,11 +1707,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
   });
+  const routeI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
     const scope = captureDeviceWorktreeWrite();
     return runSessionCreateAndEnqueue(
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
+        modelGroupNoteText: {
+          t: key => routeI18n.t(key),
+          locale: () => routeI18n.getResolvedMainLocale(),
+          locationName: id => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice'),
+        },
         assertOwnerCurrent: () => {
           assertCurrent();
           scope.assertWriteAllowed();

@@ -43,7 +43,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
     const share = findReceivedShare(shareId, { retainUnavailable: true });
     const ownerName = share?.owner?.displayName?.trim();
     if (ownerName) {
-      return t('providerShare.received.fromOwner' as never, { name: ownerName } as never) as string;
+      return t('providerShare.received.fromOwner').replaceAll('{{name}}', () => ownerName);
     }
     return t('bots.cloud.unknownDevice' as never) as string;
   }
