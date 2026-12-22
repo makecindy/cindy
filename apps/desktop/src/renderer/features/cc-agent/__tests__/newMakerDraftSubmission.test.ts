@@ -5000,13 +5000,15 @@ describe('local worktree project selection', () => {
     });
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ workingDir, workspaceKind: 'project' }));
+    const checkout = '/fixture/repo/.cindy-worktrees/creator';
+    const executionDir = entry === 'send' ? checkout + '/' + subdir : checkout;
     expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
-      baseRepo: '/fixture/repo', sourceBranch: 'feature/marker', ...(onDemand && { onDemand: true }),
+      baseRepo: entry === 'send' ? workingDir : '/fixture/repo', sourceBranch: 'feature/marker', ...(onDemand && { onDemand: true }),
     }));
     expect(result.environment.sessionsStore.patchLocal).toHaveBeenCalledWith('created', {
-      workingDir: '/fixture/repo/.cindy-worktrees/creator',
+      workingDir: executionDir,
     });
-    if (entry === 'send') expect(result.sendMessage.mock.calls[0][5]).toBe('/fixture/repo/.cindy-worktrees/creator');
+    if (entry === 'send') expect(result.sendMessage.mock.calls[0][5]).toBe(executionDir);
     else expect(result.setGoal).toHaveBeenCalledOnce();
   });
 
