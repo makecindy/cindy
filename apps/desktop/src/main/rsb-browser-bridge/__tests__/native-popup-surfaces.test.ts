@@ -352,7 +352,10 @@ describe('main-owned RSB native popup surfaces', () => {
     electronMocks.windows.set(host, makeWindow());
 
     createRsbNativePopupSurface(host as never, popup as never);
-    vi.advanceTimersByTime(RSB_NATIVE_POPUP_CLAIM_TIMEOUT_MS);
+    expect(RSB_NATIVE_POPUP_CLAIM_TIMEOUT_MS).toBe(30_000);
+    vi.advanceTimersByTime(29_999);
+    expect(popup.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
 
     expect(popup.close).toHaveBeenCalledOnce();
     expect(hasActiveRsbNativePopupSurfaces()).toBe(false);

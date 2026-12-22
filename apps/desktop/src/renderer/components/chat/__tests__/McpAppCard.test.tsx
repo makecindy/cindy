@@ -1669,7 +1669,9 @@ it.each([false, true])('settles the second retention from its own suspend after 
   } finally { await card.dispose(); }
 });
 
-it.each(['legacy first', 'View first', 'legacy crash', 'hide and restore', 'window close', 'plugin revocation', 'account switch'])('isolates a mixed plugin’s surfaces when closing %s', async ending => {
+it.each(['legacy first', 'View first', 'legacy crash', 'hide and restore', 'window close', 'plugin revocation', 'account switch']
+  .flatMap(ending => [false, true].map(retentionV2 => ({ ending, retentionV2 }))))(
+  'isolates a mixed plugin’s surfaces when closing $ending with retention V2=$retentionV2', async ({ ending, retentionV2 }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -1693,6 +1695,7 @@ it.each(['legacy first', 'View first', 'legacy crash', 'hide and restore', 'wind
     state.windowHiddenListeners.forEach(listener => listener(hidden));
   });
   vi.stubGlobal('electronAPI', {
+    mcpAppRetentionV2: retentionV2,
     maker: { mcpApps: vi.fn(async () => ({})),
       onMcpAppComposerAttachment: (callback: typeof deliver) => { deliver = callback; return () => {}; },
     },

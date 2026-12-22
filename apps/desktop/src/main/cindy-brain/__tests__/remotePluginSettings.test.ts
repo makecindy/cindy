@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WebContents } from 'electron';
+import { session, type WebContents } from 'electron';
 import { PLUGIN_OAUTH_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import { MobilePluginPages } from '../mobilePageService.js';
+import { ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition.js';
 import { GhostModelPicker } from '../ghostModelPicker.js';
 import { AuthenticatedOauthHost, OauthHostIdentity } from '../../plugin-oauth/authentication.js';
 import { getRemoteOauthContext, withRemoteOauthContext } from '../../plugin-oauth/context.js';
@@ -346,7 +347,17 @@ describe('original remote plugin settings', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
     try {
       const f = fixture();
+      const localPartition = ownerScopedGhostPartitionForInstalledGhost(f.ghost, {
+        mode: 'cloud', dataOwnerId: 'owner', generation: 1,
+      })!;
+      session.fromPartition(localPartition);
+      const localSession = mock.sessions.get(localPartition)!;
       const { view, fetch } = await f.open();
+      expect(view.partition).toBe('remote-plugin-settings:' + view.id);
+      expect(new URL(view.src).protocol).toBe('cindy-ghost:');
+      expect(new URL(view.src).hostname).toBe(f.ghost.manifest.id);
+      const remoteSession = mock.sessions.get(view.partition)!;
+      expect(remoteSession).not.toBe(localSession);
       const guest = Object.assign(new EventEmitter(), {
         id: 42, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
       }) as unknown as WebContents;
@@ -376,6 +387,8 @@ describe('original remote plugin settings', () => {
         expect.anything(),
       );
       expect(mock.handlers.has(view.partition)).toBe(false);
+      expect(remoteSession.clearStorageData).toHaveBeenCalledOnce();
+      expect(localSession.clearStorageData).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

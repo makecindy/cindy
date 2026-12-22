@@ -31,6 +31,7 @@ import {
 } from '../../shared/webviewPartition';
 import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
+import * as remoteSettings from '../cindy-brain/remotePluginSettingsController';
 import * as appSessionState from '../appSessionState';
 import * as appShortcuts from '../app-shortcuts/index';
 import { AppShortcutStore } from '../app-shortcuts/AppShortcutStore';
@@ -108,6 +109,35 @@ it('defers sidebar browser session creation until the first browser attachment',
     if (installedListener) app.removeListener('web-contents-created', installedListener);
     appWithUserAgent.userAgentFallback = previousUserAgent;
     vi.restoreAllMocks();
+  }
+});
+
+it('keeps the registered remote settings document in its own partition without a local preload', () => {
+  const partition = 'remote-plugin-settings:fixture';
+  const src = 'cindy-ghost://notes/settings.html';
+  const resolve = vi.spyOn(remoteSettings, 'resolveRemoteSettingsAttach').mockReturnValue({
+    partition, attach: vi.fn(), current: vi.fn(),
+  } as unknown as ReturnType<typeof remoteSettings.resolveRemoteSettingsAttach>);
+  const fromPartition = vi.spyOn(session, 'fromPartition');
+  installWebviewHardener();
+  const listener = app.listeners('web-contents-created').at(-1)!;
+  try {
+    const contents = new EventEmitter();
+    app.emit('web-contents-created', {}, contents as unknown as WebContents);
+    const event = { preventDefault: vi.fn() };
+    const preferences = { preload: 'ghostPagePreload.js' };
+    const params = { src, partition };
+    contents.emit('will-attach-webview', event, preferences, params);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(contents, partition, src);
+    expect(params).toEqual({ src, partition });
+    expect(preferences).toMatchObject({ partition, sandbox: true, contextIsolation: true });
+    expect(preferences).not.toHaveProperty('preload');
+    expect(fromPartition).not.toHaveBeenCalled();
+  } finally {
+    app.removeListener('web-contents-created', listener as () => void);
+    fromPartition.mockRestore();
+    resolve.mockRestore();
   }
 });
 
@@ -689,6 +719,8 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
     expect(webPreferences.partition).toBe(
       'cindy-ghost-owner:cloud:opaque-owner-a:same-ghost',
     );
+    expect(params.src).toBe('cindy-ghost://same-ghost/panel.html');
+    expect(webPreferences.preload).toEqual(expect.stringMatching(/[/\\]ghostPagePreload\.js$/));
     expect(webPreferences.nodeIntegration).toBe(false);
     expect('allowpopups' in params).toBe(false);
   });
