@@ -288,8 +288,8 @@ async function finishAdoption(
   ownerId: string,
   selection: GuestAdoptionSelection,
 ): Promise<void> {
-  const settled = settleNativeSubscriptions(deps, ownerId, selection);
-  writeRecord(deps, ownerId, 'adopted', selection, !settled);
+  writeRecord(deps, ownerId, 'adopted', selection, true);
+  if (settleNativeSubscriptions(deps, ownerId, selection)) writeRecord(deps, ownerId, 'adopted', selection);
   await deps.forgetCopiedOwnerFiles(ownerId).catch(() => undefined);
 }
 

@@ -384,6 +384,48 @@ describe('resolveGuestAdoption', () => {
     expect(transferNativeSubscriptions).toHaveBeenCalledTimes(3);
   });
 
+  it('never lets a skipped carry strand a subscription that was already moved', async () => {
+    const { deps, records } = harness();
+    const write = deps.writeRecord;
+    let failSettledWrite = true;
+    deps.writeRecord = (ownerId, contents) => {
+      const record = parseGuestAdoptionRecord(contents);
+      if (failSettledWrite && record?.status === 'adopted' && !record.nativeTransferPending) {
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      }
+      write(ownerId, contents);
+    };
+    const onlySubscriptions = { ...ALL, tasks: false, projects: false, schedules: false, memory: false, customProviders: false };
+    await expect(
+      resolveGuestAdoption(deps, OWNER, { accept: true, selection: onlySubscriptions }),
+    ).rejects.toThrow('no space left on device');
+    expect(deps.transferNativeSubscriptions).toHaveBeenCalledWith(OWNER);
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)).toMatchObject({
+      status: 'adopted',
+      nativeTransferPending: true,
+    });
+
+    failSettledWrite = false;
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: false })).resolves.toEqual({ kind: 'adopted' });
+    expect(deps.keepNativeSubscriptionsWithGuest).not.toHaveBeenCalled();
+    expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.nativeTransferPending).toBeUndefined();
+  });
+
+  it('moves nothing when the carry cannot be recorded before the subscription moves', async () => {
+    const { deps, records } = harness({
+      writeRecord: (_ownerId, contents) => {
+        if (parseGuestAdoptionRecord(contents)?.status === 'adopted') throw new Error('no space left on device');
+        records.set(OWNER, contents);
+      },
+    });
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL })).rejects.toThrow(
+      'no space left on device',
+    );
+    expect(deps.transferNativeSubscriptions).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('adopting');
+  });
+
   it('clears leftover copy records on later starts if the app quit right after finishing', async () => {
     const { deps } = harness();
     await resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL });
