@@ -711,8 +711,10 @@ export async function loadCatalogWithSource(
             allowLegacyModelMeta ? "fallback" : "current";
           let cacheText = allowLegacyModelMeta ? JSON.stringify(parsed) : text;
           const remoteRegistryUpdatedAt = registryUpdatedAt(parsed);
+          let preservedFromPriorCapability = false;
           if (io.readCache) {
-            for (const cacheUrl of new Set([remoteUrl, source.url])) {
+            const currentCacheUrls = new Set([remoteUrl, source.url]);
+            for (const cacheUrl of currentCacheUrls) {
               try {
                 const cachedText = await io.readCache(cacheUrl);
                 if (cachedText !== null) {
@@ -753,8 +755,47 @@ export async function loadCatalogWithSource(
                 );
               }
             }
+            for (const cacheUrl of offlineFallbackCacheUrls(source.url, remoteUrl)) {
+              if (currentCacheUrls.has(cacheUrl)) continue;
+              try {
+                const cachedText = await io.readCache(cacheUrl);
+                if (cachedText !== null) {
+                  const cached = parseRemoteCatalog(
+                    cachedText,
+                    allowLegacyModelMeta,
+                  );
+                  if (isStrictlyNewerFallbackCatalog(parsed, cached)) {
+                    parsed = cached;
+                    cacheText = JSON.stringify(cached);
+                    capabilityEvidence = "fallback";
+                    preservedFromPriorCapability = true;
+                    log(
+                      io,
+                      "warn",
+                      "remote catalog registry is older than prior-capability LKG; preserving complete newer snapshot",
+                      {
+                        url: logUrl,
+                        remoteUpdatedAt: remoteRegistryUpdatedAt,
+                        cachedUpdatedAt: registryUpdatedAt(cached),
+                      },
+                    );
+                  }
+                }
+              } catch (err) {
+                const cacheLogUrl = catalogUrlForLog(cacheUrl);
+                log(
+                  io,
+                  "warn",
+                  "prior-capability cached catalog could not be compared with remote snapshot",
+                  {
+                    url: cacheLogUrl,
+                    err: remoteErrorForLog(err, cacheUrl, cacheLogUrl),
+                  },
+                );
+              }
+            }
           }
-          if (io.writeCache) {
+          if (io.writeCache && !preservedFromPriorCapability) {
             try {
               const committedText = await io.writeCache(remoteUrl, cacheText);
               if (typeof committedText === "string") {
