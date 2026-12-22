@@ -108,10 +108,14 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     expect(sendNavigate).toBeGreaterThan(sendCollab);
 
     const goalHandler = source.slice(source.indexOf('const handleCreateGoal = useCallback('));
-    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, {');
-    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPending);
-    expect(goalPending).toBeGreaterThan(-1);
-    expect(goalCollab).toBeGreaterThan(goalPending);
+    const goalPayload = goalHandler.indexOf('const remoteGoal:');
+    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPayload);
+    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, remoteGoal);');
+    const goalNavigate = goalHandler.indexOf('navigate(`/cc-agent/${remoteSessionId}`', goalPending);
+    expect(goalPayload).toBeGreaterThan(-1);
+    expect(goalCollab).toBeGreaterThan(goalPayload);
+    expect(goalPending).toBeGreaterThan(goalCollab);
+    expect(goalNavigate).toBeGreaterThan(goalPending);
   });
 
   it('keeps both device-link enable paths on the shared remote collab helper', () => {
@@ -303,9 +307,10 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       expect(sendCommit).toBeGreaterThan(-1);
       expect(sendCommit).toBeLessThan(sendRemember);
       expect(sendRemember).toBeLessThan(rehome);
-      expect(source.lastIndexOf('setPendingGoal(remoteSessionId, {', goalRemember)).toBeGreaterThan(
-        -1,
-      );
+      const goalPending = source.lastIndexOf('setPendingGoal(remoteSessionId, remoteGoal);', goalRemember);
+      expect(goalPending).toBeGreaterThan(-1);
+      expect(source.slice(goalPending, goalRemember)).not.toContain('await ');
+      expect(source.indexOf('await deliverRecoverableHandoff(remoteSessionId', goalRemember)).toBeGreaterThan(goalRemember);
       expect(source.match(/rememberRecoverableHandoff\(remoteSessionId, 'message'/g)).toHaveLength(
         2,
       );

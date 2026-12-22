@@ -9285,11 +9285,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } : {}),
           };
           const deliverOffPage = !isCurrentPage();
-          if (deliverOffPage) releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(remoteSessionId);
-          rememberRecoverableHandoff(remoteSessionId, 'goal', objective);
-          if (!deliverOffPage) {
-            setPendingGoal(remoteSessionId, remoteGoal);
+          if (deliverOffPage) {
+            releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(remoteSessionId);
           } else {
+            setPendingGoal(remoteSessionId, remoteGoal);
+          }
+          rememberRecoverableHandoff(remoteSessionId, 'goal', objective);
+          if (deliverOffPage) {
             const subscription = createRemoteSessionSubscription(deviceId, remoteSessionId);
             try {
               await subscription.subscribe({ reuse: true });
