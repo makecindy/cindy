@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from 'react-i18next';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
@@ -11,7 +12,7 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
 import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
@@ -54,6 +55,16 @@ import {
 } from './pluginEngineUsageAccount';
 
 const REMAINING_PLACEHOLDER = '__REMAINING__';
+const SETTLING_READ_DELAY_MS = 3 * PLUGIN_USAGE_READ_INTERVAL_MS;
+const settlingReads = new WeakMap<DataOwnerGeneration, Map<string, number | null>>();
+
+function settlingReadsFor(owner: DataOwnerGeneration): Map<string, number | null> {
+  const existing = settlingReads.get(owner);
+  if (existing) return existing;
+  const created = new Map<string, number | null>();
+  settlingReads.set(owner, created);
+  return created;
+}
 
 interface PluginChipWindowSegment extends ChipWindowSlot {
   label: string;
@@ -146,6 +157,10 @@ export function PluginEngineUsageChip({
     : peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask);
   const [now, setNow] = useState(Date.now);
   const refresh = useRef<() => void>(() => {});
+  const pollsWhileRunning = !deviceId && !hosted && !hostedForDeviceId
+    && isAntigravityProviderId(pluginEngineProviderId(engineKey));
+  const runningRef = useRef(running);
+  runningRef.current = running;
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
@@ -154,8 +169,11 @@ export function PluginEngineUsageChip({
     let retriedMissingUsage = false;
     let nextRead = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const settling = settlingReadsFor(owner);
     const check = async () => {
-      if (!active || document.hidden || pending || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!active || document.hidden || !isDataOwnerGenerationCurrent(owner)) return;
+      if (pollsWhileRunning && runningRef.current) settling.set(targetKey, null);
+      if (pending) return;
       clearTimeout(timer);
       const delay = nextRead - Date.now();
       if (delay > 0) {
@@ -163,11 +181,14 @@ export function PluginEngineUsageChip({
         return;
       }
       pending = true;
+      const startedRunning = runningRef.current;
       const task = sessionId ? {
         sessionId,
         ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
       } : undefined;
+      const startedAt = Date.now();
       const read = readPluginEngineUsage(owner, deviceId, engineKey, task);
+      const requested = read.freshUntil === Infinity;
       const snapshot = await read.result;
       nextRead = read.freshUntil;
       pending = false;
@@ -180,14 +201,31 @@ export function PluginEngineUsageChip({
         return;
       }
       if (snapshot) retriedMissingUsage = false;
+      if (pollsWhileRunning && (runningRef.current || startedRunning)) {
+        const wait = nextRead - Date.now();
+        timer = setTimeout(
+          check,
+          (runningRef.current ? Math.max(PLUGIN_USAGE_READ_INTERVAL_MS, wait) : Math.max(0, wait)) + 1,
+        );
+        return;
+      }
+      let settleAt = pollsWhileRunning ? settling.get(targetKey) : undefined;
+      if (settleAt === null) {
+        settleAt = Date.now() + SETTLING_READ_DELAY_MS;
+        settling.set(targetKey, settleAt);
+      } else if (settleAt !== undefined && requested && startedAt >= settleAt) {
+        settling.delete(targetKey);
+        settleAt = undefined;
+      }
       const resets =
         snapshot?.windows?.flatMap((row) =>
           row.resetsAt && row.resetsAt > Date.now() ? [row.resetsAt] : [],
         ) ?? [];
-      if (resets.length) {
+      const wakeUps = settleAt === undefined ? resets : [...resets, settleAt];
+      if (wakeUps.length) {
         timer = setTimeout(
           check,
-          Math.min(2_147_483_647, Math.max(nextRead, Math.min(...resets)) - Date.now() + 1),
+          Math.min(2_147_483_647, Math.max(nextRead, Math.min(...wakeUps)) - Date.now() + 1),
         );
       }
     };
@@ -202,13 +240,15 @@ export function PluginEngineUsageChip({
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey]);
+  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey, pollsWhileRunning]);
 
   const wasRunning = useRef(running);
   useEffect(() => {
-    if (wasRunning.current && !running) refresh.current();
+    if ((wasRunning.current && !running) || (pollsWhileRunning && !wasRunning.current && running)) {
+      refresh.current();
+    }
     wasRunning.current = running;
-  }, [running]);
+  }, [running, pollsWhileRunning]);
 
   const modelRef = useMemo<PluginQuotaModelRef | null>(
     () => (modelId || modelName ? { id: modelId ?? null, displayName: modelName ?? null } : null),
