@@ -2,20 +2,25 @@ import { EventEmitter, getEventListeners } from 'node:events';
 import type { BrowserWindow, OpenDialogReturnValue } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { showPluginOpenDialog } from '../pluginOpenPanel';
+import { resetPluginOpenPanelCacheForTest, showPluginOpenDialog } from '../pluginOpenPanel';
 
 const mocks = vi.hoisted(() => ({
+  loadNative: vi.fn(),
   openOwnedPanel: vi.fn(),
   showOpenDialog: vi.fn<() => Promise<OpenDialogReturnValue>>(),
+  warn: vi.fn(),
 }));
 
 vi.mock('node:module', async importOriginal => ({
   ...await importOriginal<typeof import('node:module')>(),
-  createRequire: () => () => mocks.openOwnedPanel,
+  createRequire: () => mocks.loadNative,
 }));
 vi.mock('electron', () => ({
   app: { isPackaged: false, getAppPath: () => '/fixture' },
   dialog: { showOpenDialog: mocks.showOpenDialog },
+}));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ warn: mocks.warn }),
 }));
 
 const cancelled = { canceled: true, filePaths: [] };
@@ -23,8 +28,12 @@ const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 beforeEach(() => {
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+  resetPluginOpenPanelCacheForTest();
+  mocks.loadNative.mockReset();
+  mocks.loadNative.mockImplementation(() => mocks.openOwnedPanel);
   mocks.openOwnedPanel.mockReset();
   mocks.showOpenDialog.mockReset();
+  mocks.warn.mockReset();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -140,3 +149,58 @@ it.each(['resolve', 'reject'] as const)('opens once after sheet-end and removes 
   caller.abort();
   expect(cancel).not.toHaveBeenCalled();
 });
+
+it.each(['MODULE_NOT_FOUND', 'ENOENT'] as const)(
+  'falls back silently without warning when the native panel module is absent (%s)',
+  async code => {
+    mocks.loadNative.mockImplementation(() => {
+      throw Object.assign(new Error('Cannot find module /Users/secret/cindy-plugin-open-panel.node'), { code });
+    });
+    const selection = { canceled: false, filePaths: ['/picked'] };
+    mocks.showOpenDialog.mockResolvedValue(selection);
+    const { parent } = fixtureWindow();
+
+    await expect(showPluginOpenDialog(parent, {}, new AbortController().signal)).resolves.toEqual(selection);
+    await expect(showPluginOpenDialog(parent, {}, new AbortController().signal)).resolves.toEqual(selection);
+
+    expect(mocks.loadNative).toHaveBeenCalledOnce();
+    expect(mocks.showOpenDialog).toHaveBeenCalledTimes(2);
+    expect(mocks.warn).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ['ERR_DLOPEN_FAILED', 'DLOPEN_FAILED'],
+  ['EACCES', 'ACCESS_DENIED'],
+  ['EPERM', 'ACCESS_DENIED'],
+  ['EIO', 'LOAD_FAILED'],
+  [undefined, 'LOAD_FAILED'],
+] as const)(
+  'logs a one-time controlled warning and falls back on unexpected native panel load failure (%s -> %s)',
+  async (rawCode, expectedCode) => {
+    mocks.loadNative.mockImplementation(() => {
+      const error = new Error('dlopen(/Users/secret/cindy-plugin-open-panel.node): incompatible ABI');
+      if (rawCode !== undefined) {
+        throw Object.assign(error, { code: rawCode });
+      }
+      throw error;
+    });
+    const selection = { canceled: false, filePaths: ['/picked'] };
+    mocks.showOpenDialog.mockResolvedValue(selection);
+    const { parent } = fixtureWindow();
+
+    await expect(showPluginOpenDialog(parent, {}, new AbortController().signal)).resolves.toEqual(selection);
+    await expect(showPluginOpenDialog(parent, {}, new AbortController().signal)).resolves.toEqual(selection);
+
+    expect(mocks.loadNative).toHaveBeenCalledOnce();
+    expect(mocks.showOpenDialog).toHaveBeenCalledTimes(2);
+    expect(mocks.warn).toHaveBeenCalledOnce();
+    expect(mocks.warn).toHaveBeenCalledWith(
+      'Native plugin open panel unavailable; falling back to Electron dialog',
+      { operation: 'pluginOpenPanel', stage: 'load_native_addon', code: expectedCode },
+    );
+    const logged = JSON.stringify(mocks.warn.mock.calls);
+    expect(logged).not.toContain('/Users/secret');
+    expect(logged).not.toContain('incompatible ABI');
+  },
+);

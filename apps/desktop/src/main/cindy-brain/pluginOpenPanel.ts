@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { app, dialog, type BrowserWindow, type OpenDialogOptions, type OpenDialogReturnValue } from 'electron';
+import { createLogger } from '../logger.js';
 
 interface OpenPanel {
   promise: Promise<OpenDialogReturnValue>;
@@ -8,20 +9,52 @@ interface OpenPanel {
 }
 
 type OpenOwnedPanel = (handle: Buffer, open: () => Promise<OpenDialogReturnValue>) => OpenPanel | null;
+type NativePanelLoadErrorCode = 'DLOPEN_FAILED' | 'ACCESS_DENIED' | 'LOAD_FAILED';
 
+const log = createLogger('plugin-open-panel');
 const requireNative = createRequire(__filename);
 let openOwnedPanel: OpenOwnedPanel | null | undefined;
+
+function unexpectedNativePanelLoadCode(error: unknown): NativePanelLoadErrorCode | null {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+  switch (code) {
+    case 'MODULE_NOT_FOUND':
+    case 'ENOENT':
+      return null;
+    case 'ERR_DLOPEN_FAILED':
+      return 'DLOPEN_FAILED';
+    case 'EACCES':
+    case 'EPERM':
+      return 'ACCESS_DENIED';
+    default:
+      return 'LOAD_FAILED';
+  }
+}
 
 function loadNativePanel(): OpenOwnedPanel | null {
   if (openOwnedPanel === undefined) {
     try {
       const resources = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources');
       openOwnedPanel = requireNative(path.join(resources, 'tools/plugin-open-panel/cindy-plugin-open-panel.node')) as OpenOwnedPanel;
-    } catch {
+    } catch (error) {
       openOwnedPanel = null;
+      const code = unexpectedNativePanelLoadCode(error);
+      if (code) {
+        log.warn('Native plugin open panel unavailable; falling back to Electron dialog', {
+          operation: 'pluginOpenPanel',
+          stage: 'load_native_addon',
+          code,
+        });
+      }
     }
   }
   return openOwnedPanel;
+}
+
+export function resetPluginOpenPanelCacheForTest(): void {
+  openOwnedPanel = undefined;
 }
 
 function waitForSheetToEnd(parent: BrowserWindow, signal: AbortSignal): Promise<void> {
