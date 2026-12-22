@@ -2,7 +2,8 @@ import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
-import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
+import { setStructuredDiagnosticSink } from '../debug/structuredDiagnosticEvents';
+import { clearRemoteHistoryViews, countDetachedRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
   mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import { clearComposerDraft, saveComposerDraft } from '../session/composerDraftStore';
@@ -24,7 +25,10 @@ function mount(entry: ReturnType<typeof getRemoteHistoryView>, source = reader()
   releases.push(release);
   return () => { releases.splice(releases.indexOf(release), 1); release(); };
 }
-afterEach(() => { releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); });
+afterEach(() => {
+  setStructuredDiagnosticSink(null);
+  releases.splice(0).forEach(release => release()); clearRemoteHistoryViews();
+});
 
 describe('history reentry', () => {
   it('clears a pending companion quote only when its message is explicitly deleted', () => {
@@ -88,6 +92,90 @@ describe('history reentry', () => {
     await entry.view.refresh();
     expect(entry.view.getSnapshot()).toMatchObject({ ready: true, error: null });
     expect(JSON.stringify(entry.view.getSnapshot().items)).toContain('unchanged answer');
+  });
+
+  it.each([
+    ['[UNSUPPORTED_CAPABILITY] private words', 'unsupported_capability'],
+    ['[CHANNEL_NOT_ALLOWED] private words', 'channel_not_allowed'],
+    ['No handler registered for private words', 'not_registered'],
+  ])('reports a loaded window discarded on screen once: %s', async (message, action) => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 'private-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    source.readHistoryView.mockRejectedValue(new Error(message));
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: false, items: [] });
+    await entry.view.refresh();
+    expect(sink).toHaveBeenCalledOnce();
+    expect(sink.mock.calls[0]?.[0]).toMatchObject({
+      code: 'MOBILE_HISTORY_FALLBACK', meta: { action, previousItemCount: 1 },
+    });
+    expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|private-task/);
+  });
+
+  it('stays silent when nothing was loaded, a read fails for now, or the user empties the task', async () => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    const unsupported = reader();
+    unsupported.readHistoryView.mockRejectedValue(new Error('[CHANNEL_NOT_ALLOWED] unavailable'));
+    const older = getRemoteHistoryView('d', 'older-host', unsupported);
+    mount(older, unsupported);
+    await older.view.refresh();
+
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    const release = mount(entry, source);
+    await entry.view.refresh();
+    source.readHistoryView.mockRejectedValueOnce(new Error('temporary timeout'));
+    await entry.view.refresh();
+    remoteSessionStore.invalidateSessionMessageWindow('s', 'd');
+    await entry.view.refresh();
+    remoteSessionStore.removeMessages('s', ['a'], 'd');
+    await entry.view.refresh();
+    release();
+    remoteSessionStore.removeDevice('d');
+    expect(sink).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when the discarded window is not on any screen', async () => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    entry.view.setActive(true);
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot().items).toHaveLength(1);
+    source.readHistoryView.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] budget'));
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: false, items: [] });
+    entry.view.setActive(false);
+    expect(sink).not.toHaveBeenCalled();
+  });
+
+  it('counts user resets separately from a discarded window', async () => {
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    source.readHistoryView.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] budget'));
+    await entry.view.refresh();
+    expect(entry.resets).toBe(0);
+    remoteSessionStore.invalidateSessionMessageWindow('s', 'd');
+    expect(entry.resets).toBe(1);
+  });
+
+  it('counts only windows no screen is using', async () => {
+    const shown = getRemoteHistoryView('d', 'shown', reader());
+    mount(shown);
+    const left = getRemoteHistoryView('d', 'left', reader());
+    const release = mount(left);
+    await left.view.refresh();
+    expect(countDetachedRemoteHistoryViews()).toBe(0);
+    release();
+    expect(countDetachedRemoteHistoryViews()).toBe(1);
   });
 
   it('does not register abandoned renders', () => {

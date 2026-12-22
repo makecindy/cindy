@@ -137,7 +137,7 @@ describe('observeAndroidHistoryPressure', () => {
 
     let now = 0;
     const release = vi.fn(() => ({ messageCacheMiBTotal: 4, evictedCount: 1 }));
-    const monitor = createHistoryPressureMonitor(release, () => 1600, () => now);
+    const monitor = createHistoryPressureMonitor(release, () => ({ residentCount: 0, detachedCount: 0 }), () => 1600, () => now);
     const handle = observeAndroidHistoryPressure(monitor.trim)!;
 
     listeners.get('onForegroundMemoryCritical')?.({ id: 1 });

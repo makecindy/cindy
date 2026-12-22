@@ -222,14 +222,62 @@ it('only sends bounded mobile health measurements through the existing structure
   const input = { code: 'JS_STALL_BURST' as const, durationMs: 2060.9, stallCount: 3, foregroundElapsedMs: 9000, identity: 'private' };
   recordMobileHealth(input, 0);
   recordMobileHealth(input, 1);
-  recordMobileHealth({ code: 'MOBILE_HEAP_HIGH', heapMiBTotal: 1750, foregroundElapsedMs: 10000, messageCacheMiBTotal: 17, evictedCount: 3 }, 1);
-  recordMobileHealth({ code: 'MOBILE_RECOVERY_SLOW', durationMs: 10000 }, 2);
+  recordMobileHealth({
+    code: 'MOBILE_HEAP_HIGH', heapMiBTotal: 1750, foregroundElapsedMs: 10000, messageCacheMiBTotal: 17,
+    evictedCount: 3, residentCount: 4, detachedCount: 2,
+  }, 1);
+  recordMobileHealth({
+    code: 'MOBILE_RECOVERY_SLOW', action: 'subscribe', durationMs: 10000, connectMs: 2500.4, subscribeMs: 7500, contentMs: 0,
+  }, 2);
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
   const events = sink.mock.calls.map(([event]) => sanitized(event));
   expect(events.map(e => e?.code)).toEqual(['JS_STALL_BURST', 'MOBILE_HEAP_HIGH', 'MOBILE_RECOVERY_SLOW', 'MOBILE_LINK_TIMEOUT']);
   expect(events[0]?.meta).toMatchObject({ durationMs: 2061, stallCount: 3, foregroundElapsedMs: 9000 });
-  expect(events[1]?.meta).toMatchObject({ heapMiBTotal: 1750, messageCacheMiBTotal: 17, evictedCount: 3 });
+  expect(events[1]?.meta).toMatchObject({
+    heapMiBTotal: 1750, messageCacheMiBTotal: 17, evictedCount: 3, residentCount: 4, detachedCount: 2,
+  });
+  expect(events[2]).toMatchObject({
+    category: 'sync-error',
+    meta: { appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0 },
+  });
   expect(JSON.stringify(events)).not.toContain('private');
+});
+
+it('keeps every experience signal field through the sanitizer', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const cases = [
+    [{ code: 'MOBILE_HISTORY_FALLBACK', action: 'unsupported_capability', previousItemCount: 40 }, 'sync-error', true],
+    [{ code: 'MOBILE_HISTORY_CLEARED', action: 'stale', previousItemCount: 12, durationMs: 3000 }, 'sync-error', true],
+    [{
+      code: 'MOBILE_HEAP_GROWTH', heapGrowthMiBTotal: 420, heapMiBTotal: 910, foregroundElapsedMs: 900000,
+      residentCount: 5, detachedCount: 3, openedTaskCount: 9,
+    }, 'runtime-error', true],
+    [{ code: 'MOBILE_VOICE_CALL_DROPPED', action: 'host_offline', phase: 'reconnecting', durationMs: 65000 }, 'runtime-error', false],
+    [{ code: 'MOBILE_VOICE_INPUT_FAILED', action: 'api_unauthenticated_401', phase: 'asr', durationMs: 800 }, 'runtime-error', false],
+    [{ code: 'MOBILE_VOICE_RESULT_LOST', action: 'empty_transcript', phase: 'recognition', durationMs: 4200 }, 'runtime-error', false],
+  ] as const;
+  for (const [signal] of cases) expect(recordMobileHealth(signal, 0)).toBe(true);
+  expect(sink.mock.calls.map(([event]) => sanitized(event))).toEqual(cases.map(([{ code, ...fields }, category, foreground]) => ({
+    ts: 1, level: 'warn', category, code, message: expect.any(String),
+    meta: { ...(foreground ? { appState: 'active' } : {}), ...fields },
+  })));
+});
+
+it('replaces a free-form action or phase with a fixed label', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', action: '明天去 /Users/alice', phase: 'alice@example.com', durationMs: 10 }, 0);
+  expect(sanitized(sink.mock.calls[0]?.[0])?.meta).toEqual({ action: 'other', phase: 'other', durationMs: 10 });
+});
+
+it('tells the caller whether a health signal was accepted', () => {
+  const signal = { code: 'MOBILE_LINK_TIMEOUT' as const, durationMs: 12000 };
+  expect(recordMobileHealth(signal, 1)).toBe(false);
+  setStructuredDiagnosticSink(vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
+  expect(recordMobileHealth(signal, 1)).toBe(false);
+  expect(recordMobileHealth(signal, 2)).toBe(true);
+  expect(recordMobileHealth(signal, 3)).toBe(false);
 });
 
 it('does not suppress the first accepted signal after an unavailable queue or account switch', () => {

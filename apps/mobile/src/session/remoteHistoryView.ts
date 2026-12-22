@@ -24,5 +24,5 @@ export function useRemoteHistoryView(deviceId: string | null | undefined, sessio
     && !snapshot.ready
     && !isHistoryViewUnavailable(snapshot.error)
     && cacheCheckedEntry !== entry;
-  return { view, snapshot, cacheRestoring };
+  return { view, snapshot, cacheRestoring, resets: entry.resets };
 }

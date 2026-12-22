@@ -9,7 +9,7 @@ import { useTheme } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
-import { releaseDetachedRemoteHistoryViews, subscribeHistoryEvictions } from './remoteHistoryViews';
+import { countDetachedRemoteHistoryViews, releaseDetachedRemoteHistoryViews, subscribeHistoryEvictions } from './remoteHistoryViews';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
@@ -132,13 +132,20 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const host = useRef<ViewInstance>(null);
   const namespace = useId();
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const residentCount = useRef(0);
   useEffect(() => {
     const release = () => {
       releaseDetachedRemoteHistoryViews();
       releaseAndroidIdleMemoryCaches();
       return remoteSessionStore.releaseIdleMessageCaches();
     };
-    const monitor = createHistoryPressureMonitor(release);
+    const monitor = createHistoryPressureMonitor(release, () => ({
+      residentCount: residentCount.current, detachedCount: countDetachedRemoteHistoryViews(),
+    }));
+    const unsubscribeTasks = subscribeRecentTasks(() => {
+      const task = getRecentTasks().at(-1);
+      if (task) monitor.taskOpened(recentTaskKey(task.params));
+    });
     const pressure = observeAndroidHistoryPressure(monitor.trim);
     let timer: ReturnType<typeof setInterval> | undefined;
     const sync = (state: string | null | undefined) => {
@@ -155,7 +162,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
     const subscription = AppState.addEventListener('change', sync);
     const warning = AppState.addEventListener('memoryWarning', release);
     sync(AppState.currentState);
-    return () => { clearInterval(timer); subscription.remove(); warning.remove(); pressure?.remove(); };
+    return () => { clearInterval(timer); unsubscribeTasks(); subscription.remove(); warning.remove(); pressure?.remove(); };
   }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {
@@ -167,6 +174,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   }, []);
   const tasks = useSyncExternalStore(subscribeRecentTasks, getRecentTasks, getRecentTasks);
   const [entries, setEntries] = useState<Map<string, Entry>>(() => new Map());
+  residentCount.current = entries.size;
   const segments = useSegments() as string[];
   const sheetParams = useGlobalSearchParams<{ sideChat?: string; sideChatParentId?: string; deviceId?: string }>();
   const coveredTaskKey = sheetParams.sideChat === '1' && sheetParams.sideChatParentId

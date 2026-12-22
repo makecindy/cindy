@@ -7,6 +7,7 @@ import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTas
 import { clearMessageReadingPositions } from './messageReadingPosition';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
 export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
@@ -29,7 +30,7 @@ function snapshotHasStreamingWork(snapshot: HistoryViewSnapshot<RemoteMessage>):
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
 type Entry = { deviceId: string; sessionId: string; reader: Reader;
-  view: HistoryViewController<RemoteMessage>; consumers: number };
+  view: HistoryViewController<RemoteMessage>; consumers: number; resets: number };
 const views = new Map<string, Entry>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
@@ -45,6 +46,12 @@ export function subscribeHistoryEvictions(listener: (key: string) => void) {
 
 function evictView(key: string) {
   if (views.delete(key)) evictionListeners.forEach(listener => listener(key));
+}
+
+export function countDetachedRemoteHistoryViews(): number {
+  let count = 0;
+  for (const entry of views.values()) if (!entry.consumers) count += 1;
+  return count;
 }
 
 export function releaseDetachedRemoteHistoryViews() {
@@ -116,11 +123,17 @@ export function updateDetachedRemoteHistoryView(
   pruneDetachedViews();
 }
 
+function historyFallbackReason(error: unknown): string {
+  const text = String(error);
+  if (text.includes('UNSUPPORTED_CAPABILITY')) return 'unsupported_capability';
+  return text.includes('CHANNEL_NOT_ALLOWED') ? 'channel_not_allowed' : 'not_registered';
+}
+
 export function getRemoteHistoryView(deviceId: string, sessionId: string, reader: Reader): Entry {
   const key = keyFor(deviceId, sessionId);
   const existing = views.get(key);
   if (existing) return existing;
-  const entry: Entry = { deviceId, sessionId, reader, consumers: 0,
+  const entry: Entry = { deviceId, sessionId, reader, consumers: 0, resets: 0,
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
@@ -145,6 +158,14 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
         const trace = sessionOpenFor(deviceId, sessionId);
         if (event.source === 'cache') trace?.cached();
         if (event.source === 'latest') trace?.published(entry.view.getSnapshot().readReceipt);
+        if (event.source === 'reset') entry.resets += 1;
+        if (event.source === 'fallback' && event.previousItemCount > 0 && entry.consumers > 0) {
+          recordMobileHealth({
+            code: 'MOBILE_HISTORY_FALLBACK',
+            action: historyFallbackReason(entry.view.getSnapshot().error),
+            previousItemCount: event.previousItemCount,
+          });
+        }
         mobileDebugLog(
           event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
           'recovery',

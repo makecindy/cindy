@@ -6,6 +6,7 @@ import { act, createContext, createElement, useEffect, useImperativeHandle, useR
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
   sheetParams: {} as Record<string, string> }));
 const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
@@ -315,6 +316,41 @@ describe('resident five-task message lists outside route lifetimes', () => {
     notify({ id: 4 });
     expect(trim.consumeTrim).toHaveBeenCalledTimes(3);
     active();
+  });
+
+  it('reports heap signals with the lists and windows held before any release', async () => {
+    const sink = vi.fn();
+    let usedBytes = 100 * 1024 * 1024;
+    const reported = () => sink.mock.calls.map(([event]) => ({ code: event.code, meta: event.meta }));
+    vi.stubGlobal('HermesInternal', { getInstrumentedStats: () => ({ js_allocatedBytes: usedBytes, js_heapSize: usedBytes }) });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    setStructuredDiagnosticSink(sink);
+    try {
+      state.native = true;
+      await show('a');
+      const leave = mountHistory('a', 'old');
+      await show('b');
+      const active = mountHistory('b', 'current');
+      await act(async () => leave());
+      usedBytes = 900 * 1024 * 1024;
+      await act(async () => vi.advanceTimersByTime(300_000));
+      expect(reported()).toEqual([{ code: 'MOBILE_HEAP_GROWTH', meta: {
+        appState: 'active', heapGrowthMiBTotal: 800, heapMiBTotal: 900, foregroundElapsedMs: 300_000,
+        residentCount: 2, detachedCount: 1, openedTaskCount: 1,
+      } }]);
+      sink.mockClear();
+      usedBytes = 1_600 * 1024 * 1024;
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(reported()).toEqual([{ code: 'MOBILE_HEAP_HIGH', meta: expect.objectContaining({
+        heapMiBTotal: 1_600, residentCount: 2, detachedCount: 1,
+      }) }]);
+      expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+      active();
+    } finally {
+      setStructuredDiagnosticSink(null);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('runs registered memory pressure releasers and isolates failures without skipping session cache cleanup', async () => {

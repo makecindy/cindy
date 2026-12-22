@@ -42,6 +42,7 @@ import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
 import { useSessionHistorySearch } from '@/session/useSessionHistorySearch';
 import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnostics';
+import { useHistoryClearedDiagnostics } from '@/debug/useHistoryClearedDiagnostics';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
@@ -2530,6 +2531,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || connectionEpochRecoverySyncPending
     || presenceRecoverySyncPending;
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
+  useHistoryClearedDiagnostics({
+    identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
+    itemCount: historyView.snapshot.items.length || messages.length,
+    clearedAtMs, resets: historyView.resets, snapshot: historyView.snapshot,
+  });
   const canonicalShareRedirect = useRef<string | null>(null);
   const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
     canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);
@@ -2579,7 +2585,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && readAckSyncedKey === `${sessionId}:${connectionEpoch}`
     && !outboxRecoverySyncHeld
     ? 'recovered' : 'syncing';
-  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`);
+  const contentRecoveryStage = status !== 'online' || targetAvailableForDispatch === false ? 'connect'
+    : contentRecoveryKey === null ? 'subscribe'
+      : canValidateReadingTail ? 'settle' : 'content';
+  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`, contentRecoveryStage);
   const showConnectionBanner = useShowConnectionBanner(
     status,
     bannerError,
