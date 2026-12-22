@@ -13877,6 +13877,7 @@
     "backgroundTasks": {
       "running": "En ejecución",
       "completed": "Completado",
+      "unconfirmed": "Estado sin confirmar",
       "empty": "Aún no hay tareas en segundo plano en esta tarea",
       "stop": "Detener",
       "stopping": "Parando…",

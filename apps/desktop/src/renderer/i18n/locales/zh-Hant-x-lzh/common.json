@@ -13693,6 +13693,7 @@
     "backgroundTasks": {
       "running": "方行",
       "completed": "已畢",
+      "unconfirmed": "其狀未明",
       "empty": "此差事後臺無役，清靜矣",
       "stop": "止",
       "stopping": "方止…",

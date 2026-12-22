@@ -13693,6 +13693,7 @@
     "backgroundTasks": {
       "running": "실행 중",
       "completed": "완료",
+      "unconfirmed": "상태 미확인",
       "empty": "이 작업에는 아직 백그라운드 태스크가 없습니다",
       "stop": "중지",
       "stopping": "중지 중…",

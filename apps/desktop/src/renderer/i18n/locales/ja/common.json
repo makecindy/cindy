@@ -13693,6 +13693,7 @@
     "backgroundTasks": {
       "running": "実行中",
       "completed": "完了",
+      "unconfirmed": "状態未確認",
       "empty": "このタスクにバックグラウンド作業はまだありません",
       "stop": "停止",
       "stopping": "停止中…",

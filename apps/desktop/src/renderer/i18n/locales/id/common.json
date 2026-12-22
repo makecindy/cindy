@@ -13744,6 +13744,7 @@
     "backgroundTasks": {
       "running": "Berjalan",
       "completed": "Selesai",
+      "unconfirmed": "Status belum dikonfirmasi",
       "empty": "Belum ada tugas latar belakang untuk tugas ini",
       "stop": "Hentikan",
       "stopping": "Menghentikan…",

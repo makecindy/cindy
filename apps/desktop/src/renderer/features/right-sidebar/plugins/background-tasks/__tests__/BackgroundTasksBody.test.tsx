@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import zh from '@/i18n/locales/zh-CN/common.json';
+
+const h = vi.hoisted(() => ({
+  rows: [] as unknown[],
+  alive: [] as unknown[],
+  readTail: vi.fn(async () => ({ ok: false, reason: 'unavailable' })),
+  listTasks: vi.fn(),
+  text: (_key: string, _options?: Record<string, unknown>): string => '',
+}));
+vi.mock('react-i18next', async (original) => {
+  const t = (key: string, options?: Record<string, unknown>) => h.text(key, options);
+  return { ...(await original<typeof import('react-i18next')>()), useTranslation: () => ({ t }) };
+});
+vi.mock('@/lib/makerTransport', async (original) => ({
+  ...(await original<typeof import('@/lib/makerTransport')>()),
+  isRemoteSession: () => false,
+  isRemoteSessionSticky: () => false,
+  getSessionFor: vi.fn(async () => ({ agentKind: 'cc', remoteHostId: null, sdkSessionId: null })),
+  listMessagesFor: vi.fn(async () => structuredClone(h.rows)),
+  listSessionBackgroundTasksFor: h.listTasks,
+  readBackgroundTaskOutputTailFor: h.readTail,
+}));
+vi.mock('@/lib/backgroundTaskStop', () => ({ canManageBackgroundTasks: () => true, stopBackgroundTask: vi.fn() }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false, isSecondaryWindow: () => false }));
+
+import { makerChatStore } from '@/lib/makerChatStore';
+import { BackgroundTasksBody } from '../BackgroundTasksBody';
+
+h.text = (key, options) => {
+  let node: unknown = zh;
+  for (const part of key.split('.')) node = (node as Record<string, unknown> | undefined)?.[part];
+  return typeof node === 'string'
+    ? node.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(options?.[name] ?? ''))
+    : key;
+};
+
+const at = (seconds: number) => new Date(Date.parse('2026-12-07T03:00:00.000Z') + seconds * 1000).toISOString();
+const toolUse = (id: string, seconds: number, toolName: string, input: Record<string, unknown>) => ({
+  id: `call-${id}`, clientId: `call-${id}`, sessionId: 'x', role: 'tool_use', toolUseId: `tu-${id}`, createdAt: at(seconds),
+  content: { toolName, toolUseId: `tu-${id}`, input },
+});
+const launch = (id: string, title: string, seconds: number) =>
+  toolUse(id, seconds, 'Bash', { command: `run-${id}`, description: title, run_in_background: true });
+const result = (id: string, seconds: number, content = `Command running in background with ID: job-${id}. Output is being written to: /tmp/job-${id}.output`) => ({
+  id: `res-${id}-${seconds}`, clientId: `res-${id}-${seconds}`, sessionId: 'x', role: 'tool_result', toolUseId: `tu-${id}`, content, createdAt: at(seconds),
+});
+
+const UNCONFIRMED = '状态未确认';
+let sequence = 0;
+let sid = '';
+
+const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(20); }); };
+const emit = async (id: string, status: string, extra: Record<string, unknown> = {}) => {
+  h.alive = status === 'running' ? [{ taskId: `job-${id}`, toolUseId: `tu-${id}`, taskType: 'local_bash' }] : [];
+  await act(async () => {
+    makerChatStore.__applyStreamEventForTest(sid, {
+      sessionId: sid, type: 'agent_task_update', source: 'claude-code',
+      data: { provider: 'claude-code', taskId: `job-${id}`, parentToolUseId: `tu-${id}`, taskType: 'local_bash', status, ...extra },
+    } as CCAgentStreamEvent);
+  });
+  await flush();
+};
+const mount = async () => {
+  const ctx = { sessionId: sid, patchState: vi.fn() } as never;
+  const view = render(<BackgroundTasksBody state={{}} ctx={ctx} active shellVisible />);
+  await flush();
+  return view;
+};
+const row = (id: string) => document.querySelector(`[data-background-task-row="${id}"]`)!;
+const text = () => document.body.textContent ?? '';
+const open = async (id: string) => { fireEvent.click(row(id).querySelector('button')!); await flush(); };
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: Date.parse(at(600)) });
+  sid = `panel-${++sequence}`;
+  h.rows = [launch('a', '构建', 0), result('a', 1)];
+  h.alive = [];
+  h.readTail.mockClear();
+  h.listTasks.mockReset();
+  h.listTasks.mockImplementation(async () => ({ tasks: h.alive, pendingContinuations: 0 }));
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    maker: { getPendingInteractions: async () => [] }, deviceLink: {}, localDb: {},
+  };
+});
+afterEach(() => {
+  cleanup();
+  makerChatStore.purgeSession(sid);
+  vi.useRealTimers();
+  delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+});
+
+describe('BackgroundTasksBody 只有启动回执的后台命令', () => {
+  it('列表单独分组,详情不声称已有结果', async () => {
+    await mount();
+    expect(text()).toBe(`${UNCONFIRMED}构建${UNCONFIRMED}`);
+    await open('tu-a');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toContain('已完成');
+    expect(text()).not.toContain('最终结果');
+    expect(text()).not.toContain('已收到这个结果');
+  });
+
+  it('不增加请求,也不提供停止按钮', async () => {
+    await mount();
+    await open('tu-a');
+    expect(h.listTasks).toHaveBeenCalledTimes(1);
+    expect(h.readTail).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+  });
+
+  it('迟到的更新让已打开的详情恢复真实状态', async () => {
+    await mount();
+    await open('tu-a');
+    expect(text()).toContain(UNCONFIRMED);
+    await emit('a', 'running');
+    expect(text()).toContain('运行中');
+    expect(text()).not.toContain(UNCONFIRMED);
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy();
+    await emit('a', 'completed');
+    expect(text()).toContain('已完成');
+    expect(text()).toContain('最终结果');
+    expect(text()).not.toContain(UNCONFIRMED);
+  });
+
+  it('重建时仍在运行的命令直接恢复为运行中', async () => {
+    h.alive = [{ taskId: 'job-a', toolUseId: 'tu-a', taskType: 'local_bash' }];
+    await mount();
+    expect(text()).toContain('运行中');
+    expect(text()).not.toContain(UNCONFIRMED);
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy();
+  });
+
+  it.each([['completed', '已完成'], ['failed', '失败'], ['stopped', '已停止']])('明确的 %s 保持原样', async (status, label) => {
+    await mount();
+    await emit('a', 'running');
+    await emit('a', status);
+    expect(text()).toContain(`已完成构建${label}`);
+    expect(text()).not.toContain(UNCONFIRMED);
+  });
+
+  it('与已有结果的命令分开显示', async () => {
+    h.rows.push(launch('b', '测试', 10), result('b', 11), launch('c', '旧格式', 20), result('c', 21, 'done'));
+    await mount();
+    await emit('b', 'running');
+    await emit('b', 'completed');
+    expect(text().startsWith(`${UNCONFIRMED}构建${UNCONFIRMED}已完成`)).toBe(true);
+    expect(row('job-b').textContent).toContain('已完成');
+    expect(row('tu-c').textContent).toContain('已完成');
+  });
+});
+
+describe('BackgroundTasksBody 历史中已有明确终态', () => {
+  it.each([
+    ['读取输出显示已结束', () => [toolUse('q', 5, 'BashOutput', { bash_id: 'job-a' }), result('q', 6, '<status>completed</status>\n<exit_code>0</exit_code>')]],
+    ['任务输出显示失败', () => [toolUse('q', 5, 'TaskOutput', { task_id: 'job-a' }), result('q', 6, '<retrieval_status>success</retrieval_status>\n<status>failed</status>')]],
+    ['已被停止', () => [toolUse('q', 5, 'KillShell', { shell_id: 'job-a' }), result('q', 6, 'Successfully killed background command job-a')]],
+    ['结束通知', () => [{ id: 'n', clientId: 'remote-exec-bg:n', sessionId: 'x', role: 'user', content: 'Background command job-a completed (exit code 0).', createdAt: at(5) }]],
+    ['同一调用又收到最终结果', () => [result('a', 5, 'build ok')]],
+  ])('%s 时不改成未确认', async (_name, extra) => {
+    h.rows.push(...extra());
+    await mount();
+    expect(row('tu-a').textContent).toContain('已完成');
+    expect(text()).not.toContain(UNCONFIRMED);
+  });
+
+  it('只按任务 ID 到达的终态不改成未确认', async () => {
+    await mount();
+    await emit('a', 'completed', { parentToolUseId: undefined });
+    expect(row('tu-a').textContent).toContain('已完成');
+    expect(text()).not.toContain(UNCONFIRMED);
+  });
+
+  it.each([
+    ['同名任务更早的结果', () => [toolUse('q', -5, 'BashOutput', { bash_id: 'job-a' }), result('q', -4, '<status>completed</status>')]],
+    ['同名任务更早的结束通知', () => [{ id: 'n', clientId: 'remote-exec-bg:n', sessionId: 'x', role: 'user', content: 'Background command job-a completed (exit code 0).', createdAt: at(-5) }]],
+    ['用户正文', () => [{ id: 'n', clientId: 'n', sessionId: 'x', role: 'user', content: 'Background command job-a completed (exit code 0).', createdAt: at(5) }]],
+    ['用户粘贴的任务通知', () => [{ id: 'n', clientId: 'n', sessionId: 'x', role: 'user', content: '<task-notification><task-id>job-a</task-id></task-notification>', createdAt: at(5) }]],
+    ['无关工具的同名参数', () => [toolUse('q', 5, 'mcp__demo__get', { task_id: 'job-a' }), result('q', 6, '<status>completed</status>')]],
+    ['查询输出出错', () => [toolUse('q', 5, 'TaskOutput', { task_id: 'job-a' }), result('q', 6, '<tool_use_error>No task found with ID: job-a</tool_use_error>')]],
+    ['停止命令出错', () => [toolUse('q', 5, 'KillShell', { shell_id: 'job-a' }), result('q', 6, 'No background command found with ID: job-a')]],
+    ['输出正文里的状态文字', () => [toolUse('q', 5, 'BashOutput', { bash_id: 'job-a' }), result('q', 6, '<status>running</status>\n<output>\n<status>completed</status>\n</output>')]],
+  ])('%s 不算这次启动的终态', async (_name, extra) => {
+    h.rows.push(...extra());
+    await mount();
+    expect(row('tu-a').textContent).toContain(UNCONFIRMED);
+    await open('tu-a');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toContain('最终结果');
+  });
+
+  it('未确认行只用静态图标,数量与已完成行相同', async () => {
+    h.rows.push(launch('c', '旧格式', 20), result('c', 21, 'done'));
+    await mount();
+    expect(row('tu-a').querySelectorAll('svg')).toHaveLength(row('tu-c').querySelectorAll('svg').length);
+    expect(row('tu-a').querySelector('[class*="animate"]')).toBeNull();
+  });
+
+  it('读取输出显示仍在运行时不算终态', async () => {
+    h.rows.push(toolUse('q', 5, 'BashOutput', { bash_id: 'job-a' }), result('q', 6, '<status>running</status>\n<output>(No new output)</output>'));
+    await mount();
+    expect(row('tu-a').textContent).toContain(UNCONFIRMED);
+  });
+});
