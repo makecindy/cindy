@@ -580,8 +580,8 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it.each(['direct', 'symlink parent'] as const)('preserves tracked external attributes and the conversation for %s paths', async (source) => {
-    const attributesFile = 'config/working tree attributes';
+  it.each(['direct', 'symlink parent', 'nested proc'] as const)('preserves tracked external attributes and the conversation for %s paths', async (source) => {
+    const attributesFile = source === 'nested proc' ? 'config/proc/self/attributes' : 'config/working tree attributes';
     await writeFile(attributesFile, '# baseline attributes\n');
     const currentHead = await commitAll('seed attributes');
     const baselineCommit = await shadowSavepoint('turn-start');
@@ -592,7 +592,7 @@ describe('executeCodexFileRestorePlan', () => {
       await fs.mkdir(deep);
       await fs.symlink(deep, path.join(repoPath, 'via'), 'dir');
     }
-    const configuredPath = source === 'direct' ? attributesFile : 'via/../working tree attributes';
+    const configuredPath = source === 'symlink parent' ? 'via/../working tree attributes' : attributesFile;
     await gitExec(['config', 'core.attributesFile', configuredPath], repoPath);
     await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
     const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);

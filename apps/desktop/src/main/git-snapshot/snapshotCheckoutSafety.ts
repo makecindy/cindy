@@ -86,6 +86,9 @@ async function walkGitInputPath(
       current = path.dirname(current);
       continue;
     }
+    if (current === '/proc' && (segment === 'self' || segment === 'thread-self')) {
+      throw new Error('无法跨进程确认 Git 配置或属性文件的真实路径，已在写入前中止');
+    }
     const next = path.join(current, segment);
     const changed = affected.find(({ absolute }) => isSameOrDescendant(absolute, next));
     if (changed) return changed.filePath;

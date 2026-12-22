@@ -607,6 +607,33 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await refExists('refs/xdt/pre-rollback/rb-renamed')).toBe(false);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it.runIf(process.platform !== 'win32').each(['self', 'thread-self'] as const)('rejects process-relative attributes via /proc/%s before replay', async (source) => {
+    const rules = 'settings/attributes';
+    await writeFile(rules, '*.txt text\n');
+    await commitFile('app.txt', 'original\n', 'seed preferences');
+    await writeFile('app.txt', 'edited\n');
+    const older = await snapshot();
+    await writeFile(rules, '');
+    const newer = await snapshot();
+    const input = `/proc/${source}/cwd/${rules}`;
+    const link = await gitInternalPath('external-attributes');
+    if (source === 'thread-self') await fs.symlink(input, link, 'file');
+    await gitExec(['config', 'core.attributesFile', source === 'self' ? input : link], repoPath);
+    await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const observeGit = vi.fn(isolatedGitExec);
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await planFor([newer, older]), 'sess-1', { commitThreadRollback }, { gitExec: observeGit },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('进程') });
+    expect(observeGit.mock.calls.some(([args]) => ['revert', 'update-ref'].includes(args[0]))).toBe(false);
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(newer);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await readFile(rules)).toBe('');
+    expect(await readFile('app.txt')).toBe('edited\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('protects the linked system attributes file even when it is currently empty', async () => {
     const rules = 'settings/rules';
     await writeFile(rules, '*.txt text\n');
