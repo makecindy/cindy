@@ -10,7 +10,8 @@ import {
   subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
-import { remoteInboxPhase, isRemoteTaskRunning } from '../lib/sidebarPriorityContext';
+import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
+import { isRemoteTaskRunning, remoteInboxPhase, remoteLeadDeviceId } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { useInboxWorkingRow } from './inboxWorkingRegistry';
 import { sessionRowKey } from './sessionRowKey';
@@ -32,6 +33,10 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
   });
   const remotePhase = useSyncExternalStore(subscribeRemoteSessionActivity,
     () => remoteInboxPhase(session, runningScheduleRows, localWaiting));
+  const remoteWorkerRunning = useRemoteLeadWorkerRunning(
+    session.id,
+    inboxMode && workingFromInbox === null ? remoteLeadDeviceId(session) : undefined,
+  );
   const headerSessions = useMemo(() => [session], [session]);
   const followingSessions = useActiveFollowUpSessions(headerSessions);
   const inflightSilencedSessions = useSyncExternalStore(
@@ -43,7 +48,7 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
   const remote = Boolean(session.deviceLinkDeviceId);
   const phase = remote ? remotePhase : islandPhase;
   return taskInboxSection(session, {
-    running: remote ? isRemoteTaskRunning(remotePhase, starting) : localRunning || starting,
+    running: remote ? isRemoteTaskRunning(remotePhase, starting) || remoteWorkerRunning : localRunning || starting,
     waiting: phase === 'needs-interaction' || phase === 'error' || (!remote && localWaiting),
     unread: phase === 'completed',
     following: followingSessions.has(session),
