@@ -1007,6 +1007,114 @@ it('marks only offered answers in history and sends the original follow-up optio
   expect(onFollowUp).toHaveBeenCalledWith({ requestId, questions: [followUp], answers: { again: raw } });
 });
 
+const followUpCard = (id: string, multiSelect = false) => {
+  const classification = classifyAskUserCard({
+    status: 'partial',
+    questions: [
+      { id: 'q1', question: 'Saved?', options: [{ label: 'Yes' }] },
+      { id: 'q2', question: 'Which approach?', ...(multiSelect ? { multiSelect: true } : {}),
+        options: [{ label: 'Approach A' }, { label: 'Approach B' }] },
+    ],
+    answers: { q1: 'Yes' },
+  });
+  return <AskUserHistoryCard requestId={id} classification={classification} onFollowUp={vi.fn(async () => true)} />;
+};
+const followUpOptions = () => host.querySelector('[data-testid="message.askUserCard.editor.1"]')!.querySelectorAll<HTMLButtonElement>('button');
+const followUpOptionStyle = (index: number) => followUpOptions()[index]!.firstElementChild!.getAttribute('data-native-style')!;
+const followUpInput = () => host.querySelector<HTMLInputElement>('[data-testid="message.askUserCard.input.1"]')!;
+const followUpSubmitDisabled = () => host.querySelector<HTMLButtonElement>('[data-testid="message.askUserCard.followUpSubmit"]')!.disabled;
+const selectedIndicator = `{"backgroundColor":"${lightColors.cta}","borderColor":"${lightColors.cta}"}`;
+async function openFollowUpEditor() {
+  await click('message.askUserCard.followUpToggle');
+}
+async function pickFirstFollowUpOption() {
+  await act(async () => followUpOptions()[0]!.click());
+}
+async function remount(card: ReactNode) {
+  await act(async () => root.render(null));
+  await act(async () => root.render(card));
+}
+
+it('keeps the selected follow-up options and typed text when the history card unmounts and remounts', async () => {
+  const card = followUpCard('ask-editor-multi', true);
+  await act(async () => root.render(card));
+  await openFollowUpEditor();
+  await pickFirstFollowUpOption();
+  await type('message.askUserCard.input.1', 'ship it tomorrow');
+  await remount(card);
+  await openFollowUpEditor();
+  expect.soft(followUpOptionStyle(0)).toContain(selectedIndicator);
+  expect.soft(followUpOptionStyle(1)).not.toContain(lightColors.cta);
+  expect.soft(followUpInput().value).toBe('ship it tomorrow');
+  expect.soft(followUpSubmitDisabled()).toBe(false);
+});
+
+it('keeps a single follow-up choice or its typed replacement when the history card unmounts and remounts', async () => {
+  const card = followUpCard('ask-editor-single');
+  await act(async () => root.render(card));
+  await openFollowUpEditor();
+  await pickFirstFollowUpOption();
+  await remount(card);
+  await openFollowUpEditor();
+  expect.soft(followUpOptionStyle(0)).toContain(selectedIndicator);
+  expect.soft(followUpOptionStyle(1)).not.toContain(lightColors.cta);
+  expect.soft(followUpInput().value).toBe('');
+  expect.soft(followUpSubmitDisabled()).toBe(false);
+  await type('message.askUserCard.input.1', 'ship it tomorrow');
+  expect(followUpOptionStyle(0)).not.toContain(lightColors.cta);
+  await remount(card);
+  await openFollowUpEditor();
+  expect.soft(followUpInput().value).toBe('ship it tomorrow');
+  expect.soft(followUpOptionStyle(0)).not.toContain(lightColors.cta);
+});
+
+it('clears the follow-up editor draft with clearAllInteractionDrafts', async () => {
+  const card = followUpCard('ask-editor-clear', true);
+  await act(async () => root.render(card));
+  await openFollowUpEditor();
+  await pickFirstFollowUpOption();
+  await type('message.askUserCard.input.1', 'ship it tomorrow');
+  await remount(card);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('ship it tomorrow');
+  clearAllInteractionDrafts();
+  await remount(card);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpOptionStyle(0)).not.toContain(lightColors.cta);
+  expect(followUpSubmitDisabled()).toBe(true);
+});
+
+it('never shows a follow-up editor draft on another request id', async () => {
+  const first = followUpCard('ask-editor-a', true);
+  const second = followUpCard('ask-editor-b', true);
+  await act(async () => root.render(first));
+  await openFollowUpEditor();
+  await pickFirstFollowUpOption();
+  await type('message.askUserCard.input.1', 'ship it tomorrow');
+  await remount(second);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpOptionStyle(0)).not.toContain(lightColors.cta);
+  expect(followUpSubmitDisabled()).toBe(true);
+  await remount(first);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('ship it tomorrow');
+});
+
+it('clears the follow-up editor draft after an accepted follow-up', async () => {
+  const card = followUpCard('ask-editor-sent', true);
+  await act(async () => root.render(card));
+  await openFollowUpEditor();
+  await pickFirstFollowUpOption();
+  await type('message.askUserCard.input.1', 'ship it tomorrow');
+  await click('message.askUserCard.followUpSubmit');
+  await remount(card);
+  await openFollowUpEditor();
+  expect(followUpInput().value).toBe('');
+  expect(followUpOptionStyle(0)).not.toContain(lightColors.cta);
+});
+
 it('replaces a model-authored "Other" option with the single host custom input', async () => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
     kind: 'ask_user_question', requestId, questions: [

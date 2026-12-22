@@ -102,6 +102,25 @@ export function clearAskUserDraft(requestId: string): void {
   askUserDrafts.delete(requestId);
 }
 
+export interface AskFollowUpDraft {
+  draftAnswers: Record<string, string>;
+  multiSelections: Record<string, string[]>;
+  customTexts: Record<string, string>;
+}
+
+const askFollowUpDrafts = new Map<string, AskFollowUpDraft>();
+export function readAskFollowUpDraft(requestId: string): AskFollowUpDraft | null {
+  const draft = askFollowUpDrafts.get(requestId);
+  return draft ? cloneAskFollowUpDraft(draft) : null;
+}
+export function saveAskFollowUpDraft(requestId: string, draft: AskFollowUpDraft): void {
+  if (!requestId) return;
+  setBoundedDraft(askFollowUpDrafts, requestId, cloneAskFollowUpDraft(draft));
+}
+export function clearAskFollowUpDraft(requestId: string): void {
+  askFollowUpDrafts.delete(requestId);
+}
+
 export function readPlanReviewDraft(requestId: string): PlanReviewDraft | null {
   const draft = planReviewDrafts.get(requestId);
   return draft ? clonePlanReviewDraft(draft) : null;
@@ -118,9 +137,20 @@ export function clearPlanReviewDraft(requestId: string): void {
 
 export function clearAllInteractionDrafts(): void {
   askUserDrafts.clear();
+  askFollowUpDrafts.clear();
   planReviewDrafts.clear();
   issueConfirmDrafts.clear();
   publishDrafts.clear();
+}
+
+function cloneAskFollowUpDraft(draft: AskFollowUpDraft): AskFollowUpDraft {
+  const multiSelections: Record<string, string[]> = {};
+  for (const [key, labels] of Object.entries(draft.multiSelections)) multiSelections[key] = [...labels];
+  return {
+    draftAnswers: { ...draft.draftAnswers },
+    multiSelections,
+    customTexts: { ...draft.customTexts },
+  };
 }
 
 function cloneDraft(draft: AskUserDraft): AskUserDraft {

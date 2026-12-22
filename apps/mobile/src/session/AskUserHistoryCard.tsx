@@ -19,6 +19,7 @@ import {
 import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { Text, TextInput } from '@/components/AppText';
 import { AskOptionTitle } from './AskOptionRecommendation';
+import { clearAskFollowUpDraft, readAskFollowUpDraft, saveAskFollowUpDraft, type AskFollowUpDraft } from './interactionDraftStore';
 import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
@@ -128,13 +129,26 @@ export function AskUserHistoryCard({
   const { t } = useTranslation();
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
-  const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>({});
-  const [customTexts, setCustomTexts] = useState<Record<string, string>>({});
+  const [restoredDraft] = useState(() => (requestId ? readAskFollowUpDraft(requestId) : null));
+  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>(() => restoredDraft?.draftAnswers ?? {});
+  const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>(() => restoredDraft?.multiSelections ?? {});
+  const [customTexts, setCustomTexts] = useState<Record<string, string>>(() => restoredDraft?.customTexts ?? {});
 
   if (classification.items.length === 0) return null;
 
   const allowFollowUp = Boolean(onFollowUp) && classification.canFollowUp;
+
+  const updateDraft = (next: Partial<AskFollowUpDraft>) => {
+    const merged = {
+      draftAnswers: next.draftAnswers ?? draftAnswers,
+      multiSelections: next.multiSelections ?? multiSelections,
+      customTexts: next.customTexts ?? customTexts,
+    };
+    setDraftAnswers(merged.draftAnswers);
+    setMultiSelections(merged.multiSelections);
+    setCustomTexts(merged.customTexts);
+    if (requestId) saveAskFollowUpDraft(requestId, merged);
+  };
 
   const shared = sessionId && isSharedHomeSession({ id: sessionId, deviceLinkDeviceId: deviceId }, sessions);
   const collaboratorLabel =
@@ -192,6 +206,7 @@ export function AskUserHistoryCard({
         setDraftAnswers({});
         setMultiSelections({});
         setCustomTexts({});
+        if (requestId) clearAskFollowUpDraft(requestId);
       }
     } finally {
       setSubmitting(false);
@@ -348,15 +363,15 @@ export function AskUserHistoryCard({
                       disabled={submitting}
                       onPress={() => {
                         if (item.question.multiSelect) {
-                          setMultiSelections((prev) => {
-                            const next = new Set(prev[item.key] ?? []);
-                            if (next.has(opt.label)) next.delete(opt.label);
-                            else next.add(opt.label);
-                            return { ...prev, [item.key]: [...next] };
-                          });
+                          const selected = new Set(multiSelections[item.key] ?? []);
+                          if (selected.has(opt.label)) selected.delete(opt.label);
+                          else selected.add(opt.label);
+                          updateDraft({ multiSelections: { ...multiSelections, [item.key]: [...selected] } });
                         } else {
-                          setDraftAnswers((prev) => ({ ...prev, [item.key]: opt.label }));
-                          setCustomTexts((prev) => ({ ...prev, [item.key]: '' }));
+                          updateDraft({
+                            draftAnswers: { ...draftAnswers, [item.key]: opt.label },
+                            customTexts: { ...customTexts, [item.key]: '' },
+                          });
                         }
                       }}
                       style={({ pressed }) => [
@@ -386,14 +401,13 @@ export function AskUserHistoryCard({
                 <TextInput
                   editable={!submitting}
                   onChangeText={(value) => {
-                    setCustomTexts((prev) => ({ ...prev, [item.key]: value }));
-                    if (!item.question.multiSelect && value.trim()) {
-                      setDraftAnswers((prev) => {
-                        const next = { ...prev };
-                        delete next[item.key];
-                        return next;
-                      });
-                    }
+                    const replacesOption = !item.question.multiSelect && value.trim().length > 0;
+                    const nextDraftAnswers = replacesOption ? { ...draftAnswers } : draftAnswers;
+                    if (replacesOption) delete nextDraftAnswers[item.key];
+                    updateDraft({
+                      customTexts: { ...customTexts, [item.key]: value },
+                      draftAnswers: nextDraftAnswers,
+                    });
                   }}
                   placeholder={t('interaction.panel.answerInput')}
                   placeholderTextColor={colors.textPlaceholder}
