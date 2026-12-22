@@ -3,6 +3,7 @@ import { taskAccountRestore, type TaskAccountBindingOptions } from '../model-gro
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import { forgetPluginModelCacheOfPlugin } from '../maker-host/pluginEngineModelCache.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf, type RouteStrategy } from '../../shared/routeStrategy.js';
 import { MAX_SUBSCRIPTION_ACCOUNTS } from '../../shared/subscriptionAccounts.js';
 import { isPluginEngineAccountId, removePluginEngineAccountsOfPlugin } from './paths.js';
@@ -213,5 +214,6 @@ export async function forgetPluginEngineAccountsOfPlugin(ghostId: string, assert
       && Object.keys(bindings).length === Object.keys(value.bindings).length ? null : { engines, bindings };
   });
   assertCurrent?.();
+  forgetPluginModelCacheOfPlugin(ghostId);
   await removePluginEngineAccountsOfPlugin(ghostId);
 }

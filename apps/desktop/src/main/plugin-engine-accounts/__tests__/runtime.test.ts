@@ -608,6 +608,130 @@ describe('plugin engine account pool', () => {
     expect(read()).toEqual([]);
   });
 
+  it('keeps more than 32 per-account catalogs across two dynamic engines after restart and admits dispatched models', async () => {
+    const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
+    const { registerPluginEnginesIpc, listPluginEngineViewsForAdmission } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { admitDispatchedPluginEngineTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
+    const engine2 = 'dsh-plugin-2:dsh2';
+    const provider2 = `acp-plugin:${engine2}`;
+    h.harnesses = [
+      h.harnesses[0]!,
+      { ...h.harnesses[0]!, key: engine2, ghostId: 'dsh-plugin-2', harnessId: 'dsh2', name: 'DSH 2' },
+    ];
+    const makeId = (n: number) => `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const accounts1 = Array.from({ length: 20 }, (_, i) => makeId(100 + i));
+    const accounts2 = Array.from({ length: 20 }, (_, i) => makeId(200 + i));
+    for (const [idx, id] of accounts1.entries()) {
+      h.status.set(id, { state: 'signed-in', identity: { email: `e1-${idx}@example.com` }, models: [`m1-${idx}`] });
+    }
+    for (const [idx, id] of accounts2.entries()) {
+      h.status.set(id, { state: 'signed-in', identity: { email: `e2-${idx}@example.com` }, models: [`m2-${idx}`] });
+    }
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: accounts1.map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    }));
+    await updatePluginEnginePool(engine2, pool => ({
+      ...pool,
+      accounts: accounts2.map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    }));
+    for (const [idx, id] of accounts1.entries()) {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: id });
+      lease!.observeModels([{ id: `m1-${idx}`, displayName: `Model 1-${idx}` }]);
+      lease!.release();
+    }
+    for (const [idx, id] of accounts2.entries()) {
+      const lease = await acquirePluginEngineAccount(provider2, undefined, [], { routedAccountId: id });
+      lease!.observeModels([{ id: `m2-${idx}`, displayName: `Model 2-${idx}` }]);
+      lease!.release();
+    }
+    resetPluginEngineAccountsRuntimeForTests();
+    resetPluginHarnessModelCacheForTests();
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {},
+      assertTrusted: () => {},
+      broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    try {
+      const views = await listPluginEngineViewsForAdmission(PROVIDER);
+      expect(readPluginEnginePoolModels(PROVIDER).map(model => model.id)).toContain('m1-0');
+      expect(admitDispatchedPluginEngineTarget({ providerId: PROVIDER, model: 'm1-0' }, views).model).toBe('m1-0');
+      await warmPluginEnginePoolAccounts(provider2);
+      expect(readPluginEnginePoolModels(provider2).map(model => model.id)).toContain('m2-0');
+    } finally {
+      dispose();
+    }
+  });
+
+  it('forgets cached account models on remove-provider and plugin uninstall without affecting other plugins', async () => {
+    const {
+      hasCachedPluginAccountModels,
+      onPluginHarnessModelsChanged,
+      resetPluginHarnessModelCacheForTests,
+    } = await import('../../maker-host/pluginEngineModelCache.js');
+    const { forgetPluginEngineAccountsOfPlugin } = await import('../store.js');
+    const engine2 = 'dsh-plugin-2:dsh2';
+    const provider2 = `acp-plugin:${engine2}`;
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    h.harnesses = [
+      h.harnesses[0]!,
+      { ...h.harnesses[0]!, key: engine2, ghostId: 'dsh-plugin-2', harnessId: 'dsh2', name: 'DSH 2' },
+    ];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [...pool.accounts, { id: C, paused: false, limit: 4, weight: 1 }],
+    }));
+    await updatePluginEnginePool(engine2, pool => ({
+      ...pool,
+      accounts: [{ id: B, paused: false, limit: 4, weight: 1 }],
+    }));
+
+    const leaseA = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    leaseA!.observeModels([{ id: 'only-a', displayName: 'Only A' }]);
+    leaseA!.release();
+    const leaseC = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: C });
+    leaseC!.observeModels([{ id: 'only-c', displayName: 'Only C' }]);
+    leaseC!.release();
+    const leaseB = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: B });
+    leaseB!.observeModels([{ id: 'only-b', displayName: 'Only B' }]);
+    leaseB!.release();
+    const leaseOther = await acquirePluginEngineAccount(provider2, undefined, [], { routedAccountId: B });
+    leaseOther!.observeModels([{ id: 'other-m', displayName: 'Other M' }]);
+    leaseOther!.release();
+
+    await runPluginEngineAccountCommand({ action: 'place', providerId: PROVIDER, accountId: A, target: null });
+    const separate = listPluginEngineSeparateProviders(ENGINE)[0]!;
+    const separateProviderId = `${PROVIDER}~${separate.suffix}`;
+    await runPluginEngineAccountCommand({ action: 'place', providerId: PROVIDER, accountId: C, target: separateProviderId });
+    const listener = vi.fn();
+    const off = onPluginHarnessModelsChanged(listener);
+    try {
+      await runPluginEngineAccountCommand({ action: 'remove-provider', providerId: separateProviderId });
+    } finally {
+      off();
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${C}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${B}`)).toBe(true);
+
+    resetPluginHarnessModelCacheForTests();
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${C}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${B}`)).toBe(true);
+
+    await forgetPluginEngineAccountsOfPlugin('dsh-plugin');
+    resetPluginHarnessModelCacheForTests();
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${B}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${engine2}|${B}`)).toBe(true);
+  });
+
   describe('switch to a reviewed Antigravity sign-in', () => {
     const engine = '_root__cindy-antigravity-acp:agy';
     const providerId = `acp-plugin:${engine}`;

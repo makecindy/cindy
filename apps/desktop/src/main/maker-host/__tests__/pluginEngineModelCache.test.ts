@@ -140,4 +140,133 @@ describe('plugin engine model list', () => {
     h.owner = 'owner-a';
     expect(cache.getPluginEngineResumeSupport(provider)).toBe(true);
   });
+
+  it('persists more than 32 per-account catalogs across restarts and evicts oldest entries symmetrically', () => {
+    for (let engine = 0; engine < 2; engine += 1) {
+      for (let account = 0; account < 20; account += 1) {
+        const key = `_ns__local__engine-${engine}:h|acct-${account}|digest-${account}`;
+        cache.rememberPluginHarnessModels(key, [{ id: `m-${engine}-${account}`, displayName: `Model ${engine}-${account}` }]);
+      }
+    }
+    cache.resetPluginHarnessModelCacheForTests();
+    for (let engine = 0; engine < 2; engine += 1) {
+      for (let account = 0; account < 20; account += 1) {
+        const key = `_ns__local__engine-${engine}:h|acct-${account}|digest-${account}`;
+        expect(cache.getCachedPluginHarnessModels(key)).toEqual([
+          { id: `m-${engine}-${account}`, displayName: `Model ${engine}-${account}` },
+        ]);
+      }
+    }
+
+    const file = path.join(h.root, 'owners', 'owner-a', 'plugin-engine-models.json');
+    const oversized: Record<string, Array<{ id: string; displayName: string }>> = {};
+    for (let i = 0; i < cache.MAX_MODEL_CATALOGS + 5; i += 1) {
+      oversized[`_ns__local__bulk:h|acct-${i}|d`] = [{ id: `model-${i}`, displayName: `Model ${i}` }];
+    }
+    fs.writeFileSync(file, JSON.stringify({ version: 1, harnesses: oversized }));
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels('_ns__local__bulk:h|acct-0|d')).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__bulk:h|acct-4|d')).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__bulk:h|acct-5|d')).toEqual([
+      { id: 'model-5', displayName: 'Model 5' },
+    ]);
+    expect(cache.getCachedPluginHarnessModels(`_ns__local__bulk:h|acct-${cache.MAX_MODEL_CATALOGS + 4}|d`)).toEqual([
+      { id: `model-${cache.MAX_MODEL_CATALOGS + 4}`, displayName: `Model ${cache.MAX_MODEL_CATALOGS + 4}` },
+    ]);
+
+    const listener = vi.fn();
+    cache.onPluginHarnessModelsChanged(listener);
+    cache.rememberPluginHarnessModels('_ns__local__bulk:h|acct-5|d', [{ id: 'model-5', displayName: 'Model 5' }]);
+    expect(listener).not.toHaveBeenCalled();
+    cache.rememberPluginHarnessModels('_ns__local__bulk:h|acct-new|d', [{ id: 'model-new', displayName: 'Model New' }]);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__bulk:h|acct-5|d')).toEqual([
+      { id: 'model-5', displayName: 'Model 5' },
+    ]);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__bulk:h|acct-6|d')).toEqual([]);
+  });
+
+  it('retains more than 32 separate account provider handoff windows and cleans plugin cache on uninstall', () => {
+    for (let i = 0; i < 40; i += 1) {
+      const suffix = i.toString(16).padStart(8, '0');
+      cache.observePluginEngineContextWindow(`acp-plugin:${KEY}~${suffix}`)('v4-pro', 64_000 + i);
+    }
+    expect(cache.getPluginEngineHandoffWindow(`acp-plugin:${KEY}~00000000`, 'v4-pro')).toBe(64_000);
+    expect(cache.getPluginEngineHandoffWindow(`acp-plugin:${KEY}~00000027`, 'v4-pro')).toBe(64_039);
+
+    const otherKey = '_ns__local__other-acp:other';
+    cache.rememberPluginHarnessModels(KEY, offered);
+    cache.rememberPluginHarnessModels(`${KEY}|acct-1|digest-1`, offered.slice(1));
+    cache.rememberPluginHarnessModels(`${otherKey}|acct-1|digest-1`, offered.slice(0, 1));
+    cache.rememberPluginHarnessResumeSupport(KEY, true);
+    cache.rememberPluginHarnessResumeSupport(otherKey, true);
+
+    cache.forgetPluginModelCacheOfPlugin('_ns__local__dsh-acp');
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|digest-1`)).toEqual([]);
+    expect(cache.getPluginEngineResumeSupport(`acp-plugin:${KEY}`)).toBeNull();
+    expect(cache.getPluginEngineHandoffWindow(`acp-plugin:${KEY}~00000000`, 'v4-pro')).toBeNull();
+    expect(cache.getCachedPluginHarnessModels(`${otherKey}|acct-1|digest-1`)).toHaveLength(1);
+    expect(cache.getPluginEngineResumeSupport(`acp-plugin:${otherKey}`)).toBe(true);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|digest-1`)).toEqual([]);
+    expect(cache.getPluginEngineResumeSupport(`acp-plugin:${KEY}`)).toBeNull();
+    expect(cache.getCachedPluginHarnessModels(`${otherKey}|acct-1|digest-1`)).toHaveLength(1);
+
+    h.owner = 'owner-empty';
+    cache.forgetPluginModelCacheOfPlugin('_ns__local__dsh-acp');
+    expect(fs.existsSync(path.join(h.root, 'owners', 'owner-empty', 'plugin-engine-models.json'))).toBe(false);
+  });
+
+  it('bounds serialized cache size on save so oversized catalogs evict oldest entries and remain reloadable', () => {
+    const bigDescription = 'd'.repeat(200);
+    const bigGroup = 'g'.repeat(200);
+    const largeCatalog = Array.from({ length: 200 }, (_, idx) => ({
+      id: `${'m'.repeat(240)}-${idx}`,
+      displayName: 'n'.repeat(200),
+      description: bigDescription,
+      group: bigGroup,
+      efforts: ['low', 'medium', 'high', 'max'],
+    }));
+    const file = path.join(h.root, 'owners', 'owner-a', 'plugin-engine-models.json');
+    const preseeded: Record<string, typeof largeCatalog> = {};
+    for (let i = 0; i < 85; i += 1) {
+      preseeded[`_ns__local__big:h|acct-${i}|d`] = largeCatalog;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, harnesses: preseeded }));
+    expect(fs.statSync(file).size).toBeLessThan(16 * 1024 * 1024);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    for (let i = 85; i < 100; i += 1) {
+      cache.rememberPluginHarnessModels(`_ns__local__big:h|acct-${i}|d`, largeCatalog);
+    }
+    expect(fs.statSync(file).size).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-0|d')).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-99|d')).toHaveLength(200);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-99|d')).toHaveLength(200);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-0|d')).toEqual([]);
+  });
+
+  it('propagates uninstall cache persistence failures and keeps entries retryable', () => {
+    cache.rememberPluginHarnessModels(`${KEY}|acct-1|d1`, offered);
+    const file = path.join(h.root, 'owners', 'owner-a', 'plugin-engine-models.json');
+    const dir = path.dirname(file);
+    const spy = vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      const error = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      throw error;
+    });
+    try {
+      expect(() => cache.forgetPluginModelCacheOfPlugin('_ns__local__dsh-acp')).toThrow('EACCES');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toHaveLength(2);
+    expect(fs.existsSync(dir)).toBe(true);
+
+    cache.forgetPluginModelCacheOfPlugin('_ns__local__dsh-acp');
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toEqual([]);
+  });
 });

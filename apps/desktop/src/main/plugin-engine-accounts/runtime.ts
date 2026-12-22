@@ -39,6 +39,7 @@ import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   forgetPluginAccountModels,
+  forgetPluginAccountsModels,
   getCachedPluginHarnessModels,
   hasCachedPluginAccountModels,
   rememberPluginHarnessModels,
@@ -2344,16 +2345,7 @@ export async function runPluginEngineAccountCommand(
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
       assertOwner(state);
-      clearPluginEngineAccountCapacity(ref.engineKey, command.accountId);
-      const key = accountKey(ref.engineKey, command.accountId);
-      state.modelCatalogs.delete(key);
-      forgetPluginAccountModels(key);
-      if (command.accountId === 'default') rememberPluginHarnessModels(ref.engineKey, []);
-      const login = state.status.get(key)?.quotaLogin;
-      if (login) login.recent = undefined;
-      state.cooling.delete(key);
-      state.coolingRecordedAt.delete(key);
-      void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
+      cleanupRemovedAccount(state, ref.engineKey, command.accountId);
       return readPluginEnginePoolView(command.providerId);
     }
     case 'reorder': {
@@ -2433,11 +2425,35 @@ export async function runPluginEngineAccountCommand(
         delete providers[ref.suffix!];
         return { ...current, accounts: current.accounts.filter(account => !ids.has(account.id)), placement, providers };
       });
+      assertOwner(state);
+      const removedAccountKeys: string[] = [];
+      for (const id of ids) {
+        cleanupRemovedAccountRuntime(state, ref.engineKey, id);
+        removedAccountKeys.push(accountKey(ref.engineKey, id));
+      }
+      forgetPluginAccountsModels(removedAccountKeys, ids.has('default') ? [ref.engineKey] : []);
       return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey));
     }
     default:
       throw new Error('Account not found');
   }
+}
+
+function cleanupRemovedAccountRuntime(state: RuntimeState, engineKey: string, accountId: string): void {
+  clearPluginEngineAccountCapacity(engineKey, accountId);
+  const key = accountKey(engineKey, accountId);
+  state.modelCatalogs.delete(key);
+  const login = state.status.get(key)?.quotaLogin;
+  if (login) login.recent = undefined;
+  state.cooling.delete(key);
+  state.coolingRecordedAt.delete(key);
+  void clearPluginEngineAccountCooling(engineKey, accountId);
+}
+
+function cleanupRemovedAccount(state: RuntimeState, engineKey: string, accountId: string): void {
+  cleanupRemovedAccountRuntime(state, engineKey, accountId);
+  forgetPluginAccountModels(accountKey(engineKey, accountId));
+  if (accountId === 'default') rememberPluginHarnessModels(engineKey, []);
 }
 
 export function resetPluginEngineAccountsRuntimeForTests(): void {
