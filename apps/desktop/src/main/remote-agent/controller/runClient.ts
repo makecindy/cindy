@@ -33,6 +33,7 @@ import {
 
 import { readRemoteAgentErrorInfo } from '../remoteError.js';
 import { LineSplitter } from '../eventLog';
+import { REMOTE_AGENT_INLINE_PAYLOAD_BYTES } from '../wire.js';
 import {
   openPayloadFieldBytes,
   remoteAgentStartupTiming,
@@ -48,7 +49,7 @@ export { isRetryableLinkError, RemoteAgentPoller, type RemoteAgentInvoke } from 
 
 const gzipAsync = promisify(gzip);
 
-const INLINE_PAYLOAD_BYTES = 64 * 1024;
+const INLINE_PAYLOAD_BYTES = REMOTE_AGENT_INLINE_PAYLOAD_BYTES;
 const PREFERRED_UPLOAD_CHUNK_BYTES = 64 * 1024;
 const UPLOAD_SLOTS_PER_PEER = 4;
 const UPLOAD_WINDOW_START = 2;

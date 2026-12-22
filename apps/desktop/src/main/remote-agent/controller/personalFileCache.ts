@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 
 import type { RemoteAgentPersonalFileCacheCaps } from '@cindy/device-link';
 
@@ -6,6 +8,7 @@ import type { StartupPersonalCacheStats } from '../startupTiming.js';
 import {
   MAX_MANAGED_SKILL_BYTES,
   MAX_MANAGED_SKILL_FILES,
+  REMOTE_AGENT_INLINE_PAYLOAD_BYTES,
   REMOTE_AGENT_MAX_PERSONAL_FILES,
   REMOTE_AGENT_SYNC_FILE_BYTES,
   REMOTE_AGENT_SYNC_TOTAL_BYTES,
@@ -16,6 +19,7 @@ import {
   type RemoteAgentWirePersonalFileEntry,
 } from '../wire.js';
 
+const gzipAsync = promisify(gzip);
 const CONTROLLER_CACHE_MAX_ENTRIES = 4096;
 const ENTRY_OVERHEAD_BYTES = 128;
 
@@ -107,16 +111,34 @@ const PERSONAL_ALLOWED_PREFIXES = [
   '.codex/skills/',
 ] as const;
 
+function bundleFingerprint(
+  items: readonly InspectedFile[],
+  personal: RemoteAgentWirePersonal,
+): string {
+  const hash = createHash('sha256');
+  for (const item of items) {
+    hash.update(item.scope).update('\0').update(item.path).update('\0').update(item.sha256).update('\0');
+  }
+  if (personal.instructions !== undefined) {
+    hash.update('instructions\0').update(personal.instructions).update('\0');
+  }
+  if (personal.managedSkills !== undefined) {
+    hash.update('managedSkills\0').update(JSON.stringify(personal.managedSkills)).update('\0');
+  }
+  return hash.digest('hex');
+}
+
 export class ControllerPersonalFileCache {
   private bucketId: string | null = null;
   private evictionSeq = 0;
   private readonly knownEntries = new Map<string, number>();
+  private lastFullBundleGzip: { key: string; bytes: number } | null = null;
 
-  prepare(
+  async prepare(
     personal: RemoteAgentWirePersonal,
     caps: RemoteAgentPersonalFileCacheCaps | undefined,
-    options?: { fallback?: true },
-  ): PersonalFileCachePrepared {
+    options?: { fallback?: true; extraPayloadBytes?: number },
+  ): Promise<PersonalFileCachePrepared> {
     if (caps?.version !== 1) {
       return { personal, usedRefs: false, commit() {} };
     }
@@ -253,25 +275,54 @@ export class ControllerPersonalFileCache {
       ? 12 + Buffer.byteLength(JSON.stringify(caps.bucketId), 'utf8')
       : 0;
     const totalSavedBytes = encodedFiles.savedBytes + encodedManaged.savedBytes;
-    const usedRefs = (encodedFiles.refs > 0 || encodedManaged.refs > 0) && totalSavedBytes > bucketIdOverheadBytes;
-    const useFilesRefs = usedRefs && encodedFiles.refs > 0;
-    const useManagedRefs = usedRefs && encodedManaged.refs > 0;
-
-    const nextPersonal: RemoteAgentWirePersonal = {
+    const fullInlinePersonal: RemoteAgentWirePersonal = {
       ...personal,
-      files: useFilesRefs ? encodedFiles.inline : personal.files,
-      fileCache: usedRefs
-        ? {
-            version: 1,
-            bucketId: caps.bucketId!,
-            ...(useFilesRefs ? { files: encodedFiles.manifest } : {}),
-            ...(useManagedRefs ? { managedFiles: encodedManaged.manifest } : {}),
-          }
-        : { version: 1 },
+      fileCache: { version: 1 },
     };
-    if (useManagedRefs) {
-      if (encodedManaged.inline.length > 0) nextPersonal.managedFiles = encodedManaged.inline;
-      else delete nextPersonal.managedFiles;
+    let usedRefs = (encodedFiles.refs > 0 || encodedManaged.refs > 0) && totalSavedBytes > bucketIdOverheadBytes;
+    let useFilesRefs = usedRefs && encodedFiles.refs > 0;
+    let useManagedRefs = usedRefs && encodedManaged.refs > 0;
+
+    let nextPersonal: RemoteAgentWirePersonal = fullInlinePersonal;
+    if (usedRefs) {
+      const candidatePersonal: RemoteAgentWirePersonal = {
+        ...personal,
+        files: useFilesRefs ? encodedFiles.inline : personal.files,
+        fileCache: {
+          version: 1,
+          bucketId: caps.bucketId!,
+          ...(useFilesRefs ? { files: encodedFiles.manifest } : {}),
+          ...(useManagedRefs ? { managedFiles: encodedManaged.manifest } : {}),
+        },
+      };
+      if (useManagedRefs) {
+        if (encodedManaged.inline.length > 0) candidatePersonal.managedFiles = encodedManaged.inline;
+        else delete candidatePersonal.managedFiles;
+      }
+      const candidateJson = JSON.stringify(candidatePersonal);
+      const candidateBytes = Buffer.byteLength(candidateJson, 'utf8');
+      const extraPayloadBytes = Math.max(0, options?.extraPayloadBytes ?? 0);
+      if (candidateBytes + extraPayloadBytes > REMOTE_AGENT_INLINE_PAYLOAD_BYTES) {
+        const bundleKey = bundleFingerprint(allInspected, personal);
+        const [candidateGz, fullGzBytes] = await Promise.all([
+          gzipAsync(Buffer.from(candidateJson, 'utf8')),
+          this.lastFullBundleGzip?.key === bundleKey
+            ? Promise.resolve(this.lastFullBundleGzip.bytes)
+            : gzipAsync(Buffer.from(JSON.stringify(fullInlinePersonal), 'utf8')).then((buf) => {
+                this.lastFullBundleGzip = { key: bundleKey, bytes: buf.length };
+                return buf.length;
+              }),
+        ]);
+        if (candidateGz.length >= fullGzBytes) {
+          usedRefs = false;
+          useFilesRefs = false;
+          useManagedRefs = false;
+        } else {
+          nextPersonal = candidatePersonal;
+        }
+      } else {
+        nextPersonal = candidatePersonal;
+      }
     }
 
     const totalRawBytes = allInspected.reduce((sum, item) => sum + item.bytes, 0);

@@ -31,6 +31,7 @@ import {
 import { sanitizeModelGroupReservePercent } from '../../shared/modelGroups.js';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
+export const REMOTE_AGENT_INLINE_PAYLOAD_BYTES = 64 * 1024;
 export const REMOTE_AGENT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_PROJECT_FILES = 512;
 export const REMOTE_AGENT_MAX_PERSONAL_FILES = MAX_PROJECT_FILES;

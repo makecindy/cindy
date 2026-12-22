@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 import type { AgentEvent, AgentSessionHandle, StartSessionOptions } from '@cindy/maker-core';
 import {
@@ -474,7 +475,7 @@ describe('wire personal.fileCache validation and receipt parsing', () => {
 });
 
 describe('ControllerPersonalFileCache', () => {
-  it('handles cold upload, warm incremental refs, same-size edit, out-of-order receipt, newer evictionSeq, complete=false, and invalidate', () => {
+  it('handles cold upload, warm incremental refs, same-size edit, out-of-order receipt, newer evictionSeq, complete=false, and invalidate', async () => {
     const cache = new ControllerPersonalFileCache();
     const capsCold = parseRemoteAgentCaps({
       version: 1,
@@ -492,7 +493,7 @@ describe('ControllerPersonalFileCache', () => {
     const a1 = wireFile('.agents/skills/a/SKILL.md', bodyA);
     const b1 = wireFile('.agents/skills/b/SKILL.md', bodyB);
 
-    const first = cache.prepare({ files: [a1, b1] }, capsCold);
+    const first = await cache.prepare({ files: [a1, b1] }, capsCold);
     expect(first.usedRefs).toBe(false);
     expect(first.personal.files).toEqual([a1, b1]);
     expect(first.personal.fileCache).toEqual({ version: 1 });
@@ -503,7 +504,7 @@ describe('ControllerPersonalFileCache', () => {
     const capsWarm = { version: 1 as const, bucketId: BUCKET_1, evictionSeq: 0, maxBytes: 1024 * 1024 };
     const b1EditedSameSize = wireFile('.agents/skills/b/SKILL.md', bodyBEdited);
     const c1 = wireFile('.agents/skills/c/SKILL.md', bodyC);
-    const second = cache.prepare({ files: [a1, b1EditedSameSize, c1] }, capsWarm);
+    const second = await cache.prepare({ files: [a1, b1EditedSameSize, c1] }, capsWarm);
     expect(second.usedRefs).toBe(true);
     expect(second.personal.files).toEqual([b1EditedSameSize, c1]);
     expect(second.personal.fileCache?.files).toEqual([
@@ -523,34 +524,34 @@ describe('ControllerPersonalFileCache', () => {
     first.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
 
     const capsSeq1 = { version: 1 as const, bucketId: BUCKET_1, evictionSeq: 1, maxBytes: 1024 * 1024 };
-    const third = cache.prepare({ files: [a1, b1, c1] }, capsSeq1);
+    const third = await cache.prepare({ files: [a1, b1, c1] }, capsSeq1);
     expect(third.usedRefs).toBe(true);
     expect(third.personal.files).toEqual([b1]);
 
     third.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 1, complete: false } });
-    const afterIncomplete = cache.prepare({ files: [a1] }, capsSeq1);
+    const afterIncomplete = await cache.prepare({ files: [a1] }, capsSeq1);
     expect(afterIncomplete.usedRefs).toBe(false);
 
     afterIncomplete.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 1, complete: true } });
-    const refBeforeDowngrade = cache.prepare({ files: [a1] }, capsSeq1);
+    const refBeforeDowngrade = await cache.prepare({ files: [a1] }, capsSeq1);
     expect(refBeforeDowngrade.usedRefs).toBe(true);
     expect(() => refBeforeDowngrade.commit({})).toThrow('REMOTE_AGENT_PERSONAL_CACHE_MISS');
-    expect(cache.prepare({ files: [a1] }, capsSeq1).usedRefs).toBe(false);
+    expect((await cache.prepare({ files: [a1] }, capsSeq1)).usedRefs).toBe(false);
 
-    const coldNoReceipt = cache.prepare({ files: [a1] }, capsSeq1);
+    const coldNoReceipt = await cache.prepare({ files: [a1] }, capsSeq1);
     expect(coldNoReceipt.usedRefs).toBe(false);
     expect(() => coldNoReceipt.commit({})).not.toThrow();
-    expect(cache.prepare({ files: [a1] }, capsSeq1).usedRefs).toBe(false);
+    expect((await cache.prepare({ files: [a1] }, capsSeq1)).usedRefs).toBe(false);
 
-    cache.prepare({ files: [a1] }, capsSeq1).commit({
+    (await cache.prepare({ files: [a1] }, capsSeq1)).commit({
       personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 1, complete: true },
     });
     cache.invalidate(BUCKET_1);
-    const afterInvalidate = cache.prepare({ files: [a1] }, capsSeq1);
+    const afterInvalidate = await cache.prepare({ files: [a1] }, capsSeq1);
     expect(afterInvalidate.usedRefs).toBe(false);
   });
 
-  it('keeps small files inline when cache references would enlarge the encoded personal payload', () => {
+  it('keeps small files inline when cache references would enlarge the encoded personal payload', async () => {
     const cache = new ControllerPersonalFileCache();
     const capsCold = { version: 1 as const, maxBytes: 20 * 1024 * 1024 };
     const capsWarm = { version: 1 as const, bucketId: BUCKET_1, evictionSeq: 0, maxBytes: 20 * 1024 * 1024 };
@@ -558,10 +559,10 @@ describe('ControllerPersonalFileCache', () => {
     const smallFiles = Array.from({ length: 500 }, (_, index) =>
       wireFile(`.agents/skills/s${String(index).padStart(3, '0')}/SKILL.md`, `tiny-skill-${String(index).padStart(6, '0')}`),
     );
-    const coldSmall = cache.prepare({ files: smallFiles }, capsCold);
+    const coldSmall = await cache.prepare({ files: smallFiles }, capsCold);
     coldSmall.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
 
-    const warmSmall = cache.prepare({ files: smallFiles }, capsWarm);
+    const warmSmall = await cache.prepare({ files: smallFiles }, capsWarm);
     expect(warmSmall.usedRefs).toBe(false);
     expect(warmSmall.personal.files).toEqual(smallFiles);
     expect(warmSmall.personal.fileCache).toEqual({ version: 1 });
@@ -570,18 +571,18 @@ describe('ControllerPersonalFileCache', () => {
     );
 
     const singleBoundary = [wireFile('.agents/skills/boundary/SKILL.md', 'x'.repeat(80))];
-    const coldBoundary = cache.prepare({ files: singleBoundary }, capsWarm);
+    const coldBoundary = await cache.prepare({ files: singleBoundary }, capsWarm);
     coldBoundary.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
-    const warmBoundary = cache.prepare({ files: singleBoundary }, capsWarm);
+    const warmBoundary = await cache.prepare({ files: singleBoundary }, capsWarm);
     expect(warmBoundary.usedRefs).toBe(false);
     expect(Buffer.byteLength(JSON.stringify(warmBoundary.personal), 'utf8')).toBeLessThanOrEqual(
       Buffer.byteLength(JSON.stringify(coldBoundary.personal), 'utf8'),
     );
 
     const smallPlusMedium = [...smallFiles, wireFile('.agents/skills/med/SKILL.md', 'm'.repeat(100))];
-    const coldMedium = cache.prepare({ files: smallPlusMedium }, capsWarm);
+    const coldMedium = await cache.prepare({ files: smallPlusMedium }, capsWarm);
     coldMedium.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
-    const warmMedium = cache.prepare({ files: smallPlusMedium }, capsWarm);
+    const warmMedium = await cache.prepare({ files: smallPlusMedium }, capsWarm);
     expect(warmMedium.usedRefs).toBe(false);
     expect(Buffer.byteLength(JSON.stringify(warmMedium.personal), 'utf8')).toBeLessThanOrEqual(
       Buffer.byteLength(JSON.stringify(coldMedium.personal), 'utf8'),
@@ -589,15 +590,55 @@ describe('ControllerPersonalFileCache', () => {
 
     const largeSkill = wireFile('.agents/skills/large/SKILL.md', 'L'.repeat(24 * 1024));
     const smallPlusLarge = [...smallFiles, largeSkill];
-    const coldLarge = cache.prepare({ files: smallPlusLarge }, capsWarm);
+    const coldLarge = await cache.prepare({ files: smallPlusLarge }, capsWarm);
     coldLarge.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
-    const warmLarge = cache.prepare({ files: smallPlusLarge }, capsWarm);
+    const warmLarge = await cache.prepare({ files: smallPlusLarge }, capsWarm);
     expect(warmLarge.usedRefs).toBe(true);
     expect(warmLarge.personal.files).toEqual(smallFiles);
     expect(warmLarge.personal.fileCache?.files?.filter((entry) => entry.kind === 'ref')).toHaveLength(1);
     expect(Buffer.byteLength(JSON.stringify(warmLarge.personal), 'utf8')).toBeLessThan(
       Buffer.byteLength(JSON.stringify(coldLarge.personal), 'utf8'),
     );
+  });
+
+  it('retains full inline encoding when uploaded payloads would gzip larger with cache references', async () => {
+    const cache = new ControllerPersonalFileCache();
+    const capsCold = { version: 1 as const, maxBytes: 20 * 1024 * 1024 };
+    const capsWarm = { version: 1 as const, bucketId: BUCKET_1, evictionSeq: 0, maxBytes: 20 * 1024 * 1024 };
+    const boilerplate = 'Shared skill instructions and repeated boilerplate line.\n'.repeat(10);
+
+    const personalFiles = Array.from({ length: 512 }, (_, index) =>
+      wireFile(`.agents/skills/p${String(index).padStart(3, '0')}/SKILL.md`, `${boilerplate}id=${index}\n`),
+    );
+    const managedFiles = Array.from({ length: 2048 }, (_, index) =>
+      wireFile(`.agents/skills/cindy-bulk/ref-${String(index).padStart(4, '0')}.md`, `${boilerplate}ref=${index}\n`),
+    );
+    const bulkPersonal: RemoteAgentWirePersonal = {
+      files: personalFiles,
+      managedSkills: [{ command: 'cindy:bulk', dir: '.agents/skills/cindy-bulk' }],
+      managedFiles,
+    };
+
+    const coldBulk = await cache.prepare(bulkPersonal, capsCold);
+    coldBulk.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
+
+    const warmBulk = await cache.prepare(bulkPersonal, capsWarm);
+    expect(warmBulk.usedRefs).toBe(false);
+    expect(warmBulk.personal.files).toEqual(personalFiles);
+    expect(warmBulk.personal.managedFiles).toEqual(managedFiles);
+    expect(gzipSync(Buffer.from(JSON.stringify(warmBulk.personal), 'utf8')).length).toBeLessThanOrEqual(
+      gzipSync(Buffer.from(JSON.stringify(coldBulk.personal), 'utf8')).length,
+    );
+
+    const hybridFiles = Array.from({ length: 120 }, (_, index) =>
+      wireFile(`.agents/skills/h${String(index).padStart(3, '0')}/SKILL.md`, `${boilerplate}h=${index}\n`),
+    );
+    const coldHybrid = await cache.prepare({ files: hybridFiles }, capsWarm, { extraPayloadBytes: 60 * 1024 });
+    coldHybrid.commit({ personalFileCache: { version: 1, bucketId: BUCKET_1, evictionSeq: 0, complete: true } });
+
+    const warmHybrid = await cache.prepare({ files: hybridFiles }, capsWarm, { extraPayloadBytes: 60 * 1024 });
+    expect(warmHybrid.usedRefs).toBe(false);
+    expect(warmHybrid.personal.files).toEqual(hybridFiles);
   });
 });
 

@@ -1501,7 +1501,14 @@ async function prepareAndStartRemoteAgentSession(
       const firstRun = reserveRun();
       const fullPayload = await buildPayload(reconnect, timing, caps);
       requireOpen();
-      let preparedCache = personalFileCache.prepare(fullPayload.personal, caps.personalFileCache);
+      const extraPayloadBytes = Math.max(
+        0,
+        Buffer.byteLength(JSON.stringify({ ...fullPayload, personal: { files: [] } }), 'utf8') - 12,
+      );
+      let preparedCache = await personalFileCache.prepare(fullPayload.personal, caps.personalFileCache, {
+        extraPayloadBytes,
+      });
+      requireOpen();
       let payload: RemoteAgentOpenPayload = preparedCache.personal === fullPayload.personal
         ? fullPayload
         : { ...fullPayload, personal: preparedCache.personal };
@@ -1526,7 +1533,11 @@ async function prepareAndStartRemoteAgentSession(
             retriedPersonalCacheMiss = true;
             requireOpen();
             personalFileCache.invalidate(caps.personalFileCache?.bucketId);
-            preparedCache = personalFileCache.prepare(fullPayload.personal, caps.personalFileCache, { fallback: true });
+            preparedCache = await personalFileCache.prepare(fullPayload.personal, caps.personalFileCache, {
+              fallback: true,
+              extraPayloadBytes,
+            });
+            requireOpen();
             payload = preparedCache.personal === fullPayload.personal
               ? fullPayload
               : { ...fullPayload, personal: preparedCache.personal };
