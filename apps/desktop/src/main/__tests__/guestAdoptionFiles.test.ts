@@ -226,6 +226,28 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
   });
 
+  it('redoes a copy a crash left empty before it was recorded on drives without hard links', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    const target = owner('user-memory', 'user_role.md');
+    const stage = owner('guest-adoption-staging', 'crashed-stage');
+    write(stage, 'guest-memory');
+    write(target, '');
+    write(
+      owner('guest-adoption-copied-files.jsonl'),
+      [JSON.stringify({ copy: target, stage }), JSON.stringify({ copy: target, stage, mode: 'creating' }), ''].join('\n'),
+    );
+    vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('fixture'), { code: 'EPERM' }));
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true, partners: false });
+    expect(fs.readFileSync(target, 'utf8')).toBe('guest-memory');
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+    expect(fs.existsSync(target)).toBe(false);
+  });
+
   it('never undoes a file raced in with the same bytes on drives without hard links', async () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);

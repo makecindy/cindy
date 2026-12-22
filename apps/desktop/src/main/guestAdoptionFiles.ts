@@ -75,7 +75,7 @@ function isSkippedEntry(file: string): boolean {
 interface CopyJournalEntry {
   copy: string;
   stage: string;
-  mode?: 'copy';
+  mode?: 'creating' | 'copy';
 }
 
 async function sealUnfinishedRecord(handle: fs.promises.FileHandle): Promise<void> {
@@ -146,6 +146,7 @@ async function removeIfStill(file: string, created: fs.BigIntStats): Promise<voi
 }
 
 async function copyExclusively(stage: string, target: string, journal: CopyJournal): Promise<void> {
+  await journal.record({ copy: target, stage, mode: 'creating' });
   let handle: fs.promises.FileHandle;
   try {
     handle = await fs.promises.open(target, 'wx');
@@ -264,7 +265,7 @@ function journalEntries(raw: string, ownerRoot: string, stagingDir: string): Cop
     const copy = within(entry.copy, ownerRoot);
     const stage = within(entry.stage, stagingDir);
     if (!copy || !stage || within(copy, stagingDir)) continue;
-    entries.push(entry.mode === 'copy' ? { copy, stage, mode: 'copy' } : { copy, stage });
+    entries.push(entry.mode === 'copy' || entry.mode === 'creating' ? { copy, stage, mode: entry.mode } : { copy, stage });
   }
   return entries;
 }
@@ -292,7 +293,18 @@ async function readFileIfPresent(file: string): Promise<Buffer | null> {
   }
 }
 
+async function isEmptyFile(file: string): Promise<boolean> {
+  try {
+    const stat = await fs.promises.lstat(file, { bigint: true });
+    return stat.isFile() && stat.size === 0n;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function isOwnCopy({ copy, stage, mode }: CopyJournalEntry): Promise<boolean> {
+  if (mode === 'creating') return isEmptyFile(copy);
   if (mode !== 'copy') return sameFile(copy, stage);
   const [copied, staged] = await Promise.all([readFileIfPresent(copy), readFileIfPresent(stage)]);
   return copied !== null && staged !== null && staged.subarray(0, copied.length).equals(copied);
