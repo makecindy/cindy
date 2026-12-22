@@ -97,7 +97,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
   const selectionActive = useShareSelectionActive(selectionScope);
   const svg = useRef<ConversationShareSvgHandle>(null);
   const job = useRef<{ controller: AbortController; owner: ReturnType<typeof getMobileAuthOwner>; handedOff: boolean } | null>(null);
-  const signature = JSON.stringify(messages);
+  const signature = messages.map((message) => message.id).join('\0');
   const currentSignature = useRef(signature); currentSignature.current = signature;
   const stop = () => { job.current?.controller.abort(); job.current = null; };
   useEffect(() => stop, [selectionScope]);

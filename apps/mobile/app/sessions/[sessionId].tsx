@@ -1029,7 +1029,7 @@ import {
 import {
   createCachedRemoteMediaQueue,
   remoteMediaDiskSource,
-  sharedRemoteMediaDiskCache,
+  resolveImageShareUri,
   type CachedRemoteMediaQueue,
 } from '@/session/cachedRemoteMediaQueue';
 import { ChatFilePathContext, type ChatFilePathContextValue, type ChatFilePathTarget } from '@/session/chatFilePathContext';
@@ -2664,7 +2664,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let active = true;
     const isActive = () => active && isMobileAuthOwnerCurrent(owner) && messageScreenFocusedRef.current && messageAppActiveRef.current;
     const cancel = deferScheduleIndexHydration(() => {
-      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) return;
+      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) {
+        setScheduleFailure((current) =>
+          current?.source === scheduleNoticeSource && current.run
+            ? { source: scheduleNoticeSource, run: undefined }
+            : current,
+        );
+        return;
+      }
       void withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, sessionId, deviceId, isActive, {
         archived: sessionArchivedForSchedule,
         onIndex: (index) => {
@@ -5882,32 +5889,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
 
   const shareLightboxImage = useCallback(async (
-    media: { kind: 'image' | 'video' | 'audio'; url: string; previewable: boolean;
-      },
+    media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
     sizeBytes?: number,
   ) => {
     try {
       const effectiveMime = mimeType ?? imageMimeFromUrl(displayUri) ?? undefined;
-      let localUri = displayUri.startsWith('file://') ? displayUri : null;
-      const diskCache = localUri ? null : await sharedRemoteMediaDiskCache().catch(() => null);
-      if (!localUri && diskCache) {
-        const cached = await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null);
-        if (cached) {
-          localUri = cached.uri;
-        } else if (displayUri.startsWith('http')) {
-          if (media.previewable) {
-            localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
-          } else {
-            await diskCache.store(diskCacheSourceOf(media.url), displayUri, effectiveMime ?? 'image/jpeg', sizeBytes);
-            localUri = (await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null))?.uri ?? null;
-            if (!localUri) {
-              localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
-            }
-          }
-        }
-      }
+      const localUri = await resolveImageShareUri(media, displayUri, effectiveMime ?? 'image/jpeg', diskCacheSourceOf, sizeBytes);
       if (!localUri) throw new Error(t('session.screen.shareNoLocalImage'));
       const sharing = await import('expo-sharing');
       await sharing.shareAsync(localUri, effectiveMime ? { mimeType: effectiveMime } : undefined);
@@ -11946,6 +11935,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       offer,
       t,
       (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+        requireKnownDeviceName: Platform.OS === 'android',
         remoteAgentCatalogs,
         extraCatalogs: switchOfferRemoteCatalogs,
         remotePluginEngines: remotePluginEngines.engines,

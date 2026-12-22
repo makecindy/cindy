@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants, lstatSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -15,7 +15,7 @@ export const maxProject = 64 * 1024 ** 2;
 export const maxWorkspaceArchive = 72 * 1024 ** 2;
 function unsupported(): never { throw new Error('MIGRATION_TASK_UNSUPPORTED'); }
 function changed(): never { throw new Error('MIGRATION_WORKSPACE_CHANGED'); }
-function invalid(): never { throw new Error('MIGRATION_INVALID_MANIFEST'); }
+function unknownTarget(): never { throw new Error('MIGRATION_TARGET_UNKNOWN'); }
 
 export function overlap(a: string, b: string) {
   const rel = path.relative(a, b);
@@ -161,11 +161,11 @@ export function trackTaskDirectory(dir: string, check: Check) {
   function capture(file: string, directory: boolean) {
     check();
     root();
-    if (!file.startsWith(dir + path.sep) || path.resolve(file) !== file) invalid();
+    if (!file.startsWith(dir + path.sep) || path.resolve(file) !== file) unknownTarget();
     const prior = owned.get(file);
     if (prior) {
       prior.pin();
-      if (!directory && prior.stamp.content !== stamp(file).content) invalid();
+      if (!directory && prior.stamp.content !== stamp(file).content) unknownTarget();
     }
     owned.set(file, { directory, pin: pinTransferEntry(file, directory), stamp: stamp(file) });
   }
@@ -175,28 +175,72 @@ export function trackTaskDirectory(dir: string, check: Check) {
       entry.pin();
       if (!entry.directory) {
         const now = stamp(file);
-        if (entry.stamp.changed !== now.changed || entry.stamp.content !== now.content) invalid();
+        if (entry.stamp.changed !== now.changed || entry.stamp.content !== now.content) unknownTarget();
       }
     }
   }
-  function clean() {
+  function clean(guard: Check = check) {
     for (const [file, entry] of [...owned].reverse()) {
-      check();
+      guard();
       root();
-      for (let p = path.dirname(file); p !== dir; p = path.dirname(p)) (owned.get(p) ?? invalid()).pin();
+      for (let p = path.dirname(file); p !== dir; p = path.dirname(p)) (owned.get(p) ?? unknownTarget()).pin();
       entry.pin();
       if (entry.directory) rmdirSync(file);
       else {
         const now = stamp(file);
-        if (entry.stamp.changed !== now.changed || entry.stamp.content !== now.content) invalid();
+        if (entry.stamp.changed !== now.changed || entry.stamp.content !== now.content) unknownTarget();
         unlinkSync(file);
       }
     }
-    check();
+    guard();
     root();
     rmdirSync(dir);
   }
   return { dir, check: root, capture, clean, verify };
+}
+
+function treeEntries(dir: string) {
+  const entries: Array<[string, string]> = [];
+  const walk = (current: string) => {
+    for (const name of readdirSync(current).sort()) {
+      const file = path.join(current, name);
+      const s = lstatSync(file, { bigint: true });
+      entries.push([file, s.isDirectory() ? ['d', s.dev, s.ino].join(':') : ['f', s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')]);
+      if (s.isDirectory()) walk(file);
+    }
+  };
+  walk(dir);
+  return entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+}
+
+function treeDigest(dir: string, entries: Array<[string, string]>) {
+  return createHash('sha256').update(JSON.stringify(entries.map(([file, s]) => [path.relative(dir, file), s]))).digest('hex');
+}
+
+export function taskTreeDigest(dir: string) {
+  return treeDigest(dir, treeEntries(dir));
+}
+
+export function removeTaskTree(dir: string, expected: string, check: Check) {
+  check();
+  const entries = treeEntries(dir);
+  if (treeDigest(dir, entries) !== expected) return false;
+  try {
+    for (const [file, seen] of entries.reverse()) {
+      check();
+      const s = lstatSync(file, { bigint: true });
+      const now = s.isDirectory() ? ['d', s.dev, s.ino].join(':') : ['f', s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+      if (now !== seen) return false;
+      if (s.isDirectory()) rmdirSync(file);
+      else unlinkSync(file);
+    }
+    check();
+    rmdirSync(dir);
+    return true;
+  } catch (error) {
+    if (['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    throw error;
+  }
 }
 
 export function createFreshTaskDirectory(parent: string, check: Check) {

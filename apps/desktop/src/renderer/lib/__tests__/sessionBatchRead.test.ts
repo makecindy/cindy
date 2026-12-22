@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRemoteReadBridge } from '../../../preload/remoteReadBridge';
+import { DEVICE_LINK_INVOKE } from '../../../shared/deviceLinkIpc';
 import { readSessionBatch, readSessionBatchFor } from '../sessionBatchRead';
 
 const owners = vi.hoisted(() => new Map<string, string>());
@@ -80,5 +83,26 @@ describe('shared local and remote metadata reads', () => {
     expect(await readSessionBatch(['s'], 'desktop')).toEqual([{ sessionId: 's', value: session }]);
     invoke.mockResolvedValueOnce([{ ...session, lastActivityAt: 123 }]);
     expect(await readSessionBatch(['s'], 'desktop')).toEqual([{ sessionId: 's' }]);
+  });
+
+  it('reads tasks one by one from a peer without batch reads while asking for the batch once per link', async () => {
+    const sent = vi.fn(async (_method: string, payload: { channel: string; args: unknown[] }) => {
+      if (payload.channel === 'local-db:sessions:get-many') {
+        throw new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'local-db:sessions:get-many' not allowed remotely");
+      }
+      return row(payload.args[0] as string);
+    });
+    const events = new EventEmitter();
+    const bridge = createRemoteReadBridge({ invoke: sent, on: events.on.bind(events) });
+    invoke.mockImplementation(bridge.invoke);
+    for (let round = 0; round < 6; round++) {
+      expect(await readSessionBatch(['a', 'b'], 'old')).toEqual([
+        { sessionId: 'a', value: row('a') },
+        { sessionId: 'b', value: row('b') },
+      ]);
+    }
+    const channels = sent.mock.calls.filter(([method]) => method === DEVICE_LINK_INVOKE.INVOKE).map(([, payload]) => payload.channel);
+    expect(channels.filter((channel) => channel === 'local-db:sessions:get-many')).toHaveLength(1);
+    expect(channels.filter((channel) => channel === 'local-db:sessions:get')).toHaveLength(12);
   });
 });

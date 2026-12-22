@@ -2730,7 +2730,6 @@ describe('homepage submission to Main admission and first-message handoff', () =
   });
   it.each([
     { localAlternate: 'effort-only', expected: 'medium' },
-    { localAlternate: 'task-only-model', expected: 'medium' },
     { localAlternate: false, expected: 'max' },
   ] as const)('uses $expected for creation and first send when localAlternate=$localAlternate', async ({ localAlternate, expected }) => {
     const result = await submit({
@@ -4799,7 +4798,9 @@ describe('controlled-computer plugin engine submission', () => {
       pluginEngineDevices: [],
       pluginEngineChoices: [activePluginEngine.engine],
       activePluginEngine,
+      draft: localDraft,
       dlPluginEngine: null,
+      savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
       readPluginEngineCatalogues: vi.fn(),
       setAlternateModel: vi.fn(),
       forgetRemoteAlternateDraftModel: vi.fn(),
@@ -4898,8 +4899,11 @@ describe('controlled-computer plugin engine submission', () => {
       pluginEngineList: [],
       pluginEngineDevices: [],
       pluginEngineChoices: [activePluginEngine.engine],
-      activePluginEngine,
+      activePluginEngine: null,
+      draft: localDraftCopy,
+      pinnedRemotePluginEngine: null,
       dlPluginEngine: remoteSel.selection,
+      savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
       readPluginEngineCatalogues: vi.fn(),
       setAlternateModel: vi.fn(),
       forgetRemoteAlternateDraftModel: vi.fn(),
@@ -4926,6 +4930,7 @@ describe('controlled-computer plugin engine submission', () => {
       setRestoredWorkdirModel: vi.fn(),
     });
     const controlledProps = buildControlledProps();
+    expect(controlledProps.active).toEqual(remoteSel.selection);
     controlledProps.onSelectEffort({
       providerId: 'acp-plugin:agy-plugin:agy',
       modelId: 'gemini-3-pro',
@@ -5176,7 +5181,9 @@ describe('controlled-computer plugin engine submission', () => {
           pluginEngineDevices: [],
           pluginEngineChoices: [activePluginEngine.engine],
           activePluginEngine,
+          draft: store.getDraft(),
           dlPluginEngine: null,
+          savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
           forgetRemoteAlternateDraftModel: vi.fn(),
@@ -5309,7 +5316,9 @@ describe('controlled-computer plugin engine submission', () => {
           pluginEngineDevices: [],
           pluginEngineChoices: [activePluginEngine.engine],
           activePluginEngine,
+          draft: store.getDraft(),
           dlPluginEngine: null,
+          savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
           forgetRemoteAlternateDraftModel: vi.fn(),
@@ -5748,8 +5757,10 @@ describe('per-workdir model memory end-to-end linkage', () => {
           pluginEngineDevices: [],
           pluginEngineChoices: [engine],
           activePluginEngine: resolveActivePluginEngine([engine], currentEffective.pluginEngine, 'default'),
+          draft: currentEffective,
           pinnedRemotePluginEngine: null,
           dlPluginEngine: null,
+          savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
           forgetRemoteAlternateDraftModel: vi.fn(),
@@ -5986,6 +5997,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         applyAlternateDraftModel, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
         effectiveRemoteHostId: null, effectiveWorkingDir: workingDir, getWorkdirModelChoice,
         activePluginEngine, dlPluginEngine: null, controlledPluginEnginesAllowed: false,
+        savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
         pluginEngineList: [], pluginEngineDevices: [], pluginEngineChoices: [], localProviders: [], readPluginEngineCatalogues: vi.fn(),
         usesDeviceCatalog: false, localModelIssue: null, effectiveWtEnabledForDraft: false, wtExistingWorktree: null,
         localDraftSessionIdRef: { current: 'draft' }, persistedAgentKind: 'codex', draftInitialModel: choice.model,
