@@ -101,7 +101,9 @@ export default {
       await ready();
       await ui.capture('album');
       await chapter(3).click();
-      assert.equal(await chapter(3).getAttribute('aria-current'), 'step');
+      await ui.capture('letter');
+      await chapter(4).click();
+      assert.equal(await chapter(4).getAttribute('aria-current'), 'step');
       await dialog.getByRole('button', { name: await ui.t('titleBar.close'), exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
       await page.locator('button[aria-haspopup="dialog"]').click();
@@ -137,7 +139,7 @@ export default {
       }
       await (await key('landscape')).click();
       await ready();
-      await chapter(summary ? 3 : 4).click();
+      await chapter(summary ? 4 : 5).click();
       await ui.capture('keepsake');
       return;
     }
@@ -194,5 +196,10 @@ export default {
     assert.equal(await date.getAttribute('aria-valuetext'), prev);
     assert.equal(await frame.getAttribute('width'), '1280');
     assert.equal(await frame.getAttribute('height'), '800');
+    await dialog.locator('button[aria-label$=" · ' + (await ui.t('usageHistory.recap.letterTitle')) + '"]').click();
+    await ui.capture('letter');
+    await (await key('vinyl')).click();
+    await ready();
+    await ui.capture('letter-vinyl');
   },
 };

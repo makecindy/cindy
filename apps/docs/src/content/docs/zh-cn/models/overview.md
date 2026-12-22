@@ -27,14 +27,16 @@ sources:
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
   - "apps/desktop/src/renderer/components/settings/usage/YearRecapButton.tsx"
   - "apps/desktop/src/renderer/components/settings/usage/recapStory.ts"
+  - "apps/desktop/src/renderer/components/settings/usage/recapLetter.ts"
   - "apps/desktop/src/renderer/assets/recapStoryArt.ts"
+  - "apps/desktop/src/renderer/assets/recapLetterArt.ts"
   - "apps/desktop/src/renderer/assets/recapCharts.ts"
   - "apps/desktop/src/main/usage/recapProviderYears.ts"
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verified: 2026-12-22
+verifiedRevision: 5f2adefd3cc32e54c1f6171e5ca484a73735371b
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -59,7 +61,9 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 - **年内使用的供应商** 根据所选年份保留下来的用量记录统计。记录里无法确认来源时，Cindy 不会根据模型名猜测供应商。
 - **当前已连接** 统计打开回顾时能读取的连接。同一订阅账号登录多台电脑只计一次，同一供应商下可区分的多个账号分别计数。这里也包括 xAI 和通过 Antigravity 连接的 Google Gemini 账号。仅通过 API Key 连接的供应商不增加订阅账号数。
 
-如果看到 **数据不完整**，先让相关电脑上线，确认 Cindy 可以访问它们，再重新打开回顾。旧版电脑或早期记录可能缺少供应商信息。回顾图片和视频只展示统计数字，不显示账号身份。
+如果看到 **数据不完整**，先让相关电脑上线，确认 Cindy 可以访问它们，再重新打开回顾。旧版电脑或早期记录可能缺少供应商信息。回顾图片和视频只展示统计数字、年度关键词和写给你的几句话，不读取对话内容，也不显示账号身份。
+
+收尾的「写给你的几句话」只根据全年活跃天数、最长连续天数和用量最高的一天等汇总数字生成，日期与天数按你的界面语言显示，不会读取对话、文件或联系人信息。
 
 ## 怎么看各模型的用量增长？
 

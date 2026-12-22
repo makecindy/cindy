@@ -27,14 +27,16 @@ sources:
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
   - "apps/desktop/src/renderer/components/settings/usage/YearRecapButton.tsx"
   - "apps/desktop/src/renderer/components/settings/usage/recapStory.ts"
+  - "apps/desktop/src/renderer/components/settings/usage/recapLetter.ts"
   - "apps/desktop/src/renderer/assets/recapStoryArt.ts"
+  - "apps/desktop/src/renderer/assets/recapLetterArt.ts"
   - "apps/desktop/src/renderer/assets/recapCharts.ts"
   - "apps/desktop/src/main/usage/recapProviderYears.ts"
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verified: 2026-12-22
+verifiedRevision: 5f2adefd3cc32e54c1f6171e5ca484a73735371b
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -59,7 +61,9 @@ Open **Settings → Usage history**, select a computer or **All devices**, then 
 - **Providers used this year** counts providers that Cindy can identify in the retained usage records for the selected year. Cindy does not infer providers from model names.
 - **Currently connected** uses the connections Cindy can read when you open the recap. The same subscription on several computers counts once. Distinct accounts with one provider count separately. This includes xAI and Google Gemini accounts connected through Antigravity. API keys do not count as subscriptions.
 
-If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images and videos show counts without account identities.
+If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images and videos show counts, a yearly keyword and a short letter for you. They do not read conversations or show account identities.
+
+The closing letter is written from yearly totals only, such as active days, the longest streak and the busiest day. Dates and day counts follow your interface language, and no conversations, files or contacts are read.
 
 ## How can I see how each model’s usage has grown?
 

@@ -218,7 +218,13 @@ export default function RecapStudio({
             first + i + 1 + ' · ' + m.name + ' · ' + m.tokens.toLocaleString(i18n.language) + ' tokens',
         )
         .join(' / ') ?? '');
-  const spoken = [scene.title, scene.value, scene.note, ...(scene.stats?.flat() ?? [])];
+  const spoken = [
+    scene.title,
+    scene.value,
+    scene.note,
+    ...(scene.letter ? [...scene.letter.lines, scene.letter.closing] : []),
+    ...(scene.stats?.flat() ?? []),
+  ];
   if (scene.exact && !spoken.includes(scene.exact)) spoken.push(scene.exact);
 
   const [music, setMusic] = useState(true);

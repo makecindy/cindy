@@ -128,13 +128,13 @@ describe('Usage history device scope', () => {
       fireEvent.click(view.getByText('usageHistory.recap.watch'));
     });
     await openRecap();
-    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    fireEvent.click(await view.findByLabelText('3 · usageHistory.recap.oneDay'));
     expect(view.getByRole('dialog').textContent).toContain('100 tokens');
     fireEvent.click(view.getByRole('button', { name: 'titleBar.close' }));
     state.history = { ...state.history, days: [{ day: '2027-01-03', money, tokens: 555 }] };
     view.rerender(<UsageHistorySection />);
     await openRecap();
-    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    fireEvent.click(await view.findByLabelText('3 · usageHistory.recap.oneDay'));
     expect(view.getByRole('dialog').textContent).toContain('555 tokens');
   });
 
@@ -175,7 +175,7 @@ describe('usage device scope across accounts', () => {
     state.history = history();
     const view = render(<UsageHistorySection />);
     fireEvent.click(view.getByText('usageHistory.recap.watch'));
-    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    fireEvent.click(await view.findByLabelText('3 · usageHistory.recap.oneDay'));
     expect(view.getByRole('dialog').textContent).toContain('100 tokens');
     expect(view.getByText('chat.shareImage.copy')).toBeTruthy();
 

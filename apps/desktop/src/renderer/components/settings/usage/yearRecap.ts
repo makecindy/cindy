@@ -1,4 +1,5 @@
 import type { ConnectionCounts } from '@cindy/maker-shared/recap-connections';
+import type { RecapLetter } from './recapLetter';
 import type { Story, StoryPage } from './recapStory';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 
@@ -193,6 +194,7 @@ export interface RecapScene {
   exact?: string;
   stats?: string[][];
   chapter?: StoryPage;
+  letter?: RecapLetter;
 }
 
 export function sceneDuration(scene: RecapScene) {

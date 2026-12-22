@@ -64,7 +64,8 @@ export function palette(t: number) {
 
 export function chartSpace(chapter: StoryPage | undefined, ms: number) {
   if (!chapter) return 0;
-  const space = (kind: StoryPage['kind']) => (['intro', 'pair', 'end'].includes(kind) ? 0 : 1);
+  const space = (kind: StoryPage['kind']) =>
+    ['intro', 'pair', 'end', 'letter'].includes(kind) ? 0 : 1;
   const target = space(chapter.kind);
   if (ms >= 460 || !chapter.previousKind) return target;
   const from = space(chapter.previousKind);

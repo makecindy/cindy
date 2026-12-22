@@ -3,6 +3,7 @@ import { chartSpace } from './recapPalette';
 import { drawHarness } from './recapHarness';
 import { drawDuet, drawDesk } from './recapDetails';
 import { drawCover, drawPoster } from './recapCovers';
+import { drawLetter } from './recapLetterArt';
 import { columns, rankTimes, widePlotOffset } from '../components/settings/usage/recapGestures';
 import { drawCompetition, drawHeadliners, drawRanking, drawRun } from './recapCharts';
 import type { RecapTheme } from '../components/settings/usage/recapThemes';
@@ -414,6 +415,8 @@ export function drawStory(
     drawDuet(brush, scene.title, words.share, combo, data.total, ms);
   } else if (kind === 'setup' && data.desk) {
     drawDesk(brush, scene.title, words, data.desk, ms);
+  } else if (kind === 'letter' && scene.letter) {
+    drawLetter(brush, scene.letter, ms);
   } else {
     const combo = story?.combo;
     drawPoster(brush, scene, combo ? combo.model + '  ×  ' + combo.engine : '', ms);
