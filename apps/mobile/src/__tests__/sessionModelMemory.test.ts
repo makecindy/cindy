@@ -101,6 +101,18 @@ describe('model settings changed in an existing task', () => {
     expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBe('medium');
   });
 
+  it('wait for one echo per reset sent to the computer', () => {
+    const task = makeSessionModelMemory('mac', vi.fn());
+    const model = { sessionId: 'task', agent: 'codex', providerId: 'openai', model: 'gpt-6' };
+    task.clearEffort('codex', 'openai', 'gpt-6', 'medium');
+    task.clearEffort('codex', 'openai', 'gpt-6', 'medium');
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBeUndefined();
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBe('medium');
+  });
+
   it('stop expecting the echo of a reset after a few seconds', () => {
     vi.useFakeTimers();
     try {
