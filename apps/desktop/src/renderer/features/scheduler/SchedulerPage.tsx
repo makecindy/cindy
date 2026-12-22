@@ -237,7 +237,7 @@ export function SchedulerPage() {
 
   const closeForm = useCallback(() => {
     formHydrateSeqRef.current += 1;
-    setFormState(CLOSED_FORM_STATE);
+    setFormState((prev) => ({ ...prev, open: false }));
   }, []);
 
   const {
@@ -673,6 +673,7 @@ export function SchedulerPage() {
           formState.editingItem.deviceId,
           formState.editingItem.schedule.id,
           input,
+          formState.editingItem.schedule,
         );
         toast.success(t('scheduler.toast.updated'));
         void refreshDevice(formState.editingItem.deviceId);

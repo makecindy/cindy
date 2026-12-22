@@ -137,6 +137,7 @@ type PreparedDispatch =
   | { kind: 'timed'; plannedFireAt?: number; scheduledIntervalMs?: number; sleepCatchUpPlannedAt?: number }
   | {
       kind: 'requested';
+      persistedLastFiredAt?: number;
       options?: RunNowOptions;
       recovery?: ScheduleRun;
       runner: ScheduleRunner;
@@ -1521,6 +1522,7 @@ export class Scheduler extends EventEmitter {
       type: 'fired',
       scheduleId: schedule.id,
       runId,
+      ...(!timed && dispatch.persistedLastFiredAt !== undefined ? { lastFiredAt: dispatch.persistedLastFiredAt } : {}),
       ...(schedule.silentWhenIdle ? { silent: true } : {}),
     });
 
@@ -1734,6 +1736,8 @@ export class Scheduler extends EventEmitter {
         type: 'deferred',
         scheduleId: schedule.id,
         runId,
+        ...(!timed && updated && updated.lastFiredAt === schedule.lastFiredAt
+          ? { revertedFire: { firedAt, lastFiredAt: updated.lastFiredAt } } : {}),
         ...(deferReason ? { deferReason } : {}),
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
@@ -2309,6 +2313,7 @@ export class Scheduler extends EventEmitter {
     if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
     return await this.executePreparedDispatch(schedule, runId, firedAt, {
       kind: 'requested', options, recovery, runner,
+      persistedLastFiredAt: firedSnapshot?.lastFiredAt,
       onTurnAccepted: () => { continuationAccepted = true; },
       isTurnAccepted: () => continuationAccepted,
       expectedScheduleRevision, expectedUpdatedAt, hadInMemoryBackoffAtStart, persistentResetGenAtStart,

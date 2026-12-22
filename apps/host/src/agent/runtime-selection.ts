@@ -163,12 +163,16 @@ import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../de
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
   runModelGroupBeforeSend,
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
 import { explicitPorts } from './explicit-ports.ts';
 
 interface HostPendingSwitchOptions {
@@ -242,7 +246,7 @@ export interface HostRuntimeSelectionDeps {
   modelGroups?: {
     projectBinding(
       sessionId: string,
-      target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
+      target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; sdkSessionId?: string | null },
     ): ModelGroupSessionBindingView | null;
     readAutoSwitchMode?(sessionId: string): Promise<'enabled' | 'disabled' | null>;
     readFallbackCandidate: NonNullable<Parameters<typeof createSessionRuntimeFallback<Session>>[0]['readModelGroupFallbackCandidate']>;
@@ -974,6 +978,17 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     agentSwitchDeps,
     performSessionAgentSwitch,
     releaseProviderGroup: undefined,
+    onCandidateFailed: (failed, error) => {
+      const cooldown = modelGroupFailureCooldown(error);
+      if (!cooldown) return;
+      recordRouteSourceFailure(activeOwnerScopeKey(), {
+        agentKind: makerToDbEngineKind(failed.agentKind),
+        providerId: failed.providerId,
+        model: failed.model,
+        agentDeviceId: failed.agentDeviceId,
+        accountId: failed.accountId,
+      }, cooldown.kind, { ...(cooldown.providerWide ? { providerWide: true } : {}) });
+    },
     runtimeSelectionRequiresModelWindowConfirmation: result =>
       result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
     log: deps.log,
@@ -1275,6 +1290,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           });
         },
         describeCause: (cause, detail) => modelGroups.describeTurnSwitchCause(cause, detail),
+        onSwitchCandidateFailed: (target, error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          const cooldown = modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message });
+          if (!cooldown) return;
+          recordRouteSourceFailure(activeOwnerScopeKey(), target, cooldown.kind, {
+            ...(cooldown.providerWide ? { providerWide: true } : {}),
+          });
+        },
         commitRoutePick: (decisionId) => modelGroups.commitTurnRoutePick(decisionId),
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
       },

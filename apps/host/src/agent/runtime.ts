@@ -904,6 +904,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         toolLifecycleControl: options.toolLifecycleControl,
         nativeRecoveryObserver: undefined,
         getGhostRosterPrompt: options.getGhostRosterPrompt,
+        getGhostRosterSnapshot: undefined,
         makerMemory: options.makerMemory,
         formatPiStartupCloudFileHint: (file) => t('logic.errors.piStartupCloudFile').replace('{{path}}', () => file),
         getPiExtensionUiStrings: () => ({

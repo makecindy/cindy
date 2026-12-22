@@ -784,6 +784,12 @@ import {
   refreshWindowsAppBadge,
 } from './appBadgeService';
 import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
+import {
+  configureSessionNotificationPreviewHostReader,
+  type HostNotificationBotSnapshot,
+  type HostNotificationMessageSnapshot,
+  type HostNotificationSessionSnapshot,
+} from './localDb/sessionNotificationPreview.js';
 import { initWecomGroupNotificationIpc } from './wecomGroupNotification';
 import { getAgentIslandService, initAgentIslandService } from './agent-island/service.js';
 import { startAgentIslandQuota } from './agent-island/quota.js';
@@ -1633,6 +1639,7 @@ import {
   getGhostLastAutonomousActivityAt,
   getGhostLastUpgradeActivityAt,
   pluginLiveScreenViews,
+  listPluginFileOpeners,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
   resolveWindowGhostInstallConsent,
@@ -1979,6 +1986,20 @@ function installHostClientMode(): boolean {
   const imControl = createClientImControl(hostClient, readImOwner);
   configureClientImControl(imControl);
   configureClientImBindingReader(createClientImBindingReader(hostClient, readImOwner));
+  configureSessionNotificationPreviewHostReader({
+    async readSession(sessionId) {
+      const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
+      return result && typeof result === 'object' ? result as HostNotificationSessionSnapshot : null;
+    },
+    async listBots() {
+      const result = await hostClient.request('/api/bots/list', {}, AbortSignal.timeout(2_000));
+      return Array.isArray(result) ? result as HostNotificationBotSnapshot[] : [];
+    },
+    async listMessages(sessionId, limit) {
+      const result = await hostClient.request('/api/messages/list', { sessionId, limit }, AbortSignal.timeout(2_000));
+      return Array.isArray(result) ? result as HostNotificationMessageSnapshot[] : [];
+    },
+  });
   const notifyImStatus = createClientImStatusRelay(imControl, readImOwner, (channel, snapshot) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
@@ -9745,6 +9766,36 @@ const registerIpcHandlers = () => {
       return result;
     },
   );
+
+  async function resolvePluginMenuTarget(input: unknown) {
+    const generation = getActiveAppSession().generation;
+    const isCurrent = () =>
+      !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
+    const raw = requireString(input, 'filePath');
+    if (!isCurrent() || raw.startsWith('cindy-media://')) return null;
+    const filePath = resolveShellOpenPathTarget(raw);
+    if (!filePath || isCindyPackageFilePath(filePath) || !isPathAllowed(filePath)) return null;
+    const target = await resolveLocalOriginalForPluginOpen(
+      raw, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
+    );
+    if (!target || isCindyPackageFilePath(target) || !isCurrent()) return null;
+    return { target, isCurrent };
+  }
+
+  ipcMain.handle('shell:list-file-openers', async (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const file = await resolvePluginMenuTarget(input);
+    return file?.isCurrent() ? listPluginFileOpeners(file.target) : [];
+  });
+
+  ipcMain.handle('shell:open-with-plugin', async (event, input: unknown, selection: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const instanceId = requireString(selection, 'instanceId');
+    const file = await resolvePluginMenuTarget(input);
+    if (!file?.isCurrent()) return false;
+    const result = await openFileWithPluginFileOpener(file.target, file.isCurrent, instanceId);
+    return result.handled && file.isCurrent();
+  });
 
   ipcMain.handle(
     'shell:open-path',

@@ -199,10 +199,38 @@ export function useRemoteGroupAssistantSessionSync(): void {
     const generations = new Map<string, number>();
     const refreshes = new Map<string, ReturnType<typeof createCoalescedRefresh<void>>>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const cooldownWakeTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; until: number }>();
     const refreshedAtPeerEpoch = new Map<string, number>();
     let previousRevoked: ReadonlySet<string> = new Set();
     const current = () => !disposed && owner === nextOwner && isDataOwnerGenerationCurrent(dataOwner);
     const isRevoked = (deviceId: string) => revokedDevicesStore.getSnapshot().has(deviceId);
+
+    const clearCooldownWake = (deviceId: string) => {
+      const wake = cooldownWakeTimers.get(deviceId);
+      if (wake !== undefined) {
+        clearTimeout(wake.timer);
+        cooldownWakeTimers.delete(deviceId);
+      }
+    };
+
+    const clearAllCooldownWakes = () => {
+      for (const wake of cooldownWakeTimers.values()) clearTimeout(wake.timer);
+      cooldownWakeTimers.clear();
+    };
+
+    const scheduleCooldownWake = (deviceId: string, remainingMs: number, now: number) => {
+      const targetUntil = now + remainingMs;
+      const existing = cooldownWakeTimers.get(deviceId);
+      if (existing && existing.until === targetUntil) return;
+      if (existing) clearTimeout(existing.timer);
+      const timer = setTimeout(() => {
+        cooldownWakeTimers.delete(deviceId);
+        if (!current() || !relayAvailable || !eligibleHosts.get(deviceId)?.online || isRevoked(deviceId)) return;
+        if (timers.has(deviceId)) return;
+        void refresh(deviceId);
+      }, Math.max(1, Math.ceil(remainingMs)));
+      cooldownWakeTimers.set(deviceId, { timer, until: targetUntil });
+    };
 
     const cancelHost = (deviceId: string) => {
       const pending = timers.get(deviceId);
@@ -210,6 +238,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
         clearTimeout(pending);
         timers.delete(deviceId);
       }
+      clearCooldownWake(deviceId);
       refreshes.delete(deviceId);
       refreshedAtPeerEpoch.delete(deviceId);
       generations.set(deviceId, (generations.get(deviceId) ?? 0) + 1);
@@ -218,6 +247,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
     const cancelAllHosts = () => {
       timers.forEach(clearTimeout);
       timers.clear();
+      clearAllCooldownWakes();
       refreshes.clear();
       refreshedAtPeerEpoch.clear();
       for (const id of eligibleHosts.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
@@ -227,16 +257,21 @@ export function useRemoteGroupAssistantSessionSync(): void {
       const host = eligibleHosts.get(deviceId);
       if (!host?.online || !relayAvailable || !current() || isRevoked(deviceId)) return;
       const prePeerEpoch = getRemoteResourcePeerEpoch(deviceId);
-      if (
-        remoteResourceCollectionCooldown.active({
+      const preNow = Date.now();
+      const preRemainingMs = remoteResourceCollectionCooldown.remainingMs(
+        {
           ownerScope,
           deviceId,
           collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
           epoch: prePeerEpoch,
-        })
-      ) {
+        },
+        preNow,
+      );
+      if (preRemainingMs > 0) {
+        scheduleCooldownWake(deviceId, preRemainingMs, preNow);
         return;
       }
+      clearCooldownWake(deviceId);
       refreshedAtPeerEpoch.set(deviceId, prePeerEpoch);
       const existing = refreshes.get(deviceId);
       const schedule = typeof existing === 'function' ? existing : createCoalescedRefresh<void>();
@@ -260,7 +295,13 @@ export function useRemoteGroupAssistantSessionSync(): void {
           collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
           epoch: callEpoch,
         };
-        if (remoteResourceCollectionCooldown.active(cooldownScope)) return;
+        const callNow = Date.now();
+        const remainingMs = remoteResourceCollectionCooldown.remainingMs(cooldownScope, callNow);
+        if (remainingMs > 0) {
+          scheduleCooldownWake(deviceId, remainingMs, callNow);
+          return;
+        }
+        clearCooldownWake(deviceId);
         refreshedAtPeerEpoch.set(deviceId, callEpoch);
         const cooldownSince = remoteResourceCollectionCooldown.begin();
         try {
@@ -313,11 +354,13 @@ export function useRemoteGroupAssistantSessionSync(): void {
       if (!nextDevices) {
         cancelAllHosts();
         eligibleHosts.clear();
+        for (const deviceId of nextRevoked) {
+          if (!previousRevoked.has(deviceId)) invalidateRemoteResourcePeer(deviceId);
+        }
         let pruned = false;
         for (const knownDeviceId of [...byDevice.keys()]) {
           if (nextRevoked.has(knownDeviceId)) {
             byDevice.delete(knownDeviceId);
-            invalidateRemoteResourcePeer(knownDeviceId);
             pruned = true;
           }
         }
@@ -326,48 +369,64 @@ export function useRemoteGroupAssistantSessionSync(): void {
         return;
       }
       selfDeviceId = nextDevices.find((device) => device.isSelf)?.deviceId ?? null;
+      const nextDevicesById = new Map<string, DeviceLinkDeviceView>();
       const nextEligible = new Map<string, DeviceLinkDeviceView>();
       for (const device of nextDevices) {
+        nextDevicesById.set(device.deviceId, device);
         if (!device.isSelf && device.controlEnabled && device.remoteControlEnabled && !nextRevoked.has(device.deviceId)) {
           nextEligible.set(device.deviceId, device);
+        }
+      }
+
+      const newlyRevoked = new Set<string>();
+      for (const deviceId of nextRevoked) {
+        if (!previousRevoked.has(deviceId)) {
+          newlyRevoked.add(deviceId);
+          invalidateRemoteResourcePeer(deviceId);
         }
       }
 
       for (const deviceId of [...eligibleHosts.keys()]) {
         if (!nextEligible.has(deviceId)) {
           cancelHost(deviceId);
-          invalidateRemoteResourcePeer(deviceId);
+          const nextDevice = nextDevicesById.get(deviceId);
+          const isTransientOffline =
+            !!nextDevice
+            && !nextDevice.isSelf
+            && nextDevice.controlEnabled
+            && !nextRevoked.has(deviceId)
+            && !nextDevice.online;
+          if (!isTransientOffline && !newlyRevoked.has(deviceId)) {
+            invalidateRemoteResourcePeer(deviceId);
+          }
           eligibleHosts.delete(deviceId);
         }
       }
 
       const toRefresh: string[] = [];
       for (const [deviceId, device] of nextEligible) {
-        const appVersion = normalizeRemotePeerAppVersion(device.appVersion);
+        const rawAppVersion = normalizeRemotePeerAppVersion(device.appVersion);
         const prev = eligibleHosts.get(deviceId);
+        const appVersion = rawAppVersion || prev?.appVersion || '';
         eligibleHosts.set(deviceId, { online: device.online, appVersion });
         if (!device.online) {
-          if (prev?.online) {
-            cancelHost(deviceId);
-            invalidateRemoteResourcePeer(deviceId);
-          }
+          if (prev?.online) cancelHost(deviceId);
           continue;
         }
         const unrevoked = previousRevoked.has(deviceId) && !nextRevoked.has(deviceId);
         if (!prev) {
           if (unrevoked) invalidateRemoteResourcePeer(deviceId);
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           toRefresh.push(deviceId);
           continue;
         }
         if (!prev.online) {
-          invalidateRemoteResourcePeer(deviceId);
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           toRefresh.push(deviceId);
           continue;
         }
-        if (prev.appVersion !== appVersion) {
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+        if (rawAppVersion && prev.appVersion !== rawAppVersion) {
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           if (refreshedAtPeerEpoch.get(deviceId) !== getRemoteResourcePeerEpoch(deviceId)) {
             toRefresh.push(deviceId);
           }
@@ -404,6 +463,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
       const changed = parseRemoteResourceChangedPayload(push.payload);
       if (changed && changed.collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) return;
       if (changed?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID) {
+        clearCooldownWake(push.deviceId);
         remoteResourceCollectionCooldown.clearScope({
           ownerScope,
           deviceId: push.deviceId,
@@ -446,7 +506,9 @@ export function useRemoteGroupAssistantSessionSync(): void {
         if (eligibleHosts.get(deviceId)?.online) void refresh(deviceId);
       },
       onOwnershipResume: () => {
-        if (!current() || !relayAvailable) return;
+        if (!current()) return;
+        clearAllCooldownWakes();
+        if (!relayAvailable) return;
         for (const [deviceId, host] of eligibleHosts) {
           if (host.online) void refresh(deviceId);
         }
@@ -470,6 +532,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
       offPush();
       offPeerEvents();
       timers.forEach(clearTimeout);
+      clearAllCooldownWakes();
     };
   }, [nextOwner, dataOwner]);
 

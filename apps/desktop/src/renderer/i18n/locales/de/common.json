@@ -1433,6 +1433,7 @@
     "fit": "An Fenster anpassen",
     "display": "Anzeige",
     "displayNumber": "Bildschirm {{number}}",
+    "displayNamed": "Bildschirm {{number}} ({{name}})",
     "followWindow": "Aktivem Fenster folgen",
     "moveWindowHere": "Aktives Fenster hierher verschieben",
     "windowOnDisplay": "Fenster auf {{display}} · Wechseln",
@@ -1539,7 +1540,22 @@
       "fixedHint": "Die Fenstergröße ändert nur den Zoom. Beim Trennen wird die ursprüngliche Auflösung wiederhergestellt.",
       "applyResolution": "Auflösung anwenden",
       "windowResolutionHint": "Die Auflösung und das Seitenverhältnis des entfernten Bildschirms folgen der Fenstergröße. Beim Trennen wird die ursprüngliche Auflösung wiederhergestellt.",
-      "resolutionHint": "Auflösungsänderungen wirken sich auf den tatsächlichen entfernten Monitor aus."
+      "resolutionHint": "Auflösungsänderungen wirken sich auf den tatsächlichen entfernten Monitor aus.",
+      "displayWindowOpen": "Geöffnet",
+      "openInNewWindow": "Neues Fenster",
+      "openAllDisplays": "Alle Anzeigen öffnen",
+      "openDisplayFailed": "Anzeigefenster konnte nicht geöffnet werden",
+      "audioInOtherWindow": "Der Ton wird in einem anderen Fenster für diesen Computer wiedergegeben",
+      "detachDisplayWindow": "{{display}} in neuem Fenster lösen",
+      "mergeAllDisplays": "Alle in diesem Fenster zusammenführen",
+      "mergeIntoWindow": "Einfügen",
+      "dragToDetachHint": "Loslassen, um {{display}} im neuen Fenster zu öffnen",
+      "confirmDisconnectAllHint": "Alle getrennten Bildschirmfenster werden geschlossen und die Remotedesktop-Verbindung wird beendet. Apps auf dem Computer laufen weiter.",
+      "returnToMainWindow": "Zurück ins Hauptfenster",
+      "detachToNewWindow": "In neuem Fenster lösen",
+      "dropToMergeSlot": "Zum Zusammenführen loslassen",
+      "dragToMergeHint": "Loslassen, um {{display}} ins Zielfenster zu holen",
+      "dragChildToMergeHint": "{{display}} auf eine andere Tab-Leiste ziehen zum Zusammenführen"
     },
     "settingUnsupported": "Dieser Computer unterstützt diese Einstellung noch nicht",
     "privacyScreen": "Sichtschutz während der Verbindung",
@@ -3626,6 +3642,9 @@
         "confirmCleanupNoSize": "Bereinigen",
         "cleanupProtectionUnavailable": "Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Versuche die Bereinigung später erneut.",
         "cleanupInterrupted": "Bereinigung gestoppt. Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Freigegeben: {{size}}. Übersprungen: {{skipped}}. Versuche es später erneut.",
+        "cleanupTmpDone": "Entfernte temporäre Dateien: {{removed}}.",
+        "cleanupTmpIncomplete": "Temporäre Dateien entfernt: {{removed}}. Nicht entfernt: {{skipped}}. Versuche es später erneut.",
+        "cleanupPartial": "{{size}} freigegeben. Nicht bereinigte Elemente: {{skipped}}. Versuche es später erneut.",
         "cleanupDoneToast": "{{size}} freigegeben",
         "cleanupFailed": "Bereinigung fehlgeschlagen",
         "cleanupResult": "Bereinigung abgeschlossen, {{size}} freigegeben; {{skipped}} Elemente wurden sicher übersprungen, da sich ihr Status geändert hat",
@@ -8034,7 +8053,7 @@
             "requireMention": "@Erwähnung in Gruppenchats erforderlich",
             "requireMentionHint": "Wenn diese Option aktiviert ist, antwortet Cindy in Gruppen nur auf Nachrichten mit einer @Erwähnung von Cindy. Das gilt auch für Nachrichten in Threads und direkte Antworten auf Cindy. Privatchats bleiben unverändert.",
             "alwaysUseThread": "Immer im Thread antworten",
-            "alwaysUseThreadHint": "Wenn aktiviert, nutzt Cindy für jede Antwort einen Thread. Wenn deaktiviert, antwortet Cindy dort, wo die Nachricht gesendet wurde, ohne einen neuen Thread zu starten.",
+            "alwaysUseThreadHint": "Wenn aktiviert, nutzt Cindy für jede Antwort einen Thread. Wenn deaktiviert, antwortet Cindy standardmäßig dort, wo die Nachricht gesendet wurde, ohne einen Thread zu erzwingen.",
             "overrides": "Thread-Antworten je Gruppe",
             "overrideCount_one": "{{count}} Gruppe angepasst",
             "overrideCount_other": "{{count}} Gruppen angepasst",
@@ -15609,6 +15628,7 @@
       "generate": "Freund erstellen",
       "modelRequired": "Wähle oben ein verfügbares Modell, um fortzufahren.",
       "remoteDefaultModelRequired": "Lege auf {{device}} ein verfügbares Standardmodell für Freunde fest und versuche es erneut.",
+      "remoteModelSyncRequired": "Die Modelleinstellungen auf {{device}} sind noch nicht synchronisiert. Verbinde die Desktop-App und versuche es nach der Synchronisierung erneut.",
       "remoteCreateUnconfirmed": "Die Erstellung auf {{device}} ist unbestätigt. Versuche es erneut, um denselben Freund zu öffnen.",
       "modelFollowsDefault": "Verwendet das Standardmodell für Freunde.",
       "modelForThisBot": "Diese Auswahl gilt nur für diesen Freund.",
@@ -19601,6 +19621,7 @@
       "revealImage": "Bild im Ordner anzeigen",
       "revealImageSidebar": "Im Dateibrowser anzeigen",
       "openInBrowser": "Im Browser öffnen",
+      "openWithPlugin": "Mit {{name}} öffnen",
       "openWithApp": "Mit Standard-App öffnen",
       "openWithAppFailed": "Öffnen fehlgeschlagen",
       "saveAs": "Speichern unter…",
@@ -29262,7 +29283,8 @@
       "markDone": "Als erledigt markieren",
       "markOpen": "Als offen markieren",
       "openTask": "Aufgabe öffnen",
-      "recalled": "Der Absender hat diese Nachricht zurückgezogen."
+      "recalled": "Der Absender hat diese Nachricht zurückgezogen.",
+      "handleHere": "Auf diesem Computer bearbeiten"
     },
     "note": {
       "person": "Cindy bearbeitet sie in der Aufgabe für {{name}}.",
@@ -29287,7 +29309,7 @@
       "minutes": "{{n}} Min.",
       "cap": "Automatik-Limit pro Person",
       "capValue": "{{n}} pro Stunde",
-      "hint": "Nur dieser Computer bearbeitet Nachrichten, und das ändert sich nur, wenn du wechselst. Was bei Eingang passiert, kannst du pro Person festlegen."
+      "hint": "Antworten kehren automatisch zu dem Computer und der Aufgabe zurück, die die Nachricht gesendet haben."
     },
     "mode": {
       "person": "Eine Aufgabe pro Person",
@@ -29333,6 +29355,7 @@
       "request": "Anfrage senden",
       "requested": "Anfrage gesendet. Wartet auf Annahme",
       "already": "Ihr könnt euch bereits Nachrichten senden",
+      "incoming": "Die Person hat eine Anfrage gesendet. Nimm sie unter Nachrichten an.",
       "self": "Das ist dein eigener Kartencode",
       "notFound": "Niemand hat diesen Kartencode",
       "hint": "Sende diesen Code an jemanden. Nach der Anfrage nimmst du sie in Nachrichten an."
