@@ -200,7 +200,7 @@ export function createHostPullRequestReader(deps: {
   };
   function transportFetch(token: string): typeof fetch {
     return async (input, init) => {
-      const url = new URL(typeof input === 'string' || input instanceof URL ? input.href : input.url);
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       if (url.origin !== 'https://api.github.com') throw new Error('INVALID_GITHUB_ORIGIN');
       const signal = init?.signal ?? undefined;
       const data = await transport.read(transportScope(token), token, url.pathname + url.search, {
