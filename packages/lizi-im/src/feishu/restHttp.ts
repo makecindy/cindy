@@ -25,7 +25,7 @@ function safeCode(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
 }
 
-type FeishuFailureBody = { code?: unknown; error?: { permission_violations?: unknown } };
+type FeishuFailureBody = { code?: unknown; data?: { message_id?: unknown }; error?: { permission_violations?: unknown } };
 
 export function missingFeishuPermissions(body?: FeishuFailureBody): string[] {
   const violations = body?.error?.permission_violations;
@@ -44,6 +44,7 @@ function safeFailureBody(body?: FeishuFailureBody) {
   return {
     code: safeCode(body?.code),
     msg: platformFailure,
+    ...(body?.data?.message_id ? { hasMessageId: true } : {}),
     ...(permissions.length > 0 && {
       error: { permission_violations: permissions.map(subject => ({ subject })) },
     }),

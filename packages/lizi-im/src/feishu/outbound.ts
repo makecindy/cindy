@@ -669,6 +669,17 @@ class RejectedMessagePost extends Error {
   constructor(readonly code: number, message = '[feishu/outbound] message rejected: ' + code) { super(message); }
 }
 
+export function isDefiniteCreateRejection(error: unknown): boolean {
+  const definitive = (code: unknown) => typeof code === 'number' && Number.isSafeInteger(code) && code > 0;
+  if (error instanceof RejectedMessagePost) return definitive(error.code);
+  const response = (error as {
+    response?: { status?: unknown; data?: { code?: unknown; hasMessageId?: boolean; data?: { message_id?: unknown } } };
+  } | null)?.response;
+  if (!response || response.data?.hasMessageId || response.data?.data?.message_id) return false;
+  return (response.status === 400 && definitive(response.data?.code)) ||
+    (response.status === 401 && response.data?.code === 99991663);
+}
+
 function rejectedMessagePost(err: unknown): RejectedMessagePost | undefined {
   const code = thrownBusinessCode(err);
   const data = err as { data?: { message_id?: string }; response?: { data?: { data?: { message_id?: string } } } } | null;
@@ -836,6 +847,7 @@ async function createMessage(
     data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
   }));
   if (res.code && res.code !== 0) {
+    if ('hasMessageId' in res && res.hasMessageId) throw new Error('FEISHU_CREATE_UNCONFIRMED');
     if (!res.data?.message_id) throw new RejectedMessagePost(res.code, '[feishu/outbound] create: no message_id in response');
     throw new UnverifiedMessageReceipt(res.data.message_id);
   }

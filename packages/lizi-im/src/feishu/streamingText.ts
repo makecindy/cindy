@@ -3,6 +3,7 @@ import { firstAllowed } from './ownerGuard.js';
 import { withFeishuReplyAuthorization } from './restHttp.js';
 import {
   sendCardRaw,
+  isDefiniteCreateRejection,
   patchCardRaw,
   uploadImage,
   sendFile,
@@ -688,8 +689,14 @@ export async function start(
     return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
   const deps = personalDeps(openId, target, false);
-  const messageId = await deps.createCard(buildMarkdownCardV2(initial));
-  return new FeishuStreamingTextHandle(deps, messageId, initial);
+  const guardedDirect = target?.verifyDirectReply && !target.threadTs && !decodeLaneUserId(openId) && openId === firstAllowed();
+  try {
+    const messageId = await deps.createCard(buildMarkdownCardV2(initial));
+    return new FeishuStreamingTextHandle(deps, messageId, initial);
+  } catch (error) {
+    if (!guardedDirect || !deps.isCurrent() || !isDefiniteCreateRejection(error)) throw error;
+    return new FeishuStreamingTextHandle({ ...deps, resultOnly: true }, null, '');
+  }
 }
 
 export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCarrier {
