@@ -34,24 +34,30 @@ test('the Host assembly reads the saved pool, placement, persisted and in-memory
   const ids = await fixture(t);
   const signedOut = new Set<string>([ids[1]!]);
   let reads = 0;
+  let dryRuns = 0;
+  const summary = { version: 1 as const, accounts: 1, running: 0, totalRunning: 0, full: false, urgency: null, fiveHourTight: false, headroom: null };
   const sources = hostProviderGroupPoolSources({
     facts: async (provider, accountId) => ++reads && signedOut.has(accountId) ? { authenticated: false }
       : { authenticated: true, accountKey: accountId, usage: poolParityUsage(provider, { id: accountId }, Date.now()), models: ['gpt-6'] },
     legacyCanRun: () => true,
+    allocator: () => ({ readSubscriptionPoolScheduling: async () => { dryRuns++; return summary; } }),
     memoryCooling: (_provider, accountId) => accountId === ids[0] ? { 'model:model-b': Date.now() + 60_000 } : undefined,
   });
   assert.equal(await sources.readSubscriptionPoolModelAvailability('openai', 'gpt-6'), true);
   assert.equal(await sources.readSubscriptionPoolModelAvailability('openai', 'model-b'), false);
   assert.equal(await sources.readSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-5'), null);
-  assert.equal(await sources.readSubscriptionPoolScheduling('openai', 'gpt-6'), null);
+  assert.deepEqual(await sources.readSubscriptionPoolScheduling('openai', 'gpt-6'), summary);
   await writeSubscriptionAccountCooling({ openai: { [ids[0]!]: { '': Date.now() + 60_000 } } });
   assert.equal(await sources.readSubscriptionPoolModelAvailability('openai', 'gpt-6'), false);
   const release = beginAppSessionBoundary();
   assert.equal(await sources.readSubscriptionPoolModelAvailability('openai', 'gpt-6'), null);
+  assert.equal(await sources.readSubscriptionPoolScheduling('openai', 'gpt-6'), null);
   release();
   commitVolatileAppSession('signed-out', null, true);
   const before = reads;
+  const dryRunsBefore = dryRuns;
   assert.equal(await sources.readSubscriptionPoolModelAvailability('openai', 'gpt-6'), null);
   assert.equal(await sources.readSubscriptionPoolScheduling('openai', 'gpt-6'), null);
   assert.equal(reads, before);
+  assert.equal(dryRuns, dryRunsBefore);
 });

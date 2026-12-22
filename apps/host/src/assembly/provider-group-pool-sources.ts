@@ -1,4 +1,4 @@
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import type { ProviderGroupCooling } from '../../../desktop/src/main/provider-group/cooling.js';
 import { readSubscriptionAccountCooling } from '../../../desktop/src/main/provider-group/coolingStore.js';
@@ -15,7 +15,7 @@ export interface HostPoolSchedulingDeps extends Pick<HostPoolSchedulingPorts, 'f
 export function hostProviderGroupPoolSources(deps: HostPoolSchedulingDeps): HostPoolSchedulingSources {
   return createHostPoolSchedulingSources({
     ...deps,
-    owner: () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey(),
+    owner: () => isAppSessionBoundaryPending() || getActiveAppSession().mode === 'signed-out' ? null : activeOwnerScopeKey(),
     resolve: providerId => {
       const ref = resolveSubscriptionPoolProvider(providerId);
       return ref ? { kind: ref.kind, providerId: ref.providerId } : null;
