@@ -345,7 +345,14 @@ export function SelectionQuoteButton({
           setOpeningSideChat(true);
           try {
             if (await onAskInSideChat(anchor.text.slice(0, QUOTE_MAX_CHARS))) {
-              window.getSelection()?.removeAllRanges();
+              const sel = window.getSelection();
+              const container = containerRef.current;
+              if (sel && sel.rangeCount > 0 && container) {
+                const range = sel.getRangeAt(0);
+                if (container.contains(range.startContainer) && container.contains(range.endContainer)) {
+                  sel.removeAllRanges();
+                }
+              }
               setAnchor(null);
             }
           } finally { setOpeningSideChat(false); }

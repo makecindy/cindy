@@ -148,6 +148,7 @@ import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import type { PluginPageBinding } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
 import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
@@ -802,6 +803,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     log,
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
+  let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
   const agentRequests = createHostPluginAgentRequests({
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
@@ -833,6 +835,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    pageViews: () => (current() ? pageViews : undefined),
     hostRequests: {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
       machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
@@ -2233,6 +2236,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       assertCurrent();
       pipeQueries.bindTaskQueue(ports);
       taskExecution = ports;
+    },
+    bindPluginPageViews(resolve: (pluginId: string, viewId: string) => PluginPageBinding) {
+      assertCurrent();
+      pageViews = resolve;
+      return () => { if (pageViews === resolve) pageViews = undefined; };
     },
     manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
