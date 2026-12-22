@@ -99,7 +99,7 @@ function boundedText(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.slice(0, MAX_TEXT) : undefined;
 }
 
-function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
+export function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
   if (!Array.isArray(raw)) return [];
   const models: CachedPluginEngineModel[] = [];
   for (const item of raw.slice(0, GHOST_HARNESS_MODELS_MAX)) {

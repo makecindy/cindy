@@ -414,6 +414,57 @@ describe('plugin engine account pool', () => {
     expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
   });
 
+  it.each(['before', 'after'])('keeps a cold default lease report %s initial account confirmation', async order => {
+    vi.useFakeTimers();
+    try {
+      let confirm!: (status: { state: 'signed-in'; identity: { email: string } }) => void;
+      vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(
+        () => new Promise(resolve => { confirm = resolve; }),
+      );
+      const acquiring = acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: 'default' });
+      await vi.advanceTimersByTimeAsync(2_100);
+      const lease = await acquiring;
+      const read = () => readPluginEnginePoolModels(PROVIDER).map(model => model.id);
+      const report = () => lease!.observeModels([{ id: 'cold' }]);
+      if (order === 'before') {
+        lease!.observeModels([{ id: 'superseded' }]);
+        report();
+        expect(read()).toEqual([]);
+      }
+      confirm({ state: 'signed-in', identity: { email: 'first@example.com' } });
+      await vi.advanceTimersByTimeAsync(0);
+      if (order === 'after') report();
+      expect(read()).toEqual(['cold']);
+      lease!.observeModels([]);
+      expect(read()).toEqual([]);
+      const refresh = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: 'default' });
+      await refresh();
+      h.status.set('default', { state: 'signed-in', identity: { email: 'first@example.com' } });
+      await refresh();
+      report();
+      expect(read()).toEqual([]);
+      lease!.release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['signed-out', 'verification'])('discards an unconfirmed catalog on %s before the next login', async boundary => {
+    h.status.delete('default');
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: 'default' });
+    const refresh = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: 'default' });
+    lease!.observeModels([{ id: 'unconfirmed' }]);
+    h.status.set('default', boundary === 'signed-out' ? { state: 'signed-out' }
+      : { state: 'signed-in', verification: { url: 'https://example.com/check' } });
+    await refresh();
+    h.status.set('default', { state: 'signed-in' });
+    await refresh();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+    lease!.observeModels([{ id: 'late' }]);
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+    lease!.release();
+  });
+
   it('retains the old single-profile catalog until the first replacement, including an empty report', async () => {
     const { rememberPluginHarnessModels } = await import('../../maker-host/pluginEngineModelCache.js');
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: [pool.accounts[0]!] }));
