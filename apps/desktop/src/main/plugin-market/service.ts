@@ -1298,10 +1298,11 @@ export class PluginMarketService {
     await this.idleUpgradeCoordinator?.tick();
   }
 
-  settleManualMarketInstall(pluginId: string, deferred: boolean): void {
+  settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string): void {
     if (!deferred) {
       this.clearDeferredManualUpgradeForPlugin(pluginId);
       this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
+      if (runtimeId) this.clearUninstalledPluginAttention(runtimeId);
     }
     this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
   }
@@ -1432,6 +1433,7 @@ export class PluginMarketService {
       try {
         assertCurrent();
         await entry.commit(assertCurrent);
+        this.clearUninstalledPluginAttention(entry.runtimeId);
         if (this.removeDeferredManualUpgrade(entry)) {
           this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === entry.pluginId);
           this.consentHoldsChangedListener?.();
@@ -3192,7 +3194,7 @@ export class PluginMarketService {
     requireDesktopEffects(this.ports);
     if (!context.onProgress) {
       const result = await this.installReviewed(pluginId, options, context);
-      this.settleManualMarketInstall(pluginId, Boolean(result.deferred));
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost));
       return result;
     }
     const progress = createPluginInstallProgress(pluginId, context.onProgress);
@@ -3203,7 +3205,7 @@ export class PluginMarketService {
         { ...context, consent: { ...context.consent, prompt: progress.consentPrompt(context.consent.prompt) } },
         progress,
       );
-      this.settleManualMarketInstall(pluginId, Boolean(result.deferred));
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred), installedGhostStoragePart(result.ghost));
       progress.settle('completed');
       return result;
     } catch (error) {

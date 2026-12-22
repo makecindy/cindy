@@ -690,8 +690,8 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     removal?.notifyPluginEngineIdle(runtimeId);
   }
 
-  function settleManualMarketInstall(pluginId: string, deferred: boolean): void {
-    removal?.settleManualMarketInstall(pluginId, deferred);
+  function settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string): void {
+    removal?.settleManualMarketInstall(pluginId, deferred, runtimeId);
   }
 
   function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
@@ -929,8 +929,8 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     notifyPluginEngineIdle(runtimeId: string) {
       active?.notifyPluginEngineIdle(runtimeId);
     },
-    settleManualMarketInstall(pluginId: string, deferred: boolean) {
-      active?.settleManualMarketInstall(pluginId, deferred);
+    settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string) {
+      active?.settleManualMarketInstall(pluginId, deferred, runtimeId);
     },
     resolvePendingIdleUpgradeByRuntimeId(runtimeId: string) {
       active?.resolvePendingIdleUpgradeByRuntimeId(runtimeId);

@@ -9,7 +9,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
-import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.js';
+import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -1147,4 +1147,18 @@ test('reconcileServerRemovals keeps consent holds until the manual market instal
     commands.settleManualMarketInstall(id, false);
     assert.equal(eventCount(), before + 1);
   });
+});
+
+
+test('replacing a market source retains the old hold until installation completes', async t => {
+  const { commands, manager, listUpdateAttention } = await heldUpdateFixture(t);
+  const [ghost] = manager.listReadOnly();
+  assert.ok(ghost);
+  const runtimeId = installedGhostStoragePart(ghost);
+  commands.settleManualMarketInstall('different-source-plugin', true, runtimeId);
+  assert.equal(listUpdateAttention().length, 1);
+  commands.settleManualMarketInstall('different-source-plugin', false, 'another-runtime');
+  assert.equal(listUpdateAttention().length, 1);
+  commands.settleManualMarketInstall('different-source-plugin', false, runtimeId);
+  assert.deepEqual(listUpdateAttention(), []);
 });

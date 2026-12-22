@@ -795,9 +795,9 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     service.notifyPluginEngineIdle(runtimeId);
   }
 
-  function settleManualMarketInstall(pluginId: string, deferred: boolean): void {
+  function settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string): void {
     if (closed) return;
-    service.settleManualMarketInstall(pluginId, deferred);
+    service.settleManualMarketInstall(pluginId, deferred, runtimeId);
   }
 
   function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {

@@ -8633,6 +8633,22 @@ describe('PluginMarketService install consent', () => {
     return { item, h };
   }
 
+  it('clears a replaced source hold only after the matching runtime install completes', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.settleManualMarketInstall('other-source', true, item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.settleManualMarketInstall('other-source', false, 'other-runtime');
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.settleManualMarketInstall('other-source', false, item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('pauses a background update that adds permissions and keeps the old version', async () => {
     const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
 
