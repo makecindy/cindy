@@ -2081,6 +2081,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     { stop: 'timeout', input: 600_000, first: '/compact' },
   ])('uses the settled context after $stop with $input input tokens', async ({ stop, input, first }) => {
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
+    const interrupt = Promise.withResolvers<void>();
     try {
       if (stop === 'timeout') vi.useFakeTimers();
       await handle.send({ type: 'user', content: 'start' });
@@ -2093,7 +2094,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
         tokenUsage: 700_000 + input + 2, contextTokens: 700_000,
       }));
       if (stop === 'timeout') {
-        firstQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+        firstQuery.interrupt.mockImplementationOnce(() => interrupt.promise);
         const stopping = handle.abort();
         await vi.advanceTimersByTimeAsync(5_000);
         await stopping;
@@ -2113,8 +2114,12 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       const messages = prompt[Symbol.asyncIterator]();
       expect({ contextTokens, first: (await messages.next()).value.message.content }).toEqual({ contextTokens: input, first });
     } finally {
-      if (stop === 'timeout') vi.useRealTimers();
-      await handle.close();
+      interrupt.resolve();
+      try {
+        await handle.close();
+      } finally {
+        if (stop === 'timeout') vi.useRealTimers();
+      }
     }
   });
 
