@@ -819,9 +819,9 @@ function UnifiedModelPanelContent({
   }, [entries, boundPluginEntries, catalogProviderOrder, localRailItems, remoteGroups, hasModelGroupsView, pluginEngineTabsKey, deviceModelGroupTabsKey, foldedProviderIds]);
   const railListed = rail.kind === 'all' || railItems.some((item) => railItemKey(item) === railItemKey(rail));
   useEffect(() => {
-    if (railListed || restoredRailKeyRef.current === railItemKey(rail)) return;
+    if (railListed || deferCatalog || restoredRailKeyRef.current === railItemKey(rail)) return;
     setRail({ kind: 'all' });
-  }, [rail, railListed]);
+  }, [deferCatalog, rail, railListed]);
   const remoteActiveDeviceId = remoteSources?.active?.deviceId ?? null;
   const remoteActiveProviderId = remoteSources?.active?.providerId ?? null;
   const remoteRail = useMemo<UnifiedRailFilter | null>(
@@ -831,7 +831,8 @@ function UnifiedModelPanelContent({
         : null,
     [remoteActiveDeviceId, remoteActiveProviderId],
   );
-  const effectiveRail = remoteRail ?? (query.trim() || !railListed ? RAIL_ALL : rail);
+  const railPendingCatalog = deferCatalog && rail.kind !== 'all';
+  const effectiveRail = remoteRail ?? (query.trim() || (!railListed && !railPendingCatalog) ? RAIL_ALL : rail);
   const remoteListPending = remoteRail !== null && !remoteSources?.ready;
   const hasAllRecentTab = selectionPolicy !== 'official' && !deviceId;
   const hasAllFavoritesTab = selectionPolicy !== 'official';

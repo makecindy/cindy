@@ -433,6 +433,35 @@ it('defers a large catalog arriving before the open picker has painted', async (
   await waitFor(() => expect(rowFor('Late 79')).toBeTruthy());
 });
 
+it('does not highlight the All rail item while a large catalog defers initial paint', async () => {
+  const provider = providersRef.providers[0] as ProviderView;
+  const model = provider.models['claude-code']![0]!;
+  const models = [model, ...Array.from({ length: 80 }, (_, i) => ({ ...model, id: 'bulk-' + i, name: 'Bulk ' + i }))];
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute('data-model-list-scroll') || this.getAttribute('role') === 'listbox' ? 400 : 40;
+  });
+  onTestFinished(() => height.mockRestore());
+  const view = render(
+    <ModelSelectorContent
+      purpose="chat"
+      remoteAgent={undefined}
+      modelId={model.id}
+      currentProviderId={provider.id}
+      effort="medium"
+      onModelChange={vi.fn()}
+      onEffortChange={vi.fn()}
+      onProviderChange={vi.fn()}
+      providersOverride={[{ ...provider, models: { 'claude-code': models } }]}
+    />,
+  );
+  expect(view.container.querySelector(`[data-rail-item="provider:${provider.id}"]`)).toBeNull();
+  expect(view.container.querySelector('[data-rail-item="all"]')?.getAttribute('aria-pressed')).toBe('false');
+  await waitFor(() => {
+    expect(view.container.querySelector(`[data-rail-item="provider:${provider.id}"]`)?.getAttribute('aria-pressed')).toBe('true');
+  });
+  expect(view.container.querySelector('[data-rail-item="all"]')?.getAttribute('aria-pressed')).toBe('false');
+});
+
 function rowFor(name: string): HTMLElement {
   const list = screen.getByRole('listbox');
   return within(list).getByText(name).closest('[data-unified-anchor]') as HTMLElement;
