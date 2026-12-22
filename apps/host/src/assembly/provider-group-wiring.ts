@@ -6,6 +6,7 @@ import {
   type ProviderGroupSharePorts, type ProviderGroupWriterSlot,
 } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import { createHostOpenAiAccountSources, type HostOpenAiAccountSourcesOptions } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
+import type { ProviderGroupRebalanceSessionPorts } from '../agent/wave4/providerGroup/rebalanceCore.js';
 import { createHostProviderGroupCommand } from './provider-group-command.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
@@ -18,6 +19,7 @@ export interface ProviderGroupWiringSources {
   readonly command: ProviderGroupHostRuntimeSources['command'];
   readonly accounts: HostOpenAiAccountSourcesOptions;
   readonly share: ProviderGroupSharePorts;
+  readonly session: ProviderGroupRebalanceSessionPorts;
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   onChanged?(listener: () => void): () => void;
 }
@@ -55,6 +57,7 @@ export function wireProviderGroup(services: ProviderGroupWiringServices) {
     command: group.command,
     accounts: () => createHostOpenAiAccountSources(group.accounts),
     share: group.share,
+    session: group.session,
     cutover: lifetime => group.cutover(lifetime),
     createRuntime: createHostProviderGroupRuntime,
     createCommand: createHostProviderGroupCommand,

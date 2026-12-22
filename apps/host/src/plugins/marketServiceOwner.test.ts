@@ -29,9 +29,8 @@ import { createHostServerApi } from '../server-api.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import type { MarketInstallAccess } from './market-install.js';
 import { createHostPluginRuntime } from './runtime.js';
-import { assembleFamilyPorts } from '../assembly/family-ports.js';
-import { pluginMarketPorts } from '../assembly/plugin-market-ports.js';
-import { wirePlugins, type PluginsServices } from '../assembly/wiring/plugins.js';
+import { createHostAssemblyContext } from '../assembly/context.js';
+import { hostAssemblySources } from '../assembly/wiring/index.js';
 import { createHostMarketServiceOwner } from './marketServiceOwner.js';
 import { MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL } from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 
@@ -1011,11 +1010,13 @@ async function heldUpdateFixture(t: TestContext) {
   });
   const { commands, state, published } = f;
   let current: typeof f.runtime | null = f.runtime;
-  const sources = wirePlugins({
+  const { listUpdateAttention } = createHostAssemblyContext(hostAssemblySources({
+    ...f.ports,
     get plugins() { return current; },
-    taskWriteAdmission: {},
-  } as unknown as PluginsServices);
-  const { listUpdateAttention } = assembleFamilyPorts({}, sources, [pluginMarketPorts]);
+    taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, profileHoldGeneration: f.ports.inputQueue.profileHoldGeneration },
+    generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} },
+    profileHolds: {}, hostLog: log, ownerBoundary: {}, interactionBroker: {},
+  } as unknown as Parameters<typeof hostAssemblySources>[0]));
   const upgradedPlugin = {
     id, ghostId, scope: 'public', publisherKind: 'official', namespace: null, organizationId: null, defaultInstall: false,
     name: upgradedManifest.name, description: null, author: null,
