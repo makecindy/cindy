@@ -408,6 +408,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
 
   const claude = started.agentKind === 'claude-code';
+  const plugin = started.agentKind === 'acp';
   const accountErrorMessage = (event?: AgentEvent): string | undefined => {
     const message = (event?.data as { message?: unknown } | null)?.message;
     return typeof message === 'string' ? message : undefined;
@@ -423,7 +424,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       return code !== undefined && code !== 'SUBSCRIPTION_ACCOUNT_LIMITED' && isClaudeLiveAccountRejection({ code, message });
     }
     return data?.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
-      || (typeof data?.message === 'string' && data.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]'));
+      || (typeof data?.message === 'string' && data.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]'))
+      || (plugin && (data?.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+        || (typeof data?.message === 'string' && data.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]'))));
   };
 
   const deliverRemoteEvent = (input: AgentEvent): void => {

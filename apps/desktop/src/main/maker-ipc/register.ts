@@ -11691,6 +11691,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let insertedSession: Session | undefined;
     const creationObserver = {
       assertStartCurrent() { assertAccess?.(); },
+      expectedExistingSdkSessionId() {
+        return reconnectHandoff && !o.resumeSessionId ? reconnectHandoff.from : undefined;
+      },
       onMetadataCreated(created: Session) {
         insertedSession = created;
         onSessionAllocated?.(created.id);
@@ -11901,10 +11904,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               const unavailableRejection = isSubscriptionAccountUnavailableError(reconnect.error);
               const loginRejection = o.agentKind === 'claude-code' && reconnect.error instanceof RemoteAgentRemoteError
                 && reconnect.error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED';
+              const pluginQuotaRejection = o.agentKind === 'acp' && reconnect.error instanceof RemoteAgentRemoteError
+                && reconnect.error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED';
               if (o.resumeSessionId === reconnect.liveQuotaNativeId && o.id) {
-                if ((unavailableRejection || loginRejection) && getProviderGroupGuestSwitch().hasOffer(o.id)) {
+                if ((unavailableRejection || loginRejection || pluginQuotaRejection) && getProviderGroupGuestSwitch().hasOffer(o.id)) {
                   quotaProbe = { offer: () => {} };
-                } else if (!loginRejection && (unavailableRejection || o.agentKind === 'claude-code')) {
+                } else if (!loginRejection && (unavailableRejection || pluginQuotaRejection || o.agentKind === 'claude-code')) {
                   quotaProbe = await probeSharedReconnectQuota(o.id, start, assertResumeRecoveryCurrent);
                   assertResumeRecoveryCurrent();
                   quotaProbe?.offer?.();

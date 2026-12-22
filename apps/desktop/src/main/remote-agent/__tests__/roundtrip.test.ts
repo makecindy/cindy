@@ -4715,6 +4715,383 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
+  it.each(['idle-reclaimed', 'live-pre-offered', 'live-probe-fallback'] as const)(
+    'switches a shared ACP session through Maker.createSession on SUBSCRIPTION_ACCOUNT_LIMITED (%s)',
+    async (mode) => {
+      const sessionId = `shared-acp-quota-switch-${mode}`;
+      const shareDevice = 'share:s-acp-quota-switch';
+      const providerId = ENGINE;
+      const model = 'deepseek-v4';
+      const openPayloads: Array<{ resumeSessionId?: string; groupSwitchToken?: string }> = [];
+      let lastOpenedRunId: string | undefined;
+      let reclaimRunId: string | undefined;
+      let sentOnReplacement = 0;
+      let replacementClosedBeforeSend = false;
+      let probeCalls = 0;
+      const probe = vi.fn(async () => {
+        probeCalls += 1;
+        return mode === 'live-probe-fallback' ? probeCalls >= 2 : true;
+      });
+      historyInvoke.mockResolvedValue({ ok: true, result: null });
+
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        controllerTrust: () => 'guest',
+        startHosted: async (input) => {
+          hostInputs.push(input);
+          return fakeHostedAgent(input);
+        },
+        pluginEngines: {
+          canUse: () => true,
+          isOffered: (id) => id === ENGINE,
+          start: async (input) => {
+            await connectStartupTools(input.tunnel);
+            const isReplacement = openPayloads.at(-1)?.groupSwitchToken !== undefined;
+            if (!isReplacement && input.options.resumeSessionId) {
+              throw new AgentStartupStoppedError(Object.assign(
+                new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1798045706000'),
+                { code: 'SUBSCRIPTION_ACCOUNT_LIMITED' },
+              ));
+            }
+            const events = queue();
+            const base = fakeHostedAgent({ ...input, kind: 'pi' });
+            const nativeId = isReplacement ? 'acp-native-account-b' : 'acp-native-account-a';
+            return {
+              ...base,
+              id: nativeId,
+              agentKind: 'acp' as const,
+              negotiatedCapabilities: ENGINE_CAPABILITIES as unknown as AgentSessionHandle['negotiatedCapabilities'],
+              events: () => events,
+              send: async (msg) => {
+                if (!isReplacement) {
+                  if (mode === 'idle-reclaimed') {
+                    events.push({ type: 'text', data: { text: 'first-turn-ok' } });
+                    events.push({ type: 'done', data: { text: 'first-turn-ok' } });
+                    return;
+                  }
+                  throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1798045706000');
+                }
+                sentOnReplacement += 1;
+                events.push({ type: 'text', data: { text: `ok:${typeof msg.content === 'string' ? msg.content : ''}` } });
+                events.push({ type: 'done', data: { text: 'ok' } });
+              },
+              close: async () => {
+                if (isReplacement && sentOnReplacement === 0) replacementClosedBeforeSend = true;
+                events.end();
+              },
+            };
+          },
+        },
+        canSwitchLocalAccount: probe,
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+
+      const guestSwitch = createProviderGroupGuestSwitch(() => Date.now());
+      const starter = createDeviceAgentStarter({
+        remoteInvoke: async (_deviceId, _channel, args, opts) => {
+          opts?.beforeDispatch?.();
+          const req = JSON.parse(JSON.stringify(args[0])) as {
+            op?: string;
+            runId?: string;
+            payload?: { json?: { groupSwitchToken?: string; options?: { resumeSessionId?: string } } };
+          };
+          if (req.op === 'direct-locate') return { ok: true, result: null };
+          if (req.op === 'open') {
+            lastOpenedRunId = req.runId;
+            openPayloads.push({
+              resumeSessionId: req.payload?.json?.options?.resumeSessionId,
+              groupSwitchToken: req.payload?.json?.groupSwitchToken,
+            });
+          }
+          try {
+            const result = await host.handle(CONTROLLER, req);
+            const cloned = JSON.parse(JSON.stringify(result ?? null));
+            if (req.op === 'poll' && reclaimRunId && cloned && Array.isArray(cloned.runs)) {
+              for (const entry of cloned.runs as Array<{ runId?: string; cursor?: number; data?: string; done?: boolean }>) {
+                if (entry.runId === reclaimRunId && entry.done && typeof entry.data === 'string') {
+                  const oldBuf = Buffer.from(entry.data, 'base64');
+                  const patched = oldBuf.toString('utf8').replace(
+                    /\{"t":"closed"[^\n]*\}/,
+                    JSON.stringify({ t: 'closed', reason: 'ended', idleReclaimed: true }),
+                  );
+                  const encodedBuf = Buffer.from(patched, 'utf8');
+                  entry.data = encodedBuf.toString('base64');
+                  if (typeof entry.cursor === 'number') entry.cursor += encodedBuf.length - oldBuf.length;
+                  reclaimRunId = undefined;
+                }
+              }
+            }
+            return { ok: true, result: cloned };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { ok: false, error: { code: 'IPC_ERROR', message } };
+          }
+        },
+        rgPath: () => RG,
+        codexPath: () => 'fixture-never-spawned',
+        mcpProviders: () => [],
+        prepareMcpBridge: async () => ({
+          mcpBridge: { servers: [] },
+          disposeSessionCtx: async () => {},
+          closeSessionInstance: () => {},
+        }) as never,
+        makerMemory: () => undefined,
+        captureKnownFileBefore: async () => undefined,
+        noteOpaqueTurnChange() {},
+        isGroupAssigned: () => false,
+        groupSwitch: guestSwitch,
+        logger: historyLogger,
+      });
+
+      const rows = new Map<string, SessionMeta>();
+      let clearedAt: number | null = null;
+      const maker = new Maker({
+        agents: {},
+        startDeviceAgentSession: starter,
+        logger: historyLogger,
+        storage: {
+          create: async (meta) => {
+            const created = { ...meta, createdAt: Date.now(), updatedAt: Date.now() };
+            rows.set(created.id, created);
+            return created;
+          },
+          get: async (id) => rows.get(id) ?? null,
+          list: async () => [...rows.values()],
+          update: async (id, patch, expected) => {
+            const current = rows.get(id);
+            if (!current) throw new Error(`missing ${id}`);
+            if (expected && (current.agentKind !== expected.agentKind
+              || (expected.agentKind === 'acp' && current.providerId !== expected.providerId)
+              || (current.sdkSessionId ?? undefined) !== expected.sdkSessionId)) {
+              throw new Error('Native session ownership changed during persistence');
+            }
+            const next = { ...current, ...patch, updatedAt: Date.now() };
+            rows.set(id, next);
+            return next;
+          },
+          compareAndClearSdkSessionId: async (id, expectedSdkSessionId, expected) => {
+            const current = rows.get(id);
+            if (!current || current.sdkSessionId !== expectedSdkSessionId) return false;
+            if (expected && (current.agentKind !== expected.agentKind
+              || (expected.agentKind === 'acp' && current.providerId !== expected.providerId)
+              || (current.sdkSessionId ?? undefined) !== expected.sdkSessionId)) {
+              return false;
+            }
+            rows.set(id, { ...current, sdkSessionId: undefined, updatedAt: Date.now() });
+            return true;
+          },
+          delete: async (id) => { rows.delete(id); },
+        },
+      });
+
+      const readRow = () => {
+        const stored = rows.get(sessionId)!;
+        return {
+          id: stored.id,
+          status: 'active',
+          sdkSessionId: stored.sdkSessionId ?? null,
+          clearedAt,
+          agentDeviceId: stored.agentDeviceId ?? null,
+          providerId: stored.providerId ?? null,
+          agentKind: stored.agentKind,
+          model: stored.model,
+        };
+      };
+
+      const pending = createAgentHandoffPendingRegistry(async () => null);
+      const controllerDirectory = createProviderGroupDirectory({
+        listLocalProviders: async () => [],
+        localDeviceName: () => 'Controller',
+        listDevices: async () => [],
+        readDeviceProviders: async () => [],
+        listReceivedShares: () => [],
+        isMobilePlatform: () => false,
+        now: () => Date.now(),
+      });
+      const service = createProviderGroupService({
+        directory: controllerDirectory,
+        router: createProviderGroupRouter({
+          directory: controllerDirectory,
+          readGroup: () => null,
+          listBindings: () => ({}),
+          isTurnRunning: () => false,
+          now: () => Date.now(),
+        }),
+        readGroup: () => null,
+        readBinding: () => null,
+        writeBinding: async () => {},
+        readSessionRow: async () => null,
+        readPluginSessionRow: async () => {
+          const current = readRow();
+          return {
+            agentKind: 'acp',
+            model: current.model,
+            providerId: current.providerId,
+            agentDeviceId: current.agentDeviceId,
+            sdkSessionId: current.sdkSessionId,
+            remoteHostId: null,
+          };
+        },
+        isTurnRunning: () => false,
+        switchAgentLocation: async () => {},
+        guestSwitch,
+        now: () => Date.now(),
+        log: historyLogger,
+      } as unknown as ProviderGroupServiceDeps);
+
+      const wiring = sharedAccountRegisterWiring({
+        maker,
+        inputCoordinator: {
+          getInputAbortSignal: () => new AbortController().signal,
+          runLiveQuotaRetry: async (_id: string, run: () => Promise<unknown>) => run(),
+          isSharedReconnectPending: () => false,
+        },
+        runTaskActionRequest: (start: () => unknown) => start(),
+        assertTaskActionCurrent: async () => {},
+        buildCreateOptsWithStderr: (opts: unknown) => opts,
+        reconcileCreateOptsAgainstDb: async (_id: string, opts: CreateSessionOptions) => {
+          const current = readRow();
+          opts.agentDeviceId = shareDevice;
+          opts.providerId = providerId;
+          opts.resumeSessionId = current.sdkSessionId ?? undefined;
+        },
+        providerGroupService: service,
+        getProviderGroupGuestSwitch: () => guestSwitch,
+        getSessionRowSnapshotStrict: async () => readRow(),
+        setSdkSessionId: (id) => {
+          const current = rows.get(sessionId);
+          if (current) rows.set(sessionId, { ...current, sdkSessionId: id ?? undefined });
+        },
+        listMessagesForAgentHandoff: async () => [{ role: 'user', content: 'initial prompt', createdAt: 1 }],
+        createDbMessage: async (_id: string, _body: unknown, opts?: { beforePublish?: () => Promise<void>; onPublished?: () => void }) => {
+          await opts?.beforePublish?.();
+          opts?.onPublished?.();
+        },
+        agentSwitchDeps: {
+          getSessionRow: async () => readRow(),
+          applyAgentSwitchToDb: async (_id: string, patch: { sdkSessionId?: string | null }) => {
+            const current = rows.get(sessionId);
+            if (current && 'sdkSessionId' in patch) {
+              rows.set(sessionId, { ...current, sdkSessionId: patch.sdkSessionId ?? undefined });
+            }
+          },
+          applyResumeFallbackAtomically: async () => {},
+          setSessionProvider: () => {},
+          setPendingHandoff: (id: string, note: string, generation: number) => pending.set(id, note, generation),
+          readPendingHandoffGeneration: (id: string) => pending.readGeneration(id),
+          describePluginEngine: () => 'Antigravity',
+          log: historyLogger,
+        },
+        createSessionWithRuntimePlugins: (opts: CreateSessionOptions, signal?: AbortSignal, observer?: Parameters<Maker['createSession']>[2]) =>
+          maker.createSession(opts, signal, observer),
+        broadcastSessionPatched: () => {},
+        drainPersistQueue: async () => {},
+      });
+
+      const sendTx = sharedAccountSendTransaction({
+        getSession: (id) => maker.getSession(id),
+        captureSharedReconnectRecovery: wiring.captureSharedReconnectRecovery,
+        bootstrapSession: wiring.bootstrapSession,
+        peekPendingHandoff: (id) => pending.peek(id),
+        consumePendingHandoff: (id) => pending.consume(id),
+        createDbMessage: async () => {},
+        reconcileCreateOptsWithDb: async (_id, opts) => {
+          const current = readRow();
+          opts.agentDeviceId = shareDevice;
+          opts.providerId = providerId;
+          opts.resumeSessionId = current.sdkSessionId ?? undefined;
+        },
+        readScheduledPermissions: async () => null,
+      });
+
+      try {
+        const initial = await maker.createSession({
+          id: sessionId,
+          agentKind: 'acp',
+          workingDir: project,
+          model,
+          providerId,
+          agentDeviceId: shareDevice,
+          permissionMode: 'default',
+        });
+        expect(rows.get(sessionId)?.sdkSessionId).toBe('acp-native-account-a');
+
+        const observedInitialErrors: AgentEvent[] = [];
+        initial.onEvent((event) => {
+          if (event.type === 'error') observedInitialErrors.push(event);
+        });
+
+        if (mode === 'idle-reclaimed') {
+          const done = new Promise<void>((resolve) => {
+            const off = initial.onEvent((event) => {
+              if (event.type === 'done') {
+                off();
+                resolve();
+              }
+            });
+          });
+          await initial.send('first turn on account A');
+          await done;
+          reclaimRunId = lastOpenedRunId;
+          await host.handle(CONTROLLER, { op: 'close', runId: lastOpenedRunId!, mode: 'close', reason: 'navigation' });
+          await vi.waitFor(() => expect(initial.hasReclaimedSharedRun()).toBe(true), { timeout: 5_000, interval: 10 });
+        }
+
+        const liveRecovery = mode === 'idle-reclaimed' ? undefined : {
+          session: initial,
+          nativeId: initial.sdkSessionId!,
+          recovery: wiring.captureSharedReconnectRecovery!(initial)!,
+        };
+
+        const result = await sendTx.sendToAgentAccepted(
+          sessionId,
+          { type: 'user', content: 'continue after account A hit quota' },
+          {
+            id: sessionId,
+            agentKind: 'acp',
+            workingDir: project,
+            model,
+            providerId,
+            agentDeviceId: shareDevice,
+            resumeSessionId: initial.sdkSessionId ?? undefined,
+          },
+          {
+            persistUserMessage: {
+              clientId: `quota-${mode}`,
+              content: 'continue after account A hit quota',
+            },
+            reconnectRecovery: {
+              signal: new AbortController().signal,
+              isCurrent: () => true,
+              ...(liveRecovery ? {
+                liveQuota: liveRecovery,
+                retryLiveQuota: (_rejection: unknown, _signal: AbortSignal, retry: () => Promise<unknown>) => retry(),
+              } : {}),
+            },
+          },
+        );
+
+        expect(result.accepted).toBe(true);
+        expect(sentOnReplacement).toBe(1);
+        expect(replacementClosedBeforeSend).toBe(false);
+        expect(observedInitialErrors).toEqual([]);
+        expect(probe).toHaveBeenCalledTimes(mode === 'live-probe-fallback' ? 2 : 1);
+        expect(openPayloads).toHaveLength(mode === 'live-pre-offered' ? 2 : 3);
+        expect(openPayloads.at(-1)?.groupSwitchToken).toBeTruthy();
+        expect(openPayloads.at(-1)?.resumeSessionId).toBeUndefined();
+        expect(rows.get(sessionId)?.sdkSessionId).toBe('acp-native-account-b');
+        expect(maker.getSession(sessionId)?.sdkSessionId).toBe('acp-native-account-b');
+        await maker.getSession(sessionId)?.close();
+      } finally {
+        historyInvoke.mockReset();
+        host.dispose();
+      }
+    },
+  );
+
   it('starts remote ACP without waiting for background checkout and gates only the first worktree tool call', async () => {
     let releaseCheckout!: () => void;
     let gateEntered!: () => void;

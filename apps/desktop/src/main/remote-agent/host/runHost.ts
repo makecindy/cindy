@@ -683,6 +683,8 @@ function isPluginAccountFailure(failure: RelayRunFailure): boolean {
 
 function pluginAccountSendFailureOf(error: unknown, info: RemoteAgentErrorInfo): RelayRunFailure | null {
   if (isAccountSendFailure(info)
+    || info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+    || info.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')
     || info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
     || info.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) {
     return info;

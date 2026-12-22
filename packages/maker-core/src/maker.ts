@@ -123,6 +123,7 @@ export class SessionCreationCleanupPendingError extends Error {
 
 interface SessionCreationObserver {
   assertStartCurrent(): void;
+  expectedExistingSdkSessionId?(): string | undefined;
   onMetadataCreated?(session: Session): void;
   onCreated?(session: Session): void;
 }
@@ -752,11 +753,22 @@ export class Maker {
     let handle: AgentSessionHandle;
     let registerSessionForCheckout: ((session: Session) => void) | undefined;
     let agentStartAttempted = false;
+    const expectedExistingSdkSessionId = startOpts.resumeSessionId === undefined
+      ? observer?.expectedExistingSdkSessionId?.()
+      : undefined;
     const nativeOwner: NativeSessionOwner = {
-      agentKind: opts.agentKind, providerId: startOpts.providerId, sdkSessionId: startOpts.resumeSessionId,
+      agentKind: opts.agentKind,
+      providerId: startOpts.providerId,
+      sdkSessionId: startOpts.resumeSessionId ?? expectedExistingSdkSessionId,
     };
     const checkPluginOwner = (row: SessionMeta | null) => {
-      if (!row || (row.agentKind !== 'acp' && nativeOwner.agentKind !== 'acp')) return;
+      if (!row) {
+        if (expectedExistingSdkSessionId !== undefined && nativeOwner.agentKind === 'acp') {
+          throw new Error('Plugin session ownership changed during startup');
+        }
+        return;
+      }
+      if (row.agentKind !== 'acp' && nativeOwner.agentKind !== 'acp') return;
       if (row.agentKind !== nativeOwner.agentKind || row.providerId !== nativeOwner.providerId
         || (row.sdkSessionId ?? undefined) !== nativeOwner.sdkSessionId) {
         throw new Error('Plugin session ownership changed during startup');

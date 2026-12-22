@@ -4750,6 +4750,161 @@ describe('Maker invalid-resume persistence bridge', () => {
     expect(maker.getSession(id)).toBeUndefined();
   });
 
+  it('allows an acp replacement startup to swap sdkSessionId when expectedExistingSdkSessionId matches', async () => {
+    const base = createStorage();
+    const seenExpectedOwners: Array<Parameters<SessionStorage['update']>[2]> = [];
+    const storage: SessionStorage = {
+      ...base,
+      async update(id, patch, expected) {
+        seenExpectedOwners.push(expected ? { ...expected } : undefined);
+        const current = await base.get(id);
+        if (expected && (!current
+          || current.agentKind !== expected.agentKind
+          || (expected.agentKind === 'acp' && current.providerId !== expected.providerId)
+          || (current.sdkSessionId ?? undefined) !== expected.sdkSessionId)) {
+          throw new Error('Native session ownership changed during persistence');
+        }
+        return base.update(id, patch, expected);
+      },
+    };
+    const id = 'acp-deferred-switch';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    await storage.create({
+      id,
+      agentKind: 'acp',
+      workDir: '/repo',
+      title: 'Shared ACP',
+      model: 'gemini-4-neon',
+      providerId,
+      sdkSessionId: 'native-account-a',
+    });
+    const receivedOptions: Array<Record<string, unknown>> = [];
+    const replacement: AgentSessionHandle = { ...createHandle({ id: 'native-account-b' }), agentKind: 'acp' };
+    const maker = new Maker({
+      agents: {
+        acp: {
+          ...createAgent(async (opts) => {
+            receivedOptions.push({ ...(opts as unknown as Record<string, unknown>) });
+            return replacement;
+          }),
+          kind: 'acp',
+        } as BaseAgent,
+      },
+      storage,
+      logger: createLogger(),
+    });
+    const session = await maker.createSession({
+      id,
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId,
+    }, undefined, {
+      assertStartCurrent() {},
+      expectedExistingSdkSessionId: () => 'native-account-a',
+    });
+    expect(session.sdkSessionId).toBe('native-account-b');
+    expect((await storage.get(id))?.sdkSessionId).toBe('native-account-b');
+    expect(seenExpectedOwners).toEqual([
+      { agentKind: 'acp', providerId, sdkSessionId: 'native-account-a' },
+    ]);
+    expect(receivedOptions[0]?.resumeSessionId).toBeUndefined();
+    expect('expectedExistingSdkSessionId' in (receivedOptions[0] ?? {})).toBe(false);
+    await session.close();
+  });
+
+  it('rejects an ordinary fresh acp create from replacing an existing native session', async () => {
+    const storage = createStorage();
+    const id = 'acp-ordinary-create-blocked';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    await storage.create({
+      id,
+      agentKind: 'acp',
+      workDir: '/repo',
+      title: 'Shared ACP',
+      model: 'gemini-4-neon',
+      providerId,
+      sdkSessionId: 'native-account-a',
+    });
+    const replacement: AgentSessionHandle = { ...createHandle({ id: 'native-account-b' }), agentKind: 'acp' };
+    const closeSpy = vi.spyOn(replacement, 'close');
+    const maker = new Maker({
+      agents: {
+        acp: {
+          ...createAgent(async () => replacement),
+          kind: 'acp',
+        } as BaseAgent,
+      },
+      storage,
+      logger: createLogger(),
+    });
+    await expect(maker.createSession({
+      id,
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId,
+      expectedExistingSdkSessionId: 'native-account-a',
+    } as CreateSessionOptions)).rejects.toThrow('Plugin session ownership changed during startup');
+    expect(closeSpy).toHaveBeenCalledWith({ reason: 'navigation' });
+    expect((await storage.get(id))?.sdkSessionId).toBe('native-account-a');
+    expect(maker.getSession(id)).toBeUndefined();
+  });
+
+  it.each(['changed', 'cleared', 'deleted'] as const)(
+    'closes an acp replacement startup when expectedExistingSdkSessionId is %s before persistence',
+    async (mutation) => {
+      const storage = createStorage();
+      const id = `acp-deferred-race-${mutation}`;
+      const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+      await storage.create({
+        id,
+        agentKind: 'acp',
+        workDir: '/repo',
+        title: 'Shared ACP',
+        model: 'gemini-4-neon',
+        providerId,
+        sdkSessionId: 'native-account-a',
+      });
+      const replacement: AgentSessionHandle = { ...createHandle({ id: 'native-account-b' }), agentKind: 'acp' };
+      const closeSpy = vi.spyOn(replacement, 'close');
+      const maker = new Maker({
+        agents: {
+          acp: {
+            ...createAgent(async () => {
+              if (mutation === 'changed') {
+                await storage.update(id, { sdkSessionId: 'native-other' });
+              } else if (mutation === 'cleared') {
+                await storage.compareAndClearSdkSessionId(id, 'native-account-a');
+              } else {
+                await storage.delete(id);
+              }
+              return replacement;
+            }),
+            kind: 'acp',
+          } as BaseAgent,
+        },
+        storage,
+        logger: createLogger(),
+      });
+      await expect(maker.createSession({
+        id,
+        agentKind: 'acp',
+        workingDir: '/repo',
+        model: 'gemini-4-neon',
+        providerId,
+      }, undefined, {
+        assertStartCurrent() {},
+        expectedExistingSdkSessionId: () => 'native-account-a',
+      })).rejects.toThrow('Plugin session ownership changed during startup');
+      expect(closeSpy).toHaveBeenCalledWith({ reason: 'navigation' });
+      expect(maker.getSession(id)).toBeUndefined();
+      if (mutation === 'changed') expect((await storage.get(id))?.sdkSessionId).toBe('native-other');
+      if (mutation === 'cleared') expect((await storage.get(id))?.sdkSessionId).toBeUndefined();
+      if (mutation === 'deleted') expect(await storage.get(id)).toBeNull();
+    },
+  );
+
   it('keeps the native identity and returns the failure when a plugin resume is unavailable', async () => {
     const storage = createStorage();
     await storage.create({
