@@ -59,6 +59,7 @@
   "functionKeys": "Tombol fungsi",
   "inputMethod": "Keyboard ponsel",
   "computerKeyboard": "Keyboard komputer",
+  "switchInputSource": "Ganti metode input jarak jauh",
   "showMouseButtons": "Tampilkan tombol mouse",
   "leftClick": "Klik kiri",
   "middleClick": "Klik tengah",

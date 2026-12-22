@@ -139,7 +139,8 @@ export function OrcaWorkerFormView({
   const remoteDirInvalid = form.remoteDirMode === 'path' && !!form.remoteDir && !isAbsoluteOrcaWorkerDir(form.remoteDir);
   const executionDeviceMissing = !!form.executionDeviceId
     && !executionDevices.some((device) => device.deviceId === form.executionDeviceId && device.supported);
-  const showMore = moreOpen || remoteDirInvalid || executionDeviceMissing || !!executionDevicesError;
+  const forcedOpen = remoteDirInvalid || executionDeviceMissing || !!executionDevicesError;
+  const showMore = moreOpen || forcedOpen;
   const supportedRemoteCount = executionDevices.filter((device) => device.supported).length;
   const executionDeviceName = form.executionDeviceId
     ? executionDevices.find((device) => device.deviceId === form.executionDeviceId)?.name ?? t('session.collab.deviceUnavailable')
@@ -227,11 +228,12 @@ export function OrcaWorkerFormView({
       </ContextSheetGroup>
       <ContextSheetGroup label="">
         <ContextSheetRow
+          disabled={busy || forcedOpen}
           label={t('session.collab.moreSettings')}
           onPress={() => setMoreOpen(!showMore)}
           testID="collab.moreSettings"
-          trailing={<MoreIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          trailingSize={iconSize.lg}
+          trailing={forcedOpen ? undefined : <MoreIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+          trailingSize={forcedOpen ? undefined : iconSize.lg}
           value={showMore ? undefined : executionDeviceName}
         />
       </ContextSheetGroup>

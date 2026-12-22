@@ -130,6 +130,7 @@ import {
   collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
   mobileSessionIdentityKey,
+  useStableTeammateTaskGrouping,
 } from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
@@ -3166,7 +3167,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [deviceModels]);
-  const teammateTaskGrouping = useMemo(
+  const teammateTaskGroupingRaw = useMemo(
     () => {
       void homeStatusVersion;
       return groupHomeTeammateTasks({
@@ -3207,6 +3208,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       inboxNow,
     ],
   );
+  const teammateTaskGrouping = useStableTeammateTaskGrouping(teammateTaskGroupingRaw);
   const groupAssistantSessionKeys = useStableValue(teammateTaskGrouping.groupAssistantSessionKeys,
     (before, after) => before.size === after.size && [...before].every(key => after.has(key)));
   const isHomeGroupAssistant = useCallback((session: RemoteSession) =>
@@ -4066,7 +4068,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onArchiveProject?: () => void;
   }) => {
     swipeRegistry.closeOpenRow();
-    setProjectOptionsTarget(target);
+    pendingProjectOptionActionRef.current = null;
+    setProjectOptionsTarget({ ...target });
   }, [swipeRegistry]);
   const toggleProjectMuteFromOptions = useCallback(async (input: {
     deviceId: string;
@@ -4115,6 +4118,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, []);
   const openDeviceSectionOptions = useCallback((deviceId: string, title: string) => {
     swipeRegistry.closeOpenRow();
+    pendingDeviceOptionActionRef.current = null;
     setDeviceOptionsTarget({ deviceId, title });
   }, [swipeRegistry]);
   const closeDeviceSectionOptions = useCallback(() => {
@@ -5422,6 +5426,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             title={target?.title ?? ''}
             sections={sections}
             testID="home.projectOptionsSheet"
+            presentationKey={target}
+            closesOnSelect
             onClose={closeProjectOptions}
             onClosed={handleProjectOptionsClosed}
           />
@@ -5498,6 +5504,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             ) : undefined}
             sections={items.length > 0 ? [{ id: 'actions', items }] : []}
             testID="home.deviceOptionsSheet"
+            presentationKey={target}
+            closesOnSelect
             onClose={closeDeviceSectionOptions}
             onClosed={handleDeviceOptionsClosed}
           />

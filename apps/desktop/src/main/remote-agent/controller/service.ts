@@ -810,6 +810,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       readProviderGroupBinding: id => readProviderGroupBinding(id),
+      ...(!shared ? { runtimeSelectionDeviceId: input.deviceId } : {}),
       startupSignal: attempt.signal,
       ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,

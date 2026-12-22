@@ -125,6 +125,7 @@ export default function OnboardingScreen() {
   );
 
   const startDemo = useCallback(() => {
+    if (activePageRef.current >= pages.length - 1) return;
     stopDemo();
     setDemoPlaying(true);
     let next = activePageRef.current;
@@ -163,7 +164,12 @@ export default function OnboardingScreen() {
           translateX.stopAnimation();
         },
         onPanResponderMove: (_, gesture) => {
-          translateX.setValue(-activePageRef.current * width + gesture.dx);
+          const minTranslateX = -(pages.length - 1) * width;
+          const requestedTranslateX =
+            -activePageRef.current * width + gesture.dx;
+          translateX.setValue(
+            Math.max(minTranslateX, Math.min(0, requestedTranslateX)),
+          );
         },
         onPanResponderRelease: (_, gesture) => {
           const threshold = width * 0.18;
@@ -187,6 +193,7 @@ export default function OnboardingScreen() {
   const buttonLabel = t(
     isLastPage ? "onboarding.cindy3d.start" : "onboarding.cindy3d.next",
   );
+  const demoDisabled = isLastPage && !demoPlaying;
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
@@ -216,24 +223,23 @@ export default function OnboardingScreen() {
               onPress={() => {
                 void setPreference(mode === "dark" ? "light" : "dark");
               }}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [styles.hit, pressed && styles.pressed]}
             >
-              {mode === "dark" ? (
-                <Sun
-                  size={iconSize.md}
-                  color={styles.icon.color}
-                  strokeWidth={iconStroke.regular}
-                />
-              ) : (
-                <Moon
-                  size={iconSize.md}
-                  color={styles.icon.color}
-                  strokeWidth={iconStroke.regular}
-                />
-              )}
+              <View style={styles.iconButton}>
+                {mode === "dark" ? (
+                  <Sun
+                    size={iconSize.md}
+                    color={styles.icon.color}
+                    strokeWidth={iconStroke.regular}
+                  />
+                ) : (
+                  <Moon
+                    size={iconSize.md}
+                    color={styles.icon.color}
+                    strokeWidth={iconStroke.regular}
+                  />
+                )}
+              </View>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -241,14 +247,13 @@ export default function OnboardingScreen() {
               onPress={() => {
                 void finish();
               }}
-              style={({ pressed }) => [
-                styles.skipButton,
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [styles.hit, pressed && styles.pressed]}
             >
-              <Text style={styles.skipText}>
-                {t("onboarding.cindy3d.skip")}
-              </Text>
+              <View style={styles.skipButton}>
+                <Text style={styles.skipText}>
+                  {t("onboarding.cindy3d.skip")}
+                </Text>
+              </View>
             </Pressable>
           </View>
         </View>
@@ -331,14 +336,17 @@ export default function OnboardingScreen() {
           </Pressable>
           <Pressable
             accessibilityRole="button"
+            accessibilityState={{ disabled: demoDisabled }}
             accessibilityLabel={t(
               demoPlaying
                 ? "onboarding.cindy3d.stopDemo"
                 : "onboarding.cindy3d.demo",
             )}
+            disabled={demoDisabled}
             onPress={demoPlaying ? stopDemo : startDemo}
             style={({ pressed }) => [
               styles.demoButton,
+              demoDisabled && styles.demoDisabled,
               pressed && styles.pressed,
             ]}
           >
@@ -379,7 +387,13 @@ function makeStyles({
       paddingHorizontal: pad,
     },
     wordmark: { height: compact ? 22 : 25, width: compact ? 70 : 79 },
-    headerActions: { alignItems: "center", flexDirection: "row", gap: 9 },
+    headerActions: { alignItems: "center", flexDirection: "row", gap: 4.5 },
+    hit: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 44,
+      minWidth: 44,
+    },
     iconButton: {
       alignItems: "center",
       backgroundColor: colors.surfaceTranslucent,
@@ -459,10 +473,10 @@ function makeStyles({
     },
     dotHit: {
       alignItems: "center",
-      height: 40,
+      height: 44,
       justifyContent: "center",
       paddingHorizontal: 5,
-      width: 28,
+      width: 44,
     },
     dot: {
       backgroundColor: colors.surfaceChip,
@@ -493,6 +507,7 @@ function makeStyles({
       height: compact ? 45 : 54,
       justifyContent: "center",
     },
+    demoDisabled: { opacity: 0.5 },
     demoText: {
       color: colors.textSecondary,
       fontSize: typeScale.footnote,

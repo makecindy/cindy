@@ -1,23 +1,61 @@
+import { parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+
 export interface KeywordRange {
   start: number;
   end: number;
+}
+
+const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
+const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
+
+function origEndLen(text: string, pos: number): number {
+  const ch = text.codePointAt(pos) ?? 0;
+  return ch > 0xffff ? 2 : 1;
+}
+
+function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
+  const foldOffsetToOrig16: number[] = [];
+  let orig16 = 0;
+  for (const ch of text) {
+    const foldedLen = ch.toLowerCase().length;
+    for (let k = 0; k < foldedLen; k += 1) {
+      foldOffsetToOrig16.push(orig16);
+    }
+    orig16 += ch.length;
+  }
+  return { lowerText: text.toLowerCase(), foldOffsetToOrig16 };
 }
 
 function rangesOverlap(a: KeywordRange, b: KeywordRange): boolean {
   return a.start < b.end && b.start < a.end;
 }
 
-export function keywordRanges(text: string, query: string, maxMergedRanges?: number): KeywordRange[] {
-  const tokens = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
+function extractHighlightTokens(query: string): string[] {
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit) {
+    return [...new Set(parsed.terms.map((term) => term.text).filter((text) => text.length > 0))]
+      .sort((a, b) => b.length - a.length);
+  }
+  const baseTokens = [...new Set(query.match(KEYWORD_TOKEN_RUN_RE) ?? [])]
     .map((token) => token.trim())
-    .filter((token) => token.length === 0 ? false : true)
-    .sort((a, b) => b.length - a.length);
-  if (tokens.length === 0) return [];
+    .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token));
+  if (baseTokens.length === 0) return [];
+  const trimmed = query.trim();
+  const tokens = trimmed && !baseTokens.includes(trimmed)
+    ? [trimmed, ...baseTokens]
+    : baseTokens;
+  return tokens.sort((a, b) => b.length - a.length);
+}
+
+export function keywordRanges(text: string, query: string, maxMergedRanges?: number): KeywordRange[] {
+  const tokens = extractHighlightTokens(query);
+  if (tokens.length === 0 || !text) return [];
 
   const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: KeywordRange[] = [];
   for (const token of tokens) {
     const lowerToken = token.toLowerCase();
+    if (!lowerToken) continue;
     let index = lowerText.indexOf(lowerToken);
     while (index >= 0) {
       const start16 = foldOffsetToOrig16[index];
@@ -64,24 +102,4 @@ function addMergedRange(ranges: KeywordRange[], start: number, end: number, limi
     ranges.splice(low, 0, { start, end });
   }
   return true;
-}
-
-function origEndLen(text: string, pos: number): number {
-  const ch = text.codePointAt(pos) ?? 0;
-  return ch > 0xffff ? 2 : 1;
-}
-
-function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
-  const foldOffsetToOrig16: number[] = [];
-  let lowerText = '';
-  let orig16 = 0;
-  for (const ch of text) {
-    const folded = ch.toLowerCase();
-    lowerText += folded;
-    for (let k = 0; k < folded.length; k += 1) {
-      foldOffsetToOrig16.push(orig16);
-    }
-    orig16 += ch.length;
-  }
-  return { lowerText, foldOffsetToOrig16 };
 }

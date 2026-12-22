@@ -34,6 +34,14 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
+  - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
+  - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
+  - "apps/desktop/src/main/bootstrap-electron.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
@@ -42,6 +50,8 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/host/src/agent/wave4/taskSendCore.ts"
+  - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
@@ -54,8 +64,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-20
-verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
+verified: 2026-12-22
+verifiedRevision: 04a425e7740b22a56efdff3c3a79898e9f61a82a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -127,6 +137,12 @@ verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
 
+## 用插件打开文件
+
+在桌面端，右键点击消息中的本地文件链接，选择**用「插件名」打开**。如果多个插件支持同一扩展名，你可以每次单独选择。这个选择不会改变默认打开方式或左键点击行为。
+
+菜单只列出已启用且获准打开该类型文件的插件。如果所选插件未能打开文件，可以重新右键选择其他方式。其他电脑上的文件和缓存的附件不显示插件选项。
+
 ## 回到之前的一轮提问
 
 在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
@@ -154,7 +170,10 @@ verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 - 项目是有远程仓库的 Git 仓库时，只传代码改动：还没推送的提交、暂存和未暂存的修改、新文件，以及 `.worktreeinclude` 里列出的被忽略文件（例如 `.env`）。那台电脑上已有同一个仓库，任务会在里面新建一个 worktree；没有就先克隆一份。依赖、构建产物等其他被 Git 忽略的文件不带，任务到了那边会按需重新安装。那台电脑拿不到这个仓库（例如没有访问权限）时，会自动改为带上整个项目文件夹。
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
-- 移动失败时，任务仍留在原电脑，可以照常使用或重试。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+- 如果目标电脑拒绝接收，先在那台电脑上检查远程控制权限。提示空间不足时，在目标电脑上腾出空间。提示版本不支持时，更新两台电脑上的 Cindy。处理后再重试。
+- 如果自建中转设置阻止了附件传输，请检查中转配置，确认使用的连接支持附件后再试。Cindy 不会自动改走其他线路。
+- 如果无法确认是否送达，请等目标电脑上线，先在那台电脑上查看任务，再回到原电脑点 **重试**。Cindy 会先核对接收记录。确认之前，原任务可能暂时锁定。
+- 取消移动后，可以继续在原电脑使用任务。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
 
 ## 置顶伙伴
 

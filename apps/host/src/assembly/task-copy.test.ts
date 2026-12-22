@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import sync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,13 +12,17 @@ import {
   type MigrationFile, type TaskMigrationRequest,
 } from '@cindy/device-link';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { copyDigest } from '../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
 import { acpProviderIdForHarness } from '@cindy/maker-core';
+import { withCopyCleanup, type PendingCopy } from '../agent/wave4/taskCopyCleanupCore.js';
 import { TaskCopyPeerDiscardError } from '../device-link/taskCopyPeerAttachmentCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createArrivalQueue } from '../test-support/taskArrivalQueue.js';
-import { taskCopyHost } from '../test-support/taskCopyHost.js';
+import { addTaskImage, taskImage, taskImageContent, taskImageHash, taskImagePath, taskImageUrl } from '../test-support/taskCopyImage.js';
+import { checkTaskGit, prepareIndexRefresh, refreshTaskIndex, replaceStagedEntry, setupLocalTaskGit } from '../test-support/taskGitFixture.js';
+import { taskCopyHost, type TaskCopyHostOptions } from '../test-support/taskCopyHost.js';
 import { captureLinkLogs, copyMaintenance, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
 
 let linkLogs = '';
@@ -33,6 +38,7 @@ function fakePeer() {
   const providerId = acpProviderIdForHarness('example:agent');
   const stored = new Map<string, Buffer>();
   const state = {
+    refusal: undefined as { action: 'caps' | 'preflight' | 'receive'; error: object; stage?: 'receiving' | 'active' | 'unavailable' } | undefined,
     calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
     onUpload: undefined as (() => void) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
@@ -51,6 +57,8 @@ function fakePeer() {
       assert.equal(channel, TASK_MIGRATION_CHANNEL);
       options.preSend();
       state.calls.push(request.action);
+      const refusal = state.refusal;
+      if (refusal?.action === request.action && refusal.stage !== 'active') return { ok: false as const, error: refusal.error };
       if (request.action === 'caps') {
         return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects, taskMove: true });
       }
@@ -61,11 +69,14 @@ function fakePeer() {
         state.received = request;
         state.bytes = { session: join(request.files.session), workspace: join(request.files.workspace), manifest: join(request.files.manifest) };
         if (state.loseReceive) throw new Error('MIGRATION_TARGET_UNREACHABLE');
+        if (refusal?.action === 'receive') return { ok: false as const, error: refusal.error };
         return ok({ stage: 'active' });
       }
       if (request.action === 'receipt' || request.action === 'cancel-receive') {
         if (request.action === 'cancel-receive' && !state.received) state.cancelled = true;
-        const stage = state.received?.id === request.id ? 'active' : state.cancelled ? 'cancelled' : undefined;
+        if (refusal?.stage === 'unavailable') return { ok: false as const, error: refusal.error };
+        const pending = refusal?.stage === 'receiving' ? 'receiving' : undefined;
+        const stage = state.received?.id === request.id ? 'active' : state.cancelled ? 'cancelled' : pending;
         const moved = stage === 'active' && !!JSON.parse(state.bytes!.manifest.toString()).move;
         return ok({ ...(stage && { stage }), handoff: {
           id: request.id, sourceDeviceId: 'self', sourceSessionId: request.sourceSessionId,
@@ -94,7 +105,8 @@ function fakePeer() {
       if (!state.verifiedDiscard || state.discardBlocked) {
         const parsed = parsePeerAttachmentRef(ref)!;
         throw new TaskCopyPeerDiscardError({
-          code: 'MIGRATION_UNSUPPORTED', detail: state.discardBlocked ? 'private relay active' : 'no verifiedDiscard',
+          code: state.discardBlocked ? 'MIGRATION_RELAY_BLOCKED' : 'MIGRATION_UNSUPPORTED',
+          detail: state.discardBlocked ? 'private relay active' : 'no verifiedDiscard',
           retryable: false, outcome: 'failed', peerExpires: !state.discardBlocked,
           peerDeviceId: device, ref, ticket: parsed.ticket, sha256: parsed.sha256, size: parsed.size,
         });
@@ -140,9 +152,9 @@ async function sourceHost(t: TestContext, f: Awaited<ReturnType<typeof taskCopyH
   return { ...f, project, session, open, record, start };
 }
 
-async function copyFixture(t: TestContext) {
+async function copyFixture(t: TestContext, options: TaskCopyHostOptions = {}) {
   const peer = fakePeer();
-  return { ...await sourceHost(t, await taskCopyHost(t, peer.link)), ...peer };
+  return { ...await sourceHost(t, await taskCopyHost(t, peer.link, options)), ...peer };
 }
 
 async function runningTask(t: TestContext) {
@@ -172,7 +184,7 @@ async function runningTask(t: TestContext) {
 async function liveCopy(context: TestContext, mode = 'copy') {
   const t = lifoCleanup(context);
   const holder: { link?: Awaited<ReturnType<typeof startCopyLink>> } = {};
-  const f = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => holder.link }));
+  const f = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => holder.link, bindings: mode.split('+').includes('bound') }));
   const relay = await startCopyRelay(step => t.after(step));
   const child = fork(new URL('../test-support/task-copy-peer.ts', import.meta.url), [relay.url, mode], {
     cwd: new URL('../../', import.meta.url),
@@ -201,6 +213,7 @@ async function liveCopy(context: TestContext, mode = 'copy') {
       rows: Array<{ id: string; workingDir: string; content: string; clients: string }>; stage: string | null; commitPending: boolean | null;
       move: Record<string, unknown> | null; prompt: string | null; sent: string[];
       modes?: { permissionMode: string; planMode: number }; dispatched: { permissionMode?: string; planMode?: boolean }; project?: string;
+      profile: string; media: string[];
     };
   };
   return { ...f, relay, ask, maintenance };
@@ -315,6 +328,75 @@ for (const next of ['retry', 'cancel'] as const) {
     assert.equal(f.relay.actions.filter(action => action === 'receive').length, next === 'retry' ? 2 : 1);
   });
 }
+
+test('Host distinguishes peer refusals before upload without exposing remote text', async t => {
+  const f = await copyFixture(t);
+  const call = f.open();
+  for (const [error, code] of [
+    [{ message: 'MIGRATION_NO_SPACE /private' }, 'MIGRATION_NO_SPACE'],
+    [{ code: 'MIGRATION_NO_SPACE' }, 'MIGRATION_NO_SPACE'],
+    [{ message: 'Error: MIGRATION_UNSUPPORTED' }, 'MIGRATION_UNSUPPORTED'],
+    [{ message: 'private MIGRATION_NO_SPACE' }, 'MIGRATION_PEER_REJECTED'],
+    [{ message: 'MIGRATION_PRIVATE_DETAIL' }, 'MIGRATION_PEER_REJECTED'],
+  ] as const) {
+    f.remote.refusal = { action: 'preflight', error };
+    await assert.rejects(call(null, f.start), { message: '[PRECONDITION_FAILED] ' + code });
+  }
+  f.remote.refusal = { action: 'caps', error: { code: 'DEVICE_OFFLINE' } };
+  await assert.rejects(call(null, f.start), /MIGRATION_TARGET_UNREACHABLE/);
+  assert.deepEqual([f.remote.uploads, f.record()], [0, null]);
+});
+
+test('Host records a receive refusal only after an empty receipt and checks each resend', async t => {
+  const f = await copyFixture(t);
+  const call = f.open();
+  const status = () => call(null, { action: 'status', sessionId: 'task' });
+  const retry = () => call(null, { action: 'retry', sessionId: 'task' });
+  f.remote.refusal = { action: 'receive', error: { message: 'MIGRATION_NO_SPACE /private' } };
+  await assert.rejects(call(null, f.start), /MIGRATION_NO_SPACE$/);
+  assert.equal((await status()).error, 'MIGRATION_NO_SPACE');
+  assert.ok(f.record()?.peerCleanup);
+  assert.equal(f.stored.size, 3);
+  f.remote.refusal = { action: 'receive', error: { message: 'private detail' } };
+  await assert.rejects(retry(), /MIGRATION_PEER_REJECTED$/);
+  assert.equal((await status()).error, 'MIGRATION_PEER_REJECTED');
+  f.remote.refusal = { action: 'receive', error: { message: 'MIGRATION_NO_SPACE' }, stage: 'active' };
+  assert.equal((await retry()).stage, 'complete');
+  assert.deepEqual([f.record()?.error, f.stored.size, f.remote.uploads], [undefined, 0, 3]);
+  assert.equal(f.remote.calls.filter(action => action === 'receive').length, 3);
+});
+
+for (const stage of ['receiving', 'unavailable'] as const) {
+  test('Host keeps the outcome uncertain after a receive refusal when the receipt is ' + stage, async t => {
+    const f = await copyFixture(t);
+    f.remote.refusal = { action: 'receive', error: { message: 'MIGRATION_NO_SPACE' }, stage };
+    await assert.rejects(f.open()(null, f.start), /MIGRATION_OUTCOME_UNKNOWN$/);
+    assert.equal(f.record()?.error, undefined);
+    assert.equal(f.remote.calls.filter(action => action === 'receive').length, 1);
+    assert.ok(f.record()?.peerCleanup);
+  });
+}
+
+test('Host cancels a refused move without resending or leaving a stale refusal', async t => {
+  const f = await copyFixture(t);
+  f.remote.plan = { peerCopy: 1, peerMove: 1 };
+  f.remote.refusal = { action: 'receive', error: { message: 'MIGRATION_NO_SPACE' } };
+  const call = f.open();
+  await assert.rejects(call(null, { ...f.start, move: { autoContinue: false } }), /MIGRATION_NO_SPACE$/);
+  const status = await call(null, { action: 'status', sessionId: 'task' });
+  assert.deepEqual([status.moving, status.error, status.cancellable], [true, 'MIGRATION_NO_SPACE', true]);
+  const result = await call(null, { action: 'cancel', sessionId: 'task' });
+  assert.deepEqual([result.stage, result.error, f.record()?.error, f.stored.size], ['cancelled', undefined, undefined, 0]);
+  assert.equal(f.remote.calls.filter(action => action === 'receive').length, 1);
+  assert.equal(f.remote.cancelled, true);
+});
+
+test('Host reports a lost connection during attachment upload without exposing link details', async t => {
+  const f = await copyFixture(t);
+  f.remote.onUpload = () => { throw Object.assign(new Error('private link details'), { code: 'LINK_NOT_OPEN' }); };
+  await assert.rejects(f.open()(null, f.start), { message: '[PRECONDITION_FAILED] MIGRATION_TARGET_UNREACHABLE' });
+  assert.equal(f.remote.calls.includes('receive'), false);
+});
 
 test('Host refuses every unsupported copy before writing a record or uploading a byte', async t => {
   const f = await copyFixture(t);
@@ -439,7 +521,7 @@ test('Host sizes a copy by the task it captures, so a small memory budget refuse
 test('Host keeps its peer cleanup progress when a relay policy blocks discard on a peer that still holds the parts', async t => {
   const f = await copyFixture(t);
   f.remote.discardBlocked = true;
-  await assert.rejects(f.open()(null, f.start), /^Error: \[PRECONDITION_FAILED\] MIGRATION_UNSUPPORTED$/);
+  await assert.rejects(f.open()(null, f.start), /^Error: \[PRECONDITION_FAILED\] MIGRATION_RELAY_BLOCKED$/);
   const pending = f.record()!;
   assert.equal(pending.stage, 'transferring');
   assert.deepEqual([(pending.peerCleanup as { next?: number }).next, (pending.peerCleanup as { outcome?: string }).outcome], [0, 'complete']);
@@ -570,6 +652,277 @@ test('Host moves without resuming to a real peer Host that cannot resume, and re
   assert.equal(f.record()!.finalized, true);
 });
 
+type PeerBindings = {
+  schedules: Array<{ id: string; name: string; status: string; target: string; workingDir: string | null; nextFireAt: number | null }>;
+  goals: Array<{ sessionId: string; status: string; reason: string | null; objective: string }>;
+  log: string[];
+};
+
+async function boundMove(context: TestContext, mode = 'bound') {
+  const f = await liveCopy(context, mode);
+  const owners = f.bindings ?? assert.fail('source has no binding owners');
+  const seeded = await owners.seed('task');
+  const local = () => ({
+    schedules: (f.raw.prepare("SELECT name, status FROM schedules WHERE target_session_id = 'task' ORDER BY name").all() as
+      Array<{ name: string; status: string }>).map(row => row.name + ':' + row.status),
+    goal: f.raw.prepare("SELECT status, last_reason AS reason, objective FROM session_goals WHERE session_id = 'task'").get(),
+  });
+  const peer = async () => await f.ask('bindings') as unknown as PeerBindings;
+  const loseReceipt = () => {
+    f.relay.onResult = action => {
+      if (action !== 'receipt') return 'forward';
+      f.relay.onResult = undefined;
+      f.relay.devices.get('self')?.terminate();
+      return 'drop';
+    };
+  };
+  const retry = async () => {
+    await until(() => f.relay.devices.has('self'), 'source reconnect');
+    const call = f.open();
+    assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+    return call(null, { action: 'retry', sessionId: 'task' });
+  };
+  const untouched = ['Idle:paused', 'Once:active', 'Weekly:active'];
+  return { ...f, owners, seeded, local, peer, loseReceipt, retry, untouched };
+}
+
+const shown = (bindings: unknown) => (bindings as Array<{ kind: string; name?: string; moves?: true }>)
+  .map(binding => (binding.name ?? binding.kind) + (binding.moves ? '' : ':stays')).sort();
+
+test('Host moves a task with its schedules and Goal into a real peer Host and removes or pauses them here only after the peer restored them', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound+arrival');
+  f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
+  const info = (await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo as { bindings: unknown; blocked?: string };
+  assert.deepEqual([shown(info.bindings), info.blocked], [['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  f.loseReceipt();
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: true } }));
+  const pending = f.record()!;
+  const id = pending.targetSessionId as string;
+  assert.deepEqual([pending.stage, pending.finalized, pending.restoredBindings], ['transferring', undefined, undefined]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  const arrived = await f.peer();
+  assert.deepEqual(arrived.schedules.map(row => [row.name, row.status, row.target]),
+    [['Idle', 'paused', id], ['Once', 'active', id], ['Weekly', 'active', id]]);
+  assert.equal(arrived.schedules[1].nextFireAt, f.seeded.pendingFireAt);
+  assert.deepEqual(arrived.goals.map(goal => [goal.sessionId, goal.objective]), [[id, 'ship it']]);
+  assert.ok(arrived.log.includes('goal-resume:' + id));
+  assert.equal((await f.ask('inspect', id)).move?.continued, true);
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const saved = f.record()!;
+  const restored = saved.restoredBindings as { schedules: string[]; goals: string[] };
+  assert.deepEqual([saved.finalized, [...restored.schedules].sort(), restored.goals],
+    [true, [f.seeded.weekly, f.seeded.once, f.seeded.idle].sort(), ['task']]);
+  assert.deepEqual(f.local(), { schedules: [], goal: { status: 'paused', reason: 'paused: task moved to another computer', objective: 'ship it' } });
+  assert.deepEqual(await f.open()(null, { action: 'status', sessionId: 'task' }), settled);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+  assert.equal((await f.peer()).schedules.length, 3);
+});
+
+test('Host keeps a moved Goal waiting when the peer Host fails to resume it once, and finishes only after a later receipt resumes it without resending the task input', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound+arrival');
+  f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
+  await f.ask('fail-next-goal-resume');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: true } }));
+  const id = f.record()!.targetSessionId as string;
+  const waiting = await f.ask('inspect', id);
+  const first = await f.peer();
+  assert.deepEqual([waiting.stage, waiting.move?.continued, first.goals.map(goal => [goal.status, goal.reason])],
+    ['active', undefined, [['paused', 'paused: task moved to this computer']]]);
+  assert.deepEqual(first.log.filter(entry => entry.startsWith('goal-resume')), ['goal-resume-failed:' + id]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const after = await f.peer();
+  const done = await f.ask('inspect', id);
+  assert.deepEqual(after.log.filter(entry => entry.startsWith('goal-resume')), ['goal-resume-failed:' + id, 'goal-resume:' + id]);
+  assert.notEqual(after.goals[0].reason, 'paused: task moved to this computer');
+  assert.equal(done.move?.continued, true);
+  const row = done.rows.find(item => item.id === id)!;
+  assert.equal((JSON.parse(row.clients) as string[]).filter(client => client === 'task-move-continue:' + id).length, 1);
+  assert.deepEqual(f.local(), { schedules: [], goal: { status: 'paused', reason: 'paused: task moved to another computer', objective: 'ship it' } });
+  assert.equal(after.schedules.length, 3);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host finishes a move whose moved Goal could not resume once the task was removed on the peer, and does not resume that Goal there', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound+arrival');
+  f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
+  await f.ask('fail-next-goal-resume');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: true } }));
+  const id = f.record()!.targetSessionId as string;
+  assert.equal((await f.ask('inspect', id)).move?.continued, undefined);
+  await f.ask('tamper', id);
+  const settled = await f.retry();
+  assert.equal(settled.stage, 'complete');
+  const after = await f.peer();
+  assert.deepEqual([after.goals.map(goal => [goal.status, goal.reason]), after.log.filter(entry => entry.startsWith('goal-resume'))],
+    [[['paused', 'paused: task moved to this computer']], ['goal-resume-failed:' + id]]);
+  assert.equal((await f.ask('inspect', id)).move?.continued, true);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host keeps a moved Goal waiting while the peer Goal owner is briefly away, and leaves a Goal the user paused there in the meantime alone', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound+arrival');
+  f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
+  await f.ask('owners-away-after-goal-import');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: true } }));
+  const id = f.record()!.targetSessionId as string;
+  assert.equal((await f.ask('inspect', id)).move?.continued, undefined);
+  await assert.rejects(f.retry());
+  const away = await f.peer();
+  assert.deepEqual([away.goals.map(goal => [goal.status, goal.reason]), away.log.filter(entry => entry.startsWith('goal-resume'))],
+    [[['paused', 'paused: task moved to this computer']], []]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  await f.ask('pause-goal', id);
+  await f.ask('release');
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings)], ['complete', ['Idle', 'Once', 'Weekly', 'goal']]);
+  const after = await f.peer();
+  assert.deepEqual([after.goals.map(goal => [goal.status, goal.reason]), after.log.filter(entry => entry.startsWith('goal-resume')),
+    after.log.filter(entry => entry.startsWith('goal-import')).length], [[['paused', 'paused: stopped by user']], [], 1]);
+  const done = await f.ask('inspect', id);
+  assert.equal(done.move?.continued, true);
+  assert.equal((JSON.parse(done.rows.find(item => item.id === id)!.clients) as string[]).filter(client => client === 'task-move-continue:' + id).length, 1);
+  assert.deepEqual(f.local(), { schedules: [], goal: { status: 'paused', reason: 'paused: task moved to another computer', objective: 'ship it' } });
+  assert.equal(after.schedules.length, 3);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host keeps schedules and a Goal changed here after the move-out mark, and never lets source changes after the peer committed block finishing', { timeout: 120000 }, async t => {
+  const f = await boundMove(t);
+  f.loseReceipt();
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  assert.equal((await f.peer()).schedules.length, 3);
+  await f.owners.edit(f.seeded.weekly, 'Weekly edited');
+  await f.owners.add('task', 'Late');
+  await f.owners.editGoal('task', 'ship it later');
+  await fs.writeFile(path.join(f.project, 'note.md'), 'edited after the peer imported it');
+  f.raw.prepare('INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(randomUUID(), 'task', randomUUID(), 'user', JSON.stringify('later'), 2);
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once'], undefined]);
+  assert.deepEqual(f.local(), { schedules: ['Late:active', 'Weekly edited:active'], goal: { status: 'active', reason: null, objective: 'ship it later' } });
+  assert.equal(f.record()!.finalized, true);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host moves a task with a schedule into an existing project on a real peer Host and points the schedule at the new folder', { timeout: 120000 }, async t => {
+  const f = await boundMove(t);
+  await f.owners.add('task', 'Here', { workspaceKind: 'project', workingDir: f.project });
+  const project = (await f.ask('project')).project ?? assert.fail('no project');
+  const result = await f.open()(null, { ...f.start, targetProject: project, move: { autoContinue: false } });
+  assert.deepEqual([result.stage, shown(result.movedBindings)], ['complete', ['Here', 'Idle', 'Once', 'Weekly', 'goal']]);
+  const id = result.targetSessionId as string;
+  const { rows } = await f.ask('inspect', id);
+  assert.equal(path.dirname(rows[0].workingDir), project);
+  const here = (await f.peer()).schedules.find(row => row.name === 'Here') ?? assert.fail('schedule did not arrive');
+  assert.deepEqual([here.target, here.workingDir], [id, rows[0].workingDir]);
+  assert.deepEqual(f.local().schedules, []);
+});
+
+test('Host keeps every binding here when the source is held while it settles them, and settles them once by retry', { timeout: 120000 }, async t => {
+  const f = await boundMove(t);
+  const schedules = f.owners.schedules;
+  const settle = schedules.settle;
+  schedules.settle = (id, decide, check) => {
+    schedules.settle = settle;
+    f.hold();
+    return settle(id, decide, check);
+  };
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  assert.deepEqual([f.record()!.stage, f.record()!.finalized], ['transferring', undefined]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  assert.equal((await f.peer()).schedules.length, 3);
+  f.state.held = false;
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings)], ['complete', ['Idle', 'Once', 'Weekly', 'goal']]);
+  assert.deepEqual(f.local().schedules, []);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host leaves a move unfinished when its scheduler is briefly not ready while settling, and deletes each arrived schedule exactly once by retry', { timeout: 120000 }, async t => {
+  const f = await boundMove(t);
+  const schedules = f.owners.schedules;
+  const settle = schedules.settle;
+  let calls = 0;
+  schedules.settle = (id, decide, check) => {
+    if (++calls < 2) return settle(id, decide, check);
+    schedules.settle = settle;
+    return Promise.reject(createIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready'));
+  };
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  assert.deepEqual([f.record()!.stage, f.record()!.finalized, f.record()!.movedBindings], ['transferring', undefined, undefined]);
+  const removed = () => f.bindingLog.filter(entry => entry.startsWith('remove:')).sort();
+  assert.equal(removed().length, 1);
+  assert.equal(f.local().schedules.length, 2);
+  assert.deepEqual(f.local().goal, { status: 'active', reason: null, objective: 'ship it' });
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  assert.deepEqual(removed(), [f.seeded.weekly, f.seeded.once, f.seeded.idle].map(id => 'remove:' + id).sort());
+  assert.deepEqual(f.local(), { schedules: [], goal: { status: 'paused', reason: 'paused: task moved to another computer', objective: 'ship it' } });
+  assert.equal(f.record()!.finalized, true);
+  assert.equal((await f.peer()).schedules.length, 3);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host does not pause a schedule as failed when the peer scheduler is briefly not ready, and moves it once a later receipt restores it', { timeout: 120000 }, async t => {
+  const f = await boundMove(t);
+  await f.ask('unready-after-first-restore');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  const id = f.record()!.targetSessionId as string;
+  const partial = await f.ask('inspect', id);
+  assert.deepEqual([partial.stage, partial.move?.restored, (await f.peer()).schedules.length], ['active', undefined, 1]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  await f.ask('release');
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const arrived = await f.peer();
+  assert.deepEqual(arrived.schedules.map(row => [row.name, row.status, row.target]),
+    [['Idle', 'paused', id], ['Once', 'active', id], ['Weekly', 'active', id]]);
+  assert.deepEqual(f.local().schedules, []);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host keeps every binding here while a held peer Host has not restored them, and finishes once the peer restores them by receipt', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound');
+  await f.ask('hold-next-restore');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  const id = f.record()!.targetSessionId as string;
+  const held = await f.ask('inspect', id);
+  assert.deepEqual([held.stage, held.move?.restored, (await f.peer()).schedules], ['active', undefined, []]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  await f.ask('release');
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings)], ['complete', ['Idle', 'Once', 'Weekly', 'goal']]);
+  assert.equal((await f.peer()).schedules.length, 3);
+  assert.deepEqual(f.local().schedules, []);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host refuses to move bindings to peers that cannot take them before any record or upload, and refuses shared or IM-bound tasks', async t => {
+  const f = await copyFixture(t, { bindings: true });
+  await f.bindings!.seed('task');
+  const local = () => f.raw.prepare("SELECT status FROM schedules WHERE target_session_id = 'task' UNION ALL SELECT status FROM session_goals").all();
+  const before = local();
+  const move = { ...f.start, move: { autoContinue: false } };
+  for (const plan of [{ peerCopy: 1, peerMove: 1 }, { peerMove: 1, peerBindings: 1 }, { peerCopy: 1, peerMove: 1, peerBindings: '1' }]) {
+    f.remote.plan = plan;
+    await assert.rejects(f.open()(null, move), /MIGRATION_UNSUPPORTED/);
+  }
+  assert.deepEqual([f.remote.uploads, f.remote.calls.includes('receive'), f.record(), local()], [0, false, null, before]);
+  f.remote.plan = { peerCopy: 1, peerMove: 1, peerBindings: 1 };
+  f.raw.prepare("INSERT INTO im_bindings (channel, bot_context_id, user_id, target_session_id) VALUES ('im', 'bot', 'user', 'task')").run();
+  const info = (await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo as { bindings: unknown; blocked?: string };
+  assert.deepEqual([shown(info.bindings), info.blocked], [['Idle', 'Once', 'Weekly', 'goal', 'im:stays'], 'MIGRATION_TASK_BOUND']);
+  await assert.rejects(f.open()(null, move), /MIGRATION_TASK_BOUND/);
+  f.raw.prepare('DELETE FROM im_bindings').run();
+  assert.deepEqual([f.remote.uploads, f.record()], [0, null]);
+  await assert.rejects(f.open()(null, move), /MIGRATION_OUTCOME_UNKNOWN/);
+  assert.deepEqual([f.record()!.stage, f.record()!.finalized, local()], ['transferring', undefined, before]);
+  assert.equal(f.remote.calls.filter(action => action === 'receive').length, 1);
+});
+
 test('Host refuses moves to peers that do not negotiate them and moves outside this scope before any record or upload', async t => {
   const f = await copyFixture(t);
   const call = f.open();
@@ -593,7 +946,7 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   await refused(move({ targetProject: f.project }), /MIGRATION_TARGET_UNKNOWN/);
   f.raw.prepare("INSERT INTO schedules (id, target_session_id, status) VALUES ('schedule', 'task', 'paused')").run();
   assert.deepEqual((await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo,
-    { running: false, bindings: [{ kind: 'schedule' }], blocked: 'MIGRATION_TASK_BOUND' });
+    { running: false, bindings: [{ kind: 'schedule', moves: true }], blocked: 'MIGRATION_TASK_BOUND' });
   await refused(move(), /MIGRATION_TASK_BOUND/);
   f.raw.prepare("UPDATE schedules SET status = 'expired'").run();
   f.raw.prepare("INSERT INTO session_goals (session_id, status) VALUES ('task', 'active')").run();
@@ -866,3 +1219,203 @@ test('Host keeps a waiting move here when its receive was lost after the turn an
   assert.equal((await cancel(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
   assert.deepEqual([f.remote.received, f.record()!.finalized], [undefined, undefined]);
 });
+
+test('Host copies an authorized image into a real peer Host, then moves the task with its image and local Git history', { timeout: 120000 }, async t => {
+  const f = await liveCopy(t);
+  await addTaskImage(f.raw, 'task');
+  const copied = await f.open()(null, f.start);
+  assert.equal(copied.stage, 'complete');
+  const copy = await f.ask('inspect', copied.targetSessionId as string);
+  assert.deepEqual([copy.stage, copy.media, copy.rows.find(row => row.id === copied.targetSessionId)?.content.includes(taskImageContent)],
+    ['active', [taskImageHash], true]);
+  assert.deepEqual(await fs.readFile(taskImagePath(copy.profile)), taskImage);
+  setupLocalTaskGit(f.project);
+  await assert.rejects(f.open()(null, f.start), /UNSUPPORTED/);
+  const moved = await f.open()(null, { ...f.start, move: { autoContinue: false } });
+  assert.deepEqual([moved.stage, moved.moving, f.record()!.finalized], ['complete', true, true]);
+  const peer = await f.ask('inspect', moved.targetSessionId as string);
+  const row = peer.rows.find(item => item.id === moved.targetSessionId) ?? assert.fail('move was not imported');
+  assert.deepEqual([peer.stage, peer.media, row.content.includes(taskImageContent)], ['active', [taskImageHash], true]);
+  checkTaskGit(f.project, row.workingDir);
+  assert.equal(await fs.readFile(path.join(row.workingDir, 'note.md'), 'utf8'), 'example');
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 2);
+});
+
+for (const fault of ['old-peer', 'foreign', 'missing', 'modified', 'revoked', 'replaced'] as const) {
+  test('Host sends no receive for a copy whose image is ' + fault, async t => {
+    const f = await copyFixture(t);
+    f.remote.plan = fault === 'old-peer' ? { peerCopy: 1, peerMove: 1 } : { peerMedia: 1 };
+    await addTaskImage(f.raw, 'task');
+    const file = taskImagePath(f.profile);
+    if (fault === 'missing') await fs.unlink(file);
+    if (fault === 'modified') await fs.writeFile(file, Buffer.alloc(taskImage.length));
+    if (fault === 'foreign') f.raw.exec("UPDATE media_refs SET ref_id = 'other', origin_session_id = 'other'");
+    const midway = fault === 'revoked' || fault === 'replaced';
+    let uploads = 0;
+    f.remote.onUpload = () => {
+      if (++uploads > 1) return;
+      if (fault === 'revoked') f.raw.exec('DELETE FROM media_refs');
+      if (fault === 'replaced') {
+        sync.renameSync(file, file + '.old');
+        sync.copyFileSync(file + '.old', file);
+      }
+    };
+    await assert.rejects(f.open()(null, f.start),
+      fault === 'old-peer' || fault === 'missing' ? /MIGRATION_UNSUPPORTED/ : /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([uploads, f.remote.received, f.remote.calls.includes('preflight')], [midway ? 1 : 0, undefined, fault === 'old-peer' || midway]);
+    if (!midway) return assert.equal(f.record(), null);
+    const aborted = f.record()!;
+    assert.deepEqual([aborted.stage, Array.isArray(aborted.peerCleanup?.files)], ['transferring', true]);
+    const call = f.open();
+    assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+    assert.equal((await call(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
+    assert.deepEqual([f.remote.received, f.remote.calls.filter(action => action === 'discard').length], [undefined, 1]);
+  });
+}
+
+test('Host resends an interrupted Git move after only its index cache was refreshed, never after its staged content changed', async t => {
+  const f = await copyFixture(t);
+  setupLocalTaskGit(f.project);
+  prepareIndexRefresh(f.project, 'note.md');
+  f.remote.plan = { peerCopy: 1, peerMove: 1 };
+  f.remote.dropReceive = true;
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  f.remote.dropReceive = false;
+  const pending = f.record()!;
+  assert.equal(pending.stage, 'transferring');
+  assert.match(JSON.stringify(pending.peerGit), /"recovery":"[a-f0-9]{64}"/);
+  assert.deepEqual(Object.keys(pending.peerCleanup!.files as object).sort(), ['manifest', 'repository', 'session', 'workspace']);
+  const retry = async () => {
+    const call = f.open();
+    assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+    return call(null, { action: 'retry', sessionId: 'task' });
+  };
+  refreshTaskIndex(f.project, 'note.md');
+  for (const change of ['mode', 'content'] as const) {
+    const restore = replaceStagedEntry(f.project, change);
+    await assert.rejects(retry(), /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([f.remote.received, f.record()], [undefined, pending]);
+    restore();
+  }
+  const settled = await retry();
+  assert.deepEqual([settled.stage, f.record()!.finalized], ['complete', true]);
+  assert.deepEqual(f.remote.received?.files.repository, (pending.peerCleanup!.files as Receive['files']).repository);
+  assert.deepEqual(f.remote.calls.filter(action => action === 'receive'), ['receive', 'receive']);
+});
+
+async function interruptedImage(t: TestContext, move: boolean, lose: 'dropReceive' | 'loseReceive' = 'dropReceive', image = true) {
+  const f = await copyFixture(t);
+  f.remote.plan = move ? { peerCopy: 1, peerMove: 1, peerMedia: 1 } : { peerMedia: 1 };
+  if (image) await addTaskImage(f.raw, 'task');
+  f.remote[lose] = true;
+  await assert.rejects(f.open()(null, { ...f.start, ...(move && { move: { autoContinue: false } }) }));
+  f.remote[lose] = false;
+  const pending = f.record()!;
+  assert.deepEqual([pending.stage, pending.peerImages, f.remote.received === undefined], ['transferring', image ? [taskImageUrl] : [], lose === 'dropReceive']);
+  const act = async (action: 'retry' | 'cancel') => {
+    const call = f.open();
+    assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+    return call(null, { action, sessionId: 'task' });
+  };
+  const receives = () => f.remote.calls.filter(action => action === 'receive').length;
+  return { ...f, pending, act, receives };
+}
+
+for (const move of [false, true]) {
+  const kind = move ? 'move' : 'copy';
+  test('Host never resends the receive of an interrupted ' + kind + ' whose image grant was revoked, and still cancels it', async t => {
+    const f = await interruptedImage(t, move);
+    f.raw.exec('DELETE FROM media_refs');
+    await assert.rejects(f.act('retry'), /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([f.receives(), f.remote.received, f.record()], [1, undefined, f.pending]);
+    assert.equal((await f.act('cancel')).stage, 'cancelled');
+    assert.deepEqual([f.receives(), f.remote.received, f.remote.cancelled, f.stored.size], [1, undefined, true, 0]);
+    assert.deepEqual([f.record()!.stage, f.record()!.finalized], ['cancelled', undefined]);
+  });
+
+  test('Host settles an interrupted ' + kind + ' its peer already received by receipt, even after the image grant was revoked', async t => {
+    const f = await interruptedImage(t, move, 'loseReceive');
+    f.raw.exec('DELETE FROM media_refs');
+    await fs.writeFile(taskImagePath(f.profile), Buffer.alloc(taskImage.length));
+    const settled = await f.act('retry');
+    assert.deepEqual([settled.stage, f.receives(), f.record()!.finalized], ['complete', 1, move || undefined]);
+  });
+
+  test('Host resends the receive of an interrupted ' + kind + ' once while its image is unchanged and still granted', async t => {
+    const f = await interruptedImage(t, move);
+    const settled = await f.act('retry');
+    assert.deepEqual([settled.stage, f.receives(), f.record()!.finalized], ['complete', 2, move || undefined]);
+    assert.deepEqual(f.remote.received?.files, f.pending.peerCleanup!.files);
+  });
+}
+
+for (const fault of ['missing', 'modified', 'unreferenced'] as const) {
+  test('Host never resends the receive of an interrupted copy whose image is ' + fault, async t => {
+    const f = await interruptedImage(t, false);
+    const file = taskImagePath(f.profile);
+    if (fault === 'missing') await fs.unlink(file);
+    if (fault === 'modified') await fs.writeFile(file, Buffer.alloc(taskImage.length));
+    if (fault === 'unreferenced') f.raw.prepare("UPDATE messages SET content = ? WHERE session_id = 'task'").run(JSON.stringify('hello'));
+    await assert.rejects(f.act('retry'), /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([f.receives(), f.remote.received, f.record()], [1, undefined, f.pending]);
+    assert.equal((await f.act('cancel')).stage, 'cancelled');
+    assert.equal(f.receives(), 1);
+  });
+}
+
+for (const image of [true, false]) {
+  test('Host ' + (image ? 'refuses' : 'still resends') + ' the receive of an interrupted copy recorded before resends checked images, ' +
+    (image ? 'while its task references an image' : 'when its task has none'), async t => {
+    const f = await interruptedImage(t, false, 'dropReceive', image);
+    const { peerImages: _images, peerCleanup, ...rest } = f.pending as unknown as PendingCopy;
+    migrationScope().save(withCopyCleanup(rest, f.owner.dataOwnerId!, peerCleanup!));
+    if (!image) {
+      assert.equal((await f.act('retry')).stage, 'complete');
+      return assert.equal(f.receives(), 2);
+    }
+    await assert.rejects(f.act('retry'), /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([f.receives(), f.remote.received], [1, undefined]);
+    assert.equal((await f.act('cancel')).stage, 'cancelled');
+    assert.equal(f.receives(), 1);
+  });
+}
+
+function duringImageRead(t: TestContext, profile: string, change: () => void) {
+  const open = fs.open;
+  const image = path.basename(taskImagePath(profile));
+  let reads = 0;
+  t.mock.method(fs, 'open', (...args: Parameters<typeof fs.open>) => {
+    if (typeof args[0] === 'string' && path.basename(args[0]) === image && !reads++) change();
+    return Reflect.apply(open, fs, args);
+  });
+  return () => reads;
+}
+
+for (const move of [false, true]) {
+  const kind = move ? 'move' : 'copy';
+  test('Host never resends the receive of an interrupted ' + kind + ' whose image reference is removed while the resend reads it', async t => {
+    const f = await interruptedImage(t, move);
+    const reads = duringImageRead(t, f.profile, () =>
+      f.raw.prepare("UPDATE messages SET content = ? WHERE session_id = 'task'").run(JSON.stringify('hello')));
+    await assert.rejects(f.act('retry'), /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([reads(), f.receives(), f.remote.received, f.record()], [1, 1, undefined, f.pending]);
+    assert.equal((await f.act('cancel')).stage, 'cancelled');
+    assert.deepEqual([f.receives(), f.remote.cancelled, f.record()!.finalized], [1, true, undefined]);
+  });
+}
+
+for (const [change, code] of [['message', 'WORKSPACE_CHANGED'], ['workspace', 'WORKSPACE_CHANGED'], ['binding', 'TASK_BOUND']] as const) {
+  test('Host never resends the receive of an interrupted move whose source ' + change + ' changes while the resend reads its image', async t => {
+    const f = await interruptedImage(t, true);
+    const reads = duringImageRead(t, f.profile, () => {
+      if (change === 'message') f.raw.prepare('INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), 'task', randomUUID(), 'user', JSON.stringify('more'), 2);
+      if (change === 'workspace') sync.writeFileSync(path.join(f.project, 'note.md'), 'example changed');
+      if (change === 'binding') f.raw.prepare("INSERT INTO schedules (id, target_session_id, status) VALUES ('schedule', 'task', 'paused')").run();
+    });
+    await assert.rejects(f.act('retry'), new RegExp('MIGRATION_' + code));
+    assert.deepEqual([reads(), f.receives(), f.remote.received, f.record()], [1, 1, undefined, f.pending]);
+    assert.equal((await f.act('cancel')).stage, 'cancelled');
+    assert.deepEqual([f.receives(), f.remote.cancelled, f.record()!.finalized], [1, true, undefined]);
+  });
+}

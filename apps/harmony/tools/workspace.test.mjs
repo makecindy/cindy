@@ -1172,6 +1172,97 @@ test('a task desktop drops queued input after release and retires its original l
   } finally { delete globalThis.harmonyPorts; }
 });
 
+test('a task desktop switches remote input source via capability op or platform shortcut fallback', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-ime');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner' };
+  app.show({ device: 'host', task: 'task', linked: true, taskTools: true });
+  const delivered = [];
+  let switchCalls = 0;
+  let caps = {
+    version: 1,
+    enabled: true,
+    canControl: true,
+    autoControl: false,
+    platform: 'darwin',
+    switchInputSource: true,
+    extendedKeys: true,
+    displays: [{ id: 'display', name: 'Main' }],
+  };
+  let switchResult = { switched: true };
+  app.client = {
+    async invoke(_host, { args: [op] }, _timeout, { beforeDispatch }) {
+      beforeDispatch();
+      switch (op.op) {
+        case 'capabilities':
+          return { ok: true, result: caps };
+        case 'start':
+          return { ok: true, result: { lease: 'lease-ime', display: { id: 'display', width: 800, height: 600 }, controlling: false } };
+        case 'control':
+          return { ok: true, result: { controlling: op.enabled } };
+        case 'switchInputSource':
+          switchCalls++;
+          return { ok: true, result: switchResult };
+        case 'input':
+          delivered.push(op.events);
+          return { ok: true, result: {} };
+        case 'stop':
+          return { ok: true, result: {} };
+        default:
+          assert.fail('Unexpected viewer op ' + op.op);
+      }
+    },
+  };
+  try {
+    const viewer = app.taskDesktop();
+    const connection = await viewer.connect();
+    assert.equal(connection.platform, 'darwin');
+    assert.equal(connection.switchInputSourceSupported, true);
+    assert.equal(connection.extendedKeys, true);
+    await assert.rejects(viewer.switchInputSource(), /VIEW_ONLY/);
+    await viewer.control(true);
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.equal(switchCalls, 1);
+    assert.equal(delivered.length, 0);
+
+    switchResult = { switched: false };
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'ControlLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'ControlLeft', down: false },
+    ]);
+    await viewer.stop();
+
+    caps = {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      autoControl: false,
+      platform: 'win32',
+      displays: [{ id: 'display', name: 'Main' }],
+    };
+    const legacy = app.taskDesktop();
+    const legacyConn = await legacy.connect();
+    assert.equal(legacyConn.platform, 'win32');
+    assert.equal(legacyConn.switchInputSourceSupported, false);
+    assert.equal(legacyConn.extendedKeys, false);
+    await legacy.control(true);
+    assert.equal(await legacy.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'MetaLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'MetaLeft', down: false },
+    ]);
+    await legacy.stop();
+  } finally {
+    delete globalThis.harmonyPorts;
+  }
+});
+
 test('the task file browser reuses its name index, supersedes queued scans and disposes a retired preview', async () => {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#task-files');
@@ -1601,8 +1692,160 @@ test('keeps pending Harmony remote Workers reachable while their Lead is unavail
   receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
   await until(() => !hasWorker());
 
+  directory[1].online = true;
+  presence('b', true);
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b'));
+
+  for (const interactionKind of ['permission', 'plan_review', 'input_handoff']) {
+    receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'needs-interaction', attention: true, interactionKind } }, 'a');
+    await until(hasWorker);
+  }
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'needs-interaction', attention: true, interactionKind: 'ask_user_question' } }, 'a');
+  await until(() => !hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: true } }, 'a');
+  await until(hasWorker);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
   const cachedA = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
   assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
+});
+
+test('opens historical Harmony Worker search results and hidden Worker notifications without injecting them into the task list', async t => {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+    { deviceId: 'b', name: 'B', platform: 'darwin', online: true, remoteControlEnabled: true },
+  ];
+  const sessionsA = [
+    { id: 'task-a', title: 'Task A', status: 'active', updatedAt: '2026-12-21T10:04:00.000Z' },
+    { id: 'archived-worker', title: 'Archived Worker', status: 'archived', updatedAt: '2026-12-21T10:03:00.000Z', workingDir: '/work/proj', workspaceKind: 'project', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+    { id: 'released-worker', title: 'Released Worker', status: 'active', updatedAt: '2026-12-21T10:02:30.000Z', orcaRole: null,
+      orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead-b', workerLabel: 'worker', releasedAt: 100 } },
+    { id: 'local-worker', title: 'Local Active Worker', status: 'active', updatedAt: '2026-12-21T10:02:00.000Z', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+    { id: 'deleted-worker', title: 'Deleted Worker', status: 'deleted', updatedAt: '2026-12-21T10:01:30.000Z', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+  ];
+  const sessionsB = [
+    { id: 'lead-b', title: 'Lead B', status: 'active', updatedAt: '2026-12-21T10:05:00.000Z', orcaRole: 'lead' },
+  ];
+  let activeSnapshotA = [];
+  const pendingBySession = new Map();
+  let socket;
+  function receive(kind, payload, src, id) {
+    socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  }
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices',
+    relayUrl: 'ws://fixture.invalid',
+    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel, args } = frame.payload;
+          const list = frame.dst === 'a' ? sessionsA : sessionsB;
+          let result = [];
+          if (channel === 'local-db:sessions:list') result = list;
+          else if (channel === 'local-db:sessions:get') result = list.find(row => row.id === args[0]) || null;
+          else if (channel === 'local-db:sessions:patch-meta') {
+            const target = list.find(row => row.id === args[0]);
+            if (target) Object.assign(target, args[1]);
+            result = target || null;
+          }
+          else if (channel === 'local-db:messages:list-paginated') result = { messages: [], hasMore: false };
+          else if (channel === 'maker:get-pending-interactions') result = pendingBySession.get(args[0]) || [];
+          else if (channel === 'maker:resolve-interaction') {
+            for (const [sid, rows] of pendingBySession) {
+              pendingBySession.set(sid, rows.filter(entry => entry.request.requestId !== args[0]));
+            }
+            result = { accepted: true };
+          }
+          else if (channel === 'maker:list-active') result = frame.dst === 'a' ? activeSnapshotA : [];
+          else if (channel === 'maker:subscribe') result = { ok: true };
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open');
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'));
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b'));
+  app.setHomeStatus('all');
+  await until(() => app.historicalWorkerRows('all', 'worker', 'a').length === 2);
+
+  await app.openDevice('b');
+  await app.openDevice('a');
+  assert.equal(app.state.tasks.some(row => row.id === 'archived-worker' || row.id === 'released-worker'), false);
+
+  await app.openTask('archived-worker');
+  assert.equal(app.state.task, 'archived-worker');
+  assert.equal(app.state.taskItem?.title, 'Archived Worker');
+  assert.equal(app.state.taskItem?.project, '/work/proj');
+  assert.equal(app.state.tasks.some(row => row.id === 'archived-worker'), false);
+  await app.rename('Renamed Archived Worker');
+  assert.equal(app.state.taskItem?.title, 'Renamed Archived Worker');
+  assert.equal(app.state.tasks.some(row => row.id === 'archived-worker'), false);
+  await app.back();
+
+  await app.openTask('released-worker');
+  assert.equal(app.state.task, 'released-worker');
+  assert.equal(app.state.taskItem?.title, 'Released Worker');
+  assert.equal(app.state.tasks.some(row => row.id === 'released-worker'), false);
+  await app.back();
+
+  await assert.rejects(app.openTask('unknown-id'), /请选择当前电脑上的任务/);
+  await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
+
+  await app.routeNotification({ owner: 'owner', host: 'a', task: 'local-worker' });
+  assert.equal(app.state.task, 'local-worker');
+  assert.equal(app.state.taskItem?.title, 'Local Active Worker');
+  assert.equal(app.state.tasks.some(row => row.id === 'local-worker'), false);
+  assert.equal((app.state.homeIndex || []).some(row => row.id === 'local-worker'), false);
+  await app.back();
+
+  const peerA = app.home.peers.get('a');
+  const workerId = 'remote-perm-worker';
+  sessionsA.push({
+    id: workerId, title: 'Remote Perm Worker', status: 'active', updatedAt: '2026-12-21T10:06:00.000Z', orcaRole: null,
+    orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead-b', workerLabel: 'reviewer' },
+  });
+  pendingBySession.set(workerId, [{ request: { kind: 'permission', requestId: 'perm-1', toolName: 'Read', input: { file_path: 'fixture.txt' } } }]);
+  await app.home.load('a', true);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: workerId, phase: 'needs-interaction', attention: true, interactionKind: 'permission' } }, 'a');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === workerId));
+
+  activeSnapshotA = [{ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }];
+  app.home.readActivity(peerA, (ch, args) => peerA.call(ch, args), () => {});
+  await until(() => peerA.activityFlight === null);
+  assert.equal(peerA.signals.get(workerId)?.interactionKind, 'permission');
+  assert.equal((app.state.homeIndex || []).some(row => row.host === 'a' && row.id === workerId), true);
+
+  await app.openTask(workerId);
+  assert.equal(app.state.task, workerId);
+  assert.equal(app.state.taskItem?.title, 'Remote Perm Worker');
+  await app.rename('Renamed Visible Perm Worker');
+  assert.equal(app.state.taskItem?.title, 'Renamed Visible Perm Worker');
+  const cachedAfterRename = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
+  assert.equal(cachedAfterRename.some(row => row.id === workerId), false);
+  await app.back();
 });
 
 test('recover creation, reconcile pages and decisions, isolate offline drafts and revoke access', async () => {
