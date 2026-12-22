@@ -155,7 +155,7 @@ import {
 } from '../providerShareCrossRegion';
 import { DeviceLinkError, PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS, providerShareHostPeer } from '@cindy/device-link';
 import { sha256Hex } from '../providerShareApi';
-import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, providerShareDirectoryRegion, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, providerShareDirectoryRegion, receivedShareRemoved, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
 import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from '../peerRestartNotice';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient';
 
@@ -1169,10 +1169,12 @@ describe('cross-region provider share', () => {
     await refreshProviderShareCrossRegion('global');
     expect(getReceivedSharesSnapshot().confirmedRegions).toContain('cn');
     expect(() => resolveRemoteAgentTarget('share:share-x')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
+    expect(receivedShareRemoved('share-x')).toBe(false);
 
     state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
     await refreshProviderShareCrossRegion('global');
     expect(() => resolveRemoteAgentTarget('share:share-x')).toThrow(/REMOTE_AGENT_SHARE_REMOVED/);
+    expect(receivedShareRemoved('share-x')).toBe(true);
   });
 
   it('keeps the bounded peer directory when the cross-region switch is disabled', async () => {
