@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { CHAT_REACTION_EMOJIS, type ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
+import { CHAT_REACTORS_PAGE_LIMIT } from '@/chat/chatServerClient';
 import { Text } from '@/components/AppText';
 import { playHaptic } from '@/platform/haptics';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -20,7 +21,6 @@ export function BotGroupReactionBar({ messageId, reactions, align = 'left', canT
   messageId: string;
   reactions: readonly ChatReaction[] | undefined;
   align?: 'left' | 'right';
-  /** Controls tap-to-toggle only; long-press inspection stays available in read-only/offline groups. */
   canToggle?: boolean;
   onToggle(emoji: string, nextPresent: boolean): void;
   onInspect(initialEmoji?: string): void;
@@ -84,13 +84,11 @@ export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, 
   const [selectedEmoji, setSelectedEmoji] = useState<string | undefined>(initialEmoji);
   const [reactors, setReactors] = useState<{ loading: boolean; list: BotGroupReactor[]; failed: boolean } | null>(null);
 
-  // Initialize tab selection only when opening the sheet or switching target message/initial emoji.
   useEffect(() => {
     if (visible) setSelectedEmoji(initialEmoji ?? reactions?.[0]?.emoji);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, messageId, initialEmoji]);
 
-  // Keep current tab across optimistic reaction updates; only fall back if that emoji disappears.
   useEffect(() => {
     if (!visible || mode !== 'details') return;
     if (!reactions?.length) { setSelectedEmoji(undefined); return; }
@@ -114,6 +112,10 @@ export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, 
   }, [visible, mode, messageId, selectedEmoji, onLoadReactors]);
 
   const activeSet = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
+  const selectedReaction = selectedEmoji ? reactions?.find(item => item.emoji === selectedEmoji) : undefined;
+  const remaining = reactors && !reactors.loading && !reactors.failed && reactors.list.length >= CHAT_REACTORS_PAGE_LIMIT
+    ? Math.max((selectedReaction?.count ?? 0) - reactors.list.length, 0)
+    : 0;
   return (
     <CompanionSheet
       visible={visible}
@@ -164,11 +166,14 @@ export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, 
               {reactors.list.map(reactor => (
                 <View key={reactor.actorId} style={styles.reactorRow}>
                   <Text numberOfLines={1} style={styles.reactorName}>{reactor.name || t('groupChat.reactions.unknownMember')}</Text>
-                  {reactor.isSelf ? <Text style={styles.reactorTag}>{t('groupChat.reactions.you')}</Text>
-                    : reactor.formerMember ? <Text style={styles.reactorTag}>{t('groupChat.reactions.formerMember')}</Text>
-                    : null}
+                  {reactor.isSelf ? <Text style={styles.reactorTag}>{t('groupChat.reactions.you')}</Text> : null}
                 </View>
               ))}
+              {remaining > 0 ? (
+                <Text style={styles.reactorNote} testID="botGroup.reactions.remaining">
+                  {t('groupChat.reactions.remaining', { count: remaining })}
+                </Text>
+              ) : null}
             </View>
           ) : null}
         </View>
@@ -215,7 +220,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   toggleRow: { minHeight: 44, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.container, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
   toggleText: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, color: colors.textPrimary },
   reactorEmpty: { paddingVertical: spacing.lg, alignItems: 'center' },
-  reactorNote: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textTertiary, textAlign: 'center', paddingVertical: spacing.md },
+  reactorNote: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textTertiary, textAlign: 'center', paddingVertical: spacing.md, fontVariant: ['tabular-nums'] },
   reactorList: { gap: spacing.xs },
   reactorRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: spacing.sm, paddingHorizontal: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   reactorName: { flex: 1, minWidth: 0, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.regular, color: colors.textPrimary },

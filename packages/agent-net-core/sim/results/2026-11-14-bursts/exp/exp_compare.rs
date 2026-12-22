@@ -1,6 +1,3 @@
-//! `compare` 的核心部分，不带 KCP（本机没有 C 编译器时用）：同样的场景、16 个种子、8 MiB 传输和交互延迟测量，
-//! 输出格式和 `AGENT_NET_KCP=none` 时的 compare 相同，用来对比两版核心。
-//! 运行：`AGENT_NET_POLICY=auto cargo test --profile sim -p agent-net-sim --test exp_compare -- --nocapture`
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -52,7 +49,6 @@ fn measure(config: &Config, link: &LinkProfile, back: &LinkProfile) -> String {
 #[test]
 fn compare_core_only() {
     println!("agent-net 策略 {:?}；每场景 {SEEDS} 个种子", core_config().recovery_policy);
-    // AGENT_NET_FILTER 只跑名字含这些子串的场景（逗号分开）；AGENT_NET_WINDOWS 选窗口。
     let filters: Vec<String> = std::env::var("AGENT_NET_FILTER").map(|value| value.split(',').map(str::to_owned).collect()).unwrap_or_default();
     let windows: Vec<u32> = std::env::var("AGENT_NET_WINDOWS").map(|value| value.split(',').map(|w| w.parse().unwrap()).collect()).unwrap_or(vec![128, 1024]);
     for window in windows {

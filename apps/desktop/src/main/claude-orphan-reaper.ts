@@ -1,55 +1,12 @@
-/**
- * Claude Code orphan reaper.
- * ---------------------------------------------------------------------------
- * Why this exists:
- *   Claude Code is launched by maker-core through the Anthropic SDK. The SDK's
- *   abort path only terminates the direct `claude` child. On Windows that kill
- *   is a Win32 TerminateProcess call: it does not propagate to grandchildren,
- *   so stdio MCP servers started below `claude.exe` can survive as orphaned
- *   `node` processes after xdt-maker quits, restarts, or crashes.
- *
- * Timing trap:
- *   On a normal quit, this must run before maker-core asks the SDK to abort the
- *   Claude session. Once the direct `claude` process is dead, its child tree is
- *   reparented to System/init and the PPID chain that proves ownership is gone.
- *   That is why bootstrap-electron registers this reaper in lifecycle's sync
- *   phase before the async `shutdown-maker` disposer.
- *
- * Safety guarantees:
- *   - Current-session cleanup only targets `claude` processes whose parent is
- *     the current Electron main process.
- *   - Historical cleanup requires both a bundled Claude path marker owned by
- *     this build region and a dead parent, so an active peer instance is left
- *     alone.
- *   - External Claude installs (for example `/usr/local/bin/claude`) do not
- *     contain the xdt-maker marker and are not historical-orphan candidates.
- *   - Scan / kill failures are best-effort and never block app startup or quit.
- *
- * Startup runs the historical sweep asynchronously (the Windows PowerShell scan
- * alone costs ~0.4 s, up to its 5 s timeout). By the time that scan returns,
- * this instance may already have launched a task, so the startup sweep never
- * claims current main-process children; quit still reaps them synchronously.
- */
-
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import { createLogger } from './logger';
 
 const log = createLogger('claude-orphan-reaper');
 
-/**
- * Build the lowercase command-line substrings that identify a Claude process
- * spawned from this product's bundled binary (`<userData>/claude-code/...`).
- *
- * Markers are compared lowercase so Windows paths whose case the shell may
- * normalize (e.g. `appdata\roaming\...`) still match. Update the path shape if
- * the packaged Claude binary ever moves out of `userData/claude-code/`.
- *
- * Markers cover the current + historical userData dir names owned by this build
- * region. The old `xdt-maker` install belonged to the CN release lineage; a
- * Global build must not use it to claim or kill the other edition's processes.
- */
 export function buildClaudePathMarkers(dirNames: readonly string[]): string[] {
   return dirNames.flatMap((dirName) => {
     const dir = dirName.toLowerCase();
@@ -62,13 +19,7 @@ export function buildClaudePathMarkers(dirNames: readonly string[]): string[] {
 }
 
 const XDT_CLAUDE_PATH_MARKERS = [
-  // 只认领本区域(+ 历史)userData 下的进程:同机双装时另一区域实例的
-  // Claude 子进程属于对方,跨区域匹配会把人家活着的 agent 树误杀。
   ...buildClaudePathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
-  // Dev checkouts (and their current/legacy managed worktrees) launch the pinned binary from
-  // <repo>/apps/claude-code-bin/<platform-arch>/ — without these markers a
-  // dev-spawned orphan is misclassified as an external install and spared,
-  // so every abrupt dev restart leaks a live agent tree mutating the workdir.
   'apps\\claude-code-bin\\',
   'apps/claude-code-bin/',
 ] as const;
@@ -105,9 +56,6 @@ function parseProcessLine(line: string): ProcessRow | null {
   };
 }
 
-// 注意行尾的管道符:没有它,Get-CimInstance 与 ForEach-Object 会被 PowerShell
-// 当成两条独立语句执行——前者输出格式化表格、后者拿不到管道输入,parse 永远
-// 得到 0 行,收割器在 Windows 上整体失明(2026-07-14 实锤修复,曾静默失效)。
 const WINDOWS_SCAN_SCRIPT = [
   'Get-CimInstance Win32_Process -Filter "Name=\'claude.exe\'" |',
   'ForEach-Object {',
@@ -116,13 +64,264 @@ const WINDOWS_SCAN_SCRIPT = [
   '}',
 ].join('\n');
 const WINDOWS_SCAN_ARGS = ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_SCAN_SCRIPT];
-// 冷启动的 powershell.exe 经常超过 1.5s,超时会被上层吞成"扫到 0 个",
-// 与真实空结果不可区分——放宽到 5s,宁可启动多等一拍也不要静默漏收割。
 const WINDOWS_SCAN_TIMEOUT_MS = 5000;
 const POSIX_PS_ARGS = ['-A', '-o', 'pid=,ppid=,command='];
 const POSIX_PS_TIMEOUT_MS = 1500;
 
-/** Async execFile; `execFile` is resolved per call so module import stays side-effect free. */
+const TH32CS_SNAPPROCESS = 0x00000002;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const PROCESS_COMMAND_LINE_INFORMATION = 60;
+const ERROR_NO_MORE_FILES = 18;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const INITIAL_COMMAND_LINE_BUFFER_BYTES = 8 * 1024;
+const MAX_COMMAND_LINE_BUFFER_BYTES = 1024 * 1024;
+const INITIAL_IMAGE_NAME_CHARS = 1024;
+const MAX_IMAGE_NAME_CHARS = 32 * 1024;
+const MAX_PATH_CHARS = 260;
+const NTSTATUS_BUFFER_TOO_SMALL = new Set([0xc0000004, 0xc0000023, 0x80000005]);
+
+export type Win32Handle = number | bigint;
+export type Win32NativeCall = (...args: unknown[]) => Win32Handle;
+
+export interface Win32NativeLibrary {
+  func(signature: string): Win32NativeCall;
+}
+
+export interface Win32KoffiBinding {
+  load(name: string): Win32NativeLibrary;
+  sizeof(type: string): number;
+  address?: (value: unknown) => number | bigint;
+}
+
+interface ProcessEntryLayout {
+  pointerSize: 4 | 8;
+  size: number;
+  pidOffset: number;
+  ppidOffset: number;
+  exeFileOffset: number;
+  exeFileEnd: number;
+  unicodeHeaderSize: number;
+  unicodeBufferOffset: number;
+}
+
+interface WindowsNativeClaudeApi {
+  layout: ProcessEntryLayout;
+  bufferAddress: ((value: unknown) => number | bigint) | null;
+  createToolhelp32Snapshot: Win32NativeCall;
+  process32FirstW: Win32NativeCall;
+  process32NextW: Win32NativeCall;
+  openProcess: Win32NativeCall;
+  queryFullProcessImageNameW: Win32NativeCall;
+  ntQueryInformationProcess: Win32NativeCall | null;
+  getLastError: Win32NativeCall;
+  closeHandle: Win32NativeCall;
+}
+
+export type WindowsNativeClaudeScanner = () => ProcessRow[] | null;
+
+let cachedWindowsNativeScanner: WindowsNativeClaudeScanner | null | undefined;
+let windowsNativeScannerOverride: WindowsNativeClaudeScanner | null = null;
+
+function isInvalidWin32Handle(handle: Win32Handle): boolean {
+  const value = typeof handle === 'bigint' ? handle : BigInt(handle);
+  return value === 0n || value === -1n || value === 0xffffffffn || value === 0xffffffffffffffffn;
+}
+
+function getProcessEntryLayout(pointerSize: 4 | 8): ProcessEntryLayout {
+  if (pointerSize === 4) {
+    return {
+      pointerSize: 4,
+      size: 556,
+      pidOffset: 8,
+      ppidOffset: 24,
+      exeFileOffset: 36,
+      exeFileEnd: 36 + MAX_PATH_CHARS * 2,
+      unicodeHeaderSize: 8,
+      unicodeBufferOffset: 4,
+    };
+  }
+  return {
+    pointerSize: 8,
+    size: 568,
+    pidOffset: 8,
+    ppidOffset: 32,
+    exeFileOffset: 44,
+    exeFileEnd: 44 + MAX_PATH_CHARS * 2,
+    unicodeHeaderSize: 16,
+    unicodeBufferOffset: 8,
+  };
+}
+
+function normalizeWindowsCommandLine(raw: string): string {
+  return raw.replace(/\0+$/, '').replace(/\r|\n/g, ' ').trim();
+}
+
+function readProcessCommandLineNative(api: WindowsNativeClaudeApi, handle: Win32Handle): string {
+  if (api.ntQueryInformationProcess && api.bufferAddress) {
+    let bufferSize = INITIAL_COMMAND_LINE_BUFFER_BYTES;
+    const returnLength = Buffer.alloc(4);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const buffer = Buffer.alloc(bufferSize);
+      const status = Number(
+        api.ntQueryInformationProcess(
+          handle,
+          PROCESS_COMMAND_LINE_INFORMATION,
+          buffer,
+          buffer.length,
+          returnLength,
+        ),
+      );
+      if (status >= 0) {
+        const byteLength = buffer.readUInt16LE(0);
+        if (byteLength > 0) {
+          const ptr =
+            api.layout.pointerSize === 4
+              ? BigInt(buffer.readUInt32LE(api.layout.unicodeBufferOffset))
+              : buffer.readBigUInt64LE(api.layout.unicodeBufferOffset);
+          const base = BigInt(api.bufferAddress(buffer));
+          const offset = Number(ptr - base);
+          if (
+            Number.isSafeInteger(offset) &&
+            offset >= api.layout.unicodeHeaderSize &&
+            offset + byteLength <= buffer.length
+          ) {
+            const text = normalizeWindowsCommandLine(
+              buffer.toString('utf16le', offset, offset + byteLength),
+            );
+            if (text.length > 0) return text;
+          }
+        }
+        break;
+      }
+      const unsignedStatus = status >>> 0;
+      if (!NTSTATUS_BUFFER_TOO_SMALL.has(unsignedStatus)) break;
+      const needed = returnLength.readUInt32LE(0);
+      const nextSize = needed > bufferSize ? needed : bufferSize * 2;
+      if (nextSize <= bufferSize || nextSize > MAX_COMMAND_LINE_BUFFER_BYTES) break;
+      bufferSize = nextSize;
+    }
+  }
+
+  let chars = INITIAL_IMAGE_NAME_CHARS;
+  const lenBuf = Buffer.alloc(4);
+  while (chars <= MAX_IMAGE_NAME_CHARS) {
+    const imageBuf = Buffer.alloc(chars * 2);
+    lenBuf.writeUInt32LE(chars, 0);
+    const ok = Number(api.queryFullProcessImageNameW(handle, 0, imageBuf, lenBuf));
+    if (ok !== 0) {
+      const written = Math.min(lenBuf.readUInt32LE(0), chars);
+      return normalizeWindowsCommandLine(imageBuf.toString('utf16le', 0, written * 2));
+    }
+    if (Number(api.getLastError()) !== ERROR_INSUFFICIENT_BUFFER || chars >= MAX_IMAGE_NAME_CHARS) {
+      break;
+    }
+    chars = Math.min(MAX_IMAGE_NAME_CHARS, chars * 2);
+  }
+  return '';
+}
+
+export function createWindowsNativeClaudeScanner(
+  binding: Win32KoffiBinding,
+): WindowsNativeClaudeScanner {
+  const pointerSize = binding.sizeof('void *') === 4 ? 4 : 8;
+  const kernel32 = binding.load('kernel32.dll');
+  let ntQueryInformationProcess: Win32NativeCall | null = null;
+  try {
+    ntQueryInformationProcess = binding
+      .load('ntdll.dll')
+      .func('int32_t NtQueryInformationProcess(intptr_t, uint32_t, void *, uint32_t, void *)');
+  } catch {
+    ntQueryInformationProcess = null;
+  }
+
+  const api: WindowsNativeClaudeApi = {
+    layout: getProcessEntryLayout(pointerSize),
+    bufferAddress: typeof binding.address === 'function' ? binding.address : null,
+    createToolhelp32Snapshot: kernel32.func('intptr_t CreateToolhelp32Snapshot(uint32_t, uint32_t)'),
+    process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
+    process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
+    openProcess: kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)'),
+    queryFullProcessImageNameW: kernel32.func(
+      'int QueryFullProcessImageNameW(intptr_t, uint32_t, void *, void *)',
+    ),
+    ntQueryInformationProcess,
+    getLastError: kernel32.func('uint32_t GetLastError()'),
+    closeHandle: kernel32.func('int CloseHandle(intptr_t)'),
+  };
+
+  return () => {
+    const snapshot = api.createToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (isInvalidWin32Handle(snapshot)) return null;
+    try {
+      const entry = Buffer.alloc(api.layout.size);
+      entry.writeUInt32LE(api.layout.size, 0);
+      if (Number(api.process32FirstW(snapshot, entry)) === 0) {
+        return Number(api.getLastError()) === ERROR_NO_MORE_FILES ? [] : null;
+      }
+
+      const rows: ProcessRow[] = [];
+      do {
+        const rawExe = entry.toString('utf16le', api.layout.exeFileOffset, api.layout.exeFileEnd);
+        const nulIndex = rawExe.indexOf('\0');
+        const exeName = (nulIndex >= 0 ? rawExe.slice(0, nulIndex) : rawExe).toLowerCase();
+        if (exeName === 'claude.exe') {
+          const pid = entry.readUInt32LE(api.layout.pidOffset);
+          const ppid = entry.readUInt32LE(api.layout.ppidOffset);
+          let cmdLine = '';
+          const handle = api.openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+          if (!isInvalidWin32Handle(handle)) {
+            try {
+              cmdLine = readProcessCommandLineNative(api, handle);
+            } finally {
+              api.closeHandle(handle);
+            }
+          }
+          rows.push({ pid, ppid, cmdLine });
+        }
+        entry.writeUInt32LE(api.layout.size, 0);
+      } while (Number(api.process32NextW(snapshot, entry)) !== 0);
+
+      return rows;
+    } finally {
+      api.closeHandle(snapshot);
+    }
+  };
+}
+
+function getDefaultWindowsNativeScanner(): WindowsNativeClaudeScanner | null {
+  if (cachedWindowsNativeScanner !== undefined) return cachedWindowsNativeScanner;
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    const binding = createRequire(filename)('koffi') as Win32KoffiBinding;
+    cachedWindowsNativeScanner = createWindowsNativeClaudeScanner(binding);
+  } catch (err) {
+    log.debug('failed to initialize native windows claude process scanner; falling back to powershell', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    cachedWindowsNativeScanner = null;
+  }
+  return cachedWindowsNativeScanner;
+}
+
+export function setWindowsNativeClaudeScannerForTest(
+  scanner: WindowsNativeClaudeScanner | null,
+): void {
+  windowsNativeScannerOverride = scanner;
+}
+
+function scanWindowsClaudeProcessesNative(): ProcessRow[] | null {
+  const scanner = windowsNativeScannerOverride ?? getDefaultWindowsNativeScanner();
+  if (!scanner) return null;
+  try {
+    return scanner();
+  } catch (err) {
+    log.debug('native windows claude process scan failed; falling back to powershell', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
 function execFileText(
   file: string,
   args: readonly string[],
@@ -137,6 +336,8 @@ function execFileText(
 }
 
 function scanWindowsClaudeProcesses(): ProcessRow[] {
+  const nativeRows = scanWindowsClaudeProcessesNative();
+  if (nativeRows !== null) return nativeRows;
   const stdout = execFileSync('powershell.exe', WINDOWS_SCAN_ARGS, {
     encoding: 'utf8',
     timeout: WINDOWS_SCAN_TIMEOUT_MS,
@@ -153,8 +354,6 @@ function parseWindowsScanOutput(stdout: string): ProcessRow[] {
   const rows = lines
     .map(parseProcessLine)
     .filter((row): row is ProcessRow => row !== null);
-  // 自检:有输出但一行都解析不出来 = 输出格式漂移(正是管道符缺失的症状形态)。
-  // 这类失效不会抛错、结果与"机器上没有 claude 进程"同形,只能靠这条 warn 暴露。
   if (lines.length > 0 && rows.length === 0) {
     log.warn('windows claude scan output unparseable; scan is likely broken', {
       lineCount: lines.length,
@@ -168,16 +367,6 @@ function isClaudeCommandLine(cmdLine: string): boolean {
   return POSIX_CLAUDE_CMD_RE.test(cmdLine) || POSIX_CLAUDE_CODE_CMD_RE.test(cmdLine);
 }
 
-/**
- * POSIX scan parses the full `ps -A` once, then derives both the Claude rows
- * AND the global PPID → children map. The map lets the kill path walk the
- * tree in memory without spawning a `pgrep -P` per node (which is what the
- * first iteration did — O(depth) subprocess spawns per orphan, easily 4-8
- * pgrep invocations per target on a real tree).
- *
- * Windows uses `taskkill /T` which handles tree expansion in the OS itself,
- * so its scan only needs the Claude rows and returns an empty map.
- */
 interface ScanResult {
   rows: ProcessRow[];
   childrenByParent: Map<number, number[]>;
@@ -227,13 +416,16 @@ function scanClaudeProcesses(): ScanResult {
 
 async function scanClaudeProcessesAsync(): Promise<ScanResult> {
   if (process.platform === 'win32') {
+    const nativeRows = scanWindowsClaudeProcessesNative();
+    if (nativeRows !== null) {
+      return { rows: nativeRows, childrenByParent: new Map() };
+    }
     const stdout = await execFileText('powershell.exe', WINDOWS_SCAN_ARGS, {
       timeout: WINDOWS_SCAN_TIMEOUT_MS,
       windowsHide: true,
     });
     return { rows: parseWindowsScanOutput(stdout), childrenByParent: new Map() };
   }
-  // A non-zero `ps` exit rejects here, matching the sync scan's status check.
   const stdout = await execFileText('ps', POSIX_PS_ARGS, { timeout: POSIX_PS_TIMEOUT_MS });
   return parsePosixPsOutput(stdout);
 }
@@ -251,15 +443,64 @@ function isParentAlive(ppid: number): boolean {
     process.kill(ppid, 0);
     return true;
   } catch (err) {
-    // ESRCH = process truly gone (the only signal we trust to mean "dead").
-    // EPERM = process exists but is owned by another user / protected — we
-    // must treat it as alive, otherwise we'd false-positive reap class-B
-    // orphans whose parent is just opaque to us.
     return (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }
 
-function killWindowsProcessTree(pid: number): void {
+type WindowsProcessIdentity = import('./process-monitor/codex-process-registry.js').RegisteredProcessIdentity;
+
+const WINDOWS_PINNED_KILL_TIMEOUT_MS = 5000;
+
+export function buildPinnedWindowsKillScript(pid: number): string {
+  return [
+    "$ErrorActionPreference='Stop'",
+    '$p=Get-Process -Id ' + pid,
+    'try { $null=$p.Handle',
+    'if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks.ToString() -ne $env:CINDY_EXPECTED_START) { exit 1 }',
+    "$r=Get-CimInstance Win32_Process -Filter 'ProcessId = " + pid + "'",
+    'if ($null -eq $r -or [string]::IsNullOrEmpty($r.ExecutablePath) -or [string]::IsNullOrEmpty($r.CommandLine)) { exit 1 }',
+    "$norm={ param([string]$v) $s=$v; if ($s.StartsWith('\\\\?\\UNC\\',[StringComparison]::OrdinalIgnoreCase)) { $s='\\'+$s.Substring(7) } elseif ($s.StartsWith('\\\\?\\')) { $s=$s.Substring(4) }; [IO.Path]::GetFullPath($s) }",
+    'if ((& $norm $r.ExecutablePath) -ine (& $norm $env:CINDY_EXPECTED_EXECUTABLE)) { exit 1 }',
+    '$sha=[Security.Cryptography.SHA256]::Create()',
+    'try { $hash=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$r.CommandLine)))).Replace("-","").ToLowerInvariant() } finally { $sha.Dispose() }',
+    'if ($hash -ne $env:CINDY_EXPECTED_COMMAND_HASH -or $p.HasExited) { exit 1 }',
+    '$info=New-Object System.Diagnostics.ProcessStartInfo',
+    '$info.FileName=[IO.Path]::Combine([Environment]::SystemDirectory,"taskkill.exe")',
+    '$info.Arguments="/T /F /PID " + $p.Id',
+    '$info.UseShellExecute=$false; $info.CreateNoWindow=$true',
+    '$worker=[Diagnostics.Process]::Start($info)',
+    'try { if (-not $worker.WaitForExit(1000)) { try { $worker.Kill() } catch {}; $null=$worker.WaitForExit(500); exit 1 }; exit $worker.ExitCode }',
+    'finally { $worker.Dispose() }',
+    '} finally { $p.Dispose() }',
+  ].join('\n');
+}
+
+function killWindowsProcessTree(pid: number, original?: WindowsProcessIdentity): void {
+  if (original) {
+    if (
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      !/^\d+$/.test(original.start) ||
+      !original.executable ||
+      !/^[0-9a-f]{64}$/.test(original.commandHash)
+    ) {
+      throw new Error('Invalid process identity');
+    }
+    const script = buildPinnedWindowsKillScript(pid);
+    execFileSync((process.env.SystemRoot ?? 'C:\\Windows') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script], {
+        timeout: WINDOWS_PINNED_KILL_TIMEOUT_MS,
+        windowsHide: true,
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          CINDY_EXPECTED_START: original.start,
+          CINDY_EXPECTED_EXECUTABLE: original.executable,
+          CINDY_EXPECTED_COMMAND_HASH: original.commandHash,
+        },
+      });
+    return;
+  }
   execFileSync(
     'taskkill',
     ['/T', '/F', '/PID', String(pid)],
@@ -291,18 +532,12 @@ function killPosixProcessTree(pid: number, childrenByParent: Map<number, number[
     { encoding: 'utf8', timeout: 1000 },
   );
   if (result.error) throw result.error;
-  // kill -9 returns nonzero when any pid is already gone — that's fine, the
-  // rest still got the signal. Only treat hard process errors (above) as failure.
 }
 
-/**
- * 杀掉一棵进程树,best-effort。除本收割器外,process-monitor 的「结束进程」
- * 也复用这条路径(调用前必须已按 ppid + marker 独立校验归属)。
- */
-export function killProcessTree(pid: number, childrenByParent: Map<number, number[]>): boolean {
+export function killProcessTree(pid: number, childrenByParent: Map<number, number[]>, original?: WindowsProcessIdentity): boolean {
   try {
     if (process.platform === 'win32') {
-      killWindowsProcessTree(pid);
+      killWindowsProcessTree(pid, original);
     } else {
       killPosixProcessTree(pid, childrenByParent);
     }
@@ -316,10 +551,6 @@ export function killProcessTree(pid: number, childrenByParent: Map<number, numbe
   }
 }
 
-/**
- * Synchronously reaps Claude Code process trees owned by this app instance, plus
- * historical same-region bundled Claude processes whose parent has already died.
- */
 export function reapClaudeOrphansSync(): ReaperResult {
   const start = Date.now();
   let scan: ScanResult = { rows: [], childrenByParent: new Map() };
@@ -358,7 +589,6 @@ export function reapClaudeOrphansSync(): ReaperResult {
   return result;
 }
 
-/** Async counterpart of `killProcessTree` with the same success semantics. */
 async function killProcessTreeAsync(
   pid: number,
   childrenByParent: Map<number, number[]>,
@@ -374,8 +604,6 @@ async function killProcessTreeAsync(
       try {
         await execFileText('kill', ['-9', ...pids.map(String)], { timeout: 1000 });
       } catch (err) {
-        // Same as the sync path: a numeric exit code only means some pid was
-        // already gone. Spawn failures and timeouts carry no numeric code.
         if (typeof (err as { code?: unknown }).code !== 'number') throw err;
       }
     }
@@ -389,11 +617,6 @@ async function killProcessTreeAsync(
   }
 }
 
-/**
- * Startup sweep: reaps only historical same-region bundled Claude processes
- * whose parent has died, without blocking the main process. Children of this
- * instance are skipped: any it sees were launched while the scan was running.
- */
 export async function reapHistoricalClaudeOrphans(): Promise<ReaperResult> {
   const start = Date.now();
   let scan: ScanResult = { rows: [], childrenByParent: new Map() };
@@ -408,8 +631,6 @@ export async function reapHistoricalClaudeOrphans(): Promise<ReaperResult> {
 
   let killedHistoricalOrphans = 0;
   for (const proc of scan.rows) {
-    // isParentAlive already treats this process as alive; the explicit skip
-    // keeps the startup contract independent of that special case.
     if (proc.pid === process.pid || proc.ppid === process.pid) continue;
     if (hasXdtClaudeMarker(proc.cmdLine) && !isParentAlive(proc.ppid)) {
       if (await killProcessTreeAsync(proc.pid, scan.childrenByParent)) killedHistoricalOrphans += 1;

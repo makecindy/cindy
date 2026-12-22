@@ -1,3 +1,4 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -52,9 +53,16 @@ import {
   resolveLenientSessionRoute,
 } from '../model-route-guard-live.js';
 
-// Unit: use the remote authorized catalog even when the local provider has the
-// same id. An offline/revoked share must fail before trying local credentials.
 describe('scheduled remote model catalog', () => {
+  it.each(['codex', 'claude-code'] as const)('reports remote %s catalog timeouts as route unavailability', async agentKind => {
+    const error = new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch');
+    const readProviders = vi.fn().mockRejectedValue(error);
+    await expect(resolveScheduledModelSelectionLive({
+      agentKind, agentDeviceId: 'other-device', model: 'remote-model', providerId: null, effort: null, fastMode: false,
+    }, readProviders)).rejects.toThrow('Scheduled remote model route unavailable: unreachable');
+    expect(readProviders).toHaveBeenCalledOnce();
+  });
+
   it('resolves only the selected computer catalog and preserves its axes', async () => {
     vi.clearAllMocks();
     h.readDeviceProviderViews.mockResolvedValue([{ id: 'shared-provider', connected: true, agents: ['pi'], routing: { pi: {} },
@@ -74,8 +82,6 @@ describe('resolveDefaultScheduleRoute', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     h.listProviders.mockImplementation(async (opts: { getCatalog?: () => unknown }) => {
-      // Simulate the native claim/discovery side effect completing before the provider service
-      // evaluates its lazy full-catalog getter.
       const dynamicModel = {
         id: 'claude-first-fire',
         supportsFastMode: false,
@@ -162,8 +168,6 @@ describe('resolveLenientSessionRoute provider-list outage', () => {
 
 
 describe('scheduled selection uses the live source copy', () => {
-  // Unit: the resolver-only regression did not cover desktop assembly. A missing
-  // native model must force discovery once and re-read the same live catalog.
   it.each(['openai', null])('refreshes a missing model through the native pool with source %s', async providerId => {
     vi.clearAllMocks();
     h.effectiveSourceIdForModel.mockReturnValue(null);

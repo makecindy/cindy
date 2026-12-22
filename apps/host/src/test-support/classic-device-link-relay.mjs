@@ -2,7 +2,6 @@ import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
 
-/** The Host's classic test relay: synthetic Bearer identity, with src stamped by transport. */
 export async function startClassicDeviceLinkRelay({ devices, onHello = () => {}, duplicateInvoke = () => false, dropFrame = () => false, notifyDisconnect = () => false } = {}) {
   const sockets = new Map();
   const platforms = new Map();
@@ -30,7 +29,6 @@ export async function startClassicDeviceLinkRelay({ devices, onHello = () => {},
       } else if (frame.kind === 'ping') {
         socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
       } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
-        // Never trust frame.src: a controller may put another device there.
         const stamped = JSON.stringify({ ...frame, src: id });
         sockets.get(frame.dst).send(stamped);
         if (frame.kind === 'invoke' && duplicateInvoke()) sockets.get(frame.dst).send(stamped);

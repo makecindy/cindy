@@ -63,9 +63,7 @@ it('manages the instance with the remote plugin page, fixed to that instance', (
   expect(props.device).toEqual({ deviceId: instance, name: 'Cloud A' });
   expect(props).toMatchObject({ online: true, active: true, embedded: true });
   expect(props.deviceControl.selected).toEqual(props.device);
-  // These settings belong to the instance: no computer can be chosen from here.
   expect(props.deviceControl.fixed).toBe(true);
-  // The settings page names the instance above this category, as above every other.
   expect(props).toMatchObject({ hideManagingNotice: true });
 });
 it('follows DeviceLink presence, not the settings connection', () => {

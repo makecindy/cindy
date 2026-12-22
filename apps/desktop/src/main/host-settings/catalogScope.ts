@@ -1,9 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-/**
- * The domains of one settings batch read the model catalog once between them; nothing outlives
- * the batch. A failed read is not shared, so the next domain reads again.
- */
 const batch = new AsyncLocalStorage<{ catalog?: Promise<unknown> }>();
 
 export function withSharedSettingsModelCatalog<T>(read: () => Promise<T>): Promise<T> {

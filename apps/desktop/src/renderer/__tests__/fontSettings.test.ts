@@ -262,8 +262,6 @@ describe('font settings', () => {
     }
   });
 
-  // Compatibility, unit through the real provider: no package means the old
-  // static reset writes, even if a Host offers the new package-only reset API.
   it('keeps original font reset writes when no package defaults are active', async () => {
     const originalElectronApi = window.electronAPI;
     const resetFields = vi.fn(() => { throw new Error('Package reset must stay inactive'); });
@@ -285,8 +283,6 @@ describe('font settings', () => {
     }
   });
 
-  // Unit, real provider: a theme's terminal family/size differ from built-ins.
-  // Existing resets checked only static defaults and could silently mask themes.
   it('resets only the chosen override and displays the effective theme font', async () => {
     const originalElectronApi = window.electronAPI;
     const setPatch = vi.fn();

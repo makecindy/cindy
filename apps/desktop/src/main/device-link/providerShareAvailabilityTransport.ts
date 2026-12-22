@@ -5,7 +5,6 @@ import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop
 import { providerShareOwnerKey } from './providerShareApi.js';
 import { clearStandbyPublishedPolicyForShare } from './providerShareAvailabilityBackoff.js';
 
-/** Pure read-only availability actions (no write rate-limit bucket or state mutation). */
 const READ_ONLY_AVAILABILITY_ACTIONS = new Set(['policy', 'catalog', 'lookup', 'prepare', 'usage-read']);
 
 export async function shareAvailabilityRequest<T>(
@@ -13,12 +12,13 @@ export async function shareAvailabilityRequest<T>(
   action: string,
   body: unknown = {},
   alternate?: () => Promise<unknown>,
-  options?: Pick<ApiFetchOptions, 'expectedErrors'>,
+  options?: Pick<ApiFetchOptions, 'expectedErrors'> & { preSend?: () => void },
 ): Promise<T> {
   const assertCurrent = captureProviderManagementScope();
   const owner = providerShareOwnerKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const verify = () => {
+    options?.preSend?.();
     assertCurrent();
     if (providerShareOwnerKey() !== owner || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) throw new ProviderShareScopeChangedError();
   };
@@ -32,7 +32,6 @@ export async function shareAvailabilityRequest<T>(
       ...(options?.expectedErrors ? { expectedErrors: options.expectedErrors } : {}),
       cache: 'no-store', logLabel: '/api/device-link/provider-shares/availability', redactErrorDetails: true,
     })).catch(error => {
-      // Late errors must not trigger revocation cleanup in a different account.
       verify();
       throw error;
     });

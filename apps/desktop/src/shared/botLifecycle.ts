@@ -14,11 +14,9 @@ export type BotWorktreeDisposition = 'recycle' | 'retain';
 export interface BotLifecycleActionRequest {
   botId: string;
   action: BotLifecycleAction;
-  /** Required for permanent deletion; compared in main against the current name. */
   confirmName?: string;
-  /** Delete only. Recycle is safe and preserves the git branch. */
+  keepLocalProject?: boolean;
   worktreeDisposition?: BotWorktreeDisposition;
-  /** Delete only. Retained task transcripts become archived standalone tasks. */
   keepTaskHistory?: boolean;
 }
 
@@ -34,7 +32,6 @@ export interface BotLifecycleActionResult {
     deliveries: number;
     worktrees: number;
   };
-  /** COMPANION_LOCAL_COPY_DELETED limits the receipt to deletion of the local profile. */
   warnings?: string[];
 }
 

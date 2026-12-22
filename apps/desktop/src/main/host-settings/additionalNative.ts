@@ -13,11 +13,10 @@ import { nativeShortcutSettings } from './additionalShortcuts.js';
 import { nativePluginSettings } from './additionalPlugins.js';
 import { nativeTelegramGroupSettings } from './additionalTelegram.js';
 import { nativeHookSettings } from './additionalHooks.js';
-import { wecomGroupNotificationService } from '../wecomGroupNotification.js';
+import { wecomNotificationPreferences } from '../wecomGroupNotification.js';
 import { nativeWorkspaceSettings } from './additionalWorkspaces.js';
 
 type Values = Record<string, SettingsEditableValue>;
-/** Assembly of native lifecycle services; no new renderer or remote invoke surface. */
 export const nativeSettingsOperations = {
   imWorkspaceProviders: nativeWorkspaceProviderSettings,
   workspaceTools: nativeProjectToolSettings,
@@ -27,9 +26,9 @@ export const nativeSettingsOperations = {
   officialHooks: nativeHookSettings,
   imWorkspaces: nativeWorkspaceSettings,
   wecomNotifications: {
-    read: () => wecomGroupNotificationService.inspectEnabledPreference(),
+    read: () => wecomNotificationPreferences.inspectEnabledPreference(),
     commit: (change: { set: Values; clear: string[] }, options: OverrideSettingsCommitOptions) =>
-      wecomGroupNotificationService.commitEnabledPreference(change.clear.includes('enabled') ? null : change.set.enabled === true, options),
+      wecomNotificationPreferences.commitEnabledPreference(change.clear.includes('enabled') ? null : change.set.enabled === true, options),
   },
   themeChoices() {
     const local = loadLocalThemesSync({ passive: true });
@@ -55,8 +54,6 @@ export const nativeSettingsOperations = {
       options.assertCurrent?.();
       return { ...receipt, applicationFailed: false };
     } catch (error) {
-      // The receipt is produced at persistence. Later runtime failures must never
-      // invite the caller to retry a write that already happened.
       if (receipt) return { ...receipt, applicationFailed: true };
       throw error;
     }

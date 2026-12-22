@@ -1,10 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 import type { TaskTagsPage } from './TaskTags';
 
-/** Swatch diameters: list rows sit beside text; pickers are the tap target themselves. */
 export const TAG_SWATCH = { row: 22, picker: 28 } as const;
 
-/** Header state for a native sheet hosting the expanded tag pages. */
 export function useTaskTagsNativePage() {
   const [page, setPage] = useState<TaskTagsPage | null>(null);
   const [backDisabled, setBackDisabled] = useState(false);
@@ -34,10 +32,6 @@ export function taskTagsPageTitle(page: TaskTagsPage, t: (key: string) => string
   );
 }
 
-/**
- * SwiftUI `onMove` reports the insertion point in the array before the moved row is
- * removed, so moving down lands one slot earlier than the reported destination.
- */
 export function taskTagMoveTarget(from: number, destination: number) {
   return destination > from ? destination - 1 : destination;
 }

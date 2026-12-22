@@ -6,7 +6,6 @@ enum HelperError: Error, CustomStringConvertible {
   case missingValue(String)
   case invalidArgument(String)
   case accessibilityNotTrusted
-  /// macOS 27.3+: control is allowed for chosen apps only, and the target is not one of them.
   case appControlNotAllowed
   case targetNotFound
   case commandFailed(String)
@@ -21,7 +20,6 @@ enum HelperError: Error, CustomStringConvertible {
     case .accessibilityNotTrusted:
       return "Accessibility permission is not granted"
     case .appControlNotAllowed:
-      // Main matches this exact phrase; keep it free of "accessibility permission".
       return "App control is limited to chosen apps and excludes the target"
     case .targetNotFound:
       return "Could not identify the target app for voice input."
@@ -41,11 +39,6 @@ struct Options {
   var targetPid: pid_t?
   var targetBundleId = ""
   var targetName = ""
-  /// Only collect the focused window frame when the caller actually needs it.
-  /// On a single-display Mac the answer cannot change which display the overlay
-  /// opens on, and on an AX-slow target these extra requests each cost up to the
-  /// configured messaging timeout — that would delay the paste target capture for
-  /// nothing.
   var withFocusedFrame = false
 }
 
@@ -258,16 +251,6 @@ func snapshot(for app: NSRunningApplication) -> Snapshot {
   )
 }
 
-// Allowlist intentionally excludes AXSecureTextField. macOS exposes password
-// fields (NSSecureTextField, Chromium/WebKit `<input type="password">`) under
-// that role specifically, so they are filtered here BEFORE we read AXValue
-// for the focused element context — the captured surroundings end up in
-// refiner prompts and must not include secret input.
-//
-// Plain text fields containing sensitive content (API keys, tokens, etc.)
-// can't be distinguished from regular text fields via AX role alone. If the
-// false-positive rate becomes a real concern, a bundleId blocklist for known
-// credential apps (1Password, Keychain Access, etc.) is the next defense.
 func isTextRole(_ role: String?) -> Bool {
   role == "AXTextArea" || role == "AXTextField"
 }
@@ -326,17 +309,11 @@ func isSameRunningApplication(_ current: NSRunningApplication?, _ target: NSRunn
 }
 
 func focusTargetApplication(_ app: NSRunningApplication) throws -> (name: String?, bundleId: String?, restored: Bool) {
-  // The overlay is shown inactive, so in the common path the user's target app
-  // is still frontmost. Skip activation/System Events entirely in that case:
-  // activating an already-frontmost app is cheap in theory but measured as the
-  // dominant pre-Cmd+V cost for global dictation.
   if let frontmost = NSWorkspace.shared.frontmostApplication,
      isSameRunningApplication(frontmost, app) {
     return (frontmost.localizedName, frontmost.bundleIdentifier, false)
   }
 
-  // If focus did drift, native activation is fast and avoids relying solely on
-  // System Events to rebuild the target app's first responder before paste.
   if #available(macOS 14.0, *) {
     app.activate()
   } else {
@@ -413,11 +390,7 @@ func focusTargetApplication(_ app: NSRunningApplication) throws -> (name: String
   return (lines.first, bundleId, true)
 }
 
-/// `targetPid` is set only when the person allowed control of chosen apps
-/// only; the system-wide path stays the default everywhere else.
 func postCommandV(targetPid: pid_t? = nil) throws {
-  // Use a private event source so a still-held physical modifier from the
-  // dictation shortcut does not turn Cmd+V into Cmd+Option+V / Cmd+Shift+V.
   guard let source = CGEventSource(stateID: .privateState),
         let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
         let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {
@@ -449,8 +422,6 @@ func virtualKey(for name: String) throws -> CGKeyCode {
   }
 }
 
-// Reading AX context and sending a global key or wheel event have different
-// authorization on newer macOS. Check posting only on input paths.
 func canPostInput() -> Bool {
   AXIsProcessTrusted() && CGPreflightPostEventAccess()
 }
@@ -461,14 +432,6 @@ func requireEventPostingAccess() throws {
   }
 }
 
-// macOS 27.3 lets the person allow an app to control only apps they choose.
-// The per-target trust keys exist only there, so they are looked up at run
-// time: before 27.3 both are nil and nothing below changes behavior.
-// Measured on 27.3 beta 2 (26C5047e) with one chosen app: AXIsProcessTrusted()
-// is already true, CGPreflightPostEventAccess() is false and HID-tap events are
-// dropped even for the chosen app, while events posted to the chosen app's
-// process arrive. Unchosen apps receive nothing and answer AX with -25211.
-// Same lookup as the remote-desktop input helper (macos-input.swift).
 func appControlConstant(_ name: String) -> CFString? {
   guard let handle = dlopen(nil, RTLD_NOW), let symbol = dlsym(handle, name) else { return nil }
   return symbol.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee?.takeUnretainedValue()
@@ -476,8 +439,6 @@ func appControlConstant(_ name: String) -> CFString? {
 let appControlTargetKey = appControlConstant("kAXTrustedCheckOptionTargetBundleIdentifier")
 let appControlAllApps = appControlConstant("kAXTrustedCheckTargetAllApplications")
 
-/// Whether macOS lets this process control `bundleId` (all apps when nil).
-/// nil before macOS 27.3. Never shows a prompt.
 func appControlAllowed(_ bundleId: String?) -> Bool? {
   guard let key = appControlTargetKey, let allApps = appControlAllApps else { return nil }
   let options = [
@@ -487,17 +448,10 @@ func appControlAllowed(_ bundleId: String?) -> Bool? {
   return AXIsProcessTrustedWithOptions(options)
 }
 
-/// Allowed to control some chosen apps but not the whole Mac (macOS 27.3+).
-/// Global input is refused then; only a chosen app accepts input at its pid.
 func controlsChosenAppsOnly() -> Bool {
   !canPostInput() && AXIsProcessTrusted() && appControlAllowed(nil) == false
 }
 
-/// Where a hardware key for the frontmost app must go. nil: post system-wide
-/// as before (whole-Mac control, or macOS before 27.3). With chosen apps only,
-/// the frontmost app's pid, and only if it is one of them. Wheel events are not
-/// redirected: 27.3 beta 2 drops them even at a chosen app's pid, so scrolling
-/// keeps requiring whole-Mac control.
 func frontmostKeyTargetPid() throws -> pid_t? {
   if canPostInput() { return nil }
   guard controlsChosenAppsOnly() else { throw HelperError.accessibilityNotTrusted }
@@ -569,9 +523,6 @@ func scrollEventPayload(options: Options) throws -> [String: Any] {
   ]
 }
 
-/// Stay alive and post wheel events until stdin says stop. The parent writes
-/// signed pixels/second; we own the 16ms clock so a held stick keeps scrolling
-/// even when the device stops sending move events.
 func runHoldScroll() throws {
   try requireEventPostingAccess()
   let lock = NSLock()
@@ -630,15 +581,7 @@ func waitUntil(_ deadline: Date, _ predicate: () -> Bool) -> Bool {
   return predicate()
 }
 
-// Cap on selectionBefore/After length we ship to the refiner. 800 chars each
-// side is enough to convey local context (recent paragraph, current sentence)
-// without bloating the prompt or adding latency. The TS layer truncates again
-// to MAX_REFINEMENT_SIDE_CONTEXT_CHARS, so this is just a fast pre-trim that
-// avoids carrying multi-MB of editor content over stdout for big text views.
 let CAPTURE_CONTEXT_MAX_SIDE_CHARS = 800
-// Full-field content is only used for local edit tracking after a global paste.
-// Keep it bounded: small chat inputs benefit from exact diffing, while very
-// large editors fall back to cursor-side anchors instead of flooding stdout.
 let CAPTURE_CONTEXT_MAX_FULL_FIELD_CHARS = 12000
 let CAPTURE_CONTEXT_MAX_TREE_NODES = 700
 let AX_SELECTED_TEXT_MARKER_RANGE = "AXSelectedTextMarkerRange" as CFString
@@ -652,28 +595,6 @@ func captureTargetPayload(withFocusedFrame: Bool) -> [String: Any] {
       "error": "No frontmost application"
     ]
   }
-  // Read the focused window frame FIRST, before any AX mutation below: it must
-  // describe the same frontmostApplication snapshot as the paste target, and it
-  // must not observe a layout perturbed by the AXEnhancedUserInterface flip.
-  // Deriving both from one helper run is what keeps "which display do we open
-  // on" and "which app do we paste into" from disagreeing — two separate helper
-  // processes would each read frontmostApplication at a slightly different
-  // moment.
-  // Two frames, streamed in cost order, each on its own line before the
-  // (potentially slow) context capture below:
-  //
-  // 1. CGWindowList — an in-process window-server query with no Accessibility
-  //    grant and no per-request timeout. It always lands inside the caller's
-  //    ~90 ms display-selection deadline, but z-order is only an approximation of
-  //    focus: an app's unfocused always-on-top palette can sit in front of the
-  //    focused document.
-  // 2. AX kAXFocusedWindow — authoritative about focus, but each request can burn
-  //    a messaging timeout against an unresponsive target, so it may miss the
-  //    deadline entirely.
-  //
-  // Emitting both lets the caller use the accurate answer whenever it arrives in
-  // time and still have a usable one when it does not. The final payload carries
-  // the best available frame so buffered callers keep working.
   var bestFrame: (frame: [String: Any], source: String)? = nil
   if withFocusedFrame {
     if let listFrame = frontWindowFrameFromWindowList(pid: app.processIdentifier) {
@@ -699,12 +620,6 @@ func captureTargetPayload(withFocusedFrame: Bool) -> [String: Any] {
   var enhancedAxHelped = false
   var enhancedAxLifecycle: EnhancedAxLifecycle? = nil
 
-  // Keep capture-target capability aligned with paste-verified: Chromium-based
-  // shells (Feishu/Lark, Claude, Cursor, many browsers) often hide the real
-  // focused editor until AXEnhancedUserInterface is flipped on the focused
-  // window. Without this, global dictation can paste correctly but still fail
-  // to collect the before/after text needed for refinement context and
-  // dictionary-learning edit tracking.
   if context == nil {
     enhancedAxAttempted = true
     installEnhancedAxSignalHandlers()
@@ -740,14 +655,6 @@ func captureTargetPayload(withFocusedFrame: Bool) -> [String: Any] {
   }
   return payload
 }
-
-// Reports the frontmost window's frame so the global voice overlay can open on
-// the display the user is actually working on.
-//
-// Coordinates are AX/CGWindow screen coordinates: origin at the top-left of the
-// primary display, y growing downwards, in points. That matches Electron's DIP
-// screen coordinate space on macOS, so main can feed the frame straight into
-// screen.getDisplayMatching().
 
 func axFocusedWindowFrame(for app: NSRunningApplication) -> [String: Any]? {
   guard AXIsProcessTrusted() else { return nil }
@@ -796,22 +703,10 @@ func frontWindowFrameFromWindowList(pid: pid_t) -> [String: Any]? {
   guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
     return nil
   }
-  // This is the deadline-safe approximation only; AX kAXFocusedWindow is what
-  // actually knows where focus is, and the caller prefers it whenever it arrives
-  // in time (see captureTargetPayload).
-  //
-  // Within that role, prefer the frontmost layer-0 window: an app's document
-  // windows live on layer 0, while higher layers hold palettes, tooltips and
-  // always-on-top helpers that are commonly NOT focused. Only if the app exposes
-  // no layer-0 window at all do we fall back to its frontmost window on any layer
-  // (some apps are panel-only).
   var fallbackAnyLayer: [String: Any]? = nil
   for window in windows {
-    // 这些值是 NSNumber。不要写 `as? pid_t`：NSNumber 只桥接到 Int，条件转换到
-    // Int32 会一律失败，整条兜底就变成永远返回 nil。
     guard let ownerPid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
           ownerPid == pid else { continue }
-    // 完全透明的窗口不是用户在看的东西（点击穿透层、隐藏的辅助窗口）。
     if let alpha = (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0 {
       continue
     }
@@ -819,7 +714,6 @@ func frontWindowFrameFromWindowList(pid: pid_t) -> [String: Any]? {
           let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
       continue
     }
-    // 退化尺寸同样跳过：1x1 之类的占位窗口没法用来判断用户在哪块屏。
     if rect.width <= 1 || rect.height <= 1 { continue }
     let frame: [String: Any] = [
       "x": Double(rect.origin.x),
@@ -834,18 +728,6 @@ func frontWindowFrameFromWindowList(pid: pid_t) -> [String: Any]? {
   return fallbackAnyLayer
 }
 
-// Extracts before/selected/after text around the cursor in the focused element.
-// Used by the global voice overlay path to give the refiner the same kind of
-// surrounding context that ChatInput already provides for in-app dictation —
-// without it, global refine has to rely on dictation history alone, which
-// produces noticeably worse output for proper-noun and reference-resolution
-// cases.
-//
-// Returns nil if AX is not trusted or the focused input does not expose either
-// normal AXValue/AXSelectedTextRange or Chromium's TextMarker APIs. We
-// intentionally do not use generic visible-window text as a fallback: Typeless
-// keeps that as app context only, while dictionary learning needs the actual
-// insertion point's full field content.
 func captureFocusedElementContext(for app: NSRunningApplication) -> [String: Any]? {
   guard let focused = focusedElement(for: app) else { return nil }
   AXUIElementSetMessagingTimeout(focused, 0.25)
@@ -920,9 +802,6 @@ func buildTextContext(
   assumeCursorAtEndWhenRangeMissing: Bool = true
 ) -> [String: Any] {
 
-  // AX uses NSString (UTF-16 code unit) indices, so go through NSString to
-  // slice. Swift String indices would mis-count surrogate pairs and emoji
-  // would shift the cursor location relative to AX's view.
   let nsValue = value as NSString
   let total = nsValue.length
   if selectedRange == nil && !assumeCursorAtEndWhenRangeMissing {
@@ -1043,42 +922,11 @@ func captureWindowTextContext(for app: NSRunningApplication) -> [String: Any]? {
   return nil
 }
 
-// AXEnhancedUserInterface is an undocumented but widely-honored AX attribute.
-// Setting it on a Chromium-based app's focused window (browsers + newer Electron
-// apps like Claude for Desktop / Cursor / Notion app) forces Chromium to build
-// its full web-content AX tree, which is otherwise gated on AT software being
-// active. Same trick used by https://github.com/joewongjc/type4me. We flip it on
-// only when the first AX snapshot returns nothing useful, then revert at the
-// end of the paste so the cost (target app builds + maintains the tree) is paid
-// just for this paste, not permanently.
 struct EnhancedAxLifecycle {
   let window: AXUIElement
-  /// True only when WE flipped it. If the user / another AT tool already had it
-  /// on, we leave it alone on the way out.
   let setByUs: Bool
 }
 
-// Tracks the live Enhanced-AX lifecycle for best-effort SIGTERM cleanup.
-// defer-based revert only runs on clean function return; if the controller
-// kills this helper mid-paste (timeout = SIGTERM by default), defer doesn't
-// fire and the target app is left with AXEnhancedUserInterface = true
-// forever (until the app restarts). The signal handler below performs a
-// best-effort revert on SIGTERM / SIGINT / SIGHUP so the leak window
-// collapses to "helper hit SIGKILL or crashed", which is much rarer.
-//
-// Caveats / why this is "best-effort", not "always":
-//
-//   1. A tiny race exists between AXUIElementSetAttributeValue(true) inside
-//      tryEnableEnhancedAxOnFocusedWindow returning success and that same
-//      function publishing the lifecycle to pendingEnhancedAxLifecycle. If
-//      the signal lands inside that gap, the handler sees nil and does not
-//      revert. The window is one assignment wide (nanoseconds) but real.
-//   2. SIGKILL and hard crashes cannot run any userspace handler at all.
-//   3. Signal handlers run on an arbitrary thread and can preempt almost
-//      anything; AXUIElementSetAttributeValue is not documented as
-//      async-signal-safe but is a simple IPC call to WindowServer and
-//      works in practice (type4me runs the same trick without trouble).
-//      We accept that small risk rather than leave the leak in.
 nonisolated(unsafe) var pendingEnhancedAxLifecycle: EnhancedAxLifecycle?
 
 private var enhancedAxSignalHandlersInstalled = false
@@ -1094,7 +942,6 @@ func installEnhancedAxSignalHandlers() {
         false as CFTypeRef
       )
     }
-    // Re-raise with default handler so the process actually exits.
     signal(sig, SIG_DFL)
     raise(sig)
   }
@@ -1135,11 +982,6 @@ func tryEnableEnhancedAxOnFocusedWindow(of app: NSRunningApplication) -> Enhance
   )
   guard setStatus == .success else { return nil }
   let lifecycle = EnhancedAxLifecycle(window: window, setByUs: true)
-  // Publish to the signal-handler-visible slot AS CLOSE AS POSSIBLE to the
-  // set that actually flipped Enhanced UI. There is still a one-statement
-  // gap between AXUIElementSetAttributeValue returning success and this
-  // assignment, but it is the narrowest we can make it without atomics.
-  // See the pendingEnhancedAxLifecycle docstring.
   pendingEnhancedAxLifecycle = lifecycle
   return lifecycle
 }
@@ -1153,12 +995,6 @@ func revertEnhancedAxIfNeeded(_ lifecycle: EnhancedAxLifecycle?) {
   )
 }
 
-// Own the whole paste cycle inside the native helper. Splitting this between
-// Electron clipboard writes, AppleScript keystrokes, and JS-side AX polling made
-// success/failure classification race-prone: the clipboard could be restored
-// before the target consumed it, or AX could be sampled from a different focus
-// state. The helper keeps those operations in one process and returns one of:
-// verified_success, verified_failure, or unconfirmed.
 func pasteVerifiedPayload(options: Options) -> [String: Any] {
   let totalStartedAt = Date()
   var timings: [String: Int] = [:]
@@ -1193,8 +1029,6 @@ func pasteVerifiedPayload(options: Options) -> [String: Any] {
       timings: ["totalMs": elapsedMs(since: totalStartedAt)]
     )
   }
-  // Only a chosen app accepts our input; check before touching the clipboard
-  // so an unchosen target never sees the transcript.
   if chosenAppsOnly {
     timings["chosenAppsOnly"] = 1
     guard let bundleId = app.bundleIdentifier, appControlAllowed(bundleId) == true else {
@@ -1251,19 +1085,9 @@ func pasteVerifiedPayload(options: Options) -> [String: Any] {
   var enhancedAxHelped = false
   var enhancedAxLifecycle: EnhancedAxLifecycle? = nil
 
-  // AX-blind first snapshot: try AXEnhancedUserInterface to coax Chromium-based
-  // targets into building their full AX tree, then re-snapshot. Cost when it
-  // doesn't help: a single AX round-trip + the 30ms wait, only on already-blind
-  // targets. AXSecureTextField (password fields revealed via web AX) is
-  // explicitly NOT promoted — the resulting char count would flow into the
-  // result JSON, leaking length even though we never expose the value.
   if initialSnapshotWasAxBlind {
     enhancedAxAttempted = true
     installEnhancedAxSignalHandlers()
-    // tryEnableEnhancedAxOnFocusedWindow publishes the lifecycle into
-    // pendingEnhancedAxLifecycle itself immediately after the AX set call
-    // succeeds, so the signal handler's visibility window is one assignment
-    // wide instead of (the function-return + this caller-line) wide.
     enhancedAxLifecycle = tryEnableEnhancedAxOnFocusedWindow(of: app)
     if enhancedAxLifecycle != nil {
       waitWithRunLoop(for: 0.03)
@@ -1278,10 +1102,6 @@ func pasteVerifiedPayload(options: Options) -> [String: Any] {
       }
     }
   }
-  // Always revert before returning, regardless of which return path fires.
-  // Pair with the SIGTERM handler in installEnhancedAxSignalHandlers() so
-  // the target window's AXEnhancedUserInterface gets cleared whether we
-  // return normally or the controller kills us mid-paste.
   defer {
     revertEnhancedAxIfNeeded(enhancedAxLifecycle)
     pendingEnhancedAxLifecycle = nil
@@ -1295,9 +1115,6 @@ func pasteVerifiedPayload(options: Options) -> [String: Any] {
   pasteboard.clearContents()
   let item = NSPasteboardItem()
   item.setDataProvider(provider, forTypes: [.string])
-  // Tell clipboard managers (Maccy, Paste, Alfred, Pastebot, …) that this
-  // entry is ephemeral so voice transcripts don't pile up in users'
-  // clipboard history. Convention from http://nspasteboard.org/.
   item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
   pasteboard.writeObjects([item])
   timings["clipboardPrepareMs"] = elapsedMs(since: clipboardStartedAt)
@@ -1335,22 +1152,6 @@ func pasteVerifiedPayload(options: Options) -> [String: Any] {
   }
   timings["waitPasteboardMs"] = elapsedMs(since: waitPasteboardStartedAt)
 
-  // Grace period before the clipboard restore. A non-empty requestedTypes only
-  // proves the target made its FIRST read of our pasteboard — but Chromium /
-  // Electron paste pipelines (Claude for Desktop, Cursor, Notion app, etc.)
-  // are multi-stage: native side reads .string → IPC → renderer process
-  // re-checks pasteboard for richer formats / runs paste handlers, all of
-  // which can re-hit the pasteboard. If we restore the user's old clipboard
-  // immediately after the first read, those follow-up reads see the OLD
-  // content and the user ends up with whatever was on their clipboard before
-  // dictation pasted into the target (observed: Claude for Desktop, delta
-  // mismatched insertedChars by 3x). We use the longer consumed-pasteboard
-  // window for every target: AX validation happens only after clipboard
-  // restore, so it can detect a delayed stale read but cannot prevent it. A
-  // bundle allowlist is also too brittle for browser PWAs and the long tail of
-  // Electron/Chromium apps. Keep a shorter compatibility window when the target
-  // has not consumed yet, so slow targets still get a chance to perform their
-  // first read without holding the clipboard as long as a confirmed paste.
   let postRequestedGraceStartedAt = Date()
   var firstPasteboardConsumptionAt: Date?
   if provider.hasRequestedTypes {
@@ -1380,9 +1181,6 @@ func pasteVerifiedPayload(options: Options) -> [String: Any] {
   let requestedTypesAfterGrace = provider.requestedTypesSnapshot
   let providerRequestedAfterGrace = !requestedTypesAfterGrace.isEmpty
 
-  // Restoring the user's clipboard only depends on pasteboard consumption, not
-  // on whether AX can later prove the target inserted the text. Keep validation
-  // after this point so slow/opaque AX never prolongs clipboard replacement.
   let restoreClipboardStartedAt = Date()
   restoredClipboard = originalPasteboard.restore(to: pasteboard)
   timings["restoreClipboardMs"] = elapsedMs(since: restoreClipboardStartedAt)
@@ -1398,12 +1196,6 @@ func pasteVerifiedPayload(options: Options) -> [String: Any] {
     insertedChars: options.text.count,
     providerRequested: providerRequestedAfterGrace
   )
-  // Cmd+V has already been posted above. This wait only affects validation and
-  // fallback timing, not when the target app receives the paste. Native text
-  // fields often expose the new AX value immediately, but Electron/Web-based
-  // inputs can consume the pasteboard first and update AX a few hundred ms
-  // later. Return early only once success is proven; keep polling both
-  // unconfirmed and failure evidence to avoid false fallback prompts.
   if classification.outcome != "verified_success" {
     _ = waitUntil(Date().addingTimeInterval(0.5)) {
       afterSnapshotStartedAt = Date()
@@ -1463,30 +1255,14 @@ func classifyPaste(before: Snapshot, after: Snapshot, insertedChars: Int, provid
      let beforeChars = before.valueChars,
      let afterChars = after.valueChars,
      let expectedAfterChars = expectedAfterChars(before: before, insertedChars: insertedChars) {
-    // Strict insert: textbook before-length + inserted - selection. Most native
-    // text fields land here.
     if afterChars == expectedAfterChars {
       return ("verified_success", "strict AX value length matched expectation \(beforeChars)->\(afterChars)")
     }
 
-    // Some apps (notably Electron contenteditable chat inputs — Claude desktop
-    // is the observed example) replace their entire draft on Cmd+V instead of
-    // inserting at the cursor. Post-paste AXValue ends up exactly the length
-    // of our paste, so our text DID land in the target — the path just wasn't
-    // the textbook insert.
     if afterChars == insertedChars {
       return ("verified_success", "AX value replaced-with-paste \(beforeChars)->\(afterChars)")
     }
 
-    // afterChars > beforeChars but != expected: some insertion happened, just
-    // not exactly what we predicted. Allow the autoformatter / smart quotes /
-    // autocorrect case where the actual delta is close to insertedChars, but
-    // demote to unconfirmed when the delta is dramatically smaller — that
-    // shape is what we see when a target's paste pipeline reads our clipboard
-    // partially and follows up with a stale clipboard read (observed:
-    // Chromium / Electron multi-stage paste handlers picking up the user's
-    // OLD clipboard content after our restore). Threshold: at least half of
-    // insertedChars must have made it in.
     if afterChars > beforeChars {
       let actualDelta = afterChars - beforeChars
       let minAcceptableDelta = max(1, insertedChars / 2)
@@ -1496,18 +1272,10 @@ func classifyPaste(before: Snapshot, after: Snapshot, insertedChars: Int, provid
       return ("unconfirmed", "AX value grew \(beforeChars)->\(afterChars) but delta \(actualDelta) below half of inserted \(insertedChars)")
     }
 
-    // afterChars < beforeChars and != insertedChars: target shrank to
-    // something that is NOT just our paste. We cannot prove our text landed.
-    // Mark unconfirmed so the controller surfaces the copy fallback instead
-    // of silently claiming success — without this, the user can lose their
-    // dictation when a target app eats the paste in some opaque way.
     if afterChars < beforeChars {
       return ("unconfirmed", "AX value shrunk \(beforeChars)->\(afterChars), expected \(expectedAfterChars), neither insert nor replaced-with-paste")
     }
 
-    // afterChars == beforeChars: nothing changed. Real failure. The target may
-    // have read the pasteboard without accepting input (read-only / disabled /
-    // intercepted Cmd+V), so don't let provider evidence alone bless it.
     return ("verified_failure", "strict AX value did not change at \(beforeChars)")
   }
 
@@ -1527,14 +1295,6 @@ func classifyPaste(before: Snapshot, after: Snapshot, insertedChars: Int, provid
   let rangeChanged = rangeComparable && beforeRange != afterRange
   let countChanged = countComparable && beforeCount != afterCount
 
-  // "Weak AX fingerprint changed" used to return verified_success on its own,
-  // but a bare selection-range or count change is not enough evidence: a
-  // simple cursor click, focus refresh, or concurrent user typing all trigger
-  // a fingerprint change without our paste actually landing. Require at
-  // minimum that the pasteboard provider was queried (proving the target
-  // app consumed our text). Additionally, a count change that matches the
-  // inserted length is strong enough to accept without provider evidence
-  // (e.g. some apps don't read the lazy provider but still inserted text).
   if rangeChanged || countChanged {
     if providerRequested {
       return ("verified_success", "weak AX fingerprint changed and pasteboard consumed")
@@ -1544,9 +1304,6 @@ func classifyPaste(before: Snapshot, after: Snapshot, insertedChars: Int, provid
        ac - bc == insertedChars {
       return ("verified_success", "weak AX count delta matches inserted length \(bc)->\(ac)")
     }
-    // Fingerprint moved but no consumption evidence and delta doesn't match
-    // — could be cursor activity, focus shuffle, or our paste really landing.
-    // Stay unconfirmed so the renderer surfaces the copy fallback.
     return ("unconfirmed", "AX fingerprint changed but pasteboard not consumed and count delta inconclusive")
   }
   if rangeComparable || countComparable {
@@ -1603,14 +1360,6 @@ func buildPasteResult(
   ]
 }
 
-/**
- Writes one JSON line and flushes it immediately.
-
- stdout is a pipe here, so libc buffers it fully — without the explicit flush an
- early "progress" line would not reach the parent until the process exits, which
- would defeat the whole point of streaming it. The parent treats the LAST JSON
- line as the command result and earlier lines as tagged progress events.
- */
 func emitLine(_ payload: [String: Any]) {
   guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
         let text = String(data: data, encoding: .utf8) else {
@@ -1627,9 +1376,6 @@ func emit(_ payload: [String: Any]) {
       print(text)
       return
     }
-    // utf8 conversion of a JSONSerialization output is not expected to fail
-    // in practice — handle it explicitly anyway so the helper never crashes
-    // out with an empty stdout.
     print(#"{"ok":false,"status":"error","outcome":"verified_failure","error":"emit utf8 conversion failed"}"#)
   } catch {
     let fallback: [String: Any] = [

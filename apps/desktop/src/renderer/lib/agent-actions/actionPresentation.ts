@@ -1,29 +1,19 @@
 import {
   formatCollabTargetsSummary,
+  formatWaitDuration,
   truncateToolText,
   type ToolUseDescriptor,
 } from '@cindy/maker-shared';
 
-/** Lightweight human-readable parameter shared by full tool rows and live previews. */
 export interface DisplayParam {
   text: string;
   fullTitle?: string;
 }
 
 export interface DisplayParamOptions {
-  /** 真实命令由独立次行展示时，不要再把它重复成首行参数。 */
   hideRawCommandFallback?: boolean;
 }
 
-/**
- * Tool input → concise human-readable label. Keeping this pure formatter shared
- * prevents the rolling live preview from drifting from AgentActionRow wording.
- *
- * - command with description: model-authored sentence, command kept as title;
- * - Codex command intent: intent target with the raw command/path in title;
- * - MCP / dynamic / collab: readable namespace and tool labels;
- * - file/search/web: the most useful target parameter.
- */
 export function extractDisplayParam(
   descriptor: ToolUseDescriptor,
   options: DisplayParamOptions = {},
@@ -47,12 +37,14 @@ export function extractDisplayParam(
         };
       }
       if (intent) return null;
-      if (!descriptor.command) return null;
+      if (!descriptor.command) return { text: descriptor.toolName };
       if (options.hideRawCommandFallback) return null;
       return { text: truncateToolText(descriptor.command, 60), fullTitle: descriptor.command };
     }
     case 'file':
-      return { text: descriptor.fileName, fullTitle: descriptor.filePath };
+      return descriptor.filePath
+        ? { text: descriptor.fileName, fullTitle: descriptor.filePath }
+        : { text: descriptor.toolName };
     case 'fileChange': {
       const change = descriptor.changes.length === 1 ? descriptor.changes[0] : null;
       if (!change) return null;
@@ -65,7 +57,7 @@ export function extractDisplayParam(
       return { text: change.fileName, fullTitle: change.path };
     }
     case 'search':
-      return { text: descriptor.pattern };
+      return { text: descriptor.pattern || descriptor.toolName };
     case 'web':
       return { text: descriptor.target };
     case 'todo':
@@ -114,6 +106,10 @@ export function extractDisplayParam(
       }
       return null;
     }
+    case 'wait':
+      return descriptor.durationMs !== undefined
+        ? { text: formatWaitDuration(descriptor.durationMs) }
+        : null;
     case 'generic':
       return { text: descriptor.toolName };
   }

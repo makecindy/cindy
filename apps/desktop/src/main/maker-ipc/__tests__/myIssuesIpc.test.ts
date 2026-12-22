@@ -1,10 +1,3 @@
-/**
- * 「我的 Issue」IPC adapter —— 失败时只回稳定脱敏码。
- *
- * 原始 Error.message 可能带 userData 绝对路径(electron-store 初始化失败)或上游响应
- * 片段,不得跨 Main/Renderer 边界(engineering-conventions §2)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { MyIssuesResult } from '../../../shared/myIssues';
@@ -71,7 +64,6 @@ describe('handleMyIssuesList', () => {
       degraded: null,
       truncated: false,
     });
-    // 任何形式的原始文本都不得出现在回给 renderer 的响应里。
     const serialized = JSON.stringify(res);
     expect(serialized).not.toContain('ENOENT');
     expect(serialized).not.toContain('Application Support');

@@ -18,7 +18,6 @@ export interface RuntimeFillDraft {
   models: ProviderRuntimeModelConfig[];
   headers: RuntimeFillHeaderRow[];
   modelsUrl: string;
-  /** Non-secret metadata for headers held in main-only storage. */
   headersState?: 'configured' | 'unknown';
 }
 export type RuntimeFillField =
@@ -29,7 +28,6 @@ export interface RuntimeFillFieldDiff {
   field: RuntimeFillField;
   targetState: RuntimeFillTargetState;
   incompatibilityReason?: RuntimeFillIncompatibilityReason;
-  /** This field must be cleared together with the endpoint bundle. */
   implicitClear?: boolean;
 }
 
@@ -86,7 +84,6 @@ function protocolSupported(_agent: RuntimeFillAgent, _wire: ProviderWireProtocol
   return true;
 }
 
-/** Pi's native provider config does not consume the shared route-only request path. */
 function fieldSupported(
   agent: RuntimeFillAgent,
   field: RuntimeFillField,
@@ -103,8 +100,6 @@ function transferFieldSupported(
   field: RuntimeFillField,
   wire: ProviderWireProtocol,
 ): boolean {
-  // A path-free Pi source can intentionally clear a legacy/custom path on a route-aware target
-  // while moving the rest of the inference endpoint. Pi itself still cannot receive a path.
   if (field === 'requestPath') {
     return targetAgent !== 'pi' &&
       (sourceAgent !== 'pi' || source.requestPath.trim().length === 0) &&
@@ -114,7 +109,6 @@ function transferFieldSupported(
   return fieldSupported(sourceAgent, field, wire) && fieldSupported(targetAgent, field, wire);
 }
 
-/** Pi cannot express a custom inference request path, so this endpoint cannot be copied partly. */
 function endpointBundleSupported(
   source: RuntimeFillDraft,
   sourceAgent: RuntimeFillAgent,
@@ -134,18 +128,12 @@ function canonicalHeaders(headers: RuntimeFillHeaderRow[]) {
   for (const header of headers) {
     const name = header.name.trim();
     if (!name) continue;
-    // Save semantics are object assignment: the last value for a duplicate name wins.
     if (byName.has(name)) byName.delete(name);
     byName.set(name, header.value.trim());
   }
   return [...byName].map(([name, value]) => ({ name, value }));
 }
 
-/**
- * Project source models into the exact shape that the target runtime will save.
- * Pi-only capability metadata belongs to the Pi runtime, so portable fills preserve
- * it for matching target model ids instead of silently deleting it.
- */
 function modelsForTarget(
   sourceModels: ProviderRuntimeModelConfig[],
   targetModels: ProviderRuntimeModelConfig[],
@@ -157,9 +145,7 @@ function modelsForTarget(
     const portable = savedCustomProviderModelShape(sourceModel, targetAgent === 'pi');
     const existing = targetById.get(portable.id);
     if (sourceAgent === targetAgent) return adaptCustomProviderModelEfforts(portable, targetAgent);
-    // Copy all portable metadata, but an engine's opt-in is not another engine's opt-in.
     const { defaultEnabled: sourceEnabled, ...metadata } = portable;
-    // Adapt after merging so a retained target default cannot outlive a replaced effort list.
     return adaptCustomProviderModelEfforts({
       ...existing,
       ...metadata,
@@ -319,9 +305,6 @@ export function buildRuntimeFillDiffs(
     source.baseUrl.trim().length > 0 &&
     source.modelsUrl.trim().length === 0 &&
     target.modelsUrl.trim().length > 0;
-  // A modelsUrl replacement is an endpoint move too. Keep it in the same
-  // inseparable selection as the inference endpoint whenever applying it can
-  // make Main discard endpoint-bound credentials/headers.
   const modelsUrlEndpointChange =
     source.modelsUrl.trim() !== target.modelsUrl.trim() && endpointChangesUrl;
   const implicitApiKeyClear =
@@ -368,10 +351,6 @@ export function buildRuntimeFillDiffs(
     ) {
       return { field, targetState: 'incompatible', incompatibilityReason: 'endpoint' };
     }
-    // An API key is endpoint-bound. If the source endpoint cannot be transferred
-    // (for example, because its main-only headers are unavailable to renderer or
-    // because a Pi-incompatible request path makes the bundle unsafe), never let
-    // the key fall through as an independently copyable field to another host.
     if (field === 'apiKey' && endpointChangesUrl &&
       (sourceHasHiddenHeaders || !endpointSupported)
     ) {
@@ -525,9 +504,6 @@ export function applyRuntimeFillFields(
   const sourceHasHiddenHeaders =
     runtimeHeaderState(source) != null &&
     !sourceFieldHasValue('headers', source, options.sourceAgent);
-  // Keep direct callers safe as well as the overlay: changing modelsUrl moves
-  // the credential endpoint, so it must carry the endpoint bundle and any
-  // target headers that Main would clear with that move.
   if (
     selected.has('modelsUrl') &&
     source.modelsUrl.trim() !== target.modelsUrl.trim() &&

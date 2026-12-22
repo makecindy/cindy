@@ -1,27 +1,77 @@
-/**
- * Organization plugins the member creates or maintains. Read on page visit, owner change, explicit
- * refresh, when the review-change signal moves, and after a failure when the page recovers (the
- * caller moves `refreshKey`); never polled as a whole list.
- * Long lists are read in bounded batches; `nextCursor` lets the page continue instead of
- * silently truncating.
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { PersonalPluginSummary } from '../../../../shared/pluginAuthor';
 import { extractIpcError } from '@/utils/ipcError';
 import { contributionErrorKey } from '../lib/useContributionPreview';
 
+const REUSE_TEAM_ICON_MAX_AGE_MS = 4 * 60_000;
+
+type ReleaseWithIcon = NonNullable<PersonalPluginSummary['currentRelease']>;
+
+function reuseFreshReleaseIcon<T extends ReleaseWithIcon | null | undefined>(
+  previous: T,
+  next: T,
+  previousFetchedAt: number,
+): T {
+  if (!previous?.icon?.url || !next?.icon?.url) return next;
+  if (Date.now() - previousFetchedAt >= REUSE_TEAM_ICON_MAX_AGE_MS) return next;
+  if (
+    previous.id === next.id &&
+    previous.version === next.version &&
+    previous.sha256 === next.sha256
+  ) {
+    return { ...next, icon: previous.icon };
+  }
+  return next;
+}
+
+function mergeTeamPlugins(
+  previous: readonly PersonalPluginSummary[] | null | undefined,
+  next: readonly PersonalPluginSummary[],
+  previousFetchedAt: number,
+): PersonalPluginSummary[] {
+  if (!previous?.length) return [...next];
+  const byId = new Map(previous.map((item) => [item.id, item]));
+  return next.map((item) => {
+    const existing = byId.get(item.id);
+    if (!existing) return item;
+    const currentRelease =
+      reuseFreshReleaseIcon(existing.currentRelease, item.currentRelease, previousFetchedAt) ?? null;
+    const pendingRelease = reuseFreshReleaseIcon(
+      existing.pendingRelease,
+      item.pendingRelease,
+      previousFetchedAt,
+    );
+    const latestRelease = reuseFreshReleaseIcon(
+      existing.latestRelease,
+      item.latestRelease,
+      previousFetchedAt,
+    );
+    if (
+      currentRelease === item.currentRelease &&
+      pendingRelease === item.pendingRelease &&
+      latestRelease === item.latestRelease
+    ) {
+      return item;
+    }
+    return {
+      ...item,
+      currentRelease,
+      ...(pendingRelease !== undefined ? { pendingRelease } : {}),
+      ...(latestRelease !== undefined ? { latestRelease } : {}),
+    };
+  });
+}
+
 export type TeamPluginsState =
   | { status: 'loading'; plugins: PersonalPluginSummary[] | null; nextCursor: string | null }
   | { status: 'ready'; plugins: PersonalPluginSummary[]; nextCursor: string | null }
-  /** Server predates author APIs: the team group is hidden. */
   | { status: 'unsupported' }
   | { status: 'failed'; plugins: PersonalPluginSummary[] | null; nextCursor: string | null; errorKey: string };
 
 export function useTeamPlugins(
   enabled: boolean,
   ownerKey: string,
-  /** Changes on explicit refresh and when organization review results change. */
   refreshKey: string | number,
 ): TeamPluginsState & { loadMore: () => void } {
   const [state, setState] = useState<{ owner: string; value: TeamPluginsState } | null>(null);
@@ -30,22 +80,27 @@ export function useTeamPlugins(
   const previous = current && 'plugins' in current ? current : null;
   const latest = useRef(current);
   latest.current = current;
-  // Owner and refresh key of the last first-page read; see the effect below.
+  const lastFetchedAt = useRef(0);
   const readKey = useRef<string | null>(null);
 
   const read = useCallback((cursor: string | null, keep: PersonalPluginSummary[]) => {
     const id = ++request.current;
-    // Re-reading the first page keeps what this account last showed — the list, and the publish
-    // dialog's under-review marks that depend on it — until the answer replaces it; a failed re-read
-    // keeps it too (engineering-conventions §7; MagicLizi review on #12495). `latest` only ever
-    // holds this owner's state, so another account's list is never shown.
     const shown = latest.current && 'plugins' in latest.current ? latest.current : null;
     const shownFirstPage = { plugins: shown?.plugins ?? null, nextCursor: shown?.nextCursor ?? null };
+    const previousFetchedAt = lastFetchedAt.current;
     setState({ owner: ownerKey, value: { status: 'loading', ...(cursor ? { plugins: keep, nextCursor: cursor } : shownFirstPage) } });
     window.electronAPI.pluginAuthor.listPlugins(cursor ?? undefined).then(
       (page) => {
         if (request.current !== id) return;
-        setState({ owner: ownerKey, value: { status: 'ready', plugins: [...keep, ...page.plugins], nextCursor: page.nextCursor } });
+        lastFetchedAt.current = Date.now();
+        setState({
+          owner: ownerKey,
+          value: {
+            status: 'ready',
+            plugins: cursor ? [...keep, ...page.plugins] : mergeTeamPlugins(shown?.plugins, page.plugins, previousFetchedAt),
+            nextCursor: page.nextCursor,
+          },
+        });
       },
       (error: unknown) => {
         if (request.current !== id) return;
@@ -67,8 +122,6 @@ export function useTeamPlugins(
 
   useEffect(() => {
     if (!enabled) return;
-    // Enabled again (the list was hidden behind a detail) with nothing new: keep what was read. A read
-    // cut off while hidden, or a failed one, is read again.
     const key = JSON.stringify([ownerKey, refreshKey]);
     if (readKey.current === key && latest.current?.status === 'ready') return;
     readKey.current = key;
@@ -78,7 +131,6 @@ export function useTeamPlugins(
     };
   }, [enabled, read, refreshKey, ownerKey]);
 
-  // After a failed page the same cursor is kept, so "load more" retries exactly that page.
   const loadMore = useCallback(() => {
     if ((previous?.status === 'ready' || previous?.status === 'failed') && previous.nextCursor) {
       read(previous.nextCursor, previous.plugins ?? []);

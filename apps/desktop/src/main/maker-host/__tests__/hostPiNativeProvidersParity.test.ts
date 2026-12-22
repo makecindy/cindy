@@ -1,23 +1,11 @@
-/**
- * 测试价值
- * - 可观察结果：桌面的 resolvePiNativeProviders（pi-host.ts，桌面自己的端口）与 Host 引擎图里交给 Pi 的
- *   同名依赖（apps/host/src/agent/runtime.ts → pi-native-providers.ts，Host 自己的端口）对同一组输入给出的
- *   原生供应商清单与 env，或抛出的错误。输入：网关、ChatGPT 订阅、SuperGrok、自定义供应商（会话钉住的
- *   模型接口）、续接时保留原模型、本机托管模型；兼容代理就绪与未就绪。Pi 网关块的 API 与 compat
- *   （P8、P9）两边是同一对函数，读同一份探测状态。
- * - 规则依据：放行表第 19、24 行（审核方 m1-cp18b 的 C2：同一组输入两边逐项相同，允许的差异只有全局 Skill
- *   投影与本机模型两处，写死在例外清单里；“SuperGrok 选了但代理没就绪”必须在探测之前报错；探测失败返回
- *   null 且不缓存）。
- * - 断言方式：逐项比较；不同的输入按名字写死在 ALLOWED_DIFFERENCES 里，多了少了都会失败。探测用一个假 Pi
- *   程序（Node 脚本），每次被调用都记一行，用来看出探测发生在哪一步、失败后是否重试。
- * - tier：unit（真实临时 profile；HOME 是空目录；凭据是合成的；不起真实 Pi，不连网）。
- */
 import { configureOwnerContext } from '../../ownerContext.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AgentDeps } from '@cindy/maker-core';
+import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
+import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -72,7 +60,6 @@ vi.mock('../custom-provider-header-secrets.js', async (original) => ({
   ...(await original<typeof import('../custom-provider-header-secrets.js')>()),
   listCustomProvidersWithSecureHeaders: async () => h.customs,
 }));
-// The desktop's compat proxy: the same loopback endpoint and readiness the Host fake reports.
 vi.mock('../anthropic-compat-proxy-host.js', async (original) => ({
   ...(await original<typeof import('../anthropic-compat-proxy-host.js')>()),
   getClaudeEndpoint: () => 'http://127.0.0.1:18765',
@@ -83,17 +70,18 @@ vi.mock('../../agent-binaries/index.js', async (original) => ({
   ...(await original<typeof import('../../agent-binaries/index.js')>()),
   getReadyBinaryPath: (kind: string) => (kind === 'pi' ? h.piBinary : null),
 }));
-// The desktop starts its managed local model runtime; here it reports ready without a process.
 vi.mock('../../local-model-runtime/preflight.js', () => ({
   ensureManagedOllamaReadyForSession: async () => { h.localRuntimeStarts += 1; },
 }));
 
 import { desktopClaudeAuthAdapter } from '../auth-adapters.js';
 import { resolvePiNativeProviders, resolvePiCindyGatewayModelApi, resolvePiCindyGatewayModelSpec } from '../pi-host.js';
-import { getActiveCatalog, setActiveCatalog } from '../active-catalog.js';
+import { getActiveCatalog, getBaseOfficialCatalog, setActiveCatalog, setCustomProviderConfigs, setLocalCatalogOverrides } from '../active-catalog.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES } from '../model-plane/localCatalogOverrides.js';
 import { configureSessionModelInterfaceStorage } from '../session-model-interface.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp.js';
+import type { ReasoningOverride } from '../../../shared/modelReasoningOverride.js';
 
 type Resolve = NonNullable<AgentDeps['resolvePiNativeProviders']>;
 type HostPiDeps = Pick<AgentDeps, 'resolvePiNativeProviders' | 'resolvePiGatewayModelApi' | 'resolvePiGatewayModelSpec'>;
@@ -103,7 +91,6 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-pi-native-parity-'));
 const probeLog = path.join(root, 'probe.log');
 const probeFail = path.join(root, 'probe-fail');
 
-/** A fake Pi: `--list-models` and the RPC `get_available_models`, one log line per start. */
 function writeFakePi(file: string): void {
   const models = [
     { provider: 'openai-codex', id: 'gpt-5.6-sol', api: 'openai-codex-responses', contextWindow: 272000, maxTokens: 128000, compat: { supportsStrictTools: true } },
@@ -154,7 +141,6 @@ beforeAll(async () => {
   h.keys.set('cprov-routes', 'fixture-routes-key');
   h.keys.set('openai-codex', 'fixture-collision-key');
 
-  // Module paths in variables, as the other parity tests: the desktop typecheck does not follow them into the Host.
   const providerConfigModule = '../../../../../host/src/agent/provider-config.ts';
   const runtimeModule = '../../../../../host/src/agent/runtime.ts';
   const mcpModule = '../../../../../host/src/agent/mcp-runtime.ts';
@@ -181,7 +167,6 @@ beforeAll(async () => {
     gateway: { endpoint: 'https://gateway.test', get credential() { return h.gatewayKey; } },
     binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: h.piBinary,
     mcpRuntime: createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null }), mcpProviders: [], storage: {},
-    // The Host's loopback proxy as the agent graph reads it: the same endpoint and readiness.
     claudeProxy: {
       endpoint: () => 'http://127.0.0.1:18765', isReady: () => h.proxyReady, inboundSecret: () => 'fixture-inbound',
       registerPiProxySession: () => {}, closeSession: () => {},
@@ -231,7 +216,6 @@ const inputs: Array<{ name: string; ctx: () => Input; proxyReady?: boolean }> = 
   { name: 'SuperGrok, proxy not ready', proxyReady: false, ctx: () => ({ workingDir: workingDir(), providerId: 'xai', model: 'grok-4.6' }) },
 ];
 
-/** What the desktop gives for each input (provider id and model count), so both sides cannot agree on nothing. */
 const local = ['openai-codex:12', 'xai:5', 'cprov-key:1', 'cprov-none:1', 'cprov-routes:1', 'cindy-byom-openai-codex:1'];
 const EXPECTED_SHAPES: Record<string, string[] | string> = {
   gateway: local, 'gateway, no provider': local, 'ChatGPT subscription': local,
@@ -246,14 +230,11 @@ const shape = (outcome: { result: unknown } | { thrown: string }) => ('result' i
   ? (outcome.result as { providers: Array<{ id: string; models: unknown[] }> }).providers.map(p => `${p.id}:${p.models.length}`)
   : outcome.thrown);
 
-/** The only differences allowed (C2): the Host has no managed local model runtime. */
 const ALLOWED_DIFFERENCES: Record<string, { desktop: 'result'; host: string }> = {
   'managed Ollama': { desktop: 'result', host: 'Error: [LOCAL_OLLAMA_NOT_READY] Local model service is not ready (absent). Open Settings → Model Providers → Ollama.' },
   'managed llama.cpp': { desktop: 'result', host: 'Error: [LOCAL_LLAMACPP_NOT_READY] Reconnect llama.cpp in Settings → Model Providers.' },
 };
 
-// The fake Pi is a script with a shebang; the probe starts the binary without a shell, which
-// Windows cannot do for a script. Cases that need the probe to run are POSIX only.
 const fakePiRuns = process.platform !== 'win32';
 
 describe('Host and desktop Pi native providers', () => {
@@ -262,7 +243,6 @@ describe('Host and desktop Pi native providers', () => {
     const first = await settle(host.resolvePiNativeProviders!({ workingDir: workingDir(), providerId: 'xd', model: 'claude-sonnet-4-5' }));
     expect(first).toHaveProperty('result');
     expect(probes()).toEqual(['--list-models']);
-    // The failed probe left no catalog: the gateway block has no probed API for a Pi-only model.
     expect(resolvePiCindyGatewayModelSpec('xd', 'grok-4.6', { remote: false, runtimeBinaryPath: h.piBinary })).toBeUndefined();
     fs.rmSync(probeFail);
     await host.resolvePiNativeProviders!({ workingDir: workingDir(), providerId: 'xd', model: 'claude-sonnet-4-5' });
@@ -289,13 +269,89 @@ describe('Host and desktop Pi native providers', () => {
     expect(compared).toBe(inputs.length);
     expect(differences).toEqual(ALLOWED_DIFFERENCES);
     expect(shapes).toEqual(EXPECTED_SHAPES);
-    // The probe ran once for this binary (the previous case); every later start reused it.
     if (fakePiRuns) expect(probes().filter(line => line === '--list-models')).toHaveLength(2);
+  });
+
+  it('applies current reasoning settings to new and resumed Pi sessions on both launchers', async () => {
+    const model = 'fixture-unknown';
+    const cfg = {
+      id: 'token-plan', name: 'Token Plan', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        models: [{ id: model, name: model, discoveredMetadata: {} }],
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (sessionId: string, resumeSessionId?: string, remoteHostId?: string) => {
+      const ctx = { workingDir: workingDir(), sessionId, resumeSessionId, remoteHostId, providerId: cfg.id, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const native = desktop.providers.find(p => p.id === cfg.id)!.models[0];
+      expect(hostResult?.providers.find(p => p.id === cfg.id)?.models[0]).toEqual(native);
+      return native;
+    };
+    const override = (reasoningOverride: ReasoningOverride) =>
+      setLocalCatalogOverrides({ ...EMPTY_MODEL_CATALOG_OVERRIDES, patches: {
+        [cfg.id + ':' + model]: { perAgent: { pi: { reasoningOverride } } },
+      } });
+    try {
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+      const automatic = await resolve('existing');
+      expect(automatic.reasoning).toBe(false);
+      override('low-medium-high');
+      const catalog = getActiveCatalog().providers.find(p => p.id === cfg.id)!.models.pi![0];
+      expect(catalog.selectedInterface?.defaults.efforts).toEqual([]);
+      expect(catalog).toMatchObject({ efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      const resumed = await resolve('existing', 'native-resume');
+      expect(await resolve('new')).toEqual(resumed);
+      expect(await resolve('remote', undefined, 'ssh-host')).toEqual(resumed);
+      const piModel: Model<'openai-completions'> = {
+        ...resumed, api: 'openai-completions', provider: cfg.id, name: model, baseUrl: cfg.runtimes.pi.baseUrl,
+        reasoning: resumed.reasoning!, contextWindow: resumed.contextWindow!, input: ['text'], maxTokens: 4096,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      expect(getSupportedThinkingLevels(piModel)).toEqual(['off', ...catalog.efforts]);
+      const requests: unknown[] = [];
+      await streamSimple(piModel, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+        reasoning: 'medium', apiKey: 'fixture', fetch: async (input, init) => {
+          requests.push(await new Request(input, init).json());
+          return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+        },
+      }).result();
+      expect(requests).toMatchObject([{ model, reasoning_effort: 'medium' }]);
+      override('low-high');
+      expect(await resolve('existing', 'native-resume')).toMatchObject({
+        reasoning: true, thinkingLevelMap: { low: 'low', medium: null, high: 'high' },
+      });
+      override('omit');
+      expect((await resolve('existing', 'native-resume')).reasoning).toBe(false);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      expect(await resolve('new', 'native-resume')).toEqual(automatic);
+      override('low-medium-high');
+      setCustomProviderConfigs([{ ...cfg, runtimes: { pi: { ...cfg.runtimes.pi, models: [
+        { id: model, name: model, discoveredMetadata: { supportsReasoning: false, efforts: [] } },
+      ] } } }]);
+      expect((await resolve('existing', 'native-resume')).reasoning).toBe(false);
+      const registry = structuredClone(base.modelRegistry!);
+      registry.interfaceProfiles!.find(p => p.id === catalog.selectedInterface!.profileId)!.retired = true;
+      setActiveCatalog({ ...base, modelRegistry: registry });
+      const ctx = { workingDir: workingDir(), providerId: cfg.id, model, sessionId: 'existing', resumeSessionId: 'native-resume' };
+      await expect(resolvePiNativeProviders(ctx)).rejects.toThrow('MODEL_INTERFACE_RETIRED');
+      await expect(host.resolvePiNativeProviders!(ctx)).rejects.toThrow('MODEL_INTERFACE_RETIRED');
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
   });
 
   it('refuse SuperGrok without the proxy before probing, on both sides', async () => {
     h.proxyReady = false;
-    // A Pi binary this process has not probed yet: a probe would leave a line in the log.
     const unprobed = path.join(root, 'pi-bin-unprobed', 'pi');
     fs.mkdirSync(path.dirname(unprobed));
     writeFakePi(unprobed);

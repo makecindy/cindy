@@ -1,24 +1,7 @@
-/**
- * 第三层正则红线的隐私锁（需求 §6 隐私性第 3 条）。
- *
- * 每条用例的断言方式统一为「原始敏感串在输出里**一个字都找不到**」——不是「输出里出现了
- * <redacted>」。后者会让一个只抹掉前半段的坏规则照样通过。
- */
 import { describe, expect, it } from 'vitest';
 
 import { __testing, homeUserName, redact } from '../redact';
 
-/** 表驱动：输入 → 必须消失的子串。 */
-/**
- * 各厂商凭证形态的假样本**在运行时拼出来**，源码里不留完整字面量。
- *
- * 理由不是洁癖：这些样本必须**长得像真凭证**才能检验正则，而 GitHub 的 secret scanning
- * push protection 正是按同样的形态判定的——直接写完整字面量会让整个 push 被拒
- * （实测：`xoxb-…` 那条把本 PR 的首次 push 挡了下来）。拼接后扫描器看不到连续的 token，
- * 而 `redact()` 拿到的输入与拼接前逐字节相同，覆盖不受影响。
- *
- * 新增厂商样本时照这个写法，不要图省事写成整串。
- */
 const FAKE = {
   jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'ZmFrZS1zaWduYXR1cmUtZm9yLXRlc3Q'].join('.'),
   skAnt: ['sk', 'ant', 'api03', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'].join('-'),
@@ -28,11 +11,6 @@ const FAKE = {
   awsAk: ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
   googleKey: ['AIza', 'SyA1234567890abcdefghijklmnopqrstuvw'].join(''),
   slackBot: ['xoxb', '1234567890', 'abcdefghijklmnop'].join('-'),
-  /**
-   * PEM 私钥块。头尾同样运行时拼：仓库的安全内容门只按 `PRIVATE KEY` 这个形状硬命中，
-   * 不看有没有 `FAKE` 标记，所以哪怕写成 `BEGIN FAKE PRIVATE KEY` 也照样被拦
-   * （2026-08-04 已被拦三次）。正文用一眼假的串而非 base64 样的密钥材料。
-   */
   pemBlock: [
     `-----BEGIN FAKE ${['PRIVATE', 'KEY'].join(' ')}-----`,
     'NOT-A-REAL-KEY-body-for-tests',
@@ -117,7 +95,6 @@ const CASES: Array<{ name: string; input: string; mustVanish: string[] }> = [
     mustVanish: ['my+private+question'],
   },
   {
-    // 样本见 FAKE.pemBlock:头尾运行时拼,`FAKE ` 仍落在正则的 `[A-Z ]*` 里,覆盖不受影响。
     name: 'PEM 私钥块',
     input: FAKE.pemBlock,
     mustVanish: ['NOT-A-REAL-KEY-body-for-tests'],
@@ -141,7 +118,6 @@ describe('redact', () => {
   it('家目录用户名段被抹掉，路径其余部分保留供排查', () => {
     const out = redact('workdir /Users/somebody/projects/cindy scan failed');
     expect(out).not.toContain('somebody');
-    // 保留 projects/cindy —— over-redact 只影响排障效率,但把路径全抹掉会让日志失去价值。
     expect(out).toContain('projects/cindy');
   });
 
@@ -186,12 +162,6 @@ describe('redact', () => {
     expect(redact(input)).toBe(redact(input));
   });
 
-  /**
-   * 2026-08-04 review P1 的回归锁：`sensitive-field-kv` 的值取到空白为止，遇到
-   * `token=Bearer <opaque>` 只抹掉 `Bearer` 这个词；而独立的 `bearer` 规则排在它之后，
-   * 等它跑到时 `Bearer` 前缀已被替换、正则再也匹配不上——凭证本体于是全程无人处理。
-   * 现在由 `sensitive-field-auth-scheme` 在 kv 规则之前把「字段名 + scheme」一路抹到行尾。
-   */
   describe('⚠️ 敏感字段名后面跟鉴权 scheme：凭证本体必须一起抹掉', () => {
     const OPAQUE = 'AbCdEf0123456789opaqueTokenBody';
     const FIELD_FORMS = [
@@ -201,7 +171,6 @@ describe('redact', () => {
       `credential=Basic ${OPAQUE}`,
       `secret: Token ${OPAQUE}`,
       `api_key=ApiKey ${OPAQUE}`,
-      // scheme 大小写不敏感;凭证本体带 `.` `_` `-` 等 kv 值字符集之外的分隔符也要覆盖。
       `token=bearer ${OPAQUE}.sig_part-2`,
     ];
 
@@ -232,20 +201,15 @@ describe('redact', () => {
     });
   });
 
-  /**
-   * 2026-08-04 review P1 的回归锁：main logger 用 `util.format` 渲染对象参数，敏感字段的值
-   * 会**带引号**（`{ token: 'x' }` → `token: 'x'`）。JSON 规则要求键带双引号、kv 规则的值类
-   * 排除引号，于是这个最常见的对象渲染形态两头漏网。
-   */
   describe('⚠️ util.format 渲染的带引号敏感值：连引号带内容一起抹掉', () => {
     const SECRET = 'opaqueSecretValue0123456789';
     const FORMS = [
-      `metadata { token: '${SECRET}' }`, // 单引号（Node 默认）
-      `ctx { password: "${SECRET}" }`, // 双引号
-      `probe { refresh_token: '${SECRET}' }`, // 下划线字段
+      `metadata { token: '${SECRET}' }`,
+      `ctx { password: "${SECRET}" }`,
+      `probe { refresh_token: '${SECRET}' }`,
       `hdr { client_secret: '${SECRET}' }`,
-      `obj { api_key: '${SECRET}', ok: true }`, // 后面还有别的字段
-      `cookie { session_key: 'Bearer ${SECRET} extra' }`, // 值里带空格/scheme
+      `obj { api_key: '${SECRET}', ok: true }`,
+      `cookie { session_key: 'Bearer ${SECRET} extra' }`,
     ];
 
     it.each(FORMS)('%s', (input) => {
@@ -253,7 +217,6 @@ describe('redact', () => {
     });
 
     it('值里含转义引号也吃到正确的闭合引号', () => {
-      // util.inspect 对含单引号的串会改用双引号或转义;这里验证 \\' 不会被当成闭合。
       expect(redact(`{ token: 'ab\\'cd${SECRET}' }`)).not.toContain(SECRET);
     });
 
@@ -274,20 +237,15 @@ describe('redact', () => {
     });
   });
 
-  /**
-   * 2026-08-06 review P1：字段名被**整体引起来**（闭合引号夹在名与分隔符之间）时,老规则全漏。
-   * 最典型的是带连字符的 HTTP 头 `x-api-key`——`api[_-]?key` 只匹配到 `api-key` 子串,`x-` 前缀
-   * 又把 `sensitive-field-json` 的「引号紧贴敏感名」挡掉,于是任意 x-api-key 值原样外泄。
-   */
   describe('⚠️ 引号包起来的字段名（含 x-api-key 等带前缀/连字符的头）', () => {
     const KEY = 'opaqueApiKeyValue0123456789';
     const FORMS = [
-      `{ 'x-api-key': '${KEY}' }`, // Node 对象渲染,单引号连字符键
-      `"x-api-key":"${KEY}"`, // 裸 JSON
+      `{ 'x-api-key': '${KEY}' }`,
+      `"x-api-key":"${KEY}"`,
       `headers { "x-api-key": "${KEY}", "content-type": "application/json" }`,
-      `log \\"x-api-key\\":\\"${KEY}\\" tail`, // 转义 JSON（日志里字符串化过一次）
-      `{ 'authorization': '${KEY}' }`, // 引号包起来的 authorization
-      `{ "x-goog-api-key": "${KEY}" }`, // 多段厂商前缀
+      `log \\"x-api-key\\":\\"${KEY}\\" tail`,
+      `{ 'authorization': '${KEY}' }`,
+      `{ "x-goog-api-key": "${KEY}" }`,
       `{ 'refresh-token': '${KEY}' }`,
     ];
     it.each(FORMS)('%s', (input) => {

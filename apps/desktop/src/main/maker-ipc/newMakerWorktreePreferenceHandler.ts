@@ -1,9 +1,3 @@
-/**
- * 新建会话 worktree 偏好写穿 IPC。
- *
- * device-link 调用由主进程内的 invoke context + allowlist 证明来源；本机调用必须额外
- * 校验 Cindy 自有顶层 Renderer，避免 WebView / Ghost 修改后续会话创建偏好。
- */
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -13,7 +7,7 @@ export interface NewMakerWorktreePreferenceHandlerDeps {
   assertTrustedCaller(event: unknown): void;
   broadcast(
     channel: typeof MAKER_PUSH.WORKTREE_PREF_APPLY,
-    payload: { worktreeEnabled: boolean },
+    payload: { worktreeEnabled: boolean; worktreeMode?: 'on-demand' },
   ): void;
 }
 
@@ -28,12 +22,13 @@ export function registerNewMakerWorktreePreferenceHandler(
     if (!pref || typeof pref !== 'object') {
       throwIpcError('INVALID_PARAMS', 'pref required');
     }
-    const p = pref as { worktreeEnabled?: unknown };
+    const p = pref as { worktreeEnabled?: unknown; worktreeMode?: unknown };
     if (typeof p.worktreeEnabled !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
     }
     deps.broadcast(MAKER_PUSH.WORKTREE_PREF_APPLY, {
       worktreeEnabled: p.worktreeEnabled,
+      ...(p.worktreeEnabled && p.worktreeMode === 'on-demand' ? { worktreeMode: 'on-demand' as const } : {}),
     });
   });
 }

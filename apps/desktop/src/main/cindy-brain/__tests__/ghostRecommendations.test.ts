@@ -1,37 +1,30 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { validateGhostManifest } from '../../../shared/ghost';
 import { buildGhostRecommendationSnapshot } from '../ghostRecommendationSnapshot';
+import { readGhostActivityTimestampsById } from '../ghostOrderMetadata';
 
 const state = vi.hoisted(() => ({
+  root: '',
   owner: 'owner-a',
-  buckets: new Map<string, Record<string, unknown>>(),
-  failRecentWrite: false,
-  failRecommendationRead: false,
 }));
-vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: (...parts: string[]) => path.join(state.owner, ...parts) }));
-vi.mock('electron-store', () => ({
-  default: class {
-    constructor(private options: { cwd: string; name: string; defaults: Record<string, unknown> }) {
-      if (!state.buckets.has(options.cwd))
-        state.buckets.set(options.cwd, structuredClone(options.defaults));
-    }
-    get(key: string) {
-      if (state.failRecommendationRead && this.options.name === 'ghost-recommendations') throw new Error('read unavailable');
-      return state.buckets.get(this.options.cwd)?.[key];
-    }
-    set(key: string, value: unknown) {
-      if (state.failRecentWrite && this.options.name === 'ghost-recent-usage') throw new Error('disk unavailable');
-      state.buckets.get(this.options.cwd)![key] = structuredClone(value);
-    }
-  },
+vi.mock('../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, state.owner, ...parts),
+  activeOwnerScopeKey: () => state.owner,
+  isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../maker-host/logger-adapter.js', () => ({
+  desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
 import {
   readGhostRecommendationEntries,
   replaceGhostRecommendations,
   markGhostRecommendationInstalled,
   recordGhostAdded,
+  recordGhostUpdated,
   consumeGhostRecommendationPriority,
   forgetGhostRecommendations,
 } from '../ghostRecommendationStore';
@@ -41,11 +34,11 @@ const ghost = {
   manifest: { id: 'example', recommendations: [item] },
 } as unknown as InstalledGhost;
 beforeEach(() => {
+  state.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ghost-recs-'));
   state.owner = 'owner-a';
-  state.failRecentWrite = false;
-  state.failRecommendationRead = false;
-  state.buckets.set('owner-a', { entries: [], ids: [] });
-  state.buckets.set('owner-b', { entries: [], ids: [] });
+});
+afterEach(() => {
+  if (state.root) fs.rmSync(state.root, { recursive: true, force: true });
 });
 describe('plugin recommendation state', () => {
   it('replaces, withdraws, preserves install priority and isolates owners', () => {
@@ -159,8 +152,37 @@ it('retains addition chronology when priority is consumed or an install is recor
   vi.restoreAllMocks();
 });
 it('preserves an existing real install timestamp without fabricating legacy chronology', () => {
-  state.buckets.set('owner-a', { entries: [{ id: 'example', installedAt: 1234 }, { id: 'older' }] });
+  const file = path.join(state.root, 'owner-a', 'ghost-recommendations.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ entries: [{ id: 'example', installedAt: 1234 }, { id: 'older' }] }));
   consumeGhostRecommendationPriority('example');
   expect(readGhostRecommendationEntries().find(item => item.id === 'example')?.addedAt).toBe(1234);
   expect(readGhostRecommendationEntries().find(item => item.id === 'older')?.addedAt).toBeUndefined();
+});
+
+it('tracks update timestamps without overwriting addedAt and projects the latest timestamp in snapshots', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1000);
+  recordGhostAdded('example');
+  vi.mocked(Date.now).mockReturnValue(3000);
+  recordGhostUpdated('example');
+  const entry = readGhostRecommendationEntries().find(item => item.id === 'example');
+  expect(entry).toEqual({ id: 'example', addedAt: 1000, updatedAt: 3000 });
+  const withoutMarket = buildGhostRecommendationSnapshot(
+    'owner-a',
+    [ghost],
+    readGhostRecommendationEntries(),
+    [],
+  );
+  expect(withoutMarket.sources[0].updatedAt).toBe(3000);
+  const withNewerMarket = buildGhostRecommendationSnapshot(
+    'owner-a',
+    [ghost],
+    readGhostRecommendationEntries(),
+    [],
+    new Map([['example', 5000]]),
+  );
+  expect(withNewerMarket.sources[0].updatedAt).toBe(5000);
+  const activity = readGhostActivityTimestampsById([ghost]);
+  expect(activity.get('example')).toEqual({ installedAt: 1000, updatedAt: 3000 });
+  vi.restoreAllMocks();
 });

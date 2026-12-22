@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -6,7 +7,6 @@ import { concurrencyLimitPatch, isProviderGroupProviderId } from '../../shared/p
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig } from '../../shared/subscriptionAccounts.js';
 
 export interface ApiKeyPoolMember extends SubscriptionAccountConfig {
-  /** Original provider and credential route. The endpoint and secret stay in that connection. */
   connectionId: string;
   providerId: string;
 }
@@ -16,13 +16,10 @@ interface MembershipFile {
   order: Record<string, string[]>;
   migrated?: string[];
   pendingNativeImports?: Record<string, Record<string, string[]>>;
-  /** Imported origin of existing task bindings; never used for new account selection. */
   legacyBindings?: Record<string, { source: string; connectionId: string }>;
   disabledAutoSwitch?: string[];
 }
 
-// Older clients rewrite the native pool and placement files, discarding unknown fields.
-// Persist API membership separately from the legacy format, without a second copy of it.
 const store = createOverrideSettingsFile<MembershipFile>({
   filePath: () => ownerScopedUserDataPath('subscription-api-key-members.json'),
   scopeKey: activeOwnerScopeKey,
@@ -72,9 +69,12 @@ const store = createOverrideSettingsFile<MembershipFile>({
   },
 });
 
+function updateAtomically(...args: Parameters<typeof store.updateAtomic>) {
+  return runDesktopProviderWork(() => store.updateAtomic(...args));
+}
+
+
 function keyAccountId(connectionId: string): string {
-  // A syntactically valid native binding id keeps the affinity record readable on
-  // downgrade. An old client has no account with this id and cannot use its home.
   const hash = createHash('sha256').update('api-key-account\0' + connectionId).digest('hex');
   return `cindy-${hash.slice(0, 12)}-${hash.slice(12, 48)}`;
 }
@@ -93,9 +93,18 @@ export function apiKeyMemberForConnection(connectionId: string): ApiKeyPoolMembe
   return Object.hasOwn(members, connectionId) ? members[connectionId] : undefined;
 }
 
-/** Omit the provider to take one membership image for a mixed-account batch. */
 export function apiKeyPoolMembers(providerId?: string): ApiKeyPoolMember[] {
   return Object.values(read().members).filter(member => providerId === undefined || member.providerId === providerId);
+}
+
+export function poolSessionAccountNumber(
+  providerId: string,
+  accountId: string,
+  native: readonly { id: string }[],
+  apiKeys: readonly ApiKeyPoolMember[],
+): number {
+  const members = poolDispatchOrder(providerId, [...native, ...apiKeys]);
+  return members.findIndex(member => member.id === accountId) + 1;
 }
 
 export function hasApiKeyPoolWithMultipleMembers(): boolean {
@@ -127,7 +136,33 @@ export function legacyApiKeyPoolBinding(sessionId: string | undefined, source: s
     return apiKeyMemberForConnection(binding.connectionId)?.id;
 }
 
+export async function clearLegacyApiKeyPoolBinding(
+  sessionId: string,
+  assertCurrent: () => void,
+): Promise<(() => Promise<void>) | undefined> {
+  if (!Object.hasOwn(read().legacyBindings ?? {}, sessionId)) return;
+  let removed: NonNullable<MembershipFile['legacyBindings']>[string] | undefined;
+  await updateAtomically(({ value }) => {
+    const bindings = value.legacyBindings;
+    if (!bindings || !Object.hasOwn(bindings, sessionId)) return null;
+    removed = bindings[sessionId];
+    const legacyBindings = { ...bindings };
+    delete legacyBindings[sessionId];
+    return { legacyBindings };
+  }, { assertWritable: assertCurrent });
+  const previous = removed;
+  if (!previous) return;
+  return async () => {
+    await updateAtomically(({ value }) => {
+      const bindings = value.legacyBindings ?? {};
+      if (Object.hasOwn(bindings, sessionId)) return null;
+      return { legacyBindings: { ...bindings, [sessionId]: previous } };
+    }, { assertWritable: assertCurrent });
+  };
+}
+
 export function poolDispatchOrder<T extends { id: string }>(providerId: string, members: T[]): T[] {
+  if (members.length < 2) return members;
   const order = read().order[providerId];
   if (!order?.length) return members;
   const position = new Map(order.map((id, index) => [id, index]));
@@ -145,7 +180,7 @@ export async function saveApiKeyPoolMembers(
   nativeImport?: Record<string, string[]>,
 ): Promise<void> {
   const owner = activeOwnerScopeKey();
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
     assertCurrent();
     const members = { ...value.members };
@@ -173,7 +208,7 @@ export async function saveApiKeyPoolMembers(
 
 export async function restoreStandaloneApiKeyMember(member: ApiKeyPoolMember, assertCurrent: () => void): Promise<void> {
   const owner = activeOwnerScopeKey();
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
     assertCurrent();
     const current = value.members[member.connectionId];

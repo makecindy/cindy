@@ -1,7 +1,3 @@
-/**
- * Re-export shared linear `data:` URL / Base64 helpers from `@cindy/maker-shared`
- * so existing desktop imports stay intact (#5081).
- */
 export {
   base64DecodedByteLength,
   forEachInlineBase64DataUrl,

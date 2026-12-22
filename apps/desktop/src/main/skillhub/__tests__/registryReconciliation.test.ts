@@ -94,8 +94,6 @@ describe('background registry maintenance', () => {
     expect(fs.realpathSync(link)).toBe(fs.realpathSync(external));
   });
 
-  // CI run 46717842032: Number stat can merge distinct Windows file IDs.
-  // Unit tier: keep the real rename/recreate; only supply colliding OS metadata.
   it.each([2n ** 63n, -(2n ** 63n)])(
     'rejects colliding Number inode snapshots (%s)',
     async (ino) => {

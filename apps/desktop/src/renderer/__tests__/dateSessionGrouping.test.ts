@@ -7,9 +7,6 @@ let id = 0;
 
 function s(partial: Partial<Session>): Session {
   id += 1;
-  // 侧栏排序时间轴现在只看 updatedAt(scheduler 自动 fire 也 bump),测试助手
-  // 相应把 userSendAt 视作"活动时刻"的语义等价 —— 若调用者只给了 userSendAt,
-  // 就同步用它作为 updatedAt,让原有 case 直接表达"最近活动 = 该时刻"。
   const updatedAt = partial.updatedAt ?? partial.userSendAt ?? '2026-05-17T00:00:00';
   const userSendAt = partial.userSendAt !== undefined ? partial.userSendAt : updatedAt;
   return {

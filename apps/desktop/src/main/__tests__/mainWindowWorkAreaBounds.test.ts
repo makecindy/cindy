@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：shouldTreatPersistedBoundsAsMaximized /
- *   normalBoundsForPersistence / manageWindowStatePreservingNormalBounds。启动是否把已存的
- *   伪最大化当成真正最大化；保存时是否仍写上一次正常还原尺寸，同时把贴满工作区记成最大化。
- * - Bug／规则依据：issue #9461。Windows Snap 把「贴满工作区但 IsZoomed=false」写进
- *   window-state.json 后，最大化按钮无可见变化，任务栏自动隐藏失效。展开 BrowserWindow
- *   会丢掉原型上的 isMaximized，移动或保存时抛错；只保留旧尺寸、不写最大化标记，则下次
- *   启动缩回贴满之前的小窗口。
- * - 现有覆盖缺口：mainWindowMaximizeRecovery 只处理显示器抖动导致的取消最大化，
- *   不识别工作区矩形。已有用例把窗口方法定义成对象自身属性，且没有「保存后再读启动状态」。
- * - 最小失败输入：isMaximized=false 且 x/y/width/height 与 workArea 相差 ≤2px；或方法只在
- *   原型上、保存时 isMaximized() 仍为 false。
- * - tier：unit。纯函数，不启 Electron。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -38,7 +23,6 @@ const screenApi: WorkAreaScreen = {
 
 describe('shouldTreatPersistedBoundsAsMaximized', () => {
   it('treats a non-maximized work-area rectangle as maximized on Windows', () => {
-    // issue #9461: width/height match the work area, isMaximized is false.
     expect(
       shouldTreatPersistedBoundsAsMaximized(
         { x: 2, y: 19, width: 1537, height: 846, isMaximized: false },
@@ -211,7 +195,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     const seen: Array<{ x: number; y: number; width: number; height: number }> = [];
     manageWindowStatePreservingNormalBounds(
       {
-        // electron-window-state binds getBounds once, then calls the bound function.
         manage: (win) => {
           const read = win.getBounds.bind(win);
           win.on?.('resize', () => seen.push(read()));
@@ -231,7 +214,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
       { x: 128, y: 41, width: 1280, height: 800 },
       { x: 128, y: 41, width: 1280, height: 800 },
     ]);
-    // The real window is never patched, so other callers keep the live rectangle.
     expect(window.win.getBounds).toBe(liveGetBounds);
     expect(window.win.getBounds()).toEqual({ x: 0, y: 19, width: 1536, height: 845 });
   });
@@ -305,8 +287,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     } = {};
     manageWindowStatePreservingNormalBounds(
       {
-        // Same write electron-window-state does: normal bounds only while isNormal,
-        // and isMaximized from the object handed to manage().
         manage: (win) => {
           const read = win.getBounds.bind(win);
           const write = () => {
@@ -324,7 +304,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
       'win32',
     );
 
-    // Created at the last normal size. The first resize records it before the user snaps.
     window.emit('resize');
     window.win.isSnapped = () => true;
     window.setBounds({ x: 0, y: 19, width: 1536, height: 845 });
@@ -339,8 +318,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
       isMaximized: true,
     });
     expect(window.win.isMaximized()).toBe(false);
-    // The saved normal rectangle no longer fills the work area, so only the
-    // maximize flag (not the old rectangle heuristic) brings it back maximized.
     expect(
       shouldTreatPersistedBoundsAsMaximized(
         {
@@ -394,8 +371,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     window.win.isSnapped = () => true;
     window.setBounds({ x: 0, y: 19, width: 1536, height: 845 });
     window.emit('resize');
-    // Minimizing reports the pre-snap rectangle. Without a remembered intent the
-    // close below would persist that small size with isMaximized false.
     window.win.isMinimized = () => true;
     window.setBounds({ x: 128, y: 41, width: 1280, height: 800 });
     window.emit('close');
@@ -436,11 +411,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     expect(saved).toEqual({ isMaximized: false });
   });
 
-  // #9572 复审：贴满工作区的窗口从显示器 A 直接拖到同尺寸的 B，中间没有更小的正常矩形。
-  // 保存库看到最大化标记就不更新坐标，下次启动仍在 A 上创建。
-  // 生产入口：manageWindowStatePreservingNormalBounds。现有用例只有一块屏。
-  // 最小输入：A 上记下 1280×800，live 直接变成 B 上的贴满矩形。keeper 读到的矩形必须落在 B
-  // 的工作区内，随后的 close 把它写进持久化结果，并仍标成最大化。Tier: unit。
   it('moves the saved restore rectangle onto the display the filled window was dragged to', () => {
     const displayA = {
       bounds: { x: 0, y: 0, width: 1536, height: 864 },
@@ -482,7 +452,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     window.win.isSnapped = () => true;
     window.setBounds({ x: 0, y: 19, width: 1536, height: 845 });
     window.emit('resize');
-    // Dragged straight onto the other monitor while still filling its work area.
     window.setBounds({ x: 1920, y: 19, width: 1536, height: 845 });
     window.emit('move');
     window.emit('close');
@@ -492,9 +461,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     expect(saved).toMatchObject({ x: 2048, y: 41, width: 1280, height: 800, isMaximized: true });
   });
 
-  // #9572 复审：目标屏更矮时，把 1280×800 钳到正好等于 1280×680 的工作区，再带着最大化标记保存，
-  // 重启后还原目标又是整块工作区。生产入口同上。最小输入：记下 1280×800，live 变成矮屏的贴满矩形。
-  // 保存的宽高必须至少有一边严格小于工作区。Tier: unit。
   it('keeps the restore rectangle strictly inside a shorter display', () => {
     const tall = {
       bounds: { x: 0, y: 0, width: 1536, height: 864 },
@@ -513,9 +479,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
       {};
     manageWindowStatePreservingNormalBounds(
       {
-        // updateState reads the rectangle, then isMaximized(). A relocated size is
-        // handed over as normal once and maximized on the following read, so the
-        // stand-in reads twice, the same way a resize and the later close do.
         manage: (win) => {
           const read = win.getBounds.bind(win);
           const write = () => {
@@ -562,8 +525,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     ).toEqual({ restoreMaximized: true, replaceWithDefaultSize: false });
   });
 
-  // #9572 复审：副屏断开后，屏外的保留矩形也会被 getDisplayMatching 配到幸存屏，于是被当成同一块屏
-  // 而不重定位，下次启动的坐标还在已消失的屏幕上。最小输入：保留矩形完全在幸存屏左侧之外。Tier: unit。
   it('relocates a restore rectangle whose display has disconnected', () => {
     const surviving = {
       bounds: { x: 0, y: 0, width: 1536, height: 864 },
@@ -608,9 +569,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     );
   });
 
-  // #9572 复审：工作区高 640、记下的高 800。留 64px 空隙得到 576，但窗口最小高度是 600，
-  // 下次启动会被抬回 600，按 576 算的 y 让底边落到任务栏下面。生产入口同上。
-  // 最小输入：矮到刚能放下 600 的工作区。保存高度必须不低于 600，底边不超出工作区。Tier: unit。
   it('keeps the window minimum when a short display can still hold it', () => {
     const tall = {
       bounds: { x: 0, y: 0, width: 1536, height: 864 },
@@ -660,10 +618,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
     );
   });
 
-  // #9572 复审：1279×679 落在 1280×680 里面，差 1px，早退会原样保留。贴满判断的容差是 2px，
-  // 这条仍会被记成最大化，planWindowRestore 于是跳过替换。生产入口同上。
-  // 最小输入：宽高都只比工作区少 1px。保存结果不能原样留下，也不能再被 2px 容差判成贴满。
-  // Tier: unit。
   it('shrinks a restore rectangle that is only one pixel short of the work area', () => {
     const screen = {
       bounds: { x: 0, y: 0, width: 1280, height: 720 },
@@ -719,11 +673,6 @@ describe('manageWindowStatePreservingNormalBounds', () => {
 });
 
 describe('fitReplacementStartupBounds', () => {
-  // #9572 复审：启动替换分支用默认 1280×800 加保存的 x/y 直接建窗口。工作区高 680 时底边落到
-  // 任务栏下面，紧接着的保存把这个超尺寸矩形写成取消最大化的还原目标。
-  // 生产入口：fitReplacementStartupBounds，bootstrap 只在 replaceWithDefaultSize 时调用。
-  // 最小输入：1280×680 工作区、默认 1280×800。高度必须不低于 600 且小于 680，底边不超出。
-  // Tier: unit。
   it('shrinks the default startup size onto a short work area without going under the minimum', () => {
     const workArea = { x: 0, y: 40, width: 1280, height: 680 };
     const fitted = fitReplacementStartupBounds(
@@ -739,9 +688,6 @@ describe('fitReplacementStartupBounds', () => {
     expect(fitted.width).toBeLessThanOrEqual(workArea.width);
   });
 
-  // #9572 复审：工作区正好等于默认尺寸时，原样创建就是贴满，取消最大化没有更小的尺寸可去。
-  // 最小输入：1280×800 工作区、默认 1280×800。结果必须落在工作区内，且不能正好等于工作区。
-  // Tier: unit。
   it('does not recreate the work area when the default size already equals it', () => {
     const workArea = { x: 100, y: 20, width: 1280, height: 800 };
     const fitted = fitReplacementStartupBounds(

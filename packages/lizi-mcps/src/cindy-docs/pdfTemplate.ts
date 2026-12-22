@@ -1,13 +1,3 @@
-/**
- * cindy-docs/pdfTemplate.ts —— 无样式 HTML 的内置报告模板。
- *
- * render_pdf 的目标是「不装插件也体面」:模型如果只丢过来一段裸 <h1>/<p>/<table>,
- * 没有 <style> 也没有外链 CSS,就自动套这套打印样式。已经自己写了样式的 HTML
- * 原样透传,绝不覆盖。
- *
- * 纯配置:色板来自 themes.ts,字体只声明系统字体族,不捆 webfont、不捆图片。
- */
-
 import { decodeHTML } from 'entities';
 
 import { themeToCssHex, type DocsTheme } from './themes.js';
@@ -116,7 +106,6 @@ function findRawTextClosing(
   return match ? { start: match.index, end: match.index + match[0].length } : undefined;
 }
 
-/** Find one real HTML element while ignoring comments, raw-text contents and template subtrees. */
 function findHtmlElementRange(html: string, wantedName: string): HtmlElementRange | undefined {
   const wanted = wantedName.toLowerCase();
   let opening: { start: number; contentStart: number } | undefined;
@@ -298,17 +287,11 @@ function htmlHasStylesheetElement(html: string): boolean {
   return false;
 }
 
-/**
- * Locate the real body element without treating tag-shaped text in comments or
- * HTML raw-text elements as markup. A lightweight scanner is enough here: the
- * template only needs the byte range, while Chromium remains the HTML parser.
- */
 function findHtmlBodyRange(html: string): { start: number; end: number } | undefined {
   const body = findHtmlElementRange(html, 'body');
   return body ? { start: body.contentStart, end: body.contentEnd } : undefined;
 }
 
-/** 只剥扫描器确认的文档包装节点；raw-text 中的标签形状字符串必须原样保留。 */
 function stripHtmlDocumentWrappers(html: string): string {
   let output = '';
   let cursor = 0;
@@ -470,7 +453,6 @@ export function applyReportTemplate(
   if (mode === 'auto' && !htmlLooksUnstyled(html)) return { html, applied: false };
   if (mode === 'report' && html.includes(PDF_TEMPLATE_MARK)) return { html, applied: false };
   if (mode === 'report' && !htmlLooksUnstyled(html)) {
-    // 已经有自己的样式:只标记「未覆盖」,不二次包裹。
     return { html, applied: false };
   }
   return { html: wrapInReportTemplate(html, theme), applied: true };

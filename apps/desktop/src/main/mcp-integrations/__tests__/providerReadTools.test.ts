@@ -1,13 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runProviderReadRequest } from '../providerReadTools.js';
 
-// Unit: provider-groups.md §7/§9 and agent-user-parity. UI tests do not cover
-// this new caller adapter. One existing command proves unchanged data, explicit
-// remote scope, no fallback, and owner invalidation before returning data.
 describe('provider reads through existing management', () => {
-  // Unit / #10794 privacy: subscription login names are embedded in generated
-  // providerName values, including the persisted group snapshot. Existing tests
-  // use empty members and cannot catch this leak. Minimal input is one account.
   it.each(['local', 'computer'])('hides generated account names for plugins on %s without changing Agent/UI data', async device => {
     const raw = { providerId: 'anthropic',
       members: [{ key: 'local', providerName: 'Claude · current@example.invalid', running: 2 },

@@ -15,11 +15,8 @@ export type InstalledGhostManifestParse =
 export interface InstalledGhostManifestSnapshot {
   manifest: GhostManifest;
   legacyManualIgnored: boolean;
-  /** SHA-256 of the exact ghost.json bytes read from disk. */
   rawManifestSha256: string;
-  /** Exact normalized shape emitted by the released v0.1.61 v2 validator. */
   releasedLegacyDigestFormat: unknown;
-  /** Historical normalized projections; migration is their only consumer. */
   legacyDigestFormats: readonly unknown[];
 }
 
@@ -32,11 +29,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-/**
- * Installed directories may contain a pre-manual top-level `manual` metadata
- * field. Keep this compatibility rule confined to reads of already-installed
- * manifests; package/Forge validation remains strict via validateGhostManifest.
- */
 export function parseInstalledGhostManifest(raw: unknown): InstalledGhostManifestParse {
   const strict = validateInstalledGhostManifest(raw);
   if (strict.ok) return { ok: true, manifest: strict.manifest, legacyManualIgnored: false };
@@ -65,11 +57,6 @@ export function readInstalledGhostManifest(
     : result;
 }
 
-/**
- * Read the installed ghost.json once and derive every identity projection from
- * that same Buffer. Consumers must not pair this result with a second manifest
- * read: doing so would reopen a validate-one-file/use-another TOCTOU window.
- */
 export function readInstalledGhostManifestSnapshot(
   dir: string,
   maxBytes: number,
@@ -82,7 +69,6 @@ export function readInstalledGhostManifestSnapshot(
   }
 }
 
-/** Background equivalent: same bounded handle and exact-byte identity rules. */
 export async function readInstalledGhostManifestSnapshotAsync(
   dir: string,
   maxBytes: number,
@@ -118,7 +104,6 @@ function parseInstalledGhostManifestSnapshot(
   };
 }
 
-/** 当前投影与升级前 v2 slots 投影；调用方可兼容核对既有持久摘要。 */
 export function readInstalledGhostManifestDigestFormats(dir: string, maxBytes: number): unknown[] {
   const result = readInstalledGhostManifestSnapshot(dir, maxBytes);
   return result.ok ? [...result.snapshot.legacyDigestFormats] : [];

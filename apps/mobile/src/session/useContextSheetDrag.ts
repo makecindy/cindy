@@ -21,7 +21,6 @@ function hasDragMoved(start: number, current: number): boolean {
   return Math.abs(current - start) >= 3;
 }
 
-/** Pointer updates and snap animations stay on UI; JS only receives the result. */
 export function useContextSheetDrag(input: UseContextSheetDragInput) {
   const latest = useRef(input);
   latest.current = input;
@@ -29,8 +28,6 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
   const height = useSharedValue(input.heights[input.snap]);
   const startHeight = useSharedValue(height.value);
   const active = useSharedValue(false);
-  // Keep the release destination even before JS acknowledges the snap.
-  // A tap that interrupts an in-flight snap animation must return here.
   const settledSnap = useSharedValue(input.snap);
   const gestureId = useSharedValue(0);
   const mounted = useRef(true);
@@ -41,8 +38,6 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
     if (target === 'dismiss') latest.current.onDismiss();
     else {
       lastNotification.current = { snap: target, id };
-      // Do not compare with props: an earlier notification can still be waiting
-      // for React to commit, including a full -> half return to the old value.
       latest.current.onSnapChange(target);
     }
   }, [gestureId]);
@@ -55,8 +50,6 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
       'worklet';
       if (next.snap !== geometry.value.snap && observed === gestureId.value) settledSnap.value = next.snap;
       geometry.value = next;
-      // Rotation/reduced-motion changes retain the user's release destination.
-      // Only an explicit external snap change replaces it.
       if (active.value) {
         height.value = Math.min(height.value, next.heights.full);
         return;
@@ -76,7 +69,6 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
   }, [height]);
 
   const gesture = useMemo(() => Gesture.Pan()
-    // Header buttons remain tappable; only a vertical drag claims the header.
     .activeOffsetY([-3, 3])
     .failOffsetX([-12, 12])
     .onBegin(() => {
@@ -103,8 +95,6 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
         return;
       }
       settledSnap.value = target;
-      // The semantic result survives animation cancellation (rotation, a new
-      // touch, reduced motion); animation completion is presentation only.
       runOnJS(notify)(target, id);
       height.value = withTiming(current.heights[target], {
         duration: reduceMotion === false ? motionDuration.fast : 0,
@@ -112,13 +102,10 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
       });
     }), [active, geometry, gestureId, height, notify, reduceMotion, settledSnap, startHeight]);
 
-  // Preserve Expo Go's adapter fallback. Installed apps attach only the UI gesture.
   const panHandlers = useMemo(() => {
     if (!isStoreClient) return {};
     const settle = (successful: boolean) => {
       active.value = false;
-      // A tap or cancellation resumes the release destination, even while its
-      // animation or React acknowledgement is still pending.
       if (!successful || !hasDragMoved(startHeight.value, height.value)) {
         height.value = withTiming(latest.current.heights[settledSnap.value], { duration: reduceMotion === false ? motionDuration.fast : 0 });
         return;

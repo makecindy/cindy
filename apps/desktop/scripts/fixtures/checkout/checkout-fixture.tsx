@@ -5,8 +5,6 @@ import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastC
 import { Button } from '../../../src/renderer/components/ui/button';
 import { Tooltip } from '../../../src/renderer/components/ui/tooltip';
 
-// The isolated fixture origin lacks secure-context randomUUID. These IDs only
-// identify in-memory checkout responses; no repository is opened or changed.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -119,7 +117,6 @@ void mountPage({
           saved = false;
           if (ctx.case === 'recover-changed') current = 'feature';
         }
-        // Hold only this in-memory reply so the real row stays in its pending state.
         if (req.action === 'switch' && ctx.case === 'switching') return new Promise(() => {});
         if (
           req.action === 'switch' &&

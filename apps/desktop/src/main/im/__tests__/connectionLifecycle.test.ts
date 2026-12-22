@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import * as botRuntime from '../shared/botImConnectionRuntime';
 import { createSerializedConnectionLifecycle } from '../connectionLifecycle';
+
+vi.mock('../../localDb/ipc/bots', () => ({ archiveBotChannelLanes: vi.fn() }));
+vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../ownerScopedStorage', () => ({ ownerScopedImSecrets: {} }));
+vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('electron', () => ({ ipcMain: {}, BrowserWindow: { getAllWindows: () => [] } }));
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -106,6 +113,25 @@ describe('serialized IM connection lifecycle', () => {
     expect(lifecycle.isStarted()).toBe(false);
   });
 
+  it('keeps an unconfirmed transport shutdown pending for the handover caller', async () => {
+    const closing = deferred();
+    const stopConnection = vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('socket still active'))
+      .mockImplementationOnce(() => closing.promise);
+    const lifecycle = createSerializedConnectionLifecycle({
+      startConnection: async () => {}, stopConnection, onStartError: vi.fn(),
+    });
+    lifecycle.start();
+    await expect(lifecycle.stop('quit')).rejects.toThrow('socket still active');
+    let confirmed = false;
+    const retry = lifecycle.stop('profile-handover').then(() => { confirmed = true; });
+    await vi.waitFor(() => expect(stopConnection).toHaveBeenCalledTimes(2));
+    expect(confirmed).toBe(false);
+    closing.resolve();
+    await retry;
+    expect(confirmed).toBe(true);
+  });
+
   it('recovers after a failed start without poisoning later operations', async () => {
     const startError = new Error('connect failed');
     const startConnection = vi
@@ -179,4 +205,12 @@ describe('serialized IM connection lifecycle', () => {
 
     expect(events).toEqual(['start', 'save:begin', 'save:end', 'stop']);
   });
+});
+
+it('freezes new bot starts and rejects queued connection adds when the profile retires', async () => {
+  const queued = botRuntime.addBotImConnection({ botId: 'fixture', channel: 'telegram', token: 'fixture', ownerUserId: '1' });
+  const drain = botRuntime.beginBotImRetirement();
+  await expect(queued).rejects.toThrow('IM_RETIRED');
+  await drain;
+  await expect(botRuntime.startBotImConnections()).rejects.toThrow('IM_RETIRED');
 });

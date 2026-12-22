@@ -12,14 +12,14 @@ import type {
   GestureHandlerRootView as GestureHandlerRootViewApi,
 } from 'react-native-gesture-handler';
 import type {
+  FullSwipeExitMode,
   SwipeableMethods,
   SwipeableProps,
-} from 'react-native-gesture-handler/ReanimatedSwipeable';
+} from './ReanimatedSwipeable';
 import type { SwipeableProps as ClassicSwipeableProps } from './ClassicSwipeable';
 
 type GestureHandlerModule = typeof import('react-native-gesture-handler');
-type ReanimatedSwipeableModule =
-  typeof import('react-native-gesture-handler/ReanimatedSwipeable');
+type ReanimatedSwipeableModule = typeof import('./ReanimatedSwipeable');
 type ClassicSwipeableModule =
   typeof import('./ClassicSwipeable');
 
@@ -44,7 +44,7 @@ function loadReanimatedSwipeable(): ReanimatedSwipeableModule | null {
   if (isStoreClient) return null;
   if (reanimatedSwipeableModule === undefined) {
     reanimatedSwipeableModule = require(
-      'react-native-gesture-handler/ReanimatedSwipeable',
+      './ReanimatedSwipeable',
     ) as ReanimatedSwipeableModule;
   }
   return reanimatedSwipeableModule;
@@ -149,7 +149,7 @@ export const SwipeDirection = loadReanimatedSwipeable()?.SwipeDirection ?? {
   RIGHT: 'right',
 };
 
-export type { SwipeableMethods, SwipeableProps };
+export type { FullSwipeExitMode, SwipeableMethods, SwipeableProps };
 export type GestureHandlerRootViewProps = ComponentProps<
   typeof GestureHandlerRootView
 >;

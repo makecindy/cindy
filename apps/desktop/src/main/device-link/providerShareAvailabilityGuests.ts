@@ -49,7 +49,6 @@ export function pendingCleanupStandbyGuests(): string[] {
     .filter(([, member]) => member.pendingCleanup === true)
     .map(([controller]) => controller);
 }
-/** Persist the cleanup fence before deleting; a restart cannot adopt the new approval early. */
 export async function reconcileStandbyGuest(controller: string, joinedAt: number | null): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
   assertCurrent();

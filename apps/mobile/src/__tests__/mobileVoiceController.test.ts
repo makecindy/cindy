@@ -56,7 +56,6 @@ class FakeAsrProvider implements AsrProvider {
   }
 }
 
-// Recognizes nothing until stop, then returns the final transcript.
 class FinalOnlyAsrProvider extends FakeAsrProvider {
   appendAudio(_chunk: ArrayBuffer, _trace?: AudioTrace): void {}
 }
@@ -86,9 +85,6 @@ class OrderedStartAsrProvider extends FakeAsrProvider {
   }
 }
 
-// ASR provider whose start() only resolves after resolveStart() is called, and
-// which records every appended chunk. Lets tests reproduce the window where the
-// mic is capturing while the ASR handshake is still in flight.
 class GatedStartAsrProvider extends FakeAsrProvider {
   readonly appended: ArrayBuffer[] = [];
   flushCalls = 0;
@@ -123,7 +119,6 @@ class GatedStartAsrProvider extends FakeAsrProvider {
   }
 }
 
-// A recording that captured sound: silent recordings end at stop without ASR.
 async function startAudibleAudio({ onChunk }: {
   onChunk: (chunk: { pcm16: ArrayBuffer; trace: AudioTrace }) => void;
 }): Promise<() => Promise<void>> {
@@ -169,9 +164,35 @@ function credential(): StoredMobileVoiceCredential {
 }
 
 describe('mobileVoiceController', () => {
-  // PR #7126 / discussion_r4396776891: a rejected native drain used to skip
-  // controller cancellation. Existing cancel cases only resolved native stop.
-  // Unit: real session.cancel() must abort the gate and close ASR even on error.
+  it.each([
+    ['raw final', ['raw final']],
+    ['before drain', ['before drain', 'raw final']],
+  ] as const)('overlaps stable draft %s with native shutdown and only applies the final match', async (stable, expected) => {
+    const asr = new FinalOnlyAsrProvider();
+    const requests: string[] = [];
+    const order: string[] = [];
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, initialDraft: '', onDraftChanged: vi.fn(),
+      startAudio: async () => async () => { order.push('drain'); },
+      refiner: {
+        async refine(input) {
+          order.push('refine');
+          requests.push(input.text);
+          return {
+            accepted: true, basedOnText: input.text, sourceSegmentIds: input.segmentIds,
+            refinedText: 'refined ' + input.text, elapsedMs: 1,
+          };
+        },
+      },
+    });
+    await session.start();
+    asr.emit({ type: 'stable', text: stable, at: Date.now() });
+    const result = await session.stop({ refinementDeadlineMs: 750 });
+    expect(order.slice(0, 2)).toEqual(['refine', 'drain']);
+    expect(requests).toEqual(expected);
+    expect(result).toBe('refined raw final');
+  });
+
   it('cleans the speaker filter and ASR when cancelling after native drain fails', async () => {
     const asr = new FinalOnlyAsrProvider();
     const abort = vi.fn();
@@ -351,7 +372,6 @@ describe('mobileVoiceController', () => {
     asr.emit({ type: 'partial', text: '识别中', at: Date.now() });
     expect(draft).toBe(prefix + '识别中' + suffix);
     expect(await session.stop()).toBe(prefix + '润色完成' + suffix);
-    // Streamed refinement partials are not shown; the validated result replaces the text once.
     expect(drafts).toEqual(['识别中', 'raw final', '润色完成'].map((text) => prefix + text + suffix));
     expect(selections.at(-1)).toEqual({ start: prefix.length + 4, end: prefix.length + 4 });
   });
@@ -419,28 +439,83 @@ describe('mobileVoiceController', () => {
     expect(states).not.toContain('done');
   });
 
-  it('plays optional start feedback after native capture starts', async () => {
-    const order: string[] = [];
+  it.each([true, false])('plays only on the first frame when feedback is enabled (%s), even before ASR', async enabled => {
+    const synced = credential();
+    synced.settings!.playInteractionSound = enabled;
+    const asr = new GatedStartAsrProvider();
+    const playStartCue = vi.fn(async () => true);
+    const onStateChanged = vi.fn();
+    type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
+    let deliver!: Parameters<StartAudio>[0]['onChunk'];
+    let captureOpened!: () => void;
+    const opened = new Promise<void>(resolve => { captureOpened = resolve; });
     const session = createMobileVoiceControllerSession({
-      credential: credential(),
-      initialDraft: '',
-      asr: new OrderedStartAsrProvider(() => order.push('asr-start')),
-      refiner: null,
-      startAudio: async () => {
-        order.push('audio-start');
-        return async () => {
-          order.push('audio-stopped');
-        };
+      credential: synced, initialDraft: '', asr, refiner: null,
+      startAudio: async ({ onChunk }) => {
+        deliver = onChunk;
+        captureOpened();
+        return async () => undefined;
       },
-      onDraftChanged: vi.fn(),
-      onReadyForStartCue: () => order.push('start-cue'),
+      onDraftChanged: vi.fn(), onStateChanged,
     });
-
-    await session.start();
-    expect(order).toEqual(['asr-start', 'audio-start', 'start-cue']);
-
+    const starting = session.start();
+    await opened;
+    expect(playStartCue).not.toHaveBeenCalled();
+    const pcm = new Int16Array(160).fill(1000).buffer;
+    for (const chunkIndex of [0, 1]) {
+      deliver({
+        pcm16: pcm, playStartCue,
+        trace: { capturedAt: Date.now(), convertedAt: Date.now(), chunkIndex, sampleRate: 16_000, durationMs: 10 },
+      });
+    }
+    expect(playStartCue).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(asr.appended).toHaveLength(0);
+    asr.resolveStart();
+    await starting;
+    expect(asr.appended).toHaveLength(2);
+    expect(onStateChanged.mock.calls.filter(([state]) => state === 'listening')).toHaveLength(1);
+    expect(asr.appended[0]).toBe(pcm);
+    expect(asr.appended[1]).toBe(pcm);
     await session.cancel();
-    expect(order).toEqual(['asr-start', 'audio-start', 'start-cue', 'audio-stopped']);
+  });
+
+  it.each([true, false])('keeps raw PCM and applies sound hold only inside the cue window (%s)', async inWindow => {
+    const asr = new FakeAsrProvider();
+    const append = vi.spyOn(asr as AsrProvider, 'appendAudio').mockImplementation(() => undefined);
+    const flush = vi.spyOn(asr, 'flushAudio');
+    type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
+    let deliver!: Parameters<StartAudio>[0]['onChunk'];
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, refiner: null,
+        startAudio: async ({ onChunk }) => {
+          deliver = onChunk;
+          return async () => undefined;
+        },
+        onDraftChanged: vi.fn(),
+      });
+      await session.start();
+      deliver({
+        pcm16: new Int16Array(160).buffer, playStartCue: async onRequested => { onRequested?.(); return true; },
+        trace: { capturedAt: now - 10, convertedAt: now, chunkIndex: 0, sampleRate: 16_000, durationMs: 10 },
+      });
+      const capturedAt = now + (inWindow ? 200 : 390);
+      const samples = Int16Array.from({ length: 160 }, (_, index) => index % 2 ? 1200 : -900);
+      const expected = [...samples];
+      deliver({
+        pcm16: samples.buffer,
+        trace: { capturedAt, convertedAt: capturedAt, chunkIndex: 1, sampleRate: 16_000, durationMs: 10 },
+      });
+      const [received, trace] = append.mock.calls[1];
+      expect([...new Int16Array(received)]).toEqual(expected);
+      expect(trace?.startCueEchoWindow).toBe(inWindow ? true : undefined);
+      await expect(session.stop()).resolves.toBe(inWindow ? '' : 'raw final');
+      expect(flush).toHaveBeenCalledTimes(inWindow ? 0 : 1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('uses the synced desktop ASR sample rate and exposes realtime ASR draft while recording', async () => {
@@ -706,8 +781,6 @@ describe('mobileVoiceController', () => {
     expect(states).toContain('submitting');
     expect(states).toContain('refining');
     expect(states.at(-1)).toBe('done');
-    // With pause refinement enabled, stop no longer speculates on an unconfirmed
-    // partial: it waits for the final ASR text and refines only that.
     expect(order).toEqual([
       'audio-stopped',
       'end-cue',
@@ -816,8 +889,6 @@ describe('mobileVoiceController', () => {
 
     expect(drafts).toEqual(['prefix\nraw draft']);
     expect(finalDraft).toBe('prefix\nmanual edit');
-    // No speculative request on the unconfirmed partial, and the final text never
-    // landed in the composer, so nothing is refined at all.
     expect(refineInputs).toEqual([]);
     expect(recordedHistory).toEqual([]);
   });
@@ -960,9 +1031,6 @@ describe('mobileVoiceController', () => {
     });
 
     await session.start();
-    // 'listening' is only surfaced once the mic delivers real PCM (capture goes
-    // live), so a chunk must arrive before it appears. The native layer then
-    // reports an interruption mid-capture.
     audioChunkCb?.({
       pcm16: new Uint8Array([1, 2]).buffer,
       trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 },
@@ -999,12 +1067,9 @@ describe('mobileVoiceController', () => {
     const b = new Uint8Array([2]).buffer;
 
     const startPromise = session.start();
-    // Let start() get past `await startAudio` to `await asrStartPromise` (still gated).
     await Promise.resolve();
     await Promise.resolve();
 
-    // Speak during the handshake. A fallback provider's appendAudio is a no-op
-    // until its inner provider is active, so these must be buffered, not sent.
     onChunk?.({ pcm16: a, trace });
     onChunk?.({ pcm16: b, trace });
     expect(asr.appended).toEqual([]);
@@ -1012,10 +1077,8 @@ describe('mobileVoiceController', () => {
     asr.resolveStart();
     await startPromise;
 
-    // Handshake-window audio is replayed in order once ASR can receive it.
     expect(asr.appended).toEqual([a, b]);
 
-    // Chunks after ready pass straight through.
     const c = new Uint8Array([3]).buffer;
     onChunk?.({ pcm16: c, trace });
     expect(asr.appended).toEqual([a, b, c]);
@@ -1046,7 +1109,6 @@ describe('mobileVoiceController', () => {
     await Promise.resolve();
     onChunk?.({ pcm16: a, trace });
 
-    // Stop while the handshake is still gated; stop() must wait for it to settle.
     const stopPromise = session.stop();
     await Promise.resolve();
     expect(asr.appended).toEqual([]);
@@ -1056,8 +1118,6 @@ describe('mobileVoiceController', () => {
     await startPromise;
     await stopPromise;
 
-    // The short utterance captured before connect was replayed and then flushed,
-    // not stranded as empty text.
     expect(asr.appended).toEqual([a]);
     expect(asr.flushCalls).toBe(1);
     expect(asr.stopCalls).toBe(1);
@@ -1088,15 +1148,12 @@ describe('mobileVoiceController', () => {
     await Promise.resolve();
     onChunk?.({ pcm16: new Uint8Array([1]).buffer, trace });
 
-    // Mic fails while the ASR handshake is still gated.
     onError?.(new Error('native capture interrupted before sk-mobile-voice could finish'));
     await Promise.resolve();
     await Promise.resolve();
 
-    // The handshake then succeeds late — must not revive a cancelled run.
     asr.resolveStart();
     await expect(startPromise).rejects.toThrow();
-    // Nothing replayed into the cancelled controller, and the key is redacted.
     expect(asr.appended).toEqual([]);
     await startPromise.catch((err: unknown) => {
       expect(String((err as Error).message)).not.toContain('sk-mobile-voice');
@@ -1128,11 +1185,8 @@ describe('mobileVoiceController', () => {
 
     const stopPromise = session.stop();
     await Promise.resolve();
-    // Handshake fails while stop() is waiting for it to settle.
     asr.failStart(new Error('cannot connect with sk-mobile-voice'));
 
-    // Both start() and the early stop() surface the failure rather than reporting
-    // a silent success (which the caller would render as "done").
     await expect(startPromise).rejects.toThrow();
     await expect(stopPromise).rejects.toThrow();
     await stopPromise.catch((err: unknown) => {
@@ -1163,14 +1217,9 @@ describe('mobileVoiceController', () => {
     await Promise.resolve();
     onChunk?.({ pcm16: new Uint8Array([1]).buffer, trace });
 
-    // User cancels while the ASR handshake is still gated. cancel()'s own asr.stop()
-    // here cannot close the not-yet-opened connection (a real fallback provider has
-    // no active inner provider yet).
     await session.cancel();
     const stopsAfterCancel = asr.stopCalls;
 
-    // Handshake resolves late: the run must not be revived, and the provider that
-    // only just opened must be stopped rather than left alive until the server times out.
     asr.resolveStart();
     await startPromise;
     await Promise.resolve();
@@ -1206,13 +1255,9 @@ describe('mobileVoiceController', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Cancel while the native capture is still opening: its teardown sees
-    // stopAudio === null and cannot close anything yet.
     await session.cancel();
     expect(audioStopCalls).toBe(0);
 
-    // When the capture handle finally arrives, the abandoned run must close it
-    // instead of leaving the mic and its event subscriptions live.
     releaseStartAudio?.();
     await startPromise;
     expect(audioStopCalls).toBe(1);
@@ -1243,16 +1288,12 @@ describe('mobileVoiceController', () => {
     await Promise.resolve();
     onChunk?.({ pcm16: new Uint8Array([1]).buffer, trace });
 
-    // Mic fails while the ASR handshake is still gated (so the late .then returns
-    // without recording an asrStartError), then the user stops.
     onError?.(new Error('native capture interrupted before sk-mobile-voice could finish'));
     await Promise.resolve();
     const stopPromise = session.stop();
     asr.resolveStart();
 
     await expect(startPromise).rejects.toThrow();
-    // stop() must surface the failure via audioFailureActive rather than falling
-    // through to a "successful" empty draft the caller renders as done.
     await expect(stopPromise).rejects.toThrow();
     await stopPromise.catch((err: unknown) => {
       expect(String((err as Error).message)).not.toContain('sk-mobile-voice');
@@ -1281,7 +1322,6 @@ describe('mobileVoiceController', () => {
 
     const trace: AudioTrace = { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 };
 
-    // Run 1: starts fine, then the mic is interrupted mid-capture.
     await session.start();
     onChunk?.({ pcm16: new Uint8Array([1]).buffer, trace });
     onError?.(new Error('native capture interrupted'));
@@ -1289,10 +1329,6 @@ describe('mobileVoiceController', () => {
     await Promise.resolve();
     expect(states).toContain('error');
 
-    // Run 2: a healthy start on the SAME session must not be poisoned by the
-    // previous run's audioFailureActive flag. Before the reset fix this start()
-    // rejected (the handshake .then hit the stale flag and skipped ready/replay,
-    // then the post-handshake guard threw), permanently bricking voice input.
     states.length = 0;
     await expect(session.start()).resolves.toBeUndefined();
     onChunk?.({ pcm16: new Uint8Array([2]).buffer, trace });
@@ -1327,26 +1363,62 @@ describe('mobileVoiceController', () => {
     const startPromise = session.start();
     await Promise.resolve();
     await Promise.resolve();
-    // Pre-stop utterance captured during the still-gated handshake — buffered.
     onChunk?.({ pcm16: pre, trace });
 
     const stopPromise = session.stop();
     await Promise.resolve();
-    // Native capture is torn down immediately on stop(), before the gated handshake
-    // settles — the mic isn't held live for the rest of the WebSocket connect.
     expect(micStopped).toBe(true);
 
-    // Any chunk emitted after stop (old ordering kept the mic live during connect)
-    // must be dropped rather than buffered and later flushed.
     onChunk?.({ pcm16: post, trace });
 
     asr.resolveStart();
     await startPromise;
     await stopPromise;
 
-    // Only the pre-stop chunk reached ASR; the post-stop chunk was discarded.
     expect(asr.appended).toEqual([pre]);
     expect(asr.flushCalls).toBe(1);
+  });
+
+  it('leaves an existing draft untouched and skips all refinement work on silence', async () => {
+    const asr = new EmptyTranscriptAsrProvider();
+    const flush = vi.spyOn(asr, 'flushAudio');
+    const warmRefiner = vi.fn(async () => undefined);
+    const refinerTargetProvider = vi.fn(async () => { throw new Error('Unexpected refinement'); });
+    const onDraftChanged = vi.fn();
+    const onError = vi.fn();
+    const recordHistory = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '已有草稿', asr, warmRefiner, refinerTargetProvider,
+      onDraftChanged, onError, recordHistory,
+      startAudio: async ({ onChunk }) => {
+        onChunk({
+          pcm16: new Int16Array(320).buffer,
+          trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 },
+        });
+        return async () => undefined;
+      },
+    });
+    await session.start();
+    await expect(session.stop()).resolves.toBe('已有草稿');
+    for (const call of [flush, warmRefiner, refinerTargetProvider, onDraftChanged, onError, recordHistory]) {
+      expect(call).not.toHaveBeenCalled();
+    }
+  });
+
+  it('warms the refiner just once when the first words arrive', async () => {
+    const asr = new FinalOnlyAsrProvider();
+    const warmRefiner = vi.fn(async () => undefined);
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '', asr, warmRefiner,
+      refinerTargetProvider: vi.fn(), onDraftChanged: vi.fn(), startAudio: startAudibleAudio,
+    });
+    await session.start();
+    expect(warmRefiner).not.toHaveBeenCalled();
+    asr.emit({ type: 'partial', text: '你好', at: Date.now() });
+    expect(warmRefiner).toHaveBeenCalledOnce();
+    asr.emit({ type: 'partial', text: '你好世界', at: Date.now() });
+    expect(warmRefiner).toHaveBeenCalledOnce();
+    await session.cancel();
   });
 
   it('ends a silent recording at stop without waiting for the pending ASR handshake', async () => {
@@ -1362,7 +1434,6 @@ describe('mobileVoiceController', () => {
       refiner: null,
       onError,
       startAudio: async ({ onChunk }) => {
-        // Digital silence plus a noise floor well under the sound threshold.
         onChunk({ pcm16: new Int16Array(320).buffer, trace: { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 } });
         onChunk({ pcm16: Int16Array.from({ length: 320 }, (_, i) => (i % 2 ? 12 : -12)).buffer, trace: { capturedAt: 1, convertedAt: 1, chunkIndex: 1, sampleRate: 16_000, durationMs: 20 } });
         return async () => { micStopped = true; };
@@ -1376,14 +1447,12 @@ describe('mobileVoiceController', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // The handshake never settles before stop; a silent run must not wait for it.
     await expect(session.stop()).resolves.toBe('prefix');
     expect(micStopped).toBe(true);
     expect(order).toEqual(['end-cue']);
     expect(asr.flushCalls).toBe(0);
     expect(states.at(-1)).toBe('done');
 
-    // A handshake failing after the silent end is not an error for the caller.
     asr.failStart(new Error('late connect failure'));
     await expect(startPromise).resolves.toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
@@ -1415,7 +1484,6 @@ describe('mobileVoiceController', () => {
 
       await session.start();
       asr.emit({ type: 'stable', text: 'raw final', at: Date.now() });
-      // Two quiet seconds without transcript changes trigger the pause refinement.
       await vi.advanceTimersByTimeAsync(3_000);
       expect(refineInputs).toEqual(['raw final']);
       expect(drafts.at(-1)).toBe('Raw final.');
@@ -1423,7 +1491,6 @@ describe('mobileVoiceController', () => {
       const stopped = session.stop();
       await vi.advanceTimersByTimeAsync(1_000);
       await expect(stopped).resolves.toBe('Raw final.');
-      // The same final text reuses the pause request instead of refining again.
       expect(refineInputs).toEqual(['raw final']);
       expect(recordedHistory).toEqual(['Raw final.']);
       expect(appliedLearning).toEqual([{ rawTranscriptText: 'raw final', refinedText: 'Raw final.' }]);
@@ -1447,7 +1514,6 @@ describe('mobileVoiceController', () => {
             return { accepted: true, sourceSegmentIds: input.segmentIds, basedOnText: input.text, refinedText: `${input.text}!`, elapsedMs: 1 };
           },
         },
-        // A voice-server that does not report its limit accepts 2 per session.
         refineRequestBudget: () => ({ sessionKey: 'session-1', limit: 2 }),
         startAudio: startAudibleAudio,
         onDraftChanged: () => {},
@@ -1462,8 +1528,6 @@ describe('mobileVoiceController', () => {
 
       const stopped = session.stop();
       await vi.advanceTimersByTimeAsync(1_000);
-      // The final transcript (this provider finalizes to 'raw final') still
-      // gets the allowance that the second pause left unused.
       await expect(stopped).resolves.toBe('raw final!');
       expect(refineInputs).toEqual(['First.', 'raw final']);
     } finally {
@@ -1533,7 +1597,6 @@ describe('mobileVoiceController', () => {
     expect(drafts.at(-1)).toBe('前文：重放识别成功。');
   });
 
-  // Regression: retry must never upload speech that the speaker gate muted.
   it('retains only speaker-filtered PCM for failed-audio replay', async () => {
     const retained: RetainedFailedVoiceAudio[] = [];
     const base = credential();
@@ -1572,8 +1635,6 @@ describe('mobileVoiceController', () => {
     expect(new Int16Array(retained[0]!.chunks[1]!.buffer).every((sample) => sample === 2_000)).toBe(true);
   });
 
-  // Regression: leaving a screen while a replay handshake is pending must
-  // release that voice session without waiting for the network to answer.
   it('cancels an in-flight replay when its owner aborts', async () => {
     const asr = new GatedStartAsrProvider();
     const start = vi.spyOn(asr, 'start');
@@ -1607,7 +1668,6 @@ describe('mobileVoiceController', () => {
       settings: { ...baseCred.settings!, refinementEnabled: false },
     };
 
-    // 1. Silent take
     const silentAsr = new EmptyTranscriptAsrProvider();
     const silentSession = createMobileVoiceControllerSession({
       credential: noRefineCredential,
@@ -1627,7 +1687,6 @@ describe('mobileVoiceController', () => {
     await expect(silentSession.stop()).resolves.toBe('');
     expect(retained).toHaveLength(0);
 
-    // 2. Explicit user cancel
     const cancelAsr = new FakeAsrProvider();
     const cancelSession = createMobileVoiceControllerSession({
       credential: noRefineCredential,
@@ -1647,7 +1706,6 @@ describe('mobileVoiceController', () => {
     await cancelSession.cancel();
     expect(retained).toHaveLength(0);
 
-    // 3. Mic capture error
     let triggerMicError: ((err: Error) => void) | undefined;
     const micErrAsr = new FakeAsrProvider();
     const micErrSession = createMobileVoiceControllerSession({

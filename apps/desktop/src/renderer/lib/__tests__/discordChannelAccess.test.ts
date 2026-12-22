@@ -19,7 +19,6 @@ const G2 = '200000000000000002';
 const A = '300000000000000001';
 const B = '300000000000000002';
 
-/** 每个变换的结果必须已经是主进程规范形状（再规范化不变）。 */
 const canonical = (access: Access): Access => {
   expect(normalizeDiscordChannelAccess(access)).toEqual(access);
   return access;
@@ -98,7 +97,6 @@ describe('discord server-level access transforms', () => {
     let access = canonical(setGuildEnabled({ channels: [] }, G, true));
     access = canonical(setGuildMembersAllowed(access, G, true));
     expect(guildState(access, G).allowMembers).toBe(true);
-    // 指定频道模式里服务器级开关不可用。
     const selectedMode = canonical(setGuildMode(access, G, 'selected'));
     expect(setGuildMembersAllowed(selectedMode, G, false)).toBe(selectedMode);
 
@@ -107,7 +105,6 @@ describe('discord server-level access transforms', () => {
     expect(selected.channels).toEqual([{ guildId: G, channelId: A, allowMembers: true }]);
     selected = canonical(setChannelSelected(setChannelSelected(selected, G, A, false), G, A, true));
     expect(selected.channels).toEqual([{ guildId: G, channelId: A }]);
-    // 没选中的频道不能单独放行成员。
     expect(setChannelMembersAllowed(selected, G, B, true)).toBe(selected);
   });
 

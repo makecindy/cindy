@@ -102,7 +102,6 @@ describe('placeGhostAtComposerStart', () => {
   });
 
   it('replaces a bare command that became ambiguous after a same-name install', () => {
-    // `$draw` was inserted while the organization instance was unique; a root sibling arrived later.
     const org = ghost('draw', 'art');
     org.namespace = 'acme';
     org.dir = '/tmp/_ns/acme/art';

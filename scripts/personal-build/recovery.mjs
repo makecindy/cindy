@@ -1,4 +1,3 @@
-/** Durable promotion journal. No application code or dependency installer is loaded during recovery. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -49,13 +48,10 @@ export class RecoveryJournal {
       : evidence?.compatible && evidence?.idle), 'Candidate must be prepared with verified shutdown and activation evidence');
     assert(candidate.directory !== s.good.directory, 'Candidate must use a separate directory');
     const next = { ...s, databaseUpgrade: null, phase: 'trial', rollbackPolicy: manual ? 'manual' : 'automatic', selected: candidate, generation: this.nonce(), startedAt: this.now(), readyAt: null };
-    // One durable pointer/journal commit: interruption selects recovery, never an unrecorded candidate.
     durableWrite(this.file, next); return next;
   }
   beginManual(candidate, evidence) {
     const state = this.begin(candidate, evidence, true);
-    // A corrupt main journal must not make the independent rescue receipt
-    // silently roll old code onto data touched by a manual candidate.
     durableWrite(path.join(path.dirname(this.file), 'known-good.json'),
       { ...state.good, rollbackSafe: false, manualCandidate: candidate.id });
     return state;
@@ -102,8 +98,6 @@ export class RecoveryJournal {
     durableWrite(this.file, next); return next;
   }
   rejectBeforeLaunch(reason) {
-    // Only the live launch caller may use this, before it attempts to spawn any candidate code.
-    // Missing readiness/heartbeat (or an interrupted supervisor) is never this evidence.
     const s = this.read();
     assert(s.phase === 'trial' && s.readyAt === null, 'Candidate may already have run');
     if (s.databaseUpgrade) return this.reject(`Database upgrade already attempted; ${reason}`);
@@ -139,15 +133,12 @@ export class RecoveryJournal {
     const next = {...s, phase:'stable', selected:good, good, previous:s.good,
       generation:null, recoveryCompletedAt:this.now(), recoveryEvidence:evidence};
     delete next.error;
-    // Journal is authoritative. If interrupted before the rescue receipt, the old
-    // rollbackSafe:false receipt still prevents an unsafe old-code fallback.
     durableWrite(this.file, next);
     durableWrite(path.join(path.dirname(this.file), 'known-good.json'), good);
     return next;
   }
 }
 
-/** Shared-profile automation is conservative: database/plugin/runtime changes require a separate handover. */
 export function compatibility(current, candidate) {
   const reasons = [];
   for (const [key, label] of [['migrations', 'database migrations'], ['plugins', 'plugin installation'], ['runtime', 'runtime dependencies'], ['dataCode', 'persistent data implementation']]) {

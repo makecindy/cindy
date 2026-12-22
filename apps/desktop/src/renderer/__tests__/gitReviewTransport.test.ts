@@ -1,12 +1,3 @@
-/**
- * gitReviewTransport 单测:git 审查的 device-link 透明传输层。
- *  - deviceId 为空 → 原样返回本地 window.electronAPI.gitReview(零包装)。
- *  - device 分支:op/payload 信封形状、明文 result 与 resultGz(gzip+base64)
- *    解码回读、结构化 OVERSIZE → 带稳定标记的 reject(isReviewRemoteOversizeError
- *    判真)、{ok:false,message} → 原样 reject。
- * window.electronAPI 用 vi.stubGlobal 注入(node 环境,无 jsdom)。
- */
-
 import { gzipSync } from 'node:zlib';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

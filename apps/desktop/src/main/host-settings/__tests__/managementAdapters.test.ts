@@ -9,7 +9,6 @@ import {
   listMemoryManagement,
 } from '../managementData.js';
 
-// The call table fills only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
 
 const caller = { key: 'fixture-owner-browser', assertCurrent() {} };
@@ -56,7 +55,6 @@ describe('cloud bot forms use native domain services', () => {
   });
   it('fails a new binding whose handshake timed out instead of waiting for a connection', async () => {
     registerCloudImCall('telegramBot:get-status', () => ({ status: { kind: 'idle' } }));
-    // Native Telegram rolls the credentials back on a timeout, so the status never connects.
     registerCloudImCall('telegramBot:set-config', () => ({
       status: { kind: 'idle' },
       saveTimedOut: true,

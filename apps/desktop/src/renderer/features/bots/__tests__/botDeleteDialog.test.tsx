@@ -14,6 +14,7 @@ vi.mock('../botStore', () => ({ runBotLifecycleAction: mocks.runBotLifecycleActi
 vi.mock('@/lib/toast', () => ({ toast: { info: mocks.toastInfo } }));
 
 import { BotDeleteDialog } from '../BotDeleteDialog';
+import { BotSettingsTargetContext, type BotSettingsTarget } from '../botSettingsTarget';
 
 afterEach(() => {
   cleanup();
@@ -22,7 +23,7 @@ afterEach(() => {
 });
 
 describe('BotDeleteDialog', () => {
-  it('deletes from the roster confirmation and preserves task history', async () => {
+  it('purges local project and worktrees by default without requiring a typed name', async () => {
     const onOpenChange = vi.fn();
     const onDeleted = vi.fn();
     render(
@@ -34,6 +35,10 @@ describe('BotDeleteDialog', () => {
     );
 
     expect(screen.queryByRole('textbox')).toBeNull();
+    const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(screen.getByText('bots.lifecycle.deleteDescription')).toBeTruthy();
+
     fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
 
     await waitFor(() =>
@@ -41,8 +46,9 @@ describe('BotDeleteDialog', () => {
         botId: 'bot-1',
         action: 'delete',
         confirmName: 'Filo',
-        keepTaskHistory: true,
-        worktreeDisposition: 'retain',
+        keepLocalProject: false,
+        keepTaskHistory: false,
+        worktreeDisposition: 'recycle',
       }),
     );
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -50,9 +56,7 @@ describe('BotDeleteDialog', () => {
     expect(mocks.toastInfo).not.toHaveBeenCalled();
   });
 
-  // #12488: the real delete dialog discarded the coordinator's local-only receipt.
-  // Unit: a successful local-copy deletion must visibly identify its limited scope.
-  it('shows the local-only receipt after deleting a demoted copy', async () => {
+  it('shows the local-only receipt after deleting a shadowed or non-home local copy', async () => {
     mocks.runBotLifecycleAction.mockResolvedValueOnce({
       status: 'deleted', warnings: ['COMPANION_LOCAL_COPY_DELETED'],
     });
@@ -71,8 +75,84 @@ describe('BotDeleteDialog', () => {
     expect(mocks.toastInfo).toHaveBeenCalledWith('bots.lifecycle.localCopyDeleted', { duration: 8000 });
   });
 
-  // Shared ConfirmDialog closes on its confirm action; a failed delete must keep
-  // the dialog open with the error instead of silently dismissing it.
+  it('does not show the local-only receipt when targeting a remote computer', async () => {
+    const run = vi.fn(async () => ({ status: 'deleted' as const, warnings: ['COMPANION_LOCAL_COPY_DELETED'] }));
+    const onDeleted = vi.fn();
+    render(
+      <BotSettingsTargetContext.Provider value={{ kind: 'remote', lifecycle: { run } } as unknown as BotSettingsTarget}>
+        <BotDeleteDialog
+          bot={{ id: 'bot-1', name: 'Filo' } as never}
+          onOpenChange={vi.fn()}
+          onDeleted={onDeleted}
+        />
+      </BotSettingsTargetContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledWith('bot-1'));
+    expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it('updates description and passes keepLocalProject when the checkbox is checked', async () => {
+    const onOpenChange = vi.fn();
+    const onDeleted = vi.fn();
+    render(
+      <BotDeleteDialog
+        bot={{ id: 'bot-1', name: 'Filo' } as never}
+        onOpenChange={onOpenChange}
+        onDeleted={onDeleted}
+      />,
+    );
+
+    const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(screen.getByText('bots.lifecycle.deleteDescriptionKeepProject')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+
+    await waitFor(() =>
+      expect(mocks.runBotLifecycleAction).toHaveBeenCalledWith({
+        botId: 'bot-1',
+        action: 'delete',
+        confirmName: 'Filo',
+        keepLocalProject: true,
+        keepTaskHistory: true,
+        worktreeDisposition: 'retain',
+      }),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onDeleted).toHaveBeenCalledWith('bot-1');
+    expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it('supports offline deletion with custom deleteAction and offline copy', async () => {
+    const onOpenChange = vi.fn();
+    const onDeleted = vi.fn();
+    const deleteAction = vi.fn(async () => undefined);
+    render(
+      <BotDeleteDialog
+        bot={{ id: 'bot-1', name: 'Filo' }}
+        offline
+        deleteAction={deleteAction}
+        onOpenChange={onOpenChange}
+        onDeleted={onDeleted}
+      />,
+    );
+
+    expect(screen.getByText('bots.lifecycle.deleteOfflineDescription')).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByText('bots.lifecycle.deleteOfflineDescriptionKeepProject')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+
+    await waitFor(() => expect(deleteAction).toHaveBeenCalledWith({ keepLocalProject: true }));
+    expect(mocks.runBotLifecycleAction).not.toHaveBeenCalled();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onDeleted).toHaveBeenCalledWith('bot-1');
+    expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
   it('stays open and reports a failed delete', async () => {
     mocks.runBotLifecycleAction.mockRejectedValueOnce(new Error('boom'));
     const onOpenChange = vi.fn();

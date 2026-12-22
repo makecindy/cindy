@@ -1,10 +1,3 @@
-/**
- * splitGroupStore — chat-main 内部的同窗多任务递归分屏状态。
- *
- * 主界面布局树仍只包含一个 `chat-main`；本 store 维护该面板内部的二叉分屏树。
- * 每次拖入只拆目标 pane，因此可组合出左一右二、左二右二等混合布局。
- */
-
 import { useSyncExternalStore } from 'react';
 
 import { isCompanionChatTarget } from '../bots/companionChatTarget';
@@ -244,15 +237,11 @@ function removePersistedState(): void {
     localStorage.removeItem(SPLIT_GROUP_STORAGE_KEY);
     localStorage.removeItem(LEGACY_SPLIT_GROUP_STORAGE_KEY);
   } catch {
-    // localStorage 不可用时退化为进程内状态。
   }
 }
 
 function persist(next: SplitGroupState): void {
   try {
-    // 「在新窗口打开」的副窗口与主窗共享同源 localStorage。持久化布局只归主窗，
-    // 副窗口的分屏仅存内存——否则副窗口启动即恢复主窗布局、又把自己的布局写回，
-    // 两个窗口会互相覆盖。
     if (isSecondaryWindow()) return;
     if (typeof localStorage === 'undefined') return;
     if (!next.root || getSplitPanes(next.root).length < 2) {
@@ -262,7 +251,6 @@ function persist(next: SplitGroupState): void {
     localStorage.setItem(SPLIT_GROUP_STORAGE_KEY, JSON.stringify(next));
     localStorage.removeItem(LEGACY_SPLIT_GROUP_STORAGE_KEY);
   } catch {
-    // 配额、私密模式或测试 stub 失败不能阻断 UI 操作。
   }
 }
 
@@ -270,7 +258,6 @@ function ensureHydrated(): void {
   if (hydrated) return;
   hydrated = true;
   try {
-    // 副窗口不恢复主窗的持久化分屏（见 persist 的窗口归属说明）。
     if (isSecondaryWindow()) return;
     if (typeof localStorage === 'undefined') return;
     const currentRaw = localStorage.getItem(SPLIT_GROUP_STORAGE_KEY);

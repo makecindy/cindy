@@ -37,7 +37,6 @@ export function LinkedSideChatOrigin({ childId, parentId, deviceId, parentAccess
   const readParentTabState = useCallback(() => {
     if (!parentId || !getBucket(parentId).hydrated) return null;
     if (findLinkedSideChatTab(parentId, childId, deviceId)) return true;
-    // A legacy detached window can still own the remote in-memory tab bucket.
     return deviceId && (!sidebarWindow.loaded || sidebarWindow.detached) ? null : false;
   }, [childId, deviceId, parentId, sidebarWindow.loaded, sidebarWindow.detached]);
   const tabOpen = useSyncExternalStore(subscribeParentTabs, readParentTabState);

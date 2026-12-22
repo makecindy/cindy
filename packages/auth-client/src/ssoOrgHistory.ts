@@ -35,7 +35,6 @@ function normalizeEntries(values: unknown): string[] {
   return entries;
 }
 
-/** Parses the device-local, non-credential organization sign-in history. */
 export function parseSsoOrgHistory(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
@@ -58,7 +57,6 @@ export function serializeSsoOrgHistory(entries: readonly string[]): string {
   return JSON.stringify(record);
 }
 
-/** Moves a successful organization identifier to the MRU head. */
 export function rememberSsoOrgIdentifier(
   entries: readonly string[],
   identifier: string,

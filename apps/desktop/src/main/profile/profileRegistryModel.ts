@@ -3,7 +3,6 @@ import path from 'node:path';
 
 import type { AuthRegion } from '@cindy/auth-client';
 
-/** Local mode has no server membership, so it uses one stable synthetic owner. */
 export const LOCAL_PROFILE_DATA_OWNER_ID = 'local-v1';
 
 const PROFILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -13,12 +12,6 @@ export type ProfileMode = 'local' | 'cloud';
 export type ProfileStatus = 'active' | 'signed_out' | 'needs_login' | 'deleting';
 export type ProfileStorageMode = 'legacy_user_db' | 'profile_dir';
 
-/**
- * The allow-listed fields that may be persisted in the machine registry.
- *
- * Tokens and other credentials intentionally have no representation here. The
- * registry is a machine-level coordination database, not a secret store.
- */
 export interface ProfileDescriptor {
   profileId: ProfileId;
   mode: ProfileMode;
@@ -27,14 +20,12 @@ export interface ProfileDescriptor {
   displayName: string;
   status: ProfileStatus;
   storageMode: ProfileStorageMode;
-  /** Kept while a legacy database remains the canonical storage location. */
   legacyUserId: string | null;
   createdAt: number;
   lastOpenedAt: number | null;
   lastVerifiedAt: number | null;
 }
 
-/** This is the exact row-shaped payload the future SQLite registry may store. */
 export type ProfileRegistryRecord = ProfileDescriptor;
 
 export interface ProfileRegistryState {
@@ -66,11 +57,6 @@ export function parseProfileId(value: unknown): ProfileId {
   return value;
 }
 
-/**
- * Build the registry uniqueness key. JSON tuple encoding avoids delimiter
- * collisions while preserving the documented `(auth_realm, data_owner_id)`
- * uniqueness constraint.
- */
 export function profileIdentityKey(identity: ProfileIdentity): string {
   return JSON.stringify([identity.authRealm, identity.dataOwnerId]);
 }
@@ -108,7 +94,6 @@ function assertRequiredTimestamp(value: unknown, field: string): asserts value i
   }
 }
 
-/** Validate invariants before a descriptor enters the registry. */
 export function assertValidProfileDescriptor(profile: ProfileDescriptor): void {
   parseProfileId(profile.profileId);
 
@@ -153,11 +138,6 @@ export function assertValidProfileDescriptor(profile: ProfileDescriptor): void {
   assertOptionalTimestamp(profile.lastVerifiedAt, 'lastVerifiedAt');
 }
 
-/**
- * Allow-list serialization for the future SQLite adapter. Unknown fields are
- * deliberately dropped, so a token accidentally attached by a caller cannot
- * become part of the registry record.
- */
 export function serializeProfileDescriptor(profile: ProfileDescriptor): ProfileRegistryRecord {
   assertValidProfileDescriptor(profile);
   return {
@@ -175,7 +155,6 @@ export function serializeProfileDescriptor(profile: ProfileDescriptor): ProfileR
   };
 }
 
-/** Parse a registry row without allowing extra fields into the model. */
 export function parseProfileDescriptor(raw: unknown): ProfileDescriptor {
   if (!raw || typeof raw !== 'object') throw new Error('invalid profile registry record');
   const value = raw as Record<string, unknown>;
@@ -219,11 +198,6 @@ export function findProfileByIdentity(
   );
 }
 
-/**
- * Insert or update a Profile while rejecting both identity and id collisions.
- * A duplicate identity must reuse the existing local Profile instead of
- * silently creating a second database for the same account.
- */
 export function registerProfile(
   state: ProfileRegistryState,
   profile: ProfileDescriptor,
@@ -289,11 +263,6 @@ export function markProfileOpened(
   };
 }
 
-/**
- * Resolve the database path without ever using dataOwnerId as a filename.
- * Legacy profiles retain the exact `<prefix>-<userId>.db` path until a later,
- * independently verified physical migration.
- */
 export function resolveProfileDbPath(
   profile: ProfileDescriptor,
   context: ProfileDbPathContext,

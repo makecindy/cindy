@@ -14,13 +14,13 @@ type Props = MobileComposerInputRowProps & {
   grabberTestID?: string;
 };
 
-/** Shared gesture ownership, folding and resize handle. Callers only supply business slots. */
 export function ResizableComposerInputRow({ resize, pullThrough, grabberTestID, autoMaxHeight, chromeHeight = 0, ...props }: Props) {
+  const recording = props.recordingContent != null;
   useEffect(() => {
     if (!pullThrough) return;
-    pullThrough.armed.value = props.cardActive === true;
+    pullThrough.armed.value = props.cardActive === true && !recording;
     return () => { pullThrough.armed.value = false; };
-  }, [props.cardActive, pullThrough]);
+  }, [props.cardActive, recording, pullThrough]);
   const active = resize.active;
   const manual = resize.mode === 'manual';
   const expandedMax = resize.maxFrameHeight + chromeHeight;
@@ -37,11 +37,10 @@ export function ResizableComposerInputRow({ resize, pullThrough, grabberTestID, 
         maxHeight={resize.inputMaxHeight}
         scrollEnabled={resize.scrollEnabled}
         onScroll={event => {
-          // Android 的 TextInput 滚动事件不带 contentSize / layoutMeasurement：端点未知时回落到 measuredOverflow。
           resize.setTextScrollEdge(textScrollEdgeFromEvent(event.nativeEvent));
           props.onScroll?.(event);
         }}
-        resizeHandle={props.cardActive ? <ComposerResizeGrabber visible
+        resizeHandle={props.cardActive && !recording ? <ComposerResizeGrabber visible
           onAdjust={resize.adjustByLine} panHandlers={resize.panHandlers} gesture={resize.gesture}
           measureRef={pullThrough?.grabberRef} testID={grabberTestID} /> : null}
       />

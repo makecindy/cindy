@@ -1,10 +1,12 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { findSystemSettingsWindowBounds } from './placement.js';
+import { resolveCuaMcpArgs } from '../mcp-integrations/computer-mcp-args.js';
 import { adaptComputerDriverArgs, type ComputerDriverToolSchema } from '../mcp-integrations/computer-contract.js';
 
 const SYSTEM_CUA_DRIVER_APP_EXECUTABLE = path.join(
@@ -33,13 +35,10 @@ interface Rect {
 
 export type ComputerUseSystemWindowBounds = Rect;
 
-/** Switch center relative to the System Settings window's top-left corner. */
 export interface ComputerUseSwitchTarget {
   x: number;
   y: number;
-  /** Current AX checkbox value when the driver exposes it. */
   enabled: boolean | null;
-  /** Best-effort pane identity from the returned AX tree. */
   permission?: 'accessibility' | 'screenRecording';
 }
 
@@ -194,7 +193,6 @@ function findSystemSettingsWindow(
   return window ? { window, bounds } : null;
 }
 
-/** Resolve the exact branded row without confusing it with Codex Computer Use. */
 export function findComputerUseSwitchTarget(
   listWindowsResult: unknown,
   windowStateResult: unknown,
@@ -256,7 +254,6 @@ async function closeSwitchLocatorConnection(connection: SwitchLocatorConnection)
       'switch locator close',
     );
   } catch {
-    // Shutdown is best-effort; the cached connection has already been discarded.
   }
 }
 
@@ -272,13 +269,18 @@ async function discardSwitchLocatorConnection(
 async function connectSwitchLocator(executable: string): Promise<SwitchLocatorConnection> {
   const transport = new StdioClientTransport({
     command: executable,
-    args: ['mcp'],
+    args: await resolveCuaMcpArgs(executable),
     stderr: 'ignore',
   });
-  const client = new Client({
-    name: 'xdt-computer-permission-switch-locator',
-    version: '0.1.0',
-  });
+  const client = new Client(
+    {
+      name: 'xdt-computer-permission-switch-locator',
+      version: '0.1.0',
+    },
+    {
+      jsonSchemaValidator: getSharedMcpJsonSchemaValidator(),
+    },
+  );
   const connection = {
     client,
     transport,
@@ -333,10 +335,7 @@ async function locateComputerUseSwitchTargetSerialized(): Promise<ComputerUseSwi
           pid,
           window_id: windowId,
           include_screenshot: false,
-          // The locator consumes frames; 0.35+ defaults to Markdown without them.
           tree_format: 'elements',
-          // Match the stable app row instead of the localized permission-pane
-          // title, while avoiding a walk of the full 400-500 element tree.
           max_elements: 180,
           max_depth: 6,
           query: 'CuaDriver',
@@ -371,7 +370,6 @@ async function locateComputerUseSwitchTargetSerialized(): Promise<ComputerUseSwi
   }
 }
 
-/** Read-only probe through the phase-one CuaDriver identity. */
 export function locateComputerUseSwitchTarget(): Promise<ComputerUseSwitchLocationResult> {
   return serializeSwitchLocatorOperation(locateComputerUseSwitchTargetSerialized);
 }

@@ -28,33 +28,32 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../deepLink.js', () => ({ getDeepLinkMainWindow: () => ipc.mainWindow }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: () => undefined,
+  guardTrustedAppRendererIpcOnEvent: () => true,
   isTrustedAppRendererWindow: () => true,
 }));
 
 
 describe('worker creation prefs sync IPC boundary', () => {
-  it('rejects an untrusted sender before parsing or mutating the process-wide cache', () => {
-    const denied = new Error('[PERMISSION_DENIED] untrusted renderer');
-    const assertTrustedSender = vi.fn(() => {
-      throw denied;
-    });
+  it('drops an untrusted sender without throwing before parsing or mutating the process-wide cache', () => {
+    const isTrustedSender = vi.fn(() => false);
     const setWorkerPermissionMode = vi.fn();
     const handler = createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender,
+      isTrustedSender,
       setWorkerPermissionMode,
     });
 
     expect(() =>
       handler({ sender: 'webview' }, { workerPermissionMode: 'bypassPermissions' }),
-    ).toThrow(denied);
+    ).not.toThrow();
+    expect(isTrustedSender).toHaveBeenCalledTimes(1);
     expect(setWorkerPermissionMode).not.toHaveBeenCalled();
   });
 
   it('accepts only supported permission modes from a trusted renderer', () => {
-    const assertTrustedSender = vi.fn();
+    const isTrustedSender = vi.fn(() => true);
     const setWorkerPermissionMode = vi.fn();
     const handler = createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender,
+      isTrustedSender,
       setWorkerPermissionMode,
     });
 
@@ -62,14 +61,12 @@ describe('worker creation prefs sync IPC boundary', () => {
     handler({ sender: 'app' }, { workerPermissionMode: 'root' });
     handler({ sender: 'app' }, null);
 
-    expect(assertTrustedSender).toHaveBeenCalledTimes(3);
+    expect(isTrustedSender).toHaveBeenCalledTimes(3);
     expect(setWorkerPermissionMode).toHaveBeenCalledTimes(1);
     expect(setWorkerPermissionMode).toHaveBeenCalledWith('bypassPermissions');
   });
 });
 
-// Unit: trusted IPC must mirror only the active owner's route, after sender admission.
-// Previous tests covered permission only; stale owner stamps must not change model routing.
 it('fences route and permission snapshots by sender and active owner generation', () => {
   const setSelection = vi.fn();
   const setWorkerPermissionMode = vi.fn();
@@ -77,23 +74,19 @@ it('fences route and permission snapshots by sender and active owner generation'
   const route = { agent: 'pi', model: 'test-model', effort: 'high', fast: false, providerId: 'test', agentDeviceId: null };
   let trusted = true;
   const handler = createWorkerCreationPrefsSyncHandler({
-    assertTrustedSender: () => { if (!trusted) throw new Error('untrusted'); },
+    isTrustedSender: () => trusted,
     setWorkerPermissionMode, getActiveOwner: () => owner, setSelection,
   });
   handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: route });
-  // 快照里没带角色清单时第三个参数为 null。
   expect(setSelection).toHaveBeenLastCalledWith(route, owner, null);
   handler({}, { workerPermissionMode: null, ownerStamp: { ...owner, ownerGeneration: 1 }, selection: null });
   handler({}, { workerPermissionMode: null, ownerStamp: { ...owner, dataOwnerId: 'other' }, selection: null });
   trusted = false;
-  expect(() => handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: null })).toThrow('untrusted');
+  expect(() => handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: null })).not.toThrow();
   expect(setSelection).toHaveBeenCalledTimes(1);
   expect(setWorkerPermissionMode.mock.calls).toEqual([['auto']]);
 });
 
-// 测试价值(unit)：协同角色清单以被控端为准(2026-11-10 用户裁决)，手机与远程控制的电脑经这两个
-// 入口读写。生产入口 createWorkerCreationPrefsSyncHandler(镜像)与 createWorkerRolesHandlers(读写)。
-// 此前没有这条路径。最小失败输入：别的账号的镜像、还没镜像到就读、不认识的操作、未登记的本机窗口。
 describe('worker roles remote read/write boundary', () => {
   const owner = { dataOwnerId: 'owner', ownerGeneration: 2 };
   const roles = { roles: [{ role: 'reviewer', task: 'Check the diff' }, { role: 'researcher' }] };
@@ -101,7 +94,7 @@ describe('worker roles remote read/write boundary', () => {
   it('mirrors the role list only for the active owner and drops a list it cannot parse', () => {
     const setSelection = vi.fn();
     const handler = createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender: vi.fn(), setWorkerPermissionMode: vi.fn(), getActiveOwner: () => owner, setSelection,
+      isTrustedSender: vi.fn(() => true), setWorkerPermissionMode: vi.fn(), getActiveOwner: () => owner, setSelection,
     });
     handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, roles });
     expect(setSelection).toHaveBeenLastCalledWith(null, owner, roles);
@@ -125,7 +118,6 @@ describe('worker roles remote read/write boundary', () => {
       getRoles: () => mirror,
       forwardMutation,
     });
-    // 还没镜像到：明确报未就绪，控制端据此只显示内置角色。
     expect(() => handlers.get({})).toThrow('PRECONDITION_FAILED');
     mirror = roles;
     expect(handlers.get({})).toEqual(roles);
@@ -135,7 +127,6 @@ describe('worker roles remote read/write boundary', () => {
     expect(() => handlers.apply({}, { kind: 'replace', roles: [] })).toThrow('INVALID_PARAMS');
     expect(forwardMutation).toHaveBeenCalledTimes(1);
 
-    // 账号正在切换时不读不写；本机窗口的调用仍要过可信校验。
     pending = true;
     expect(() => handlers.get({})).toThrow('PRECONDITION_FAILED');
     expect(() => handlers.apply({}, { kind: 'forget', role: 'reviewer' })).toThrow('PRECONDITION_FAILED');
@@ -151,8 +142,6 @@ describe('worker roles remote read/write boundary', () => {
 });
 
 
-// The Desktop invoke implementation waits for its own live mirror. A stale
-// caller must not receive the next owner's value while that read was waiting.
 describe('worker permission preference invoke', () => {
   const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
   function setup() {
@@ -231,8 +220,6 @@ describe('registered Worker preferences IPC', () => {
     return { frame, mirror, reset };
   }
 
-  // The registered remote invoke must identify a closed task-computer window.
-  // The earlier unit used a false result stub and could not exercise this path.
   it('returns the window-unavailable reason after the mirrored main window closes', async () => {
     const app = mountWindow();
     ipc.mainWindow = null;
@@ -240,8 +227,6 @@ describe('registered Worker preferences IPC', () => {
     expect(app.frame.send).not.toHaveBeenCalled();
   });
 
-  // A normal sync can confirm the cleared preference after the correlated
-  // reply was lost. The same invoke succeeds without sending a second write.
   it('returns the cleared mirror when the renderer acknowledgement times out', async () => {
     vi.useFakeTimers();
     const app = mountWindow();

@@ -1,12 +1,14 @@
+import { createHash } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  HASH_CHUNK_BYTES,
   sha256MobileAttachmentBody,
   sha256MobileAttachmentFile,
 } from '@/session/mobileAttachmentSha256';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -29,9 +31,15 @@ describe('mobile attachment SHA-256', () => {
     });
 
     expect(digest).toMatch(/^[0-9a-f]{64}$/);
-    expect(readChunk).toHaveBeenCalledTimes(2);
-    expect(readChunk.mock.calls[0]?.slice(1)).toEqual([0, 1024 * 1024]);
-    expect(readChunk.mock.calls[1]?.slice(1)).toEqual([1024 * 1024, 17]);
+    expect(digest).toBe(createHash('sha256').update(bytes).digest('hex'));
+    expect(readChunk).toHaveBeenCalledTimes(5);
+    expect(readChunk.mock.calls.map((call) => call.slice(1))).toEqual([
+      [0, 256 * 1024],
+      [256 * 1024, 256 * 1024],
+      [512 * 1024, 256 * 1024],
+      [768 * 1024, 256 * 1024],
+      [1024 * 1024, 17],
+    ]);
   });
 
   it('rejects truncated chunks before upload', async () => {
@@ -41,33 +49,110 @@ describe('mobile attachment SHA-256', () => {
     ).rejects.toThrow(/文件读取不完整/);
   });
 
-  // Direct FileHandle.readBytes path: hashes raw chunks without Base64 round-trip and always closes the handle.
   it('streams multi-chunk files directly through openFile.readBytes and closes the handle', async () => {
-    const bytes = new Uint8Array(1024 * 1024 + 17);
-    for (let i = 0; i < bytes.length; i += 1) bytes[i] = i & 0xff;
-    const expected = await sha256MobileAttachmentBody(bytes, bytes.length);
-    const offsets: number[] = [];
-    const close = vi.fn();
-    const openFile = vi.fn(() => {
-      let currentOffset: number | null = 0;
-      return {
-        get offset() { return currentOffset; },
-        set offset(value: number | null) { currentOffset = value; },
-        async readBytes(length: number) {
-          const start = currentOffset ?? 0;
-          offsets.push(start);
-          currentOffset = start + length;
-          return bytes.subarray(start, start + length);
-        },
-        close,
-      };
-    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const bytes = new Uint8Array(1024 * 1024 + 17);
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = i & 0xff;
+      const expected = await sha256MobileAttachmentBody(bytes, bytes.length);
+      expect(expected).toBe(createHash('sha256').update(bytes).digest('hex'));
+      const offsets: number[] = [];
+      const lengths: number[] = [];
+      const close = vi.fn();
+      const openFile = vi.fn(() => {
+        let currentOffset: number | null = 0;
+        return {
+          get offset() { return currentOffset; },
+          set offset(value: number | null) { currentOffset = value; },
+          async readBytes(length: number) {
+            const start = currentOffset ?? 0;
+            offsets.push(start);
+            lengths.push(length);
+            currentOffset = start + length;
+            return bytes.subarray(start, start + length);
+          },
+          close,
+        };
+      });
 
-    const digest = await sha256MobileAttachmentFile('file:///video.mp4', bytes.length, { openFile });
-    expect(digest).toBe(expected);
-    expect(openFile).toHaveBeenCalledExactlyOnceWith('file:///video.mp4');
-    expect(offsets).toEqual([0, 1024 * 1024]);
-    expect(close).toHaveBeenCalledOnce();
+      const pending = sha256MobileAttachmentFile('file:///video.mp4', bytes.length, { openFile });
+      await setImmediate();
+      const offsetsBeforeTimers = [...offsets];
+      const timersBeforeRun = vi.getTimerCount();
+      await vi.runAllTimersAsync();
+      const digest = await pending;
+      expect(digest).toBe(expected);
+      expect(openFile).toHaveBeenCalledExactlyOnceWith('file:///video.mp4');
+      expect(Math.max(...lengths)).toBeLessThanOrEqual(256 * 1024);
+      expect(offsets).toEqual([0, 256 * 1024, 512 * 1024, 768 * 1024, 1024 * 1024]);
+      expect(offsetsBeforeTimers).toEqual([0]);
+      expect(timersBeforeRun).toBe(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(HASH_CHUNK_BYTES).toBe(256 * 1024);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('observes an abort signalled while it yields between slices', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const bytes = new Uint8Array(1024 * 1024 + 10);
+      const controller = new AbortController();
+      const offsets: number[] = [];
+      const close = vi.fn();
+      const pending = sha256MobileAttachmentFile('file:///video.mp4', bytes.length, {
+        signal: controller.signal,
+        openFile: () => {
+          let currentOffset: number | null = 0;
+          return {
+            get offset() { return currentOffset; },
+            set offset(value: number | null) { currentOffset = value; },
+            async readBytes(length: number) {
+              const start = currentOffset ?? 0;
+              offsets.push(start);
+              currentOffset = start + length;
+              return bytes.subarray(start, start + length);
+            },
+            close,
+          };
+        },
+      });
+      const settled = pending.then(() => 'resolved', (error: Error) => error.message);
+      await setImmediate();
+      const offsetsBeforeAbort = [...offsets];
+      controller.abort();
+      await vi.runAllTimersAsync();
+      const outcome = await settled;
+      expect(offsetsBeforeAbort).toEqual([0]);
+      expect(offsets).toEqual([0]);
+      expect(outcome).toBe(i18n.t('composer.upload.cancelled'));
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('observes an abort signalled while it yields after the last slice', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const bytes = new Uint8Array(17);
+      const controller = new AbortController();
+      const close = vi.fn();
+      const pending = sha256MobileAttachmentFile('file:///video.mp4', bytes.length, {
+        signal: controller.signal,
+        openFile: () => ({ offset: 0, readBytes: async () => bytes, close }),
+      });
+      const settled = pending.then(() => 'resolved', (error: Error) => error.message);
+      await setImmediate();
+      controller.abort();
+      await vi.runAllTimersAsync();
+      const outcome = await settled;
+      expect(outcome).toBe(i18n.t('composer.upload.cancelled'));
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('closes the direct file handle on truncated read or abort', async () => {

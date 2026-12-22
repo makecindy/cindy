@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/*
- * 测试价值(扫码页进入即开相机)
- * - 生产入口与可观察结果:真实 QrCameraScanner 在不同相机权限下渲染什么、何时请求权限。
- * - 规则依据:扫码登录只需「打开扫码页 → 对准电脑上的码」,不应要求先点「允许使用相机」
- *   (2026-11-27 产品确认);系统不再弹窗时引导去系统设置。
- * - 现有覆盖缺口:没有用例覆盖相机权限分支。
- * - 最小失败输入:权限未决定时不自动请求(要用户先点按钮);拒绝后反复自动弹窗;
- *   从系统设置授权回来仍停在授权提示。
- * - tier:unit(jsdom + mock expo-camera / react-native 边界)。
- */
 import { act, cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

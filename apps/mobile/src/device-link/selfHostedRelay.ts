@@ -1,19 +1,3 @@
-/**
- * 手机的自建中转设置(docs/self-hosted-relay-plan.md §5.2、§5.3)。
- *
- * 按 Cindy 账号保存:
- * - 非秘密设置在 AsyncStorage `cindy.mobile.self-hosted-relay.v2.<账号 key>`:没有这条 = 官方中转;
- *   有 = `{ mode: 'self-hosted', relayId, name, baseUrl, role, deviceId, ownerPublicKey }`。
- * - 中转设备凭证与本机签名密钥种子(§16)作为一个 JSON `{ credential, seed }` 存在安全存储
- *   `cindy.selfHostedRelay.credential.v2.<账号 key 的 SHA-256 前 32 位>`,`WHEN_UNLOCKED_THIS_DEVICE_ONLY`（CarPlay 构建由 secureStorage 限定为 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`）:
- *   不随备份迁到别的手机,也不进日志与诊断。
- * - v1(设备签名之前)的条目没有签名密钥,电脑不再接受这台手机发出的未签名消息:读到时按官方中转处理,
- *   并尽力删除,用户需要重新加入。
- *
- * 账号切换时(authOwnerGeneration 同步发布)先清空内存路由,再读新账号的设置;读完之前
- * device-link 不建连(selfHostedRelayRouting.waitForSelfHostedRelayRoute)。退出登录只清内存路由,
- * 本机设置留给同一账号下次登录:中转成员资格属于「这台手机 + 这个账号」,重新加入要主人再同意一次。
- */
 import { useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sha256 } from '@noble/hashes/sha256';
@@ -40,7 +24,6 @@ import {
 } from './selfHostedRelayRouting';
 
 const CONFIG_PREFIX = 'cindy.mobile.self-hosted-relay.v2.';
-// SecureStore 的 key 只允许 [A-Za-z0-9._-];账号 key 是 JSON,取哈希。
 const SECRETS_PREFIX = 'cindy.selfHostedRelay.credential.v2.';
 const LEGACY_CONFIG_PREFIX = 'cindy.mobile.self-hosted-relay.v1.';
 const LEGACY_CREDENTIAL_PREFIX = 'cindy.selfHostedRelay.credential.v1.';
@@ -53,20 +36,12 @@ interface StoredRelayConfig {
   relayId: string;
   name: string;
   baseUrl: string;
-  /** 手机只能作为成员加入;主人设备只在电脑上。 */
   role: 'member';
-  /** 加入时上报、证书里的设备 ID(= 官方登录的设备 ID),签名与退出中转时用。 */
   deviceId: string;
-  /** 加入链接里的主人公钥。 */
   ownerPublicKey: string;
-  /** 别人分享给本账号的中转(§5.5);`ownerName` 是分享者的名字。 */
   shared?: { ownerName: string | null };
 }
 
-/**
- * 安全存储里的一条:凭证与签名种子同存同删,不会只剩一半。
- * 只走 V2 的网络(别人分享来的中转)没有旧版凭证(空字符串),但一定带着已签发的 V2 证书。
- */
 interface StoredRelaySecrets {
   credential: string;
   seed: string;
@@ -125,7 +100,6 @@ function parseStoredSecrets(raw: string | null): StoredRelaySecrets | null {
     if (typeof value.credential !== 'string') return null;
     if (typeof value.seed !== 'string' || !SEED_PATTERN.test(value.seed)) return null;
     const agentNet = parseMobileAgentNetMembership(value.agentNet);
-    // 没有旧版凭证时只能靠已签发的 V2 证书连接。
     if (!value.credential && !agentNet?.certificate) return null;
     return { credential: value.credential, seed: value.seed, ...(agentNet ? { agentNet } : {}) };
   } catch {
@@ -133,10 +107,6 @@ function parseStoredSecrets(raw: string | null): StoredRelaySecrets | null {
   }
 }
 
-/**
- * v1(设备签名之前)的设置与凭证:没有签名密钥,用不了了(电脑会丢弃未签名的消息)。
- * 尽力删除;删不掉也只是留一条不再读取的旧数据。
- */
 async function discardLegacyRelay(accountKey: string): Promise<void> {
   try {
     if ((await AsyncStorage.getItem(LEGACY_CONFIG_PREFIX + accountKey)) === null) return;
@@ -149,7 +119,6 @@ async function discardLegacyRelay(accountKey: string): Promise<void> {
   }
 }
 
-/** 当前账号的设置;只在内存,与路由同步更新。退出中转时要用其中的 deviceId。 */
 let currentConfig: StoredRelayConfig | null = null;
 let loadedAccountKey = '';
 let loadSequence = 0;
@@ -167,7 +136,6 @@ function syncOwner(): void {
   if (owner.accountKey === loadedAccountKey) return;
   loadedAccountKey = owner.accountKey;
   const sequence = ++loadSequence;
-  // 上一个账号的中转不能被新账号沿用,哪怕只是读设置的这一小段时间。
   currentConfig = null;
   setActiveSelfHostedRelay(null);
   setSelfHostedRelayLoading(true);
@@ -179,7 +147,6 @@ function syncOwner(): void {
       config = parseStoredConfig(await AsyncStorage.getItem(configKey(owner.accountKey)));
       if (config) secrets = parseStoredSecrets(await getSecureItem(secretsKey(owner.accountKey)));
     } catch (error) {
-      // 读不到设置时按官方中转处理;读不到凭证时保留自建设置,由设置页提示重新加入或切回。
       mobileDebugLog('warn', 'device-link', 'self-hosted relay settings unavailable',
         error instanceof Error ? error.name : 'unknown');
     }
@@ -215,10 +182,6 @@ function assertOwnerCurrent(owner: MobileAuthOwnerGeneration): void {
   }
 }
 
-/**
- * 加入成功(且证书已核对)后保存并切换到这个中转。凭证只返回一次,先写安全存储再写设置;
- * 设置写失败时把安全存储恢复成原来的,避免设置与凭证、签名密钥对不上。
- */
 let relayMutationTail: Promise<void> = Promise.resolve();
 function mutateRelay<T>(owner: MobileAuthOwnerGeneration, run: () => Promise<T>): Promise<T> {
   const work = relayMutationTail.then(() => { assertOwnerCurrent(owner); return run(); });
@@ -233,9 +196,7 @@ async function saveSelfHostedRelayNow(input: {
   baseUrl: string;
   deviceId: string;
   ownerPublicKey: string;
-  /** 旧版凭证;只走 V2 的网络传空字符串,此时 `agentNet` 必须带着证书。 */
   credential: string;
-  /** 本机签名私钥种子(base64url),见 `createRelayJoinIdentity`。 */
   seed: string;
   agentNet?: MobileAgentNetMembership;
   shared?: { ownerName: string | null };
@@ -282,11 +243,9 @@ async function saveSelfHostedRelayNow(input: {
     await restore.catch(() => undefined);
     throw error;
   }
-  // 保存属于发起加入的账号;账号已经切走就不切换当前路由(切回该账号时会读到它)。
   if (!isMobileAuthOwnerCurrent(input.owner)) return;
   currentConfig = config;
   setActiveSelfHostedRelay(routeFromConfig(config, secrets));
-  // 从另一个自建中转换过来:顺手退出旧中转(尽力而为,失败只是在旧中转上留一条设备记录)。
   if (previousConfig && previousRoute?.credential && previousConfig.baseUrl !== baseUrl) {
     void leaveRelayBestEffort(previousConfig, previousRoute.credential);
   }
@@ -296,7 +255,6 @@ export function saveSelfHostedRelay(input: Parameters<typeof saveSelfHostedRelay
   return mutateRelay(input.owner, () => saveSelfHostedRelayNow(input));
 }
 
-/** Upgrade the already paired device; never replace another relay's credential. */
 export function completeSelfHostedAgentNetMembership(input: {
   owner: MobileAuthOwnerGeneration; relayId: string; seed: string;
   expectedTransportKey: string; expectedSigningKey: string; membership: MobileAgentNetMembership;
@@ -319,7 +277,6 @@ export function completeSelfHostedAgentNetMembership(input: {
   });
 }
 
-/** 切回官方中转:删掉设置与凭证,立即恢复官方路由;再尽力让中转删掉这台手机。 */
 export function clearSelfHostedRelay(): Promise<void> {
   const owner = getMobileAuthOwner();
   return mutateRelay(owner, () => clearSelfHostedRelayNow(owner));
@@ -328,7 +285,6 @@ async function clearSelfHostedRelayNow(owner: MobileAuthOwnerGeneration): Promis
   assertOwnerCurrent(owner);
   const leavingConfig = currentConfig;
   const leavingCredential = getActiveSelfHostedRelay()?.credential ?? null;
-  // 设置删不掉就不切:否则下次启动又回到这个中转,和用户看到的不一致。
   await AsyncStorage.removeItem(configKey(owner.accountKey));
   await deleteSecureItem(secretsKey(owner.accountKey)).catch((error: unknown) => {
     mobileDebugLog('warn', 'device-link', 'self-hosted relay credential cleanup failed',
@@ -341,7 +297,6 @@ async function clearSelfHostedRelayNow(owner: MobileAuthOwnerGeneration): Promis
   if (leavingConfig && leavingCredential) void leaveRelayBestEffort(leavingConfig, leavingCredential);
 }
 
-/** 成员可以让自己退出中转(DELETE /devices/<自己>);这里拿的是刚移除的凭证,不经 apiFetch。 */
 async function leaveRelayBestEffort(config: StoredRelayConfig, credential: string): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LEAVE_TIMEOUT_MS);
@@ -352,16 +307,11 @@ async function leaveRelayBestEffort(config: StoredRelayConfig, credential: strin
       signal: controller.signal,
     });
   } catch {
-    // 中转已停用或连不上:主人在电脑上仍能移除这台手机。
   } finally {
     clearTimeout(timer);
   }
 }
 
-/**
- * 加入流程用的 fetch:每个请求有自己的超时;调用方的取消信号照常生效
- * (共享流程据此区分「用户取消」与「连不上」)。
- */
 export function createRelayJoinFetch(timeoutMs: number): RelayFetch {
   return async (url, init) => {
     const controller = new AbortController();
@@ -383,12 +333,10 @@ export function createRelayJoinFetch(timeoutMs: number): RelayFetch {
   };
 }
 
-/** 界面用:当前账号的中转(null = 官方中转)。credential 为 null 表示本机凭证缺失。 */
 export function useSelfHostedRelay(): SelfHostedRelayRoute | null {
   return useSyncExternalStore(subscribeSelfHostedRelayRoute, getActiveSelfHostedRelay, getActiveSelfHostedRelay);
 }
 
-/** DeviceLinkProvider 用:路由代次变化时按账号切换同一条路径重建连接。 */
 export function useSelfHostedRelayRouteGeneration(): number {
   return useSyncExternalStore(
     subscribeSelfHostedRelayRoute,

@@ -1,9 +1,3 @@
-/**
- * 渠道默认跟随(channelDefaultRouteSync)在真 SQLite 上的读写:
- * 何时切、切完记录落什么、失败怎么回退、老任务怎么补记录。
- * 切换本身(register.ts 的路由选择)在这里是替身 —— 它的语义由伙伴模型对齐覆盖。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -22,8 +16,6 @@ const mocks = vi.hoisted(() => ({
   boundaryPending: vi.fn((): boolean => false),
 }));
 
-// 新任务经公共入口 openSession(模型准入)—— 准入本身由 sessionOpening 的测试覆盖, 这里
-// 只把准入前的路由原样透传给建行回调。
 vi.mock('../../../localDb/sessionOpening', () => ({
   openSession: vi.fn(
     async (
@@ -59,7 +51,6 @@ vi.mock('../../../maker-host/createDesktopProviderService', () => ({
 }));
 vi.mock('@cindy/model-providers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@cindy/model-providers')>()),
-  // 隐式来源一律落到 'xd' —— 足够验证「隐式 == 钉住的 xd」归一化。
   effectiveSourceIdForModel: vi.fn(() => 'xd'),
 }));
 vi.mock('../../defaultSessionSettings', () => ({
@@ -106,6 +97,7 @@ import type { ImDefaultRoute } from '../channelDefaultRoute';
 import type { ImOrchestratorConfig } from '../types';
 
 import * as control from '../../../maker-ipc/register';
+import { createDrizzleProxy } from '../../../localDb/client/drizzleProxy';
 import { getDesktopProviderService } from '../../../maker-host/createDesktopProviderService';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 
@@ -201,9 +193,6 @@ beforeEach(() => {
   const raw = new Database(':memory:');
   raw.exec(createTableSql());
   db = drizzle(raw);
-  // clearAllMocks 不清实现、也不清 mockResolvedValueOnce 队列: 默认实现必须每次
-  // 重设, 排队后未被消费的 Once(如「无候选行就不碰目录」的用例)会泄漏进下一个
-  // 用例 —— 逐个 mockReset 清干净再重设。
   mocks.fingerprint.mockReset().mockReturnValue('fp-new');
   mocks.rawDefault.mockReset().mockReturnValue(OLD);
   mocks.readPendingRoute.mockReset().mockReturnValue(undefined);
@@ -220,12 +209,6 @@ beforeEach(() => {
 });
 
 describe('syncUnderLock', () => {
-  /**
-   * 个人飞书 bot 的按群模型(2026-11-23): 生产入口 createImChannelDefaultRouteSync 的
-   * routeOverrideFor。群任务按这个群的设置算指纹与目标, 私聊任务仍按渠道设置。
-   * 缺口: 其余用例只有渠道级默认。最小失败输入: 同一渠道设置下, 群话题任务与私聊任务
-   * 各收到一条消息。tier: unit(真 SQLite)。
-   */
   it('群任务跟随这个群的固定模型, 私聊任务仍跟随渠道设置', async () => {
     const GROUP: ImDefaultRoute = { agentKind: 'codex', model: 'gpt-6.2-sol', providerId: null, effort: 'low' };
     await insertTask('group', OLD);
@@ -252,8 +235,6 @@ describe('syncUnderLock', () => {
     expect((await rowOf('dm')).model).toBe(NEW.model);
   });
 
-  // Unit, #14225: a changed channel default used to move the runtime before the
-  // send transaction saw the user's saved route. Exercise preview and locked delivery.
   it('leaves the next turn to the saved user route when the channel default changed', async () => {
     await insertTask('t1', OLD);
     const choice = JSON.stringify({ schema: 1, revision: 'r1', kind: 'route', selection: { type: 'route', id: 'user-route' }, options: {} });
@@ -264,7 +245,6 @@ describe('syncUnderLock', () => {
     expect(await rowOf('t1')).toMatchObject({ model: OLD.model, pendingModelChoice: choice });
   });
 
-  // Same route key as task creation: receiving a message must keep following the configured group model.
   it.each(['telegram', 'discord', 'wecom', 'dingtalk'] as const)('uses the saved %s lane when choosing a follow-up model', async (source) => {
     await insertTask('group', OLD, { source });
     await db.update(sessions).set({ imUserId: 'group-lane' }).where(eq(sessions.id, 'group'));
@@ -287,12 +267,6 @@ describe('syncUnderLock', () => {
     expect((await rowOf('group')).model).toBe(groupRoute.model);
   });
 
-  /**
-   * 绑定项目的群(2026-11-23 用户裁决): 群任务在项目目录里时跟随「项目与模型」里那一行, 还在
-   * 对话目录里的任务仍跟随渠道设置, 直到 `/new`。生产入口 createImChannelDefaultRouteSync 的
-   * laneProjectDefaultsFor。最小失败输入: 同一个群的两条任务, 一条在项目目录、一条在对话目录,
-   * 各收到一条消息。tier: unit(真 SQLite)。
-   */
   it('群任务在绑定项目目录里时跟随项目设置, 留在对话目录里的仍跟随渠道', async () => {
     const PROJECT: ImDefaultRoute = { agentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', effort: 'xhigh' };
     await insertTask('in-project', OLD);
@@ -324,7 +298,6 @@ describe('syncUnderLock', () => {
     expect((await rowOf('in-project')).model).toBe(PROJECT.model);
     expect(parseImDefaultRouteRecord((await rowOf('in-project')).imDefaultRoute)?.fp).toBe('fp-project');
     expect((await rowOf('in-dialogue')).model).toBe(NEW.model);
-    // 记录已是项目的指纹后, 下一条消息不再解析。
     resolveProject.mockClear();
     await follower.syncUnderLock('in-project');
     expect(resolveProject).not.toHaveBeenCalled();
@@ -366,7 +339,6 @@ describe('syncUnderLock', () => {
         })),
       },
     });
-    // 管理员把 Auto 从号池挪到 Cindy AI；任务已在下一条消息前跟着换到了 xd。
     mocks.listProviders.mockResolvedValue([
       view('xd', 'builtin', [auto]),
       view('org-pool', 'organization', ['pool-model']),
@@ -379,7 +351,6 @@ describe('syncUnderLock', () => {
     };
     const moved: ImDefaultRoute = { ...saved, providerId: 'xd' };
     await insertTask('t1', moved, { record: buildImDefaultRouteRecord('fp-old', saved) });
-    // 之后用户改了渠道默认的其它设置，解析出的目标仍是这个 Auto 的新位置。
     mocks.resolveDefaults.mockResolvedValue({
       ...moved,
       permissionMode: 'auto',
@@ -431,7 +402,6 @@ describe('syncUnderLock', () => {
   it('keeps the old fingerprint and remembers the pending target while the runtime is busy', async () => {
     await insertTask('t1', OLD);
     mocks.applyRoute.mockResolvedValue('staged');
-    // true = 跟随切换被暂缓, 调用方本次不得再走通用意图应用(PR #5155 review P1)。
     await expect(sync().syncUnderLock('t1')).resolves.toBe(true);
 
     const record = parseImDefaultRouteRecord((await rowOf('t1')).imDefaultRoute);
@@ -439,8 +409,6 @@ describe('syncUnderLock', () => {
   });
 
   it('keeps the task\'s own Fast setting when following the new default', async () => {
-    // 渠道默认不存 Fast —— 跟随切换只换路由, 任务单独开过的 Fast 不能被清掉
-    // (chatgpt-codex-connector P2, PR #5155)。
     await insertTask('t1', OLD, { fastMode: true });
     await sync().syncUnderLock('t1');
 
@@ -448,8 +416,6 @@ describe('syncUnderLock', () => {
   });
 
   it('still defers the generic apply when the staged claim write fails', async () => {
-    // 登记后声称的落库瞬时失败不能丢「暂缓」信号, 否则外层通用意图应用会把刚登记
-    // 的意图应用到仍在承载后台工作的会话上(PR #5155 review P1)。
     await insertTask('t1', OLD);
     mocks.readPendingRoute.mockReturnValueOnce(undefined).mockReturnValue(NEW);
     mocks.applyRoute.mockImplementation(async () => {
@@ -477,14 +443,12 @@ describe('syncUnderLock', () => {
       pendingFp: 'fp-new',
       pendingRev: 5,
     });
-    // 下一条消息: 不重新登记, 只尝试应用自己登记的意图(仍忙 → 继续等)。
     mocks.applyRoute.mockClear();
     await sync().syncUnderLock('t1');
     expect(mocks.applyRoute).toHaveBeenCalledTimes(1);
     expect(mocks.applyRoute).toHaveBeenCalledWith('t1', null, 'claude-code');
     expect(parseImDefaultRouteRecord((await rowOf('t1')).imDefaultRoute)?.pendingRoute).toEqual(rerouted);
 
-    // 再下一条: 空闲了, 意图应用成功 → 记录读回的路由与新指纹。
     mocks.applyRoute.mockImplementationOnce(async (id: string) => {
       await setRoute(id, rerouted);
       return 'applied';
@@ -498,8 +462,6 @@ describe('syncUnderLock', () => {
   });
 
   it('clears its stale claim but leaves the intent alone when the user re-picked the same route', async () => {
-    // 自动切换未生效时用户又明确挑了同值: 注册修订号变了, 这是用户的选择
-    // (greptile P1, PR #5155) —— 不登记不应用, 只清掉自己的过时声称。
     await insertTask('t1', OLD, {
       record: buildImDefaultRouteRecord('fp-old', OLD, { route: NEW, fp: 'fp-new', rev: 3 }),
     });
@@ -512,9 +474,6 @@ describe('syncUnderLock', () => {
   });
 
   it('withdraws its intent and restores the claim when the staged claim rewrite fails', async () => {
-    // 暂缓声称(pendingRev 补写)失败时不能留「无修订号声称 + 带修订号意图」—— 下一条
-    // 消息会把系统意图误判成用户选择, 走 manual 后被通用 apply 用更宽的忙判定应用掉
-    // (chatgpt-codex-connector P2, PR #5155)。撤回意图、恢复原声称, 下一条消息重试。
     await insertTask('t1', OLD);
     mocks.readPendingRoute.mockReturnValueOnce(undefined).mockReturnValue({ ...NEW, rev: 5 });
     mocks.applyRoute.mockResolvedValue('staged');
@@ -525,7 +484,6 @@ describe('syncUnderLock', () => {
         if (prop === 'update') {
           return (...args: unknown[]) => {
             updates += 1;
-            // 第 1 次 = 预写声称(成功); 第 2 次 = 补 pendingRev 的声称(故障); 第 3 次 = 恢复。
             if (updates === 2) throw new Error('database is locked');
             return (target.update as unknown as (...a: unknown[]) => unknown)(...args);
           };
@@ -554,8 +512,6 @@ describe('syncUnderLock', () => {
   });
 
   it('defers the generic apply when the catalog is unreadable and a system claim is live', async () => {
-    // 上一条消息已把默认切换登记为 staged; 下一条消息目录暂不可读时不能丢「暂缓」
-    // 信号 —— 通用 apply 的忙判定只看 isTurnRunning(PR #5155 review P2)。
     await insertTask('t1', OLD, {
       record: buildImDefaultRouteRecord('fp-old', OLD, { route: NEW, fp: 'fp-new', rev: 5 }),
     });
@@ -571,7 +527,6 @@ describe('syncUnderLock', () => {
     await insertTask('t1', OLD, {
       record: buildImDefaultRouteRecord('fp-old', OLD, { route: NEW, fp: 'fp-new', rev: 5 }),
     });
-    // 用户重挑的同值意图(修订号不同)—— 不挡通用应用。
     mocks.readPendingRoute.mockReturnValue({ ...NEW, rev: 6 });
     mocks.listProviders.mockResolvedValueOnce(null);
 
@@ -587,7 +542,6 @@ describe('syncUnderLock', () => {
   });
 
   it('never touches a task carrying the manual override marker', async () => {
-    // 同值重选落地时立的墓碑: 不再跟随, 也不必解析新默认(greptile P1 补充, PR #5155)。
     const tombstone = buildImManualRouteOverrideRecord(OLD);
     await insertTask('t1', OLD, { record: tombstone });
     await sync().syncUnderLock('t1');
@@ -630,7 +584,6 @@ describe('syncUnderLock', () => {
   });
 
   it('does not re-adopt a manual pick that happens to equal the new default', async () => {
-    // 记录的路由是 OLD, 任务当前跑 NEW(用户单独挑的, 恰好与新默认一致): 不能洗成跟随。
     await insertTask('t1', NEW);
     await sync().syncUnderLock('t1');
 
@@ -709,15 +662,12 @@ describe('backfillLegacyImDefaultRoutes', () => {
   });
 
   it('matches by the saved raw default when the old default fell back to another route', async () => {
-    // 旧默认的来源断开/模型下架后解析会回落到别的路由, 拿回落值匹配历史任务永远
-    // 匹配不到, 它们会永久失去跟随资格(chatgpt-codex-connector P2, PR #5155)。
     mocks.fingerprint.mockReturnValue('fp-old');
     mocks.rawDefault.mockReturnValue({ ...OLD, providerId: 'openai', effort: 'xhigh' });
     mocks.resolveDefaults.mockResolvedValue({ ...NEW, permissionMode: 'auto', fastMode: false, fingerprint: 'fp-old' });
     await insertTask('legacy-broken-default', { ...OLD, providerId: 'openai' }, { record: null });
     await insertTask('legacy-on-fallback', NEW, { record: null });
     await insertTask('legacy-off-raw', { ...OLD, providerId: 'other' }, { record: null });
-    // 只改过 effort 的历史任务也是「单独改过」, 不能被认领(PR #5155 review P1)。
     await insertTask('legacy-effort-only', { ...OLD, providerId: 'openai', effort: 'low' }, { record: null });
 
     await expect(backfillLegacyImDefaultRoutes('feishu', CONFIG)).resolves.toBe(2);
@@ -733,7 +683,6 @@ describe('backfillLegacyImDefaultRoutes', () => {
   });
 
   it('matches by the saved raw default when the old default cannot be resolved at all', async () => {
-    // 旧默认坏到解析不出来(如全部模型被停用): 不能把保存也堵死, 按原始默认认领。
     mocks.fingerprint.mockReturnValue('fp-old');
     mocks.resolveDefaults.mockRejectedValue(new Error('im default session has no enabled chat model'));
     await insertTask('legacy-default', OLD, { record: null });
@@ -747,9 +696,6 @@ describe('backfillLegacyImDefaultRoutes', () => {
   });
 
   it('leaves explicitly pinned historical landings alone even when the source later died', async () => {
-    // 隐式默认(null)建任务时可能被系统钉成当时的有效来源 A, 也可能本来就是用户
-    // 手动钉的 —— 断开的来源证明不了出身, 无法区分时保守不认领, 不拿脏数据误切
-    // 用户单独改过的任务(PR #5155 review P2 后续裁决)。
     mocks.fingerprint.mockReturnValue('fp-old');
     mocks.rawDefault.mockReturnValue(OLD);
     mocks.resolveDefaults.mockResolvedValue({ ...OLD, permissionMode: 'auto', fastMode: false, fingerprint: 'fp-old' });
@@ -763,14 +709,11 @@ describe('backfillLegacyImDefaultRoutes', () => {
   });
 
   it('reads and writes through the client captured at entry (owner boundary)', async () => {
-    // 回填跨多个 await, 期间登出/换号会让全局 getDbClient 指向新 owner —— 必须全程
-    // 复用进入时捕获的客户端, 不能在 await 间隙重读全局(PR #5155 review P1)。
     mocks.resolveDefaults.mockResolvedValue({ ...OLD, permissionMode: 'auto', fastMode: false, fingerprint: 'fp-old' });
     mocks.fingerprint.mockReturnValue('fp-old');
     await insertTask('legacy-default', OLD, { record: null });
     const realDb = db;
     const captured = { drizzle: realDb } as never;
-    // 全局客户端在回填中途被换/销毁(owner 切换)。
     db = { select: () => { throw new Error('owner switched') }, update: () => { throw new Error('owner switched') } } as never;
 
     await expect(backfillLegacyImDefaultRoutes('feishu', CONFIG, captured)).resolves.toBe(1);
@@ -780,8 +723,6 @@ describe('backfillLegacyImDefaultRoutes', () => {
   });
 
   it('claims revivable archived tasks that still run the old default', async () => {
-    // 归档/软删的可复活任务: findActiveSession 会原地复活且不补记录, 保存前不认领
-    // 就永久错过(PR #5155 review P2)。
     mocks.resolveDefaults.mockResolvedValue({ ...OLD, permissionMode: 'auto', fastMode: false, fingerprint: 'fp-old' });
     mocks.fingerprint.mockReturnValue('fp-old');
     await insertTask('legacy-archived', OLD, { record: null, status: 'archived' });
@@ -794,8 +735,6 @@ describe('backfillLegacyImDefaultRoutes', () => {
   });
 
   it('fails instead of reporting done when the provider catalog is unavailable', async () => {
-    // 返回 0 会被调用方当成「补完了」照常提交新默认, 还停在旧默认上的老任务之后只
-    // 能按新默认匹配, 永久失去跟随资格 —— 必须抛错让本次保存失败重试(PR #5155 P2)。
     await insertTask('legacy-default', OLD, { record: null });
     mocks.listProviders.mockResolvedValueOnce(null);
 
@@ -813,8 +752,6 @@ describe('backfillLegacyImDefaultRoutes', () => {
 
 describe('backfillLegacyImDefaultRoutesAtStartup', () => {
   it('claims legacy rows for every configured channel at startup', async () => {
-    // 回填只由设置保存/重置触发的话, 从未动过设置的升级老任务永远拿不到记录 ——
-    // 后续版本改内置默认后会永久固定在旧默认(PR #5155 review P2)。
     mocks.fingerprint.mockReturnValue('fp-old');
     await insertTask('legacy-feishu', OLD, { record: null });
     await insertTask('legacy-telegram', OLD, { record: null, source: 'telegram' });
@@ -839,12 +776,9 @@ describe('backfillLegacyImDefaultRoutesAtStartup', () => {
   });
 
   it('keeps sweeping the remaining channels when one startup backfill fails', async () => {
-    // 启动补齐 best-effort: 单个渠道失败只告警不抛错(下次启动重试), 不能把其余
-    // 渠道也带掉, 更不能挡连接启动(PR #5155 review P2)。
     mocks.fingerprint.mockReturnValue('fp-old');
     await insertTask('legacy-feishu', OLD, { record: null });
     await insertTask('legacy-telegram', OLD, { record: null, source: 'telegram' });
-    // 第一个渠道拿不到供应商目录 → 该渠道报错; 不影响第二个渠道。
     mocks.listProviders.mockResolvedValueOnce(null);
 
     await expect(
@@ -877,12 +811,9 @@ describe('markImSessionManualRouteOverride', () => {
   });
 
   it('reads and writes through the client captured at entry (owner boundary)', async () => {
-    // 墓碑读写跨 await, 期间登出/切号会让全局 getDbClient 指向新 owner —— 必须全程
-    // 复用进入时捕获的客户端, 不能在 await 间隙重读全局(PR #5155 review P1)。
     await insertTask('t1', OLD);
     const realDb = db;
     const write = markImSessionManualRouteOverride('t1');
-    // 全局客户端在中途被换成别的 owner(必炸)。
     db = {
       select: () => { throw new Error('owner switched'); },
       update: () => { throw new Error('owner switched'); },
@@ -894,9 +825,6 @@ describe('markImSessionManualRouteOverride', () => {
   });
 
   it('refuses to write the marker when the owner scope changed mid-flight', async () => {
-    // owner 换了还写 = 把 A 的墓碑写进 B 的同 ID 任务; 不写又假装成功 = A 的手动
-    // 选择没有墓碑、会被渠道默认覆盖 —— 写入前复核 owner scope, 变了就抛错让上层
-    // 按选择失败重试(PR #5155 review P1)。
     await insertTask('t1', OLD);
     mocks.ownerScopeKey.mockReturnValueOnce('owner-1').mockReturnValueOnce('owner-2');
 
@@ -972,7 +900,6 @@ describe('createSession', () => {
       route: NEW,
     });
 
-    // 冲突(复活)分支不碰路由与记录 —— 残留行保留自己的设置。
     await db.update(sessions).set({ status: 'archived', imDefaultRoute: 'kept' }).where(eq(sessions.id, created.id));
     await repo.createSession('cli_bot', 'ou_user');
     expect((await rowOf(created.id)).imDefaultRoute).toBe('kept');
@@ -1011,8 +938,6 @@ describe('official bot follows defaults without an extra control', () => {
     expect((await rowOf('official')).model).toBe(OLD.model);
   });
 
-  // 回归：默认模型为空时任务由自动选模建出，创建记录的指纹多包一层；旧判断只认
-  // `["hook",` 前缀，这类任务被当成「不归官方跟随」，用户之后选了默认模型也不会切。
   it('follows a task created by automatic model selection once a default is chosen', async () => {
     const { writeHookDefaultRouteRecord } = await import('../../../hook-control/defaultRouteFollow');
     const { resolvedImDefaultFingerprint } = await import('../../../../shared/imAutomaticModel');
@@ -1054,8 +979,6 @@ describe('official bot follows defaults without an extra control', () => {
     expect((await rowOf('official')).agentDeviceId).toBe('share:other');
   });
 
-  // 回归：IM/官方 hook 任务切到插件引擎(acp)后，默认路由跟随需传递 currentProviderId、支持切入/切出 acp，
-  // 且手动切到 acp 立墓碑后不再被默认覆盖。最小失败输入：acp 任务与内置默认互切。
   it('follows channel default to and from a plugin engine and respects manual acp override', async () => {
     const { writeHookDefaultRouteRecord } = await import('../../../hook-control/defaultRouteFollow');
     const ACP_ROUTE: ImDefaultRoute = {
@@ -1078,7 +1001,6 @@ describe('official bot follows defaults without an extra control', () => {
     expect((await rowOf('official-acp')).agentKind).toBe('acp');
     expect((await rowOf('official-acp')).providerId).toBe(ACP_ROUTE.providerId);
 
-    // 切回内置默认时，把当前的 acp providerId 传给 applyRoute
     mocks.fingerprint.mockReturnValue('["hook","fp-back-cc"]');
     mocks.resolveDefaults.mockResolvedValue({ ...NEW, fingerprint: '["hook","fp-back-cc"]' });
     await (await officialFollower()).syncUnderLock('official-acp');
@@ -1110,8 +1032,6 @@ describe('official bot follows defaults without an extra control', () => {
     expect(parseImDefaultRouteRecord((await rowOf('official')).imDefaultRoute)?.pendingRev).toBe(7);
   });
 
-  // 2026-11-27: 插件引擎跟随切换必须把当前插件 providerId 传给 applySessionRouteUnderSendLock，
-  // 以便跨插件引擎(同样 agentKind='acp'、不同 providerId)正确识别为跨引擎切换。
   it('passes current providerId when following away from a plugin engine session', async () => {
     const oldAcp = {
       agentKind: 'acp' as const,
@@ -1139,4 +1059,100 @@ describe('official bot follows defaults without an extra control', () => {
       oldAcp.providerId,
     );
   });
+});
+
+it('awaits an asynchronous drizzle proxy run() and propagates its rejection', async () => {
+  const task = {
+    id: 'telegram-async', source: 'telegram', status: 'active', remoteHostId: null, orcaRole: null,
+    agentKind: 'cc', model: OLD.model, providerId: OLD.providerId, agentDeviceId: null,
+    effort: OLD.effort, imDefaultRoute: null, feishuBotAppId: null, imBotContextId: 'bot',
+  };
+  let wrote = false;
+  let rejectRun: (err: Error) => void = () => {};
+  let started: () => void = () => {};
+  const runStarted = new Promise<void>(resolve => { started = resolve; });
+  const runGate = new Promise<void>((_resolve, reject) => { rejectRun = reject; });
+  const dbClient = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => Promise.resolve([task]) }) }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            run: () => {
+              wrote = true;
+              started();
+              return runGate;
+            },
+          }),
+        }),
+      }),
+    },
+  } as never;
+
+  const pending = backfillLegacyImDefaultRoutes('telegram', CONFIG, dbClient);
+  const assertion = expect(pending).rejects.toThrow('proxy update failed');
+  await runStarted;
+  rejectRun(new Error('proxy update failed'));
+  await assertion;
+  expect(wrote).toBe(true);
+});
+
+it('a worker UPDATE that is still queued when the guard is revoked never reaches SQLite', async () => {
+  const raw = new Database(':memory:');
+  raw.exec(createTableSql());
+  const localDb = drizzle(raw);
+  await localDb.insert(sessions).values({
+    id: 'telegram-queued', title: 'telegram-queued', status: 'active', agentKind: 'cc',
+    model: OLD.model, providerId: OLD.providerId, agentDeviceId: null, effort: OLD.effort,
+    fastMode: false, permissionMode: 'auto', workingDir: '/tmp/im', source: 'telegram',
+    imBotContextId: 'bot', imUserId: 'user', imDefaultRoute: null, createdAt: 1, updatedAt: 1,
+  } as typeof sessions.$inferInsert);
+
+  type Send = <R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void) => Promise<R>;
+  const queued: Array<() => void> = [];
+  const send = ((op: string, args: any, _transfer?: unknown, preSend?: () => void) => {
+    const { sql, params = [] } = args as { sql: string; params?: unknown[] };
+    if (op === 'run' && /^\s*update/i.test(sql)) {
+      return new Promise<unknown>((resolve, reject) => {
+        queued.push(() => {
+          try {
+            preSend?.();
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          try {
+            resolve(raw.prepare(sql).run(...params));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    }
+    const statement = raw.prepare(sql);
+    if (op === 'rawAll') return Promise.resolve(statement.raw().all(...params));
+    if (op === 'rawGet') return Promise.resolve(statement.raw().get(...params));
+    return Promise.resolve(statement.run(...params));
+  }) as Send;
+  const client = {
+    drizzle: createDrizzleProxy({ send }),
+    drizzleWithPreSend: (preSend: () => void) =>
+      createDrizzleProxy({ send: <R = unknown>(op: string, args?: unknown, transferList?: unknown[]) =>
+        send<R>(op, args, transferList, preSend) }),
+  } as never;
+
+  let revoked = false;
+  const pending = backfillLegacyImDefaultRoutes('telegram', CONFIG, client, {
+    assertWrite: () => { if (revoked) throw new Error('profile handed to the desktop'); },
+  });
+  for (let i = 0; i < 2_000 && queued.length === 0; i += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  expect(queued).toHaveLength(1);
+  revoked = true;
+  queued[0]();
+  await expect(pending).rejects.toThrow('profile handed to the desktop');
+  const [row] = await localDb.select().from(sessions).where(eq(sessions.id, 'telegram-queued'));
+  expect(row!.imDefaultRoute).toBeNull();
+  raw.close();
 });

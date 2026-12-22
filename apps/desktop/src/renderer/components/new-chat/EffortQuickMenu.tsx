@@ -1,23 +1,41 @@
-import { useEffect, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import { ChevronRight } from 'lucide-react';
+import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import { useTranslation } from 'react-i18next';
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 
 import { EffortSlider } from '@/components/ui/effort-slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
 import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
 import { effortTierColor } from '@/themes/effortTierColors';
 
 import { SpeedIcon } from './SpeedIcon';
+import {
+  useEffortScrubGesture,
+  useEffortScrubPos,
+  type EffortScrubOutcome,
+  type EffortScrubPosChannel,
+  type EffortWriteResult,
+} from './useEffortScrubGesture';
 
 type SpeedValue = boolean | 'ultrafast';
 type SpeedKey = 'standard' | 'fast' | 'ultrafast';
-type WriteResult = void | boolean | Promise<void | boolean>;
+type WriteResult = EffortWriteResult;
 
 export interface EffortQuickMenuSpeed {
   value: SpeedValue;
-  /** 该 (模型, 引擎) 支持超快时给三档,否则只有 标准 / 快速。 */
   ultrafast: boolean;
   onChange: (value: SpeedValue) => WriteResult;
 }
@@ -25,44 +43,46 @@ export interface EffortQuickMenuSpeed {
 const speedKeyOf = (value: SpeedValue): SpeedKey =>
   value === 'ultrafast' ? 'ultrafast' : value ? 'fast' : 'standard';
 
-/**
- * EffortQuickMenu —— **推理强度拉杆 + 速度档**的小浮层内容。
- *
- * 两个入口共用这一份:输入框模型胶囊右侧的强度按钮,和模型面板里每一行行尾的强度标。
- * 它只是配置的另一种入口:档位、当前值与写入全部由调用方给,这里不判定能力。
- * 拖动时右上角的档名跟手变化;写入在途时先显示目标值,写入被拒再落回原值。
- */
 export function EffortQuickMenu({
   efforts,
   effort,
   recommended = null,
   recommendedLabel,
+  unselectedLabel = null,
+  canCommitCurrent,
   labelOf,
   onEffortChange,
   speed,
   hint = null,
+  resetAction = null,
+  action = null,
   disabled = false,
+  externalDragPos = null,
+  externalDragChannel = null,
   className,
 }: {
-  /** 该 (模型, 引擎) 支持的档位,低 → 高;不足两档时不画拉杆。 */
   efforts: readonly Effort[];
   effort: Effort | null;
   recommended?: Effort | null;
-  /** 覆盖推荐档位后缀文案（例如自定义智能路由展示「路由默认」）。 */
   recommendedLabel?: string;
+  unselectedLabel?: string | null;
+  canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => WriteResult;
-  /** null = 不支持调速,整行不画。 */
   speed: EffortQuickMenuSpeed | null;
-  /** 可选底部轻量说明（例如自定义智能路由提示「只对当前任务生效，路由默认不变」）。 */
   hint?: string | null;
+  resetAction?: { label: string; onClick: () => void } | null;
+  action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
-  /** 外层尺寸类;缺省是小浮层自己的固定宽度。 */
+  externalDragPos?: number | null;
+  externalDragChannel?: EffortScrubPosChannel | null;
   className?: string;
 }) {
   const { t } = useTranslation();
+  const orderedEfforts = useMemo(() => orderEffortsForDisplay(efforts), [efforts]);
+  const channelDragPos = useEffortScrubPos(externalDragChannel);
+  const resolvedExternalDragPos = externalDragPos ?? channelDragPos;
   const [preview, setPreview] = useState<Effort | null>(null);
-  // 写入在途的目标值:以「发起时的已保存值」为凭据,已保存值一变(写成了或被别处改了)就让位。
   const [pendingEffort, setPendingEffort] = useState<{ base: Effort | null; next: Effort } | null>(null);
   const [pendingSpeed, setPendingSpeed] = useState<{ base: SpeedValue; next: SpeedValue } | null>(null);
   useEffect(() => {
@@ -75,8 +95,12 @@ export function EffortQuickMenu({
 
   const shownEffort = pendingEffort && pendingEffort.base === effort ? pendingEffort.next : effort;
   const shownSpeed = pendingSpeed && pendingSpeed.base === speedValue ? pendingSpeed.next : speedValue;
-  const showSlider = efforts.length > 1 && !!shownEffort;
-  const labelEffort = preview ?? shownEffort;
+  const showSlider = orderedEfforts.length > 1 && (shownEffort !== null || !!unselectedLabel);
+  const externalPreview =
+    !disabled && resolvedExternalDragPos !== null && orderedEfforts.length > 0
+      ? orderedEfforts[Math.min(orderedEfforts.length - 1, Math.max(0, Math.round(resolvedExternalDragPos)))] ?? null
+      : null;
+  const labelEffort = preview ?? externalPreview ?? shownEffort;
 
   const settle = <T,>(result: WriteResult, pending: T, clear: (match: (current: T | null) => T | null) => void) => {
     const drop = () => clear((current) => (current === pending ? null : current));
@@ -101,12 +125,12 @@ export function EffortQuickMenu({
     <div data-effort-quick-menu className={cn('flex max-w-full flex-col', className ?? 'w-[244px]')}>
       {showSlider && (
         <div>
-          <div className="flex items-center justify-between gap-3 text-12 leading-[1.333]">
-            <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
-            {labelEffort && (
+          <TrackbarRow
+            label={<span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>}
+            value={labelEffort ? (
               <span
                 data-effort-quick-value={labelEffort}
-                className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-primary)]"
+                className="flex min-w-0 items-center justify-end gap-1.5 font-medium text-[var(--text-primary)]"
               >
                 <span
                   aria-hidden
@@ -120,24 +144,59 @@ export function EffortQuickMenu({
                   </span>
                 )}
               </span>
-            )}
-          </div>
-          <EffortSlider
-            className="mt-0.5 pb-3"
-            stops={efforts}
-            value={shownEffort}
-            recommended={recommended}
-            labelOf={labelOf}
-            showBubble={false}
-            endLabels="always"
-            onPreviewChange={setPreview}
-            onChange={(next) => {
-              const pending = { base: effort, next };
-              setPendingEffort(pending);
-              settle(onEffortChange(next), pending, setPendingEffort);
-            }}
-            disabled={disabled}
-          />
+            ) : unselectedLabel ? (
+              <span
+                data-effort-quick-value="custom"
+                className="flex min-w-0 items-center justify-end gap-1.5 font-medium text-[var(--text-secondary)]"
+              >
+                <span
+                  aria-hidden
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--text-tertiary)]"
+                />
+                <span className="truncate">{unselectedLabel}</span>
+              </span>
+            ) : null}
+          >
+            <EffortSlider
+              className="mt-0.5 pb-3"
+              stops={orderedEfforts}
+              value={shownEffort}
+              recommended={recommended}
+              unselectedLabel={unselectedLabel}
+              canCommitCurrent={canCommitCurrent}
+              labelOf={labelOf}
+              showBubble={false}
+              endLabels="always"
+              externalDragPos={resolvedExternalDragPos}
+              onPreviewChange={setPreview}
+              onChange={(next) => {
+                const pending = { base: effort, next };
+                if (next !== shownEffort) setPendingEffort(pending);
+                settle(onEffortChange(next), pending, setPendingEffort);
+              }}
+              disabled={disabled}
+            />
+          </TrackbarRow>
+          {resetAction && (
+            <div className="mt-1 flex items-center justify-end">
+              <button
+                type="button"
+                data-effort-quick-reset
+                disabled={disabled}
+                onClick={() => {
+                  setPendingEffort(null);
+                  resetAction.onClick();
+                }}
+                className={cn(
+                  'inline-flex items-center rounded text-11 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
+                  'disabled:cursor-not-allowed disabled:opacity-50',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+                )}
+              >
+                {resetAction.label}
+              </button>
+            </div>
+          )}
         </div>
       )}
       {speed && (
@@ -167,48 +226,73 @@ export function EffortQuickMenu({
           />
         </div>
       )}
-      {hint && (
-        <p
-          data-effort-quick-hint
+      {(hint || action) && (
+        <div
           className={cn(
-            'text-11 leading-[1.4] text-[var(--text-tertiary)]',
+            'flex items-center justify-between gap-2 text-11 leading-[1.4]',
             (showSlider || speed) && 'mt-2 border-t border-[var(--model-dropdown-border)] pt-2',
           )}
         >
-          {hint}
-        </p>
+          {hint && (
+            <span data-effort-quick-hint className="min-w-0 truncate text-[var(--text-tertiary)]">
+              {hint}
+            </span>
+          )}
+          {action && (
+            <button
+              type="button"
+              data-effort-quick-action
+              onClick={action.onClick}
+              className={cn(
+                'inline-flex shrink-0 items-center gap-0.5 rounded font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+                !hint && 'w-full shrink justify-between text-left',
+              )}
+            >
+              <span className="min-w-0">{action.label}</span>
+              <ChevronRight size={12} aria-hidden className="shrink-0 opacity-70" />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-/** 浮层卡片的材质:与模型配置浮层同一套(12px 容器、菜单阴影、共享菜单面板底色)。 */
 export const EFFORT_QUICK_MENU_SURFACE_CLASS = cn(
   'w-auto rounded-xl border p-3 shadow-[shadow:var(--shadow-menu)]',
   'border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
 );
 
-/**
- * 行尾强度标点开的小浮层:锚在那枚标上,portal 到 body(Radix popper,模型面板的外层收起判定
- * 认它是自己人)。Esc / 点外面只收它;再点一次那枚标也是收起,由那次点击自己切换。
- */
 export function EffortQuickMenuPopover({
   anchor,
   label,
   className,
+  scrubbing = false,
+  scrubbingRef,
   onClose,
   children,
 }: {
   anchor: HTMLElement;
-  /** 读屏用的浮层名(模型名 + 选项)。 */
   label: string;
-  /** 调用方所在浮层层级的 z-index 类(在模态里要压过它)。 */
   className?: string | undefined;
+  scrubbing?: boolean;
+  scrubbingRef?: RefObject<boolean>;
   onClose: () => void;
   children: ReactNode;
 }) {
+  const liveScrubbingRef = useRef(scrubbing);
+  liveScrubbingRef.current = scrubbing;
+  const isScrubbingNow = () => Boolean(scrubbingRef?.current || liveScrubbingRef.current);
+
   return (
-    <Popover open onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Popover
+      modal={false}
+      open
+      onOpenChange={(next) => {
+        if (!next && !isScrubbingNow()) onClose();
+      }}
+    >
       <PopoverAnchor virtualRef={{ current: anchor }} />
       <PopoverContent
         side="bottom"
@@ -218,7 +302,14 @@ export function EffortQuickMenuPopover({
         data-row-quick-menu
         aria-label={label}
         className={cn(EFFORT_QUICK_MENU_SURFACE_CLASS, className)}
+        onOpenAutoFocus={(event) => {
+          if (isScrubbingNow()) event.preventDefault();
+        }}
         onInteractOutside={(event) => {
+          if (isScrubbingNow()) {
+            event.preventDefault();
+            return;
+          }
           const node = event.target;
           if (node instanceof Node && anchor.contains(node)) event.preventDefault();
         }}
@@ -233,23 +324,74 @@ export function EffortQuickMenuPopover({
   );
 }
 
-/**
- * 模型行行尾的「引擎 · 强度 · 速度」标的可点形态:内置模型行与插件引擎的行共用。
- * 几何与纯文字版一致(-mx 抵掉内距),可点与不可点的行尾标对齐在同一条线上。
- */
+const EMPTY_EFFORTS: readonly Effort[] = [];
+const noopEffortChange = () => {};
+
+export interface RowEffortScrubConfig {
+  efforts: readonly Effort[];
+  effort: Effort | null;
+  recommended?: Effort | null;
+  canCommitCurrent?: boolean;
+  onEffortChange: (effort: Effort) => WriteResult;
+  onScrubStart: (element: HTMLElement, initialPos: number) => void;
+  onScrubMove: (pos: number) => void;
+  onScrubEnd: (outcome: EffortScrubOutcome) => void;
+}
+
+export interface RowQuickConfigRenderState {
+  displayEffort: Effort | null;
+  isScrubbing: boolean;
+}
+
 export function RowQuickConfigButton({
   open,
+  effortScrub,
   className,
   children,
+  disabled,
+  onClick,
+  onPointerDown,
   ...props
-}: { open: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: {
+  open: boolean;
+  effortScrub?: RowEffortScrubConfig | null;
+  children: ReactNode | ((state: RowQuickConfigRenderState) => ReactNode);
+} & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'>) {
+  const scrubEnabled = Boolean(effortScrub && effortScrub.efforts.length >= 2 && !disabled);
+  const {
+    isScrubbing,
+    displayEffort,
+    handlePointerDown,
+    consumeSuppressedClick,
+  } = useEffortScrubGesture({
+    efforts: effortScrub?.efforts ?? EMPTY_EFFORTS,
+    effort: effortScrub?.effort ?? null,
+    recommended: effortScrub?.recommended ?? null,
+    canCommitCurrent: effortScrub?.canCommitCurrent ?? false,
+    disabled: !scrubEnabled,
+    onEffortChange: effortScrub?.onEffortChange ?? noopEffortChange,
+    onScrubStart: effortScrub?.onScrubStart,
+    onScrubMove: effortScrub?.onScrubMove,
+    onScrubEnd: effortScrub?.onScrubEnd,
+  });
+
   return (
     <button
       type="button"
       aria-haspopup="dialog"
       aria-expanded={open}
+      disabled={disabled}
       data-row-quick-config
+      data-scrubbing={isScrubbing ? 'true' : undefined}
       {...props}
+      onPointerDown={(event) => {
+        onPointerDown?.(event);
+        if (scrubEnabled) handlePointerDown(event);
+      }}
+      onClick={(event) => {
+        if (consumeSuppressedClick(event)) return;
+        onClick?.(event);
+      }}
       onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
       className={cn(
@@ -259,7 +401,9 @@ export function RowQuickConfigButton({
         'hover:!bg-[var(--row-quick-config-hover)] hover:!text-[var(--text-primary)]',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
         'disabled:cursor-not-allowed',
-        open && '!bg-[var(--row-quick-config-hover)] !text-[var(--text-primary)]',
+        scrubEnabled && 'touch-pan-y select-none',
+        isScrubbing && 'touch-none cursor-ew-resize',
+        (open || isScrubbing) && '!bg-[var(--row-quick-config-hover)] !text-[var(--text-primary)]',
         className,
       )}
       style={{
@@ -267,7 +411,7 @@ export function RowQuickConfigButton({
         '--row-quick-config-hover': 'color-mix(in srgb, var(--text-primary) 12%, transparent)',
       } as CSSProperties}
     >
-      {children}
+      {typeof children === 'function' ? children({ displayEffort, isScrubbing }) : children}
     </button>
   );
 }
