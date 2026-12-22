@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-19T21:42:59.000Z",
+  "updatedAt": "2026-12-21T21:00:00.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -187,6 +187,44 @@
           "contextWindow": 272000
         }
       }
+    },
+    {
+      "id": "anthropic/claude-opus-5-6",
+      "name": "Opus 5.6",
+      "status": "active",
+      "sortOrder": -2,
+      "routes": [
+        {
+          "providerId": "anthropic",
+          "modelId": "claude-opus-5-6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "anthropic/claude-opus-5-6"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-6",
+      "name": "Sonnet 5.6",
+      "status": "active",
+      "sortOrder": 6,
+      "routes": [
+        {
+          "providerId": "anthropic",
+          "modelId": "claude-sonnet-5-6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "anthropic/claude-sonnet-5-6"
     },
     {
       "id": "anthropic/claude-opus-5-5",
@@ -16374,6 +16412,155 @@
                 "verifiedAt": "2026-09-23"
               },
               "minInputTokens": 272001
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5-6",
+      "aliases": [
+        "claude-opus-5-6"
+      ],
+      "defaults": {
+        "name": "Opus 5.6",
+        "description": "Claude Opus 5.6 for long-running agentic coding and knowledge work",
+        "group": "anthropic",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://platform.claude.com/docs/en/models/overview"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 4,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.2,
+              "cacheWritePerMtok": 5,
+              "cacheWrite1hPerMtok": 8,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-21"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "fast",
+              "inputPerMtok": 8,
+              "outputPerMtok": 40,
+              "cacheReadPerMtok": 0.4,
+              "cacheWritePerMtok": 10,
+              "cacheWrite1hPerMtok": 16,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-21"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-21"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-6",
+      "aliases": [
+        "claude-sonnet-5-6"
+      ],
+      "defaults": {
+        "name": "Sonnet 5.6",
+        "description": "Claude Sonnet 5.6 combining speed and intelligence for everyday coding and workflows",
+        "group": "anthropic",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://platform.claude.com/docs/en/models/overview"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "cacheReadPerMtok": 0.1,
+              "cacheWritePerMtok": 2.5,
+              "cacheWrite1hPerMtok": 4,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-21"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 1,
+              "outputPerMtok": 5,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+                "verifiedAt": "2026-12-21"
+              }
             }
           ]
         }
