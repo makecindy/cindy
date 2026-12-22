@@ -7,6 +7,7 @@ import type { AgentEvent, AgentSessionHandle, StartSessionOptions } from '@cindy
 import {
   REMOTE_AGENT_CHANNEL,
   parseRemoteAgentCaps,
+  providerShareGuestPeer,
   type RemoteAgentEngineKind,
   type RemoteAgentRequest,
 } from '@cindy/device-link';
@@ -966,5 +967,160 @@ describe('remote-agent personalFileCache roundtrip', () => {
       },
     })).rejects.toThrow('REMOTE_AGENT_INVALID');
     expect(REMOTE_AGENT_CHANNEL).toBe('maker:remote-agent:v1');
+  });
+
+  it('evicts cached guest files during direct-forget cleanup without touching other guests or stale epochs', async () => {
+    const ownerDevice = 'owner-mac';
+    const guestA = providerShareGuestPeer('s1', 'm1', 'guest-a');
+    const guestB = providerShareGuestPeer('s1', 'm2', 'guest-b');
+    const skillText = 'delegated guest skill body\n';
+    const managedText = 'delegated managed skill body\n';
+    const epochs = new Map<string, number>();
+    let startedCount = 0;
+
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      controllerTrust: (controller) => (controller === ownerDevice ? 'owner' : 'guest'),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner-scope',
+      isOwnerCurrent: () => true,
+      runsRoot,
+      purgeHostedTranscripts: async () => {},
+      directGuestExecution: {
+        ownerScope: () => 'owner-scope',
+        allocate: async () => null,
+        status: () => {},
+        release: async () => {},
+        switch: async () => ({}),
+        sessionAllowed: () => true,
+        sessionDelegated: () => false,
+        usage: async () => {},
+        delegate: async (_owner, req) => {
+          if (req.action === 'grant') {
+            epochs.set(providerShareGuestPeer(req.shareId, req.memberId, req.guestDeviceId), req.cleanupEpoch ?? 0);
+          }
+          return true;
+        },
+        forget: (_owner, peer, cleanupEpoch) => {
+          const current = epochs.get(peer) ?? 0;
+          if (current > cleanupEpoch) return false;
+          epochs.delete(peer);
+          return true;
+        },
+      },
+      providerAccess: {
+        resolve: async (_kind, _model, providerId) => providerId ?? 'openai',
+        isAllowed: () => true,
+      },
+      bindGuestProviderRoute: async () => ({
+        routeToken: 'guest-route',
+        modelIds: ['test-model'],
+        release() {},
+      }),
+      startHosted: async (input: HostedStartInput) => createFakeHandle(input.kind, `native-${++startedCount}`, input.options.model),
+    });
+    hosts.push(host);
+
+    await host.handle(ownerDevice, {
+      op: 'delegate',
+      action: 'grant',
+      shareId: 's1',
+      memberId: 'm1',
+      guestDeviceId: 'guest-a',
+      sessionId: 'sess-a',
+      cleanupEpoch: 2,
+      providerId: 'openai',
+      model: 'test-model',
+      generation: '11111111-1111-4111-8111-111111111111',
+    });
+    await host.handle(ownerDevice, {
+      op: 'delegate',
+      action: 'grant',
+      shareId: 's1',
+      memberId: 'm2',
+      guestDeviceId: 'guest-b',
+      sessionId: 'sess-b',
+      cleanupEpoch: 1,
+      providerId: 'openai',
+      model: 'test-model',
+      generation: '11111111-1111-4111-8111-111111111112',
+    });
+
+    const openPersonal = {
+      files: [wireFile('.agents/skills/demo/SKILL.md', skillText)],
+      managedFiles: [wireFile('.agents/skills/cindy-demo/SKILL.md', managedText)],
+      fileCache: { version: 1 as const },
+    };
+    await host.handle(guestA, {
+      op: 'open',
+      runId: RUN_1,
+      agentKind: 'pi',
+      payload: { json: baseOpenPayload(openPersonal, { sessionId: 'sess-a', virtualWorkspace: true }) },
+    });
+    await host.handle(guestB, {
+      op: 'open',
+      runId: RUN_2,
+      agentKind: 'pi',
+      payload: { json: baseOpenPayload(openPersonal, { sessionId: 'sess-b', virtualWorkspace: true }) },
+    });
+
+    const guestACapsBefore = await host.handle(guestA, { op: 'caps' }) as {
+      personalFileCache: { bucketId?: string };
+    };
+    const guestBCapsBefore = await host.handle(guestB, { op: 'caps' }) as {
+      personalFileCache: { bucketId?: string };
+    };
+    expect(guestACapsBefore.personalFileCache.bucketId).toBeTruthy();
+    expect(guestBCapsBefore.personalFileCache.bucketId).toBeTruthy();
+
+    await host.handle(ownerDevice, {
+      op: 'forget',
+      directGuest: {
+        shareId: 's1',
+        memberId: 'm1',
+        guestDeviceId: 'guest-a',
+        forgetId: '22222222-2222-4222-8222-222222222221',
+        cleanupEpoch: 1,
+      },
+    });
+    const guestACapsAfterStale = await host.handle(guestA, { op: 'caps' }) as {
+      personalFileCache: { bucketId?: string };
+    };
+    expect(guestACapsAfterStale.personalFileCache.bucketId).toBe(guestACapsBefore.personalFileCache.bucketId);
+
+    await host.handle(ownerDevice, {
+      op: 'forget',
+      directGuest: {
+        shareId: 's1',
+        memberId: 'm1',
+        guestDeviceId: 'guest-a',
+        forgetId: '22222222-2222-4222-8222-222222222222',
+        cleanupEpoch: 2,
+      },
+    });
+    const guestACapsAfterForget = await host.handle(guestA, { op: 'caps' }) as {
+      personalFileCache: { bucketId?: string };
+    };
+    const guestBCapsAfterForget = await host.handle(guestB, { op: 'caps' }) as {
+      personalFileCache: { bucketId?: string };
+    };
+    expect(guestACapsAfterForget.personalFileCache.bucketId).toBeUndefined();
+    expect(guestBCapsAfterForget.personalFileCache.bucketId).toBe(guestBCapsBefore.personalFileCache.bucketId);
+
+    await expect(host.handle(guestA, {
+      op: 'open',
+      runId: '33333333-3333-4333-8333-333333333333',
+      agentKind: 'pi',
+      payload: {
+        json: baseOpenPayload({
+          files: [],
+          fileCache: {
+            version: 1,
+            bucketId: guestACapsBefore.personalFileCache.bucketId,
+            files: [{ kind: 'ref', path: '.agents/skills/demo/SKILL.md', sha256: sha256Hex(skillText), bytes: Buffer.byteLength(skillText) }],
+          },
+        }, { sessionId: 'sess-a', virtualWorkspace: true }),
+      },
+    })).rejects.toThrow('REMOTE_AGENT_PERSONAL_CACHE_MISS');
   });
 });

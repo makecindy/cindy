@@ -5114,7 +5114,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             }
-            deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch);
+            if (deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch)) {
+              personalFileCache.evictControllers((id) => id === peer);
+            }
             return {};
           }
           if (record.controller !== peer || record.relay || record.directOwnerDeviceId !== controller
@@ -5124,6 +5126,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if ((record.cleanupEpoch ?? 0) > request.directGuest.cleanupEpoch) return {};
           if (record.lastDirectForgetId === request.directGuest.forgetId) return {};
           if (!deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch, true)) return {};
+          personalFileCache.evictControllers((id) => id === peer);
           await purgeGuests((run) => run.controller === peer && !run.relayKey,
             (item) => item.controller === peer && !item.relay && item.directOwnerDeviceId === controller,
             false, request.directGuest.forgetId, request.directGuest.cleanupEpoch);
@@ -5569,7 +5572,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           runStarts.set(run, starting);
           void starting;
         }
-        if (rawPersonalForCache && !blockedResumeMember && !disposed && deps.isOwnerCurrent(openOwner) && deps.isControllerAuthorized(controller)) {
+        if (rawPersonalForCache && !blockedResumeMember && !disposed && deps.isOwnerCurrent(openOwner)
+          && deps.isControllerAuthorized(controller) && (!guestExecution || guestExecution.current())) {
           const receipt = personalFileCache.commit(controller, openOwner, rawPersonalForCache);
           if (receipt) return { personalFileCache: receipt };
         }
