@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "No se pudo elegir una carpeta de respaldo. Inténtalo de nuevo.",
         "dbSlimmingScanFailed": "No se pudo escanear la base de datos. Inténtalo de nuevo.",
         "dbSlimmingScheduleFailed": "No se pudo programar la limpieza de la base de datos. Vuelve a escanear e inténtalo de nuevo.",
+        "dbSlimmingRestartRefused": "Cindy no pudo reiniciarse para limpiar la base de datos. No se cambió nada. Vuelve a intentarlo más tarde",
         "dbSlimmingBackupMissing": "No se pudo encontrar la última copia de seguridad de limpieza.",
         "dbSlimmingBackupOpenFailed": "No se pudo abrir la ubicación de la copia de seguridad de limpieza. Inténtalo de nuevo.",
         "dbSlimmingReportTasks": "Se limpiarán {{deleted}} tareas eliminadas temporalmente y {{archived}} tareas archivadas",
@@ -3671,6 +3672,11 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpiar {{size}}",
         "confirmCleanupNoSize": "Limpiar",
+        "cleanupProtectionUnavailable": "Cindy no pudo comprobar qué archivos siguen en uso. Vuelve a intentar la limpieza más tarde.",
+        "cleanupInterrupted": "La limpieza se detuvo porque Cindy no pudo comprobar qué archivos siguen en uso. Espacio liberado: {{size}}. Elementos omitidos: {{skipped}}. Inténtalo más tarde.",
+        "cleanupTmpDone": "Archivos temporales eliminados: {{removed}}.",
+        "cleanupTmpIncomplete": "Archivos temporales eliminados: {{removed}}. No se pudieron eliminar {{skipped}}. Inténtalo de nuevo más tarde.",
+        "cleanupPartial": "Se liberaron {{size}}. Elementos sin limpiar: {{skipped}}. Inténtalo de nuevo más tarde.",
         "cleanupDoneToast": "Liberado {{size}}",
         "cleanupFailed": "Error de limpieza",
         "cleanupResult": "Limpieza finalizada; se liberaron {{size}}. {{skipped}} elementos se omitieron de forma segura porque su estado cambió",
@@ -5671,6 +5677,8 @@
         "codexResetCredits": "{{count}} créditos para restablecer el límite"
       },
       "localAccount": {
+        "usePi": "Usar la sesión local de Pi",
+        "piUnavailable": "La sesión local de Pi ya no está disponible. Inicia sesión con Google.",
         "useClaude": "Iniciar sesión con Claude Code",
         "unavailable": "El Claude Code integrado aún no está listo. Vuelve a intentarlo en breve."
       },
@@ -15743,6 +15751,7 @@
       "generate": "Crear amigo",
       "modelRequired": "Elige un modelo disponible arriba para continuar.",
       "remoteDefaultModelRequired": "Configura un modelo predeterminado disponible para los amigos en {{device}} y vuelve a intentarlo.",
+      "remoteModelSyncRequired": "La configuración de modelos de {{device}} aún no se ha sincronizado. Conecta la aplicación de escritorio y vuelve a intentarlo tras la sincronización.",
       "remoteCreateUnconfirmed": "No se ha confirmado la creación en {{device}}. Vuelve a intentarlo para abrir el mismo amigo.",
       "modelFollowsDefault": "Usa el modelo predeterminado para amigos.",
       "modelForThisBot": "Esta selección se aplica solo a este amigo.",
@@ -19793,6 +19802,7 @@
       "revealImage": "Mostrar imagen en la carpeta",
       "revealImageSidebar": "Mostrar en el explorador de archivos",
       "openInBrowser": "Abrir en el navegador",
+      "openWithPlugin": "Abrir con {{name}}",
       "openWithApp": "Abrir con la aplicación predeterminada",
       "openWithAppFailed": "No se pudo abrir",
       "saveAs": "Guardar como…",
@@ -21274,10 +21284,10 @@
       "savedModel": {
         "loading": "Conectando con el modelo seleccionado…",
         "checkFailed": "No se pudo comprobar el modelo seleccionado",
-        "engine": "El motor seleccionado no está disponible. Elige un modelo para esta tarea.",
-        "source": "La fuente seleccionada no está disponible. Elige un modelo para esta tarea.",
-        "model": "El modelo seleccionado no está disponible. Elige un modelo para esta tarea.",
-        "thisTaskOnly": "El modelo seleccionado solo se aplica a esta tarea"
+        "engine": "El motor seleccionado no está disponible. Elige otro modelo.",
+        "source": "La fuente seleccionada no está disponible. Elige otro modelo.",
+        "model": "El modelo seleccionado no está disponible. Elige otro modelo.",
+        "recentEffortOnly": "La intensidad de razonamiento anterior solo se aplica a esta tarea"
       },
       "deviceStillLoading": "El dispositivo remoto aún se está cargando. Espera",
       "remoteDefaultsLoadFailed": "No se pudo cargar la configuración del dispositivo remoto. Revisa la conexión; Cindy lo está reintentando.",
@@ -23649,6 +23659,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automatización y su historial se eliminan 7 días después de vencer. Los errores sin leer aplazan la limpieza. Las tareas vinculadas se conservan.",
       "label": "Fecha y hora de finalización",
       "clear": "Borrar",
       "hint": "Déjalo vacío para no limitarlo. Horario de {{timezone}}. Después de esta fecha y hora no se iniciarán nuevas ejecuciones automáticas; las ya iniciadas podrán finalizar.",
@@ -29603,7 +29614,8 @@
       "markDone": "Marcar como atendido",
       "markOpen": "Marcar como pendiente",
       "openTask": "Abrir tarea",
-      "recalled": "El remitente retiró este mensaje."
+      "recalled": "El remitente retiró este mensaje.",
+      "handleHere": "Atender en este ordenador"
     },
     "note": {
       "person": "Cindy lo atenderá en la tarea de {{name}}.",
@@ -29628,7 +29640,7 @@
       "minutes": "{{n}} min",
       "cap": "Límite automático por persona",
       "capValue": "{{n}} por hora",
-      "hint": "Solo este ordenador atiende los mensajes, y solo cambia si lo cambias tú. Puedes definir qué ocurre al llegar para cada persona."
+      "hint": "Las respuestas vuelven automáticamente al ordenador y a la tarea que enviaron el mensaje."
     },
     "mode": {
       "person": "Una tarea por persona",
@@ -29674,6 +29686,7 @@
       "request": "Enviar solicitud",
       "requested": "Solicitud enviada. A la espera de que acepte",
       "already": "Ya podéis enviaros mensajes",
+      "incoming": "Ha enviado una solicitud. Acéptala en Mensajes.",
       "self": "Este es tu propio código de tarjeta",
       "notFound": "Nadie tiene este código de tarjeta",
       "hint": "Envía este código a alguien. Cuando envíe la solicitud, acéptala en Mensajes."

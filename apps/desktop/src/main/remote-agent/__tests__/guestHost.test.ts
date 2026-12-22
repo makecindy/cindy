@@ -60,6 +60,7 @@ function makeHost(
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
+    readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
   } = {},
 ) {
   const bindGuestProviderRoute = options.bindGuestProviderRoute === false
@@ -69,6 +70,7 @@ function makeHost(
     forkHosted: options.forkHosted,
     directGuestExecution: options.directGuestExecution,
     isAgentAvailable: () => true,
+    ...(options.readLimits ? { readLimits: options.readLimits } : {}),
     startHosted: async (input) => {
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
@@ -1187,6 +1189,18 @@ describe('guest provider access and usage', () => {
       expect(await read()).toEqual([{ ...preceding, ...extra }, preceding, { ...finalData, ...extra }, finalData]);
       expect(estimateTurn).toHaveBeenCalledTimes(controller === GUEST ? 2 : 0);
     } finally { releaseDone(); host.dispose(); tunnel.mockRestore(); }
+  });
+
+  it('uses the owner-specific capacity instead of the shared global capacity', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { readLimits: () => ({ perDevice: 1, total: 1, ownerPerDevice: 2, ownerTotal: 2 }) });
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('owner-1') } });
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('owner-2') } });
+      await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 2_000 });
+    } finally {
+      host.dispose();
+    }
   });
 
   it('meters guest turns into the guest ledger and same-account turns into the owner ledger', async () => {

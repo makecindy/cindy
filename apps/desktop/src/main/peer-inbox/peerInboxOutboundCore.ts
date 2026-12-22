@@ -6,6 +6,7 @@ import type { PeerInbox } from './peerInboxCore.js';
 
 export const PEER_OUTBOUND_CHANNEL = 'cindy';
 const TARGET_PREFIX = 'cindy:';
+const CURSOR_PATTERN = /^\d{1,20}$/;
 
 const FORMATTING = {
   format: 'plain_text',
@@ -13,7 +14,19 @@ const FORMATTING = {
   max_chars_per_message: PEER_INBOX_TEXT_MAX,
   max_file_mb: 0,
   guidance:
-    'Cindy messages go to the other person\'s Cindy (their AI assistant), not to the person directly. Use them to hand over a request or ask for a result; use another channel when the person must see it right away. Plain text only, no files. The reply from their Cindy comes back into this session on its own.',
+    'Cindy messages work like a built-in cloud IM channel between Cindy accounts. Call list_targets(channel="cindy") to find colleagues or friends, read_messages to inspect recent conversation history, and send_message (optionally with reply_to_message_id) to send plain text. Replies return to the sending computer and session automatically.',
+} as const;
+
+const TARGET_CAPABILITIES = {
+  sendText: true,
+  sendFile: false,
+  editMessage: false,
+  deleteMessage: false,
+  replyMessage: true,
+  reactions: false,
+  pinMessage: false,
+  readMessages: true,
+  sendPoll: false,
 } as const;
 
 const SEND_ERRORS: Record<string, string> = {
@@ -35,6 +48,7 @@ export interface PeerOutboundTarget {
   scope_name: string | null;
   can_send_text: true;
   can_send_file: false;
+  capabilities: typeof TARGET_CAPABILITIES;
 }
 
 export interface PeerOutboundList {
@@ -53,9 +67,39 @@ export type PeerOutboundSendOutcome =
   | { ok: true; deliveryState: 'sent'; messageId: string; target_id: string; channel: typeof PEER_OUTBOUND_CHANNEL; transport: 'personal'; note: string }
   | { ok: false; errorCode: string; error: string; retryable?: boolean };
 
+export interface PeerOutboundReadMessageItem {
+  messageId: string;
+  senderId: string | null;
+  senderName: string | null;
+  isBot: boolean;
+  text: string;
+  createdAt: number | null;
+  replyToMessageId: string | null;
+  threadId: string | null;
+}
+
+export type PeerOutboundReadMessagesOutcome =
+  | {
+      ok: true;
+      messages: PeerOutboundReadMessageItem[];
+      source: 'live_api';
+      nextCursor: string | null;
+      target_id: string;
+      channel: typeof PEER_OUTBOUND_CHANNEL;
+      transport: 'personal';
+    }
+  | { ok: false; errorCode: string; error: string; retryable?: boolean };
+
 export interface PeerOutboundPort {
   list(query: string | undefined): Promise<PeerOutboundList>;
-  send(input: { targetId: string; text: string; sessionId: string; idempotencyKey?: string }, assertCurrent: () => void): Promise<PeerOutboundSendOutcome>;
+  send(
+    input: { targetId: string; text: string; sessionId: string; replyToMessageId?: string; idempotencyKey?: string },
+    assertCurrent: () => void,
+  ): Promise<PeerOutboundSendOutcome>;
+  readMessages(
+    input: { targetId: string; limit: number; cursor?: string },
+    assertCurrent: () => void,
+  ): Promise<PeerOutboundReadMessagesOutcome>;
 }
 
 export function parsePeerTargetId(raw: string): string | null {
@@ -96,6 +140,7 @@ export function createPeerOutbound(read: () => PeerInbox | null): PeerOutboundPo
           scope_name: [person.department, person.orgName].filter(Boolean).join(' · ') || null,
           can_send_text: true,
           can_send_file: false,
+          capabilities: TARGET_CAPABILITIES,
         })),
         channel: {
           ...channel,
@@ -104,9 +149,12 @@ export function createPeerOutbound(read: () => PeerInbox | null): PeerOutboundPo
         },
       };
     },
-    async send({ targetId, text, sessionId, idempotencyKey }, assertCurrent) {
+    async send({ targetId, text, sessionId, replyToMessageId, idempotencyKey }, assertCurrent) {
       const to = parsePeerTargetId(targetId);
       if (!to) return { ok: false, errorCode: 'INVALID_TARGET_ID', error: 'target_id is invalid; call list_targets first.' };
+      if (replyToMessageId !== undefined && !isPeerInboxActorId(replyToMessageId)) {
+        return { ok: false, errorCode: 'INVALID_ARGS', error: 'reply_to_message_id is invalid.' };
+      }
       if (text.length > PEER_INBOX_TEXT_MAX) {
         return { ok: false, errorCode: 'TEXT_TOO_LONG', error: `Cindy messages are limited to ${PEER_INBOX_TEXT_MAX} characters.` };
       }
@@ -117,17 +165,69 @@ export function createPeerOutbound(read: () => PeerInbox | null): PeerOutboundPo
         const operationId = idempotencyKey
           ? `peer-inbox.im.${createHash('sha256').update(JSON.stringify([sessionId, idempotencyKey])).digest('hex')}`
           : undefined;
-        const sent = await inbox.act({ kind: 'send', to, text, sessionId }, { assertCurrent, operationId }) as { id: string };
+        const sent = await inbox.act(
+          { kind: 'send', to, text, ...(replyToMessageId ? { replyToId: replyToMessageId } : {}), sessionId },
+          { assertCurrent, operationId },
+        ) as { id: string };
+        const snap = inbox.snapshot();
         return {
           ok: true, deliveryState: 'sent', messageId: sent.id, target_id: targetId, channel: PEER_OUTBOUND_CHANNEL, transport: 'personal',
-          note: inbox.snapshot().handlesHere
-            ? 'Delivered to their Cindy. Its reply comes back into this session on its own; there is nothing to poll.'
-            : 'Delivered to their Cindy. The reply will show under Messages; it continues in this session only when this computer is the one handling messages.',
+          note: snap.handlesHere || snap.settings?.thisDevice
+            ? 'Delivered to their Cindy Messages inbox. Replies return to this session automatically; you can also read past messages with read_messages.'
+            : 'Delivered to their Cindy Messages inbox. Replies will appear under Messages.',
         };
       } catch (error) {
         const code = peerInboxResultCode(error);
         return {
           ok: false, errorCode: code, error: SEND_ERRORS[code] ?? 'The Cindy message was not sent.',
+          ...(code === 'OFFLINE' || code === 'RATE_LIMITED' ? { retryable: true } : {}),
+        };
+      }
+    },
+    async readMessages({ targetId, limit, cursor }, assertCurrent) {
+      const peerId = parsePeerTargetId(targetId);
+      if (!peerId) return { ok: false, errorCode: 'INVALID_TARGET_ID', error: 'target_id is invalid; call list_targets first.' };
+      const trimmedCursor = cursor?.trim();
+      if (trimmedCursor && !CURSOR_PATTERN.test(trimmedCursor)) {
+        return { ok: false, errorCode: 'INVALID_ARGS', error: 'cursor is invalid.' };
+      }
+      const inbox = await ready(read);
+      if (!inbox) return { ok: false, errorCode: 'CHANNEL_UNAVAILABLE', error: SEND_ERRORS.OFFLINE, retryable: true };
+      assertCurrent();
+      try {
+        const page = await inbox.history(peerId, {
+          limit,
+          ...(trimmedCursor ? { before: trimmedCursor } : {}),
+          assertCurrent,
+        });
+        assertCurrent();
+        const messages: PeerOutboundReadMessageItem[] = page.messages.map((message) => {
+          const sender = page.people[message.fromId];
+          const parsedTime = Date.parse(message.createdAt);
+          return {
+            messageId: message.id,
+            senderId: message.fromId,
+            senderName: sender?.enterpriseName?.trim() || sender?.name || null,
+            isBot: false,
+            text: message.recalled ? '[Message recalled]' : (message.text ?? ''),
+            createdAt: Number.isFinite(parsedTime) ? parsedTime : null,
+            replyToMessageId: message.replyToId,
+            threadId: message.threadId,
+          };
+        });
+        return {
+          ok: true,
+          messages,
+          source: 'live_api',
+          nextCursor: page.nextBefore ?? null,
+          target_id: targetId,
+          channel: PEER_OUTBOUND_CHANNEL,
+          transport: 'personal',
+        };
+      } catch (error) {
+        const code = peerInboxResultCode(error);
+        return {
+          ok: false, errorCode: code, error: SEND_ERRORS[code] ?? 'Failed to read Cindy message history.',
           ...(code === 'OFFLINE' || code === 'RATE_LIMITED' ? { retryable: true } : {}),
         };
       }

@@ -211,7 +211,8 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
     return requests.handleWorkspaceRequest(id, { type: 'workspace-request', kind: 'ensure-session', ...payload }, callFor(id));
   };
   const until = async (check: () => boolean) => {
-    for (let i = 0; i < 400 && !check(); i++) await new Promise(resolve => setImmediate(resolve));
+    const deadline = Date.now() + 5_000;
+    while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
     assert.ok(check());
   };
   const opened = async (count: number) => {

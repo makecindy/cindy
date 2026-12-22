@@ -278,12 +278,46 @@ export function evaluateMobileAnchorVerify(input: MobileAnchorVerifyInput): Mobi
 }
 
 const MOBILE_MESSAGE_LIST_TOP_GAP = 8;
+const MOBILE_FOCUS_TOP_MAX_LEAD_PX = 48;
+const MOBILE_FOCUS_ANIMATED_MAX_DISTANCE_RATIO = 1.5;
 
 export function mobileMessageListTopPadding(topOverlayHeight?: number): number {
   if (typeof topOverlayHeight !== 'number' || !Number.isFinite(topOverlayHeight) || topOverlayHeight <= 0) {
     return 0;
   }
   return Math.ceil(topOverlayHeight) + MOBILE_MESSAGE_LIST_TOP_GAP;
+}
+
+export function computeMobileFocusViewportOffset(input: {
+  topOverlayHeight: number;
+  bottomOverlayHeight: number;
+  viewportHeight: number;
+}): number {
+  const topInset = Math.max(0, Number.isFinite(input.topOverlayHeight) ? input.topOverlayHeight : 0);
+  const bottomInset = Math.max(0, Number.isFinite(input.bottomOverlayHeight) ? input.bottomOverlayHeight : 0);
+  const viewportHeight = Math.max(0, Number.isFinite(input.viewportHeight) ? input.viewportHeight : 0);
+  const readableHeight = Math.max(0, viewportHeight - topInset - bottomInset);
+  if (readableHeight <= 0) return topInset + DEFAULT_TURN_TOP_PADDING_PX;
+  const lead = Math.min(
+    MOBILE_FOCUS_TOP_MAX_LEAD_PX,
+    Math.max(DEFAULT_TURN_TOP_PADDING_PX, Math.round(readableHeight * 0.08)),
+  );
+  return topInset + lead;
+}
+
+export function shouldAnimateMobileFocusScroll(input: {
+  listRevealed: boolean;
+  initialRevealAnimating: boolean;
+  targetMeasured: boolean;
+  currentOffset: number;
+  estimatedTargetOffset: number | null;
+  viewportHeight: number;
+}): boolean {
+  if (!input.listRevealed || input.initialRevealAnimating) return false;
+  if (!input.targetMeasured || input.estimatedTargetOffset === null) return false;
+  if (!Number.isFinite(input.viewportHeight) || input.viewportHeight <= 0) return false;
+  return Math.abs(input.currentOffset - input.estimatedTargetOffset)
+    <= input.viewportHeight * MOBILE_FOCUS_ANIMATED_MAX_DISTANCE_RATIO;
 }
 
 export interface MobileTopPaddingCompensationInput {

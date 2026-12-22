@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "未能择备份目录，请再试",
         "dbSlimmingScanFailed": "未能扫描数据库，请再试",
         "dbSlimmingScheduleFailed": "未能安排数据库清理，请重扫后再试",
+        "dbSlimmingRestartRefused": "此番未能重启以清理数据库，数据未易，请稍后再试",
         "dbSlimmingBackupMissing": "未见最近一次清理备份",
         "dbSlimmingBackupOpenFailed": "未能启清理备份之处，请再试",
         "dbSlimmingReportTasks": "将清软删除差事 {{deleted}} 件、封存差事 {{archived}} 件",
@@ -3585,6 +3586,11 @@
         "cancelButton": "罢",
         "confirmCleanup": "清 {{size}}",
         "confirmCleanupNoSize": "清之",
+        "cleanupProtectionUnavailable": "未能查明诸档所用，暂缓清理。请稍后再试。",
+        "cleanupInterrupted": "未明诸档所用，清理已止。已腾出 {{size}}，略过 {{skipped}} 项。请稍后再试。",
+        "cleanupTmpDone": "已清临时档 {{removed}} 个。",
+        "cleanupTmpIncomplete": "已清临时档 {{removed}} 个，尚余 {{skipped}} 个未清。请稍后再试。",
+        "cleanupPartial": "已腾出 {{size}}，尚有 {{skipped}} 项未清。请稍后再试。",
         "cleanupDoneToast": "已释 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已毕，释 {{size}}；{{skipped}} 项因状态有变，已安然略过",
@@ -5532,6 +5538,8 @@
         "codexResetCredits": "限额重计之券 {{count}} 张"
       },
       "localAccount": {
+        "usePi": "用此机 Pi 登录",
+        "piUnavailable": "此机 Pi 登录之凭证已不可用，可用 Google 名籍登录。",
         "useClaude": "以 Claude Code 登门",
         "unavailable": "内置 Claude Code 尚未就绪，请稍候再试。"
       },
@@ -15532,6 +15540,7 @@
       "generate": "造同伴",
       "modelRequired": "请于上方择可用模型，乃续。",
       "remoteDefaultModelRequired": "请于「{{device}}」先择同伴可用之预设模型，再试。",
+      "remoteModelSyncRequired": "「{{device}}」之模型设置尚未同步。请接通桌面端，待同步后再试。",
       "remoteCreateUnconfirmed": "「{{device}}」建伴与否未明。可重试，以启原同伴。",
       "modelFollowsDefault": "从同伴预设模型。",
       "modelForThisBot": "此择仅用于此同伴。",
@@ -19519,6 +19528,7 @@
       "revealImage": "开图所在目录",
       "revealImageSidebar": "于卷浏览器中示之",
       "openInBrowser": "于浏览器开",
+      "openWithPlugin": "以 {{name}} 开之",
       "openWithApp": "以预设应用开之",
       "openWithAppFailed": "开之未成",
       "saveAs": "另存…",
@@ -20939,10 +20949,10 @@
       "savedModel": {
         "loading": "方连所择模型…",
         "checkFailed": "未能察所择模型",
-        "engine": "所择引擎不可用，请为此务另择模型",
-        "source": "所择来源不可用，请为此务另择模型",
-        "model": "所择模型不可用，请为此务另择模型",
-        "thisTaskOnly": "所择模型仅用于此务"
+        "engine": "所择引擎不可用，请另择模型",
+        "source": "所择来源不可用，请另择模型",
+        "model": "所择模型不可用，请另择模型",
+        "recentEffortOnly": "旧思考深度仅用于此务"
       },
       "deviceStillLoading": "远程设备犹方载，请稍候",
       "remoteDefaultsLoadFailed": "不能读远程设备之配置。请察连接，Cindy 方再试。",
@@ -23250,6 +23260,7 @@
       }
     },
     "deadline": {
+      "retention": "期满七日，自动清除此项及运行记录，所系任务仍存。若有未阅之败报，暂缓清理。",
       "label": "截止时刻",
       "clear": "清除",
       "hint": "留空则不限。时依 {{timezone}}；届期不再自动运行，已启者仍可完成。",
@@ -29082,7 +29093,8 @@
       "markDone": "标为已理",
       "markOpen": "标为未理",
       "openTask": "启差事",
-      "recalled": "此书已为彼撤回。"
+      "recalled": "此书已为彼撤回。",
+      "handleHere": "于此机处置"
     },
     "note": {
       "person": "付与 Cindy 后，入 {{name}} 之差事而理。",
@@ -29107,7 +29119,7 @@
       "minutes": "{{n}} 分",
       "cap": "每人自理之限",
       "capValue": "每时辰 {{n}} 次",
-      "hint": "唯此机理书，欲易之须君亲为。每人可另设书至后如何。"
+      "hint": "所发之讯得复，自动归原机原差事。"
     },
     "mode": {
       "person": "一人一差事",
@@ -29153,6 +29165,7 @@
       "request": "请为友",
       "requested": "已请，候彼允之",
       "already": "君与彼已可互致讯",
+      "incoming": "彼已发来申请，请于消息中同意",
       "self": "此乃君之名帖码",
       "notFound": "未见此名帖码",
       "hint": "以名帖码付之，彼请后君于讯中允之。"

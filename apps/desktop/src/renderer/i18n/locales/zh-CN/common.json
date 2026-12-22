@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "无法选择备份目录，请重试",
         "dbSlimmingScanFailed": "无法扫描数据库，请重试",
         "dbSlimmingScheduleFailed": "无法安排数据库清理，请重新扫描后重试",
+        "dbSlimmingRestartRefused": "这次没能重启来清理数据库，数据没有改动，请稍后重试",
         "dbSlimmingBackupMissing": "没有找到最近一次清理备份",
         "dbSlimmingBackupOpenFailed": "无法打开清理备份位置，请重试",
         "dbSlimmingReportTasks": "将清理软删除任务 {{deleted}} 个、归档任务 {{archived}} 个",
@@ -3585,6 +3586,11 @@
         "cancelButton": "取消",
         "confirmCleanup": "清理 {{size}}",
         "confirmCleanupNoSize": "清理",
+        "cleanupProtectionUnavailable": "暂时无法确认哪些文件仍在使用。请稍后重试。",
+        "cleanupInterrupted": "无法确认哪些文件仍在使用，清理已停止。已释放 {{size}}，跳过 {{skipped}} 项。请稍后重试。",
+        "cleanupTmpDone": "已清理 {{removed}} 个临时文件。",
+        "cleanupTmpIncomplete": "已清理 {{removed}} 个临时文件，{{skipped}} 个未能清理。请稍后重试。",
+        "cleanupPartial": "已释放 {{size}}，{{skipped}} 项未能清理。请稍后重试。",
         "cleanupDoneToast": "已释放 {{size}}",
         "cleanupFailed": "清理失败",
         "cleanupResult": "清理完成，已释放 {{size}}；{{skipped}} 项因状态变化被安全跳过",
@@ -5532,6 +5538,8 @@
         "codexResetCredits": "限额重置券 {{count}} 张"
       },
       "localAccount": {
+        "usePi": "使用本机 Pi 登录",
+        "piUnavailable": "本机 Pi 的登录凭证已不可用。请使用 Google 账号登录。",
         "useClaude": "使用 Claude Code 登录",
         "unavailable": "内置的 Claude Code 尚未就绪，请稍后重试。"
       },
@@ -15532,6 +15540,7 @@
       "generate": "生成伙伴",
       "modelRequired": "请在上方选择可用模型后继续。",
       "remoteDefaultModelRequired": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+      "remoteModelSyncRequired": "「{{device}}」的模型设置尚未同步。请连接桌面客户端，同步后重试。",
       "remoteCreateUnconfirmed": "还未确认是否已在「{{device}}」创建。重试可打开同一位伙伴。",
       "modelFollowsDefault": "跟随伙伴默认模型。",
       "modelForThisBot": "此选择仅用于这位伙伴。",
@@ -19528,6 +19537,7 @@
       "revealImage": "打开图片所在目录",
       "revealImageSidebar": "在文件浏览器中显示",
       "openInBrowser": "在浏览器打开",
+      "openWithPlugin": "用 {{name}} 打开",
       "openWithApp": "用默认应用打开",
       "openWithAppFailed": "打开失败",
       "saveAs": "另存为…",
@@ -20939,10 +20949,10 @@
       "savedModel": {
         "loading": "正在连接所选模型…",
         "checkFailed": "未能检查所选模型",
-        "engine": "所选引擎不可用，请为本次任务选择模型",
-        "source": "所选来源不可用，请为本次任务选择模型",
-        "model": "所选模型不可用，请为本次任务选择模型",
-        "thisTaskOnly": "所选模型仅用于本次任务"
+        "engine": "所选引擎不可用，请选择其他模型",
+        "source": "所选来源不可用，请选择其他模型",
+        "model": "所选模型不可用，请选择其他模型",
+        "recentEffortOnly": "历史推理强度仅用于本次任务"
       },
       "deviceStillLoading": "远程设备仍在加载中，请稍候",
       "remoteDefaultsLoadFailed": "无法读取远程设备配置。请检查连接，Cindy 正在重试。",
@@ -22639,7 +22649,7 @@
         "showAll": "查看全部记录"
       },
       "filterEmpty": "该筛选条件下暂无运行记录",
-      "skippedGroupSummary": "连续跳过 {{count}} 次（{{start}} – {{end}}，条件不满足）",
+      "skippedGroupSummary": "连续跳过 {{count}} 次（{{start}} – {{end}}）",
       "expandSkippedGroup": "展开",
       "collapseSkippedGroup": "收起"
     },
@@ -23250,6 +23260,7 @@
       }
     },
     "deadline": {
+      "retention": "到期 7 天后自动清理此自动化和运行记录，保留关联任务。如有未读的失败记录，会暂缓清理。",
       "label": "截止时间",
       "clear": "清除",
       "hint": "留空不限制。时间按 {{timezone}} 显示；到期后不再自动运行，已开始的运行会继续完成。",
@@ -29080,7 +29091,8 @@
       "markDone": "标为已处理",
       "markOpen": "标为未处理",
       "openTask": "打开任务",
-      "recalled": "这条消息已被对方撤回。"
+      "recalled": "这条消息已被对方撤回。",
+      "handleHere": "在这台电脑处理"
     },
     "note": {
       "person": "交给 Cindy 后，会放进 {{name}} 的任务里处理。",
@@ -29105,7 +29117,7 @@
       "minutes": "{{n}} 分钟",
       "cap": "每人自动处理上限",
       "capValue": "每小时 {{n}} 次",
-      "hint": "只有这台电脑会处理，要换只能手动换。每个人可以单独设置收到后怎么办。"
+      "hint": "发出的消息收到回复后，会自动回到原电脑和原任务。"
     },
     "mode": {
       "person": "每个人一条任务",
@@ -29151,6 +29163,7 @@
       "request": "申请加好友",
       "requested": "已申请，等对方同意",
       "already": "你们已经可以互相发消息",
+      "incoming": "对方已发来申请，请在消息中同意",
       "self": "这是你自己的名片码",
       "notFound": "没找到这个名片码",
       "hint": "把名片码发给对方，对方申请后你在消息里同意。"

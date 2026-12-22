@@ -106,10 +106,11 @@ describe('controlled model catalogs', () => {
   });
   it.each([
     { code: 'IPC_ERROR', message: '[MODEL_VISIBILITY_NOT_READY] preparing', expected: 'MODEL_VISIBILITY_NOT_READY' },
+    { code: 'MODEL_VISIBILITY_NOT_READY', message: 'preparing', expected: 'MODEL_VISIBILITY_NOT_READY' },
     { code: 'CHANNEL_NOT_ALLOWED', message: 'old source', expected: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' },
   ] as const)('preserves $expected across the task host', async ({ code, message, expected }) => {
     const f = fixture();
-    f.invoke.mockResolvedValue({ ok: false, error: { code, message } });
+    f.invoke.mockResolvedValue({ ok: false, error: { code: code as never, message } });
     const error = await f.read(request()).catch(error => error);
     expect(extractIpcError(error)?.code).toBe(expected);
   });

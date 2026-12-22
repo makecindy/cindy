@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "バックアップ先を選択できませんでした。もう一度お試しください。",
         "dbSlimmingScanFailed": "データベースをスキャンできませんでした。もう一度お試しください。",
         "dbSlimmingScheduleFailed": "データベースのクリーンアップを予約できませんでした。再スキャンしてお試しください。",
+        "dbSlimmingRestartRefused": "データベースを整理するための再起動ができませんでした。データは変更されていません。しばらくしてから再試行してください",
         "dbSlimmingBackupMissing": "最新のクリーンアップ用バックアップが見つかりません。",
         "dbSlimmingBackupOpenFailed": "クリーンアップ用バックアップの場所を開けませんでした。もう一度お試しください。",
         "dbSlimmingReportTasks": "論理削除済みタスク {{deleted}} 件、アーカイブ済みタスク {{archived}} 件をクリーンアップします",
@@ -3585,6 +3586,11 @@
         "cancelButton": "キャンセル",
         "confirmCleanup": "{{size}} をクリーンアップ",
         "confirmCleanupNoSize": "クリーンアップ",
+        "cleanupProtectionUnavailable": "使用中のファイルを確認できないため、クリーンアップできません。後でもう一度お試しください。",
+        "cleanupInterrupted": "使用中のファイルを確認できないため、クリーンアップを停止しました。{{size}} を解放し、{{skipped}} 件をスキップしました。後でもう一度お試しください。",
+        "cleanupTmpDone": "一時ファイルを {{removed}} 件削除しました。",
+        "cleanupTmpIncomplete": "一時ファイルを {{removed}} 件削除しました。{{skipped}} 件は削除できませんでした。後でもう一度お試しください。",
+        "cleanupPartial": "{{size}} を解放しました。{{skipped}} 件は削除できませんでした。後でもう一度お試しください。",
         "cleanupDoneToast": "{{size}} を解放しました",
         "cleanupFailed": "クリーンアップに失敗",
         "cleanupResult": "クリーンアップ完了、{{size}} を解放しました。{{skipped}} 件は状態が変わったため安全にスキップされました",
@@ -5532,6 +5538,8 @@
         "codexResetCredits": "上限リセット券 {{count}} 枚"
       },
       "localAccount": {
+        "usePi": "ローカルの Pi ログインを使用",
+        "piUnavailable": "ローカルの Pi ログインを利用できなくなりました。Google でログインしてください。",
         "useClaude": "Claude Code でログイン",
         "unavailable": "内蔵の Claude Code の準備ができていません。しばらくしてから再試行してください。"
       },
@@ -15532,6 +15540,7 @@
       "generate": "仲間を生成",
       "modelRequired": "上で利用可能なモデルを選択して続けてください。",
       "remoteDefaultModelRequired": "{{device}} で仲間の既定モデルを利用可能なものに設定し、もう一度お試しください。",
+      "remoteModelSyncRequired": "「{{device}}」のモデル設定がまだ同期されていません。デスクトップアプリを接続し、同期後にもう一度お試しください。",
       "remoteCreateUnconfirmed": "{{device}} での作成を確認できません。もう一度試すと同じ仲間を開けます。",
       "modelFollowsDefault": "仲間の既定モデルに従います。",
       "modelForThisBot": "この選択はこの仲間にのみ適用されます。",
@@ -19528,6 +19537,7 @@
       "revealImage": "画像のフォルダを開く",
       "revealImageSidebar": "ファイルブラウザで表示",
       "openInBrowser": "ブラウザで開く",
+      "openWithPlugin": "{{name}} で開く",
       "openWithApp": "デフォルトのアプリで開く",
       "openWithAppFailed": "開けませんでした",
       "saveAs": "名前を付けて保存…",
@@ -20939,10 +20949,10 @@
       "savedModel": {
         "loading": "選択したモデルに接続中…",
         "checkFailed": "選択したモデルを確認できませんでした",
-        "engine": "選択したエンジンは利用できません。このタスクで使うモデルを選択してください。",
-        "source": "選択した接続先は利用できません。このタスクで使うモデルを選択してください。",
-        "model": "選択したモデルは利用できません。このタスクで使うモデルを選択してください。",
-        "thisTaskOnly": "選択したモデルはこのタスクにのみ適用されます"
+        "engine": "選択したエンジンは利用できません。別のモデルを選択してください。",
+        "source": "選択した接続先は利用できません。別のモデルを選択してください。",
+        "model": "選択したモデルは利用できません。別のモデルを選択してください。",
+        "recentEffortOnly": "以前の思考深度はこのタスクにのみ適用されます"
       },
       "deviceStillLoading": "リモートデバイスの読み込み中です。しばらくお待ちください",
       "remoteDefaultsLoadFailed": "リモートデバイスの設定を読み込めませんでした。接続を確認してください。Cindy が再試行しています。",
@@ -23250,6 +23260,7 @@
       }
     },
     "deadline": {
+      "retention": "期限切れから7日後に、この自動化と実行履歴を削除します。未読の失敗通知がある場合は削除を延期します。関連タスクは残ります。",
       "label": "終了日時",
       "clear": "クリア",
       "hint": "空欄の場合は無期限です。時刻は {{timezone}} で表示されます。終了日時以降は自動実行を開始せず、開始済みの実行は完了まで続きます。",
@@ -29082,7 +29093,8 @@
       "markDone": "処理済みにする",
       "markOpen": "未処理に戻す",
       "openTask": "タスクを開く",
-      "recalled": "このメッセージは送信者が取り消しました。"
+      "recalled": "このメッセージは送信者が取り消しました。",
+      "handleHere": "このコンピューターで処理"
     },
     "note": {
       "person": "Cindy に任せると、{{name}} さんのタスクで処理します。",
@@ -29107,7 +29119,7 @@
       "minutes": "{{n}} 分",
       "cap": "1 人あたりの自動処理上限",
       "capValue": "1 時間に {{n}} 回",
-      "hint": "処理するのはこのパソコンだけで、変更は手動でのみ行えます。受信後の動作は相手ごとに設定できます。"
+      "hint": "返信はメッセージを送信したコンピューターとタスクに自動で返ります。"
     },
     "mode": {
       "person": "相手ごとに 1 つのタスク",
@@ -29153,6 +29165,7 @@
       "request": "リクエストを送信",
       "requested": "リクエスト済み。相手の承認待ち",
       "already": "すでにメッセージを送り合えます",
+      "incoming": "相手から申請が届いています。メッセージで承認してください",
       "self": "これはあなた自身の名刺コードです",
       "notFound": "この名刺コードは見つかりません",
       "hint": "このコードを相手に送ってください。相手がリクエストしたら、メッセージで承認します。"

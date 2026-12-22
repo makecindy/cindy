@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { WallpaperContext, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { palettes, type ThemeMode } from '@/theme/tokens';
-import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
+import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
 import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { MessageListKeepKeyboardContext } from '@/session/messageListReveal';
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock('react-native-reanimated', async () => ({
@@ -357,7 +358,15 @@ vi.mock("@/session/ImageLightbox", () => ({
     <div data-testid="imageLightbox" data-url={initialUrl} />
   ),
 }));
-vi.mock("@/session/McpAppCard", () => ({ McpAppCard: () => null }));
+vi.mock('@/session/McpAppCard', () => ({
+  McpAppCard: ({ clientId }: { clientId: string }) => {
+    const keepKeyboard = useContext(MessageListKeepKeyboardContext);
+    const release = useRef<(() => void) | undefined>(undefined);
+    if (clientId !== 'detached-form') return null;
+    return <input data-testid="mock.inlineEditor" onFocus={() => { release.current = keepKeyboard?.(); }}
+      onBlur={() => { release.current?.(); release.current = undefined; }} />;
+  },
+}));
 vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
@@ -2889,5 +2898,59 @@ it('stops active read-aloud for a message when its action bar hides during strea
   } finally {
     act(() => root.unmount());
     host.remove();
+  }
+});
+
+it('hides the return to live history while an inline editor holds the keyboard', () => {
+  const h = mount([{
+    ...msg('detached-form', '', { mcpApp: true }), role: 'assistant',
+    content: { mcpApp: {
+      version: 1, serverId: 'example', serverRevision: 'revision', resourceUri: 'ui://example/app',
+      tool: { name: 'draft', title: 'Form', inputSchema: { type: 'object' } }, arguments: {}, result: { content: [] },
+    } },
+  }], { detachedReading: true });
+  const latest = () => h.host.querySelector('[data-testid="message.jumpToLatestButton"]');
+  try {
+    const editor = h.host.querySelector('[data-testid="mock.inlineEditor"]');
+    expect(editor).not.toBeNull();
+    expect(latest()).not.toBeNull();
+    act(() => editor?.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+    expect(latest()).toBeNull();
+    act(() => editor?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(latest()).not.toBeNull();
+  } finally { h.unmount(); }
+});
+
+it('offers a return to live history in the detached window and preserves the live bookmark', () => {
+  const bookmark = messageReadingPosition('detached-test', 'detached-session');
+  const saved = { atEnd: false, anchor: { key: 'live-question', viewportOffset: -20 } };
+  bookmark.write(saved);
+  const onExitDetachedReading = vi.fn();
+  const detachedReadingPosition = { read: () => undefined, write: vi.fn(), isHydrating: () => false };
+  viewportHarness.contentLength = 900;
+  const rows = ['first', 'middle', 'last'].map(id => msg(id, id, null));
+  const h = mount(rows, {
+    detachedReading: true, detachedReadingPosition, onExitDetachedReading,
+    remoteDeviceId: 'detached-test', scrollResetKey: 'detached-session',
+  });
+  const event = (y: number) => ({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: 900 }, layoutMeasurement: { height: 240 },
+  } });
+  try {
+    const button = h.host.querySelector<HTMLElement>('[data-testid="message.jumpToLatestButton"]');
+    expect(button).not.toBeNull();
+    act(() => {
+      const list = viewportHarness.list;
+      list.onScrollBeginDrag(event(410));
+      list.onScroll(event(320));
+      list.onScrollEndDrag(event(320));
+    });
+    expect(detachedReadingPosition.write).toHaveBeenCalled();
+    act(() => button?.click());
+    expect(onExitDetachedReading).toHaveBeenCalledOnce();
+    expect(bookmark.read()).toBe(saved);
+  } finally {
+    h.unmount();
+    viewportHarness.contentLength = undefined;
   }
 });

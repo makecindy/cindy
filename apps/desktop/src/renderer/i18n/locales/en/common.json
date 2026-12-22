@@ -3583,6 +3583,7 @@
         "dbSlimmingBackupDirectoryFailed": "Could not choose a backup folder. Try again.",
         "dbSlimmingScanFailed": "Could not scan the database. Try again.",
         "dbSlimmingScheduleFailed": "Could not schedule database cleanup. Scan again and retry.",
+        "dbSlimmingRestartRefused": "Cindy could not restart to clean up the database. Nothing was changed. Try again later",
         "dbSlimmingBackupMissing": "The latest cleanup backup could not be found.",
         "dbSlimmingBackupOpenFailed": "Could not open the cleanup backup location. Try again.",
         "dbSlimmingReportTasks": "Will clean {{deleted}} soft-deleted sessions and {{archived}} archived sessions",
@@ -3623,6 +3624,11 @@
         "cancelButton": "Cancel",
         "confirmCleanup": "Clean up {{size}}",
         "confirmCleanupNoSize": "Clean up",
+        "cleanupProtectionUnavailable": "Cleanup is unavailable because Cindy couldn’t check which files are still in use. Try again later.",
+        "cleanupInterrupted": "Cleanup stopped because Cindy couldn’t check which files are still in use. Freed {{size}}. Items skipped: {{skipped}}. Try again later.",
+        "cleanupTmpDone": "Temporary files removed: {{removed}}.",
+        "cleanupTmpIncomplete": "Temporary files removed: {{removed}}. Couldn’t remove {{skipped}}. Try again later.",
+        "cleanupPartial": "Freed {{size}}. Items not cleaned up: {{skipped}}. Try again later.",
         "cleanupDoneToast": "Freed {{size}}",
         "cleanupFailed": "Cleanup failed",
         "cleanupResult": "Cleanup finished, freed {{size}}; {{skipped}} items were safely skipped because their state changed",
@@ -5594,6 +5600,8 @@
         "codexResetCredits": "{{count}} limit reset credits"
       },
       "localAccount": {
+        "usePi": "Use local Pi sign-in",
+        "piUnavailable": "The local Pi sign-in is no longer available. Sign in with Google to connect.",
         "useClaude": "Sign in with Claude Code",
         "unavailable": "The built-in Claude Code isn't ready yet. Try again shortly."
       },
@@ -15604,6 +15612,7 @@
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
       "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteModelSyncRequired": "Model settings on {{device}} haven’t synced yet. Connect the desktop app and try again after it syncs.",
       "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
@@ -19632,6 +19641,7 @@
       "revealImage": "Reveal image in folder",
       "revealImageSidebar": "Reveal in file browser",
       "openInBrowser": "Open in browser",
+      "openWithPlugin": "Open with {{name}}",
       "openWithApp": "Open with default app",
       "openWithAppFailed": "Failed to open",
       "saveAs": "Save as…",
@@ -21052,10 +21062,10 @@
       "savedModel": {
         "loading": "Connecting to the selected model…",
         "checkFailed": "Could not check the selected model",
-        "engine": "The selected engine is unavailable. Choose a model for this session.",
-        "source": "The selected source is unavailable. Choose a model for this session.",
-        "model": "The selected model is unavailable. Choose a model for this session.",
-        "thisTaskOnly": "Model selected for this session only"
+        "engine": "The selected engine is unavailable. Choose another model.",
+        "source": "The selected source is unavailable. Choose another model.",
+        "model": "The selected model is unavailable. Choose another model.",
+        "recentEffortOnly": "The previous reasoning effort applies to this session only"
       },
       "deviceStillLoading": "The remote device is still loading. Wait a moment.",
       "remoteDefaultsLoadFailed": "Could not load the remote device settings. Check the connection; Cindy is retrying.",
@@ -23388,6 +23398,7 @@
       }
     },
     "deadline": {
+      "retention": "Cindy removes this automation and its run history 7 days after it expires. Unread failures delay cleanup. Linked sessions are kept.",
       "label": "End date and time",
       "clear": "Clear",
       "hint": "Leave empty for no limit. Times use {{timezone}}. No new automatic runs start after this time; runs already started can finish.",
@@ -29255,7 +29266,8 @@
       "markDone": "Mark as done",
       "markOpen": "Mark as open",
       "openTask": "Open session",
-      "recalled": "The sender withdrew this message."
+      "recalled": "The sender withdrew this message.",
+      "handleHere": "Handle on this computer"
     },
     "note": {
       "person": "Cindy will handle it in the session for {{name}}.",
@@ -29280,7 +29292,7 @@
       "minutes": "{{n}} min",
       "cap": "Auto limit per person",
       "capValue": "{{n}} per hour",
-      "hint": "Only this computer handles messages, and it changes only when you switch it. You can set what happens on arrival for each person."
+      "hint": "Replies return to the computer and session that sent the message."
     },
     "mode": {
       "person": "One session per person",
@@ -29326,6 +29338,7 @@
       "request": "Send request",
       "requested": "Request sent. Waiting for them to accept",
       "already": "You can already message each other",
+      "incoming": "Request received. Accept in Messages.",
       "self": "This is your own card code",
       "notFound": "No one has this card code",
       "hint": "Send this code to someone. After they send a request, accept it in Messages."

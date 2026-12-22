@@ -13,6 +13,7 @@ import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { memorySource } from '../../../desktop/src/main/task-migration/resources.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
@@ -26,6 +27,7 @@ export interface TaskCopyHostOptions {
   deviceId?: string;
   remote?: string;
   taskLink?: () => unknown;
+  queue?: (raw: Database.Database, admission: NonNullable<Awaited<ReturnType<typeof admitHostProfile>>['admission']>) => object;
 }
 
 export async function taskCopyHost(context: TestContext, peer: object = {}, options: TaskCopyHostOptions = {}) {
@@ -68,7 +70,7 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
     CREATE TABLE orca_workers(id TEXT PRIMARY KEY, session_id TEXT, team_id TEXT);
   `);
   for (const table of [schema.mediaRefs, schema.mediaBlobs, schema.sessions, schema.messages, schema.sessionPrRefs, schema.ghostCards,
-    schema.schedules, schema.sessionGoals, schema.imBindings, schema.sharedTaskEvents, schema.agentInputQueueSnapshots] as SQLiteTable[]) {
+    schema.schedules, schema.sessionGoals, schema.imBindings, schema.sharedTaskEvents, schema.agentInputQueueSnapshots, schema.recentWorkdirs] as SQLiteTable[]) {
     const { name, columns } = getTableConfig(table);
     raw.exec('CREATE TABLE "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
       (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
@@ -95,7 +97,7 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
     agentGraph: { maker: { getSession: () => undefined } }, currentGateway: () => null, busy: new Set<string>(),
     captureWave4: owners.capture, currentDeviceId: deviceId,
     runtime: { state: 'ready', owner: owner.dataOwnerId }, profileDir: profile, admission: lease,
-    taskWriteAdmission: authority, assertHostIpcWritable: assertWritable, inputQueue: {
+    taskWriteAdmission: authority, assertHostIpcWritable: assertWritable, inputQueue: options.queue?.(raw, lease) ?? {
       profileHoldGeneration, isTurnRunning: (id: string) => services.busy.has(id), hasPendingQueuedWork: () => false,
       drainHistories: async () => {},
     },
@@ -119,5 +121,9 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
   const harness = { key: 'example:agent', availability: { state: 'available' } };
   context.mock.method(getPluginHarnessRegistry(), 'list', () => [harness]);
   const hold = () => { state.held = true; ++state.generation; };
-  return { root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy };
+  const memory = { budget: 1024 ** 3 };
+  context.mock.method(memorySource, 'read', () => ({ pinned: memory.budget * 4 }));
+  const pinMemory = (bytes: number) => { memory.budget = bytes; };
+  return { pinMemory, root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy,
+    maker: services.agentGraph.maker as { getSession(id: string): unknown } };
 }

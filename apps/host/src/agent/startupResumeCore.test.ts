@@ -318,6 +318,29 @@ test('a rejected IM claim survives writer loss before or after its message inser
   assert.deepEqual(h.patches, []);
 });
 
+test('IM claim rows and rejections drop the cached session list count', async t => {
+  const { open } = await fixture(t);
+  const client = await open('owner-a');
+  const id = 'claim-list-count';
+  seed(client, id, 2_000);
+  const readCount = async () => (await client.queryOne<{ n: number | null }>('SELECT list_message_count AS n FROM sessions WHERE id = ?', [id]))?.n;
+  const cache = () => client.exec('UPDATE sessions SET list_message_count = 4 WHERE id = ?', [id]);
+  const claims = imClaimPersistence(client.drizzle);
+
+  await cache();
+  const dispatch = claims.claim(id, 'user-1');
+  assert.equal(await readCount(), null);
+
+  await cache();
+  dispatch(3_000);
+  assert.equal(await readCount(), null);
+
+  await cache();
+  claims.reject(id, 'user-2', undefined, { code: 'missing_auth', message: 'Authentication required' });
+  assert.equal(await readCount(), null);
+  await client.dispose();
+});
+
 test('a claimed IM retry persists an interruptible turn without waiting on the SQLite writer', async t => {
   const { root, open } = await fixture(t);
   const writer = await open('owner-a');
