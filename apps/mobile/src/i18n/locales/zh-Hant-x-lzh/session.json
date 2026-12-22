@@ -492,6 +492,7 @@
     "searchNoMatch": "無相合之訊",
     "searchPrevious": "前一所得",
     "searchNext": "後一所得",
+    "searchHitPosition": "所得第 {{current}}，凡 {{total}}",
     "syncingSession": "方同步差事",
     "awaitingSync": "候差事同步",
     "resync": "重同步遠端差事",

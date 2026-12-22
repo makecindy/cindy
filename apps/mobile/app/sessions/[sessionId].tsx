@@ -161,6 +161,7 @@ import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
 import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   AppState,
@@ -5807,7 +5808,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const moveSearchHit = useCallback((direction: 'previous' | 'next') => {
     setActiveSearchIndex((index) => nextMessageSearchIndex(searchHits.length, index, direction));
-  }, [searchHits.length]);
+    const nextIndex = nextMessageSearchIndex(searchHits.length, activeSearchIndex, direction);
+    if (nextIndex < 0) return;
+    AccessibilityInfo.announceForAccessibility(t('session.screen.searchHitPosition', { current: nextIndex + 1, total: searchHits.length }));
+  }, [activeSearchIndex, searchHits.length, t]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);

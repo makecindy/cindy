@@ -492,6 +492,7 @@
     "searchNoMatch": "Tidak ada pesan yang cocok",
     "searchPrevious": "Hasil sebelumnya",
     "searchNext": "Hasil berikutnya",
+    "searchHitPosition": "Hasil {{current}} dari {{total}}",
     "syncingSession": "Menyinkronkan tugas",
     "awaitingSync": "Menunggu tugas tersinkron",
     "resync": "Sinkronkan ulang tugas jarak jauh",

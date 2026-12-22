@@ -492,6 +492,7 @@
     "searchNoMatch": "沒有匹配的訊息",
     "searchPrevious": "上一條搜尋結果",
     "searchNext": "下一條搜尋結果",
+    "searchHitPosition": "第 {{current}} 條搜尋結果，共 {{total}} 條",
     "syncingSession": "正在同步任務",
     "awaitingSync": "等待任務同步",
     "resync": "重新同步遠端任務",

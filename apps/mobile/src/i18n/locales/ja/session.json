@@ -492,6 +492,7 @@
     "searchNoMatch": "一致するメッセージがありません",
     "searchPrevious": "前の検索結果",
     "searchNext": "次の検索結果",
+    "searchHitPosition": "{{total}} 件中 {{current}} 件目の検索結果",
     "syncingSession": "タスクを同期中",
     "awaitingSync": "タスクの同期待ち",
     "resync": "リモートタスクを再同期",

@@ -495,6 +495,7 @@
     "searchNoMatch": "Nenhuma mensagem correspondente",
     "searchPrevious": "Resultado anterior",
     "searchNext": "Próximo resultado",
+    "searchHitPosition": "Resultado {{current}} de {{total}}",
     "syncingSession": "Sincronizando tarefa",
     "awaitingSync": "Aguardando sincronização da tarefa",
     "resync": "Sincronizar novamente a tarefa remota",
