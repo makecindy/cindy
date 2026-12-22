@@ -21536,6 +21536,8 @@
         "hideProject": "プロジェクトを非表示",
         "hideProjectTitle": "プロジェクト一覧で「{{name}}」を非表示にしますか？",
         "hideProjectDescription": "{{path}} のファイルとタスク履歴は保持されます。アーカイブ済みのタスクも含め、過去のタスクは検索から開けます。",
+        "projectHidden": "「{{name}}」を非表示にしました",
+        "undoHide": "元に戻す",
         "hideProjectFailed": "プロジェクトを非表示にできませんでした。",
         "removeFromSidebar": "Cindy からプロジェクトを削除…",
         "removeFromSidebarConfirmTitle": "Cindy から「{{name}}」を削除しますか？",

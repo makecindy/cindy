@@ -15,6 +15,9 @@ import {
 } from '@cindy/maker-shared/project-order-sync';
 import translations from '@/i18n/locales/zh-CN/common.json';
 
+const hiddenToast = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/toast', () => ({ toast: { success: hiddenToast, error: vi.fn() } }));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, values?: Record<string, unknown>) => {
@@ -242,11 +245,15 @@ describe('sidebar display settings menu', () => {
     expect(dialog.textContent).toContain('已归档');
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(setProjectHidden).not.toHaveBeenCalled();
+    expect(hiddenToast).not.toHaveBeenCalled();
     first.unmount();
     mount();
     fireEvent.click(within(await openConfirmation()).getByRole('button', { name: '隐藏项目' }));
     await act(async () => {});
     expect(setProjectHidden).toHaveBeenCalledTimes(1);
+    expect(hiddenToast).toHaveBeenCalledTimes(1);
+    await act(async () => { await hiddenToast.mock.calls[0][1].action.onClick(); });
+    expect(setProjectHidden).toHaveBeenLastCalledWith('local:/archive/demo', false, setProjectHidden.mock.calls[0][2]);
     expect(setProjectHidden).toHaveBeenCalledWith('local:/archive/demo', true, expect.objectContaining({
       ownerGeneration: expect.any(Number),
     }));

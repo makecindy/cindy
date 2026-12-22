@@ -21883,6 +21883,8 @@
         "hideProject": "Masquer le projet",
         "hideProjectTitle": "Masquer {{name}} de la liste des projets ?",
         "hideProjectDescription": "Les fichiers dans {{path}} et l’historique des tâches seront conservés. La recherche permet de rouvrir les tâches précédentes, y compris celles archivées.",
+        "projectHidden": "« {{name}} » masqué",
+        "undoHide": "Annuler",
         "hideProjectFailed": "Impossible de masquer le projet.",
         "removeFromSidebar": "Retirer le projet de Cindy…",
         "removeFromSidebarConfirmTitle": "Retirer {{name}} de Cindy ?",

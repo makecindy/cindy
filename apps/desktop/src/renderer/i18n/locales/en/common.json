@@ -21649,6 +21649,8 @@
         "hideProject": "Hide project",
         "hideProjectTitle": "Hide {{name}} from the project list?",
         "hideProjectDescription": "Files in {{path}} and session history are kept. Use Search to open previous sessions, including archived ones.",
+        "projectHidden": "Hid “{{name}}”",
+        "undoHide": "Undo",
         "hideProjectFailed": "Could not hide the project.",
         "removeFromSidebar": "Remove project from Cindy…",
         "removeFromSidebarConfirmTitle": "Remove {{name}} from Cindy?",

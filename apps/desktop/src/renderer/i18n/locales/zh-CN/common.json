@@ -21536,6 +21536,8 @@
         "hideProject": "隐藏项目",
         "hideProjectTitle": "从项目列表隐藏「{{name}}」？",
         "hideProjectDescription": "{{path}} 中的文件和任务历史都会保留。你可以在「搜索」中打开以前的任务，包括已归档的任务。",
+        "projectHidden": "已隐藏「{{name}}」",
+        "undoHide": "撤销",
         "hideProjectFailed": "未能隐藏项目。",
         "removeFromSidebar": "从 Cindy 移除项目…",
         "removeFromSidebarConfirmTitle": "从 Cindy 移除「{{name}}」？",

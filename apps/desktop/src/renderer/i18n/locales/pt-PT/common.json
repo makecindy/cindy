@@ -21883,6 +21883,8 @@
         "hideProject": "Ocultar projeto",
         "hideProjectTitle": "Ocultar {{name}} da lista de projetos?",
         "hideProjectDescription": "Os ficheiros em {{path}} e o histórico de tarefas serão mantidos. Use a pesquisa para abrir tarefas anteriores, incluindo as arquivadas.",
+        "projectHidden": "«{{name}}» ocultado",
+        "undoHide": "Anular",
         "hideProjectFailed": "Não foi possível ocultar o projeto.",
         "removeFromSidebar": "Remover projeto do Cindy…",
         "removeFromSidebarConfirmTitle": "Remover {{name}} do Cindy?",

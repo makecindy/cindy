@@ -27,9 +27,24 @@ export function HideProjectMenuItem({ project, compact = false }: { project: Pro
     });
     if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return;
     try {
-      await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, true, {
+      const stamp = {
         dataOwnerId: owner.dataOwnerId,
         ownerGeneration: owner.generation,
+      };
+      const changed = await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, true, stamp);
+      if (!changed || !isDataOwnerGenerationCurrent(owner)) return;
+      toast.success(t('ccAgent.sidebar.projectAction.projectHidden', { name: project.displayName }), {
+        action: {
+          label: t('ccAgent.sidebar.projectAction.undoHide'),
+          onClick: async () => {
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            try {
+              await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, false, stamp);
+            } catch {
+              if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
+            }
+          },
+        },
       });
     } catch (error) {
       log.warn('Could not hide project', error);

@@ -21536,6 +21536,8 @@
         "hideProject": "隐项目",
         "hideProjectTitle": "自项目录隐「{{name}}」乎？",
         "hideProjectDescription": "{{path}} 中文件及历次任务皆存。于「搜索」可阅旧任务，已归档者亦可查。",
+        "projectHidden": "已隐「{{name}}」",
+        "undoHide": "撤销",
         "hideProjectFailed": "项目未能隐。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
