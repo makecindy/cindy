@@ -36999,6 +36999,47 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+  it.each(['response', 'notification', 'armed', 'expired', 'different'] as const)(
+    'keeps compaction retries only across activation of the same turn: %s', async phase => {
+      vi.useFakeTimers();
+      const start = deferred<{ turn: { id: string } }>();
+      const entered = deferred<void>();
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, method => {
+        if (method !== Method.TurnStart) return method === Method.TurnInterrupt ? {} : undefined;
+        entered.resolve();
+        return start.promise;
+      });
+      const handle = await agent.startSession({ sessionId: 'compact-activation', model: 'gpt-5.4', workingDir: '/repo' });
+      const turn = { id: phase === 'different' ? 'turn-2' : 'turn-1' };
+      try {
+        const sending = handle.send({ type: 'user', content: 'go' });
+        await entered.promise;
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+        const threadId = 'start-thread-id';
+        handlers.itemStarted?.({ threadId, turnId: 'turn-1', item: { id: 'compact', type: 'contextCompaction' } } as never);
+        emitReconnect(handlers, 1);
+        if (phase === 'armed' || phase === 'expired' || phase === 'different') emitReconnect(handlers, 2);
+        await vi.advanceTimersByTimeAsync(phase === 'expired' ? RECONNECT_STALL_MS + 1 : 10_000);
+        if (phase === 'notification') handlers.turnStarted?.({ threadId, turn } as never);
+        start.resolve({ turn });
+        await sending;
+        handlers.turnStarted?.({ threadId, turn } as never);
+        if (phase === 'response' || phase === 'notification') emitReconnect(handlers, 2);
+        if (phase !== 'expired') await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+        const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+        expect(interrupts()).toHaveLength(0);
+        emitReconnect(handlers, 3);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(interrupts()).toHaveLength(phase === 'different' ? 0 : 1);
+      } finally {
+        start.resolve({ turn });
+        try { await handle.close(); } finally { vi.useRealTimers(); }
+      }
+    },
+  );
+
   it('重连提示早于 turnStarted 且 turn/start 仍 pending 时也会收口并隔离迟到 turn', async () => {
     vi.useFakeTimers();
     try {
