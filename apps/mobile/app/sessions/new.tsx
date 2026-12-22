@@ -550,7 +550,6 @@ import {
   hasSettledControlledPluginEngineCatalogue,
   hasSettledPluginEngineCatalogue,
   resolvePluginEngineEffort,
-  useControlledRemotePluginEngines,
   usePluginEngines,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type MobilePluginEngineSelection,
@@ -558,6 +557,7 @@ import {
   isBoundByokRoute,
   isBoundByokSelectionAvailable,
 } from '@/session/pluginEngines';
+import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemotePluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
@@ -1003,11 +1003,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ),
     [pluginEngineChoice, selectedDeviceId],
   );
-  const remotePluginEngines = useControlledRemotePluginEngines({
+  const remotePluginEngines = useNewSessionRemotePluginEngines({
     controlledDeviceId: selectedDeviceId,
-    enabled: pluginEngineDraftEligible && (modelSheetOpen || pluginEngineKeepDeviceIds.length > 0),
+    eligible: pluginEngineDraftEligible,
+    pickerOpen: modelSheetOpen,
     pushRefreshActive: pluginPushRefreshActive,
-    discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
     connectionEpoch: deviceConnectionEpoch,
@@ -3236,10 +3236,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     return true;
   }, [boundByokEngines, creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
-  const refreshDraftPluginEngines = useCallback(() => {
-    pluginEngines.refresh();
-    remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh]);
   const configurePluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
     if (isBoundByokRoute(selection.providerId) && (selection.deviceId
@@ -3273,10 +3269,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             : null,
           onSelect: selectPluginEngineForDraft,
           onConfigure: configurePluginEngineForDraft,
-          onOpen: refreshDraftPluginEngines,
+          onOpen: pluginEngines.refresh,
         }
       : undefined
-  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, refreshDraftPluginEngines, selectPluginEngineForDraft]);
+  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, pluginEngines.refresh, selectPluginEngineForDraft]);
   const selectModelGroupForDraft = useCallback((id: string, effort?: string): boolean => {
     if (creating || !selectedDeviceId || isSharedTaskPeer(selectedDeviceId)) return false;
     const normalizedId = sanitizeCustomModelGroupId(id);

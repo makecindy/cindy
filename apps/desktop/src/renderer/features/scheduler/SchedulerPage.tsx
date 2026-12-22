@@ -237,7 +237,7 @@ export function SchedulerPage() {
 
   const closeForm = useCallback(() => {
     formHydrateSeqRef.current += 1;
-    setFormState(CLOSED_FORM_STATE);
+    setFormState((prev) => ({ ...prev, open: false }));
   }, []);
 
   const {

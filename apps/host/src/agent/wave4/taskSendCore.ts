@@ -6,12 +6,14 @@ import {
 import { copyDigest } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
 import type { RepositoryProof } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
+import { readRestoredBindings } from './taskBindingsCore.js';
 import { abortedUpload, peerExpiresParts, withCopyCleanup, type PendingCopy } from './taskCopyCleanupCore.js';
 import { captureTaskSnapshot } from './taskSnapshotCore.js';
 import type { TaskWait } from './taskWaitingCore.js';
 
 export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & {
-  peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerGit?: RepositoryProof; peerImages?: string[];
+  peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerGit?: RepositoryProof; peerImages?: string[]; peerBindings?: string;
 };
 type Guard = (() => void) & { assertDeliveryCurrent?(): void };
 type Reply = { ok: true; result: unknown } | { ok: false; error?: unknown };
@@ -32,7 +34,9 @@ type Receipt = TaskMigrationView & {
     continuation?: unknown;
   };
 };
-type Plan = TaskMigrationView & { peerCopy?: unknown; peerMove?: unknown; peerArrival?: unknown; peerProject?: unknown; peerMedia?: unknown };
+type Plan = TaskMigrationView & {
+  peerCopy?: unknown; peerMove?: unknown; peerArrival?: unknown; peerProject?: unknown; peerMedia?: unknown; peerBindings?: unknown;
+};
 
 function revoked(): never { throw new Error('MIGRATION_ACCESS_REVOKED'); }
 function conflict(): never { throw new Error('MIGRATION_ID_CONFLICT'); }
@@ -60,6 +64,7 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
     async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest, beforeResend?: () => Promise<() => void>) {
       const preSend = () => { check(); captured.writable(); };
       const { id, sessionId: sourceSessionId, sourceDeviceId } = record;
+      let restored: RestoredBindings | undefined;
       if (expected.id !== id || expected.sessionId !== sourceSessionId || expected.targetDeviceId !== peer) conflict();
       const query = async (action: 'receipt' | 'cancel-receive') => {
         preSend();
@@ -77,8 +82,12 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
           if (expected.move && expected.autoContinue) {
             if (proof?.continuation !== 'accepted') throw new Error('MIGRATION_OUTCOME_UNKNOWN');
           } else if (proof?.continuation !== undefined) conflict();
+          if (!expected.peerBindings) {
+            if (value.restoredBindings !== undefined) conflict();
+          } else if (value.restoredBindings === undefined) throw new Error('MIGRATION_OUTCOME_UNKNOWN');
+          else restored = readRestoredBindings(value.restoredBindings, sourceSessionId, expected.bindingBasis ?? conflict());
         } else if ((value.stage !== undefined && value.stage !== 'receiving' && value.stage !== 'cancelled') ||
-            proof?.move || proof?.continuation !== undefined) conflict();
+            proof?.move || proof?.continuation !== undefined || value.restoredBindings !== undefined) conflict();
         return value.stage;
       };
       let stage = await query('receipt');
@@ -93,8 +102,9 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
         await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [resend], { preSend: resending });
         stage = await query('receipt');
       }
-      if (stage === 'cancelled') return 'cancelled' as const;
-      if (stage === 'active' && (!expected.move || (expected.peerMove && expected.peerCopyDigest))) return 'complete' as const;
+      if (stage === 'cancelled') return { stage: 'cancelled' as const, restored: undefined };
+      if (stage === 'active' && (!expected.move || (expected.peerMove && expected.peerCopyDigest)))
+        return { stage: 'complete' as const, ...(restored && { restored }) };
       throw new Error('MIGRATION_OUTCOME_UNKNOWN');
     },
   };
@@ -112,6 +122,7 @@ function uncertainRef(error: unknown, peer: string, id: string) {
 
 export async function preflightTaskCopy(
   record: OutgoingCopy, settlement: TaskSettlement, resources: MigrationResources, preSend: () => void, images = 0,
+  bindings = !!record.peerBindings,
 ) {
   preSend();
   const reply = await settlement.link.invokeTaskMigration(settlement.peer, TASK_MIGRATION_CHANNEL, [
@@ -123,6 +134,7 @@ export async function preflightTaskCopy(
   const plan = reply.ok && reply.result as Plan;
   if (!plan || plan.supported !== true || plan.deviceId !== settlement.peer || (record.targetProject && plan.peerProject !== 1) ||
       (record.move && !acceptsMove(plan, record.autoContinue === true)) || (images && plan.peerMedia !== 1) ||
+      (bindings && (!record.move || plan.peerBindings !== 1)) ||
       (resources.repositoryBytes && (!record.move || plan.peerCopy !== 1))) throw new Error('MIGRATION_UNSUPPORTED');
 }
 
@@ -132,6 +144,7 @@ export function acceptsMove(plan: Plan, autoContinue: boolean) {
 
 export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnapshot>[0], 'handoffId' | 'move'> & {
   owner: string; record: OutgoingCopy; settlement: TaskSettlement; publish(record: OutgoingCopy): void;
+  bindings?: TaskMoveBindingsBundle;
   settle(record: PendingCopy): Promise<OutgoingCopy>;
 }) {
   const { record, settlement, signal } = input;
@@ -143,9 +156,12 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     settlement.writable();
   };
   preSend();
-  if (!!record.move !== (typeof record.autoContinue === 'boolean') || (record.move && !record.peerMove)) failed();
+  if (!!record.move !== (typeof record.autoContinue === 'boolean') || (record.move && !record.peerMove) ||
+      !!record.peerBindings !== !!input.bindings) failed();
   const snapshot = await captureTaskSnapshot({
-    ...input, handoffId: id, check: preSend, ...(record.move && { move: { autoContinue: record.autoContinue === true } }),
+    ...input, handoffId: id, check: preSend, ...(record.move && { move: {
+      autoContinue: record.autoContinue === true, ...(input.bindings && { bindings: input.bindings }),
+    } }),
   });
   await preflightTaskCopy(record, settlement, snapshot.resources, preSend, snapshot.images.length);
   const sending = () => { preSend(); snapshot.checkAssets(); };

@@ -3,8 +3,11 @@ import { useVoiceSendPreview } from './useVoiceSendPreview';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Keyboard, PanResponder, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { DL_VOICE_CALL_CHANNEL, isScopedPeer } from '@cindy/device-link';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { playHaptic } from '@/platform/haptics';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
+import { parseRemoteVoiceSettingsResult } from '@/voice-call/mobileVoiceSettingsModel';
 import { isMobileRealtimeAudioAvailable } from '@/session/mobileRealtimeAudio';
 import {
   resolveHoldToTalkAction,
@@ -37,7 +40,10 @@ export interface HoldToTalkOverlaySink {
 
 export interface HoldToTalkHybridDriver {
   limitSeconds?: number;
-  start(overlay: HoldToTalkOverlaySink): Promise<HoldToTalkOutcome | null>;
+  start(
+    overlay: HoldToTalkOverlaySink,
+    readInteractionSound?: (deviceId: string) => Promise<boolean | undefined>,
+  ): Promise<HoldToTalkOutcome | null>;
   pauseForLimit?(): Promise<void>;
   finish(kind: HoldToTalkExternalActionKind): Promise<HoldToTalkOutcome>;
   cancel(): void;
@@ -93,6 +99,14 @@ export function useComposerHoldToTalk({
   testID,
 }: ComposerHoldToTalkOptions): ComposerHoldToTalk {
   const { t, i18n } = useTranslation();
+  const { invoke } = useDeviceLinkActions();
+  const readInteractionSound = useCallback(async (deviceId: string) => {
+    if (isScopedPeer(deviceId)) return undefined;
+    const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [{ op: 'get-settings' }], {
+      noResultCache: true,
+    });
+    return parseRemoteVoiceSettingsResult(raw)?.playInteractionSound;
+  }, [invoke]);
   const callActive = useSyncExternalStore(mobileVoiceCallStore.subscribe, voiceCallActive, voiceCallActive);
   const { pendingSend, capture, release, clear, released } = useVoiceSendPreview();
   const {
@@ -323,7 +337,7 @@ export function useComposerHoldToTalk({
       },
     };
 
-    void driver.start(overlaySink).then((earlyOutcome) => {
+    void driver.start(overlaySink, tapMode ? readInteractionSound : undefined).then((earlyOutcome) => {
       if (runSeqRef.current !== seq || !earlyOutcome) return;
       cleanupOverlayRun();
       deliverOutcome(earlyOutcome);
@@ -335,7 +349,7 @@ export function useComposerHoldToTalk({
 
     return sessionId;
   }, [capture, clearNotice, deliverOutcome, endHold, enterMinimized, latestOverlayRef, leaveMinimized,
-    minimizedRef, release, released, resetMinimized, setKeepCardOpen, updateMinimized]);
+    minimizedRef, readInteractionSound, release, released, resetMinimized, setKeepCardOpen, updateMinimized]);
 
   const openTapOverlay = useCallback((): boolean => {
     if (!canUseOverlay || !tapEnabled) return false;

@@ -376,11 +376,18 @@ export class DesktopInputHost {
   private activity: HumanDesktopInput | null = null;
   private acknowledge: ((error?: Error, applied?: boolean) => void) | null = null;
   private displayId = '';
+  private readonly leaseDisplays = new Map<string, string>();
+  private readonly pausedLeaseDisplays = new Map<string, string>();
+  private readonly pendingStarts = new Set<{ lease?: string; cancelled: boolean }>();
+  private startedReady = false;
+  private starting: Promise<void> | null = null;
+  private startingLease: string | undefined = undefined;
   private followingDisplay = false;
   private generation = 0;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopping: Promise<void> = Promise.resolve();
   private privacyPaused = false;
+  private privacyDialogPaused = false;
   private captionArmed = false;
   private x11Geometry: string[] | null = null;
   private x11Layout: string | null = null;
@@ -403,195 +410,291 @@ export class DesktopInputHost {
     private readonly onWindowDisplay?: (id: string, serial: number) => void,
     private readonly setRemoteCaptionDrag?: (enabled: boolean, finalPoint?: { x: number; y: number }) => void,
   ) {}
-  async start(displayId: string, window?: { windowId: number; pid: number }): Promise<void> {
-    this.stop();
-    const platform = this.runtime.platform ?? process.platform;
-    if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux')
-      throw new Error('DESKTOP_INPUT_UNSUPPORTED');
-    const cloudX11 = platform === 'linux' && !process.env.WAYLAND_DISPLAY && (!!getInstanceConfig() || !!this.runtime.openLinuxInput);
-    if (
-      window &&
-      (platform !== 'darwin' ||
-        !Number.isSafeInteger(window.windowId) ||
-        window.windowId <= 0 ||
-        window.windowId > 0xffff_ffff ||
-        !Number.isSafeInteger(window.pid) ||
-        window.pid <= 0)
-    )
-      throw new Error('DESKTOP_INPUT_UNSUPPORTED');
-    const x11 = platform === 'linux' && !cloudX11 && isX11Desktop(platform);
-    const gnome = platform === 'linux' && !x11 && !cloudX11 && GNOME_DISPLAY.test(displayId);
-    if (
-      platform === 'linux' &&
-      !x11 &&
-      !cloudX11 &&
-      !gnome &&
-      displayId !== WAYLAND_DISPLAY_ID &&
-      !/^hyprland:[A-Za-z0-9_.-]{1,80}$/.test(displayId)
-    )
-      throw new Error('DESKTOP_DISPLAY_MISSING');
-    this.privacyPaused = true;
-    const generation = this.generation;
-    await this.stopping;
-    if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-    this.activity = new HumanDesktopInput();
+  private canReuseSharedDesktop(
+    platform: NodeJS.Platform,
+    window?: { windowId: number; pid: number },
+  ): boolean {
+    return (
+      !window &&
+      !this.window &&
+      !this.privacyPaused &&
+      (platform === 'darwin' || platform === 'win32') &&
+      Boolean(this.windows || (this.child && this.startedReady))
+    );
+  }
+  async start(
+    displayId: string,
+    window?: { windowId: number; pid: number },
+    lease?: string,
+  ): Promise<void> {
+    const startToken = { lease, cancelled: false };
+    this.pendingStarts.add(startToken);
     try {
-      if (cloudX11) {
-        const connection = await (this.runtime.openLinuxInput ?? openLinuxDesktopInput)(displayId, () => {
-          if (generation === this.generation) this.onFailure();
-        });
-        if (generation !== this.generation) { await connection.stop(); throw new Error('DESKTOP_LEASE_EXPIRED'); }
-        this.linuxX11 = connection;
-        this.displayId = displayId;
-        this.heartbeat = setInterval(() => this.write([]), 2000);
-        this.privacyPaused = false;
-        return;
+      const platform = this.runtime.platform ?? process.platform;
+      if (this.privacyDialogPaused) {
+        if (lease && !window && (platform === 'darwin' || platform === 'win32')) {
+          this.pausedLeaseDisplays.set(lease, displayId);
+          return;
+        }
+        throw new Error('DESKTOP_INPUT_UNAVAILABLE');
       }
-      if (x11) {
-        const displays = screen.getAllDisplays();
-        const layout = x11LayoutSignature(displays);
-        const geometry = await resolveX11InputGeometry(displays, displayId, {
-          primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
-        });
-        if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-        if (x11LayoutSignature(screen.getAllDisplays()) !== layout)
-          throw new Error('DESKTOP_DISPLAY_MISSING');
-        this.x11Geometry = geometry;
-        this.x11Layout = layout;
-      } else {
-        this.x11Geometry = null;
-        this.x11Layout = null;
-      }
-      if (platform === 'linux' && !x11 && !gnome && displayId !== WAYLAND_DISPLAY_ID) {
-        this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
-        if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-      } else this.linuxPoint = null;
-      if (platform === 'win32' && !this.runtime.platform) {
-        const support = await readWindowsDesktopSupport();
-        if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-        let lockState: DesktopLockState | undefined;
-        const readLockState = async (): Promise<DesktopLockState> => {
-          if (lockState === undefined)
-            lockState = await (this.runtime.readLockState ?? readDesktopLockState)();
-          return lockState;
-        };
-        let attempts = support === 'unavailable' ? 2 : 1;
-        if (support === 'missing' && (await readLockState()) === 'unlocked') attempts = 0;
-        const retryDeadline = performance.now() + NATIVE_INPUT_RETRY_WINDOW_MS;
-        let failure: unknown;
-        for (let attempt = 0; attempt < attempts; attempt += 1) {
-          if (attempt) {
-            if (performance.now() >= retryDeadline) break;
-            await new Promise((resolve) => setTimeout(resolve, 400));
-          }
-          if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (
+        lease &&
+        !window &&
+        (platform === 'darwin' || platform === 'win32')
+      ) {
+        while (this.starting && !this.window) {
+          const pendingStart = this.starting;
           try {
-            const connection = await openWindowsDesktopConnection({ mode: 'input' });
-            if (generation !== this.generation) {
-              connection.close();
-              throw new Error('DESKTOP_LEASE_EXPIRED');
-            }
-            this.windows = connection;
+            await pendingStart;
+          } catch {
+          }
+          if (startToken.cancelled) throw new Error('DESKTOP_LEASE_EXPIRED');
+        }
+        if (this.privacyDialogPaused) {
+          this.pausedLeaseDisplays.set(lease, displayId);
+          return;
+        }
+        if (this.canReuseSharedDesktop(platform, window)) {
+          this.leaseDisplays.set(lease, displayId);
+          return;
+        }
+      }
+      if (startToken.cancelled) throw new Error('DESKTOP_LEASE_EXPIRED');
+      this.resetHost(false);
+      if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux')
+        throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+      const cloudX11 = platform === 'linux' && !process.env.WAYLAND_DISPLAY && (!!getInstanceConfig() || !!this.runtime.openLinuxInput);
+      if (
+        window &&
+        (platform !== 'darwin' ||
+          !Number.isSafeInteger(window.windowId) ||
+          window.windowId <= 0 ||
+          window.windowId > 0xffff_ffff ||
+          !Number.isSafeInteger(window.pid) ||
+          window.pid <= 0)
+      )
+        throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+      const x11 = platform === 'linux' && !cloudX11 && isX11Desktop(platform);
+      const gnome = platform === 'linux' && !x11 && !cloudX11 && GNOME_DISPLAY.test(displayId);
+      if (
+        platform === 'linux' &&
+        !x11 &&
+        !cloudX11 &&
+        !gnome &&
+        displayId !== WAYLAND_DISPLAY_ID &&
+        !/^hyprland:[A-Za-z0-9_.-]{1,80}$/.test(displayId)
+      )
+        throw new Error('DESKTOP_DISPLAY_MISSING');
+      this.privacyPaused = true;
+      const generation = this.generation;
+      const runStart = async () => {
+        await this.stopping;
+        if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        this.activity = new HumanDesktopInput();
+        try {
+          if (cloudX11) {
+            const connection = await (this.runtime.openLinuxInput ?? openLinuxDesktopInput)(displayId, () => {
+              if (generation === this.generation) this.onFailure();
+            });
+            if (startToken.cancelled || generation !== this.generation) { await connection.stop(); throw new Error('DESKTOP_LEASE_EXPIRED'); }
+            this.linuxX11 = connection;
             this.displayId = displayId;
+            if (lease) this.leaseDisplays.set(lease, displayId);
+            this.startedReady = true;
             this.heartbeat = setInterval(() => this.write([]), 2000);
             this.privacyPaused = false;
             return;
-          } catch (error) {
-            if (error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED') throw error;
-            failure = error;
           }
+          if (x11) {
+            const displays = screen.getAllDisplays();
+            const layout = x11LayoutSignature(displays);
+            const geometry = await resolveX11InputGeometry(displays, displayId, {
+              primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
+            });
+            if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+            if (x11LayoutSignature(screen.getAllDisplays()) !== layout)
+              throw new Error('DESKTOP_DISPLAY_MISSING');
+            this.x11Geometry = geometry;
+            this.x11Layout = layout;
+          } else {
+            this.x11Geometry = null;
+            this.x11Layout = null;
+          }
+          if (platform === 'linux' && !x11 && !gnome && displayId !== WAYLAND_DISPLAY_ID) {
+            this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
+            if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          } else this.linuxPoint = null;
+          if (platform === 'win32' && !this.runtime.platform) {
+            const support = await readWindowsDesktopSupport();
+            if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+            let lockState: DesktopLockState | undefined;
+            const readLockState = async (): Promise<DesktopLockState> => {
+              if (lockState === undefined)
+                lockState = await (this.runtime.readLockState ?? readDesktopLockState)();
+              return lockState;
+            };
+            let attempts = support === 'unavailable' ? 2 : 1;
+            if (support === 'missing' && (await readLockState()) === 'unlocked') attempts = 0;
+            const retryDeadline = performance.now() + NATIVE_INPUT_RETRY_WINDOW_MS;
+            let failure: unknown;
+            for (let attempt = 0; attempt < attempts; attempt += 1) {
+              if (attempt) {
+                if (performance.now() >= retryDeadline) break;
+                await new Promise((resolve) => setTimeout(resolve, 400));
+              }
+              if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+              try {
+                const connection = await openWindowsDesktopConnection({ mode: 'input' });
+                if (startToken.cancelled || generation !== this.generation) {
+                  connection.close();
+                  throw new Error('DESKTOP_LEASE_EXPIRED');
+                }
+                this.windows = connection;
+                this.displayId = displayId;
+                if (lease) this.leaseDisplays.set(lease, displayId);
+                this.startedReady = true;
+                this.heartbeat = setInterval(() => this.write([]), 2000);
+                this.privacyPaused = false;
+                return;
+              } catch (error) {
+                if (error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED') throw error;
+                failure = error;
+              }
+            }
+            if (failure) {
+              if ((await readLockState()) !== 'unlocked') {
+                log.warn('Windows lock-screen input needs the system service', failure);
+                throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+              }
+              log.warn('Windows system input service unavailable', failure);
+            }
+          }
+          const binary = await this.runtime.resolveBinary();
+          if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          const follow = !window && platform === 'darwin' && !!this.onWindowDisplay && screen.getAllDisplays().length > 1;
+          const child = window
+            ? this.runtime.spawn(binary, ['--window', String(window.windowId), String(window.pid)])
+            : this.runtime.spawn(
+                binary,
+                this.x11Geometry
+                  ? ['--x11', ...this.x11Geometry]
+                  : gnome
+                    ? ['--gnome', displayId.slice('gnome:'.length)]
+                    : follow ? ['--follow-display'] : [],
+              );
+          this.child = child;
+          this.followingDisplay = follow;
+          this.displayId = displayId;
+          this.window = window ? { windowId: window.windowId, pid: window.pid } : null;
+          child.stderr.resume();
+          child.stdin.on('error', () => {
+            if (this.child === child) this.onFailure();
+          });
+          child.on('exit', () => {
+            if (this.child === child) this.onFailure();
+          });
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8_000);
+            let text = '';
+            const finish = (error?: Error) => {
+              clearTimeout(timer);
+              child.stdout.off('data', receive);
+              if (error) reject(error);
+              else resolve();
+            };
+            const receive = (data: Buffer) => {
+              text += data.toString();
+              if (text.includes('\n'))
+                finish(
+                  text.startsWith('ready')
+                    ? undefined
+                    : new Error(
+                        platform === 'win32'
+                          ? 'DESKTOP_INPUT_UNAVAILABLE'
+                          : 'DESKTOP_ACCESSIBILITY_REQUIRED',
+                      ),
+                );
+            };
+            child.stdout.on('data', receive);
+            child.once('error', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
+            child.once('exit', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
+          });
+          if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          let output = '';
+          child.stdout.on('data', (data: Buffer) => {
+            if (this.child !== child) return;
+            output += data.toString();
+            while (output.includes('\n')) {
+              const end = output.indexOf('\n');
+              const line = output.slice(0, end).trim();
+              output = output.slice(end + 1);
+              const focus = follow && /^focus (\d+) (\d+)$/.exec(line);
+              if (focus) this.onWindowDisplay?.(focus[2], Number(focus[1]));
+              else if (line === 'unmoved' && follow) this.acknowledge?.(undefined, false);
+              else if (line === 'ok') this.acknowledge?.();
+              else {
+                this.acknowledge?.(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+                this.onFailure();
+              }
+            }
+          });
+          if (lease) this.leaseDisplays.set(lease, displayId);
+          this.startedReady = true;
+          this.heartbeat = setInterval(() => this.write([]), 2000);
+          this.privacyPaused = false;
+        } catch (error) {
+          if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          this.resetHost(false);
+          throw error;
         }
-        if (failure) {
-          if ((await readLockState()) !== 'unlocked') {
-            log.warn('Windows lock-screen input needs the system service', failure);
-            throw new Error('DESKTOP_INPUT_UNAVAILABLE');
-          }
-          log.warn('Windows system input service unavailable', failure);
+      };
+      const startPromise = runStart();
+      this.starting = startPromise;
+      this.startingLease = lease;
+      try {
+        await startPromise;
+      } finally {
+        if (this.starting === startPromise) {
+          this.starting = null;
+          this.startingLease = undefined;
         }
       }
-      const binary = await this.runtime.resolveBinary();
-      if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-      const follow = !window && platform === 'darwin' && !!this.onWindowDisplay && screen.getAllDisplays().length > 1;
-      const child = window
-        ? this.runtime.spawn(binary, ['--window', String(window.windowId), String(window.pid)])
-        : this.runtime.spawn(
-            binary,
-            this.x11Geometry
-              ? ['--x11', ...this.x11Geometry]
-              : gnome
-                ? ['--gnome', displayId.slice('gnome:'.length)]
-                : follow ? ['--follow-display'] : [],
-          );
-      this.child = child;
-      this.followingDisplay = follow;
-      this.displayId = displayId;
-      this.window = window ? { windowId: window.windowId, pid: window.pid } : null;
-      child.stderr.resume();
-      child.stdin.on('error', () => {
-        if (this.child === child) this.onFailure();
-      });
-      child.on('exit', () => {
-        if (this.child === child) this.onFailure();
-      });
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8_000);
-        let text = '';
-        const finish = (error?: Error) => {
-          clearTimeout(timer);
-          child.stdout.off('data', receive);
-          if (error) reject(error);
-          else resolve();
-        };
-        const receive = (data: Buffer) => {
-          text += data.toString();
-          if (text.includes('\n'))
-            finish(
-              text.startsWith('ready')
-                ? undefined
-                : new Error(
-                    platform === 'win32'
-                      ? 'DESKTOP_INPUT_UNAVAILABLE'
-                      : 'DESKTOP_ACCESSIBILITY_REQUIRED',
-                  ),
-            );
-        };
-        child.stdout.on('data', receive);
-        child.once('error', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
-        child.once('exit', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
-      });
-      if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-      let output = '';
-      child.stdout.on('data', (data: Buffer) => {
-        if (this.child !== child) return;
-        output += data.toString();
-        while (output.includes('\n')) {
-          const end = output.indexOf('\n');
-          const line = output.slice(0, end).trim();
-          output = output.slice(end + 1);
-          const focus = follow && /^focus (\d+) (\d+)$/.exec(line);
-          if (focus) this.onWindowDisplay?.(focus[2], Number(focus[1]));
-          else if (line === 'unmoved' && follow) this.acknowledge?.(undefined, false);
-          else if (line === 'ok') this.acknowledge?.();
-          else {
-            this.acknowledge?.(new Error('DESKTOP_INPUT_UNAVAILABLE'));
-            this.onFailure();
-          }
-        }
-      });
-      this.heartbeat = setInterval(() => this.write([]), 2000);
-      this.privacyPaused = false;
-    } catch (error) {
-      if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-      this.stop();
-      throw error;
+    } finally {
+      this.pendingStarts.delete(startToken);
     }
   }
-  async switchInput(displayId: string): Promise<boolean> {
+  async switchInput(displayId: string, lease?: string): Promise<boolean> {
     const child = this.child;
     if (!child || this.window || this.privacyPaused || !this.followingDisplay) return false;
     if (!(await this.write([{ kind: 'release' }])) || child !== this.child ||
         !screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
     this.displayId = displayId;
+    if (lease) this.leaseDisplays.set(lease, displayId);
+    return true;
+  }
+  async switchDisplay(displayId: string, lease?: string): Promise<boolean> {
+    if (this.window || this.privacyPaused) return false;
+    const platform = this.runtime.platform ?? process.platform;
+    if (platform === 'linux') {
+      if (!this.linuxX11) return false;
+      if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+      if (!(await this.write([{ kind: 'release' }]))) return false;
+      if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+      this.displayId = displayId;
+      if (lease) this.leaseDisplays.set(lease, displayId);
+      return true;
+    }
+    const child = this.child;
+    const connection = this.windows;
+    if (!child && !connection) return false;
+    if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+    if (!(await this.write([{ kind: 'release' }]))) return false;
+    if (child && child !== this.child) return false;
+    if (connection && connection !== this.windows) return false;
+    if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+    this.displayId = displayId;
+    if (lease) this.leaseDisplays.set(lease, displayId);
     return true;
   }
   moveWindowHere(displayId: string): Promise<boolean> {
@@ -599,7 +702,7 @@ export class DesktopInputHost {
       return Promise.resolve(false);
     return this.write([{ kind: 'moveWindowHere', displayId }], this.activity!.begin([]));
   }
-  input(events: DesktopInput[], sequence?: number): void | Promise<boolean> {
+  input(events: DesktopInput[], sequence?: number, displayId?: string): void | Promise<boolean> {
     if (this.privacyPaused) return;
     if ((this.runtime.platform ?? process.platform) === 'linux' && !this.linuxX11) {
       if (!this.child) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
@@ -637,7 +740,8 @@ export class DesktopInputHost {
       if (events.length) return this.write(events, this.activity!.begin(events));
       return;
     }
-    const display = screen.getAllDisplays().find((item) => String(item.id) === this.displayId);
+    const targetDisplayId = displayId ?? this.displayId;
+    const display = screen.getAllDisplays().find((item) => String(item.id) === targetDisplayId);
     if (!display || (!this.child && !this.windows && !this.linuxX11)) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     if (events.length === 0) return;
     const batch = this.activity!.begin(events);
@@ -652,9 +756,9 @@ export class DesktopInputHost {
       const mapped = process.platform === 'win32' ? screen.dipToScreenPoint(point) : point;
       return { ...event, ...mapped };
     });
-    if (process.platform === 'win32') this.windowsEditable.record(this.displayId, events, native);
+    if (process.platform === 'win32') this.windowsEditable.record(targetDisplayId, events, native);
     return this.write(
-      this.followingDisplay && sequence !== undefined
+      this.followingDisplay && this.leaseDisplays.size <= 1 && sequence !== undefined
         ? native.map((event) => ({ ...event, windowSequence: sequence }))
         : native,
       batch,
@@ -775,28 +879,96 @@ export class DesktopInputHost {
     if (!this.child && !this.windows && !this.linuxX11) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     const displayId = this.displayId;
     const window = this.window ?? undefined;
+    const savedLeases = new Map(this.leaseDisplays);
     this.stop();
+    for (const [lease, id] of savedLeases) this.pausedLeaseDisplays.set(lease, id);
     this.activity = new HumanDesktopInput();
     this.activity.holdUntilExit();
     this.privacyPaused = true;
+    this.privacyDialogPaused = true;
     const generation = this.generation;
     await this.stopping;
     return async () => {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || !this.privacyDialogPaused) return;
+      const leasesToRestore = new Map(this.pausedLeaseDisplays);
+      this.privacyDialogPaused = false;
+      this.pausedLeaseDisplays.clear();
+      if (savedLeases.size > 0 && leasesToRestore.size === 0) {
+        this.stop();
+        return;
+      }
+      const restoreDisplayId =
+        displayId && [...leasesToRestore.values()].includes(displayId)
+          ? displayId
+          : leasesToRestore.values().next().value ?? displayId;
       try {
-        await this.start(displayId, window);
+        await this.start(restoreDisplayId, window);
+        if (this.startedReady && (this.child || this.windows || this.linuxX11)) {
+          for (const [lease, id] of leasesToRestore) this.leaseDisplays.set(lease, id);
+        }
       } catch (error) {
         if (!(error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED'))
           this.onFailure();
       }
     };
   }
-  stop(): void {
+  stop(lease?: string, displayId?: string): void {
+    if (lease !== undefined) {
+      let hadPendingStart = false;
+      for (const token of this.pendingStarts) {
+        if (token.lease === lease) {
+          token.cancelled = true;
+          hadPendingStart = true;
+        }
+      }
+      if (this.privacyDialogPaused) {
+        const hadPaused = this.pausedLeaseDisplays.delete(lease);
+        if (this.pausedLeaseDisplays.size > 0) return;
+        if (this.starting && this.startingLease !== lease) return;
+        if (!hadPaused && !hadPendingStart && (this.child || this.windows || this.linuxX11 || this.starting)) {
+          return;
+        }
+      } else {
+        const hadLease = this.leaseDisplays.delete(lease);
+        if (this.leaseDisplays.size > 0) {
+          if (displayId && this.displayId === displayId) {
+            this.displayId = this.leaseDisplays.values().next().value ?? this.displayId;
+          }
+          if (
+            hadLease &&
+            this.startedReady &&
+            !this.privacyPaused &&
+            (this.child || this.windows || this.linuxX11)
+          ) {
+            void this.write([{ kind: 'release' }]);
+          }
+          return;
+        }
+        if (this.starting && this.startingLease !== lease) return;
+        if (!hadLease && !hadPendingStart && (this.child || this.windows || this.linuxX11 || this.starting)) {
+          return;
+        }
+      }
+      this.resetHost(false);
+      return;
+    }
+    this.resetHost(true);
+  }
+  private resetHost(cancelAllPending: boolean): void {
+    if (cancelAllPending) {
+      for (const token of this.pendingStarts) token.cancelled = true;
+    }
+    this.leaseDisplays.clear();
+    this.pausedLeaseDisplays.clear();
+    this.startedReady = false;
+    this.starting = null;
+    this.startingLease = undefined;
     this.windowsEditable.reset();
     this.generation++;
     this.finishCaptionDrag();
     this.followingDisplay = false;
     this.privacyPaused = false;
+    this.privacyDialogPaused = false;
     this.window = null;
     this.x11Geometry = null;
     this.x11Layout = null;

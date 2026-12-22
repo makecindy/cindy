@@ -252,6 +252,7 @@ export interface RemoteDesktopCapabilities {
   channelRequests?: boolean;
   signalingContinuity?: boolean;
   liveDisplaySwitch?: boolean;
+  multiDisplay?: boolean;
   autoControl?: boolean;
   backgroundViewing?: boolean;
   cursorOverlay?: boolean;
@@ -425,6 +426,7 @@ export type RemoteDesktopRequest =
       displayId: string;
       resume?: boolean;
       takeover?: boolean;
+      multiDisplay?: boolean;
       control?: boolean;
       privacyScreenOnStart?: true;
       lockOnExit?: boolean;
@@ -519,7 +521,14 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     if (v.takeover !== undefined && typeof v.takeover !== "boolean")
       throw new Error("INVALID_REQUEST");
+    if (v.multiDisplay !== undefined && typeof v.multiDisplay !== "boolean")
+      throw new Error("INVALID_REQUEST");
     if (v.takeover === true && v.resume === true)
+      throw new Error("INVALID_REQUEST");
+    if (
+      v.multiDisplay === true &&
+      (v.handoff !== undefined || v.screen !== undefined)
+    )
       throw new Error("INVALID_REQUEST");
     if (
       v.privacyScreenOnStart !== undefined &&
@@ -566,6 +575,7 @@ export function parseRemoteDesktopRequest(
           }
         : {}),
       ...(v.takeover === true ? { takeover: true } : {}),
+      ...(v.multiDisplay === true ? { multiDisplay: true } : {}),
       ...(v.privacyScreenOnStart === true ? { privacyScreenOnStart: true } : {}),
       ...(typeof v.resume === "boolean" ? { resume: v.resume } : {}),
       ...control(),
@@ -819,6 +829,7 @@ export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "editableClick",
   "moveWindowHere",
   "screenShape",
+  "switchDisplay",
 ]);
 export const REMOTE_DESKTOP_CHANNEL_MAX_ID_CHARS = 64;
 export const REMOTE_DESKTOP_CHANNEL_MAX_BYTES = 32_768;

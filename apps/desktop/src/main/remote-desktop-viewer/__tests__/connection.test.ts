@@ -878,13 +878,20 @@ describe('remembered viewer resolution', () => {
 });
 
 describe('requests carried by the viewer window’s media data channel', () => {
-  function channelFixture(channelRequests = true, signalingContinuity = false) {
+  function channelFixture(
+    channelRequests = true,
+    signalingContinuity = false,
+    multiDisplay = false,
+  ) {
     const relay = vi.fn(
       async (_target: string, message: RemoteDesktopRequest, check: () => void) => {
         check();
-        if (message.op === 'capabilities') return { channelRequests, signalingContinuity, clipboardText: true };
+        if (message.op === 'capabilities')
+          return { channelRequests, signalingContinuity, multiDisplay, clipboardText: true };
         if (message.op === 'start') return { lease: 'lease', controlling: false };
         if (message.op === 'control') return { controlling: message.enabled };
+        if (message.op === 'switchDisplay')
+          return { lease: 'lease', controlling: false, display: { id: message.displayId } };
         return { ok: true };
       },
     );
@@ -1002,6 +1009,36 @@ describe('requests carried by the viewer window’s media data channel', () => {
     await expect(pending).resolves.toMatchObject({ ok: false });
     expect(relayed(f.relay, 'displayModes')).toBe(0);
     expect(() => f.reply(0, { kind: 'result', value: [] })).toThrow();
+  });
+
+  it('falls back to signaling relay when channel switchDisplay returns INVALID_REQUEST or DESKTOP_CHANNEL_UNSUPPORTED', async () => {
+    const f = channelFixture(true, false, true);
+    await f.start();
+    const invalid = f.connection.request(f.generation, {
+      op: 'switchDisplay',
+      lease: 'lease',
+      displayId: 'second',
+    });
+    await vi.waitFor(() => expect(f.carried).toHaveLength(1));
+    f.reply(0, { kind: 'error', code: 'INVALID_REQUEST' });
+    await expect(invalid).resolves.toEqual({
+      ok: true,
+      result: { lease: 'lease', controlling: false, display: { id: 'second' } },
+    });
+    expect(relayed(f.relay, 'switchDisplay')).toBe(1);
+
+    const unsupported = f.connection.request(f.generation, {
+      op: 'switchDisplay',
+      lease: 'lease',
+      displayId: 'third',
+    });
+    await vi.waitFor(() => expect(f.carried).toHaveLength(2));
+    f.reply(1, { kind: 'error', code: 'DESKTOP_CHANNEL_UNSUPPORTED' });
+    await expect(unsupported).resolves.toEqual({
+      ok: true,
+      result: { lease: 'lease', controlling: false, display: { id: 'third' } },
+    });
+    expect(relayed(f.relay, 'switchDisplay')).toBe(2);
   });
 
   it('rejects malformed replies from the window', async () => {

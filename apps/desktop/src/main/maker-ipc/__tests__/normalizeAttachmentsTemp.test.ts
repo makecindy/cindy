@@ -236,7 +236,7 @@ describe('inline attachment temporary files', () => {
     await fs.writeFile(localPath, 'fixture');
     await fs.unlink(localPath);
     await expect(materializeQueuedOssAttachmentsDeferred('local', item)).rejects.toMatchObject({
-      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (source_unavailable)',
     });
     await expect(materializeQueuedOssAttachmentsDeferred('local', { text: localPath })).resolves.toEqual({ item: { text: localPath } });
     await fs.writeFile(localPath, 'repaired');
