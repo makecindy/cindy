@@ -4812,13 +4812,23 @@ async function changeAccountPlacement(
   assertCanMerge?: () => void,
 ): Promise<void> {
   const kind = ref.kind;
-  const pool = readPool(kind);
-  if (!pool) throw new Error('Account not found');
   const destination = (providerId: string) => {
     const target = resolveSubscriptionPoolProvider(providerId);
     if (!target || target.kind !== kind) throw new Error('Unknown subscription provider');
     return target.providerId;
   };
+  let pool = readPool(kind);
+  if (!pool && command.action === 'place' && ref.providerId === kind
+    && command.accountId === 'default' && defaultAccountBound(kind)) {
+    if (command.target !== null) destination(command.target);
+    await updatePool(kind, current => {
+      assertOwner(state);
+      return current;
+    });
+    assertOwner(state);
+    pool = readPool(kind);
+  }
+  if (!pool) throw new Error('Account not found');
   if (command.action === 'place') {
     const move = async (target: string) => {
       assertOwner(state);

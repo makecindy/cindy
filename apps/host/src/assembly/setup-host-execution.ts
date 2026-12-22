@@ -12,6 +12,7 @@ import { createSetupMigrationService } from '../../../desktop/src/main/setup-mig
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  type SetupPreviewSkill,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -50,7 +51,7 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
     scanSkills,
-    previewSkills: setupLocalSkillState(async () => setupGlobalSkills(await scanSkills(true))),
+    previewSkills: setupLocalSkillState(() => scanSkills(true)),
     identity: () => ({
       userId: s.account.authenticated ? s.accountUser?.id ?? null : null,
       dataOwnerId: s.taskWriteAdmission.readOwnerStamp().dataOwnerId,
@@ -73,7 +74,7 @@ export interface SetupHostExecutionSources {
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
-  previewSkills(): Promise<ReadonlyMap<string, { enabled: boolean }>>;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, { enabled: boolean }>>;
   network?: SetupSkillNetwork;
   settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
   ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];

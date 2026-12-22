@@ -181,7 +181,11 @@ import { RemoteDesktopBackButton } from "./RemoteDesktopBackButton";
 import { RemoteDesktopWindows } from "./RemoteDesktopWindows";
 import { RemoteDesktopNetworkStatus } from "./RemoteDesktopNetworkStatus";
 import { readVideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-quality";
-import type { DesktopNetworkStats } from "./networkStats";
+import {
+  createNetworkStatsStore,
+  useNetworkHasVideoQuality,
+  useNetworkLatency,
+} from "./networkStatsStore";
 import {
   findRememberedMode,
   readRememberedResolution,
@@ -470,7 +474,10 @@ export function RemoteDesktopSession({
     frameMs: null as number | null,
     frameAt: 0,
   });
-  const [network, setNetwork] = useState<DesktopNetworkStats | null>(null);
+  const networkStats = useMemo(createNetworkStatsStore, []);
+  const { getNetworkStats, setNetworkStats } = networkStats;
+  const hasVideoQuality = useNetworkHasVideoQuality(networkStats);
+  const liveLatencyMs = useNetworkLatency(networkStats, Boolean(screenPlugin));
   const frameBusy = useRef<string | null>(null);
   const unlockFrame = useRef<((presented: boolean) => void) | null>(null);
   const inputBusy = useRef<{ lease: string } | null>(null);
@@ -1047,7 +1054,8 @@ export function RemoteDesktopSession({
         onAttempt: (attempt) => {
           if (mediaAttempt.current !== attempt) {
             abandonChannelRequests();
-            setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
+            const previous = getNetworkStats();
+            if (previous?.videoQuality) setNetworkStats({ ...previous, videoQuality: null });
           }
           mediaAttempt.current = attempt;
         },
@@ -1272,7 +1280,7 @@ export function RemoteDesktopSession({
         setControlReady(false);
         setCanPip(false);
         setSettingBusy(false);
-        setNetwork(null);
+        setNetworkStats(null);
         setStatus("disconnected");
         setKeyboard(false);
         setBusy(false);
@@ -1977,8 +1985,10 @@ export function RemoteDesktopSession({
         pause();
         return;
       }
-      if (state !== "active")
-        setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
+      if (state !== "active") {
+        const previous = getNetworkStats();
+        if (previous?.videoQuality) setNetworkStats({ ...previous, videoQuality: null });
+      }
       if (state === "active") presentationReturnedToActive.current = true;
       if (state === "inactive" || state === "unknown") send({ type: "releaseInput" });
       if (state === "unknown") {
@@ -2180,19 +2190,19 @@ export function RemoteDesktopSession({
       if (!active.current) return;
       const now = Date.now();
       if (streaming.current) {
-        setNetwork((previous) =>
+        const previous = getNetworkStats();
+        if (
           previous &&
           now - previous.at > 5000 &&
           (previous.bytesPerSecond !== null || previous.latencyMs !== null || previous.videoQuality !== null)
-            ? { ...previous, bytesPerSecond: null, latencyMs: null, videoQuality: null }
-            : previous,
-        );
+        )
+          setNetworkStats({ ...previous, bytesPerSecond: null, latencyMs: null, videoQuality: null });
         return;
       }
       const meter = receiveWindow.current;
       const elapsed = now - meter.since;
       if (elapsed <= 0 || meter.frameAt === 0) return;
-      setNetwork({
+      setNetworkStats({
         transport: "screenshots",
         videoQuality: null,
         bytesPerSecond: (meter.bytes * 1000) / elapsed,
@@ -2537,7 +2547,7 @@ export function RemoteDesktopSession({
         break;
       case "reconnecting":
         if (viewerMedia.matches(message.attemptId)) {
-          setNetwork(null);
+          setNetworkStats(null);
           setStatus("reconnecting");
         }
         break;
@@ -2756,7 +2766,7 @@ export function RemoteDesktopSession({
           setSettingBusy(false);
           recovery.current.delay = 1000;
           streaming.current = true;
-          setNetwork(null);
+          setNetworkStats(null);
           setStatus("live");
         } else {
           if (streaming.current || !viewerMedia.screenshotPresented(message.displayRevision)) return;
@@ -2817,7 +2827,7 @@ export function RemoteDesktopSession({
             frameMs: null,
             frameAt: 0,
           };
-          setNetwork(null);
+          setNetworkStats(null);
         }
         streaming.current = false;
         abandonChannelRequests();
@@ -2840,7 +2850,7 @@ export function RemoteDesktopSession({
         recentDirect.current = transport === "direct" && (Platform.OS === "ios" || Platform.OS === "android")
           ? { peer: deviceId, until: Date.now() + 15_000 }
           : null;
-        setNetwork({
+        setNetworkStats({
           transport,
           videoQuality: readVideoReceiveQuality(message),
           bytesPerSecond: metric(message.bytesPerSecond),
@@ -3059,7 +3069,7 @@ export function RemoteDesktopSession({
         setDirectFailure(false);
       }
       streaming.current = false;
-      setNetwork(null);
+      setNetworkStats(null);
       abandonChannelRequests();
       setCanPip(false);
       send({ type: "videoSettings", audio: Boolean(caps?.systemAudio && settings.audio) });
@@ -3353,7 +3363,7 @@ export function RemoteDesktopSession({
       height: next.display.height,
       restore,
     };
-    setNetwork(null);
+    setNetworkStats(null);
     if (videoKept) send({ type: "displayGeometry", ...geometry });
     else {
       if (keepVideo) viewerMedia.retireAttempt();
@@ -4442,7 +4452,6 @@ export function RemoteDesktopSession({
     systemDock: !keyboard || panelKeys || foldLayout ? "none"
       : landscapeKeyboardOverlay ? "overlay" : "spacer",
   });
-  const latency = network?.latencyMs;
   const showDirectFailure = directFailure && connectionRoute === "direct" &&
     lease && status === "compatibility" && !error && !operations && !keyboard &&
     !windowsOpen && !isLeaving && focused && appState === "active";
@@ -4810,11 +4819,12 @@ export function RemoteDesktopSession({
             !screenPlugin &&
             !showConnectionStatus &&
             !operations &&
-            (!landscape || !!network?.videoQuality) && (
+            (!landscape || hasVideoQuality) && (
               <RemoteDesktopNetworkStatus
+                active={appState === "active"}
                 foreground={viewerColors.textPrimary}
                 send={send}
-                stats={appState === "active" ? network : null}
+                store={networkStats}
                 video={status === "live"}
                 top={edgePadding.paddingTop + spacing.sm}
                 right={landscape ? spacing.sm + Math.max(insets.right,
@@ -5396,8 +5406,8 @@ export function RemoteDesktopSession({
           status={{
             text: showConnectionStatus
               ? connectionLabel
-              : status === "live" && typeof latency === "number"
-                ? `${t(`remoteDesktop.${status}`)} · ${Math.round(latency)} ms`
+              : status === "live" && liveLatencyMs !== null
+                ? `${t(`remoteDesktop.${status}`)} · ${liveLatencyMs} ms`
                 : t(`remoteDesktop.${status}`),
             tone:
               status === "live"

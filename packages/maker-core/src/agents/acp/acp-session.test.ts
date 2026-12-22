@@ -8106,6 +8106,18 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectLogLevel: 'warn' as const,
       expectCause: 'no-resolver',
     },
+    ...(['owner_changed', 'session_replaced'] as const).map(reason => ({
+      name: reason,
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: { kind: 'permission' as const, behavior: 'deny' as const, reason },
+      expectNoticePrefix: '[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: `Cindy could not approve this tool call: ${reason}`,
+      expectLogLevel: 'warn' as const,
+      expectCause: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+    })),
     {
       name: 'user-deny',
       mode: 'ask' as const,

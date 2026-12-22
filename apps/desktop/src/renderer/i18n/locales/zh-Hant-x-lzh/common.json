@@ -4432,6 +4432,11 @@
         "unsupported": "此平台暫不支援自動安裝，可經手動設定連 llama.cpp。",
         "failed": "操作未竟，請察網路與可用磁碟空間後再試。",
         "invalid": "請輸 owner/model-GGUF 格式之儲存庫名，並擇 GGUF 卷。",
+        "downloadError": {
+          "incomplete": "模型倉庫之分片未全，請另擇版本或模型。",
+          "checksum": "所取模型卷校驗未合，請再試。若仍未成，請另擇版本。",
+          "unavailable": "此模型之卷訊暫不可得，請稍後再試，或另擇模型。"
+        },
         "progress": {
           "install": "方裝 llama.cpp…",
           "download": "方取下模型…",
@@ -6464,6 +6469,7 @@
       "saveFailed": "輔佐模型之設存之未成",
       "testFailed": "模型連線測試失敗：{{model}}",
       "save": "儲存輔助模型",
+      "retestAndSave": "再試並存",
       "saving": "正在儲存並測試…",
       "saveSuccess": "連線測試通過，輔助模型已啟用",
       "retrySave": "連線測試失敗，請修復連線後重試儲存。",
@@ -6486,6 +6492,7 @@
       "healthRecent": "{{model}} 近來成功率 {{rate}}% · 今狀：{{status}}。",
       "lastError": "末次錯誤",
       "healthPaused": "暫停",
+      "healthPausedRetry": "今且略過此模型。暫停約 1 分鐘後，次一輪至之輔助請求將復試一次。",
       "healthMonitoring": "監測中",
       "healthWarning": "{{model}} 近來敗 {{count}} 次（{{reason}}）。",
       "healthIsolated": "{{model}} 暫停之（{{reason}}）。{{switched}}",
@@ -22213,6 +22220,11 @@
       "noResults": "無相合之差事",
       "jumpFailed": "差事已啟，然未能定位命中之訊",
       "moreHits": "尚有 {{count}} 處相關",
+      "dateFrom": "起日",
+      "dateTo": "訖日",
+      "clearDates": "清日期",
+      "dateRangeInvalid": "起日不可晚於訖日。",
+      "dateIncomplete": "請書全日期，且須有效。",
       "kind": {
         "title": "題",
         "content": "文",

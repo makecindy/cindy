@@ -4432,6 +4432,11 @@
         "unsupported": "此平台暫不支援自動安裝，可透過手動設定連線 llama.cpp。",
         "failed": "操作未完成，請檢查網路和可用磁碟空間後重試。",
         "invalid": "請輸入 owner/model-GGUF 格式的儲存庫名稱並選擇 GGUF 檔案。",
+        "downloadError": {
+          "incomplete": "模型儲存庫中的分片不完整，請選擇其他版本或模型。",
+          "checksum": "下載的模型檔案驗證未通過，請重試。若仍失敗，請選擇其他版本。",
+          "unavailable": "暫時無法取得這個模型的檔案資訊，請稍後重試，或選擇其他模型。"
+        },
         "progress": {
           "install": "正在安裝 llama.cpp…",
           "download": "正在下載模型…",
@@ -6464,6 +6469,7 @@
       "saveFailed": "儲存輔助模型設定失敗",
       "testFailed": "模型連線測試失敗：{{model}}",
       "save": "儲存輔助模型",
+      "retestAndSave": "重新測試並儲存",
       "saving": "正在儲存並測試…",
       "saveSuccess": "連線測試通過，輔助模型已啟用",
       "retrySave": "連線測試失敗，請修復連線後重試儲存。",
@@ -6486,6 +6492,7 @@
       "healthRecent": "{{model}} 最近成功率 {{rate}}% · 目前狀態：{{status}}。",
       "lastError": "最後錯誤",
       "healthPaused": "已暫停",
+      "healthPausedRetry": "暫時略過此模型。暫停約 1 分鐘後，下一次輪到它的輔助請求會再試一次。",
       "healthMonitoring": "監測中",
       "healthWarning": "{{model}} 最近失敗 {{count}} 次（{{reason}}）。",
       "healthIsolated": "{{model}} 已暫時暫停（{{reason}}）。{{switched}}",
@@ -22213,6 +22220,11 @@
       "noResults": "沒有匹配的任務",
       "jumpFailed": "已開啟任務，但未能定位到命中訊息",
       "moreHits": "還有 {{count}} 處相關",
+      "dateFrom": "開始日期",
+      "dateTo": "結束日期",
+      "clearDates": "清除日期",
+      "dateRangeInvalid": "開始日期不能晚於結束日期。",
+      "dateIncomplete": "請輸入完整、有效的日期。",
       "kind": {
         "title": "標題",
         "content": "內容",

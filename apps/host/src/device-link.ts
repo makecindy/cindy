@@ -2698,6 +2698,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let compatibilityIssue: string | null = null;
   const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
   const client: PeerLinks = agentNet ? agentNetClient(agentNet) : new DeviceLinkClient(relayOptions);
+  const linkedShareBinding = Object.freeze({
+    onPresenceChanged: (listener: (snap: { deviceId: string; online: boolean }) => void) =>
+      client.onPresenceChanged(snap => listener({ deviceId: snap.deviceId, online: snap.online })),
+    scopedOptions(): Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> {
+      const options: Partial<DeviceLinkClientOptions> = { ...relayOptions };
+      delete options.getWsUrl;
+      delete options.getToken;
+      return options as Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
+    },
+  });
   const orcaCatalogAuthority = createOrcaCatalogAuthority({
     readClient: () => current() ? client : null,
     targetAllowed: deviceId => deps.canRegister() && deviceId !== client.getSelfDeviceId() &&
@@ -4023,6 +4033,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
     agentNetSharingNode: () => agentNetSharing,
+    linkedShareBinding: () => agentNet && current() ? linkedShareBinding : null,
     handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
       if (delegatedToDaemon && daemonInboundBridgeAttached) dispatch.noteDaemonInboundLinkAccepted(link);
     },
