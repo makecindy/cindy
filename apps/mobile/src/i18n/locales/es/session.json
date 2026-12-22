@@ -945,6 +945,7 @@
     "PLUGIN_ENGINE_RESUME_TIMEOUT": "El motor del complemento no respondió a tiempo. Comprueba la configuración de red o del proxy y vuelve a intentarlo en esta tarea.",
     "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este motor de complemento no puede usar las herramientas de la computadora donde está la tarea, así que por ahora no puede ejecutarla desde otra computadora. Elige otro motor o modelo.",
     "REMOTE_AGENT_RESUME_REJECTED": "El ordenador que ejecuta el modelo no puede reanudar esta tarea. Crea una nueva tarea desde la lista de tareas y copia el contenido que necesites para continuar. La tarea original y los mensajes en cola se conservan.",
+    "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "El límite de uso de 30 días de este proveedor ha pausado las solicitudes remotas. Revisa el uso en «Remoto y compartido», aumenta o desactiva el límite y vuelve a enviar el mensaje.",
     "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo ha alcanzado el límite de participación de modelo establecido por su propietario. Elige otro modelo disponible para continuar.",
     "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Este proveedor compartido alcanzó el límite de uso de 30 días fijado por quien comparte. Cambia a otro proveedor o pide que ajuste el límite.",
     "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esa computadora no permite el uso remoto de este proveedor. En esa computadora, activa «Permitir uso remoto» en Configuración → Proveedores o elige otro modelo.",
