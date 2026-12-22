@@ -8,6 +8,8 @@ import { createShareMembership } from './providerShareMembershipCore.js';
 import { createShareWriteAuthority, type ShareWriteLease } from './providerShareWriteAuthorityCore.js';
 import type { ShareWriteReceipt, ShareWriteTransaction } from './providerShareWriterCore.js';
 import { createHostShareWriter, shareDeliveryScope } from '../../assembly/provider-share-writer.js';
+import type { ShareDeliveryScopeLists, ShareDeliveryScopeOwned } from '../../assembly/provider-share-writer.js';
+import type { HostShareSnapshotSources } from '../../assembly/provider-share-snapshot.js';
 
 function gate() {
   let open!: () => void;
@@ -294,9 +296,9 @@ test('a committed write is not redone and still replies when only the hold moved
     throw new Error('reply channel dropped after commit');
   };
   const grant = h.authority.capture();
-  const receipt = await h.writer.transact(h.host.usageFile, work, { key: 'settle-1' });
+  const receipt = await h.writer.transact(h.host.usageFile, work, { key: 'settle-1', issuedAt: 1 });
   assert.equal(receipt.value, 'settled');
-  assert.equal(await h.writer.transact(h.host.usageFile, work, { key: 'settle-1' }), receipt);
+  assert.equal(await h.writer.transact(h.host.usageFile, work, { key: 'settle-1', issuedAt: 1 }), receipt);
   assert.equal(runs, 1);
   h.hold();
   assert.throws(() => grant.deliver(), unavailable);
@@ -342,15 +344,15 @@ test('retries with the same key join the transaction in flight instead of runnin
     tx.check();
     return n;
   };
-  const first = h.writer.transact(h.host.usageFile, slow, { key: 'usage-1' });
+  const first = h.writer.transact(h.host.usageFile, slow, { key: 'usage-1', issuedAt: 1 });
   await hold.entered;
-  const retry = h.writer.transact(h.host.usageFile, slow, { key: 'usage-1' });
+  const retry = h.writer.transact(h.host.usageFile, slow, { key: 'usage-1', issuedAt: 1 });
   hold.open();
   const [a, b] = await Promise.all([first, retry]);
   assert.equal(a, b);
   assert.equal(runs, 1);
   const view = h.writer.openView();
-  assert.equal((await h.writer.transact(h.host.usageFile, slow, { key: 'usage-1', view })).value, 2);
+  assert.equal((await h.writer.transact(h.host.usageFile, slow, { key: 'usage-1', issuedAt: 1, view })).value, 2);
   const sameOwnerMoves: Array<[string, () => void]> = [
     ['policy', () => { h.state.policy++; }],
     ['lease reissued', () => { h.state.lease = { ...h.state.lease! }; }],
@@ -358,16 +360,16 @@ test('retries with the same key join the transaction in flight instead of runnin
   ];
   for (const [label, move] of sameOwnerMoves) {
     move();
-    const again = await h.writer.transact(h.host.usageFile, slow, { key: 'usage-1' });
+    const again = await h.writer.transact(h.host.usageFile, slow, { key: 'usage-1', issuedAt: 1 });
     assert.equal(again, a, label);
     assert.throws(() => again.reply(), changed, label);
   }
   assert.equal(runs, 2);
   h.switchOwner('u2');
-  assert.equal((await h.writer.transact(h.host.usageFile, slow, { key: 'usage-1' })).value, 3);
+  assert.equal((await h.writer.transact(h.host.usageFile, slow, { key: 'usage-1', issuedAt: 1 })).value, 3);
   let failures = 0;
-  await assert.rejects(h.writer.transact(h.host.usageFile, async () => { failures++; throw new Error('not committed'); }, { key: 'usage-2' }), /not committed/);
-  assert.equal((await h.writer.transact(h.host.usageFile, async () => 'retried', { key: 'usage-2' })).value, 'retried');
+  await assert.rejects(h.writer.transact(h.host.usageFile, async () => { failures++; throw new Error('not committed'); }, { key: 'usage-2', issuedAt: 2 }), /not committed/);
+  assert.equal((await h.writer.transact(h.host.usageFile, async () => 'retried', { key: 'usage-2', issuedAt: 2 })).value, 'retried');
   assert.equal(failures, 1);
 });
 
@@ -502,4 +504,147 @@ test('the delivery scope ignores hold but follows owner, device, endpoint, polic
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-writer|providerShareWriterCore|createHostShareWriter/.test(readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(users, [path.join('assembly', 'provider-share-writer.ts')]);
+});
+
+test('a dangling directory link in the middle of the path, a linked delta file or a link swapped in mid-transaction never lets a write leave the profile', async t => {
+  const h = harness(t);
+  const elsewhere = profile(t);
+  mkdirSync(path.join(h.dir, 'remote-agent'), { recursive: true });
+  symlinkSync(path.join(elsewhere, 'later'), path.join(h.dir, 'remote-agent', 'pending'));
+  let ran = 0;
+  await assert.rejects(h.writer.transact(path.join(h.dir, 'remote-agent', 'pending', 'usage.json'), async () => { ran++; }), outside);
+  await assert.rejects(h.writer.transact(path.join(h.dir, 'remote-agent', 'pending', 'deeper', 'usage.json'), async () => { ran++; }), outside);
+  writeFileSync(path.join(elsewhere, 'delta.json'), '{}');
+  symlinkSync(path.join(elsewhere, 'delta.json'), `${h.host.usageFile}.delta.json`);
+  await assert.rejects(h.writer.transact(h.host.usageFile, async () => { ran++; }), outside);
+  assert.equal(ran, 0);
+  rmSync(`${h.host.usageFile}.delta.json`);
+  const swapped = path.join(h.dir, 'swapped', 'usage.json');
+  await assert.rejects(h.writer.transact(swapped, async tx => {
+    tx.check();
+    mkdirSync(path.join(elsewhere, 'target'), { recursive: true });
+    symlinkSync(path.join(elsewhere, 'target'), path.join(h.dir, 'swapped'));
+    const store = createProviderShareUsageStore(swapped, { transactionCheck: tx.check });
+    await store.reconcileMemberGenerations('owner-u1', 'device-1', shares('m1'));
+    await store.flush();
+  }), outside);
+  assert.deepEqual(readdirSync(path.join(elsewhere, 'target')), []);
+  const replaced = path.join(h.dir, 'replaced', 'usage.json');
+  mkdirSync(path.dirname(replaced));
+  await assert.rejects(h.writer.transact(replaced, async tx => {
+    tx.check();
+    rmSync(path.dirname(replaced), { recursive: true });
+    mkdirSync(path.dirname(replaced));
+    tx.check();
+  }), outside);
+});
+
+test('a committed key evicted from the receipt cache is refused rather than replayed, while new keys and uncommitted retries still run', async t => {
+  const h = harness(t);
+  let firstRuns = 0;
+  const first = await h.writer.transact(h.host.usageFile, async tx => {
+    firstRuns++;
+    tx.committed('first');
+    throw new Error('reply lost');
+  }, { key: 'op-0', issuedAt: 1 });
+  assert.equal(first.value, 'first');
+  for (let n = 1; n <= 130; n++) await h.writer.transact(h.host.usageFile, async () => n, { key: `op-${n}`, issuedAt: 1 + n });
+  await assert.rejects(h.writer.transact(h.host.usageFile, async () => { firstRuns++; return 'again'; }, { key: 'op-0', issuedAt: 1 }), /receipt expired/);
+  assert.equal(firstRuns, 1);
+  let tries = 0;
+  await assert.rejects(h.writer.transact(h.host.usageFile, async () => { tries++; throw new Error('not committed'); }, { key: 'op-new', issuedAt: 500 }), /not committed/);
+  assert.equal((await h.writer.transact(h.host.usageFile, async () => { tries++; return 'retried'; }, { key: 'op-new', issuedAt: 500 })).value, 'retried');
+  assert.equal(tries, 2);
+  await assert.rejects(h.writer.transact(h.host.usageFile, async () => 'no time', { key: 'op-x' } as never), /issuedAt/);
+  assert.equal(await h.writer.handover({ confirmRetired: () => true }), 'handed');
+  let replayed = 0;
+  await assert.rejects(h.writer.transact(h.host.usageFile, async () => { replayed++; }, { key: 'op-new', issuedAt: 500 }), /receipt expired/);
+  assert.equal(replayed, 0);
+  assert.equal((await h.writer.transact(h.host.usageFile, async () => 'fresh', { key: 'op-new-gen', issuedAt: 900 })).value, 'fresh');
+});
+
+test('the handover deadline covers stopping, draining, confirming and taking over; late callbacks never reopen and the next round is unaffected', async t => {
+  const h = harness(t);
+  const confirm = gate();
+  const deadline1 = gate();
+  let late = 0;
+  const one = h.writer.handover({
+    deadline: deadline1.opened,
+    confirmRetired: async () => { confirm.enter(); await confirm.opened; return true; },
+    takeOver: () => { late++; },
+  });
+  await confirm.entered;
+  deadline1.open();
+  assert.equal(await one, 'refused');
+  confirm.open();
+  await Promise.resolve();
+  assert.equal(late, 0);
+  assert.equal(h.writer.state().phase, 'blocked');
+  const stopper = gate();
+  const deadline2 = gate();
+  const two = h.writer.handover({ deadline: deadline2.opened, stopOld: () => stopper.opened, confirmRetired: () => true, takeOver: () => { late++; } });
+  deadline2.open();
+  assert.equal(await two, 'refused');
+  const taking = gate();
+  const deadline3 = gate();
+  const three = h.writer.handover({ deadline: deadline3.opened, confirmRetired: () => true, takeOver: async () => { taking.enter(); await taking.opened; } });
+  await taking.entered;
+  deadline3.open();
+  assert.equal(await three, 'refused');
+  const four = h.writer.handover({ confirmRetired: () => true });
+  assert.equal(await four, 'handed');
+  stopper.open();
+  taking.open();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(late, 0);
+  assert.equal(h.writer.state().phase, 'open');
+  const generation = h.writer.state().generation;
+  assert.equal((await h.writer.transact(h.host.usageFile, async () => 'after')).value, 'after');
+  assert.equal(h.writer.state().generation, generation);
+});
+
+test('closing a borrowing document cancels only its borrowed work and timers, frees the file lane, and an outer cancel reaches borrowed work', async t => {
+  const h = harness(t);
+  const a = h.writer.openView();
+  const b = h.writer.openView();
+  const inBorrow = gate();
+  const events: string[] = [];
+  const outer = h.writer.transact(h.host.usageFile, async tx => {
+    tx.onCancel(() => events.push('outer timer cancelled'));
+    await assert.rejects(tx.borrow(async child => {
+      child.onCancel(() => events.push('borrowed timer cancelled'));
+      inBorrow.enter();
+      await new Promise<void>(resolve => child.signal.addEventListener('abort', () => resolve(), { once: true }));
+      child.check();
+    }, { view: b }), changed);
+    assert.equal(tx.signal.aborted, false);
+    tx.check();
+    return 'outer done';
+  }, { view: a });
+  await inBorrow.entered;
+  b.release();
+  assert.equal((await outer).value, 'outer done');
+  assert.deepEqual(events, ['borrowed timer cancelled']);
+  assert.equal(h.writer.state().lanes, 0);
+  const inner = gate();
+  const cascade: string[] = [];
+  const running = h.writer.transact(h.host.usageFile, async tx => tx.borrow(async child => {
+    child.onCancel(() => cascade.push('borrowed timer cancelled'));
+    inner.enter();
+    await new Promise<void>(resolve => child.signal.addEventListener('abort', () => resolve(), { once: true }));
+    cascade.push('borrowed aborted');
+    child.check();
+  }));
+  await inner.entered;
+  assert.equal(await h.writer.handover({ confirmRetired: () => true }), 'handed');
+  await assert.rejects(running, changed);
+  assert.deepEqual(cascade, ['borrowed timer cancelled', 'borrowed aborted']);
+});
+
+test('the delivery scope ports stay structurally compatible with the share snapshot sources the wiring will pass in', () => {
+  const lists = (sources: HostShareSnapshotSources['lists']): ShareDeliveryScopeLists => sources;
+  const owned = (sources: HostShareSnapshotSources['owned']): ShareDeliveryScopeOwned => sources;
+  assert.equal(typeof lists, 'function');
+  assert.equal(typeof owned, 'function');
 });

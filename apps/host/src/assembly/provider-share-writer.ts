@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { createShareWriter, type ShareWriterAdmission, type ShareWriterAuthority, type ShareWriteView } from '../agent/wave4/providerShareWriterCore.js';
-import type { HostShareSnapshotSources } from './provider-share-snapshot.js';
 
 export const HOST_SHARE_WRITER_NOTES = {
   dormant: '本文件只提供工厂，不注册通道、不启动分享生命周期、不新增轮询或常驻写者；第 7b 切换包按证据目录的合装步骤接入。',
@@ -9,10 +8,24 @@ export const HOST_SHARE_WRITER_NOTES = {
   usage: 'usageFile 是 U 根下跨账号共用的 remote-agent/provider-share-usage.json；它和 .delta.json 用同一把文件闸，lifecycle 的 effects.withWriter 接 usageWriter()。',
 } as const;
 
-type Lists = HostShareSnapshotSources['lists'];
-type Owned = Pick<HostShareSnapshotSources['owned'], 'selfDeviceId'>;
+export interface ShareDeliveryScopeLists {
+  isAuthenticated(): boolean;
+  isBoundaryPending(): boolean;
+  shareOwnerKey(): unknown;
+  ownerLifetime(): unknown;
+  ownerScopeKey(): unknown;
+  authorityOwnerKey(): unknown;
+  endpoint(): unknown;
+  authRealm(): unknown;
+  encryptedSharing(): unknown;
+  sharingPolicyGeneration(): unknown;
+}
 
-export function shareDeliveryScope(lists: Lists, owned: Owned): () => string | null {
+export interface ShareDeliveryScopeOwned {
+  selfDeviceId(): string | null | undefined;
+}
+
+export function shareDeliveryScope(lists: ShareDeliveryScopeLists, owned: ShareDeliveryScopeOwned): () => string | null {
   return () => {
     if (!lists.isAuthenticated() || lists.isBoundaryPending()) return null;
     const deviceId = owned.selfDeviceId();
