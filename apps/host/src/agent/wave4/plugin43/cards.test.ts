@@ -723,3 +723,35 @@ test('idle deletion lowers unresolved baseline while rekeying does not consume p
   const nextPick = confirmations.begin(afterLateSave, 'call', afterLateValues, { filename: 'note.txt', bytes: 4 })!;
   assert.equal(nextPick.observe(renderMailCard({ ...attachmentDraft([k1, { key: 'k2', filename: 'note.txt', bytes: 4 }]), key: mail.key })), true);
 });
+
+test('a retry starting after a late save lands in SQLite but before idle confirmation finishes does not double count', async t => {
+  const f = await fixture(t), a = await f.window();
+  const mail = attachmentDraft();
+  await f.save(renderMailCard(mail));
+  const pick = (items: { key: string; filename: string; bytes?: number }[] = []) => {
+    const values = Object.fromEntries(attachmentDraft(items).fields.map(v => [v.name, v.value]));
+    return a.call('mail:attach:' + mail.key, null, values);
+  };
+  const first = pick();
+  await f.wait(first);
+  f.tick(8000);
+  assert.deepEqual((await first).result, { ok: false });
+
+  const preCapturedIdle = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(preCapturedIdle);
+  const k1 = { key: 'k1', filename: 'note.txt', bytes: 4 };
+  await f.save(renderMailCard({ ...attachmentDraft([k1]), key: mail.key }));
+
+  const second = pick([k1]);
+  await f.wait(second);
+  await preCapturedIdle();
+  assert.equal(f.state.activities, 1);
+
+  const confirmSecond = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(confirmSecond);
+  await f.save(renderMailCard({ ...attachmentDraft([k1, { key: 'k2', filename: 'note.txt', bytes: 4 }]), key: mail.key }));
+  await confirmSecond();
+  f.tick(8000);
+  assert.deepEqual((await second).result, { ok: true });
+  assert.equal(f.state.used, 0);
+});

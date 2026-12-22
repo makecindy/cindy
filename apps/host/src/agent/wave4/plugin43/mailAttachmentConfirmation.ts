@@ -143,6 +143,8 @@ export class MailAttachmentConfirmations {
     const before = parseMailAttachmentItems(field.value);
     const sent = parseMailAttachmentItems(values[field.name]);
     if (!before || !sent) return;
+    this.observeIdle(callId, html, entryMeta =>
+      !entryMeta || !meta || (entryMeta.ghostId === meta.ghostId && entryMeta.sessionId === meta.sessionId && entryMeta.verify()));
     const { filename, bytes, contentId } = spec;
     const group = JSON.stringify([callId, mail.key, filename, contentId]);
     const key = group + ':' + bytes;
