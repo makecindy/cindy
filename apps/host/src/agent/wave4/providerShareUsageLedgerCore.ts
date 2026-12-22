@@ -8,7 +8,8 @@ export const PROVIDER_SHARE_USAGE_LEDGER_NOTES = {
   single: '同一写闸代次和同一作用域（epoch）内只有一个用量 store 实例；成员结清、直接执行日志和视图读取拿到的都是它，不再各开一份缓存写者。写闸换代、epoch 变化（换号、端点、策略、hold 代次）或事务失败时丢弃实例，下一笔事务从磁盘重新载入。',
   transaction: '所有落盘都在写闸的同一个文件事务里：store 的 transactionCheck 只认当前异步上下文里持有本实例的事务，依次核对写闸检查、epoch 和调用方在 openUsage 传入的检查；事务退出后，或在别的事务里拿到旧实例，再写都会被拒绝。',
   recovery: '每个实例第一次进事务时先在写闸内预载基表和增量，再显式 flush 合并增量、清掉不匹配基表的旧增量和迁移标记，成功后才算恢复完成；恢复失败或台账损坏时实例被丢弃，后续准入、写入和视图读取全部拒绝，磁盘原样保留。',
-  read: '每个实例只发一份受保护的视图：读方法随时可用，写方法只在持有本实例的事务里放行，否则在改内存之前就拒绝，并作废该实例，不能借视图把未提交的用量留在共享实例里。事务外只有恢复完成、写闸开着且 epoch 未变的实例可读。',
+  read: '每个实例只发一份受保护的视图：读方法随时可用，写方法只在持有本实例且仍开着的事务帧里放行。事务（含借用）退出即关帧，之后残留回调的写入、无帧上下文的写入都在改内存之前拒绝，实例保持可用。store 内部已在途的落盘遇到已关的帧时拒绝并作废实例，因为内存可能已改。事务外只有恢复完成、写闸开着且 epoch 未变的实例可读。',
+  failure: '事务失败时只在可能留下未落盘内存时作废实例：恢复未完成、本事务调用过写方法（对端回执在改内存前就判为非法的除外）或失权、换代、作用域变化。写入前的准入失败、对端非法回执不作废，视图和事务外读取照常；拿不准时按作废处理。',
   receipt: '直接执行回执按执行设备和 usageId 作为事务 key，issuedAt 取本机单调到达时钟而不是对端时钟，不会因设备时钟偏快误判过期。落盘后立即 committed，之后失权也不重做；内存回执清空后同一 usageId 再到达，由台账持久化的去重表判定为已记录，不重复计量。',
   views: 'reader() 给属主视图、insights 和额度读取一份固定的 store 形状：preload 在当前作用域未恢复时进写闸恢复，读方法每次都落到当前已恢复的实例，作用域一变立即拒绝，写方法一律拒绝。',
   owner: '用量文件在 userData 根下跨账号共用，成员代次按属主、设备和加入时间区分。换号时旧属主未落盘的用量随实例丢弃，不会被新账号的事务补写。',
@@ -81,7 +82,11 @@ interface Instance {
 interface Frame {
   readonly instance: Instance;
   readonly checks: Check[];
+  readonly writes: { count: number };
+  open: boolean;
 }
+
+const UNCHANGED: Readonly<Record<string, RegExp>> = { recordDirectReceipt: /^REMOTE_AGENT_INVALID$/ };
 
 function changed(): never {
   throwIpcError('PRECONDITION_FAILED', 'Provider share scope changed');
@@ -107,10 +112,10 @@ export function createShareUsageLedger(sources: ShareUsageLedgerSources) {
     if (cache === instance) cache = null;
   }
 
-  function owned(instance: Instance) {
+  function owned(instance: Instance, inFlight: boolean) {
     const frame = frames.getStore();
-    if (frame?.instance === instance && !instance.dropped) return frame;
-    drop(instance);
+    if (frame?.instance === instance && frame.open && !instance.dropped) return frame;
+    if (inFlight) drop(instance);
     return changed();
   }
 
@@ -119,9 +124,17 @@ export function createShareUsageLedger(sources: ShareUsageLedgerSources) {
     for (const [name, member] of Object.entries(store)) {
       if (typeof member !== 'function') continue;
       const call = member as (...args: unknown[]) => unknown;
+      const unchanged = UNCHANGED[name];
       view[name] = READS.has(name) ? call.bind(store) : (...args: unknown[]) => {
-        owned(instance());
-        return call.apply(store, args);
+        const { writes } = owned(instance(), false);
+        writes.count++;
+        const settle = (error: unknown) => {
+          if (unchanged && error instanceof Error && unchanged.test(error.message)) writes.count--;
+          throw error;
+        };
+        let result: unknown;
+        try { result = call.apply(store, args); } catch (error) { settle(error); }
+        return result instanceof Promise ? result.catch(settle) : result;
       };
     }
     return view as Store;
@@ -131,7 +144,7 @@ export function createShareUsageLedger(sources: ShareUsageLedgerSources) {
     if (cache && cache.key === key && !cache.dropped) return cache;
     if (cache) drop(cache);
     const store = sources.open(file, () => {
-      for (const check of owned(instance).checks) check();
+      for (const check of owned(instance, true).checks) check();
     });
     const instance: Instance = { key, store, view: protect(store, () => instance), recovered: false, dropped: false };
     cache = instance;
@@ -152,10 +165,22 @@ export function createShareUsageLedger(sources: ShareUsageLedgerSources) {
       onCancel: cancel => tx.onCancel(cancel),
       borrow: (work, options) => tx.borrow(child => {
         const check = () => { current(); child.check(); };
-        const inner: Frame = { instance: frame.instance, checks: [...frame.checks, check] };
-        return frames.run(inner, () => work(wrap(child, inner, check)));
+        const inner: Frame = { instance: frame.instance, checks: [...frame.checks, check], writes: frame.writes, open: true };
+        return frames.run(inner, async () => {
+          try { return await work(wrap(child, inner, check)); }
+          finally { inner.open = false; }
+        });
       }, options),
     };
+  }
+
+  function intact(current: Check) {
+    try {
+      current();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function recover(instance: Instance, current: Check) {
@@ -176,7 +201,7 @@ export function createShareUsageLedger(sources: ShareUsageLedgerSources) {
       };
       current();
       const instance = acquire(keyOf(epoch));
-      const frame: Frame = { instance, checks: [current] };
+      const frame: Frame = { instance, checks: [current], writes: { count: 0 }, open: true };
       let clean = false;
       try {
         const value = await frames.run(frame, async () => {
@@ -189,7 +214,8 @@ export function createShareUsageLedger(sources: ShareUsageLedgerSources) {
         clean = true;
         return value;
       } finally {
-        if (!clean) drop(instance);
+        frame.open = false;
+        if (!clean && (!instance.recovered || frame.writes.count > 0 || !intact(current))) drop(instance);
       }
     }, options);
   }
@@ -201,7 +227,7 @@ export function createShareUsageLedger(sources: ShareUsageLedgerSources) {
   function openUsage(check: Check): Store {
     const frame = frames.getStore();
     if (!frame) return (readable() ?? unavailable()).view;
-    if (frame.instance.dropped) changed();
+    if (!frame.open || frame.instance.dropped) changed();
     frame.checks.push(check);
     return frame.instance.view;
   }

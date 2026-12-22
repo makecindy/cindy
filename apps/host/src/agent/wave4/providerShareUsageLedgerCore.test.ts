@@ -140,7 +140,7 @@ function membership(h: Harness, ports: Omit<ShareMemberEffects, 'withWriter'>) {
   });
 }
 
-test('membership and journal see one recovered usage instance, and writes outside its transaction are refused before memory changes', async t => {
+test('membership and journal see one recovered usage instance, and writes outside any transaction are refused before memory changes', async t => {
   const h = harness(t);
   assert.equal(h.ledger.read(() => true), null);
   assert.throws(() => h.ledger.openUsage(() => {}), unrecovered);
@@ -168,11 +168,12 @@ test('membership and journal see one recovered usage instance, and writes outsid
   assert.throws(() => leaked.record('s1', 'm1', { kind: 'codex', providerId: 'openai', memberKey: 'device:member-1', samples: [sample(9)] }), changed);
   assert.throws(() => leaked.reconcileMemberGenerations(OWNER, DEVICE, roster(['m2'])), changed);
   assert.equal(readFileSync(h.host.usageFile, 'utf8'), before);
-  assert.equal(h.ledger.read(() => true), null);
-
-  await h.ledger.preload();
-  assert.equal(h.ledger.state().recoveries, 2);
-  assert.notEqual(h.ledger.read(store => store), leaked);
+  assert.equal(h.ledger.read(store => store), leaked);
+  await h.ledger.transact(async store => { await store.flush(); });
+  assert.deepEqual(tokens(inspect(h)), []);
+  assert.equal(inspect(h).memberGenerationReady(ref('m2'), J1), false);
+  assert.equal(inspect(h).memberGenerationReady(ref('m3'), J1), true);
+  assert.equal(h.ledger.state().recoveries, 1);
   assert.deepEqual(h.ledger.read(store => tokens(store)), []);
   assert.deepEqual(h.ledger.read(store => store.listPendingMemberCleanup(OWNER, DEVICE)), []);
   assert.equal(h.ledger.read(store => store.memberGenerationReady(ref('m1'), J1)), true);
@@ -439,4 +440,64 @@ test('owner views read usage history through one reader that follows the recover
   assert.deepEqual(await members(), [['m1', [10]]]);
   assert.equal(h.ledger.state().recoveries, 2);
   assert.deepEqual(tokens(inspect(h)), [{ model: 'gpt', tokens: 10 }]);
+});
+
+test('a callback left behind by a finished transaction or borrow cannot change usage memory, so a later flush never persists it', async t => {
+  const h = harness(t);
+  await reconcile(h.ledger, ['m1']);
+  const after = Promise.withResolvers<void>();
+  const borrowed = Promise.withResolvers<void>();
+  const usage = { kind: 'codex', providerId: 'openai', memberKey: 'device:member-1', samples: [sample(9)] };
+  let late!: Promise<void>;
+  let lateBorrow!: Promise<void>;
+  await h.ledger.transact(async (store, tx) => {
+    late = (async () => {
+      await after.promise;
+      assert.throws(() => h.ledger.openUsage(() => {}), changed);
+      store.record('s1', 'm1', usage);
+    })();
+    await tx.borrow(async () => {
+      lateBorrow = (async () => {
+        await borrowed.promise;
+        store.record('s1', 'm1', usage);
+      })();
+    });
+    borrowed.resolve();
+    await assert.rejects(lateBorrow, changed);
+  });
+  after.resolve();
+  await assert.rejects(late, changed);
+  assert.equal(h.ledger.state().ready, true);
+  assert.deepEqual(h.ledger.read(store => tokens(store)), []);
+  await h.ledger.transact(async store => { await store.flush(); });
+  assert.deepEqual(tokens(inspect(h)), []);
+  assert.equal(h.ledger.state().recoveries, 1);
+});
+
+test('invalid peer receipts and refused admission keep the shared instance readable, while a failed write still drops it', async t => {
+  const h = harness(t, undefined, { assembly: true });
+  await reconcile(h.ledger, ['m1']);
+  const saved = route();
+  await commitRoute(h.ledger, saved);
+  const receipt = { shareId: 's1', memberId: 'm1', guestDeviceId: saved.guestDeviceId, sessionId: saved.sessionId, generation: randomUUID(),
+    agentKind: 'codex', usageId: randomUUID(), samples: [sample(10)] };
+  const send = (admit: () => void = () => {}) => h.ledger.recordReceipt({
+    ownerScope: OWNER, ownerDeviceId: DEVICE, executorDeviceId: saved.executorDeviceId, receipt: { ...receipt, usageId: randomUUID() }, admit,
+  });
+  for (let round = 0; round < 3; round++) await assert.rejects(send(), /^Error: REMOTE_AGENT_INVALID$/);
+  let calls = 0;
+  await assert.rejects(send(() => { if (++calls === 2) throw new Error('executor revoked'); }), /executor revoked/);
+  const reader = h.wired?.views.usageStore() ?? assert.fail('assembled reader');
+  assert.deepEqual(reader.listPendingMemberCleanup(OWNER, DEVICE), []);
+  assert.equal(h.ledger.openUsage(() => {}).memberGenerationReady(ref('m1'), J1), true);
+  assert.deepEqual(h.ledger.state(), { ready: true, recoveries: 1 });
+
+  await assert.rejects(h.ledger.transact(async store => {
+    store.record('s1', 'm1', { kind: 'codex', providerId: 'openai', memberKey: 'device:member-1', samples: [sample(4)] });
+    throw new Error('write abandoned');
+  }), /write abandoned/);
+  assert.throws(() => reader.query(new Set(['s1']), '7d'), unrecovered);
+  await reader.preload();
+  assert.deepEqual(h.ledger.state(), { ready: true, recoveries: 2 });
+  assert.deepEqual(tokens(reader), []);
 });
