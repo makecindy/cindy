@@ -151,6 +151,7 @@ import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
 import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
+import { pluginTaskApprovalGate } from './pluginTaskApprovalGates.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
@@ -836,6 +837,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
       machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
       warn: (message, meta) => log.warn(message, meta),
+    },
+    capabilityConsent: {
+      owner: getActiveDataOwnerPushStamp,
+      gate: () => pluginTaskApprovalGate(options.manager),
+      canPrompt: id => options.pluginWindowPrompts?.canRequestTaskCapability?.(id) ?? false,
+      prompt: (id, facts, isCurrent) => options.pluginWindowPrompts?.requestTaskCapability?.(id, facts, isCurrent) ?? Promise.resolve(false),
+      approve: (id, revision, isCurrent, capability) => options.manager.approveTaskCapability(id, revision, isCurrent, capability),
+      approved: () => refreshRoster(() => {}),
     },
   });
   const changeChecks = createHostPluginChangeChecks({
