@@ -4,11 +4,11 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   clearModelVisibilityMirror,
   setModelVisibilityMirror,
-} from '../../../../desktop/src/main/maker-host/model-visibility-mirror.js';
-import { createModelGroupResolver } from '../../../../desktop/src/main/model-groups/resolver.js';
-import type { BotModelRoute } from '../../../../desktop/src/shared/botModelChain.js';
-import type { ModelGroupsConfig } from '../../../../desktop/src/shared/modelGroups.js';
-import { wireGroupChat, type GroupChatServices } from './group-chat.js';
+} from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
+import { createModelGroupResolver } from '../../../desktop/src/main/model-groups/resolver.js';
+import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
+import type { ModelGroupsConfig } from '../../../desktop/src/shared/modelGroups.js';
+import { wireGroupChat, type GroupChatServices } from './wiring/group-chat.js';
 
 const SOURCE = 'src:auto:demo|gpt';
 const CUSTOM = 'custom';
