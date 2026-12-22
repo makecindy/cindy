@@ -1,6 +1,7 @@
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
+import { isInputItemLimitError } from '@/utils/upstreamStatusError';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -91,6 +92,10 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
   return summary;
 }
 
+export function isInputLimitGuidance(key: string | undefined): boolean {
+  return key === 'chat.errorBanner.contextOverflow' || key === 'chat.errorBanner.inputItemLimit';
+}
+
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
   if (reason?.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:')) return 'chat.errorBanner.turnPolicyUnsupported';
   if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
@@ -137,6 +142,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isAcpSourceUnavailableError(message, reason)) {
     return 'chat.subscriptionAccountError.sourceUnavailable';
+  }
+  if ((!reason || reason === 'invalid_request' || reason === 'invalid-request') && isInputItemLimitError(message)) {
+    return 'chat.errorBanner.inputItemLimit';
   }
   if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
