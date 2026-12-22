@@ -59,9 +59,51 @@ export interface RemoteGhostCallLease {
   release(): void;
 }
 
+const RETAINED_SETTLED_REMOTE_CALL_TTL_MS = 10 * 60_000;
+const RETAINED_SETTLED_REMOTE_CALL_MAX = 512;
+
 export class RemoteGhostCallTracker {
   private readonly activeByInstance = new Map<string, Map<string, RemoteGhostCallTrackerEntry>>();
   private readonly activeByLocalExecutionId = new Set<string>();
+  private readonly retainedSettledCalls = new Map<string, { ghostInstanceId: string; expiresAt: number }>();
+  private readonly now: () => number;
+
+  constructor(options?: { now?: () => number }) {
+    this.now = options?.now ?? (() => Date.now());
+  }
+
+  private pruneRetainedSettled(currentMs: number): void {
+    for (const [callId, rec] of this.retainedSettledCalls) {
+      if (rec.expiresAt <= currentMs) {
+        this.retainedSettledCalls.delete(callId);
+      }
+    }
+    while (this.retainedSettledCalls.size > RETAINED_SETTLED_REMOTE_CALL_MAX) {
+      const oldest = this.retainedSettledCalls.keys().next().value;
+      if (oldest === undefined) break;
+      this.retainedSettledCalls.delete(oldest);
+    }
+  }
+
+  private retainSettled(ghostInstanceId: string, localExecutionId: string): void {
+    const currentMs = this.now();
+    this.retainedSettledCalls.delete(localExecutionId);
+    this.retainedSettledCalls.set(localExecutionId, {
+      ghostInstanceId,
+      expiresAt: currentMs + RETAINED_SETTLED_REMOTE_CALL_TTL_MS,
+    });
+    this.pruneRetainedSettled(currentMs);
+  }
+
+  private hasRetainedSettledCall(ghostInstanceId: string, localCallId: string): boolean {
+    const rec = this.retainedSettledCalls.get(localCallId);
+    if (!rec) return false;
+    if (rec.expiresAt <= this.now()) {
+      this.retainedSettledCalls.delete(localCallId);
+      return false;
+    }
+    return rec.ghostInstanceId === ghostInstanceId;
+  }
 
   begin(entry: RemoteGhostCallTrackerEntry): RemoteGhostCallLease {
     const localExecutionId = randomUUID();
@@ -87,6 +129,7 @@ export class RemoteGhostCallTracker {
         if (current?.size === 0) {
           this.activeByInstance.delete(entry.ghostInstanceId);
         }
+        this.retainSettled(entry.ghostInstanceId, localExecutionId);
       },
     };
   }
@@ -101,8 +144,11 @@ export class RemoteGhostCallTracker {
     localCallId?: string,
     isConfirmedLocalCall?: (ghostInstanceId: string, localCallId: string) => boolean,
   ): boolean {
-    if (!this.hasActiveRemoteCall(ghostInstanceId)) return false;
     const trimmed = typeof localCallId === 'string' ? localCallId.trim() : '';
+    if (trimmed && this.hasRetainedSettledCall(ghostInstanceId, trimmed)) {
+      return true;
+    }
+    if (!this.hasActiveRemoteCall(ghostInstanceId)) return false;
     if (!trimmed) return true;
     if (this.activeByLocalExecutionId.has(trimmed)) return true;
     if (isConfirmedLocalCall && isConfirmedLocalCall(ghostInstanceId, trimmed)) {
