@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -41,6 +41,7 @@ interface WebhookSourceFieldsProps {
   preset: string;
   signed: boolean;
   formatText: string;
+  lastSignature?: WebhookFormat['signature'];
   events: string;
   repositories?: string;
   onRepositoriesChange?(value: string): void;
@@ -49,7 +50,7 @@ interface WebhookSourceFieldsProps {
   onPresetChange(value: string): void;
   onConnectionChange?(value: string): void;
   onSignedChange(value: boolean): void;
-  onFormatChange(value: string): void;
+  onFormatChange(value: string, previousSignature?: WebhookFormat['signature']): void;
   pluginSources?: readonly SchedulePluginEventSource[];
   pluginCandidates?: readonly GhostEventSourceCandidate[] | null;
   onPluginSourcesChange?(value: SchedulePluginEventSource[]): void;
@@ -66,6 +67,7 @@ export function WebhookSourceFields({
   preset,
   signed,
   formatText,
+  lastSignature,
   events,
   repositories = '',
   onRepositoriesChange,
@@ -88,7 +90,6 @@ export function WebhookSourceFields({
 }: WebhookSourceFieldsProps) {
   const { t } = useTranslation();
   const custom = preset === 'custom' ? parseWebhookFormatText(formatText) : null;
-  const lastSignature = useRef<WebhookFormat['signature']>(null);
   const verificationEnabled = preset === 'custom' ? !!custom?.format.signature : signed;
   const verificationUnavailable = preset === 'custom' && !custom;
   const [advancedOpen, setAdvancedOpen] = useState(!verificationEnabled);
@@ -278,9 +279,8 @@ export function WebhookSourceFields({
                 onCheckedChange={(enabled) => {
                   if (preset !== 'custom') return onSignedChange(enabled);
                   if (!custom) return;
-                  if (!enabled) lastSignature.current = custom.format.signature;
-                  const signature = enabled ? lastSignature.current ?? resolveScheduleWebhookFormat(undefined)!.signature : null;
-                  onFormatChange(JSON.stringify({ ...custom.format, signature }, null, 2));
+                  const signature = enabled ? lastSignature ?? resolveScheduleWebhookFormat(undefined)!.signature : null;
+                  onFormatChange(JSON.stringify({ ...custom.format, signature }, null, 2), custom.format.signature);
                 }}
               />
             </div>

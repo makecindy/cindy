@@ -1912,7 +1912,11 @@ export function ScheduleFormDialog({
                               chooseWebhookPreset(value);
                             }}
                             onSignedChange={(value) => setField('webhookSigned', value)}
-                            onFormatChange={(value) => setField('webhookFormat', value)}
+                            lastSignature={form.webhookLastSignature}
+                            onFormatChange={(value, previousSignature) => {
+                              if (previousSignature) setField('webhookLastSignature', previousSignature);
+                              setField('webhookFormat', value);
+                            }}
                             pluginSources={form.webhookPluginSources ?? []}
                             pluginCandidates={pluginEventCandidates}
                             onPluginSourcesChange={(value) => setField('webhookPluginSources', value)}

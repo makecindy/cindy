@@ -42,10 +42,10 @@ it('edits only the custom signature and restores it within the current edit', ()
   const onFormatChange = vi.fn();
   const onSignedChange = vi.fn();
   const format = { version: 1, fields: { event: [{ header: 'x-event' }] }, ping: ['ping'],
-    signature: { type: 'token', header: 'x-custom-token' } };
+    signature: { type: 'token' as const, header: 'x-custom-token' } };
   const unsigned = { ...format, signature: null };
-  const editor = (formatText: string) => <MemoryRouter>
-    <WebhookSourceFields preset="custom" signed formatText={formatText} events=""
+  const editor = (formatText: string, lastSignature?: typeof format.signature) => <MemoryRouter>
+    <WebhookSourceFields preset="custom" signed lastSignature={lastSignature} formatText={formatText} events=""
       onEventsChange={vi.fn()} onPresetChange={vi.fn()} onSignedChange={onSignedChange} onFormatChange={onFormatChange} />
   </MemoryRouter>;
   const label = messages.scheduler.editor.webhook;
@@ -54,7 +54,8 @@ it('edits only the custom signature and restores it within the current edit', ()
   fireEvent.click(screen.getByRole('button', { name: messages.routines.advancedSettings }));
   fireEvent.click(toggle());
   expect(JSON.parse(onFormatChange.mock.lastCall![0])).toEqual(unsigned);
-  view.rerender(editor(JSON.stringify(unsigned)));
+  expect(onFormatChange.mock.lastCall![1]).toEqual(format.signature);
+  view.rerender(editor(JSON.stringify(unsigned), format.signature));
   expect(screen.getByText(label.unsignedWarning)).toBeTruthy();
   expect(toggle().getAttribute('aria-checked')).toBe('false');
   fireEvent.click(toggle());

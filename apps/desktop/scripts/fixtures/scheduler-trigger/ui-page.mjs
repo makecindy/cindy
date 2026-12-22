@@ -46,11 +46,20 @@ export default {
     if (ui.case === 'custom-signature') {
       await page.getByRole('combobox', { name: await ui.t('scheduler.editor.webhook.sourceLabel'), exact: true }).click();
       await page.getByRole('option', { name: await ui.t('scheduler.editor.webhook.sourceCustom'), exact: true }).click();
+      const format = page.getByRole('textbox', { name: await ui.t('scheduler.editor.webhook.customLabel') });
+      const rule = { type: 'token', header: 'x-custom-token' };
+      await format.fill(JSON.stringify({ ...JSON.parse(await format.inputValue()), signature: rule }, null, 2));
       await page.getByRole('button', { name: await ui.t('routines.advancedSettings'), exact: true }).click();
       const toggle = page.getByRole('switch', { name: await ui.t('scheduler.editor.webhook.signedLabel') });
       await toggle.click();
       await page.getByText(await ui.t('scheduler.editor.webhook.unsignedWarning')).waitFor();
       assert.equal(await toggle.isChecked(), false);
+      for (const key of ['scheduler.editor.fields.manually', 'scheduler.editor.trigger.event']) {
+        await page.getByRole('radio', { name: await ui.t(key), exact: true }).click();
+      }
+      await toggle.click();
+      assert.deepEqual(JSON.parse(await format.inputValue()).signature, rule);
+      await toggle.click();
       await toggle.evaluate(el => el.scrollIntoView({ block: 'center' }));
       return;
     }

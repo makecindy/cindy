@@ -29,6 +29,7 @@ import {
   parseWebhookFormat,
   scheduleWebhookPreset,
   type ScheduleWebhookSource,
+  type WebhookFormat,
 } from '@cindy/maker-scheduler/webhook-formats';
 import type { SchedulePluginEventSource } from '@cindy/maker-scheduler/plugin-events';
 import {
@@ -148,6 +149,7 @@ export interface ScheduleFormState {
   webhookRepositories?: string;
   webhookSigned?: boolean;
   webhookFormat?: string;
+  webhookLastSignature?: WebhookFormat['signature'];
   webhookPluginSources?: SchedulePluginEventSource[];
   githubItem?: string;
   githubItemRepository?: string;
