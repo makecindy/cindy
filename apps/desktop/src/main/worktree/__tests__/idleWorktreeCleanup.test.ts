@@ -4,17 +4,20 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  _resetRepositoryCheckWarningsForTest,
   _setWorktreeAutoCleanupPolicyStoreForTest,
   cleanupIdleWorktrees,
   getWorktreeAutoCleanupPolicy,
   invalidateWorktreeSizeCache,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
+  logRepositoryCheckFailure,
   readWorktreeDiskSnapshot,
   runIdleWorktreeAutoCleanupIfEnabled,
   setWorktreeAutoCleanupPolicy,
   type IdleCleanupDeps,
 } from '../idleWorktreeCleanup';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { GitExecError } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { readDirectoryIdentity } from '../residualRecovery';
@@ -55,6 +58,7 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  _resetRepositoryCheckWarningsForTest();
   invalidateWorktreeSizeCache();
   _setWorktreeAutoCleanupPolicyStoreForTest(makeMemoryPolicyStore());
   worktreeStore._setStoreForTests({
@@ -622,6 +626,81 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(overview.unavailableCount).toBe(unavailable);
     expect(logMocks.warn.mock.calls).toEqual(logged
       ? [['worktree repository check failed', { command: 'rev-parse', exitCode: 128 }]] : []);
+  });
+
+  describe('repeated repository check failures', () => {
+    const message = 'worktree repository check failed';
+    const failure = (exitCode: number, command = 'rev-parse') =>
+      new GitExecError({ args: [command, 'SECRET'], exitCode, stdout: 'SECRET', stderr: 'fatal: SECRET' });
+
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('logs one line per interval while every check still runs and counts as unavailable', async () => {
+      const gitExec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async args => {
+        throw new GitExecError({ args, exitCode: 128, stdout: 'SECRET', stderr: 'fatal: bad config line 1 in file SECRET' });
+      });
+      const check = async () => {
+        gitExec.mockClear();
+        const { repo } = makeFixtureRepo();
+        const overview = await listWorktreeStorageOverview({
+          gitExec, probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false),
+          listKnownBaseRepos: async () => [], readActiveSessionPaths: async () => [],
+          listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+        }, undefined, { includeSizeTimestamp: true, demand: new AbortController().signal, requestedRepo: repo });
+        return [overview.unavailableCount, gitExec.mock.calls.length];
+      };
+      const first = await check();
+      expect(first[0]).toBe(1);
+      expect(first[1]).toBeGreaterThan(0);
+      expect(await check()).toEqual(first);
+      vi.setSystemTime(1_029_999);
+      expect(await check()).toEqual(first);
+      expect(logMocks.warn.mock.calls).toEqual([[message, { command: 'rev-parse', exitCode: 128 }]]);
+      vi.setSystemTime(1_030_000);
+      expect(await check()).toEqual(first);
+      expect(logMocks.warn.mock.calls.slice(1)).toEqual([[message, { command: 'rev-parse', exitCode: 128, suppressed: 2 }]]);
+      vi.setSystemTime(1_000_000);
+      expect(await check()).toEqual(first);
+      expect(logMocks.warn.mock.calls.slice(2)).toEqual([[message, { command: 'rev-parse', exitCode: 128 }]]);
+    });
+
+    it('keeps a different command or exit code visible while another failure repeats', () => {
+      for (let round = 0; round < 3; round++) {
+        logRepositoryCheckFailure(failure(128));
+        logRepositoryCheckFailure(failure(128, 'worktree'));
+        logRepositoryCheckFailure(failure(1));
+      }
+      expect(logMocks.warn.mock.calls).toEqual([
+        [message, { command: 'rev-parse', exitCode: 128 }],
+        [message, { command: 'worktree', exitCode: 128 }],
+        [message, { command: 'rev-parse', exitCode: 1 }],
+      ]);
+    });
+
+    it('logs the first failure again after the data owner changes', () => {
+      const client = {} as Parameters<typeof setCurrentDbClient>[0];
+      logRepositoryCheckFailure(failure(128));
+      logRepositoryCheckFailure(failure(128));
+      setCurrentDbClient(client, 'synthetic-owner');
+      try {
+        logRepositoryCheckFailure(failure(128));
+        logRepositoryCheckFailure(failure(128));
+      } finally {
+        clearCurrentDbClient(client);
+      }
+      expect(logMocks.warn.mock.calls).toEqual(Array(2).fill([message, { command: 'rev-parse', exitCode: 128 }]));
+    });
+
+    it('remembers only the most recent kinds of failure', () => {
+      for (let exitCode = 1; exitCode <= 17; exitCode++) logRepositoryCheckFailure(failure(exitCode));
+      logMocks.warn.mockClear();
+      logRepositoryCheckFailure(failure(17));
+      logRepositoryCheckFailure(failure(2));
+      expect(logMocks.warn).not.toHaveBeenCalled();
+      logRepositoryCheckFailure(failure(1));
+      expect(logMocks.warn.mock.calls).toEqual([[message, { command: 'rev-parse', exitCode: 1 }]]);
+    });
   });
 
   it('reads the system volume snapshot without spawning worktree probes', async () => {

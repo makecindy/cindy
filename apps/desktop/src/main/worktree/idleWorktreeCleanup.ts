@@ -273,10 +273,37 @@ export function isVanishedGitDir(error: unknown): boolean {
     /^(?:fatal:\s*)?(?:not a git repository|gitfile does not point to a valid repository):\s/i.test(error.stderr.trim());
 }
 
+const REPOSITORY_CHECK_WARN_INTERVAL_MS = 30_000;
+const MAX_REPOSITORY_CHECK_WARN_KINDS = 16;
+const repositoryCheckWarnings = new Map<string, { lastAt: number; suppressed: number }>();
+let repositoryCheckWarnEpoch: number | undefined;
+
+export function _resetRepositoryCheckWarningsForTest(): void { repositoryCheckWarnings.clear(); }
+
 export function logRepositoryCheckFailure(error: unknown): void {
   if (!(error instanceof GitExecError) || error.aborted) return;
+  const command = ['rev-parse', 'worktree'].find(name => error.args.includes(name)) ?? 'other';
+  const { exitCode } = error;
+  const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+  if (epoch !== repositoryCheckWarnEpoch) {
+    repositoryCheckWarnEpoch = epoch;
+    repositoryCheckWarnings.clear();
+  }
+  const kind = `${command}:${exitCode}`;
+  const now = Date.now();
+  const state = repositoryCheckWarnings.get(kind);
+  if (state && now >= state.lastAt && now - state.lastAt < REPOSITORY_CHECK_WARN_INTERVAL_MS) {
+    state.suppressed += 1;
+    return;
+  }
+  repositoryCheckWarnings.delete(kind);
+  repositoryCheckWarnings.set(kind, { lastAt: now, suppressed: 0 });
+  if (repositoryCheckWarnings.size > MAX_REPOSITORY_CHECK_WARN_KINDS) {
+    const oldest = repositoryCheckWarnings.keys().next().value;
+    if (oldest !== undefined) repositoryCheckWarnings.delete(oldest);
+  }
   log.warn('worktree repository check failed', {
-    command: ['rev-parse', 'worktree'].find(command => error.args.includes(command)) ?? 'other', exitCode: error.exitCode,
+    command, exitCode, ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
   });
 }
 
