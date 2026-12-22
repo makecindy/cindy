@@ -71,6 +71,8 @@ import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-mode
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import { readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
@@ -137,6 +139,16 @@ async function readLocalSubscriptionQuota(
     ?? choices.reduce((earliest, choice) =>
       (choice.state.resetAtMs ?? Infinity) < (earliest.state.resetAtMs ?? Infinity) ? choice : earliest)).quota;
   return wholePool ? { ...quota, credits: false } : quota;
+}
+
+export function readHostModelGroupTaskAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
+  return pluginEngineKeyFromProviderId(providerId)
+    ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+    : readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId);
 }
 
 export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
@@ -262,7 +274,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
-    taskAccount: readSessionBoundSubscriptionAccount,
+    taskAccount: readHostModelGroupTaskAccount,
     isShared: () => false,
     hasGoal: async () => false,
   });
@@ -310,12 +322,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       });
     },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-    readTaskAccount: (sessionId, providerId, nativeSessionId) =>
-      readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId),
+    readTaskAccount: readHostModelGroupTaskAccount,
     hasLiveSession: id => ports.hasLiveSession(id),
     rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
-    pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>
-      accountId && options.replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, options) : false,
+    pinLocalSource: (sessionId, { providerId, accountId, ...options }) => {
+      if (!accountId || !options.replace) return false;
+      const bind = pluginEngineKeyFromProviderId(providerId) ? bindSessionPluginEngineAccount : bindSessionSubscriptionAccount;
+      return bind(sessionId, providerId, accountId, options);
+    },
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
@@ -401,7 +415,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         config: readModelGroupsConfigForSelected(),
         current: target,
         includeAlignment: !isDeviceLinkInvoke(),
-        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId, target.sdkSessionId),
+        readTaskAccount: (providerId) => readHostModelGroupTaskAccount(sessionId, providerId, target.sdkSessionId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -435,7 +449,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
           model: row.model ?? createOpts?.model ?? null,
           agentDeviceId: row.agentDeviceId ?? null,
         },
-        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => readHostModelGroupTaskAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
       let projected = project();

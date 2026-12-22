@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "모두 공유 / 저장",
+    "showAll": "모든 파일 보기",
     "titleFallback": "원격 파일",
     "workdirSuffix": " · 작업 디렉터리",
     "footerOnline": "연결됨 · 실시간 동기화",

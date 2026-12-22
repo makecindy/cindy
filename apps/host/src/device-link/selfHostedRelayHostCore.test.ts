@@ -329,6 +329,14 @@ function desktop(t: TestContext, profileDir: string, owner: string, mode = 'norm
   return standIn(t, CHILD, [profileDir, owner, mode]);
 }
 
+async function until(check: () => boolean, what: string) {
+  const deadline = performance.now() + RELAY_FETCH_MS;
+  while (!check()) {
+    if (performance.now() > deadline) assert.fail(`${what} did not happen within ${RELAY_FETCH_MS} ms`);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 async function freePort() {
   const server = net.createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -537,19 +545,31 @@ test('a late start never replaces the newer start that superseded it', async t =
   const g = gated(profileDir, owner);
   t.after(() => g.closeAll());
   t.after(() => stopped(`${owner} gated`, g.host));
+  const port = await freePort();
   g.gate(true);
-  const first = g.host.start({ port: 0 });
-  while (g.launches.length === 0) await new Promise(resolve => setImmediate(resolve));
-  g.gate(false);
-  const second = g.host.start({ port: await freePort() });
-  g.launches[0]!.release();
-  assert.deepEqual(await first, { status: 'superseded' });
+  const first = g.host.start({ port });
+  let second!: ReturnType<typeof g.host.start>;
+  try {
+    await until(() => g.launches.length === 1, 'the first launch');
+    second = g.host.start({ port });
+    g.launches[0]!.release();
+    assert.deepEqual(await first, { status: 'superseded' });
+    assert.equal(g.servers.length, 1);
+    assert.equal(g.servers[0]!.port, port);
+    await until(() => g.launches.length === 2, 'the newer launch');
+    await refused(port);
+  } finally {
+    g.gate(false);
+    for (const launch of g.launches) launch.release();
+  }
   const next = await second;
   assert.equal(next.status, 'running');
   assert.equal(g.launches.length, 2);
-  await refused(g.servers[0]!.port);
-  assert.equal(g.host.server()!.port, g.servers[1]!.port);
-  assert.equal((await relayInfo(g.host.server()!.port)).relayId, relayId);
+  assert.equal(g.servers.length, 2);
+  assert.notEqual(g.servers[1], g.servers[0]);
+  assert.equal(g.servers[1]!.port, port);
+  assert.equal(g.host.server()!.port, port);
+  assert.equal((await relayInfo(port)).relayId, relayId);
   assert.equal(g.host.state().status, 'running');
   assert.equal(g.host.holdsLock(), true);
 });
@@ -617,27 +637,44 @@ test('the shared runner itself closes a late server even when a launch skips its
   });
   const started: RelayServerHandle[] = [];
   t.after(() => Promise.all(started.map(server => server.close().catch(() => {}))));
+  const port = await freePort();
   const release = Promise.withResolvers<void>();
   const late = runner.start('first', async () => {
     await release.promise;
-    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port: 0 });
+    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port });
     started.push(server);
     return server;
   });
-  while (runner.state().status !== 'starting') await new Promise(resolve => setImmediate(resolve));
-  const successor = runner.start('second', async () => {
-    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port: 0 });
-    started.push(server);
-    return server;
-  });
-  release.resolve();
-  assert.deepEqual(await late, { status: 'superseded' });
+  const bind = Promise.withResolvers<void>();
+  let waiting = false;
+  let successor!: ReturnType<typeof runner.start>;
+  try {
+    await until(() => runner.state().status === 'starting', 'the late launch');
+    successor = runner.start('second', async () => {
+      waiting = true;
+      await bind.promise;
+      const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port });
+      started.push(server);
+      return server;
+    });
+    release.resolve();
+    assert.deepEqual(await late, { status: 'superseded' });
+    assert.equal(started.length, 1);
+    assert.equal(started[0]!.port, port);
+    await until(() => waiting, 'the successor launch');
+    await refused(port);
+  } finally {
+    release.resolve();
+    bind.resolve();
+  }
   const next = await successor;
   assert.equal(next.status, 'running');
   assert.equal(started.length, 2);
-  await refused(started[0]!.port);
+  assert.equal(started[1]!.port, port);
   assert.equal(runner.server(), started[1]);
-  assert.equal((await relayInfo(started[1]!.port)).relayId, relayId);
+  assert.equal(runner.state().status, 'running');
+  assert.equal(lockAvailable(lockFile), false);
+  assert.equal((await relayInfo(port)).relayId, relayId);
   assert.equal(await runner.stop(), 'stopped');
   assert.equal(lockAvailable(lockFile), true);
 });
