@@ -5254,7 +5254,10 @@ function MessageBubble({
           <Text
             accessibilityRole="button"
             accessibilityState={{ expanded: pluginDirectiveExpanded }}
-            onPress={() => setPluginDirectiveExpanded((expanded) => !expanded)}
+            onPress={() => {
+              inspectViewport?.(0, item.key);
+              setPluginDirectiveExpanded((expanded) => !expanded);
+            }}
             style={styles.collapseToggleText}
             suppressHighlighting
           >

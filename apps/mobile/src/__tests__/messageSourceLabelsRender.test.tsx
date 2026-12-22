@@ -57,6 +57,7 @@ import { MessageListVisibilityContext, type MessageListVisibility } from '@/sess
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
+  scrollToOffset: vi.fn(),
   contentLength: undefined as number | undefined,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
@@ -192,7 +193,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     useImperativeHandle(ref, () => ({
       getNativeScrollRef: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: viewportHarness.bottom }) }),
       scrollToEnd() {},
-      scrollToOffset() {},
+      scrollToOffset: viewportHarness.scrollToOffset,
       scrollToIndex() {},
       getState() {
         const { contentLength, bottom } = viewportHarness;
@@ -732,8 +733,8 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
-function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
-  const h = mount([msg('question', 'line\n'.repeat(20), null),
+function mountCollapsibleQuestion(answer = 'Received', streaming = false, question = 'line\n'.repeat(20)) {
+  const h = mount([msg('question', question, null),
     { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
   { isSessionStreaming: streaming });
   const list = () => viewportHarness.list;
@@ -741,19 +742,59 @@ function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
   const event = (height: number, y: number) => ({ nativeEvent: {
     contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 800 },
   } });
-  const layout = (height: number, index = 0) => {
+  const resize = (height: number, index = 0) => {
     viewportHarness.contentLength = height;
     act(() => list().onItemSizeChanged({ itemKey: list().data[index].key }));
     act(() => list().onContentSizeChange(400, height));
+  };
+  const layout = (height: number, index = 0) => {
+    resize(height, index);
     act(() => list().onScroll(event(height, 0)));
   };
   const toggle = () => act(() => h.host.querySelector<HTMLElement>('[data-testid="message.collapseToggle"]')!.click());
   act(() => list().onLayout({ nativeEvent: { layout: { height: 800 } } }));
-  return { host: h.host, list, jump, layout, toggle, event, unmount() {
+  return { host: h.host, list, jump, layout, resize, toggle, event, unmount() {
     viewportHarness.contentLength = undefined;
     h.unmount();
   } };
 }
+
+it.each(['plugin', 'long message', 'ordinary growth'] as const)(
+  'handles a disclosure resize from a short conversation: %s', kind => {
+    const plugin = kind === 'plugin';
+    const question = plugin ? expandGhostCommand('$art cat', [
+      { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+    ]) : undefined;
+    const h = mountCollapsibleQuestion('Received', false, question);
+    const toggle = (expanded: boolean) => {
+      if (!plugin) return h.toggle();
+      const label = i18n.t(expanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', { label: 'Art' });
+      const button = [...h.host.querySelectorAll('div')].find(node => node.textContent === label)!;
+      act(() => button.click());
+      expect(h.host.textContent?.includes('ghost_call')).toBe(!expanded);
+    };
+    const scroll = viewportHarness.scrollToOffset;
+    try {
+      h.layout(800);
+      scroll.mockClear();
+      if (kind !== 'ordinary growth') {
+        toggle(false);
+        h.resize(2000);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(h.jump()).not.toBeNull();
+        toggle(true);
+        h.resize(800);
+        expect(h.jump()).toBeNull();
+        expect(h.list().alignItemsAtEnd).toBe(true);
+      }
+      h.resize(2000, 1);
+      expect(scroll).toHaveBeenCalledWith({ animated: false, offset: 1200 });
+    } finally {
+      h.unmount();
+      scroll.mockClear();
+    }
+  },
+);
 
 it.each([800, 801, 1100])('keeps the reply reachable after repeated question toggles at measured height %i', async expandedHeight => {
   vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
