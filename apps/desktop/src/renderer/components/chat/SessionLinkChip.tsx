@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import { isSharedTaskHostedHere, useSharedTaskHostedHere } from '@/features/device-link/ownedSharedTasks';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import {
   getDataOwnerGeneration,
@@ -84,11 +85,18 @@ export function useSessionLinkTarget(href: string) {
     const active = () => navigationRequestVersionRef.current === navigationRequestVersion && isDataOwnerGenerationCurrent(owner);
     const resolveTargetRoute = async () => {
       let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
+      let hostedPeer: string | null = null;
+      const assertStillHostedHere = () => {
+        if (hostedPeer && (getStickySessionDeviceId(sessionId) || !isSharedTaskHostedHere(hostedPeer, sessionId))) {
+          throw new Error('Conflicting local session origin');
+        }
+      };
       if (targetDeviceId) {
         const selfDeviceId = localDeviceId ?? (await window.electronAPI.getDeviceId());
         if (!active()) return null;
         const known = getStickySessionDeviceId(sessionId);
-        if (targetDeviceId === selfDeviceId || targetDeviceId === 'local') {
+        if (!separate && messageClientId && isSharedTaskHostedHere(targetDeviceId, sessionId)) hostedPeer = targetDeviceId;
+        if (targetDeviceId === selfDeviceId || targetDeviceId === 'local' || hostedPeer) {
           if (known) throw new Error('Conflicting local session origin');
           deviceId = undefined;
         } else {
@@ -118,6 +126,7 @@ export function useSessionLinkTarget(href: string) {
           }
         }
         if (!active()) return null;
+        assertStillHostedHere();
         if (localSession?.status === 'deleted') {
           toast.error(t('ccAgent.jumpSession.notFound'));
           return null;
@@ -136,7 +145,9 @@ export function useSessionLinkTarget(href: string) {
         await window.electronAPI.maker.openSessionInNewWindow(sessionId, deviceId, messageClientId);
         return null;
       }
-      return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
+      const route = await resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
+      if (active()) assertStillHostedHere();
+      return route;
     };
     await resolveTargetRoute().then((route) => {
       if (!route || !active()) return;
@@ -198,7 +209,8 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
     s.id === sessionId && (!targetDeviceId || s.deviceLinkDeviceId === targetDeviceId)) ?? null;
   const sourceDeviceId = useRemoteSessionDeviceId(sessionId ?? undefined);
   const remoteStatus = remoteSession?.deviceLinkConnectionStatus ?? 'connected';
-  const messageSourceReady = !targetDeviceId || (targetsOtherDevice && targetDeviceId !== 'local'
+  const hostedHere = useSharedTaskHostedHere(messageClientId ? targetDeviceId : null, sessionId);
+  const messageSourceReady = !targetDeviceId || (targetsOtherDevice && targetDeviceId !== 'local' && !hostedHere
     ? sourceDeviceId === targetDeviceId && remoteStatus === 'connected'
     : sourceDeviceId === undefined);
   const messageSourceIdentity = targetDeviceId ? localDeviceId : null;
