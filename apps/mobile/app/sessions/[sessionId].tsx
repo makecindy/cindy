@@ -13345,6 +13345,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void (async () => {
             setMessageActionBusy({ clientId, kind: 'delete' });
             setError(null);
+            const deletion = remoteSessionStore.trackMessageDeletion(deviceId, sessionId, clientId);
             try {
               const result = await maker.deleteMessage(sessionId, clientId);
               const returnedClientIds = Array.isArray(result.clientIds)
@@ -13356,6 +13357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 sessionId,
                 returnedClientIds.length > 0 ? returnedClientIds : [clientId],
                 deviceId,
+                ...(deletion.confirms(result.clientIds) ? [{ keepReadingPosition: true }] : []),
               );
             } catch (err) {
               if (isSessionRunningRemoteError(err)) {
@@ -13364,6 +13366,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 setError(formatRemoteError(err));
               }
             } finally {
+              deletion.release();
               setMessageActionBusy(null);
             }
           })();
