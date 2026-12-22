@@ -744,9 +744,7 @@ function miniMaxRegistryProxyLimits(
   };
   const { presets, modelRegistry } = getBaseOfficialCatalog();
   const projected = buildUserProvider({
-    ...config, runtimes: { [agent]: { ...runtime, models: [{
-      ...model, api: protocol, piApi: agent === 'pi' ? protocol : undefined, route,
-    }] } },
+    ...config, runtimes: { [agent]: { ...runtime, models: [{ ...model, route }] } },
   }, { presets, modelRegistry, publishedPresets: getPublishedProviderPresets() });
   return hostModelProxyLimits(projected.models[agent]?.find(entry => entry.id === upstreamModelId));
 }

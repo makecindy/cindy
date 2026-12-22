@@ -89,6 +89,15 @@ describe('pluginHarnessModelProxy', () => {
           protocol: 'openai-responses', upstreamBaseUrl: 'https://api.minimaxi.com/v1',
           maxOutputTokens: 65_536,
         });
+      const manual = {
+        ...provider,
+        runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+          id: modelId, name: modelId, contextWindow: 204_800, supportsImageInput: false,
+        }] } },
+      };
+      await expect(resolve(manual)).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 204_800, maxOutputTokens: 131_072,
+      });
       const explicitDefaultPath = {
         ...registryOnly,
         modelRegistry: {

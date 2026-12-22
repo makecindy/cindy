@@ -632,7 +632,7 @@ export function buildUserProvider(
       const openAiSpecialized = openAiSpecializedModelDefaults(m.id, m.route?.baseUrl ?? resolvedBaseUrl);
       const planRoute = {
         baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
-        wireProtocol: protocol,
+        wireProtocol: m.route?.wireProtocol ?? protocol,
         requestPath: m.route ? m.route.requestPath : rt.requestPath,
       };
       const planMetadata = miniMaxPlanModelMetadata(m.id, oauth, planRoute);
