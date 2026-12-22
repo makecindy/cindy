@@ -13,6 +13,8 @@ import {
 } from '@cindy/device-link';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.js';
+import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { copyDigest } from '../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
 import { acpProviderIdForHarness } from '@cindy/maker-core';
@@ -39,7 +41,8 @@ function fakePeer() {
   const stored = new Map<string, Buffer>();
   const state = {
     calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
-    onUpload: undefined as (() => void) | undefined, received: undefined as Receive | undefined,
+    onUpload: undefined as ((signal: AbortSignal) => void | Promise<void>) | undefined,
+    onReceive: undefined as (() => Promise<void>) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
   };
   const ok = (result: object) => ({ ok: true as const, result: { supported: true, deviceId: 'peer', ...result } });
@@ -65,6 +68,7 @@ function fakePeer() {
         if (state.dropReceive) throw new Error('MIGRATION_TARGET_UNREACHABLE');
         state.received = request;
         state.bytes = { session: join(request.files.session), workspace: join(request.files.workspace), manifest: join(request.files.manifest) };
+        await state.onReceive?.();
         if (state.loseReceive) throw new Error('MIGRATION_TARGET_UNREACHABLE');
         return ok({ stage: 'active' });
       }
@@ -79,11 +83,12 @@ function fakePeer() {
       }
       return assert.fail('unexpected ' + request.action);
     },
-    async uploadTaskMigrationFile(device: string, body: Buffer, options: { preSend(): void; beforeFinish?(ref: string): void }) {
+    async uploadTaskMigrationFile(device: string, body: Buffer, options: { preSend(): void; signal: AbortSignal; beforeFinish?(ref: string): void }) {
       assert.equal(device, 'peer');
       options.preSend();
       state.uploads++;
-      state.onUpload?.();
+      await state.onUpload?.(options.signal);
+      options.signal.throwIfAborted();
       const ticket = randomUUID();
       const ref = buildPeerAttachmentRef({ ticket, size: body.length, sha256: createHash('sha256').update(body).digest('hex') });
       stored.set(ticket, Buffer.from(body));
@@ -360,6 +365,74 @@ test('Host refuses every unsupported copy before writing a record or uploading a
   assert.equal(f.record(), null);
   f.busy.delete('task');
   assert.equal((await call(null, f.start)).stage, 'complete');
+});
+
+for (const move of [false, true]) {
+  test('Host cancels an in-flight ' + (move ? 'move' : 'copy') + ' before the peer can import it', async t => {
+    const f = await copyFixture(t);
+    f.remote.plan = { peerCopy: 1, peerMove: 1 };
+    const paused = Promise.withResolvers<AbortSignal>();
+    const resume = Promise.withResolvers<void>();
+    const stopAt = move ? 2 : 1;
+    f.remote.onUpload = signal => {
+      if (f.remote.uploads !== stopAt) return;
+      signal.addEventListener('abort', () => resume.resolve(), { once: true });
+      paused.resolve(signal);
+      return resume.promise;
+    };
+    setSessionRouteLockImplementation((id, work, stage, signal) => {
+      if (f.remote.uploads === stopAt) resume.resolve();
+      return withSendToSessionLock(id, work, stage, signal);
+    });
+    t.after(() => setSessionRouteLockImplementation(null));
+    const sending = f.open()(null, { ...f.start, ...(move && { move: { autoContinue: false } }) });
+    const signal = await Promise.race([paused.promise, sending.then(() => assert.fail('upload did not pause'))]);
+    const call = f.open();
+    try {
+      const status = await call(null, { action: 'status', sessionId: 'task' });
+      assert.equal(status.cancellable, true);
+      await assert.rejects(f.open()(null, { action: 'cancel', sessionId: 'task' }), /MIGRATION_ACCESS_REVOKED/);
+      assert.equal(signal.aborted, false);
+      const cancel = call(null, { action: 'cancel', sessionId: 'task' });
+      const [sent, cancelled] = await Promise.all([sending, cancel]);
+      assert.equal(signal.aborted, true);
+      assert.deepEqual([sent.stage, cancelled.stage, f.record()?.stage], ['cancelled', 'cancelled', 'cancelled']);
+      assert.equal(cancelled.targetSessionId, status.targetSessionId);
+      assert.deepEqual([f.remote.uploads, f.remote.received, f.stored.size], [stopAt, undefined, 0]);
+      assert.equal(f.record()?.finalized, undefined);
+      if (move) assert.deepEqual(f.remote.calls.slice(-3), ['receipt', 'cancel-receive', 'discard']);
+    } finally {
+      resume.resolve();
+      await sending.catch(() => {});
+    }
+  });
+}
+
+test('Host never interrupts a receive already dispatched when cancellation arrives', async t => {
+  const f = await copyFixture(t);
+  const received = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  f.remote.onReceive = () => {
+    received.resolve();
+    return reply.promise;
+  };
+  setSessionRouteLockImplementation((id, work, stage, signal) => {
+    if (f.remote.received) reply.resolve();
+    return withSendToSessionLock(id, work, stage, signal);
+  });
+  t.after(() => setSessionRouteLockImplementation(null));
+  const sending = f.open()(null, f.start);
+  try {
+    await Promise.race([received.promise, sending.then(() => assert.fail('receive did not pause'))]);
+    const call = f.open();
+    await call(null, { action: 'status', sessionId: 'task' });
+    await assert.rejects(call(null, { action: 'cancel', sessionId: 'task' }), /MIGRATION_CANNOT_CANCEL/);
+    assert.equal((await sending).stage, 'complete');
+    assert.deepEqual([f.record()?.stage, f.remote.cancelled, f.stored.size], ['complete', false, 0]);
+  } finally {
+    reply.resolve();
+    await sending.catch(() => {});
+  }
 });
 
 test('Host cancels an interrupted upload by tombstoning the peer and discarding every issued part', async t => {
