@@ -436,7 +436,7 @@ import {
   prefetchDeviceGitSafetySettings,
 } from '@/hooks/useGitSafetySettings';
 import {
-  getProjectPickerDisplayName,
+  useDraftProjectDisplayName,
   useProjectPickerOptions,
 } from '@/hooks/useProjectPickerOptions';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
@@ -2090,10 +2090,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
   const createAgentModeLabel =
-    getProjectPickerDisplayName(
+    useDraftProjectDisplayName(
       effectiveWorkingDir,
       activeProjectOptions,
-      effectiveDeviceLinkDeviceId,
+      effectiveDeviceLinkDeviceId ?? null,
+      effectiveRemoteHostId ?? null,
     ) ?? t('newChat.folderPicker.dialogue');
   const draftRightSidebar = useMemo(
     () =>
