@@ -81,50 +81,14 @@ export function partnerTaskDoneAckKey(partnerKey: string, completionKey: string)
   return JSON.stringify([partnerKey, completionKey]);
 }
 
-export function partnerTaskRelayReadKey(deviceId: string, sessionId: string): string {
-  return JSON.stringify(['relay-read', deviceId, sessionId]);
-}
-
-export function partnerTaskTurnSeenKey(deviceId: string, sessionId: string): string {
-  return JSON.stringify(['turn-seen', deviceId, sessionId]);
-}
-
-function parsePartnerTaskCompletionKey(key: string): { deviceId: string; sessionId: string; endedAtMs: number } | null {
-  try {
-    const parsed: unknown = JSON.parse(key);
-    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
-    const [deviceId, sessionId, endedAtMs] = parsed;
-    return typeof deviceId === 'string' && typeof sessionId === 'string' && typeof endedAtMs === 'number'
-      ? { deviceId, sessionId, endedAtMs }
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-export function isPartnerTaskDoneReadInConversation(
-  acknowledgements: Readonly<Record<string, number>>,
-  completionKey: string,
-): boolean {
-  const completion = parsePartnerTaskCompletionKey(completionKey);
-  if (!completion) return false;
-  const relayTurn = acknowledgements[partnerTaskRelayReadKey(completion.deviceId, completion.sessionId)];
-  if (!relayTurn || completion.endedAtMs < relayTurn) return false;
-  return (acknowledgements[partnerTaskTurnSeenKey(completion.deviceId, completion.sessionId)] ?? 0) <= relayTurn;
-}
-
-export function isPartnerTaskDoneAcknowledged(taskDoneAck: PartnerTaskDoneAck, completionKey: string): boolean {
-  return Boolean(taskDoneAck.acknowledgements[partnerTaskDoneAckKey(taskDoneAck.partnerKey, completionKey)])
-    || isPartnerTaskDoneReadInConversation(taskDoneAck.acknowledgements, completionKey);
-}
-
 export function hasUnacknowledgedPartnerTaskDone(
   summary: { unreadDoneCount: number; unreadDoneKeys?: readonly string[] } | null | undefined,
   taskDoneAck?: PartnerTaskDoneAck,
 ): boolean {
   if (!summary || summary.unreadDoneCount <= 0) return false;
   if (!taskDoneAck || !summary.unreadDoneKeys?.length) return true;
-  return summary.unreadDoneKeys.some(key => !isPartnerTaskDoneAcknowledged(taskDoneAck, key));
+  return summary.unreadDoneKeys.some(key =>
+    !taskDoneAck.acknowledgements[partnerTaskDoneAckKey(taskDoneAck.partnerKey, key)]);
 }
 
 export function mergeTeammateTaskStatus(

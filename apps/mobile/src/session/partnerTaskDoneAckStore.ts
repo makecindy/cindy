@@ -1,4 +1,4 @@
-import { partnerTaskDoneAckKey, partnerTaskRelayReadKey, partnerTaskTurnSeenKey } from '@cindy/maker-shared/teammate-status';
+import { partnerTaskDoneAckKey } from '@cindy/maker-shared/teammate-status';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
@@ -108,45 +108,15 @@ export function acknowledgeMobilePartnerTaskDone(
   completionKeys: readonly string[],
 ): boolean {
   if (!partnerKey || completionKeys.length === 0) return false;
-  const current = getMobilePartnerTaskDoneAckMap(userId);
+  const bucket = userBucketKey(userId);
+  const current = memoryByUser.get(bucket) ?? EMPTY_ACK_MAP;
   const additions: Record<string, number> = Object.create(null);
   const acknowledgedAt = Math.max(1, Date.now());
   for (const completion of completionKeys) {
     const key = partnerTaskDoneAckKey(partnerKey, completion);
     if (completion && !current[key]) additions[key] = acknowledgedAt;
   }
-  return writeAckEntries(userId, additions);
-}
-
-export function markMobilePartnerTaskRelayRead(
-  userId: string,
-  deviceId: string,
-  sessionId: string,
-  turnStartedAt: number,
-): boolean {
-  if (!sessionId || !Number.isFinite(turnStartedAt) || turnStartedAt <= 0) return false;
-  const key = partnerTaskRelayReadKey(deviceId, sessionId);
-  if ((getMobilePartnerTaskDoneAckMap(userId)[key] ?? 0) >= turnStartedAt) return false;
-  return writeAckEntries(userId, { [key]: turnStartedAt });
-}
-
-export function noteMobilePartnerTaskTurnStarted(
-  userId: string,
-  deviceId: string,
-  sessionId: string,
-  turnStartedAt: number,
-): boolean {
-  const current = getMobilePartnerTaskDoneAckMap(userId);
-  const relayTurn = current[partnerTaskRelayReadKey(deviceId, sessionId)];
-  const key = partnerTaskTurnSeenKey(deviceId, sessionId);
-  if (!relayTurn || turnStartedAt <= relayTurn || turnStartedAt <= (current[key] ?? 0)) return false;
-  return writeAckEntries(userId, { [key]: turnStartedAt });
-}
-
-function writeAckEntries(userId: string, additions: Readonly<Record<string, number>>): boolean {
   if (Object.keys(additions).length === 0) return false;
-  const bucket = userBucketKey(userId);
-  const current = memoryByUser.get(bucket) ?? EMPTY_ACK_MAP;
   const nextMap = normalizeAckMap({ ...current, ...additions });
   memoryByUser.set(bucket, nextMap);
   emit();

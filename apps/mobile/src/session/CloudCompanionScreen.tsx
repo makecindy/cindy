@@ -276,7 +276,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const appActive = useSyncExternalStore(subscribeAppForegroundChanges, getEffectiveAppState, getEffectiveAppState) === 'active';
   usePartnerConversationVisit({
     enabled: focused && appActive && room.status === 'ready' && messages.length > 0,
-    userId: user?.id ?? '', deviceId, botId,
+    deviceId, botId,
   });
   const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
