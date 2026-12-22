@@ -19,7 +19,7 @@ import {
 import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { Text, TextInput } from '@/components/AppText';
 import { AskOptionTitle } from './AskOptionRecommendation';
-import { clearAskFollowUpDraft, readAskFollowUpDraft, saveAskFollowUpDraft, type AskFollowUpDraft } from './interactionDraftStore';
+import { clearAskFollowUpDraftIfRevision, readAskFollowUpDraft, saveAskFollowUpDraft, type AskFollowUpDraft } from './interactionDraftStore';
 import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
@@ -130,6 +130,7 @@ export function AskUserHistoryCard({
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [restoredDraft] = useState(() => (requestId ? readAskFollowUpDraft(requestId) : null));
+  const [draftRevision, setDraftRevision] = useState(() => restoredDraft?.revision);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>(() => restoredDraft?.draftAnswers ?? {});
   const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>(() => restoredDraft?.multiSelections ?? {});
   const [customTexts, setCustomTexts] = useState<Record<string, string>>(() => restoredDraft?.customTexts ?? {});
@@ -147,7 +148,7 @@ export function AskUserHistoryCard({
     setDraftAnswers(merged.draftAnswers);
     setMultiSelections(merged.multiSelections);
     setCustomTexts(merged.customTexts);
-    if (requestId) saveAskFollowUpDraft(requestId, merged);
+    if (requestId) setDraftRevision(saveAskFollowUpDraft(requestId, merged));
   };
 
   const shared = sessionId && isSharedHomeSession({ id: sessionId, deviceLinkDeviceId: deviceId }, sessions);
@@ -206,7 +207,8 @@ export function AskUserHistoryCard({
         setDraftAnswers({});
         setMultiSelections({});
         setCustomTexts({});
-        if (requestId) clearAskFollowUpDraft(requestId);
+        setDraftRevision(undefined);
+        if (requestId) clearAskFollowUpDraftIfRevision(requestId, draftRevision);
       }
     } finally {
       setSubmitting(false);

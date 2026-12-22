@@ -108,17 +108,25 @@ export interface AskFollowUpDraft {
   customTexts: Record<string, string>;
 }
 
-const askFollowUpDrafts = new Map<string, AskFollowUpDraft>();
-export function readAskFollowUpDraft(requestId: string): AskFollowUpDraft | null {
-  const draft = askFollowUpDrafts.get(requestId);
-  return draft ? cloneAskFollowUpDraft(draft) : null;
+interface AskFollowUpDraftRevision extends AskFollowUpDraft {
+  revision: symbol;
 }
-export function saveAskFollowUpDraft(requestId: string, draft: AskFollowUpDraft): void {
-  if (!requestId) return;
-  setBoundedDraft(askFollowUpDrafts, requestId, cloneAskFollowUpDraft(draft));
+
+const askFollowUpDrafts = new Map<string, AskFollowUpDraftRevision>();
+export function readAskFollowUpDraft(requestId: string): AskFollowUpDraftRevision | null {
+  const saved = askFollowUpDrafts.get(requestId);
+  return saved ? { ...cloneAskFollowUpDraft(saved), revision: saved.revision } : null;
 }
-export function clearAskFollowUpDraft(requestId: string): void {
-  askFollowUpDrafts.delete(requestId);
+export function saveAskFollowUpDraft(requestId: string, draft: AskFollowUpDraft): symbol | undefined {
+  if (!requestId) return undefined;
+  const revision = Symbol();
+  setBoundedDraft(askFollowUpDrafts, requestId, { ...cloneAskFollowUpDraft(draft), revision });
+  return revision;
+}
+export function clearAskFollowUpDraftIfRevision(requestId: string, revision: symbol | undefined): void {
+  if (revision !== undefined && askFollowUpDrafts.get(requestId)?.revision === revision) {
+    askFollowUpDrafts.delete(requestId);
+  }
 }
 
 export function readPlanReviewDraft(requestId: string): PlanReviewDraft | null {
