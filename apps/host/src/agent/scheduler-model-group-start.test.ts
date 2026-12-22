@@ -21,6 +21,12 @@ import {
   sharedTaskEvents,
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { runModelGroupBeforeSend } from '../../../desktop/src/main/model-groups/applyTurnRouting.ts';
+import {
+  bindModelGroupSession, isModelGroupSessionBound, readModelGroupBindingForDispatch, readModelGroupSessionBindingRevision,
+  unbindModelGroupSession,
+} from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { evaluateModelGroupBeforeSend } from '../../../desktop/src/main/model-groups/turnRouting.ts';
 import { createModelGroupSessionStart, type ModelGroupStartRoute } from '../../../desktop/src/main/model-groups/sessionStart.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -50,6 +56,7 @@ async function setupHarness(t: test.TestContext, options: {
   switchOwnerAfterCreate?: boolean;
   deferDispatch?: boolean;
   secondaryRoute?: { model: string; decisionId: string };
+  switchBeforeSend?: 'bound' | 'unbound';
 }) {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-mg-e2e-'));
   const workDir = path.join(profileDir, 'workspace');
@@ -90,6 +97,7 @@ async function setupHarness(t: test.TestContext, options: {
   const persisted: Array<{ sessionId: string; clientId?: string; role: string; agentMeta?: unknown }> = [];
   const createSessionCalls: Array<Record<string, unknown>> = [];
   const admittedLocalRoutes: string[] = [];
+  const switches: boolean[] = [];
   let tokenSeq = 0;
   let createAttempts = 0;
   let sendAttempts = 0;
@@ -121,7 +129,10 @@ async function setupHarness(t: test.TestContext, options: {
     commit: decisionId => { committed.push(decisionId); },
     bind: (sessionId, selection, pickedKey) => {
       bound.push({ sessionId, groupId: selection.id, pickedKey });
+      bindModelGroupSession(sessionId, selection, pickedKey);
     },
+    isBound: isModelGroupSessionBound,
+    bindingRevision: readModelGroupSessionBindingRevision,
     writeNote: (sessionId, note, meta) => {
       notes.push({
         sessionId,
@@ -229,6 +240,35 @@ async function setupHarness(t: test.TestContext, options: {
     },
     readAuthorizationHistory: async (id: string) => persisted.filter(row => row.sessionId === id),
     sent: () => {},
+    applyPendingAgentSwitch: async (sessionId: string) => {
+      if (!options.switchBeforeSend) return;
+      const next = options.secondaryRoute!;
+      const candidate = { agentKind: 'cc' as const, providerId: 'xd', ...(options.agentDeviceId ? { agentDeviceId: options.agentDeviceId } : {}) };
+      const result = await runModelGroupBeforeSend({
+        readSession: async () => ({ ...rows.get(sessionId), agentKind: 'cc' }),
+        evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
+          readBinding: readModelGroupBindingForDispatch,
+          config: () => ({ routes: [{
+            id: 'group-smart', name: 'Smart Group', strategy: 'order',
+            candidates: [{ ...candidate, model: options.model }, { ...candidate, model: next.model }],
+          }] }),
+          candidateFacts: async route => route.candidates.map(item => ({
+            available: item.model === next.model, modelName: item.model, sourceName: 'XD', windows: null,
+          })),
+          now: Date.now,
+        }, id, current, turn),
+        applySameEngineRoute: async ({ model, providerId }) => {
+          rows.set(sessionId, { ...rows.get(sessionId), model, providerId });
+          sqlite.prepare('UPDATE sessions SET model = ?, provider_id = ? WHERE id = ?').run(model, providerId, sessionId);
+          await maker.getSession(sessionId).setModel(model);
+          return { effectiveModelId: model, effectiveProviderId: providerId };
+        },
+        performCrossSwitch: async () => assert.fail('unexpected engine switch'),
+        commitRoutePick: () => {},
+      }, sessionId, { scheduled: true });
+      switches.push(result.switched);
+      if (options.switchBeforeSend === 'unbound') unbindModelGroupSession(sessionId);
+    },
     admitLocalRoute: async (opts: { id?: string }) => { admittedLocalRoutes.push(opts.id ?? ''); },
     onModelGroupSessionAttached: (sessionId: string, token: string) => {
       wrappedModelGroupStart.attach(sessionId, token);
@@ -425,6 +465,7 @@ async function setupHarness(t: test.TestContext, options: {
     attachedCalls,
     dispatchedCalls,
     committed,
+    switches,
     bound,
     notes,
     persisted,
@@ -573,4 +614,39 @@ test('Host scheduler retries createSession failure with next candidate and attac
   assert.equal(res.notes[0].anchorClientId, res.queuedClientIds[0]);
   assert.ok(res.persisted.some(row => row.role === 'user' && row.sessionId === res.createdSessionId
     && row.clientId === res.notes[0].anchorClientId));
+});
+
+for (const agentDeviceId of [null, 'remote-dev-1']) {
+  test(`Host scheduler dispatches a new task once on its bound group fallback (${agentDeviceId ?? 'local'})`, async t => {
+    const res = await setupHarness(t, {
+      caseName: 'before-send-switch',
+      agentDeviceId,
+      model: 'claude-first',
+      decisionId: 'dec-first',
+      secondaryRoute: { model: 'claude-second', decisionId: 'dec-second' },
+      switchBeforeSend: 'bound',
+    });
+    assert.deepEqual(res.switches, [true]);
+    assert.equal(res.run?.status, 'success', res.run?.errorMsg);
+    assert.equal(res.getSendAttempts(), 1);
+    assert.equal(res.dispatchedCalls.length, 1);
+    assert.deepEqual(res.committed, []);
+    assert.equal(res.notes.length, 0);
+  });
+}
+
+test('Host scheduler rejects a switched new task that is no longer bound to its group', async t => {
+  const res = await setupHarness(t, {
+    caseName: 'before-send-unbound',
+    agentDeviceId: null,
+    model: 'claude-first',
+    decisionId: 'dec-first',
+    secondaryRoute: { model: 'claude-second', decisionId: 'dec-second' },
+    switchBeforeSend: 'unbound',
+  });
+  assert.deepEqual(res.switches, [true]);
+  assert.equal(res.run?.status, 'failed');
+  assert.match(res.run?.errorMsg ?? '', /route changed/);
+  assert.equal(res.dispatchedCalls.length, 0);
+  assert.deepEqual(res.committed, []);
 });

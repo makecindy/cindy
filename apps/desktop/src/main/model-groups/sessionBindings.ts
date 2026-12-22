@@ -548,6 +548,22 @@ export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSes
   }) === modelGroupCandidateBaseKey(pickedKey);
 }
 
+export function isModelGroupSessionBound(
+  sessionId: string,
+  groupId?: string,
+  route?: ModelGroupSessionTarget,
+): boolean {
+  const entry = peekModelGroupSessionBinding(sessionId);
+  if (!entry) return false;
+  if (groupId && (entry.selection.type !== 'route' || entry.selection.id !== groupId)) return false;
+  return !route || (!entry.selection.deviceId && targetMatchesPickedKey(entry.pickedKey, route));
+}
+
+export function readModelGroupSessionBindingRevision(sessionId: string): string | undefined {
+  const entry = peekModelGroupSessionBinding(sessionId);
+  return entry ? JSON.stringify([entry.at, entry.selection, entry.pickedKey]) : undefined;
+}
+
 export type ScheduledBaselineModelGroupState =
   | { active: false }
   | { active: true; selection: ModelGroupSelection | null };
