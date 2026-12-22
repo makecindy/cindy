@@ -24,6 +24,7 @@ import { HomeNetwork } from '../services/homeNetwork';
 import { managementText } from '../services/homeManagement';
 import { HomeDrawerFrame } from './HomeDrawerFrame';
 import { DrawerInsets, homeDrawerInsets } from './homeDrawerInsets';
+import { isAccountPanel, isPagePanel, panelAfterNotification } from './navigationPanels';
 import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
@@ -305,8 +306,10 @@ struct Index {
   private workspace: Workspace = new Workspace((state: ViewState) => {
     const switched = state.task !== this.view.task;
     const notification = !!state.notificationRevision && state.notificationRevision !== this.view.notificationRevision;
-    if (notification && ['settings', 'device-name', 'display'].includes(this.panel)) this.panel = '';
     if (notification) {
+      if (this.panel === 'manage-desktop') this.managementDesktopId = '';
+      if (this.panel === 'task-files') this.linkedFile = undefined;
+      this.panel = panelAfterNotification(this.panel);
       this.drawerIntent = ''; this.drawerOpen = false; this.groupProfileKey = '';
       this.closePreview();
     }
@@ -329,8 +332,7 @@ struct Index {
     this.historySource.replace(state.messages);
     if (state.device !== this.view.device || switched) this.creating = false;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
-      const keepAccountPage = !!state.account && state.account === this.view.account &&
-        (this.panel === 'shared-guest' || this.panel.startsWith('manage-'));
+      const keepAccountPage = !!state.account && state.account === this.view.account && isAccountPanel(this.panel);
       this.taskQuery = ''; this.searchHit = ''; this.searchIds = []; this.linkedFile = undefined;
       this.sessionPanel = undefined; this.menuUsage = undefined; this.childPanel = ''; this.parentPanel = '';
       this.settingsOption = undefined; this.modelSettings = undefined;
@@ -515,7 +517,7 @@ struct Index {
         if (this.panel === 'settings' || this.panel === 'device-name') next.push('settings');
         if (this.panel === 'device-name') next.push('device-name');
         if (this.panel === 'manage-desktop') next.push('manage-devices', 'manage-desktop');
-        else if (this.panel === 'shared-guest' || this.panel.startsWith('manage-')) next.push(this.panel);
+        else if (isAccountPanel(this.panel)) next.push(this.panel);
         if (this.view.task && ['task-files', 'task-desktop'].includes(this.panel)) next.push(this.panel);
         if (this.selectedFile) next.push('preview');
       }
@@ -1965,7 +1967,7 @@ struct Index {
     else this.panel = '';
   }
 
-  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name' && this.panel !== 'task-files' && this.panel !== 'task-desktop' && this.panel !== 'shared-guest' && !this.panel.startsWith('manage-'); }
+  private isSheet(): boolean { return !!this.panel && !isPagePanel(this.panel); }
   private sharePicker(): boolean { return !!this.view.shareLabel && this.pickingShareTarget; }
 
   private openRename(): void {

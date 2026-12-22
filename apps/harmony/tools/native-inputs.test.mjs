@@ -17,6 +17,21 @@ test('drawer content avoids the innermost edge of overlapping window obstruction
   assert.deepEqual(homeDrawerInsets([system, clear, clear], 720, 400, 2), { left: 0, top: 24, right: 0, bottom: 0 });
 });
 
+test('notification navigation removes stacked account and task pages while ordinary navigation retains account pages', async () => {
+  const source = new URL('../entry/src/main/ets/pages/navigationPanels.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { isAccountPanel, panelAfterNotification } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  for (const panel of ['manage-devices', 'manage-desktop', 'manage-plugins', 'shared-guest']) {
+    assert.equal(isAccountPanel(panel), true);
+    assert.equal(panelAfterNotification(panel), '', panel);
+  }
+  for (const panel of ['task-files', 'task-desktop', 'settings', 'device-name', 'display']) {
+    assert.equal(isAccountPanel(panel), false);
+    assert.equal(panelAfterNotification(panel), '', panel);
+  }
+  assert.equal(panelAfterNotification('rename'), 'rename');
+});
+
 test('report companion playback when AudioKit renders PCM, and retire its progress on flush', async t => {
   const callbacks = new Map();
   const device = {
