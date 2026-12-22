@@ -223,6 +223,14 @@ export function createNetworkRecoveryStore(options: {
       }));
       return settled;
     },
+    async clearRemoteWorkerFailurePending(sessionId: string, id: string, isCurrent: () => boolean): Promise<void> {
+      await track(file.updateAtomic(current => {
+        const stored = current.value.waits[sessionId];
+        if (stored?.id !== id || !stored.remoteWorkerFailurePending || !isCurrent()) return null;
+        const { remoteWorkerFailurePending: _failure, ...wait } = stored;
+        return { waits: { ...current.value.waits, [sessionId]: wait } };
+      }));
+    },
     async take(sessionId: string, id: string, assertWritable?: () => void, stoppedAt?: number): Promise<boolean> {
       let taken = false;
       await track(

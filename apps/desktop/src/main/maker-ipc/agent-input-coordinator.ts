@@ -3412,7 +3412,6 @@ export class AgentInputCoordinator {
     );
     const preservesWorkerRecovery = workerRecoverySource !== undefined &&
       this.hasMatchingWorkerRecovery(accepted, workerRecoverySource);
-    const preservesEndedRemoteRun = preservesWorkerRecovery && accepted.errorReason === REMOTE_RUN_ENDED_REASON;
     const manuallyClaimedWorkerRecovery = workerRecoverySource !== undefined &&
       accepted.recovery?.kind === 'active-turn' &&
       accepted.recovery.item.clientId === workerRecoverySource.item.clientId &&
@@ -3474,8 +3473,7 @@ export class AgentInputCoordinator {
       };
       const persisted = await this.persistAcceptedUserMessage(sessionId, detachedAcceptedTurn);
       if (opts?.touchUserSend && persisted === 'persisted') {
-        if (preservesEndedRemoteRun) this.persistUserSendActivity(sessionId, Date.parse(createdAt));
-        else this.touchUserSend(sessionId);
+        this.touchAcceptedSteerUserSend(sessionId, createdAt, workerRecoverySource);
       }
       log.info('steer accepted after marker cancellation; persisted without reopening boundary', {
         sessionId,
@@ -3569,7 +3567,7 @@ export class AgentInputCoordinator {
       if (releasedSteerMarker) this.scheduleDrain(sessionId, 'steer-persistence-settled');
       return finishSteerRequest(true);
     }
-    if (opts?.touchUserSend) this.touchUserSend(sessionId);
+    if (opts?.touchUserSend) this.touchAcceptedSteerUserSend(sessionId, createdAt, workerRecoverySource);
     const latest = this.getState(sessionId);
     if (
       latest.activeTurn?.item?.clientId === item.clientId &&
@@ -9643,6 +9641,15 @@ export class AgentInputCoordinator {
   private touchUserSend(sessionId: string, atMs?: number, preserveReconnect = false): void {
     this.noteUserAction(sessionId, preserveReconnect);
     this.persistUserSendActivity(sessionId, atMs);
+  }
+
+  private touchAcceptedSteerUserSend(sessionId: string, createdAt: string, source?: ActiveTurn['workerRecoverySource']): void {
+    const state = this.getState(sessionId);
+    if (source && state.errorReason === REMOTE_RUN_ENDED_REASON && this.hasMatchingWorkerRecovery(state, source)) {
+      this.persistUserSendActivity(sessionId, Date.parse(createdAt));
+    } else {
+      this.touchUserSend(sessionId);
+    }
   }
 
   private persistUserSendActivity(sessionId: string, atMs?: number): void {
