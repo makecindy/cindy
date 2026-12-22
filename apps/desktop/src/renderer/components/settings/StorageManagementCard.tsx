@@ -468,12 +468,29 @@ export function StorageManagementCard() {
     }
   };
 
-  const notifyCleanup = (result: CleanupResult) => {
+  const cleanupMessage = (result: CleanupResult, brief = false) => {
+    const summary = cleanupSummary(result);
     if (result.protectionComplete === false) {
-      toast.error(t('settings.about.storage.cleanupInterrupted', cleanupSummary(result)));
-    } else {
-      toast.success(t('settings.about.storage.cleanupDoneToast', { size: formatBytes(result.freedBytes) }));
+      return t('settings.about.storage.cleanupInterrupted', summary);
     }
+    const removed = result.tmpFilesRemoved;
+    const skipped = result.tmpFilesSkipped ?? 0;
+    const otherRemoved = result.zeroRef.deleted + result.cacheEvicted.deleted + result.deadDirs.removed.length;
+    if (result.freedBytes === 0 && otherRemoved === 0 && summary.skipped === skipped && removed + skipped > 0) {
+      return skipped > 0
+        ? t('settings.about.storage.cleanupTmpIncomplete', { removed, skipped })
+        : t('settings.about.storage.cleanupTmpDone', { removed });
+    }
+    if (skipped > 0) return t('settings.about.storage.cleanupPartial', summary);
+    return brief
+      ? t('settings.about.storage.cleanupDoneToast', { size: summary.size })
+      : t('settings.about.storage.cleanupResult', summary);
+  };
+
+  const notifyCleanup = (result: CleanupResult) => {
+    const message = cleanupMessage(result, true);
+    if (result.protectionComplete === false || (result.tmpFilesSkipped ?? 0) > 0) toast.error(message);
+    else toast.success(message);
     void refreshStats();
   };
 
@@ -820,9 +837,7 @@ export function StorageManagementCard() {
 
             {phase.kind === 'result' && (
               <p role="status" className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)]">
-                {phase.result.protectionComplete === false
-                  ? t('settings.about.storage.cleanupInterrupted', cleanupSummary(phase.result))
-                  : t('settings.about.storage.cleanupResult', cleanupSummary(phase.result))}
+                {cleanupMessage(phase.result)}
               </p>
             )}
           </SettingsField>

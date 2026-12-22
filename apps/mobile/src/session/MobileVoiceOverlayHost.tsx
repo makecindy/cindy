@@ -167,11 +167,10 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     if (next > 0) setPanelHeight(next);
   }, []);
 
-  const showBubble = !transcriptEmpty || state.phase === 'preparing';
   const arcTotalHeight = ARC_HEIGHT + insets.bottom;
   const veilOpacity = mode === 'dark' ? 0.6 : 0.5;
-  const listeningHint = transcriptEmpty && state.phase !== 'preparing'
-    ? `${state.strings.listening} ${hint}`
+  const listeningHint = transcriptEmpty
+    ? `${state.phase === 'preparing' ? state.strings.preparing : state.strings.listening} ${hint}`
     : hint;
 
   return (
@@ -223,42 +222,31 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
             </Pressable>
           </View>
         ) : null}
-        {showBubble ? (
+        {!transcriptEmpty ? (
           <View
-            style={[
-              styles.bubble,
-              transcriptEmpty ? styles.bubbleCompact : styles.bubbleExpanded,
-              cancelling && styles.bubbleCancelling,
-            ]}
+            style={[styles.bubble, cancelling && styles.bubbleCancelling]}
             testID="mobileVoiceOverlay.bubble"
           >
-            {transcriptEmpty ? (
-              <View style={styles.preparingRow}>
-                <ActivityIndicator color={colors.textSecondary} size="small" />
-                <Text style={styles.preparingText}>{state.strings.preparing}</Text>
-              </View>
-            ) : (
-              <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
-                <ScrollView
-                  ref={scrollRef}
-                  onContentSizeChange={() => {
-                    scrollRef.current?.scrollToEnd({ animated: false });
-                  }}
-                  showsVerticalScrollIndicator={false}
-                  style={styles.transcriptScroll}
-                >
-                  <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
-                    <Text style={styles.transcriptSettled}>{state.settled}</Text>
-                    <Text style={styles.transcriptPending}>{state.pending}</Text>
-                  </Text>
-                </ScrollView>
-                {state.closing && !cancelling ? (
-                  <View pointerEvents="none" style={styles.closingSpinner}>
-                    <ActivityIndicator color={colors.textSecondary} size="small" />
-                  </View>
-                ) : null}
-              </View>
-            )}
+            <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
+              <ScrollView
+                ref={scrollRef}
+                onContentSizeChange={() => {
+                  scrollRef.current?.scrollToEnd({ animated: false });
+                }}
+                showsVerticalScrollIndicator={false}
+                style={styles.transcriptScroll}
+              >
+                <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
+                  <Text style={styles.transcriptSettled}>{state.settled}</Text>
+                  <Text style={styles.transcriptPending}>{state.pending}</Text>
+                </Text>
+              </ScrollView>
+              {state.closing && !cancelling ? (
+                <View pointerEvents="none" style={styles.closingSpinner}>
+                  <ActivityIndicator color={colors.textSecondary} size="small" />
+                </View>
+              ) : null}
+            </View>
           </View>
         ) : null}
 
@@ -456,7 +444,7 @@ function makeStyles(colors: ThemeColors) {
       lineHeight: lineHeight.caption,
     },
     bubble: {
-      alignSelf: 'center',
+      alignSelf: 'stretch',
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,
       borderRadius: radius.container,
@@ -466,26 +454,8 @@ function makeStyles(colors: ThemeColors) {
       maxWidth: BUBBLE_MAX_WIDTH,
       overflow: 'hidden',
     },
-    bubbleCompact: {
-      minWidth: 96,
-    },
-    bubbleExpanded: {
-      alignSelf: 'stretch',
-    },
     bubbleCancelling: {
       transform: [{ scale: 0.97 }],
-    },
-    preparingRow: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: 10,
-      paddingHorizontal: 20,
-      paddingVertical: 16,
-    },
-    preparingText: {
-      color: colors.textSecondary,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
     },
     transcriptWrap: {
       maxHeight: BUBBLE_MAX_HEIGHT,

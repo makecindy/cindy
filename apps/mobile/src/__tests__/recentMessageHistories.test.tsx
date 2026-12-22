@@ -20,6 +20,24 @@ const trim = vi.hoisted(() => ({
   consumeTrim: vi.fn((_id: number) => true),
   remove: vi.fn(),
   release: vi.fn(() => ({ messageCacheMiBTotal: 1, evictedCount: 1 })),
+  clearImageMemoryCache: vi.fn(async () => true),
+  clearImageDiskCache: vi.fn(async () => true),
+  clearWebViewRuntimeCache: vi.fn(),
+}));
+vi.mock('expo-image', () => ({
+  Image: {
+    clearMemoryCache: trim.clearImageMemoryCache,
+    clearDiskCache: trim.clearImageDiskCache,
+  },
+}));
+const mermaidHtmlLoad = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/session/mermaidWebViewHtml', async (importOriginal) => {
+  mermaidHtmlLoad.count += 1;
+  return importOriginal<typeof import('@/session/mermaidWebViewHtml')>();
+});
+vi.mock('@/session/webviewRuntimeAssets', () => ({
+  clearWebViewRuntimeCache: trim.clearWebViewRuntimeCache,
+  getCachedMermaidRuntime: () => null,
 }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: (name: string) => name === 'CindyHistoryPressure' && trim.available ? {
@@ -116,7 +134,8 @@ vi.mock('react-native', () => ({
     return <div data-input={pointerEvents} aria-hidden={accessibilityElementsHidden} data-layout={JSON.stringify(style)}>{children}</div>;
   },
 }));
-import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, releaseAndroidIdleMemoryCaches, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { getRecentTasks, recentTaskKey, rememberRecentTask } from '@/session/recentTasks';
@@ -191,6 +210,8 @@ describe('resident five-task message lists outside route lifetimes', () => {
     appLifecycle.currentState = 'active';
     trim.platform = 'android'; trim.available = false; trim.listener = undefined;
     trim.consumeTrim.mockReset(); trim.release.mockClear(); trim.remove.mockClear();
+    trim.clearImageMemoryCache.mockClear(); trim.clearImageDiskCache.mockClear();
+    trim.clearWebViewRuntimeCache.mockClear();
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
     companionQueries.pending = []; companionQueries.invoke.mockReset();
@@ -228,20 +249,37 @@ describe('resident five-task message lists outside route lifetimes', () => {
     trim.platform = platform;
     trim.available = platform === 'ios';
     state.native = true;
-    await show('a');
-    const release = mountHistory('a', 'old');
-    await show('b');
-    const releaseActive = mountHistory('b', 'current');
-    await act(async () => release());
-    expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
-    expect(unmounts).toEqual([]);
-    expect(trim.listener).toBeUndefined();
-    await act(async () => appLifecycle.warnings.forEach(listener => listener()));
-    expect(unmounts).toEqual(['a']);
-    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
-    expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
-    expect(mounts.get('b')).toBe(1);
-    releaseActive();
+    const idleReleaser = vi.fn();
+    const unregister = registerMemoryPressureReleaser('test-platform-scope', idleReleaser);
+    let releaseActive: (() => void) | undefined;
+    try {
+      await show('a');
+      const release = mountHistory('a', 'old');
+      await show('b');
+      releaseActive = mountHistory('b', 'current');
+      await act(async () => release());
+      expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
+      expect(unmounts).toEqual([]);
+      expect(trim.listener).toBeUndefined();
+      await act(async () => appLifecycle.warnings.forEach(listener => listener()));
+      expect(unmounts).toEqual(['a']);
+      expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+      expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
+      expect(mounts.get('b')).toBe(1);
+      expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+      if (platform === 'android') {
+        expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+        expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+        expect(idleReleaser).toHaveBeenCalledTimes(1);
+      } else {
+        expect(trim.clearImageMemoryCache).not.toHaveBeenCalled();
+        expect(trim.clearWebViewRuntimeCache).not.toHaveBeenCalled();
+        expect(idleReleaser).not.toHaveBeenCalled();
+      }
+    } finally {
+      unregister();
+      releaseActive?.();
+    }
   });
   async function changeState(next: string) {
     await act(async () => {
@@ -266,6 +304,9 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(trim.release).not.toHaveBeenCalled();
     await act(async () => { notify({ id: 2 }); notify({ id: 3 }); });
     expect(trim.release).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+    expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
     expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
     expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
     expect(unmounts).toEqual(['a']);
@@ -274,6 +315,56 @@ describe('resident five-task message lists outside route lifetimes', () => {
     notify({ id: 4 });
     expect(trim.consumeTrim).toHaveBeenCalledTimes(3);
     active();
+  });
+
+  it('runs registered memory pressure releasers and isolates failures without skipping session cache cleanup', async () => {
+    const idleReleaser = vi.fn();
+    const unregisterBroken = registerMemoryPressureReleaser('test-broken', () => {
+      throw new Error('boom');
+    });
+    const unregisterIdle = registerMemoryPressureReleaser('test-idle', idleReleaser);
+    try {
+      await show('a');
+      await act(async () => appLifecycle.warnings.forEach(listener => listener()));
+      expect(idleReleaser).toHaveBeenCalledTimes(1);
+      expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+      expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+      expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+      expect(trim.release).toHaveBeenCalledTimes(1);
+    } finally {
+      unregisterBroken();
+      unregisterIdle();
+    }
+  });
+
+  it('clears Mermaid HTML runtime cache only on Android without eagerly loading mermaidWebViewHtml on cleanup', async () => {
+    trim.platform = 'android';
+    releaseAndroidIdleMemoryCaches();
+    expect(mermaidHtmlLoad.count).toBe(0);
+
+    const { buildMermaidWebViewHtml, clearMermaidWebViewHtmlCache } = await import('@/session/mermaidWebViewHtml');
+    expect(mermaidHtmlLoad.count).toBe(1);
+    const runtimeJs = 'window.mermaid={version:"android-only-probe"};';
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      clearMermaidWebViewHtmlCache();
+      const firstHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      trim.platform = 'ios';
+      releaseAndroidIdleMemoryCaches();
+      expect(buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs })).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      trim.platform = 'android';
+      releaseAndroidIdleMemoryCaches();
+      const rebuiltHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(rebuiltHtml).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(2);
+    } finally {
+      clearMermaidWebViewHtmlCache();
+      stringifySpy.mockRestore();
+    }
   });
 
   it('waits for background state when native pressure arrives first and drops stale events on resume', async () => {

@@ -13,7 +13,9 @@ import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../../desktop/
 import { migrationScope, type IncomingMigration, type MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
 import { createMoveScope } from '../../../../desktop/src/main/task-migration/moveScopeCore.js';
 import { createTaskReceiver } from '../../../../desktop/src/main/task-migration/receiverCore.js';
+import { maxRepository } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 import { copyDirectory, ownedCopyDirectory, reconcilePeerCopy } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import { restoreTaskBindings } from './taskBindingsCore.js';
 import { selectTaskProject, taskProjects } from './taskProjectCore.js';
 import { assertCopyRequest, providers, receiveDeviceCopy } from './taskReceiveCore.js';
 import { removeTaskTree } from './taskWorkspaceCore.js';
@@ -27,7 +29,7 @@ export interface TaskDeviceAdmission {
 }
 
 type Receipt = TaskMigrationView & {
-  peerCopy?: 1; peerMove?: 1; peerArrival?: 1; peerProject?: 1;
+  peerCopy?: 1; peerMove?: 1; peerArrival?: 1; peerProject?: 1; peerMedia?: 1; peerBindings?: 1;
   handoff?: {
     digest?: string; id: string; sourceDeviceId: string; sourceSessionId: string; move?: boolean;
     continuation?: 'pending' | 'accepted';
@@ -52,11 +54,12 @@ function receipt(deviceId: string, record: IncomingMigration): Receipt {
       ...(stage === 'active' && record.move && { move: true }),
       ...(stage === 'active' && record.move?.autoContinue && { continuation: record.move.continued ? 'accepted' : 'pending' }),
     },
+    ...(stage === 'active' && record.move?.restored && { restoredBindings: record.move.restored }),
   };
 }
 
 export async function requestDeviceSettlement(raw: unknown, admission: TaskDeviceAdmission, input: {
-  profile: string; owner: string; source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority' | 'taskArrival'>;
+  profile: string; owner: string; source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority' | 'taskArrival' | 'taskBindings'>;
   verify(): void; writable(): void; admit?(write: boolean): (() => void) | undefined;
 }): Promise<Receipt> {
   const request = structuredClone(parseTaskMigrationRequest(raw));
@@ -128,16 +131,26 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
     return { supported: true, deviceId: self, projects, agents: acpProviders.length ? ['acp'] : [], acpProviders };
   }
   if (request.action === 'preflight') {
-    if (request.resources.repositoryBytes || request.resources.transcriptBytes) unsupported();
+    if (request.resources.repositoryBytes > maxRepository || request.resources.transcriptBytes) unsupported();
     const { targetProject } = request;
     if (targetProject) await selectTaskProject(scope, receiver, input.profile, targetProject);
     await receiver.checkTargetResources(scope, targetProject, targetProject ?? scope.root, request.resources);
     delivery();
-    return { supported: true, deviceId: self, peerCopy: 1, peerMove: 1, peerProject: 1,
-      ...(input.source.taskArrival && { peerArrival: 1 as const }) };
+    return { supported: true, deviceId: self, peerCopy: 1, peerMove: 1, peerProject: 1, peerMedia: 1,
+      ...(input.source.taskArrival && { peerArrival: 1 as const }), ...(input.source.taskBindings?.() && { peerBindings: 1 as const }) };
   }
   if (request.action !== 'receipt' && request.action !== 'cancel-receive' && request.action !== 'receive') unsupported();
   if (request.action === 'receive') assertCopyRequest(request, peer, self);
+  const restore = async (record: IncomingMigration, check: () => void) => {
+    const owners = input.source.taskBindings?.();
+    const { bindings, sourceWorkingDir } = record.move ?? {};
+    if (!owners || !bindings || !sourceWorkingDir) throw new Error('MIGRATION_HOST_NOT_READY');
+    check();
+    return restoreTaskBindings({
+      db: db.client, bundle: bindings, sourceSessionId: record.sourceSessionId, sessionId: record.sessionId,
+      folders: { from: sourceWorkingDir, to: record.workingDir }, self, owners, check,
+    });
+  };
   async function discardUnsent(current: { assertCurrent(): void }, record: IncomingMigration, base: string) {
     if (!ownedCopyDirectory(record, base)) conflict();
     current.assertCurrent();
@@ -179,7 +192,8 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
         (record.stage !== 'cancelled' && !record.copyProof))) conflict();
     const unsent = record?.copyProof && record.stage === 'receiving' && record.commitPending === false ? record : null;
     if (record?.copyProof && !unsent) {
-      const confirmed = await reconcilePeerCopy(scope, request, record, peer, () => self, delivery);
+      let assets: (() => void) | undefined;
+      const confirmed = await reconcilePeerCopy(scope, request, record, peer, () => self, delivery, check => { assets = check; }, restore);
       if (confirmed.stage !== 'active' || !confirmed.move?.autoContinue || confirmed.move.continued || request.action !== 'receipt') {
         delivery();
         return receipt(self, confirmed);
@@ -189,6 +203,7 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
       const current = () => {
         checkJournal();
         delivery();
+        assets?.();
       };
       const resumed = await resume(confirmed, current, next => runDeviceLinkInvokeContext(caller, () => guarded.save(next)));
       current();
@@ -201,9 +216,10 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
     if ((!record || (unsent && !confirmed)) && request.action === 'receive') {
       const { targetProject } = request;
       record = await receiveDeviceCopy(guarded, receiver, request, peer, self, admission.signal, delivery, checkJournal,
-        !!input.source.taskArrival, targetProject ? () => selectTaskProject(scope, receiver, input.profile, targetProject) : undefined);
+        !!input.source.taskArrival, targetProject ? () => selectTaskProject(scope, receiver, input.profile, targetProject) : undefined,
+        !!input.source.taskBindings?.());
       checkJournal();
-      return receipt(self, await reconcilePeerCopy(scope, request, record, peer, () => self, delivery));
+      return receipt(self, await reconcilePeerCopy(scope, request, record, peer, () => self, delivery, undefined, restore));
     }
     if (confirmed) conflict();
     if (revision() !== initial) conflict();

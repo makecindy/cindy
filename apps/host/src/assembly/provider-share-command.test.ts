@@ -1,0 +1,427 @@
+import '../boot-settings.ts';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp, getDataOwnerLifetime,
+} from '../../../desktop/src/main/appSessionState.ts';
+import { providerShareAgentDeviceId } from '../../../desktop/src/main/device-link/providerShareGuestCore.ts';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { PARITY_ENDPOINT } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
+import { PROVIDER_SHARE_COMMAND_ACTIONS } from '../../../desktop/src/main/device-link/providerShareManagementRuntimeCore.ts';
+import type { ProviderGroupSharePorts } from '../agent/wave4/providerGroup/hostRuntimeCore.ts';
+import { providerShareLocalRoute } from '../agent/wave4/providerShareCommandRoutesCore.ts';
+import { hostOutbound } from '../outbound.mjs';
+import { createHostServerApi } from '../server-api.ts';
+import type { DocumentRegistration, RequestDocumentScope } from './request-document.ts';
+import { createHostProviderShareCommand, type HostProviderShareCommandDeps } from './provider-share-command.ts';
+
+const deviceId = 'host-command-device';
+const joined = '2026-12-01T00:00:00.000Z';
+const person = { displayName: 'Guest', avatarUrl: null, region: 'global' as const };
+const ownedRow = {
+  shareId: 'share-a', providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: deviceId, createdAt: joined,
+  members: [{ ...person, memberId: 'member-a', status: 'active', joinedAt: joined }], requests: [],
+};
+const registration: DocumentRegistration = {
+  connection: Symbol('connection'), document: 'doc-a', owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+  signal: new AbortController().signal,
+};
+const scope: RequestDocumentScope = { registration, signal: registration.signal, assertCurrent() {} };
+const changed = (error: { code?: string; message?: string }) => error.code === 'PRECONDITION_FAILED' && /scope changed/.test(error.message ?? '');
+const held = (error: { code?: string; message?: string }) => error.code === 'PRECONDITION_FAILED' && /no longer available/.test(error.message ?? '');
+
+let counter = 0;
+function setup(t: TestContext, overrides: Partial<HostProviderShareCommandDeps> = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'share-command-'));
+  const owner = 'share-command-owner-' + ++counter;
+  configureUserDataDir(root);
+  commitVolatileAppSession('cloud', owner, true);
+  const state = { connected: true, authenticated: true, held: false, hold: 0, boundary: false, policy: 0, revoked: false };
+  const calls: string[] = [];
+  const boundaries = new Set<() => void>();
+  t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, dispatch?: () => void) => {
+    dispatch?.();
+    calls.push((request.method ?? 'GET') + ' ' + new URL(url).pathname);
+    if (url.endsWith('/received')) return Response.json({ shares: [] });
+    if (url.endsWith('/members/member-a/pause')) return Response.json({ memberId: 'member-a', status: 'paused' });
+    if (request.method && request.method !== 'GET') throw new Error('Unexpected request ' + url);
+    return Response.json({ shares: [ownedRow] });
+  });
+  const lease = { profile: 'p1', assertCurrent() { if (state.revoked) throw Object.assign(new Error('lease'), { code: 'WRITE_LEASE_LOST' }); } };
+  const deps: HostProviderShareCommandDeps = {
+    lifecycle: {
+      userDataDir: root, connected: () => state.connected,
+      effects: {
+        activeControllers: () => [],
+        async forgetDirect(_target, check) { check(); return false; },
+        async abortControllers() {},
+        async purgeControllers(_match, _strict, check) { check(); },
+        async pruneReshares(_match, check) { check(); },
+        async reconcileLinked(_roster, check) { check(); },
+        async withWriter(work) { await work(() => undefined); },
+      },
+      onBoundary(listener) { boundaries.add(listener); return () => boundaries.delete(listener); },
+      onMembershipChange: () => () => undefined,
+      lists: {
+        serverApi: createHostServerApi({ token: () => 'synthetic-share-token', refresh: async () => false, invalidate: async () => {}, locale: () => 'en' }),
+        endpoint: () => PARITY_ENDPOINT, authorityOwnerKey: () => owner, ownerLifetime: getDataOwnerLifetime,
+        ownerScopeKey: activeOwnerScopeKey, ownerPushStamp: getActiveDataOwnerPushStamp,
+        shareOwnerKey: () => 'cloud:' + owner, authRealm: () => 'global',
+        isAuthenticated: () => state.authenticated, isBoundaryPending: () => state.boundary,
+        isProfileHeld: () => state.held, encryptedSharing: () => false, sharingPolicyGeneration: () => state.policy,
+      },
+      owned: { selfDeviceId: () => deviceId, remoteControlEnabled: () => true, providerRemote: () => true, profileHoldGeneration: () => state.hold },
+      directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
+    },
+    authority: { lease: () => lease, leaseProfile: () => 'p1' },
+    quota: { quota: { result: async providerId => ({ providerId }) as never } },
+    ...overrides,
+  };
+  const command = createHostProviderShareCommand(deps);
+  const notify = () => { for (const listener of boundaries) listener(); };
+  t.after(async () => {
+    await command.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return { command, state, calls, notify };
+}
+
+async function quota(command: ReturnType<typeof setup>['command']) {
+  const port = command.local(registration, 'quota-account');
+  assert.ok(port);
+  const prepared = await port.prepare({ action: 'quota-account', providerId: 'anthropic' }, scope);
+  assert.ok('result' in prepared);
+  return { port, result: prepared.result };
+}
+
+test('the share command composition stays dormant: no production importer and no registered contract', () => {
+  const root = path.join(import.meta.dirname, '..');
+  const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
+    /provider-share-command|createHostProviderShareCommand/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+  assert.deepEqual(users, [path.join('assembly', 'provider-share-command.ts')]);
+  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
+  const cores = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
+    /providerShare(?:CommandRoutes|WriteAuthority|AvailabilityGate)Core/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+  assert.deepEqual(cores, [path.join('assembly', 'provider-share-command.ts')]);
+});
+
+test('one owner generation feeds the access port, the group view and every local port through one write authority', async t => {
+  const f = setup(t);
+  await f.command.start();
+  assert.deepEqual(f.command.group.ownedShares()?.map(share => share.shareId), ['share-a']);
+  assert.ok(f.command.lifecycle.runtimeKey());
+  assert.equal(f.command.authority.current(), true);
+  assert.deepEqual((await quota(f.command)).result, { providerId: 'anthropic' });
+  const received = f.command.group.receivedShares();
+  assert.ok(received);
+  received.list();
+  const owner = f.command.owner.capture();
+  owner();
+  const { port } = await quota(f.command);
+  f.state.hold++;
+  assert.equal(f.command.lifecycle.live(), null);
+  assert.throws(owner, changed);
+  assert.throws(() => port.assertCurrent(), changed);
+  assert.throws(() => received.list(), changed);
+  assert.equal(received.state(), 'unavailable');
+  assert.equal(f.command.group.receivedShares(), null);
+  assert.equal(f.command.group.ownedShares(), null);
+  assert.ok(f.calls.includes('GET /api/device-link/provider-shares'));
+  assert.ok(f.calls.includes('GET /api/device-link/provider-shares/received'));
+});
+
+test('the group ports are what the provider group runtime reads, and follow the owner generation', async t => {
+  const f = setup(t);
+  const ports: ProviderGroupSharePorts = f.command.group;
+  let changes = 0;
+  const off = ports.onReceivedChanged(() => { changes++; });
+  assert.equal(ports.receivedShares(), null);
+  assert.equal(ports.shareDirectory(), null);
+  await f.command.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(changes > 0);
+  const received = ports.receivedShares();
+  assert.ok(received);
+  assert.equal(typeof received.requests().refresh, 'function');
+  assert.ok(ports.shareDirectory());
+  const before = changes;
+  f.state.connected = false;
+  f.notify();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(changes > before);
+  assert.equal(ports.receivedShares(), null);
+  assert.equal(ports.shareDirectory(), null);
+  assert.equal(received.state(), 'unavailable');
+  off();
+});
+
+test('a local operation admitted in one share runtime is refused after the runtime is replaced, even with the same lease and hold', async t => {
+  const decided: string[] = [];
+  const f = setup(t, { reshare: {
+    reshares: { decide: async (id, decision) => { decided.push(`${id}:${decision}`); return { ok: true } as never; } },
+    abortRuns: async () => undefined,
+  } });
+  await f.command.start();
+  const before = f.command.lifecycle.runtimeKey();
+  const port = f.command.local(registration, 'reshare-decide');
+  assert.ok(port);
+  const prepared = await port.prepare({ action: 'reshare-decide', id: 'r1', decision: 'reject' }, scope);
+  assert.ok('commit' in prepared);
+  const { port: read } = await quota(f.command);
+  read.assertCurrent();
+  f.state.connected = false;
+  f.notify();
+  f.state.connected = true;
+  f.notify();
+  await f.command.lifecycle.refresh();
+  assert.ok(f.command.lifecycle.runtimeKey());
+  assert.notEqual(f.command.lifecycle.runtimeKey(), before);
+  assert.equal(f.command.authority.current(), true);
+  await assert.rejects(prepared.commit(() => undefined), changed);
+  assert.deepEqual(decided, []);
+  assert.throws(() => port.assertCurrent(), changed);
+  assert.throws(() => read.assertCurrent(), changed);
+  const fresh = f.command.local(registration, 'reshare-decide');
+  assert.ok(fresh);
+  fresh.assertCurrent();
+});
+
+test('a new owner generation does not revive grants captured in the previous one', async t => {
+  const f = setup(t);
+  await f.command.start();
+  const owner = f.command.owner.capture();
+  f.state.connected = false;
+  f.notify();
+  assert.throws(owner, changed);
+  f.state.connected = true;
+  f.notify();
+  await f.command.lifecycle.refresh();
+  assert.ok(f.command.lifecycle.live());
+  f.command.owner.capture()();
+  assert.throws(owner, changed);
+});
+
+test('the write authority reports a lost lease and a hold through every composed port', async t => {
+  const f = setup(t);
+  await f.command.start();
+  const owner = f.command.owner.capture();
+  f.state.revoked = true;
+  assert.throws(owner, (error: { code?: string }) => error.code === 'WRITE_LEASE_LOST');
+  assert.throws(() => f.command.owner.assertCurrent(), (error: { code?: string }) => error.code === 'WRITE_LEASE_LOST');
+  f.state.revoked = false;
+  const grant = f.command.authority.capture();
+  f.state.held = true;
+  f.notify();
+  assert.equal(f.command.lifecycle.live(), null);
+  assert.throws(() => f.command.owner.assertCurrent(), held);
+  assert.throws(() => f.command.owner.capture(), held);
+  assert.throws(() => grant.deliver(), held);
+  assert.throws(() => grant.check(), held);
+  assert.equal(f.command.authority.current(), false);
+});
+
+test('only the provided routes answer', t => {
+  const f = setup(t);
+  assert.deepEqual([...f.command.routes], ['quota']);
+  for (const action of ['insights', 'received', 'approve', 'set-member', 'get-visibility', 'get-owner-token-limit']) {
+    assert.equal(f.command.local(registration, action), undefined, action);
+  }
+});
+
+test('the guest read route reads the same received shares and stops with the owner generation', async t => {
+  const f = setup(t, { guestRead: {} });
+  assert.deepEqual([...f.command.routes], ['quota', 'guest-read']);
+  const read = async () => {
+    const port = f.command.local(registration, 'received');
+    assert.ok(port);
+    return port.prepare({ action: 'received' }, scope);
+  };
+  await assert.rejects(read(), changed, 'without a live share runtime there is no grant to pin');
+  await f.command.start();
+  await new Promise(resolve => setImmediate(resolve));
+  const prepared = await read();
+  assert.ok('result' in prepared);
+  assert.deepEqual(prepared.result, f.command.group.receivedShares()?.list());
+  const port = f.command.local(registration, 'retry-model-catalog');
+  assert.ok(port);
+  f.state.revoked = true;
+  await assert.rejects(port.prepare({ action: 'retry-model-catalog', agentDeviceId: providerShareAgentDeviceId('share-x') }, scope),
+    (error: { code?: string }) => error.code === 'WRITE_LEASE_LOST');
+  f.state.revoked = false;
+  f.state.held = true;
+  f.notify();
+  await assert.rejects(read(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+  assert.throws(() => port.assertCurrent(), held);
+});
+
+const legacyNet = (route: (shareId: string) => unknown = () => null) => ({
+  active: () => false, allowsLegacy: () => true, selectedRoute: () => null, alias: () => null, route,
+});
+
+test('with every port provided, each local action is answered and every port follows the one write authority', async t => {
+  const f = setup(t, {
+    agentNet: legacyNet(),
+    ownerView: {},
+    ownerWrite: { authEndpoint: () => PARITY_ENDPOINT, deviceId: () => deviceId },
+    policy: {
+      remoteModelAccess: { read: () => ({}) as never, set: async () => undefined, setTokenLimit: async () => undefined } as never,
+      pluginEngines: () => [],
+    },
+    guestRequest: { authApiBaseUrl: () => PARITY_ENDPOINT },
+    reshare: {},
+    guestRead: {},
+  });
+  assert.deepEqual([...f.command.routes].sort(), ['guest-read', 'guest-request', 'owner-view', 'owner-write', 'policy', 'quota', 'reshare']);
+  const ports = PROVIDER_SHARE_COMMAND_ACTIONS.flatMap(action => {
+    const port = f.command.local(registration, action);
+    assert.equal(port !== undefined, providerShareLocalRoute(action) !== undefined, action);
+    return port ? [[action, port] as const] : [];
+  });
+  assert.equal(ports.length, PROVIDER_SHARE_COMMAND_ACTIONS.filter(action => providerShareLocalRoute(action)).length);
+  await f.command.start();
+  for (const [action, port] of ports) port.assertCurrent();
+  f.state.revoked = true;
+  for (const [action, port] of ports) {
+    assert.throws(() => port.assertCurrent(), (error: { code?: string }) => error.code === 'WRITE_LEASE_LOST', action);
+  }
+  f.state.revoked = false;
+  f.state.held = true;
+  f.notify();
+  for (const [action, port] of ports) assert.throws(() => port.assertCurrent(), held, action);
+});
+
+test('the G1 list source is where the live owner generation listed the row', async t => {
+  const f = setup(t, { agentNet: legacyNet(), availability: {
+    deviceId: () => deviceId, publish: async () => undefined, resetPublishBackoff: () => undefined, resetUsageBackoff: () => undefined,
+    warn: () => undefined, timers: { setInterval: () => 1, clearInterval: () => undefined, setTimeout: () => 1, clearTimeout: () => undefined },
+    evidence: { executorProof: () => 'legacy' },
+  } });
+  assert.equal(f.command.lifecycle.listSource('share-a'), 'unknown');
+  assert.equal(f.command.availability.gate.blocked('share-a'), 'list');
+  await f.command.start();
+  assert.equal(f.command.lifecycle.listSource('share-a'), 'legacy');
+  assert.equal(f.command.lifecycle.listSource('share-x'), 'unknown');
+  assert.equal(f.command.availability.gate.blocked('share-a'), null);
+  assert.equal(f.command.availability.gate.blocked('share-x'), 'list');
+  f.state.hold++;
+  assert.equal(f.command.lifecycle.listSource('share-a'), 'unknown');
+  assert.equal(f.command.availability.gate.blocked('share-a'), 'list');
+});
+
+test('a share hosted on a local Agent-Net route keeps its unaliased member writes and legacy availability off the server', async t => {
+  let hosted = true;
+  const published: string[] = [];
+  const f = setup(t, {
+    agentNet: legacyNet(shareId => hosted && shareId === 'share-a' ? { resourceId: shareId } : null),
+    ownerWrite: { authEndpoint: () => PARITY_ENDPOINT, deviceId: () => deviceId },
+    availability: {
+      deviceId: () => deviceId, publish: async rows => { published.push(rows.map(row => row.shareId).join(',')); },
+      resetPublishBackoff: () => undefined, resetUsageBackoff: () => undefined, warn: () => undefined,
+      timers: { setInterval: () => 1, clearInterval: () => undefined, setTimeout: () => 1, clearTimeout: () => undefined },
+      evidence: { executorProof: () => 'legacy' },
+    },
+  });
+  await f.command.start();
+  const pause = async () => {
+    const port = f.command.local(registration, 'set-member');
+    assert.ok(port);
+    const prepared = await port.prepare({ action: 'set-member', memberId: 'member-a', status: 'pause' }, scope);
+    assert.ok('commit' in prepared);
+    return prepared.commit(() => undefined);
+  };
+  const writes = () => f.calls.filter(call => !call.startsWith('GET'));
+  await assert.rejects(pause(), (error: { code?: string }) => error.code === 'UNSUPPORTED_CAPABILITY');
+  assert.deepEqual(writes(), []);
+  assert.equal(f.command.availability.gate.blocked('share-a'), 'route');
+  assert.equal(f.command.availability.start(), true);
+  await f.command.availability.idle();
+  assert.equal(published.some(row => row.includes('share-a')), false);
+  assert.ok(f.command.availability.unsupported().includes('share-a'));
+  hosted = false;
+  assert.deepEqual(await pause(), { ok: true });
+  assert.deepEqual(writes(), ['POST /api/device-link/provider-shares/members/member-a/pause']);
+});
+
+test('an owner write prepared in one generation sends nothing once a hold retires it', async t => {
+  const f = setup(t, { agentNet: legacyNet(), ownerWrite: { authEndpoint: () => PARITY_ENDPOINT, deviceId: () => deviceId } });
+  await f.command.start();
+  const port = f.command.local(registration, 'set-member');
+  assert.ok(port);
+  const prepared = await port.prepare({ action: 'set-member', memberId: 'member-a', status: 'pause' }, scope);
+  assert.ok('commit' in prepared);
+  f.state.held = true;
+  f.notify();
+  await assert.rejects(prepared.commit(() => undefined), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+  assert.throws(() => port.assertCurrent(), held);
+  assert.deepEqual(f.calls.filter(call => !call.startsWith('GET')), []);
+});
+
+test('availability never starts without the G1 route store and executor proof, and stops with the command', async t => {
+  const published: string[] = [];
+  const timers = { setInterval: () => 1, clearInterval: () => undefined, setTimeout: () => 1, clearTimeout: () => undefined };
+  const base = {
+    deviceId: () => deviceId, publish: async (rows: readonly { shareId: string }[]) => { published.push(rows.map(row => row.shareId).join(',')); },
+    resetPublishBackoff: () => undefined, resetUsageBackoff: () => undefined, warn: () => undefined, timers,
+  };
+  const missing = setup(t, { agentNet: legacyNet(), availability: { ...base, evidence: {} } });
+  await missing.command.start();
+  assert.equal(missing.command.availability.start(), false);
+  assert.equal(missing.command.availability.running(), false);
+  assert.equal(missing.command.availability.gate.blocked('share-a'), 'proof');
+  assert.equal(setup(t).command.availability.start(), false);
+  const routeless = setup(t, { availability: { ...base, evidence: { executorProof: () => 'legacy' } } });
+  await routeless.command.start();
+  assert.equal(routeless.command.availability.start(), false);
+  assert.equal(routeless.command.availability.gate.blocked('share-a'), 'route');
+
+  const complete = setup(t, { agentNet: legacyNet(), availability: { ...base, evidence: { executorProof: () => 'legacy' } } });
+  await complete.command.start();
+  assert.equal(complete.command.availability.start(), true);
+  assert.equal(complete.command.availability.running(), true);
+  await complete.command.availability.idle();
+  assert.deepEqual(published, ['share-a']);
+  await complete.command.stop();
+  assert.equal(complete.command.availability.running(), false);
+  assert.equal(complete.command.availability.start(), false);
+  assert.throws(() => complete.command.owner.capture(), changed);
+  assert.throws(() => complete.command.start(), /stopped/);
+});
+
+test('availability writes stop with the owner generation that listed the shares', async t => {
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const published: string[] = [];
+  const usage: string[] = [];
+  const warnings: string[] = [];
+  const f = setup(t, {
+    availability: {
+      deviceId: () => deviceId,
+      publish: async rows => { published.push(rows.map(row => row.shareId).join(',')); await blocked; },
+      usage: { flush: async () => { usage.push('flush'); }, import: async shareId => { usage.push(shareId); } },
+      resetPublishBackoff: () => undefined, resetUsageBackoff: () => undefined,
+      warn: (_message, details) => { warnings.push(String(details.error)); },
+      timers: { setInterval: () => 1, clearInterval: () => undefined, setTimeout: () => 1, clearTimeout: () => undefined },
+      evidence: { executorProof: () => 'legacy' },
+    },
+    agentNet: legacyNet(),
+  });
+  await f.command.start();
+  assert.equal(f.command.availability.start(), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(published, ['share-a']);
+  f.state.held = true;
+  f.notify();
+  release();
+  await f.command.availability.idle();
+  assert.deepEqual(usage, []);
+  assert.equal(f.command.availability.running(), true);
+  assert.equal(warnings.length, 1, '旧代次剩下的用量请求随重启丢弃，只剩新一轮的一次拒绝');
+  assert.match(warnings[0]!, /scope changed/);
+});
