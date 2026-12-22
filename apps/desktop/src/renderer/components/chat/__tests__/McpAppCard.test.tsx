@@ -1738,12 +1738,16 @@ it.each(['legacy first', 'View first', 'legacy crash', 'hide and restore', 'wind
         controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
         controller.message({ method: 'ui/notifications/size-changed', params: { height: 400 } });
       });
+      controller.resume.mockClear();
       await changeWindowHidden(true);
       expect(controller.suspend).toHaveBeenCalledExactlyOnceWith(true);
       expect(container.querySelector('iframe')).toBe(frame);
       expect(container.querySelector('webview')).toBe(webview);
       expect(registry.activeToken(manifest.id, panelScope)).toBe(token);
       await changeWindowHidden(false);
+      expect(controller.resume).toHaveBeenCalledOnce();
+      expect(container.querySelector('iframe')).toBe(frame);
+      expect(registry.activeToken(manifest.id, panelScope)).toBe(token);
       expect(state.controllers).toHaveLength(1);
       expect(controller.open).toHaveBeenCalledOnce();
       expect(controller.close).not.toHaveBeenCalled();
