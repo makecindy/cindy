@@ -487,6 +487,37 @@ it('synchronizes a scope change through an intervening saved-closed task before 
   expect(resize).toHaveBeenCalledWith(0, undefined, undefined, 'default', true);
 });
 
+it('settles native ownership when an auto-collapsed pane loses readiness before another task opens', async () => {
+  let windowWidth = 1000;
+  let owned = false;
+  const resize = vi.fn(async (requested: number) => {
+    if (requested > 0) { windowWidth += 400; owned = true; return 400; }
+    if (!owned) return 0;
+    windowWidth -= 400;
+    owned = false;
+    return -400;
+  });
+  const settle = vi.fn(async () => { owned = false; });
+  window.electronAPI = { windowSidebarExpansion: resize, windowSidebarSettle: settle } as never;
+  const skip = { current: false };
+  const hook = (props: { collapsed: boolean; ready: boolean; userToggle: boolean; session: string }) =>
+    useSidebarPresentation(root, props.collapsed, props.ready, () => 400, props.userToggle, props.session,
+      false, true, false, skip);
+  const { rerender } = renderHook(hook, {
+    initialProps: { collapsed: false, ready: true, userToggle: true, session: 'task-a' },
+  });
+  await act(async () => undefined);
+  expect(resize).toHaveBeenCalledExactlyOnceWith(400);
+  skip.current = true;
+  await act(async () => { rerender({ collapsed: true, ready: true, userToggle: false, session: 'task-a' }); });
+  await act(async () => { rerender({ collapsed: true, ready: false, userToggle: false, session: 'task-a' }); });
+  expect(settle).toHaveBeenCalledOnce();
+  await act(async () => { rerender({ collapsed: false, ready: true, userToggle: false, session: 'task-b' }); });
+  await act(async () => { rerender({ collapsed: true, ready: false, userToggle: false, session: 'task-b' }); });
+  await act(async () => { rerender({ collapsed: false, ready: true, userToggle: false, session: 'task-b' }); });
+  expect(windowWidth).toBe(1400);
+});
+
 it('keeps the standalone width when a readiness gap lands on another task passively', async () => {
   const resize = vi.fn(async (requested: number) => (requested > 0 ? 401 : 0));
   window.electronAPI = { windowSidebarExpansion: resize } as never;

@@ -166,7 +166,7 @@ export function useSidebarPresentation(
       } else if (autoSettled) {
         preExpandViewport.current = null;
       }
-      if (autoSettled || (restored && collapsed)) {
+      if (autoSettled || (collapsed && (restored || wasCollapsed === true))) {
         void window.electronAPI.windowSidebarSettle?.().catch(() => undefined);
       }
       if (autoSettled) {
