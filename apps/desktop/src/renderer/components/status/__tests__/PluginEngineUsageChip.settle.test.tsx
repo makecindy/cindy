@@ -9,6 +9,7 @@ import {
   nextExponentialBackoffMs,
   shouldRefreshAdaptiveQuota,
 } from '../../../../main/usage/adaptiveQuotaRefresh';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 
 const MINUTE = 60_000;
@@ -17,17 +18,24 @@ const timing = ADAPTIVE_QUOTA_TIERS.pluginHarness;
 let hidden = false;
 let owner = 0;
 let start = 0;
+let emitWindowHidden: (hidden: boolean) => void = () => {};
+let disposeGate: (() => void) | undefined;
 
 beforeEach(() => {
   vi.useFakeTimers();
   hidden = false;
   start = Date.now();
   vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => (hidden ? 'hidden' : 'visible'));
   setDataOwnerGeneration(`quota-settle-${++owner}`);
 });
 
 afterEach(() => {
   cleanup();
+  disposeGate?.();
+  disposeGate = undefined;
+  Reflect.deleteProperty(window, '__xdtHiddenAnimationGateLastHidden');
+  Reflect.deleteProperty(window, '__cindyWindowHidden');
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -43,6 +51,7 @@ function throttledEngine() {
     running: true,
     activity: true,
     failing: false,
+    hold: undefined as Promise<void> | undefined,
     used: 0,
     resetsAt: undefined as number | undefined,
   };
@@ -52,6 +61,7 @@ function throttledEngine() {
   let value: unknown = null;
   const read = async (...args: unknown[]) => {
     engine.reads.push({ at: elapsed(), args });
+    if (engine.hold) await engine.hold;
     const now = Date.now();
     if (!shouldRefreshAdaptiveQuota({
       now, lastRefreshAt, backoffUntil, timing,
@@ -93,6 +103,11 @@ async function setVisibility(nextHidden: boolean) {
   await advance(0);
 }
 
+async function setWindowHidden(nextHidden: boolean) {
+  await act(async () => { emitWindowHidden(nextHidden); });
+  await advance(0);
+}
+
 type ChipProps = Partial<React.ComponentProps<typeof PluginEngineUsageChip>>;
 
 async function setup(props: ChipProps = {}) {
@@ -105,7 +120,15 @@ async function setup(props: ChipProps = {}) {
       'quotaCard.usageTitle': 'Usage',
     } } },
   });
-  vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: read }, deviceLink: { invoke: read } });
+  vi.stubGlobal('electronAPI', {
+    maker: { getPluginEngineUsage: read },
+    deviceLink: { invoke: read },
+    onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      emitWindowHidden = listener;
+      return () => { emitWindowHidden = () => {}; };
+    },
+  });
+  disposeGate = installHiddenAnimationGate();
   let current: ChipProps = { running: true, sessionId: 'task-a', ...props };
   const element = () => (
     <I18nextProvider i18n={i18n}>
@@ -301,5 +324,112 @@ describe('PluginEngineUsageChip settles the quota after a polled run', () => {
     const { length } = chip.engine.reads;
     await advance(30 * MINUTE);
     expect(chip.engine.reads).toHaveLength(length);
+  });
+});
+
+describe('PluginEngineUsageChip while the native window is hidden and the document stays visible', () => {
+  it('stops the minute loop when minimized and reads once on restore, with focus arriving in either order', async () => {
+    for (const focusFirst of [true, false]) {
+      const chip = await setup({ sessionId: `restore-${focusFirst}` });
+      await chip.work(2);
+      const { length } = chip.engine.reads;
+      await setWindowHidden(true);
+      expect(document.hidden).toBe(false);
+      await advance(10 * MINUTE);
+      expect(chip.engine.reads).toHaveLength(length);
+      await act(async () => {
+        if (focusFirst) window.dispatchEvent(new Event('focus'));
+        emitWindowHidden(false);
+        if (!focusFirst) window.dispatchEvent(new Event('focus'));
+      });
+      await advance(0);
+      expect(chip.engine.reads).toHaveLength(length + 1);
+      await advance(MINUTE + 100);
+      expect(chip.engine.reads).toHaveLength(length + 2);
+      chip.unmount();
+    }
+  });
+
+  it('settles a run that ended while the window was hidden once it is restored', async () => {
+    const chip = await setup();
+    await chip.work(4);
+    await setWindowHidden(true);
+    await chip.work(1);
+    const { length } = chip.engine.reads;
+    await chip.finish();
+    await advance(MINUTE);
+    expect(chip.engine.reads).toHaveLength(length);
+    await setWindowHidden(false);
+    expect(chip.engine.reads).toHaveLength(length + 1);
+    await advance(5 * MINUTE);
+    expect(chipText()).toBe('Gemini 80%');
+    expect(chip.engine.reads).toHaveLength(length + 2);
+    await advance(90 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(length + 2);
+  });
+
+  it('holds the settling read that falls due while hidden and performs it once on restore', async () => {
+    const chip = await setup();
+    await chip.work(5);
+    await chip.finish();
+    await advance(MINUTE + 100);
+    const { length } = chip.engine.reads;
+    await setWindowHidden(true);
+    await advance(20 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(length);
+    await setWindowHidden(false);
+    expect(chipText()).toBe('Gemini 80%');
+    await advance(30 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(length + 1);
+  });
+
+  it('keeps a reading that returns while hidden without scheduling more until restore', async () => {
+    const chip = await setup();
+    await chip.work(2);
+    const gate = Promise.withResolvers<void>();
+    chip.engine.hold = gate.promise;
+    await advance(MINUTE + 100);
+    const { length } = chip.engine.reads;
+    await setWindowHidden(true);
+    chip.engine.used = 10;
+    await chip.finish();
+    chip.engine.hold = undefined;
+    await act(async () => { gate.resolve(); });
+    await advance(10 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(length);
+    await setWindowHidden(false);
+    await advance(5 * MINUTE);
+    expect(chipText()).toBe('Gemini 80%');
+    expect(chip.engine.reads).toHaveLength(length + 2);
+    await advance(30 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(length + 2);
+  });
+
+  it('does not read for a view that was closed or switched while the window was hidden', async () => {
+    const chip = await setup();
+    await chip.work(2);
+    await setWindowHidden(true);
+    const { length } = chip.engine.reads;
+    await chip.update({ sessionId: 'task-b' });
+    await advance(5 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(length);
+    await setWindowHidden(false);
+    expect(chip.engine.reads.slice(length).map(({ args }) => args[1])).toEqual([{ sessionId: 'task-b' }]);
+    await setWindowHidden(true);
+    chip.unmount();
+    await setWindowHidden(false);
+    await advance(10 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(length + 1);
+  });
+
+  it('keeps reading while visible without focus', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const chip = await setup();
+    await act(async () => { window.dispatchEvent(new Event('blur')); });
+    await chip.work(5);
+    expect(readsBetween(chip.engine, 0, 5)).toBeGreaterThanOrEqual(4);
+    await chip.finish();
+    await advance(5 * MINUTE);
+    expect(chipText()).toBe('Gemini 80%');
   });
 });

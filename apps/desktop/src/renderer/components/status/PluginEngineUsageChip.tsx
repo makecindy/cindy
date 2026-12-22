@@ -14,6 +14,7 @@ import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/qu
 import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
@@ -171,7 +172,7 @@ export function PluginEngineUsageChip({
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settling = settlingReadsFor(owner);
     const check = async () => {
-      if (!active || document.hidden || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!active || !isWindowShown() || !isDataOwnerGenerationCurrent(owner)) return;
       if (pollsWhileRunning && runningRef.current) settling.set(targetKey, null);
       if (pending) return;
       clearTimeout(timer);
@@ -232,13 +233,13 @@ export function PluginEngineUsageChip({
     refresh.current = check;
     void check();
     window.addEventListener('focus', check);
-    document.addEventListener('visibilitychange', check);
+    const unsubscribeShown = subscribeWindowShown((shown) => { if (shown) void check(); });
     return () => {
       active = false;
       clearTimeout(timer);
       refresh.current = () => {};
       window.removeEventListener('focus', check);
-      document.removeEventListener('visibilitychange', check);
+      unsubscribeShown();
     };
   }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey, pollsWhileRunning]);
 
