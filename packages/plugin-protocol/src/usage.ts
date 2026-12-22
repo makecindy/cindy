@@ -129,7 +129,7 @@ type LegacyOnlyInstallSource = typeof legacyOnlyInstallSources[number];
 export const PLUGIN_INSTALL_CHANNELS = [
   ...PLUGIN_INSTALL_SOURCES.filter((source): source is Exclude<PluginInstallSource, LegacyOnlyInstallSource> =>
     !(legacyOnlyInstallSources as readonly PluginInstallSource[]).includes(source)),
-  'system_assignment', 'system_update', 'org_wecom_settings', 'org_dingtalk_settings',
+  'system_assignment', 'system_update',
 ] as const;
 export type PluginInstallChannel = typeof PLUGIN_INSTALL_CHANNELS[number];
 export const PLUGIN_INSTALL_BEHAVIORS = ['unknown', 'new_install', 'reinstall', 'update', 'source_replacement'] as const;
@@ -148,8 +148,6 @@ export function legacyPluginInstallSource({ channel, behavior }: PluginInstallAt
   switch (channel) {
     case 'system_assignment': return 'default_install';
     case 'system_update': return 'update';
-    case 'org_wecom_settings':
-    case 'org_dingtalk_settings': return 'market_detail';
     default: return channel;
   }
 }
