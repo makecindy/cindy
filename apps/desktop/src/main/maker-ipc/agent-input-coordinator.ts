@@ -1341,7 +1341,8 @@ export class AgentInputCoordinator {
   }>();
   private readonly undispatchedQueueHeadRecoveries = new WeakSet<object>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
-  private readonly remoteReadRecoveryHeads = new WeakSet<object>();
+  private readonly remoteWorkerReadRecoveryHeads = new WeakSet<object>();
+  private readonly workerRecoverySteers = new WeakMap<AgentInputQueuedMessage, string[]>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
 
@@ -3193,6 +3194,8 @@ export class AgentInputCoordinator {
           workerSource = receipt.item;
         }
         if (workerSource && workerInputs.has(workerSource.createOpts)) {
+          const steers = this.workerRecoverySteers.get(workerSource) ?? [];
+          this.workerRecoverySteers.set(workerSource, [...steers, item.clientId]);
           workerRecoverySource = {
             runtime: steerRuntime,
             item: workerSource,
@@ -3409,6 +3412,7 @@ export class AgentInputCoordinator {
     );
     const preservesWorkerRecovery = workerRecoverySource !== undefined &&
       this.hasMatchingWorkerRecovery(accepted, workerRecoverySource);
+    const preservesEndedRemoteRun = preservesWorkerRecovery && accepted.errorReason === REMOTE_RUN_ENDED_REASON;
     const manuallyClaimedWorkerRecovery = workerRecoverySource !== undefined &&
       accepted.recovery?.kind === 'active-turn' &&
       accepted.recovery.item.clientId === workerRecoverySource.item.clientId &&
@@ -3469,7 +3473,10 @@ export class AgentInputCoordinator {
         workerRecoverySource,
       };
       const persisted = await this.persistAcceptedUserMessage(sessionId, detachedAcceptedTurn);
-      if (opts?.touchUserSend && persisted === 'persisted') this.touchUserSend(sessionId);
+      if (opts?.touchUserSend && persisted === 'persisted') {
+        if (preservesEndedRemoteRun) this.persistUserSendActivity(sessionId, Date.parse(createdAt));
+        else this.touchUserSend(sessionId);
+      }
       log.info('steer accepted after marker cancellation; persisted without reopening boundary', {
         sessionId,
         clientId: item.clientId,
@@ -4332,7 +4339,7 @@ export class AgentInputCoordinator {
     };
     if (waitingQueueHead && networkWait?.remoteRun) {
       const head = retryRow!;
-      if (this.remoteReadRecoveryHeads.has(recovery)) head.autoResume = true;
+      if (this.remoteWorkerReadRecoveryHeads.has(recovery)) head.autoResume = true;
       bindEndedRetry(head.clientId);
       head.createOpts = { ...head.createOpts };
       bindRemoteRunResume(head.createOpts, networkWait.remoteRun);
@@ -4472,7 +4479,7 @@ export class AgentInputCoordinator {
     }
     const state = this.getState(sessionId);
     const remoteReadToken = state.networkRecoveryWait?.token;
-    if (remoteReadToken !== undefined && state.recovery && this.remoteReadRecoveryHeads.has(state.recovery) &&
+    if (remoteReadToken !== undefined && state.recovery && this.remoteWorkerReadRecoveryHeads.has(state.recovery) &&
       isNetworkRecoveryCandidateCurrent(state, remoteReadToken)) {
       clearErrorProjectionSignals(state);
       this.discardRemoteReadRecovery(sessionId, remoteReadToken, true);
@@ -9635,6 +9642,10 @@ export class AgentInputCoordinator {
 
   private touchUserSend(sessionId: string, atMs?: number, preserveReconnect = false): void {
     this.noteUserAction(sessionId, preserveReconnect);
+    this.persistUserSendActivity(sessionId, atMs);
+  }
+
+  private persistUserSendActivity(sessionId: string, atMs?: number): void {
     void this.deps.touchUserSend(sessionId, atMs).catch((err) => {
       log.warn('touchUserSend failed', { sessionId, error: errorMessage(err) });
     });
@@ -10008,6 +10019,15 @@ export class AgentInputCoordinator {
 
   activeTurnRecoveryOwner(sessionId: string, onRejected?: (reason: string) => void): RemoteTurnRecoveryOwner | null {
     return this.currentRemoteTurn(sessionId, onRejected)?.owner ?? null;
+  }
+
+  remoteWorkerSteerClientIds(sessionId: string, owner?: RemoteTurnRecoveryOwner): readonly string[] | undefined {
+    if (owner) {
+      const current = this.currentRemoteTurn(sessionId);
+      return current && sameRemoteTurnRecoveryOwner(current.owner, owner) ? this.workerRecoverySteers.get(current.item) : undefined;
+    }
+    const recovery = this.states.get(sessionId)?.recovery;
+    return recovery?.kind === 'active-turn' ? this.workerRecoverySteers.get(recovery.item) : undefined;
   }
 
   remoteReadSchedulerOrigin(sessionId: string, owner: RemoteTurnRecoveryOwner): AgentInputQueuedMessage['origin'] {
@@ -10758,7 +10778,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     snapshot: NetworkRecoverySnapshot,
     generation: number,
-    remoteRead = false,
+    remoteWorkerRead = false,
   ): number | null {
     const state = this.getState(sessionId);
     if (
@@ -10789,7 +10809,7 @@ export class AgentInputCoordinator {
       if (queued) state.pendingQueue.splice(state.pendingQueue.indexOf(queued), 1);
       state.pendingQueue.unshift(item);
       state.recovery = { kind: 'queue-head', clientId: item.clientId };
-      if (remoteRead) this.remoteReadRecoveryHeads.add(state.recovery);
+      if (remoteWorkerRead) this.remoteWorkerReadRecoveryHeads.add(state.recovery);
       if (snapshot.undispatchedQueueHead === true) this.undispatchedQueueHeadRecoveries.add(state.recovery);
     } else {
       state.recovery = { kind: 'active-turn', item };

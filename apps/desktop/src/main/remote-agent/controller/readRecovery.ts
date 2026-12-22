@@ -9,6 +9,7 @@ import type { RemoteAgentInvoke } from './poller';
 import type { RemoteEventProjection } from './eventProjection';
 
 export const MAX_REMOTE_READ_PARTIAL_BYTES = 1024 * 1024;
+const MAX_REMOTE_READ_TERMINAL_REPLY_CHARS = 8192;
 
 export interface RemoteRunReadPosition {
   cursor: number;
@@ -26,6 +27,7 @@ export interface RemoteRunReadCheckpoint extends RemoteRunReadPosition {
   assistant?: RecoveredAssistant;
   lastReplyClientId?: string;
   terminalReply?: string;
+  terminalReplyHash?: string;
 }
 
 interface RecoveredAssistant {
@@ -78,7 +80,9 @@ export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunRea
     && (checkpoint.lastReplyClientId === undefined || (typeof checkpoint.lastReplyClientId === 'string' &&
       checkpoint.lastReplyClientId.length > 0 && checkpoint.lastReplyClientId.length <= 128))
     && (checkpoint.terminalReply === undefined || (checkpoint.readOutcome === 'completed' &&
-      typeof checkpoint.terminalReply === 'string' && checkpoint.terminalReply.length <= 8192))
+      typeof checkpoint.terminalReply === 'string' && checkpoint.terminalReply.length <= MAX_REMOTE_READ_TERMINAL_REPLY_CHARS))
+    && (checkpoint.terminalReplyHash === undefined || (checkpoint.terminalReply?.length === MAX_REMOTE_READ_TERMINAL_REPLY_CHARS &&
+      typeof checkpoint.terminalReplyHash === 'string' && /^[a-f0-9]{64}$/.test(checkpoint.terminalReplyHash)))
     && typeof checkpoint.runId === 'string' && /^[0-9a-f-]{36}$/.test(checkpoint.runId)
     && typeof checkpoint.cursor === 'number' && Number.isSafeInteger(checkpoint.cursor) && checkpoint.cursor >= 0
     && (checkpoint.partialLine === undefined || checkpoint.partialLine === null
@@ -92,7 +96,9 @@ export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunRea
 
 type TerminalReadOutcome = 'completed' | 'ended' | 'failed' | 'cancelled' | 'invalid' | 'unresolved-request';
 
-export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, projection?: RemoteEventProjection) {
+export function createRemoteRunReader(
+  checkpoint: RemoteRunReadCheckpoint, projection?: RemoteEventProjection, retainTerminalReply = false,
+) {
   let position = checkpoint;
   return async (invoke: RemoteAgentInvoke, persistPage?: PersistRemoteReadPage): Promise<TerminalReadOutcome | 'pending'> => {
     if (position.readOutcome) return position.readOutcome;
@@ -125,6 +131,7 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
     let start = 0;
     let terminalOffset = cursor;
     let terminalReply: string | undefined;
+    let terminalReplyHash: string | undefined;
     while (!readOutcome) {
       const end = bytes.indexOf(0x0a, start);
       if (end < 0) break;
@@ -148,8 +155,12 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
           if (outcome?.cancelled === true || outcome?.status === 'cancelled') readOutcome = 'cancelled';
           else {
             readOutcome = readFailed || outcome?.status === 'failed' ? 'failed' : 'completed';
-            if (readOutcome === 'completed' && typeof outcome?.result === 'string') {
-              terminalReply = stripInternalWebCitations(outcome.result).trim().slice(-8192) || undefined;
+            if (retainTerminalReply && readOutcome === 'completed' && typeof outcome?.result === 'string') {
+              const text = stripInternalWebCitations(outcome.result).trim();
+              terminalReply = text.slice(-MAX_REMOTE_READ_TERMINAL_REPLY_CHARS) || undefined;
+              if (text.length > MAX_REMOTE_READ_TERMINAL_REPLY_CHARS) {
+                terminalReplyHash = createHash('sha256').update(text).digest('hex');
+              }
             }
           }
         } else {
@@ -178,6 +189,7 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
       readFailed,
       readOutcome,
       ...(terminalReply ? { terminalReply } : {}),
+      ...(terminalReplyHash ? { terminalReplyHash } : {}),
     };
     for (const { offset, event } of sourceEvents) append(offset, nextProjection?.project(event) ?? [event]);
     if (nextProjection && readOutcome && readOutcome !== 'invalid') {

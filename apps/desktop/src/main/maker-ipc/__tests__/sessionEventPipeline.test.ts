@@ -29,7 +29,11 @@ import * as activeTurnMarkers from '../../localDb/sessionActiveTurn.js';
 import { createAutoResumeTurnEnd } from '../autoResumeTurnEnd.js';
 import { createRemoteAgentHandle } from '../../remote-agent/controller/proxyHandle.js';
 import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
-import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import { AgentInputCoordinator, sameRemoteTurnRecoveryOwner, type RemoteTurnRecoveryOwner } from '../agent-input-coordinator.js';
+import { createOrcaTeamService, type OrcaTeamServiceDeps } from '../orcaTeamService.js';
+import { REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { readFileSync } from 'node:fs';
+import { ScriptTarget, transpileModule } from 'typescript';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { handleSessionEvent, type SessionEventDependencies } from '../sessionEventPipeline.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../piUsageReceipts.js';
@@ -2042,19 +2046,80 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  it('defers only Worker terminal reporting for the ended-remote error and its paired done', async () => {
+  it('defers both Worker terminal hooks for a real ended-remote candidate and its paired done', async () => {
     const h = harness();
-    const defer = vi.fn(() => true);
-    Object.assign(h.deps, { deferEndedRemoteWorkerTerminal: defer });
-    h.emit(event('error', { reason: 'remote_agent_run_ended', message: 'Original remote run ended' }, { sessionTurnGeneration: 4 }));
-    h.deps.autoResumeBookkeeping.consumeFailedTurnCompletionTail.mockReturnValue(true);
-    h.emit(event('done', {}, { sessionTurnGeneration: 4 }));
-    await microtasks();
-    expect(defer).toHaveBeenCalledOnce();
-    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
-    expect(h.deps.orcaTeamServiceForEvents.noteWorkerProductTerminal).not.toHaveBeenCalled();
-    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalled();
-    await h.dispose();
+    const sessionId = h.session.id;
+    const generation = h.session.getTurnGeneration();
+    const link = { workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const team = createOrcaTeamService({
+      getLiveSession: () => h.session, getManualInterrupt: () => null,
+    } as unknown as OrcaTeamServiceDeps);
+    team.restoreWorkerPendingReport(sessionId, link);
+    const noteTerminal = vi.spyOn(team, 'noteWorkerProductTerminal');
+    const handleTerminal = vi.spyOn(team, 'handleWorkerTerminalTurn');
+    const endedRemoteRuns = new Map<string, { owner: RemoteTurnRecoveryOwner; token?: number }>();
+    const deferredRemoteWorkerTerminals = new Map();
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
+      createUserMessage: vi.fn(), touchUserSend: vi.fn(), emitProjection: vi.fn(), isTurnRunning: () => false,
+      hasPendingInteraction: () => false, getAgentKind: () => 'codex', getSdkSessionId: async () => 'native',
+      getTurnSessionIdentity: () => h.session, getTurnGeneration: () => generation,
+      onNetworkRecoverableError: vi.fn(),
+      claimEndedRemoteRun: (id, token, owner) => {
+        const ended = endedRemoteRuns.get(id);
+        if (!ended || !sameRemoteTurnRecoveryOwner(ended.owner, owner)) return false;
+        ended.token = token;
+        return true;
+      },
+    });
+    const assignment: AgentInputQueuedMessage = {
+      clientId: 'assignment', text: 'Run tests', persistedContent: 'Run tests', model: 'fixture',
+      effort: '', workingDir: '/unused', permissionMode: 'auto',
+      createOpts: { agentKind: 'codex', model: 'fixture', workingDir: '/unused', orcaRole: 'worker', agentDeviceId: 'host' },
+      chatMessage: { role: 'user', clientId: 'assignment', content: 'Run tests' },
+    };
+    coordinator.rememberDirectWorkerInput(h.session, generation, assignment, coordinator.getInputAbortSignal(sessionId));
+    const ports = {
+      agentInputCoordinatorHolder: coordinator, networkRecoverySuspended: false, isAppSessionBoundaryPending: () => false,
+      activeOwnerScopeKey: () => 'owner', endedRemoteRuns, deferredRemoteWorkerTerminals, sameRemoteTurnRecoveryOwner,
+      readInterruptedTurnAutoResumeSettings: () => ({ enabled: true }), isSessionSharedTaskActive: () => false,
+      log: { info: vi.fn() },
+    };
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const deferStart = source.indexOf('function deferEndedRemoteWorkerTerminal(');
+    const deferEnd = source.indexOf('function finishRemoteWorkerTerminal(', deferStart);
+    const recordStart = source.indexOf('export function recordRemoteRunEnded(');
+    const recordEnd = source.indexOf('function interruptedRemoteReadProjection(', recordStart);
+    const wiring = new Function(...Object.keys(ports), transpileModule(
+      source.slice(deferStart, deferEnd) + source.slice(recordStart, recordEnd).replace('export function', 'function') +
+      'return { deferEndedRemoteWorkerTerminal, recordRemoteRunEnded };', { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText)(...Object.values(ports));
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: vi.fn(), surfaceSuppressedError: vi.fn(),
+      markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    Object.assign(h.dependencies, {
+      agentInputCoordinatorHolder: coordinator, orcaTeamServiceForEvents: team, autoResumeBookkeeping: book,
+      deferEndedRemoteWorkerTerminal: vi.fn(wiring.deferEndedRemoteWorkerTerminal),
+    });
+    const meta = { sessionTurnGeneration: generation, sessionInstanceId: h.session.instanceId };
+    try {
+      expect(wiring.recordRemoteRunEnded(sessionId, {
+        runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native', deviceId: 'host', target: 'host',
+      })).toBe(true);
+      h.emit(event('error', { reason: REMOTE_RUN_ENDED_REASON, message: 'Original remote run ended' }, meta));
+      h.emit(event('done', {}, meta));
+      await microtasks();
+      expect(coordinator.endedRemoteWorkerCandidate(sessionId)).toEqual(expect.any(Number));
+      expect(deferredRemoteWorkerTerminals.get(sessionId)?.terminal.capture.sourceMessageClientId).toBe('assignment');
+      expect(h.dependencies.deferEndedRemoteWorkerTerminal).toHaveBeenCalledOnce();
+      expect(handleTerminal).not.toHaveBeenCalled();
+      expect(noteTerminal).not.toHaveBeenCalled();
+      expect(team.hasPendingWorkerReport(sessionId)).toBe(true);
+      expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
   });
 
   it.each(['failed', 'interrupted'])(
