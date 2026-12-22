@@ -1398,6 +1398,7 @@ function selectReplay(
   byteRoom: number,
   priority: readonly number[],
   prioritizeSources: boolean,
+  retainedOutcomes?: ReadonlyMap<number, string>,
 ) {
   const selected: Array<SelectedLine | undefined> = Array(entries.length).fill(undefined);
   const emptyChars = charRoom - (entries.length ? REPLAY_GAP_CHARS : 0);
@@ -1450,6 +1451,8 @@ function selectReplay(
     if (index === scopedExcerpt) return false;
     const record = entries[index]!.record!;
     const previous = selected[index];
+    const summary = retainedOutcomes?.get(index);
+    if (summary !== undefined) return !previous && keep(index, summary);
     const overhead = lineOverhead(index);
     const availChars = remChars - reserveChars - overhead.chars;
     const availUnits = remUnits - reserveUnits - overhead.units;
@@ -1618,7 +1621,7 @@ function selectReplay(
   };
   const keepTool = (index: number, recent: boolean) => {
     const entry = entries[index]!;
-    if (!entry.record || isUserReplayRole(entry.role) || entry.role === 'assistant') return;
+    if (!entry.record || isUserReplayRole(entry.role) || entry.role === 'assistant' || retainedOutcomes?.has(index)) return;
     const record = entry.record;
     const limit = entry.role === 'tool_result' ? largeRecordLimit : Infinity;
     const full = replayLine(record);
@@ -1679,8 +1682,8 @@ function condenseReplay(
   opts: BuildHandoffOptions,
   prioritizeSources: boolean,
 ): string[] {
-  const select = (source: ReplayEntry[], priority: number[]) =>
-    selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources);
+  const select = (source: ReplayEntry[], priority: number[], retained?: ReadonlyMap<number, string>) =>
+    selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources, retained);
   const baseline = select(entries, []);
   const agentSwitch = opts.reason === 'agent-switch';
   const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries, baseline.selected) : [];
@@ -1689,7 +1692,17 @@ function condenseReplay(
   const { revised, repeats } = agentSwitch ? abbreviateScheduledRepeats(entries)
     : { revised: entries, repeats: new Map<number, number>() };
   if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
-  const candidate = select(revised, priority);
+  const retainedOutcomes = new Map<number, string>();
+  if (!agentSwitch) {
+    for (const i of priority) {
+      const entry = entries[i]!;
+      const line = baseline.selected[i]?.line;
+      if (line && entry.role === 'tool_result' && entry.record?.outcome && line === toolReplayStub(entry, entry.record)) {
+        retainedOutcomes.set(i, line);
+      }
+    }
+  }
+  const candidate = select(revised, priority, retainedOutcomes);
   for (const i of priority) {
     const line = candidate.selected[i]?.line;
     if (line === undefined) return baseline.lines;

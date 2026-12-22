@@ -281,6 +281,32 @@ describe('context overflow recovery', () => {
     expect(history).not.toContain('Private child stderr');
   });
 
+  it.each([
+    ['tests failed', undefined], ['exit 7', 7], ['exit 0', 0],
+  ] as const)('preserves an older result summary (%s) when recovering a missing edit', (outcome, exitCode) => {
+    const detail = exitCode === undefined ? 'Tests failed: Negative inventory rejected' : 'Details';
+    const rows: HandoffSourceMessage[] = [
+      { role: 'user', content: 'Fix quantity, verify, then document it. Do not publish.', createdAt: 0 },
+      ...verify,
+      ...tool('delegate', 'Agent', { prompt: 'Verify cart' }, {
+        isError: false, exitCode, fullText: 'a'.repeat(2200) + '\n' + detail + '\n' + 'b'.repeat(2200),
+      }),
+      ...Array.from({ length: 5 }, (_, i) => ({ role: 'user', content: 'Continue step ' + (i + 1), createdAt: 0 })),
+      ...tool('write', 'Edit', { file_path: 'cart.ts', old_string: 'a'.repeat(190), new_string: 'b' }, { fullText: 'Updated cart.ts' }),
+      ...Array.from({ length: 12 }, (_, i) =>
+        tool('r' + i, 'Read', { file_path: 'docs/' + i + '.md' }, 'g'.repeat(165))).flat(),
+      { role: 'assistant', content: 'Next I will update cart.md.', createdAt: 0 },
+    ];
+    const result = buildHandoff(rows.map((row, createdAt) => ({ ...row, createdAt })), {
+      ...options, fromLabel: 'Claude Code', toLabel: 'Claude Code', fromAgentKind: 'claude-code', toAgentKind: 'claude-code',
+    });
+    expect(result.handoffCoverage).toBe('condensed');
+    expect(result.handoffTokens).toBeLessThanOrEqual(2400);
+    const history = replay(result.handoff);
+    expect(history.split('\n').find(line => line.includes('id=delegate;'))).toContain(outcome);
+    expect(history).toMatch(/Edit \(id=write\)[\s\S]*Updated cart\.ts/);
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
