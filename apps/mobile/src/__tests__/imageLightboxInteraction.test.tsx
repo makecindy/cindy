@@ -1718,7 +1718,6 @@ describe("image viewer actions", () => {
       key: String(index), title: `${index}.jpg`, url: `https://example.org/${index}.jpg`,
       payload: { kind: 'media', media: { kind: 'image', url: `https://example.org/${index}.jpg`, previewable: true } },
     }) as ImageLightboxProps['images'][number]);
-    // The native list cuts a scroll short at the edge its current frame allows, and never retries it.
     const landedPage = (modalWidth: number) => {
       const list = runtime.nodes.get('FlatList');
       const pageWidth = list.getItemLayout(null, 0).length;
