@@ -727,7 +727,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           request, pluginId, client, check, queue: execution.tasks.queue(),
           readSession: id => readPluginTaskSession(client, id, check),
           readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
-          scheduleAutoTitle: execution.scheduleAutoTitle,
+          getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle,
         });
         return serializeWrite(async () => {
           const result = await run();

@@ -307,6 +307,24 @@ test('a requested permission must stay within the plugin dispatch cap until the 
   assert.equal(f.tasks(), 4);
 });
 
+test('with task preferences hidden, a send is capped by the same permission its create used', async t => {
+  const f = await setup(t);
+  f.configure({ permissionMode: 'auto' });
+  const earlier = await f.create({ route, permissionMode: 'auto' });
+  assert.equal(f.created(earlier).permissionMode, 'auto');
+  f.hidePreferences();
+  f.configure({ permissionMode: 'plan' });
+  const hidden = await f.create({ route });
+  assert.equal(f.created(hidden).permissionMode, 'ask');
+  const task = (hidden as Extract<Result, { ok: true }>).data;
+  const sent = await f.send({ kind: 'send', taskId: task.taskId, expectedRevision: task.revision, text: 'Start', requestKey: 'hidden-first' });
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  const wider = (earlier as Extract<Result, { ok: true }>).data;
+  f.refused(await f.send({
+    kind: 'send', taskId: wider.taskId, expectedRevision: wider.revision, text: 'Start', requestKey: 'hidden-wider',
+  }), 'PERMISSION_DENIED');
+});
+
 test('an auto-titled task opens with the draft title and asks for a title after its first send', async t => {
   const f = await setup(t);
   const result = await f.create({ route, title: undefined, autoTitle: true });
