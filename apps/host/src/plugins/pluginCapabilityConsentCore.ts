@@ -7,6 +7,8 @@ import {
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { GhostInstallConsentFacts } from '../../../desktop/src/shared/ghostInstallConsent.js';
 
+export type HostPluginCapabilityAnswer = 'granted' | 'declined' | 'withdrawn';
+
 export interface HostPluginCapabilityConsentOwner {
   dataOwnerId: string | null;
   ownerGeneration: number;
@@ -17,7 +19,7 @@ export interface HostPluginCapabilityConsentPorts {
   owner(): HostPluginCapabilityConsentOwner;
   gate(): PluginTaskApprovalGate;
   canPrompt(id: string): boolean;
-  prompt(id: string, facts: GhostInstallConsentFacts, isCurrent: () => boolean): Promise<boolean>;
+  prompt(id: string, facts: GhostInstallConsentFacts, isCurrent: () => boolean): Promise<HostPluginCapabilityAnswer>;
   approve(id: string, revision: string, isCurrent: () => boolean, capability: PluginTaskCapability): Promise<boolean>;
   approved(id: string): void;
 }
@@ -42,18 +44,30 @@ export function createHostPluginCapabilityConsent(ports: HostPluginCapabilityCon
       return isCurrent() && current.dataOwnerId === owner.dataOwnerId && current.ownerGeneration === owner.ownerGeneration &&
         ghostInstallApprovalToken(ports.getGhost(id)?.approval) === revision;
     };
-    const granted = await ports.gate().request(
+    const consent = { granted: false, declined: false };
+    await ports.gate().request(
       `${capability}:${id}`,
       JSON.stringify([owner.dataOwnerId, owner.ownerGeneration, revision]),
       false,
-      () => ensurePluginTaskApproval(id, {
-        getGhost: pluginId => ports.getGhost(pluginId),
-        isCurrent: active,
-        confirm: facts => ports.prompt(id, facts, active),
-        approve: (pluginId, expected, current) => ports.approve(pluginId, expected, current, capability),
-      }, capability),
+      async () => {
+        try {
+          consent.granted = await ensurePluginTaskApproval(id, {
+            getGhost: pluginId => ports.getGhost(pluginId),
+            isCurrent: active,
+            confirm: async facts => {
+              const answer = await ports.prompt(id, facts, active);
+              consent.declined = answer === 'declined';
+              return answer === 'granted';
+            },
+            approve: (pluginId, expected, current) => ports.approve(pluginId, expected, current, capability),
+          }, capability);
+        } catch {
+          consent.granted = false;
+        }
+        return !consent.declined;
+      },
     );
-    if (!granted) return false;
+    if (!consent.granted) return false;
     ports.approved(id);
     return active() && approved(ports.getGhost(id));
   }

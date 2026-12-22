@@ -845,7 +845,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       owner: getActiveDataOwnerPushStamp,
       gate: () => pluginTaskApprovalGate(options.manager),
       canPrompt: id => options.pluginWindowPrompts?.canRequestTaskCapability?.(id) ?? false,
-      prompt: (id, facts, isCurrent) => options.pluginWindowPrompts?.requestTaskCapability?.(id, facts, isCurrent) ?? Promise.resolve(false),
+      prompt: (id, facts, isCurrent) => options.pluginWindowPrompts?.requestTaskCapability?.(id, facts, isCurrent) ?? Promise.resolve('withdrawn' as const),
       approve: (id, revision, isCurrent, capability) => options.manager.approveTaskCapability(id, revision, isCurrent, capability),
       approved: () => refreshRoster(() => {}),
     },

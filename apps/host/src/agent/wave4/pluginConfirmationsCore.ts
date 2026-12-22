@@ -24,6 +24,7 @@ import type { PluginModelPickerResult } from '../../../../desktop/src/shared/plu
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import type { createHostConfirmations, HostPromptDocumentTarget } from '../../host-confirmations.js';
+import type { HostPluginCapabilityAnswer } from '../../plugins/pluginCapabilityConsentCore.js';
 import { projectGhostRoster } from '../../plugins/roster-changed.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
@@ -69,7 +70,7 @@ export interface HostPluginWindowPromptsPorts {
 export interface HostPluginWindowPrompts {
   liveScreens?: ReturnType<typeof createPluginLiveScreens>;
   canRequestTaskCapability?(id: string): boolean;
-  requestTaskCapability?(id: string, facts: GhostInstallConsentFacts, isCurrent: () => boolean): Promise<boolean>;
+  requestTaskCapability?(id: string, facts: GhostInstallConsentFacts, isCurrent: () => boolean): Promise<HostPluginCapabilityAnswer>;
   resolveLiveScreen?(caller: HostIpcHandlerContext, raw: unknown): boolean;
   bindRuntime(binding: PluginWindowPromptsRuntimeBinding): () => void;
   handleFormRequest(id: string, payload: unknown): Promise<GhostPipeFormResult>;
@@ -518,22 +519,25 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
       const install = ports.confirmations.installDocument;
       const ghost = isRuntimeAvailable() ? runtimeBinding?.getGhost(id) ?? null : null;
       const original = ghost && install ? captureOriginalPrompt({ isCurrent }, true) : null;
-      if (!install || !original) return false;
+      if (!install || !original) return 'withdrawn';
       const abort = new AbortController();
       const pending = confirmPending.get(id) ?? new Set<AbortController>();
       confirmPending.set(id, pending);
       pending.add(abort);
       const signal = AbortSignal.any([original.registration.signal, abort.signal]);
+      const decision = { declined: false };
       try {
-        return await install({
+        const confirmed = await install({
           registration: original.registration,
           signal,
           assertCurrent() {
             if (signal.aborted || !original.isReplyCurrent()) expired();
           },
-        }, { purpose: 'task-capability', initiator: 'user', origin: 'local-file', facts }) && original.isReplyCurrent();
-      } catch {
-        return false;
+        }, { purpose: 'task-capability', initiator: 'user', origin: 'local-file', facts }, (_registration, allowed) => {
+          decision.declined = !allowed;
+        });
+        if (decision.declined) return 'declined';
+        return confirmed && original.isReplyCurrent() ? 'granted' : 'withdrawn';
       } finally {
         pending.delete(abort);
         if (!pending.size && confirmPending.get(id) === pending) confirmPending.delete(id);

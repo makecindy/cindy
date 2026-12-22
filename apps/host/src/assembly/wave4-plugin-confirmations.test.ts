@@ -818,9 +818,10 @@ test('a plugin page asks the main window before first use of each agent capabili
   assert.equal(prompts(main), shown + 1);
 });
 
-test('a capability prompt confirmed after a profile hold or a plugin disable writes no approval', async context => {
+test('a capability prompt withdrawn by a profile hold, a plugin disable, a closed window or a failed approval write is asked again', async context => {
   const { f, id, ghost, errorCode, prompt } = await consentFixture(context);
   const main = await f.openWindow('main');
+  const tasksCapabilities = { type: 'tasks-request', kind: 'capabilities' };
 
   const observing = f.sendFrom(id, observeTasks);
   const heldPrompt = await prompt(main, observing);
@@ -830,14 +831,43 @@ test('a capability prompt confirmed after a profile hold or a plugin disable wri
   await main.resolveInstallConsent({ requestId: heldPrompt.requestId, confirmed: true });
   assert.equal(errorCode(await observing), 'PERMISSION_DENIED');
   assert.equal(ghost()?.observeCapabilityApproved, undefined);
+  const observingAgain = f.sendFrom(id, observeTasks);
+  const askedAfterHold = await prompt(main, observingAgain);
+  assert.deepEqual(askedAfterHold.added, ['agent:observe']);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: askedAfterHold.requestId, confirmed: true })).body, { handled: true });
+  assert.equal(errorCode(await observingAgain), 'TARGET_UNAVAILABLE');
+  assert.equal(ghost()?.observeCapabilityApproved, true);
 
-  const tasking = f.sendFrom(id, { type: 'tasks-request', kind: 'capabilities' });
+  const tasking = f.sendFrom(id, tasksCapabilities);
   const disabledPrompt = await prompt(main, tasking);
   assert.deepEqual(await f.runtime.setEnabled(id, false), { ok: true });
   await main.waitPrompt('ghosts:install-consent:dismissed', p => p.requestId === disabledPrompt.requestId);
   assert.deepEqual((await main.resolveInstallConsent({ requestId: disabledPrompt.requestId, confirmed: true })).body, { handled: false });
   assert.notEqual((await tasking as { ok?: unknown }).ok, true);
   assert.equal(ghost()?.taskCapabilityApproved, undefined);
+
+  assert.deepEqual(await f.runtime.setEnabled(id, true), { ok: true });
+  const taskingAfterEnable = f.sendFrom(id, tasksCapabilities);
+  const askedAfterEnable = await prompt(main, taskingAfterEnable);
+  assert.deepEqual(askedAfterEnable.added, ['agent:tasks']);
+  main.disconnect();
+  assert.notEqual((await taskingAfterEnable as { ok?: unknown }).ok, true);
+  assert.equal(ghost()?.taskCapabilityApproved, undefined);
+
+  const reopened = await f.openWindow('main');
+  const approve = f.manager.approveTaskCapability.bind(f.manager);
+  f.manager.approveTaskCapability = async () => { throw new Error('plugin store unavailable'); };
+  const taskingDuringStoreFailure = f.sendFrom(id, tasksCapabilities);
+  const askedDuringStoreFailure = await prompt(reopened, taskingDuringStoreFailure);
+  assert.deepEqual((await reopened.resolveInstallConsent({ requestId: askedDuringStoreFailure.requestId, confirmed: true })).body, { handled: true });
+  assert.notEqual((await taskingDuringStoreFailure as { ok?: unknown }).ok, true);
+  f.manager.approveTaskCapability = approve;
+  const taskingAfterReopen = f.sendFrom(id, tasksCapabilities);
+  const askedAfterReopen = await prompt(reopened, taskingAfterReopen);
+  assert.deepEqual(askedAfterReopen.added, ['agent:tasks']);
+  assert.deepEqual((await reopened.resolveInstallConsent({ requestId: askedAfterReopen.requestId, confirmed: true })).body, { handled: true });
+  assert.equal((await taskingAfterReopen as { ok?: unknown }).ok, true, JSON.stringify(await taskingAfterReopen));
+  assert.equal(ghost()?.taskCapabilityApproved, true);
 });
 
 test('two first-use requests sent together each get their own prompt instead of a silent decline', async context => {
