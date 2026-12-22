@@ -786,6 +786,87 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(fullTraffic('old')[PROJECT_ALIASES]).toBeGreaterThanOrEqual(1);
   });
 
+  it.each([
+    {
+      label: 'responsiveness recovery',
+      fire: () => listeners.onResponsivenessChanged({ deviceId: 'old', unresponsive: false, recovered: true }),
+    },
+    {
+      label: 'untrusted transport recovery',
+      fire: () => listeners.onUntrustedTransportChanged({ deviceId: 'old', untrusted: false }),
+    },
+  ])('probes a connected single-probe peer once on $label without bootstrap flashes or fan-out, then recovers in full', async ({ fire }) => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    await advance(70_000);
+    const afterDetect = fullTraffic('old');
+
+    rejectWith('old', SUBSCRIBE, '[DEVICE_LINK_TIMEOUT] probe timed out');
+    act(() => fire());
+    await settle();
+    const afterTimedOutProbe = fullTraffic('old');
+    expect(afterTimedOutProbe[SUBSCRIBE]).toBe(afterDetect[SUBSCRIBE] + 1);
+    expect(afterTimedOutProbe[SESSIONS_LIST]).toBe(afterDetect[SESSIONS_LIST]);
+    expect(afterTimedOutProbe[PROJECT_ALIASES]).toBe(afterDetect[PROJECT_ALIASES]);
+    expect(afterTimedOutProbe[RECENT_WORKDIRS]).toBe(afterDetect[RECENT_WORKDIRS]);
+    expect(remoteProjectsStore.getBootstrapLoadingDeviceIds().has('old')).toBe(false);
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+
+    await advance(5 * 60_000);
+    const duringOutage = fullTraffic('old');
+    expect(duringOutage[SESSIONS_LIST]).toBe(afterDetect[SESSIONS_LIST]);
+    expect(duringOutage[PROJECT_ALIASES]).toBe(afterDetect[PROJECT_ALIASES]);
+
+    rejections.clear();
+    act(() => fire());
+    await settle();
+    const afterRecovery = fullTraffic('old');
+    expect(afterRecovery[SUBSCRIBE]).toBeGreaterThan(duringOutage[SUBSCRIBE]);
+    expect(afterRecovery[SESSIONS_LIST]).toBeGreaterThan(duringOutage[SESSIONS_LIST]);
+    expect(afterRecovery[PROJECT_ALIASES]).toBeGreaterThan(duringOutage[PROJECT_ALIASES]);
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+  });
+
+  it('replays a peer link reopen that lands while the half-open probe is still in flight', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    await advance(70_000);
+    const afterDetect = fullTraffic('old');
+
+    const realSubscribe = subscribe.getMockImplementation()!;
+    let failHeldProbe: ((error: Error) => void) | null = null;
+    subscribe.mockImplementation((peer: string, ...rest: unknown[]) => {
+      if (peer === 'old' && !failHeldProbe) {
+        return new Promise((_resolve, reject) => {
+          failHeldProbe = reject;
+        });
+      }
+      return realSubscribe(peer, ...rest);
+    });
+    for (let i = 0; i < 40 && !failHeldProbe; i += 1) await advance(10_000);
+    expect(failHeldProbe).not.toBeNull();
+    const beforeReopen = fullTraffic('old');
+
+    rejections.clear();
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+    await settle();
+    expect(fullTraffic('old')[SUBSCRIBE]).toBe(beforeReopen[SUBSCRIBE]);
+
+    failHeldProbe!(new Error(SUBSCRIBE_UPSTREAM_DISCONNECTED));
+    await settle();
+    const afterReplay = fullTraffic('old');
+    expect(afterReplay[SUBSCRIBE]).toBe(beforeReopen[SUBSCRIBE] + 1);
+    expect(afterReplay[SESSIONS_LIST]).toBeGreaterThan(afterDetect[SESSIONS_LIST]);
+    expect(afterReplay[PROJECT_ALIASES]).toBeGreaterThan(afterDetect[PROJECT_ALIASES]);
+    expect(afterReplay[RECENT_WORKDIRS]).toBeGreaterThan(afterDetect[RECENT_WORKDIRS]);
+  });
+
   it('defers connected-peer reopen recovery while hidden and syncs in full once visible again', async () => {
     const { rerender } = renderHook(
       (active: boolean) => useDeviceLinkRemoteProjects(active, 'sidebar'),

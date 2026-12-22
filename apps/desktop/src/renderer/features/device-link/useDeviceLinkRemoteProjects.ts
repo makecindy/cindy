@@ -272,6 +272,7 @@ export function startRemoteSessionsReconciler(
     return now() - last >= intervalMs - tickMs / 2;
   };
   const inFlight = new Set<string>();
+  const pendingDeviceWakes = new Set<string>();
   let stopped = false;
   const runPass = (opts?: { ignoreBackoff?: boolean; targetDeviceId?: string }) => {
     if (stopped || !isActive()) return;
@@ -298,6 +299,9 @@ export function startRemoteSessionsReconciler(
         })
         .finally(() => {
           inFlight.delete(deviceId);
+          if (pendingDeviceWakes.delete(deviceId) && !stopped) {
+            runPass({ ignoreBackoff: true, targetDeviceId: deviceId });
+          }
         });
     }
     if (!opts?.targetDeviceId) {
@@ -313,11 +317,16 @@ export function startRemoteSessionsReconciler(
       stopped = true;
       clearInterval(timer);
       inFlight.clear();
+      pendingDeviceWakes.clear();
     },
     wake() {
       runPass({ ignoreBackoff: true });
     },
     wakeDevice(deviceId: string) {
+      if (inFlight.has(deviceId)) {
+        pendingDeviceWakes.add(deviceId);
+        return;
+      }
       runPass({ ignoreBackoff: true, targetDeviceId: deviceId });
     },
   };
@@ -526,9 +535,9 @@ export function useDeviceLinkRemoteProjects(
       armArchivedRetry(deviceId, read);
     };
 
-    const resumeDeviceSessionSync = (deviceId: string): void => {
+    const resumeDeviceSessionSync = (deviceId: string, keepUpstreamProbe = false): void => {
       const wasPaused = isRemoteSessionSyncPaused(deviceId);
-      clearPeerUpstreamDisconnected(deviceId);
+      if (!keepUpstreamProbe) clearPeerUpstreamDisconnected(deviceId);
       resumeRemoteSessionSync(deviceId);
       const read = archivedReads.get(deviceId);
       if (!wasPaused || !read || read.retryAt === null) return;
@@ -1213,17 +1222,22 @@ export function useDeviceLinkRemoteProjects(
       ensureRecoveryTimer();
     };
 
+    const resumeAfterTransportRecovery = (deviceId: string): void => {
+      const name = eligible.get(deviceId);
+      const upstreamProbe = !!name && isDeviceConnected(deviceId) && isPeerUpstreamDisconnected(deviceId);
+      resumeDeviceSessionSync(deviceId, upstreamProbe);
+      if (!name) return;
+      if (upstreamProbe) periodicReconcile.wakeDevice(deviceId);
+      else void subscribeAndBootstrap(deviceId, name, true);
+    };
+
     const responsivenessPushedDeviceIds = new Set<string>();
     const offResponsiveness = window.electronAPI.deviceLink.onResponsivenessChanged((p) => {
       if (disposed) return;
       responsivenessPushedDeviceIds.add(p.deviceId);
       unresponsiveDevicesStore.apply(p.deviceId, p.unresponsive);
       if (p.unresponsive) return;
-      if (p.recovered !== false) {
-        resumeDeviceSessionSync(p.deviceId);
-        const name = eligible.get(p.deviceId);
-        if (name) void subscribeAndBootstrap(p.deviceId, name, true);
-      }
+      if (p.recovered !== false) resumeAfterTransportRecovery(p.deviceId);
       if (eligible.has(p.deviceId) && !isDeviceConnected(p.deviceId)) ensureRecoveryTimer();
     });
     const untrustedTransportPushedDeviceIds = new Set<string>();
@@ -1235,9 +1249,7 @@ export function useDeviceLinkRemoteProjects(
         pauseRemoteSessionSync(p.deviceId);
         return;
       }
-      resumeDeviceSessionSync(p.deviceId);
-      const name = eligible.get(p.deviceId);
-      if (name) void subscribeAndBootstrap(p.deviceId, name, true);
+      resumeAfterTransportRecovery(p.deviceId);
     });
 
     const offConnectionState = retainDeviceLinkConnectionState({ hydrate: false });
