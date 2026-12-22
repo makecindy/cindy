@@ -26,6 +26,7 @@ import { Download, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import Animated, {
   cancelAnimation,
@@ -1251,9 +1252,7 @@ const LightboxPage = memo(function LightboxPage({
     }
   };
 
-  const reportZoomed = useCallback((value: boolean) => {
-    onZoomChange(value);
-  }, [onZoomChange]);
+  const reportZoomed = useStableCallback(onZoomChange);
 
   const springToTransform = useCallback((target: { scale: number; x: number; y: number }) => {
     'worklet';
