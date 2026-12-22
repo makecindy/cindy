@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useRef, useState } from 'react';
+import { act, createElement, useEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -49,7 +49,7 @@ function Probe({
   newSessionPreferencesLoaded = true,
   touchedRuntime = false,
   permissionMode = DEFAULT_NEW_SESSION_DRAFT.permissionMode,
-  onLatePermission,
+  carryPermissionToPluginEngine = () => {},
   settleRuntime,
 }: {
   hostDraftDefaults: NewSessionHostDefaults | null;
@@ -60,7 +60,7 @@ function Probe({
   newSessionPreferencesLoaded?: boolean;
   touchedRuntime?: boolean;
   permissionMode?: string;
-  onLatePermission?: (mode: string) => void;
+  carryPermissionToPluginEngine?: (mode: string) => void;
   settleRuntime: (source: string, deviceId: string) => void;
 }) {
   const [draft, setDraft] = useState<NewSessionDraft>({ ...DEFAULT_NEW_SESSION_DRAFT, agentKind, permissionMode });
@@ -95,6 +95,7 @@ function Probe({
   const autoDefaultDeviceRef = useRef<string | null>(null);
   const appliedPermissionMemoryRef = useRef(false);
   const runtimeActionSeqRef = useRef(0);
+  const prePlanPermissionModeRef = useRef<string | null>('auto');
   const selectedDeviceRef = useRef(selectedDeviceId);
   selectedDeviceRef.current = selectedDeviceId;
 
@@ -128,9 +129,11 @@ function Probe({
     capabilities: null,
     modelRows,
     modelSections: { connected: [provider], activeSourceId: 'anthropic' } as any,
-    onLatePermission,
+    prePlanPermissionModeRef,
+    carryPermissionToPluginEngine,
   });
 
+  useEffect(() => { container.dataset.returnTo = prePlanPermissionModeRef.current ?? ''; });
   return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind, 'data-permission': draft.permissionMode });
 }
 
@@ -371,9 +374,9 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
   });
 });
 
-describe('starting permission when preferences load after a model choice', () => {
+describe('starting permission', () => {
   const preferences: NewSessionStoredPreferences = {
-    agentKind: 'codex',
+    agentKind: null,
     device: null,
     workspaceKind: null,
     lastPermissionMode: 'bypassPermissions',
@@ -382,26 +385,40 @@ describe('starting permission when preferences load after a model choice', () =>
     workspaceKindByDevice: {},
     remoteAgentByDevice: {},
   };
+  const hostDraftDefaults: NewSessionHostDefaults = {
+    deviceId: 'pc-a',
+    byAgent: {
+      'claude-code': { agentKind: 'claude-code', model: 'claude-opus-4', providerId: 'anthropic', effort: 'high' },
+      codex: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'medium' },
+    },
+  };
 
-  async function loadAfterChoice(permissionMode?: string) {
-    const onLatePermission = vi.fn();
-    const props = { hostDraftDefaults: null, settleRuntime: vi.fn(), touchedRuntime: true, onLatePermission, ...(permissionMode ? { permissionMode } : {}) };
-    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
-    expect(onLatePermission).not.toHaveBeenCalled();
-    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferences: preferences })); });
-    return { onLatePermission, span: container.querySelector('span')! };
+  const cases = [null, 'codex' as const].flatMap((storedAgent) => [false, true].flatMap((touchedRuntime) =>
+    [null, hostDraftDefaults].flatMap((defaults) => ['pc-a', 'pc-b'].flatMap((preferredDevice) =>
+      [false, true].map((cached) => ({ storedAgent, touchedRuntime, defaults, preferredDevice, cached }))))));
+
+  async function open({ storedAgent, touchedRuntime, defaults, preferredDevice, cached }: (typeof cases)[number], permissionMode: string) {
+    const carryPermissionToPluginEngine = vi.fn();
+    const props = {
+      hostDraftDefaults: defaults, touchedRuntime, permissionMode, carryPermissionToPluginEngine,
+      preferredDefaultDevice: { deviceId: preferredDevice }, settleRuntime: vi.fn(),
+    };
+    if (!cached) await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    await act(async () => {
+      root.render(createElement(Probe, { ...props, newSessionPreferences: { ...preferences, agentKind: storedAgent } }));
+    });
+    expect(carryPermissionToPluginEngine).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+    const { permission, agent } = container.querySelector('span')!.dataset;
+    if (touchedRuntime) expect(agent).toBe('claude-code');
+    return permission;
   }
 
-  it('applies the permission without replacing the chosen agent', async () => {
-    const { onLatePermission, span } = await loadAfterChoice();
-    expect(span.getAttribute('data-permission')).toBe('bypassPermissions');
-    expect(span.getAttribute('data-agent')).toBe('claude-code');
-    expect(onLatePermission).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+  it.each(cases)('applies whatever else is being restored: %j', async (state) => {
+    expect(await open(state, 'auto')).toBe('bypassPermissions');
   });
 
-  it('keeps plan mode on and reports the permission to return to', async () => {
-    const { onLatePermission, span } = await loadAfterChoice('plan');
-    expect(span.getAttribute('data-permission')).toBe('plan');
-    expect(onLatePermission).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+  it.each(cases)('keeps plan mode and updates what it returns to: %j', async (state) => {
+    expect(await open(state, 'plan')).toBe('plan');
+    expect(container.dataset.returnTo).toBe('bypassPermissions');
   });
 });

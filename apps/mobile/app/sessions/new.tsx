@@ -1846,11 +1846,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     capabilities,
     modelRows,
     modelSections,
-    onLatePermission: (mode) => {
+    prePlanPermissionModeRef,
+    carryPermissionToPluginEngine: (mode) => {
       setPluginEngineChoice((current) => (current ? { ...current, permissionMode: mode } : current));
-      if (prePlanPermissionModeRef.current) {
-        prePlanPermissionModeRef.current = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
-      }
     },
   });
 

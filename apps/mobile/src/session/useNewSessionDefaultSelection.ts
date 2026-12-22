@@ -24,6 +24,10 @@ function hostDefaultSignatureFor(
   ]);
 }
 
+function withStartingPermission(draft: NewSessionDraft, permissionMode: string): NewSessionDraft {
+  return draft.permissionMode === 'plan' || draft.permissionMode === permissionMode ? draft : { ...draft, permissionMode };
+}
+
 type PendingStoredRestoreConfirmation = {
   key: string;
   step: 'agent' | 'full';
@@ -71,7 +75,8 @@ export function useNewSessionDefaultSelection({
   capabilities,
   modelRows,
   modelSections,
-  onLatePermission,
+  prePlanPermissionModeRef,
+  carryPermissionToPluginEngine,
 }: {
   newSessionPreferences: NewSessionStoredPreferences | null;
   newSessionPreferencesLoaded: boolean;
@@ -97,7 +102,8 @@ export function useNewSessionDefaultSelection({
   capabilities: MobileAgentCapabilities | null;
   modelRows: ProviderModelRow[];
   modelSections: ReturnType<typeof buildMobileModelSections>;
-  onLatePermission?: (mode: string) => void;
+  prePlanPermissionModeRef: MutableRefObject<string | null>;
+  carryPermissionToPluginEngine: (mode: string) => void;
 }) {
   const storedAgentRestoreRef = useRef<StoredAgentRestoreState | null>(null);
   const autoDefaultSnapshotRef = useRef<string | undefined>(undefined);
@@ -322,7 +328,7 @@ export function useNewSessionDefaultSelection({
           return;
         }
         pendingEntry.settled = true;
-        setDraft((current) => ({
+        setDraft((current) => withStartingPermission({
           ...current,
           ...(pendingEntry.step === 'full'
             ? resolveStoredRuntime(current.effort)
@@ -330,8 +336,7 @@ export function useNewSessionDefaultSelection({
               ? {}
               : { model: '', providerId: null, effort: '', fastMode: false }),
           agentKind: storedAgentKind,
-          permissionMode: confirmed ? nextPermissionMode : current.permissionMode,
-        }));
+        }, confirmed ? nextPermissionMode : current.permissionMode));
         if (pendingEntry.step === 'full') settleRuntime('stored-agent', deviceAtTrigger);
       } catch {
         if (pendingStoredRestoreRef.current === pendingEntry) {
@@ -354,33 +359,27 @@ export function useNewSessionDefaultSelection({
     selectedDeviceId,
   ]);
 
+  const carriedStartingPermissionRef = useRef(false);
+  useEffect(() => {
+    if (!newSessionPreferencesLoaded || carriedStartingPermissionRef.current) return;
+    carriedStartingPermissionRef.current = true;
+    const mode = newSessionPreferences?.lastPermissionMode;
+    if (!mode) return;
+    carryPermissionToPluginEngine(mode);
+    if (draft.permissionMode === 'plan') {
+      prePlanPermissionModeRef.current = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
+    }
+  }, [draft.agentKind, draft.permissionMode, newSessionPreferences, newSessionPreferencesLoaded]);
+
   useEffect(() => {
     if (!newSessionPreferencesLoaded || appliedPermissionMemoryRef.current) return;
     appliedPermissionMemoryRef.current = true;
-    const choseBeforeLoad = userTouchedRuntimeRef.current;
-    if (newSessionPreferences?.agentKind && !choseBeforeLoad) return;
-    if (choseBeforeLoad && newSessionPreferences?.lastPermissionMode) {
-      onLatePermission?.(newSessionPreferences.lastPermissionMode);
-    }
-    if (draft.permissionMode === 'plan') return;
     const rawRemembered =
       newSessionPreferences?.lastPermissionMode ?? newSessionPreferences?.permissionModeByAgent[draft.agentKind];
-    const remembered = rawRemembered
-      ? resolvePermissionModeForNewSessionAgent(draft.agentKind, rawRemembered)
-      : undefined;
-    if (!remembered || remembered === draft.permissionMode) return;
-    let cancelled = false;
-    const seqAtTrigger = runtimeActionSeqRef.current;
-    void confirmFullAccessChange(draft.permissionMode, remembered, {
-      restoringRememberedChoice: true,
-    }).then((confirmed) => {
-      if (cancelled || !confirmed || seqAtTrigger !== runtimeActionSeqRef.current) return;
-      setDraft((current) => ({ ...current, permissionMode: remembered }));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [draft.agentKind, draft.permissionMode, newSessionPreferences, newSessionPreferencesLoaded]);
+    if (!rawRemembered) return;
+    const remembered = resolvePermissionModeForNewSessionAgent(draft.agentKind, rawRemembered);
+    setDraft((current) => withStartingPermission(current, remembered));
+  }, [draft.agentKind, newSessionPreferences, newSessionPreferencesLoaded]);
 
   useEffect(() => {
     const activePending = pendingAutoDefaultRef.current;
@@ -445,7 +444,8 @@ export function useNewSessionDefaultSelection({
     const storedPermissionMode = rawStoredPermissionMode
       ? resolvePermissionModeForNewSessionAgent(nextAgentKind, rawStoredPermissionMode)
       : undefined;
-    const nextPermissionMode = appliedPermissionMemoryRef.current
+    const permissionApplied = appliedPermissionMemoryRef.current;
+    const nextPermissionMode = permissionApplied
       ? draft.permissionMode
       : storedPermissionMode ?? defaultPermissionModeForNewSessionAgent(nextAgentKind);
     const confirmKey = JSON.stringify([
@@ -501,12 +501,11 @@ export function useNewSessionDefaultSelection({
         const comboChanged = nextModel !== current.model
           || nextProviderId !== current.providerId
           || nextAgentKind !== current.agentKind;
-        return {
+        return withStartingPermission({
           ...current,
           ...result.patch,
           ...(comboChanged ? { fastMode: false } : {}),
-          permissionMode: confirmed ? nextPermissionMode : current.permissionMode,
-        };
+        }, confirmed && !permissionApplied ? nextPermissionMode : current.permissionMode);
       });
     }, () => {
       if (pendingAutoDefaultRef.current === pendingEntry) {
