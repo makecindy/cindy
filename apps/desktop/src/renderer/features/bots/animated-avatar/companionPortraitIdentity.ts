@@ -109,29 +109,49 @@ function readArtworkBlobShared(artwork: string): Promise<Blob | null> {
   const key = identityKey(artwork);
   const known = pendingArtworkReads.get(key);
   if (known) return known;
-  const pending = readArtworkBlob(artwork)
-    .catch(() => null)
-    .finally(() => {
-      pendingArtworkReads.delete(key);
-    });
+  const pending = readArtworkBlob(artwork).finally(() => {
+    pendingArtworkReads.delete(key);
+  });
   pendingArtworkReads.set(key, pending);
   return pending;
 }
 
-async function readPortraitSample(artwork: string): Promise<Uint8ClampedArray | null> {
-  const blob = await readArtworkBlobShared(artwork);
-  if (!blob) return null;
-  const bitmap = await createImageBitmap(blob, {
-    resizeWidth: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
-    resizeHeight: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
-    resizeQuality: 'high',
-  });
+type ArtworkProcessingResult<T> =
+  | { kind: 'read-failed' }
+  | { kind: 'decode-failed' }
+  | { kind: 'no-match' }
+  | { kind: 'success'; value: T };
+
+async function readPortraitSample(artwork: string): Promise<ArtworkProcessingResult<Uint8ClampedArray>> {
+  let blob: Blob | null;
+  try {
+    blob = await readArtworkBlobShared(artwork);
+  } catch {
+    return { kind: 'read-failed' };
+  }
+  if (!blob) return { kind: 'read-failed' };
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob, {
+      resizeWidth: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
+      resizeHeight: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
+      resizeQuality: 'high',
+    });
+  } catch {
+    return { kind: 'decode-failed' };
+  }
   try {
     const canvas = new OffscreenCanvas(PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE);
     const context = canvas.getContext('2d');
-    if (!context) return null;
+    if (!context) return { kind: 'decode-failed' };
     context.drawImage(bitmap, 0, 0);
-    return context.getImageData(0, 0, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE).data;
+    return {
+      kind: 'success',
+      value: context.getImageData(0, 0, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE).data,
+    };
+  } catch {
+    return { kind: 'decode-failed' };
   } finally {
     bitmap.close();
   }
@@ -149,18 +169,31 @@ interface PortraitRead {
 
 async function readArtworkPixels(
   artwork: string,
-): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
-  const blob = await readArtworkBlobShared(artwork);
-  if (!blob) return null;
-  const bitmap = await createImageBitmap(blob);
+): Promise<ArtworkProcessingResult<{ width: number; height: number; rgba: Uint8ClampedArray }>> {
+  let blob: Blob | null;
+  try {
+    blob = await readArtworkBlobShared(artwork);
+  } catch {
+    return { kind: 'read-failed' };
+  }
+  if (!blob) return { kind: 'read-failed' };
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    return { kind: 'decode-failed' };
+  }
   try {
     const { width, height } = bitmap;
-    if (width !== PORTRAIT_SIGNATURE_SIZE || height !== PORTRAIT_SIGNATURE_SIZE) return null;
+    if (width !== PORTRAIT_SIGNATURE_SIZE || height !== PORTRAIT_SIGNATURE_SIZE) return { kind: 'no-match' };
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d');
-    if (!context) return null;
+    if (!context) return { kind: 'decode-failed' };
     context.drawImage(bitmap, 0, 0);
-    return { width, height, rgba: context.getImageData(0, 0, width, height).data };
+    return { kind: 'success', value: { width, height, rgba: context.getImageData(0, 0, width, height).data } };
+  } catch {
+    return { kind: 'decode-failed' };
   } finally {
     bitmap.close();
   }
@@ -172,8 +205,8 @@ export async function identifyLegacyPortraitSignature(
   if (!isFingerprintableArtwork(artwork)) return null;
   try {
     const pixels = await readArtworkPixels(artwork);
-    if (!pixels) return null;
-    const signature = await portraitPixelSignature(pixels.width, pixels.height, pixels.rgba);
+    if (pixels.kind !== 'success') return null;
+    const signature = await portraitPixelSignature(pixels.value.width, pixels.value.height, pixels.value.rgba);
     if (!signature) return null;
     const table = await loadPortraitFingerprintTable();
     const entry = findByPortraitSignature(table, signature);
@@ -185,11 +218,13 @@ export async function identifyLegacyPortraitSignature(
 
 async function resolvePortraitIdentity(artwork: string): Promise<PortraitRead> {
   if (!isFingerprintableArtwork(artwork)) return { settled: true, match: null };
-  let sample: Uint8ClampedArray | null;
   let table: PortraitFingerprintTable;
+  const read = await readPortraitSample(artwork);
+  if (read.kind === 'read-failed') return { settled: false, match: null };
+  if (read.kind === 'decode-failed') return { settled: true, match: null };
+  if (read.kind === 'no-match') return { settled: true, match: null };
+  const sample = read.value;
   try {
-    sample = await readPortraitSample(artwork);
-    if (!sample) return { settled: false, match: null };
     table = await loadPortraitFingerprintTable();
   } catch {
     return { settled: false, match: null };

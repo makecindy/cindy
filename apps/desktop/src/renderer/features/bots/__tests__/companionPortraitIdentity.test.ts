@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   failures: new Map<string, number>(),
   reads: [] as string[],
   getImageDataCalls: 0,
+  decodeFailures: 0,
+  decodeCalls: 0,
 }));
 
 vi.mock('@/lib/annotationBurnIn', () => ({
@@ -151,7 +153,14 @@ beforeEach(async () => {
   h.failures.clear();
   h.reads.length = 0;
   h.getImageDataCalls = 0;
+  h.decodeFailures = 0;
+  h.decodeCalls = 0;
   vi.stubGlobal('createImageBitmap', async (blob: Blob, options?: { resizeWidth?: number; resizeHeight?: number }) => {
+    h.decodeCalls += 1;
+    if (h.decodeFailures > 0) {
+      h.decodeFailures -= 1;
+      throw new Error('image decode failed');
+    }
     const bytes = Buffer.from(await blob.arrayBuffer());
     const width = options?.resizeWidth ?? 0;
     const height = options?.resizeHeight ?? 0;
@@ -222,6 +231,21 @@ describe('companion portrait identity', () => {
     expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
     await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
     expect(readsOf(url)).toBe(2);
+  });
+
+  it('caches a deterministic image decode failure and avoids duplicate work after remounts', async () => {
+    const url = managedUrl(12);
+    h.sources.set(url, await storedPortrait());
+    h.decodeFailures = 1;
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 1 });
+    expect(readsOf(url)).toBe(1);
+    expect(h.decodeCalls).toBe(1);
+
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(readsOf(url)).toBe(1);
+    expect(h.decodeCalls).toBe(1);
   });
 
   it('does not load the fingerprint table before an artwork has to be matched', async () => {
