@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import fs, { constants, type BigIntStats } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
-import { readSshDeviceAccessRecord } from '../../../../desktop/src/main/ssh-access/sshDeviceAccessRecord.js';
+import {
+  normalizeSshDeviceAccessRecord, SSH_DEVICE_ACCESS_MAX_BYTES, type SshDeviceAccessRecord,
+} from '../../../../desktop/src/main/ssh-access/sshDeviceAccessRecord.js';
 import { resolveTerminalTarget } from '../../../../desktop/src/main/device-terminal-window/deviceTerminalCommandsCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -21,10 +24,49 @@ function denied(): never {
   return throwIpcError('PERMISSION_DENIED', 'Device terminal unavailable');
 }
 
-function revision(file: string) {
-  const stat = lstatSync(file, { bigint: true });
-  if (!stat.isFile()) denied();
+function revision(stat: BigIntStats) {
+  if (!stat.isFile() || stat.size > SSH_DEVICE_ACCESS_MAX_BYTES) denied();
   return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join('/');
+}
+
+function terminalBinding(bytes: Buffer, deviceId: string, self: string) {
+  const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as Partial<SshDeviceAccessRecord>;
+  if (raw?.version !== 1 || !raw.targets || (raw.keyDeviceId != null && raw.keyDeviceId !== self)) denied();
+  const { targets, keyDeviceId } = normalizeSshDeviceAccessRecord(raw);
+  const record = targets[deviceId];
+  const original = raw.targets[deviceId];
+  if (!record?.hostAdded || !record.alias || record.status !== 'ready' || !original ||
+      (original.userDeleted !== undefined && original.userDeleted !== false) || original.needsUpdateVersion != null ||
+      original.blocked != null || (original.enrolledFingerprint != null && !record.enrolledFingerprint) ||
+      (original.endpoint != null && !record.endpoint)) denied();
+  if (Object.entries(raw.targets).some(([id, target]) => id !== deviceId && target?.alias === record.alias)) denied();
+  return { keyDeviceId, alias: record.alias, enrolledFingerprint: record.enrolledFingerprint, endpoint: record.endpoint };
+}
+
+function captureTerminalBinding(file: string, deviceId: string, self: string) {
+  let version: string | undefined;
+  let binding: ReturnType<typeof terminalBinding> | undefined;
+  return () => {
+    if (revision(fs.lstatSync(file, { bigint: true })) === version && binding) return binding.alias;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const fd = fs.openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        const stat = fs.fstatSync(fd, { bigint: true });
+        const opened = revision(stat);
+        const bytes = Buffer.alloc(Number(stat.size));
+        if (fs.readSync(fd, bytes) !== bytes.length) denied();
+        const next = terminalBinding(bytes, deviceId, self);
+        if (binding && !isDeepStrictEqual(binding, next)) denied();
+        if (revision(fs.lstatSync(file, { bigint: true })) !== opened) continue;
+        version = opened;
+        binding = next;
+        return next.alias;
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    return denied();
+  };
 }
 
 export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPtySpawn, streamFor = terminalStream) {
@@ -64,12 +106,13 @@ export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPt
     const authority = s.captureDeviceAuthority(deviceId, 'read', check);
     if (!authority) denied();
     const file = ownerScopedPath(s.profileDir, owner, 'ssh-device-access.json');
-    const version = revision(file);
+    const refresh = captureTerminalBinding(file, deviceId, self);
     const assertCurrent = () => {
       check();
       authority.check();
       authority.assertDeliveryCurrent();
-      if (revision(file) !== version) denied();
+      try { return refresh(); }
+      catch { controller.abort(); return denied(); }
     };
     const source: TerminalSource = {
       owner, ownerGeneration, document: registration, signal, assertCurrent, self, profile: s.profileDir,
@@ -81,7 +124,6 @@ export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPt
     let generation: number | undefined;
     let handoff: ReturnType<typeof createTerminalDocumentHandoff> | undefined;
     let starting = false;
-    let alias: string | undefined;
     const retire = () => {
       tickets.delete(ticket);
       if (destination && active.get(destination)?.ticket === ticket) active.delete(destination);
@@ -98,20 +140,11 @@ export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPt
       unhold();
       retire();
     }, { once: true });
-    const refresh = async () => {
-      assertCurrent();
-      const data = await readSshDeviceAccessRecord(file);
-      assertCurrent();
-      const record = data.record?.targets[deviceId];
-      if (!record?.hostAdded || !record.alias || record.userDeleted || record.status !== 'ready' ||
-          record.needsUpdateVersion || (alias && alias !== record.alias)) denied();
-      return alias = record.alias;
-    };
     const session = {
       ticket, retire,
       async prepare() {
         try {
-          await resolveTerminalTarget({ deviceId, name }, self, refresh, assertCurrent);
+          await resolveTerminalTarget({ deviceId, name }, self, async () => assertCurrent(), assertCurrent);
           origin.assertCurrent();
           assertCurrent();
           tickets.set(ticket, session);
@@ -125,7 +158,7 @@ export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPt
             doc.owner.ownerGeneration !== ownerGeneration || (destination && (destination !== doc || generation !== epoch))) denied();
         starting = true;
         try {
-          assertCurrent();
+          const alias = assertCurrent();
           if (!handoff) {
             clearTimeout(timer);
             destination = doc;
@@ -138,10 +171,10 @@ export function createDeviceTerminalOwner(s: TerminalServices, spawn = defaultPt
             closed.addEventListener('abort', retire, { once: true, signal });
             handoff = createTerminalDocumentHandoff({
               current: sender => sender === registration ? source : null,
-              registration: id => id === deviceId && alias ? {
+              registration: id => id === deviceId ? {
                 deviceId, alias, hostId: alias, state: 'ready', signal, assertCurrent,
               } : null,
-              refresh: async () => { await refresh(); },
+              refresh: async () => { assertCurrent(); },
               windows: { async handoff() {
                 return { owner, ownerGeneration, deviceId, document: doc, generation: epoch, signal: closed,
                   assertCurrent: output.assertCurrent, deliver: output.deliver };
