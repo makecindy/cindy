@@ -4747,6 +4747,18 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await systemHandle.close();
   });
 
+  it.each([
+    ['owner_changed', 'system-deny:owner_changed'],
+    ['session_replaced', 'system-deny:session_replaced'],
+    ['unknown_code', 'user-deny:unknown_code'],
+  ])('reports the Host denial %s with its source', async (reason, value) => {
+    const handle = await start('ask');
+    handle.setInteractionResolver?.(async () => ({ kind: 'permission', behavior: 'deny', reason }) as never);
+    firePermissionInputRequest('deny-host', 'write', { path: '/tmp/host-denied.txt' });
+    expect(await waitForResponse('deny-host')).toMatchObject({ value });
+    await handle.close();
+  });
+
   it('passes the actual Auto-review reason back to the Pi tool hook', async () => {
     const handle = await start('auto', async () => ({ verdict: 'block' as const, reason: 'User requested read-only analysis.' }));
     firePermissionInputRequest('deny-auto-reason', 'write', { path: '/tmp/blocked.txt' });
