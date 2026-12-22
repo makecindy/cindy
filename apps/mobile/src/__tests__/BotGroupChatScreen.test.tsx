@@ -7617,3 +7617,105 @@ it('starts the busy-day divider at its first system-authored plan, not the later
     vi.useRealTimers();
   }
 });
+
+describe('group composer send with pending edits', () => {
+  const idleGroup = () => group({ messages: [], plans: [], round: { status: 'idle', speakers: [], canContinue: false } });
+
+  it.each([
+    ['android', 'button'],
+    ['ios', 'button'],
+    ['ios', 'hardware'],
+  ] as const)('uses text received before retry on %s with %s submit', async (platform, submit) => {
+    h.platform.OS = platform;
+    h.chat.act.mockRejectedValueOnce(new Error('Local enqueue failed'));
+    await render(idleGroup());
+    await act(async () => h.row.onChangeText('Original draft'));
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('Original draft');
+    await act(async () => {
+      h.row.onChangeText('  Edited draft  ');
+      if (submit === 'hardware') {
+        h.row.onHardwareSubmit();
+        h.row.onHardwareSubmit();
+      } else {
+        byId('botGroup.composer.send')!.click();
+        byId('botGroup.composer.send')!.click();
+      }
+    });
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    expect(h.chat.act).toHaveBeenNthCalledWith(1, 'send', expect.objectContaining({ text: 'Original draft', clientId: 'uuid-1' }));
+    expect(h.chat.act).toHaveBeenNthCalledWith(2, 'send', expect.objectContaining({ text: 'Edited draft', clientId: 'uuid-2' }));
+    expect(h.row.value).toBe('');
+  });
+
+  it.each([
+    ['empty', '  '],
+    ['too long', 'x'.repeat(groupChatContract.BOT_GROUP_MESSAGE_MAX_CHARS + 1)],
+  ])('keeps a newly %s draft without sending the previous text', async (_kind, value) => {
+    await render(idleGroup());
+    await act(async () => h.row.onChangeText('Previous text'));
+    await act(async () => {
+      h.row.onChangeText(value);
+      byId('botGroup.composer.send')!.click();
+    });
+    expect(h.chat.act).not.toHaveBeenCalled();
+    expect(h.row.value).toBe(value);
+    expect(byId('botGroup.composer.send')?.disabled).toBe(true);
+  });
+
+  it('keeps the picked mention identity when editing and submitting before the render', async () => {
+    const data = idleGroup();
+    await render({
+      ...data,
+      members: data.members.slice(0, 2).map(member => ({ ...member, name: 'Ann' })),
+      messages: [message('picked-author', 1, { authorBotId: 'abu', authorName: 'Ann', content: 'Earlier reply' })],
+    });
+    await act(async () => h.row.onChangeText('Original draft'));
+    await act(async () => {
+      holdAvatar('abu');
+      byId('botGroup.composer.send')!.click();
+    });
+    expect(h.chat.act).toHaveBeenCalledOnce();
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: 'Original draft @Ann', mentions: { all: false, botIds: ['abu'] },
+    }));
+  });
+});
+
+describe('group composer sends a single current topic snapshot', () => {
+  it.each([
+    { edit: 'change title and body', title: '  Replacement\n title  ', body: 'Replacement body', expectedTitle: 'Replacement title', expectedId: 'uuid-2' },
+    { edit: 'clear title and change body', title: '', body: 'Replacement body', expectedTitle: undefined, expectedId: 'uuid-2' },
+    { edit: 'change only title', title: 'Replacement title', body: 'Original topic body', expectedTitle: 'Replacement title', expectedId: 'uuid-2' },
+    { edit: 'normalize to the same title and body', title: '  Original\n topic title  ', body: '  Original topic body  ', expectedTitle: 'Original topic title', expectedId: 'uuid-1' },
+  ])('does not pair a previous title with received input after $edit', async ({ title, body, expectedTitle, expectedId }) => {
+    h.chat.server = true;
+    h.chat.act.mockRejectedValueOnce(new Error('Local enqueue failed'));
+    await render(group({
+      serverBacked: true, chatMode: 'topic', topicPostPermission: 'all', supportsTopicMode: true,
+      messages: [], plans: [], round: { status: 'idle', speakers: [], canContinue: false },
+    }), 'ready', undefined, '');
+    await click('botGroup.composer.newTopic');
+    const titleInput = 'botGroup.composer.titleInput';
+    await act(async () => {
+      h.inputs[titleInput].onChangeText('Original topic title');
+      h.row.onChangeText('Original topic body');
+    });
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('Original topic body');
+    expect(h.inputs[titleInput].value).toBe('Original topic title');
+    await act(async () => {
+      h.inputs[titleInput].onChangeText(title);
+      h.row.onChangeText(body);
+      byId('botGroup.composer.send')!.click();
+    });
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    expect(h.chat.act).toHaveBeenNthCalledWith(1, 'send', expect.objectContaining({
+      text: 'Original topic body', title: 'Original topic title', clientId: 'uuid-1',
+    }));
+    const sent = h.chat.act.mock.lastCall?.[1];
+    expect(sent).toMatchObject({ text: body.trim(), clientId: expectedId });
+    if (expectedTitle === undefined) expect(sent).not.toHaveProperty('title');
+    else expect(sent).toHaveProperty('title', expectedTitle);
+  });
+});
