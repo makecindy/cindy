@@ -1,6 +1,7 @@
 import Foundation
 import ApplicationServices
 import AppKit
+import Carbon.HIToolbox
 import IOKit.graphics
 import Security
 import Darwin
@@ -120,6 +121,7 @@ if CommandLine.arguments.count >= 3 && ["--display-modes", "--display-mode"].con
 let source = CGEventSource(stateID: .privateState)
 let keyMetadataSource = CGEventSource(stateID: .privateState)
 var keys = Set<CGKeyCode>()
+var capsLockActive = false
 var buttons = Set<Int>()
 var location = CGPoint.zero
 var lastSeen = Date()
@@ -128,21 +130,37 @@ var lastClickLocation = CGPoint.zero
 var lastClickButton = -1
 var clickCount: Int64 = 0
 let lock = NSLock()
+let modifierKeyCodes: Set<CGKeyCode> = [54, 55, 56, 57, 58, 59, 60, 61, 62]
 let keyCodes: [String: CGKeyCode] = [
   "KeyA":0,"KeyS":1,"KeyD":2,"KeyF":3,"KeyH":4,"KeyG":5,"KeyZ":6,"KeyX":7,"KeyC":8,"KeyV":9,
   "KeyB":11,"KeyQ":12,"KeyW":13,"KeyE":14,"KeyR":15,"KeyY":16,"KeyT":17,
   "Digit1":18,"Digit2":19,"Digit3":20,"Digit4":21,"Digit6":22,"Digit5":23,"Equal":24,"Digit9":25,"Digit7":26,"Minus":27,"Digit8":28,"Digit0":29,
   "BracketRight":30,"KeyO":31,"KeyU":32,"BracketLeft":33,"KeyI":34,"KeyP":35,"Enter":36,"KeyL":37,"KeyJ":38,"Quote":39,"KeyK":40,"Semicolon":41,"Backslash":42,"Comma":43,"Slash":44,"KeyN":45,"KeyM":46,"Period":47,
-  "Tab":48,"Space":49,"Backquote":50,"Backspace":51,"Escape":53,"MetaLeft":55,"ShiftLeft":56,"AltLeft":58,"ControlLeft":59,
+  "Tab":48,"Space":49,"Backquote":50,"Backspace":51,"Escape":53,"MetaRight":54,"MetaLeft":55,"ShiftLeft":56,"CapsLock":57,"AltLeft":58,"ControlLeft":59,"ShiftRight":60,"AltRight":61,"ControlRight":62,
   "F1":122,"F2":120,"F3":99,"F4":118,"F5":96,"F6":97,"F7":98,"F8":100,"F9":101,"F10":109,"F11":103,"F12":111,
   "Insert":114,"Home":115,"PageUp":116,"Delete":117,"End":119,"PageDown":121,"ArrowLeft":123,"ArrowRight":124,"ArrowDown":125,"ArrowUp":126,
 ]
 func flags() -> CGEventFlags {
   var result: CGEventFlags = []
-  for (key, flag) in [(55, CGEventFlags.maskCommand), (56,.maskShift), (58,.maskAlternate), (59,.maskControl)] {
+  for (key, flag) in [
+    (55, CGEventFlags.maskCommand), (54, .maskCommand),
+    (56, .maskShift), (60, .maskShift),
+    (58, .maskAlternate), (61, .maskAlternate),
+    (59, .maskControl), (62, .maskControl),
+  ] {
     if keys.contains(CGKeyCode(key)) { result.insert(flag) }
   }
-  return result
+  if capsLockActive { result.insert(.maskAlphaShift) }
+  var raw = result.rawValue
+  for (key, mask) in [
+    (55, UInt64(0x000008)), (54, UInt64(0x000010)),
+    (56, UInt64(0x000002)), (60, UInt64(0x000004)),
+    (58, UInt64(0x000020)), (61, UInt64(0x000040)),
+    (59, UInt64(0x000001)), (62, UInt64(0x00002000)),
+  ] {
+    if keys.contains(CGKeyCode(key)) { raw |= mask }
+  }
+  return CGEventFlags(rawValue: raw)
 }
 func configureKeyFlags(_ event: CGEvent, _ code: CGKeyCode, _ down: Bool) {
   let metadata = CGEvent(keyboardEventSource: keyMetadataSource, virtualKey: code, keyDown: down)
@@ -152,8 +170,59 @@ func configureKeyFlags(_ event: CGEvent, _ code: CGKeyCode, _ down: Bool) {
 }
 func makeKeyEvent(_ code: CGKeyCode, _ down: Bool) -> CGEvent? {
   let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
-  if let event = event { configureKeyFlags(event, code, down) }
+  if let event = event {
+    if modifierKeyCodes.contains(code) { event.type = .flagsChanged }
+    configureKeyFlags(event, code, down)
+  }
   return event
+}
+func selectableInputSources() -> [(id: String, source: TISInputSource)] {
+  let filter: [CFString: Any] = [
+    kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource!,
+    kTISPropertyInputSourceIsSelectCapable: true,
+    kTISPropertyInputSourceIsEnabled: true,
+  ]
+  guard let list = TISCreateInputSourceList(filter as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource] else {
+    return []
+  }
+  var result: [(id: String, source: TISInputSource)] = []
+  for item in list {
+    guard let rawType = TISGetInputSourceProperty(item, kTISPropertyInputSourceType),
+      let type = Unmanaged<CFString>.fromOpaque(rawType).takeUnretainedValue() as String?,
+      type == (kTISTypeKeyboardLayout as String) || type == (kTISTypeKeyboardInputMode as String),
+      let rawId = TISGetInputSourceProperty(item, kTISPropertyInputSourceID)
+    else { continue }
+    let id = Unmanaged<CFString>.fromOpaque(rawId).takeUnretainedValue() as String
+    if !id.isEmpty { result.append((id: id, source: item)) }
+  }
+  return result
+}
+func nextInputSourceIndex(ids: [String], currentId: String?) -> Int? {
+  guard ids.count > 1 else { return nil }
+  if let currentId = currentId, let index = ids.firstIndex(of: currentId) {
+    return (index + 1) % ids.count
+  }
+  return 0
+}
+func switchInputSource() -> Bool {
+  CFRunLoopRunInMode(.defaultMode, 0.01, false)
+  let sources = selectableInputSources()
+  let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+  let currentId = current.flatMap { source -> String? in
+    guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+    return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+  }
+  if let nextIndex = nextInputSourceIndex(ids: sources.map(\.id), currentId: currentId) {
+    let ok = TISSelectInputSource(sources[nextIndex].source) == noErr
+    if ok { CFRunLoopRunInMode(.defaultMode, 0.01, false) }
+    return ok
+  }
+  if sources.count == 1 {
+    key(56, true)
+    key(56, false)
+    return true
+  }
+  return false
 }
 var inputTargetPid: pid_t?
 let pointerEventTypes: Set<CGEventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
@@ -168,7 +237,26 @@ func targetIsFrontmost(_ pid: pid_t) -> Bool {
   AXUIElementSetMessagingTimeout(app, 0.3)
   return handoffBool(app, kAXFrontmostAttribute) == true
 }
+func applyCapsLockState(_ down: Bool) -> Bool {
+  if down {
+    if !keys.contains(57) {
+      keys.insert(57)
+      capsLockActive.toggle()
+      return true
+    }
+    return false
+  }
+  keys.remove(57)
+  return false
+}
 func key(_ code: CGKeyCode, _ down: Bool) {
+  if code == 57 {
+    if applyCapsLockState(down) {
+      deliver(makeKeyEvent(code, capsLockActive))
+      usleep(8000)
+    }
+    return
+  }
   if down { keys.insert(code) } else { keys.remove(code) }
   deliver(makeKeyEvent(code, down))
   usleep(8000)
@@ -248,7 +336,7 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
     guard let code = event["code"] as? String, let native = keyCodes[code], let down = event["down"] as? Bool else { return nil }
     if !down { return keys.contains(native) ? event : nil }
     if code.hasPrefix("F"), code.count <= 3, Int(code.dropFirst()) != nil { return nil }
-    let command = keys.contains(55), control = keys.contains(59)
+    let command = keys.contains(55) || keys.contains(54), control = keys.contains(59) || keys.contains(62)
     if (command || control) && confineSystemKeys.contains(code) || command && control { return nil }
     return confineFocusedWindow(c) ? event : nil
   case "text":
@@ -451,7 +539,8 @@ final class RemoteWindowFollower {
       shortcut = nil
       return nil
     }
-    if down && keys.contains(55) && keys.isSubset(of: [55, 56, 48])
+    let commandHeld = keys.contains(55) || keys.contains(54)
+    if down && commandHeld && keys.isSubset(of: [54, 55, 56, 60, 48])
       && (code == "Tab" || (keys.count == 1 && ["KeyO", "ArrowDown"].contains(code))) {
       if shortcut == nil {
         if code == "Tab", let before = focusedPid() { shortcut = .switched(before) }
@@ -463,7 +552,7 @@ final class RemoteWindowFollower {
     } else if !down, let intent = shortcut, keys.subtracting([keyCodes[code] ?? 0]).isEmpty {
       shortcut = nil
       return (intent, serial)
-    } else if down && code != "ShiftLeft" { shortcut = nil }
+    } else if down && code != "ShiftLeft" && code != "ShiftRight" { shortcut = nil }
     return nil
   }
 }
@@ -2151,15 +2240,20 @@ while let line = readLine() {
   guard line.utf8.count <= 65536, let data = line.data(using: .utf8), let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { continue }
   lock.lock(); lastSeen = Date()
   var applied = true
+  var failureWord = "unmoved"
   for event in events {
     follower?.observe(event)
     if follower != nil, event["kind"] as? String == "moveWindowHere" {
       applied = (event["displayId"] as? String).flatMap { UInt32($0) }.map {
         RemoteFocusedWindow.current()?.move(to: $0) == true
       } ?? false
+      if !applied { failureWord = "unmoved" }
+    } else if event["kind"] as? String == "switchInputSource" {
+      applied = (confine.map { confineFocusedWindow($0) } ?? true) && switchInputSource()
+      if !applied { failureWord = "unswitched" }
     } else { apply(event) }
   }
-  print(applied ? "ok" : "unmoved"); fflush(stdout)
+  print(applied ? "ok" : failureWord); fflush(stdout)
   lock.unlock()
 }
 lock.lock(); releaseAll(); lock.unlock()

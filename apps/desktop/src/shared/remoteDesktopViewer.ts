@@ -118,6 +118,7 @@ export interface RemoteViewerPreferences {
   lockOnExit: boolean;
   idleTimeoutMinutes: number;
   connectionRoute: RemoteDesktopConnectionRoute;
+  localIme: boolean;
 }
 export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
@@ -127,6 +128,7 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   lockOnExit: false,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
+  localIme: false,
 };
 export interface RemoteViewerSafety {
   privacyActive: boolean;

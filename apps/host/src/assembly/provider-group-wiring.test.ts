@@ -179,7 +179,6 @@ async function fixture(t: TestContext) {
     return {
       reshare: { summary: () => null, refreshIfStale: () => {}, kick: reason => state.effects.push('reshare ' + reason) },
       notifyShareCatalogChanged: id => state.effects.push('catalog ' + id),
-      accounts: { refreshAccountQuota: async () => refused('quota') },
       remote: {
         deviceLink: () => null, revocation: () => null,
         readDeviceCatalog: async () => refused('remote'), onApprovalWatchRegistered: () => refused('remote'), forgetWatchedRequest: () => {},
@@ -222,6 +221,7 @@ async function fixture(t: TestContext) {
         notifyFastPolicyChanged: async () => { state.effects.push('fast policy'); },
       },
       accounts: { credentials: () => null, readKey: () => null },
+      quota: { readCodexRateLimits: async () => refused('quota'), readPoolView: async () => refused('quota') },
       share,
       session: { isTurnRunning: () => false, isEligible: async () => true, movesSessions: () => false, captureSessionPatch: () => () => {} },
       cutover,
