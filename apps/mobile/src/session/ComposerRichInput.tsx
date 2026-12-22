@@ -38,7 +38,10 @@ interface ComposerInputSnapshot {
 export type ComposerLateDraftDetachOutcome = 'detached' | 'not-detached' | 'webview-rebuilt';
 export type ComposerDraftDetachOutcome = ComposerLateDraftDetachOutcome | 'unknown';
 
+const ANDROID_DRAFT_BACK_SNAPSHOT_TIMEOUT_MS = 200;
+
 export interface ComposerRichInputHandle {
+  flushDraftBeforeBack?(isCurrent: () => boolean): Promise<void>;
   flushDocument?(isCurrent?: () => boolean): Promise<ComposerDocument>;
   captureDraftForSend?(clickedAt: number, isCurrent: () => boolean): Promise<{
     document: ComposerDocument;
@@ -151,7 +154,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       startedAt: number;
       documentId: number;
       isCurrent?: () => boolean;
-      intent?: 'capture' | 'detach';
+      intent?: 'capture' | 'detach' | 'back';
       resolve(snapshot: ComposerInputSnapshot): void;
       reject(error: Error): void;
       timer: ReturnType<typeof setTimeout>;
@@ -272,16 +275,19 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       const requestSnapshot = (
         injectSnapshot: (requestId: number, expiresAt: number) => void,
         isCurrent?: () => boolean,
-        intent?: 'capture' | 'detach',
+        intent?: 'capture' | 'detach' | 'back',
         onLateDetach?: (outcome: ComposerLateDraftDetachOutcome) => void,
       ): Promise<ComposerInputSnapshot> => {
-        if (!readyRef.current || disposedRef.current) return Promise.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
+        if (!readyRef.current || disposedRef.current || (intent === 'back' && pendingSnapshotRef.current)) {
+          return Promise.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
+        }
         rejectSnapshot();
         return new Promise<ComposerInputSnapshot>((resolve, reject) => {
           const requestId = ++snapshotSequenceRef.current;
           const startedAt = Date.now();
           const documentId = webDocumentRef.current.id;
-          const expiresAt = startedAt + 3000;
+          const timeout = intent === 'back' ? ANDROID_DRAFT_BACK_SNAPSHOT_TIMEOUT_MS : 3000;
+          const expiresAt = startedAt + timeout;
           const requestGeneration = currentGeneration.current;
           const timer = setTimeout(() => {
             const pending = pendingSnapshotRef.current;
@@ -296,7 +302,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
               rejectSnapshot();
             }, 3000);
             inject(`window.cindyComposer.reconcileDraftDetach(${requestId}, ${documentId});`);
-          }, 3000);
+          }, timeout);
           pendingSnapshotRef.current = { requestId, startedAt, documentId, isCurrent, intent, resolve, reject, timer };
           injectSnapshot(requestId, expiresAt);
         });
@@ -318,6 +324,11 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         }
       };
       const handle: ComposerRichInputHandle = {
+        ...(Platform.OS === 'android' ? {
+          async flushDraftBeforeBack(isCurrent: () => boolean) {
+            await requestSnapshot(requestId => inject(`window.cindyComposer.snapshot(${requestId});`), isCurrent, 'back');
+          },
+        } : {}),
         flushDocument: async (isCurrent) => (await requestSnapshot(
           requestId => inject(`window.cindyComposer.snapshot(${requestId});`), isCurrent,
         )).document,
@@ -565,6 +576,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             || message.documentId !== pending.documentId)) return;
           if (pending.isCurrent?.() === false) { rejectSnapshot(); return; }
           if (message.documentId !== pending.documentId) { rejectSnapshot(); return; }
+          if (pending.intent === 'back' && message.type === 'snapshot' && message.editRevision === undefined) {
+            rejectSnapshot();
+            return;
+          }
           if (message.pendingPaste) {
             rejectSnapshot(pending.intent === 'detach' ? new Error('COMPOSER_DRAFT_NOT_DETACHED') : undefined);
             return;
@@ -591,7 +606,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           freshDetachProof.resolve('detached');
         };
         if ('editRevision' in message && message.editRevision !== undefined) {
-          if (message.editRevision < editRevisionRef.current) {
+          if (message.editRevision < editRevisionRef.current || (Platform.OS === 'android'
+            && message.type === 'change' && message.editRevision === editRevisionRef.current)) {
             if (pending) {
               pendingSnapshotRef.current = null;
               clearTimeout(pending.timer);
@@ -601,10 +617,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             lateProof?.('detached');
             return;
           }
-          editRevisionRef.current = message.editRevision;
         }
         const normalized = parseStoredComposerDocument(message.document);
         if (!normalized) { if (pending) rejectSnapshot(); return; }
+        if ('editRevision' in message && message.editRevision !== undefined) editRevisionRef.current = message.editRevision;
         if (pending) {
           pendingSnapshotRef.current = null;
           clearTimeout(pending.timer);
