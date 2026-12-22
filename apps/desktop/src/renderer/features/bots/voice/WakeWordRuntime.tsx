@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { getVoiceInputSettings, subscribeVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { createLogger } from '@/lib/logger';
+import { describeCaptureError } from './captureErrorSummary';
 import { toast } from '@/lib/toast';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
@@ -119,10 +120,7 @@ export function WakeWordRuntime() {
         runningEpoch = engineEpoch;
       } catch (error) {
         if (!disposed && myToken === token) {
-          api.reportCaptureError(
-            error instanceof Error ? error.message : String(error),
-            engineEpoch,
-          );
+          api.reportCaptureError(describeCaptureError(error), engineEpoch);
         }
       } finally {
         if (pendingEngine === engine) pendingEngine = null;
