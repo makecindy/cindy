@@ -31,6 +31,10 @@ import * as makerChatModule from '../lib/makerChatStore';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
 import { remoteProjectsStore } from '../features/device-link/remoteProjectsStore';
+import { dispatchInputDeviceAction } from '../lib/inputDeviceActions';
+import { PAGE_TEXT_NAVIGATION_EVENT } from '../lib/pageTextAccess';
+import { MessageNavRail } from '../components/chat/MessageNavRail';
+import * as prevMessageChip from '../components/chat/PrevMessageJumpChip';
 import type { Session } from '../lib/ccAgent.types';
 
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
@@ -375,6 +379,134 @@ describe('MessageStream follow-latest lifecycle', () => {
       throw error;
     }
   }
+
+  function hardwareRig(sessionId: string, initialMessages = [older, recent], onLocateNavTarget?: () => Promise<void>) {
+    let now = 0;
+    let frames: Array<[number, FrameRequestCallback]> = [];
+    let nextFrame = 0;
+    let railJump: (id: string) => void = () => {};
+    let chipJump: (id: string) => void = () => {};
+    const railType = (MessageNavRail as unknown as { type: (props: { onJump: (id: string) => void }) => null }).type;
+    const rail = vi.spyOn(MessageNavRail as unknown as { type: typeof railType }, 'type')
+      .mockImplementation((props) => { railJump = props.onJump; return null; });
+    const chip = vi.spyOn(prevMessageChip, 'PrevMessageJumpChipHost')
+      .mockImplementation((props) => { chipJump = props.onJump; return null; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const view = mountStream(sessionId, undefined, 'raw', initialMessages,
+      { onLocateNavTarget } as unknown as Parameters<typeof mountStream>[4]);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.push([++nextFrame, cb]); return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames = frames.filter(([key]) => key !== id); });
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const root = view.viewport;
+    Object.defineProperty(root, 'scrollBy', { value: ({ top }: ScrollToOptions) => { root.scrollTop += top!; } });
+    const prepare = () => {
+      const target = root.querySelector<HTMLElement>('[data-message-client-id="older"]')!;
+      target.getBoundingClientRect = () => new DOMRect(0, 1000 - root.scrollTop, 600, 100);
+      target.scrollIntoView = (options) => {
+        root.scrollTop = (options as ScrollIntoViewOptions).block === 'start' ? 1000 : 850;
+      };
+      const question = root.querySelector<HTMLElement>('[data-user-msg-id="older"]')!;
+      question.getBoundingClientRect = target.getBoundingClientRect;
+      question.scrollIntoView = target.scrollIntoView;
+      return target;
+    };
+    const step = (at: number) => {
+      now = at;
+      const pending = frames;
+      frames = [];
+      act(() => { for (const [, cb] of pending) cb(at); });
+    };
+    const focus = () => act(() => view.renderStream(initialMessages, 'raw',
+      { focusedMessageTarget: { clientId: 'older', requestId: 1 } } as never));
+    const start = (kind: 'focus' | 'question' | 'text' | 'rail') => {
+      const target = prepare();
+      root.scrollTop = 0;
+      if (kind === 'focus') { focus(); step(50); step(100); }
+      else if (kind === 'question') act(() => chipJump('older'));
+      else if (kind === 'rail') act(() => railJump('older'));
+      else {
+        const range = document.createRange();
+        range.selectNodeContents(target.appendChild(document.createElement('span')));
+        range.getBoundingClientRect = () => new DOMRect(0, 1000 - root.scrollTop, 10, 10);
+        act(() => { root.dispatchEvent(new CustomEvent(PAGE_TEXT_NAVIGATION_EVENT, { detail: range, cancelable: true })); });
+      }
+      expect(root.scrollTop).toBeGreaterThan(400);
+    };
+    const hardware = (input: 'command' | 'stick', direction: 'up' | 'down' = 'up') => {
+      if (input === 'command') {
+        act(() => { dispatchInputDeviceAction({ type: 'command',
+          commandId: direction === 'up' ? 'conversation.scrollUp' : 'conversation.scrollDown' }); });
+      } else {
+        act(() => { dispatchInputDeviceAction({ type: 'scroll', direction, intensity: 1 }); });
+        step(116);
+        act(() => { dispatchInputDeviceAction({ type: 'scroll-stop' }); });
+      }
+      return root.scrollTop;
+    };
+    const settle = () => {
+      act(() => { root.dispatchEvent(new Event('scrollend')); });
+      for (const at of [200, 400, 900, 920, 940, 960, 980, 1000, 1020, 1040]) step(at);
+      act(() => { vi.advanceTimersByTime(5000); });
+      for (const at of [6000, 6020, 6040, 6060]) step(at);
+    };
+    const dispose = () => {
+      view.dispose(); clock.mockRestore(); rail.mockRestore(); chip.mockRestore(); vi.useRealTimers();
+    };
+    return { view, root, prepare, step, focus, start, hardware, settle, dispose,
+      railJump: (id: string) => act(() => railJump(id)) };
+  }
+
+  it.each((['focus', 'question', 'text', 'rail'] as const).flatMap(kind =>
+    (['command', 'stick'] as const).flatMap(input =>
+      (['up', 'down'] as const).map(direction => ({ kind, input, direction })))))(
+    'keeps the hardware $input $direction position after interrupting a $kind jump', ({ kind, input, direction }) => {
+      const rig = hardwareRig(`hardware-${kind}-${input}-${direction}`);
+      try {
+        rig.start(kind);
+        const before = rig.root.scrollTop;
+        const userTop = rig.hardware(input, direction);
+        if (direction === 'up') expect(userTop).toBeLessThan(before);
+        else expect(userTop).toBeGreaterThan(before);
+        rig.settle();
+        expect(rig.root.scrollTop).toBe(userTop);
+      } finally {
+        rig.dispose();
+      }
+    });
+
+  it.each(['command', 'stick'] as const)('does not revive a pending rail jump after hardware %s input', (input) => {
+    let located: () => void = () => {};
+    const rig = hardwareRig(`hardware-pending-${input}`, [recent], () => new Promise<void>(resolve => { located = resolve; }));
+    try {
+      rig.railJump('older');
+      rig.root.scrollTop = 500;
+      const userTop = rig.hardware(input);
+      act(() => rig.view.renderStream([older, recent]));
+      rig.prepare();
+      const restored = rig.root.scrollTop;
+      expect(restored).toBe(userTop);
+      act(() => located());
+      rig.settle();
+      expect(rig.root.scrollTop).toBe(userTop);
+    } finally {
+      rig.dispose();
+    }
+  });
+
+  it.each(['focus', 'question', 'text', 'rail'] as const)('leaves a finished %s jump finished on later hardware input', (kind) => {
+    const rig = hardwareRig(`hardware-finished-${kind}`);
+    try {
+      rig.start(kind);
+      rig.settle();
+      const userTop = rig.hardware('command');
+      rig.settle();
+      expect(rig.root.scrollTop).toBe(userTop);
+    } finally {
+      rig.dispose();
+    }
+  });
 
   it.each([
     { target: older, expectedTop: 0 },

@@ -5712,7 +5712,7 @@ export function MessageStream({
       }
       if (!ownsHardwareScrollActions) return false;
       if (action.type === 'scroll') {
-        if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+        clearChipJumpSuppression();
         joystickScrollRef.current = { direction: action.direction, intensity: action.intensity };
         if (joystickScrollFrameRef.current !== null) return true;
         let lastAt = performance.now();
@@ -5749,7 +5749,7 @@ export function MessageStream({
       const el = scrollRef.current;
       if (!el) return false;
       const direction = action.commandId === 'conversation.scrollUp' ? -1 : 1;
-      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+      clearChipJumpSuppression();
       if (direction < 0) unpinAutoFollowForUserUpIntent();
       el.scrollBy({
         top: direction * Math.max(160, el.clientHeight * 0.7),
@@ -5758,6 +5758,7 @@ export function MessageStream({
       return true;
     });
   }, [
+    clearChipJumpSuppression,
     ownsHardwareScrollActions,
     scrollToBottomSmooth,
     stopJoystickScroll,
