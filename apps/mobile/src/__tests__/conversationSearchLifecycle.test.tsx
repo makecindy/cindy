@@ -258,6 +258,24 @@ describe('Home project selection across device directories', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('limits retained hits and presses to the physical project before the next page arrives', async () => {
+    store.setDeviceSessions('legacy', 'Studio', [row('x', '/repo'), row('z', '/another')]);
+    const initial = await refresh(full, true);
+    act(() => search.setQuery('needle'));
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    const { canOpenSession } = search;
+    const outside = search.results.find(item => item.session.id === 'z')!;
+    expect(canOpenSession(outside)).toBe(true);
+    initial.toggle('legacy:/repo');
+    expect(search.results.map(item => item.session.id)).toEqual(['x']);
+    expect(canOpenSession(outside)).toBe(false);
+    const retained = search.results[0]!;
+    expect(canOpenSession(retained)).toBe(true);
+    await refresh(partial, false, new Set(['legacy']));
+    expect(canOpenSession(retained)).toBe(false);
+    expect(search.results.some(item => item.session.deviceLinkDeviceId === 'legacy')).toBe(false);
+  });
+
   it('limits an active query while its physical device is absent and resumes only on that device', async () => {
     (await refresh(full, true)).toggle();
     act(() => search.setQuery('needle'));

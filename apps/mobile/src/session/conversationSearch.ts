@@ -414,6 +414,7 @@ function sessionToSearchSummary(
 export type ConversationSearchListItem = RemoteSessionListItem & {
   searchFocusClientId?: string;
   searchCompanion?: ConversationSearchSessionSummary['companion'];
+  searchProjectDir?: string | null;
   searchLocallyCached: boolean;
 };
 
@@ -493,6 +494,7 @@ export function toSearchListItem(
       title: `${item.session.companion.name} · ${listItem.title}`,
       searchCompanion: item.session.companion,
     } : {}),
+    searchProjectDir: sessionTaskProjectDirectory(item.session),
     searchLocallyCached: !!cached,
     ...(searchFocusClientId ? { searchFocusClientId } : {}),
   };

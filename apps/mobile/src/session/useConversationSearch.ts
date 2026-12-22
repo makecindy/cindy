@@ -1,4 +1,4 @@
-import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import { conversationSearchPluginSource, createConversationSearchDirectoryFilter } from '@cindy/maker-shared/conversation-search';
 import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useRetainedHomeState, type HomeViewSession } from './homeViewSession';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -137,8 +137,11 @@ export function useConversationSearch({
     (a, b) => JSON.stringify(a) === JSON.stringify(b),
   );
   const inDeviceScope = useMemo(() => {
-    const deviceIds = new Set(scopedOrigins.map(origin => origin.deviceId));
-    return (item: RemoteSessionListItem) => deviceIds.has(item.session.deviceLinkDeviceId ?? '');
+    const directories = new Map(scopedOrigins.map(origin => [
+      origin.deviceId, createConversationSearchDirectoryFilter(origin.workingDirs),
+    ]));
+    return (item: RemoteSessionListItem & Pick<ConversationSearchListItem, 'searchProjectDir'>) =>
+      directories.get(item.session.deviceLinkDeviceId ?? '')?.(item.searchProjectDir) ?? false;
   }, [scopedOrigins]);
   const visibleResults = useMemo(() => results.filter(inDeviceScope), [results, inDeviceScope]);
   const currentScope = useRef(inDeviceScope);

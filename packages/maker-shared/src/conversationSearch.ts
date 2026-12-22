@@ -345,11 +345,16 @@ export function filterResultsByRequestFilters(
   return { ...response, results: response.results.filter((item) => matches(item.session) && isSearchableSession(item.session, status)) };
 }
 
+export function createConversationSearchDirectoryFilter(workingDirs: string[] | null | undefined) {
+  const allowedDirs = normalizeWorkingDirSet(workingDirs);
+  return (dir: string | null | undefined) => matchesWorkingDirSet(dir, allowedDirs);
+}
+
 export function createConversationSearchSessionFilter(
   filters: ConversationSearchRequest['filters'] = {},
   now = Date.now(),
 ) {
-  const allowedDirs = normalizeWorkingDirSet(filters.workingDirs);
+  const matchesDirectory = createConversationSearchDirectoryFilter(filters.workingDirs);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all', now);
   const status = filters.status ?? 'all';
   const agentKind = filters.agentKind ?? 'all';
@@ -361,7 +366,7 @@ export function createConversationSearchSessionFilter(
   }): boolean => {
     if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return false;
     if (!matchesPluginSessionSource(session, filters.pluginSource)) return false;
-    if (!matchesWorkingDirSet(sessionTaskProjectDirectory(session), allowedDirs)) return false;
+    if (!matchesDirectory(sessionTaskProjectDirectory(session))) return false;
     if (!matchesStatus(session.status, status)) return false;
     if (agentKind !== 'all' && (session.source === 'plugin-page' || session.agentKind !== agentKind)) return false;
     return activityCutoff === null || sessionActivityMs(session) >= activityCutoff;
