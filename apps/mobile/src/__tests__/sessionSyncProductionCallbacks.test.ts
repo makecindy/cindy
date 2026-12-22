@@ -9,6 +9,7 @@ import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSn
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { PendingInteraction } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { buildRemoteHistoryFreshnessKey } from '@/session/remoteHistoryViews';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
 import { createLatestWriteGuard } from '@/session/swipeRowRegistry';
@@ -124,6 +125,8 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
     mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs,
+    getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'global:u1', generation: 1 }),
+    buildRemoteHistoryFreshnessKey,
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
     historyView: { snapshot: { ready: false }, view: { refreshLatest: async (): Promise<unknown> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
@@ -143,7 +146,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     listMessagesWithPayloadRetry: (read: (limit: number) => unknown) => read(20),
     withTransientRemoteRetry: (read: () => unknown) => read(),
     REOPEN_MESSAGE_WINDOW_LIMITS: [20],
-    getSubscriptionIdentity: (): number | null => null, notificationResponse: null,
+    getSubscriptionIdentity: (): number | null => null, notificationResponse: null as string | null,
     syncedNotificationResponseRef: { current: null },
     shouldKeepOlderMessagesAffordance, hasOlderMessagesAfterReopen,
     bridgeLatestMessagePage,
@@ -582,6 +585,165 @@ describe('production session recovery callbacks', () => {
     for (const loading of [false, true]) for (const loadingEarlier of [false, true]) {
       expect(evaluate(props.get('loading'), { loading, loadingEarlier })).toBe(loading || loadingEarlier);
     }
+  });
+
+  it.each(['rebuild-first', 'sync-first', 'shared-task'] as const)(
+    'coalesces foreground recovery and syncSession history reads into one RPC without raw fallback (%s)',
+    async (mode) => {
+      const f = fixture();
+      const deviceId = mode === 'shared-task' ? 'shared-task:st-1' : 'd1';
+      f.bindings.deviceId = deviceId;
+      f.bindings.sessionSubscriptionIdentityRef.current = JSON.stringify([deviceId, 's1', 1]);
+      f.bindings.getSubscriptionIdentity = () => 10;
+      const tailPage = {
+        version: 1 as const,
+        items: [{
+          type: 'messages' as const,
+          key: 'm-1',
+          messages: [{ id: '1', clientId: 'c1', sessionId: 's1', role: 'assistant' as const, content: 'fresh', createdAt: '2026-12-22T00:00:00Z' }],
+        }],
+        hasMore: false,
+        nextCursor: null,
+      };
+      const inFlight = deferred<typeof tailPage>();
+      const read = vi.fn(() => inFlight.promise);
+      const view = new HistoryViewController({
+        page: read,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+        refreshOnResume: false,
+      });
+      f.bindings.historyView.view = view;
+      const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+      coordinator.setContext(`${deviceId}:s1:1`);
+      const freshKey = buildRemoteHistoryFreshnessKey({
+        ownerAccountKey: 'global:u1',
+        ownerGeneration: 1,
+        deviceId,
+        sessionId: 's1',
+        connectionEpoch: 1,
+        subscriptionIdentity: 10,
+      });
+
+      let syncPromise: Promise<void>;
+      let recoveryPromise: Promise<void>;
+      if (mode === 'sync-first') {
+        syncPromise = coordinator.request({ reason: 'passive-refresh', replaceMessages: false });
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        recoveryPromise = view.refresh(false, freshKey);
+      } else {
+        recoveryPromise = view.refresh(false, freshKey);
+        syncPromise = coordinator.request({ reason: 'subscription-acked', replaceMessages: false });
+      }
+      inFlight.resolve(tailPage);
+      await Promise.all([recoveryPromise, syncPromise]);
+
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(f.maker.listMessages).not.toHaveBeenCalled();
+      expect(f.bindings.setMessageHistoryRead).toHaveBeenCalledWith(expect.objectContaining({ source: 'outline', synced: true }));
+      expect(view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
+    },
+  );
+
+  it('isolates single-party cancellation so cancelling syncSession does not fail a coalesced recovery read', async () => {
+    const f = fixture();
+    f.bindings.getSubscriptionIdentity = () => 10;
+    const tailPage = { version: 1 as const, items: [], hasMore: false, nextCursor: null };
+    const inFlight = deferred<typeof tailPage>();
+    const read = vi.fn(() => inFlight.promise);
+    const view = new HistoryViewController({
+      page: read,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+      refreshOnResume: false,
+    });
+    f.bindings.historyView.view = view;
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:1');
+    const freshKey = buildRemoteHistoryFreshnessKey({
+      ownerAccountKey: 'global:u1',
+      ownerGeneration: 1,
+      deviceId: 'd1',
+      sessionId: 's1',
+      connectionEpoch: 1,
+      subscriptionIdentity: 10,
+    });
+
+    const recovery = view.refresh(false, freshKey);
+    const sync = coordinator.request({ reason: 'passive-refresh', replaceMessages: false });
+    coordinator.setContext('d1:s1:2');
+    inFlight.resolve(tailPage);
+    await Promise.all([recovery, sync]);
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
+  });
+
+  it.each(['manual', 'pushRefresh', 'replaceMessages', 'rewind-commit'] as const)(
+    'exempts explicit force refresh (%s) from coalescing onto an older in-flight read',
+    async (kind) => {
+      const f = fixture();
+      f.bindings.getSubscriptionIdentity = () => 10;
+      if (kind === 'pushRefresh') f.bindings.notificationResponse = 'notif-1';
+      const first = deferred<{ version: 1; items: []; hasMore: false; nextCursor: null }>();
+      const second = deferred<{ version: 1; items: []; hasMore: false; nextCursor: null }>();
+      const read = vi.fn()
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => second.promise);
+      const view = new HistoryViewController({
+        page: read,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+        refreshOnResume: false,
+      });
+      f.bindings.historyView.view = view;
+      const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+      coordinator.setContext('d1:s1:1');
+      const freshKey = buildRemoteHistoryFreshnessKey({
+        ownerAccountKey: 'global:u1',
+        ownerGeneration: 1,
+        deviceId: 'd1',
+        sessionId: 's1',
+        connectionEpoch: 1,
+        subscriptionIdentity: 10,
+      });
+
+      const recovery = view.refresh(false, freshKey);
+      const forced = coordinator.request({
+        reason: kind === 'manual' ? 'manual' : kind === 'rewind-commit' ? 'rewind-commit' : 'passive-refresh',
+        replaceMessages: kind === 'replaceMessages' || kind === 'rewind-commit',
+      });
+      first.resolve({ version: 1, items: [], hasMore: false, nextCursor: null });
+      await recovery;
+      second.resolve({ version: 1, items: [], hasMore: false, nextCursor: null });
+      await forced;
+
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(f.maker.listMessages).not.toHaveBeenCalled();
+    },
+  );
+
+  it('isolates owner identity, switching state, and revoked subscriptions in buildRemoteHistoryFreshnessKey', () => {
+    const base = {
+      ownerAccountKey: 'global:u1',
+      ownerGeneration: 1,
+      deviceId: 'shared-task:st-1',
+      sessionId: 's1',
+      connectionEpoch: 1,
+      subscriptionIdentity: 10 as number | null,
+    };
+    const a = buildRemoteHistoryFreshnessKey(base);
+    const otherOwner = buildRemoteHistoryFreshnessKey({ ...base, ownerAccountKey: 'global:u2' });
+    const nextGen = buildRemoteHistoryFreshnessKey({ ...base, ownerGeneration: 2 });
+    const nextEpoch = buildRemoteHistoryFreshnessKey({ ...base, connectionEpoch: 2 });
+    const nextSub = buildRemoteHistoryFreshnessKey({ ...base, subscriptionIdentity: 11 });
+    expect(typeof a).toBe('string');
+    expect(a).not.toBe(otherOwner);
+    expect(a).not.toBe(nextGen);
+    expect(a).not.toBe(nextEpoch);
+    expect(a).not.toBe(nextSub);
+    expect(buildRemoteHistoryFreshnessKey({ ...base, ownerSwitching: true })).toBe(false);
+    expect(buildRemoteHistoryFreshnessKey({ ...base, subscriptionIdentity: null })).toBe(false);
   });
 
   it.each([false, true])('keeps late history and pagination after projection rejects (reopen=%s)', async (reopen) => {

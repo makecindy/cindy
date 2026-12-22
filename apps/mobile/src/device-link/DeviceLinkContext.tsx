@@ -10,7 +10,7 @@ import {
 import { DirectLinkTransport } from './DirectLinkTransport';
 import { tryMobilePeerInvoke, resetMobilePeer } from './peerFileRegistry';
 import { isHistoryViewUnavailable, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
-import { findRemoteHistoryView } from '@/session/remoteHistoryView';
+import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView } from '@/session/remoteHistoryView';
 import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
@@ -3614,7 +3614,7 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   } else if (historyView && push.channel === 'local-db:sessions:patched' && typeof patch?.clearedAt === 'string') {
     remoteSessionStore.invalidateSessionMessageWindow(historySessionId as string, env.src);
     historyView.reset();
-  } else if (historyView?.getSnapshot().ready && (
+  } else if (historyView && (
     push.channel === 'local-db:messages:created'
     || push.channel === 'maker:status-changed'
     || (push.channel === 'maker:interaction-dismissed'
@@ -3622,7 +3622,12 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
       && typeof push.payload === 'object'
       && ('decision' in push.payload
         || (push.payload as { reason?: unknown }).reason === 'question_withdrawn'))
-  )) historyView.invalidate();
+  )) {
+    if (historyView.getSnapshot().ready) historyView.invalidate();
+    else historyView.noteRemoteChange();
+  } else if (historyView && push.channel === 'local-db:session:error-persisted') {
+    historyView.noteRemoteChange();
+  }
 }
 
 async function rebuildSessionSnapshot(
@@ -3691,6 +3696,7 @@ async function rebuildSessionSnapshot(
     }
     return false;
   };
+  const ownerAtRequestStart = getMobileAuthOwner();
   const historyView = findRemoteHistoryView(deviceId, sessionId);
   const readRawHistory = () => runSessionMessagesSnapshotSingleFlight(
       snapshotScope,
@@ -3713,7 +3719,16 @@ async function rebuildSessionSnapshot(
   const readHistory = async () => {
     if (historyView) {
       if (!historyView.isActive()) return false;
-      await historyView.refresh(false, opts?.subscriptionIdentity != null);
+      const fresh = buildRemoteHistoryFreshnessKey({
+        ownerAccountKey: ownerAtRequestStart.accountKey,
+        ownerGeneration: ownerAtRequestStart.generation,
+        ownerSwitching: ownerAtRequestStart.switching === true,
+        deviceId,
+        sessionId,
+        connectionEpoch,
+        subscriptionIdentity: opts?.subscriptionIdentity,
+      });
+      await historyView.refresh(false, fresh);
       if (!isCurrent() || !historyView.isActive()
         || findRemoteHistoryView(deviceId, sessionId) !== historyView) return false;
       const snapshot = historyView.getSnapshot();
