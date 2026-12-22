@@ -154,19 +154,29 @@ export function createPluginCards(ports: PluginCardPorts) {
       if (!f.accepted && status !== 'rejected') {
         if (!valid(f.write)) return false;
         f.accepted = true;
+        f.attachment?.discard();
         f.resolve(true);
         valid(() => usage.recordAccepted(id, 'card-action', { origin: 'user', id: f.click, sessionId: f.session ?? undefined }));
       }
-      if (status === 'rejected') f.attachment = undefined;
+      if (status === 'rejected') {
+        f.attachment?.discard();
+        f.attachment = undefined;
+      }
       return tracker.acknowledge(id, payload);
+    }
+    if (status === 'rejected' && typeof clickId === 'string' && ports.generation(id) === generation && valid(current)) {
+      attachmentConfirmations.get(generation)?.rejectClick(
+        clickId,
+        typeof callId === 'string' ? callId : undefined,
+        meta => !meta || (meta.ghostId === id && meta.verify()),
+      );
     }
     return false;
   }
 
   function updated(id: string, generation: object, call: string, html: string) {
-    if (flights.get(call)?.attachment) return;
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
-    if (!affected.length || !affected.every(([, f]) => matches(f, id, generation))) return;
+    if (!affected.length || affected.some(([key]) => flights.get(key)?.attachment) || !affected.every(([, f]) => matches(f, id, generation))) return;
     for (const [key] of affected) {
       const flight = flights.get(key);
       if (!flight || key === call || flight.spawn !== call) continue;
@@ -178,20 +188,45 @@ export function createPluginCards(ports: PluginCardPorts) {
 
   function captureMailUpdate(id: string, generation: object, call: string) {
     const flight = flights.get(call);
-    if (!flight?.attachment || !matches(flight, id, generation)) return;
-    const { attachment } = flight;
+    const confirmations = attachmentConfirmations.get(generation);
+    const observeIdleRow = (row: { ghostId: string; sessionId: string | null; html: string }) => {
+      if (row.ghostId !== id || flights.get(call)?.attachment || ports.generation(id) !== generation || !valid(current)) return;
+      confirmations?.observeIdle(call, row.html, meta =>
+        !meta || (meta.ghostId === id && meta.sessionId === row.sessionId && meta.verify()));
+    };
+    if (flight?.attachment) {
+      if (!matches(flight, id, generation)) return;
+      const { attachment } = flight;
+      return async () => {
+        if (flights.get(call) === flight) {
+          if (!valid(flight.write)) return;
+          const row = await getGhostCard(call, client.drizzle);
+          if (!row || row.ghostId !== id || row.sessionId !== flight.session) return;
+          if (flights.get(call) === flight && matches(flight, id, generation) && valid(flight.write)) {
+            if (!attachment.observe(row.html)) return;
+            flight.resolve(true);
+            tracker.cancel(call, flight.click);
+            return;
+          }
+          observeIdleRow(row);
+          return;
+        }
+        if (flights.get(call)?.attachment || ports.generation(id) !== generation || !valid(current) || !confirmations?.hasUnresolved(call, id)) return;
+        const row = await getGhostCard(call, client.drizzle);
+        if (row) observeIdleRow(row);
+      };
+    }
+    if (!confirmations?.hasUnresolved(call, id) || ports.generation(id) !== generation || !valid(current)) return;
     return async () => {
-      if (flights.get(call) !== flight || !valid(flight.write)) return;
+      if (flights.get(call)?.attachment || ports.generation(id) !== generation || !valid(current) || !confirmations.hasUnresolved(call, id)) return;
       const row = await getGhostCard(call, client.drizzle);
-      if (!row || row.ghostId !== id || row.sessionId !== flight.session || flights.get(call) !== flight ||
-          !matches(flight, id, generation) || !valid(flight.write) || !attachment.observe(row.html)) return;
-      flight.resolve(true);
-      tracker.cancel(call, flight.click);
+      if (row) observeIdleRow(row);
     };
   }
 
   function retire(id: string, generation: object) {
     for (const [key, f] of [...flights, ...notices]) if (f.id === id && f.generation === generation) tracker.cancel(key, f.click);
+    attachmentConfirmations.delete(generation);
   }
   function close() {
     closed = true;
@@ -303,7 +338,13 @@ export function createPluginCards(ports: PluginCardPorts) {
         if (click && event.name === 'card-action' && event.mailAttachment && event.formValues && persistedHtml) {
           const confirmations = attachmentConfirmations.get(generation) ?? new MailAttachmentConfirmations();
           attachmentConfirmations.set(generation, confirmations);
-          attachment = confirmations.begin(persistedHtml, call, event.formValues, event.mailAttachment);
+          const verifyIdentity = identity;
+          attachment = confirmations.begin(persistedHtml, call, event.formValues, event.mailAttachment, {
+            clickId: click,
+            ghostId: id,
+            sessionId: sessionId ?? null,
+            verify: () => valid(verifyIdentity),
+          });
         }
         if (click) flights.set(call, { id, generation, click, spawn: spawnCallId, session: sessionId ?? null,
           verify: identity, write, accepted: false, resolve: result.resolve, attachment });

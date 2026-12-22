@@ -93,8 +93,8 @@ export function createCardDelivery(host: Host) {
   }
 
   function captureMailUpdate(ghost: InstalledGhost, payload: unknown) {
-    const update = payload as { callId?: unknown; draft?: unknown } | null;
-    if (!update?.draft || typeof update.callId !== 'string') return;
+    const update = payload as { callId?: unknown; draft?: unknown; statusOnly?: unknown } | null;
+    if ((!update?.draft && !update?.statusOnly) || typeof update.callId !== 'string') return;
     const id = installedGhostStoragePart(ghost);
     const run = runs.get(id);
     if (!run?.generation || run.source !== ghost || !writable() || live(id) !== run.generation) return;
