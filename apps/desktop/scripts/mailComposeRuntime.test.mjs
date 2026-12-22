@@ -1992,6 +1992,32 @@ test('an accepted attachment reports its own click receipt and a rejected one is
   assert.deepEqual(f.receipts.at(-1), { type: 'card-action-ack', clickId: rejectedId, status: 'rejected' });
 });
 
+test('an attachment click is rejected when account selection fails before saving', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  rejectAccount = true;
+  const clickId = 'attach-select-fail-0001';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), {
+    type: 'card-action-ack', clickId, status: 'rejected', note: 'Gmail 账号未授权',
+  });
+  await f.advance(2000);
+  assert.equal(f.writes.filter(w => !w.send).length, 0);
+});
+
 test('a queued attachment stays accepted when another edit advances the revision', async () => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
