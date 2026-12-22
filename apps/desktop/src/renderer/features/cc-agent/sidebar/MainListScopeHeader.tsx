@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactNode, type RefObject } from 'react';
 import { LocateFixed, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -54,6 +54,7 @@ function HeaderActionButton({ label, Icon, onClick, disabled }: HeaderAction): R
 export function MainListScopeHeader({
   filter,
   allKnownProjects,
+  displayedProjectKeysRef,
   dialogueCount = 0,
   pluginHarnesses,
   hasRemoteDevices,
@@ -62,6 +63,7 @@ export function MainListScopeHeader({
 }: {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
+  displayedProjectKeysRef?: RefObject<readonly string[]>;
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   hasRemoteDevices: boolean;
@@ -94,6 +96,7 @@ export function MainListScopeHeader({
               <SidebarFilterPopover
                 filter={filter}
                 allKnownProjects={allKnownProjects}
+                displayedProjectKeysRef={displayedProjectKeysRef}
                 dialogueCount={dialogueCount}
                 pluginHarnesses={pluginHarnesses}
                 hasRemoteDevices={hasRemoteDevices}

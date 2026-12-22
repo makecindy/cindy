@@ -1052,4 +1052,35 @@ describe('Manual project order under device grouping and collapsed overflow', ()
       projectOrder: 'custom',
     });
   });
+
+  it('publishes the rendered Creation-time folder sequence to displayedProjectKeysRef and clears on unmount', () => {
+    mockOrderState.selectedMachine = 'all';
+    const recencyFirst = makeProject('local:/recency-first', 'RecencyFirst', '2026-10-05T00:00:00Z', null, 's-recency');
+    recencyFirst.sessions[0] = {
+      ...recencyFirst.sessions[0],
+      createdAt: '2026-10-01T00:00:00Z',
+    };
+    const createdFirst = makeProject('local:/created-first', 'CreatedFirst', '2026-10-03T00:00:00Z', null, 's-created');
+    createdFirst.sessions[0] = {
+      ...createdFirst.sessions[0],
+      createdAt: '2026-10-04T00:00:00Z',
+    };
+
+    const displayedProjectKeysRef = { current: [] as readonly string[] };
+    const p = props(false);
+    p.projects = [recencyFirst, createdFirst];
+    p.allKnownProjects = [recencyFirst, createdFirst];
+    p.allProjectKeysForOrder = [recencyFirst.projectKey, createdFirst.projectKey];
+    p.filter.sortBy = 'created';
+    p.filter.projectOrder = 'activity';
+    p.remoteDeviceIndex = new Map();
+
+    const view = render(<ProjectsSection {...p} displayedProjectKeysRef={displayedProjectKeysRef} />);
+    expect(displayedProjectKeysRef.current).toEqual([
+      createdFirst.projectKey,
+      recencyFirst.projectKey,
+    ]);
+    view.unmount();
+    expect(displayedProjectKeysRef.current).toEqual([]);
+  });
 });

@@ -193,6 +193,65 @@ describe('sidebar display settings menu', () => {
     expect(filter.setProjectOrder).not.toHaveBeenCalled();
   });
 
+  it('initializes inferred single-desktop host custom sorting from the displayed folder order', async () => {
+    machine.selection = 'all';
+    const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 3 };
+    const applyProjectOrder = vi.fn(async (request: { projectOrder: string; manualProjectOrder: string[] }) => ({
+      ...request,
+      authoritative: true,
+      available: true,
+      ownerStamp,
+    }));
+    Object.assign(window.electronAPI, {
+      sidebarSettings: {
+        getProjectOrder: vi.fn(async () => ({
+          authoritative: false,
+          available: true,
+          projectOrder: 'activity',
+          manualProjectOrder: [],
+          ownerStamp,
+        })),
+        applyProjectOrder,
+        onProjectOrderChanged: () => vi.fn(),
+      },
+    });
+    const projects: ProjectNode[] = ['local:/recency-first', 'local:/created-first', 'local:/filtered-out'].map(
+      (projectKey) => ({
+        projectKey,
+        workingDir: projectKey.slice('local:'.length),
+        displayName: projectKey,
+        segments: 1,
+        sessions: [],
+        scope: 'local',
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        deviceLinkDeviceName: null,
+        deviceLinkConnectionStatus: null,
+        latestActivityAt: '2026-10-01',
+      }),
+    );
+    const displayedProjectKeysRef = { current: ['local:/created-first', 'local:/recency-first'] as readonly string[] };
+    const filter = makeFilter({ sortBy: 'created', projectOrder: 'activity' });
+    render(
+      <SidebarFilterPopover
+        filter={filter}
+        allKnownProjects={projects}
+        displayedProjectKeysRef={displayedProjectKeysRef}
+        open
+      />,
+    );
+    const submenu = await openSubmenu(/^排序/);
+    await act(async () => {
+      fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    });
+    expect(applyProjectOrder).toHaveBeenCalledWith({
+      ownerStamp,
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/created-first', 'local:/recency-first', 'local:/filtered-out'],
+    });
+    expect(filter.setProjectOrder).not.toHaveBeenCalled();
+  });
+
   it('does not enumerate project menu rows while closed, and uses fresh props on open', async () => {
     const projects = [] as NonNullable<
       React.ComponentProps<typeof SidebarFilterPopover>['allKnownProjects']

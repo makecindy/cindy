@@ -1748,6 +1748,7 @@ function ExpandedView({
   );
 
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
+  const displayedProjectKeysRef = useRef<readonly string[]>([]);
 
   useEffect(
     () =>
@@ -3970,6 +3971,7 @@ function ExpandedView({
                   pluginHarnesses={pluginHarnessOptions}
                   allProjectKeysForOrder={gcProjectKeys}
                   remoteProjectCatalogsForOrder={remoteRecentWorkdirs}
+                  displayedProjectKeysRef={displayedProjectKeysRef}
                   filter={filter}
                   collapsed={collapse.collapsed}
                   isAllCollapsed={collapse.isAllCollapsed}
@@ -4016,6 +4018,7 @@ function ExpandedView({
       <SidebarFilterPopover
         filter={filter}
         allKnownProjects={visibleProjectUniverse}
+        displayedProjectKeysRef={displayedProjectKeysRef}
         dialogueCount={dialogueFilterCount}
         pluginHarnesses={pluginHarnessOptions}
         hasRemoteDevices={deviceGroupingAvailable}

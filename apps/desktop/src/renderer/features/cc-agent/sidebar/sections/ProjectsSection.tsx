@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type ReactNode,
 } from 'react';
 import {
@@ -257,6 +258,7 @@ export interface ProjectsSectionProps {
   onSearchDialogues: (sessions: readonly Session[]) => void;
   onArchiveAllDialogues: (sessions: readonly Session[]) => void;
   remoteDeviceIndex?: ReadonlyMap<string, { name: string; online: boolean }> | null;
+  displayedProjectKeysRef?: MutableRefObject<readonly string[]>;
   onCreateDialogue: (deviceTarget?: DialogueDeviceTarget | null) => void;
   isCreateDialogueDisabled?: boolean;
 }
@@ -318,6 +320,7 @@ export function ProjectsSection({
   onSearchDialogues,
   onArchiveAllDialogues,
   remoteDeviceIndex = null,
+  displayedProjectKeysRef,
   onCreateDialogue,
   isCreateDialogueDisabled = false,
 }: ProjectsSectionProps) {
@@ -860,13 +863,31 @@ export function ProjectsSection({
     )
     .map((entry) => entry.project);
 
+  const renderedProjectKeys = (deviceGroupingActive
+    ? rawDeviceSections.flatMap((section) =>
+        applyProjectOrderHold(section.entries, heldKeys, projectComparisonKey),
+      )
+    : mixedEntries
+  )
+    .filter(
+      (entry): entry is Extract<MainListEntry, { kind: 'project' }> => entry.kind === 'project',
+    )
+    .map((entry) => entry.project.projectKey);
+  const renderedProjectKeysRef = useRef<readonly string[]>(renderedProjectKeys);
+  renderedProjectKeysRef.current = renderedProjectKeys;
+  if (displayedProjectKeysRef) {
+    displayedProjectKeysRef.current = renderedProjectKeys;
+  }
+  useEffect(
+    () => () => {
+      if (displayedProjectKeysRef) displayedProjectKeysRef.current = [];
+    },
+    [displayedProjectKeysRef],
+  );
+
   const preCustomVisualKeysRef = useRef<string[]>([]);
   if (filter.projectOrder !== 'custom') {
-    preCustomVisualKeysRef.current = mixedEntries
-      .filter(
-        (entry): entry is Extract<MainListEntry, { kind: 'project' }> => entry.kind === 'project',
-      )
-      .map((entry) => entry.project.projectKey);
+    preCustomVisualKeysRef.current = renderedProjectKeys;
   }
   const prevProjectOrderRef = useRef(filter.projectOrder);
   useEffect(() => {
@@ -1415,6 +1436,7 @@ export function ProjectsSection({
         onLocateSession={onLocateSession}
         filter={filter}
         allKnownProjects={allKnownProjects}
+        displayedProjectKeysRef={displayedProjectKeysRef ?? renderedProjectKeysRef}
         dialogueCount={dialogueCount}
         pluginHarnesses={pluginHarnesses}
         hasRemoteDevices={deviceGroupingAvailable}
