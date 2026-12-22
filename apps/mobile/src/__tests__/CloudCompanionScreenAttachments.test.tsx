@@ -34,6 +34,8 @@ const h = vi.hoisted(() => ({
   availabilityVersion: 0,
   revoked: new Set<string>(),
   conversationVisible: [] as boolean[],
+  conversationHomes: [] as string[],
+  actors: [] as Array<{ id: string; name: string; avatar: null; homeDeviceId: string }>,
 }));
 vi.mock('react-native', async () => {
   const { createElement: el, useImperativeHandle } = await import('react');
@@ -68,7 +70,7 @@ vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }))
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' } }) }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: h.stub('avatar') }));
-vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], deviceNames: h.homeDeviceNames, setHome: h.setHome, deleteCompanion: h.deleteCompanion, refresh: vi.fn() }) }));
+vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: h.actors, deviceNames: h.homeDeviceNames, setHome: h.setHome, deleteCompanion: h.deleteCompanion, refresh: vi.fn() }) }));
 vi.mock('@/chat/useCloudCompanionRoom', () => ({ useCloudCompanionRoom: () => h.room }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList, availabilityVersion: h.availabilityVersion }) }));
 vi.mock('@/device-link/devices', async () => ({ toDeviceListItems: (await import('@cindy/maker-shared/device-list')).toDeviceListItems }));
@@ -150,7 +152,9 @@ vi.mock('@/session/BotGroupMessageAttachments', async () => {
   } };
 });
 vi.mock('@/session/partnerConversationVisits', () => ({
-  usePartnerConversationVisit: ({ enabled }: { enabled: boolean }) => { h.conversationVisible.push(enabled); },
+  usePartnerConversationVisit: ({ enabled, deviceId }: { enabled: boolean; deviceId: string }) => {
+    h.conversationVisible.push(enabled); h.conversationHomes.push(deviceId);
+  },
 }));
 import { CloudCompanionScreen } from '@/session/CloudCompanionScreen';
 
@@ -169,7 +173,8 @@ beforeEach(() => {
   h.focused = true; h.appState = 'active'; h.appStateListeners.clear();
   h.readNativeForegroundState.mockReset().mockResolvedValue(null);
   h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
-  h.homeDeviceNames.clear(); h.conversationVisible.length = 0;
+  h.homeDeviceNames.clear(); h.conversationVisible.length = 0; h.conversationHomes.length = 0;
+  h.actors = [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }];
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); resetAppForegroundStateForTests(); vi.useRealTimers(); });
@@ -582,4 +587,13 @@ it('counts the cloud conversation as seen only while its history is on screen in
   expect(seen()).toBe(true);
   await setScreenVisible('blur', false);
   expect(seen()).toBe(false);
+});
+
+it('counts the cloud conversation as seen on the computer the companion currently lives on', async () => {
+  h.room.messages = [savedHistory];
+  await render();
+  expect(h.conversationHomes.at(-1)).toBe('mac');
+  h.actors = [{ id: id(1), name: 'Mia', avatar: null, homeDeviceId: 'mac-mini' }];
+  await render();
+  expect(h.conversationHomes.at(-1)).toBe('mac-mini');
 });

@@ -14,7 +14,6 @@ const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none'
   disk: new Map<string, string>(),
   cloudActor: null as null | { id: string }, createOptions: null as any, collapsed: false, showAvatars: true, unread: false,
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
-  storeSessions: [] as Array<Record<string, unknown>>, storeLive: new Map<string, { phase: string; attention?: boolean }>(),
   stripRenders: [] as string[], avatarRenders: [] as string[], sectionRenders: [] as string[], identityReads: 0 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async (key: string) => h.disk.get(key) ?? null),
@@ -22,7 +21,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   removeItem: vi.fn(async (key: string) => { h.disk.delete(key); }),
 } }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe: () => () => {}, subscribeHomeStatus: () => () => {}, getPendingInteractions: () => [], getSessions: () => h.storeSessions, getSessionLiveActivity: (id: string) => h.storeLive.get(id) ?? null } }));
+vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe: () => () => {}, subscribeHomeStatus: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null } }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -209,7 +208,7 @@ const roster = { items: [item], createTargets: [], groupTargets: [], loading: fa
   isOnline: () => true, connectionState: undefined, refresh: vi.fn(async () => {}) };
 const groups = { items: [] as any[], supported: true, refreshing: false, error: null, isOnline: () => true, refresh: vi.fn(async () => {}) };
 let root: Root; let node: HTMLDivElement;
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.disk.clear(); pinStoreTesting.reset(); resetMobilePartnerTaskDoneAckForTests(); resetPartnerConversationVisitsForTests(); h.storeSessions = []; h.storeLive.clear(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; roster.isOnline = () => true; roster.items = [item]; h.selected = 'none'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.disk.clear(); pinStoreTesting.reset(); resetMobilePartnerTaskDoneAckForTests(); resetPartnerConversationVisitsForTests(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; roster.isOnline = () => true; roster.items = [item]; h.selected = 'none'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
   h.openTeammate.mockReset().mockImplementation(async (_row, options) => { options?.onOpened?.(); });
   h.push.mockReset().mockImplementation((_href: unknown, onAccepted?: () => void) => { onAccepted?.(); });
   h.owner = 'owner'; h.chatEnabled = true;
@@ -760,8 +759,6 @@ it('clears the mobile partner done dot and collapsed attention indicator on pres
 
 it('clears the partner done dot when the conversation is opened from outside the home list', async () => {
   const doneKey = JSON.stringify(['host', 'notified-task', 2_000]);
-  h.storeSessions = [{ id: 'notified-task', status: 'active', deviceLinkDeviceId: 'host', lastTurnEndedAt: 2_000 }];
-  h.storeLive.set('notified-task', { phase: 'completed', attention: true });
   const summary = { sidebarTasks: [{ session: { id: 'notified-task', status: 'active', deviceLinkDeviceId: 'host' }, status: 'pending', unreadDone: true }],
     inbox: [], working: [], snoozed: [], archived: [], allTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: [doneKey] };

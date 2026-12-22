@@ -5,21 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { hasUnacknowledgedPartnerTaskDone } from '@cindy/maker-shared/teammate-status';
 
-const h = vi.hoisted(() => ({
-  disk: new Map<string, string>(),
-  sessions: [] as Array<Record<string, unknown>>,
-  live: new Map<string, { phase: string; attention?: boolean }>(),
-  homeStatus: new Set<() => void>(),
-}));
+const h = vi.hoisted(() => ({ disk: new Map<string, string>() }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async (key: string) => h.disk.get(key) ?? null),
   setItem: vi.fn(async (key: string, value: string) => { h.disk.set(key, value); }),
-} }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
-  getSessions: () => h.sessions,
-  getSessionLiveActivity: (sessionId: string) => h.live.get(sessionId) ?? null,
-  subscribeHomeStatus: (listener: () => void) => { h.homeStatus.add(listener); return () => { h.homeStatus.delete(listener); }; },
 } }));
 
 import {
@@ -37,17 +27,14 @@ const rows = [row];
 const keyForRow = () => PARTNER_KEY;
 
 const completionKey = (taskId: string, endedAt: number) => JSON.stringify(['mac', taskId, endedAt]);
-const runningTask = (id: string, turnStartedAt: number) => ({ id, status: 'active', deviceLinkDeviceId: 'mac', activeTurnStartedAt: turnStartedAt });
-const finishedTask = (id: string, endedAt: number) => ({ id, status: 'active', deviceLinkDeviceId: 'mac', lastTurnEndedAt: endedAt, activeTurnStartedAt: null });
-const summaryOf = (input: { working?: Array<Record<string, unknown>>; done?: string[] }) => ({
-  sidebarTasks: [...(input.working ?? []), ...(input.done ?? [])].map(() => ({})),
-  inbox: [], working: (input.working ?? []).map(session => ({ session })), snoozed: [], archived: [], allTasks: [],
-  inboxCount: input.done?.length ?? 0, workingCount: input.working?.length ?? 0, snoozedCount: 0, archivedCount: 0,
-  awaitingCount: 0, errorCount: 0, unreadDoneCount: input.done?.length ?? 0, unreadDoneKeys: input.done ?? [],
+const summaryOf = (done: string[]) => ({
+  sidebarTasks: done.map(() => ({})), inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+  inboxCount: done.length, workingCount: 0, snoozedCount: 0, archivedCount: 0,
+  awaitingCount: 0, errorCount: 0, unreadDoneCount: done.length, unreadDoneKeys: done,
 }) as any;
 
-function Conversation() {
-  usePartnerConversationVisit({ enabled: true, deviceId: 'mac', botId: 'helper' });
+function Conversation({ deviceId = 'mac' }: { deviceId?: string }) {
+  usePartnerConversationVisit({ enabled: true, deviceId, botId: 'helper' });
   return null;
 }
 function Home({ summary }: { summary: ReturnType<typeof summaryOf> }) {
@@ -58,95 +45,95 @@ function Home({ summary }: { summary: ReturnType<typeof summaryOf> }) {
 }
 
 let home: Root; let chat: Root;
+const at = (ms: number) => vi.setSystemTime(ms);
 const showHome = (summary: ReturnType<typeof summaryOf>) => act(async () => home.render(el(Home, { summary })));
-const openChat = () => act(async () => chat.render(el(Conversation)));
+const openChat = (deviceId?: string) => act(async () => chat.render(el(Conversation, { deviceId })));
 const leaveChat = () => act(async () => chat.render(null));
-const homeStatusChanged = () => act(async () => { for (const listener of [...h.homeStatus]) listener(); });
 const dotShown = (summary: ReturnType<typeof summaryOf>) => hasUnacknowledgedPartnerTaskDone(summary, {
   partnerKey: PARTNER_KEY, acknowledgements: getMobilePartnerTaskDoneAckMap(USER),
 });
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  h.disk.clear(); h.sessions = []; h.live.clear(); h.homeStatus.clear();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  h.disk.clear();
   resetMobilePartnerTaskDoneAckForTests();
   resetPartnerConversationVisitsForTests();
   home = createRoot(document.createElement('div'));
   chat = createRoot(document.createElement('div'));
 });
-afterEach(async () => { await act(async () => { home.unmount(); chat.unmount(); }); });
+afterEach(async () => {
+  await act(async () => { home.unmount(); chat.unmount(); });
+  vi.useRealTimers();
+});
 
 it('clears the partner dot when the conversation is opened from any entry, not only the home list', async () => {
-  h.sessions = [finishedTask('report', 2_000)];
-  h.live.set('report', { phase: 'completed', attention: true });
-  const summary = summaryOf({ done: [completionKey('report', 2_000)] });
-  await showHome(summary);
-  expect(dotShown(summary)).toBe(true);
-
-  await openChat();
-  expect(dotShown(summary)).toBe(false);
-});
-
-it('clears the dot for a conversation opened before the home list mounted', async () => {
-  h.sessions = [finishedTask('report', 2_000)];
-  h.live.set('report', { phase: 'completed', attention: true });
-  await openChat();
-  await leaveChat();
-  const summary = summaryOf({ done: [completionKey('report', 2_000)] });
-  await showHome(summary);
-  expect(dotShown(summary)).toBe(false);
-});
-
-it('keeps the dot for completions that arrive after leaving the conversation', async () => {
-  h.sessions = [finishedTask('report', 2_000)];
-  h.live.set('report', { phase: 'completed', attention: true });
-  await openChat();
-  await leaveChat();
-  const later = summaryOf({ done: [completionKey('report', 2_000), completionKey('other', 4_000)] });
-  await showHome(later);
-  expect(dotShown(later)).toBe(true);
-  expect(dotShown(summaryOf({ done: [completionKey('report', 2_000)] }))).toBe(false);
-});
-
-it('keeps a result seen in the conversation until a stale home list catches up', async () => {
-  h.sessions = [runningTask('report', 1_000)];
-  await showHome(summaryOf({ working: [runningTask('report', 1_000)] }));
-  await openChat();
-  h.sessions = [finishedTask('report', 2_000)];
-  h.live.set('report', { phase: 'completed', attention: true });
-  await homeStatusChanged();
-  await leaveChat();
-
-  const caughtUp = summaryOf({ done: [completionKey('report', 2_000)] });
-  await showHome(caughtUp);
-  expect(dotShown(caughtUp)).toBe(false);
-});
-
-it('stops writing once more completions than the saved read marks can hold are acknowledged', async () => {
-  const ids = Array.from({ length: 600 }, (_, index) => `task-${index}`);
-  h.sessions = ids.map((taskId, index) => finishedTask(taskId, 10_000 + index));
-  for (const taskId of ids) h.live.set(taskId, { phase: 'completed', attention: true });
-  const crowded = summaryOf({ done: ids.map((taskId, index) => completionKey(taskId, 10_000 + index)) });
-  await showHome(crowded);
-  await openChat();
-  const writes = vi.mocked(AsyncStorage.setItem).mock.calls.length;
-  await homeStatusChanged();
-  await homeStatusChanged();
-  expect(vi.mocked(AsyncStorage.setItem).mock.calls.length).toBe(writes);
-});
-
-it('lights the dot when a task finishes after the user read its progress and left', async () => {
-  h.sessions = [runningTask('report', 1_000)];
-  await showHome(summaryOf({ working: [runningTask('report', 1_000)] }));
-  await openChat();
-  await leaveChat();
-
-  h.sessions = [finishedTask('report', 3_000)];
-  h.live.set('report', { phase: 'completed', attention: true });
-  const finished = summaryOf({ done: [completionKey('report', 3_000)] });
+  at(5_000);
+  const finished = summaryOf([completionKey('report', 2_000)]);
   await showHome(finished);
   expect(dotShown(finished)).toBe(true);
 
   await openChat();
   expect(dotShown(finished)).toBe(false);
+});
+
+it('clears results that finished before a cold-start visit once the home list loads them', async () => {
+  at(5_000);
+  await openChat();
+  at(6_000);
+  await leaveChat();
+
+  const loadedLater = summaryOf([completionKey('report', 2_000)]);
+  await showHome(loadedLater);
+  expect(dotShown(loadedLater)).toBe(false);
+});
+
+it('counts a result that finished while the conversation was open even if the home list catches up later', async () => {
+  at(1_000);
+  await showHome(summaryOf([]));
+  await openChat();
+  at(3_000);
+  await leaveChat();
+
+  const caughtUp = summaryOf([completionKey('report', 2_000)]);
+  await showHome(caughtUp);
+  expect(dotShown(caughtUp)).toBe(false);
+});
+
+it('lights the dot when a task finishes after the user read its progress and left', async () => {
+  at(1_000);
+  await showHome(summaryOf([]));
+  await openChat();
+  at(2_000);
+  await leaveChat();
+
+  at(3_000);
+  const finished = summaryOf([completionKey('report', 3_000)]);
+  await showHome(finished);
+  expect(dotShown(finished)).toBe(true);
+
+  at(4_000);
+  await openChat();
+  expect(dotShown(finished)).toBe(false);
+});
+
+it('leaves the same partner on another computer alone', async () => {
+  at(5_000);
+  const finished = summaryOf([completionKey('report', 2_000)]);
+  await showHome(finished);
+  await openChat('other-mac');
+  expect(dotShown(finished)).toBe(true);
+});
+
+it('writes at most once per home update when completions exceed the saved read mark limit', async () => {
+  at(50_000);
+  const crowded = summaryOf(Array.from({ length: 600 }, (_, index) => completionKey(`task-${index}`, 10_000 + index)));
+  await showHome(crowded);
+  await openChat();
+  const writes = vi.mocked(AsyncStorage.setItem).mock.calls.length;
+  await showHome(summaryOf([...crowded.unreadDoneKeys]));
+  expect(vi.mocked(AsyncStorage.setItem).mock.calls.length).toBeLessThanOrEqual(writes + 1);
+  const settled = vi.mocked(AsyncStorage.setItem).mock.calls.length;
+  await openChat();
+  expect(vi.mocked(AsyncStorage.setItem).mock.calls.length).toBe(settled);
 });
