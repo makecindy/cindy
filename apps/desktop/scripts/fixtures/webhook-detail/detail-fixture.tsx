@@ -37,16 +37,30 @@ if (feishu) {
   schedule.webhookTrigger = undefined;
   schedule.targetSessionId = 'bound-task';
 }
-if (ctx.case === 'single-pr') {
+const polling = ctx.case === 'pr-polling';
+if (ctx.case === 'single-pr' || polling) {
   schedule.name = 'PR 合并后通知';
   schedule.webhookTrigger = undefined;
   schedule.prTrigger = { url: 'https://github.com/example/project/pull/42', change: 'merged' };
 }
-const runs: ScheduleRun[] = initial ? [] : [{
+const runs: ScheduleRun[] = initial || polling ? [] : [{
   id: 'run', scheduleId: schedule.id, status: 'success', firedAt: time, finishedAt: time + 4600,
   readAt: time + 5000, triggerSource: ctx.case === 'single-pr' ? 'pr-status' : 'webhook', resultText: '检查完成',
 }];
 if (schedule.status === 'expired') runs[0].triggerSource = 'timer';
+if (polling) {
+  for (const firedAt of [time, time - 60_000]) {
+    runs.push({
+      id: String(firedAt), scheduleId: schedule.id, status: 'skipped', triggerSource: 'pr-check',
+      firedAt, finishedAt: firedAt + 120, readAt: firedAt + 200,
+      preRunHookResult: {
+        status: 'skipped', decision: 'skip', checkSource: 'pr-status', checkSucceeded: true,
+        durationMs: 120, exitCode: null, stdout: '', stderr: '',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+      },
+    });
+  }
+}
 if (feishu) Object.assign(runs[0], { feishuNeedsConfirmation: true, triggerSource: 'timer',
   resultText: '文字没有发到飞书。尚未授权，请在计划详情确认。' });
 Object.assign(window, { __webhookFixtureRuns: runs });
