@@ -281,6 +281,7 @@ export function SessionMenuSheet({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [extraDirsNotice, setExtraDirsNotice] = useState<string | null>(null);
   const renameSeqRef = useRef(0);
+  const renameEditedRef = useRef(false);
   const secondaryTranslate = useRef(new Animated.Value(windowHeight)).current;
   const animateSecondary = useReduceMotionEnabled() === false;
   const secondaryAnimatingRef = useRef(false);
@@ -301,6 +302,7 @@ export function SessionMenuSheet({
     setPrimarySnap('half');
     setSecondarySnap('half');
     renameSeqRef.current += 1;
+    renameEditedRef.current = false;
     const startRenaming = initialView === 'rename' && renameAllowed && !busy;
     setRenaming(startRenaming);
     setRenameOnly(startRenaming);
@@ -314,18 +316,24 @@ export function SessionMenuSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, initialView, secondaryTranslate]);
 
-  const renameSourceRef = useRef({ id: session.id, prefill: renamePrefill });
+  const renameDeviceId = Platform.OS === 'android' ? tagDeviceId ?? session.deviceLinkDeviceId : undefined;
+  const renameSourceRef = useRef({ id: session.id, deviceId: renameDeviceId, prefill: renamePrefill });
   useEffect(() => {
     const source = renameSourceRef.current;
-    if (source.id === session.id && source.prefill === renamePrefill) return;
-    renameSourceRef.current = { id: session.id, prefill: renamePrefill };
+    const sameTask = source.id === session.id && source.deviceId === renameDeviceId;
+    if (sameTask && source.prefill === renamePrefill) return;
+    renameSourceRef.current = { id: session.id, deviceId: renameDeviceId, prefill: renamePrefill };
     renameSeqRef.current += 1;
+    setRenameGenerating(false);
+    setRenameError(null);
+    if (Platform.OS === 'android' && sameTask && visible && renameAllowed) {
+      if (!renaming || !renameEditedRef.current) setTitleDraft(renamePrefill);
+      return;
+    }
     setTitleDraft(renamePrefill);
     setRenaming(false);
     setRenameOnly(false);
-    setRenameGenerating(false);
-    setRenameError(null);
-  }, [session.id, renamePrefill]);
+  }, [renameAllowed, renameDeviceId, renamePrefill, renaming, session.id, visible]);
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -445,6 +453,7 @@ export function SessionMenuSheet({
       if (renameSeqRef.current !== seq) return;
       const trimmed = title?.trim();
       if (trimmed) {
+        renameEditedRef.current = true;
         setTitleDraft(trimmed);
       } else {
         setRenameError(t('session.menu.aiRenameFailed'));
@@ -474,6 +483,7 @@ export function SessionMenuSheet({
     if (action.disabled) return;
     switch (action.id) {
       case 'rename':
+        renameEditedRef.current = false;
         setTitleDraft(renamePrefill);
         setRenameError(null);
         setRenaming(true);
@@ -638,6 +648,7 @@ export function SessionMenuSheet({
                   renameSeqRef.current += 1;
                   setRenameGenerating(false);
                 }
+                renameEditedRef.current = true;
                 setTitleDraft(value);
                 setRenameError(null);
               }}
