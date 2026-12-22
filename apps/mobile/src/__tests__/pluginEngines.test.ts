@@ -1385,6 +1385,34 @@ it('schedules a controlled catalogue retry when a reader becomes active during b
   }
 });
 
+it('continues bounded retry after a forced-first joined read fails twice', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-forced-first');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const invoke = vi.fn()
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      })
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      })
+      .mockImplementationOnce(async () => offered) as unknown as RemoteInvoke;
+    const options = { force: true, isActive: () => true };
+    const first = loadControlledPluginEngines('host-forced-first', 'studio', invoke, options);
+    const joined = loadControlledPluginEngines('host-forced-first', 'studio', invoke, options);
+    await Promise.all([first, joined]);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(hasSettledControlledPluginEngineCatalogue('host-forced-first', 'studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('preserves a forced join for the trailing read after the first unforced read fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-forced');

@@ -1737,7 +1737,7 @@ export function loadControlledPluginEngines(
           recordTransientFailureBackoff(controlledFailureBackoff, key, Date.now());
           const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
           if (answersInvalidation || controlledRereadAfterInFlight.has(key)
-            || (!options?.force && checkActive())) {
+            || (checkActive() && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId))) {
             const retryAfter = controlledFailureBackoff.get(key)?.retryAfter ?? 0;
             scheduleControlledRetryAfterBackoff(
               `catalog:${key}`,
