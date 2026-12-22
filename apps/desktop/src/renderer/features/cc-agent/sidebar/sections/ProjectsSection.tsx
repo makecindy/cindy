@@ -56,7 +56,7 @@ import {
 } from '../../lib/projectImportStore';
 import { ProjectImportRow } from './ProjectImportRow';
 import {
-  isNonHostLocalProjectKey,
+  isHostRepresentableProject,
   projectOrderWriteLedger,
   resolveDeviceSectionProjectOrder,
   resolveDeviceSectionWriteScope,
@@ -370,11 +370,31 @@ export function ProjectsSection({
   const { mode: taskListMode } = useTaskListMode();
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
-  const hasUnrepresentableLocalProjects = useMemo(
-    () =>
-      allKnownProjects.some((project) => isNonHostLocalProjectKey(project.projectKey)) ||
-      projects.some((project) => isNonHostLocalProjectKey(project.projectKey)),
-    [allKnownProjects, projects],
+  const unrepresentableDeviceIds = useMemo(() => {
+    const ids = new Set<string | null>();
+    const scan = (list: readonly ProjectNodeData[]) => {
+      for (const project of list) {
+        if (
+          !isHostRepresentableProject({
+            projectKey: project.projectKey,
+            remoteHostId: project.remoteHostId,
+            hasRemoteHostSession: project.sessions.some((session) => Boolean(session.remoteHostId)),
+          })
+        ) {
+          ids.add(project.deviceLinkDeviceId ?? null);
+        }
+      }
+    };
+    scan(allKnownProjects);
+    scan(projects);
+    return ids;
+  }, [allKnownProjects, projects]);
+  const hasUnrepresentableLocalProjects = unrepresentableDeviceIds.has(null);
+  const isSectionHostUsable = useCallback(
+    (deviceId: string | null) =>
+      !unrepresentableDeviceIds.has(deviceId) &&
+      (deviceId === null || reachableRemoteDeviceIds.has(deviceId)),
+    [reachableRemoteDeviceIds, unrepresentableDeviceIds],
   );
   const projectOrderScope = useMemo(
     () =>
@@ -428,7 +448,7 @@ export function ProjectsSection({
         viewer,
         localHostProjectOrder.snapshot.manualProjectOrder,
         projectOrderScope.kind,
-        !hasUnrepresentableLocalProjects,
+        isSectionHostUsable(null),
       ),
     );
     const remoteIds = new Set<string>([
@@ -445,7 +465,7 @@ export function ProjectsSection({
           viewer,
           snapshot ? (controllerManualOrderForDevice(deviceId, snapshot) ?? []) : [],
           projectOrderScope.kind,
-          reachableRemoteDeviceIds.has(deviceId),
+          isSectionHostUsable(deviceId),
         ),
       );
     }
@@ -453,11 +473,10 @@ export function ProjectsSection({
   }, [
     filter.projectOrder,
     filter.manualProjectOrder,
-    hasUnrepresentableLocalProjects,
+    isSectionHostUsable,
     localHostProjectOrder.snapshot,
     knownRemoteDeviceIds,
     projectOrderScope.kind,
-    reachableRemoteDeviceIds,
     remoteHostProjectOrders.orders,
   ]);
   const customProjectOrder =
@@ -494,11 +513,7 @@ export function ProjectsSection({
             ? localHostProjectOrder.snapshot
             : remoteHostProjectOrders.orders.get(context.deviceId);
       const sectionReachable =
-        context.deviceId === null
-          ? !hasUnrepresentableLocalProjects
-          : context.deviceId !== undefined
-            ? reachableRemoteDeviceIds.has(context.deviceId)
-            : false;
+        context.deviceId !== undefined && isSectionHostUsable(context.deviceId);
       const scope = resolveDeviceSectionWriteScope(
         baseScope,
         context.deviceId,
@@ -590,7 +605,7 @@ export function ProjectsSection({
       selectedMachineForOrder,
       knownRemoteDeviceIds,
       hasUnrepresentableLocalProjects,
-      reachableRemoteDeviceIds,
+      isSectionHostUsable,
       localPlatform,
       projectComparisonKey,
     ],

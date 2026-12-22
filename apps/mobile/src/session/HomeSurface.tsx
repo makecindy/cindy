@@ -349,6 +349,7 @@ import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } fro
 import {
   createProjectOrderFetchFence,
   isHostProjectOrderReachable,
+  isHostRepresentableProject,
   projectOrderWriteLedger,
   resolveDeviceSectionProjectOrder,
   resolveDeviceSectionWriteScope,
@@ -3160,9 +3161,26 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return [...ids].sort();
   }, [home.deviceFilters, home.projects, projectOrderDeviceIds]);
+  const unrepresentableProjectOrderDeviceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const project of home.projects) {
+      if (
+        project.kind !== 'cindy-make'
+        && project.deviceId
+        && !isHostRepresentableProject({
+          projectKey: project.key,
+          hasRemoteHostSession: project.sessions.some((item) => Boolean(item.session.remoteHostId)),
+        })
+      ) {
+        ids.add(project.deviceId);
+      }
+    }
+    return ids;
+  }, [home.projects]);
   const reachableProjectOrderDeviceIds = useMemo(
     () => projectOrderDeviceIds.filter((id) =>
       !isSharedTaskPeer(id)
+      && !unrepresentableProjectOrderDeviceIds.has(id)
       && isHomeHostRouteReachable(
         network === 'unavailable',
         status,
@@ -3173,6 +3191,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       )),
     [
       projectOrderDeviceIds,
+      unrepresentableProjectOrderDeviceIds,
       network,
       status,
       getPresenceAvailability,
@@ -3845,21 +3864,21 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const expectedAccountGeneration = accountGeneration;
     viewPrefsTouchedRef.current = true;
     resetDisplayOrder();
-    let nextPatch = patch;
-    if (
-      !singleHostDeviceId
-      && patch.projectOrder === 'custom'
+    const viewerFallbackPatch =
+      patch.projectOrder === 'custom'
       && projectOrder !== 'custom'
       && manualProjectOrder.length === 0
-    ) {
-      nextPatch = {
-        ...patch,
-        manualProjectOrder: snapshotManualProjectOrder(
-          visualProjectKeysRef.current,
-          home.projects.filter((project) => project.kind !== 'cindy-make').map((project) => project.key),
-        ),
-      };
-    }
+        ? {
+            ...patch,
+            manualProjectOrder: snapshotManualProjectOrder(
+              visualProjectKeysRef.current,
+              home.projects.filter((project) => project.kind !== 'cindy-make').map((project) => project.key),
+            ),
+          }
+        : patch;
+    const nextPatch = projectOrderWriteLedger(projectOrderScope, selectedHostOrder) === 'viewer'
+      ? viewerFallbackPatch
+      : patch;
     if (nextPatch.groupDevice !== undefined) setGroupDevice(nextPatch.groupDevice);
     if (nextPatch.groupByProject !== undefined) setGroupByProject(nextPatch.groupByProject);
     if (nextPatch.groupDialogue !== undefined) setGroupDialogue(nextPatch.groupDialogue);
@@ -3925,11 +3944,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             next.set(singleHostDeviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
             return next;
           });
-          if (nextPatch.projectOrder !== undefined) setProjectOrder(nextPatch.projectOrder);
-          if (nextPatch.manualProjectOrder !== undefined) {
-            setManualProjectOrder(nextPatch.manualProjectOrder);
+          if (viewerFallbackPatch.projectOrder !== undefined) setProjectOrder(viewerFallbackPatch.projectOrder);
+          if (viewerFallbackPatch.manualProjectOrder !== undefined) {
+            setManualProjectOrder(viewerFallbackPatch.manualProjectOrder);
           }
-          void saveHomeViewPreferences(nextPatch, taskListMode);
+          void saveHomeViewPreferences(viewerFallbackPatch, taskListMode);
           return;
         }
         if (result.kind !== 'ok') return;
@@ -3948,7 +3967,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (nextPatch.projectOrder !== undefined) setProjectOrder(nextPatch.projectOrder);
     if (nextPatch.manualProjectOrder !== undefined) setManualProjectOrder(nextPatch.manualProjectOrder);
     void saveHomeViewPreferences(nextPatch, taskListMode);
-  }, [accountGeneration, animateListChange, home.projects, hostProjectOrders, invoke, manualProjectOrder.length, projectOrder, singleHostDeviceId, resetDisplayOrder, saveHomeViewPreferences, taskListMode, setTaskFilters, setInboxFilters]);
+  }, [accountGeneration, animateListChange, home.projects, hostProjectOrders, invoke, manualProjectOrder.length, projectOrder, projectOrderScope, selectedHostOrder, singleHostDeviceId, resetDisplayOrder, saveHomeViewPreferences, taskListMode, setTaskFilters, setInboxFilters]);
 
   const beginProjectDrag = useCallback((input: {
     absoluteY: number;

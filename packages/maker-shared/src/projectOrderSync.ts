@@ -274,6 +274,15 @@ export function isNonHostLocalProjectKey(key: string): boolean {
   return trimmed.length > 0 && !trimmed.startsWith(LOCAL_PREFIX) && !trimmed.startsWith(DEVICE_PREFIX);
 }
 
+export function isHostRepresentableProject(input: {
+  projectKey: string;
+  remoteHostId?: string | null;
+  hasRemoteHostSession?: boolean;
+}): boolean {
+  if (input.remoteHostId || input.hasRemoteHostSession) return false;
+  return !isNonHostLocalProjectKey(input.projectKey);
+}
+
 export function hasNonHostLocalProjectKeys(keys: readonly string[]): boolean {
   return keys.some(isNonHostLocalProjectKey);
 }

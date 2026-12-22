@@ -1083,4 +1083,56 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     view.unmount();
     expect(displayedProjectKeysRef.current).toEqual([]);
   });
+
+  it('preserves viewer ordering and drag writeback for reachable remote sections containing SSH-backed projects', () => {
+    mockOrderState.selectedMachine = 'all';
+    mockOrderState.remoteOrders = new Map([
+      [
+        'remote',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/first', 'local:/srv'],
+        },
+      ],
+    ]);
+
+    const localProject = makeProject('local:/home', 'LocalProject', '2026-10-03T00:00:00Z', null, 's-local');
+    const remoteLocal = makeProject('device:remote:/first', 'RemoteLocal', '2026-10-01T00:00:00Z', 'remote', 's-rf');
+    const remoteSsh = makeProject('device:remote:/srv', 'RemoteSsh', '2026-10-05T00:00:00Z', 'remote', 's-rs');
+    remoteSsh.sessions[0] = {
+      ...remoteSsh.sessions[0],
+      remoteHostId: 'ssh-box',
+    } as Session;
+
+    const p = props(true);
+    p.projects = [localProject, remoteLocal, remoteSsh];
+    p.allKnownProjects = [localProject, remoteLocal, remoteSsh];
+    p.allProjectKeysForOrder = [localProject.projectKey, remoteSsh.projectKey, remoteLocal.projectKey];
+    p.filter.projectOrder = 'custom';
+    p.filter.manualProjectOrder = [localProject.projectKey, remoteSsh.projectKey, remoteLocal.projectKey];
+    p.remoteDeviceIndex = new Map([['remote', { name: 'Remote Mac', online: true }]]);
+
+    render(<ProjectsSection {...p} />);
+
+    expect(
+      screen.getByText('RemoteSsh').compareDocumentPosition(screen.getByText('RemoteLocal'))
+        & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const remoteSortable = mockOrderState.sortableProps.find((entry) =>
+      entry.items.some((item) => item.projectKey === remoteSsh.projectKey),
+    );
+    expect(remoteSortable?.disabled).toBe(false);
+    act(() => {
+      remoteSortable?.onReorder?.([remoteLocal.projectKey, remoteSsh.projectKey]);
+    });
+
+    expect(mockOrderState.remoteApply).not.toHaveBeenCalled();
+    expect(p.filter.setManualProjectOrder).toHaveBeenCalledWith(
+      [localProject.projectKey, remoteLocal.projectKey, remoteSsh.projectKey],
+      [localProject.projectKey, remoteSsh.projectKey, remoteLocal.projectKey],
+    );
+  });
 });

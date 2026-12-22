@@ -5,6 +5,7 @@ import {
   hostLocalProjectKeysOnly,
   isHostProjectOrderChannelMissing,
   isHostProjectOrderReachable,
+  isHostRepresentableProject,
   localHostSeedOwnerKey,
   parseSyncedProjectOrderSnapshot,
   shouldAcceptHostProjectOrderPush,
@@ -329,6 +330,10 @@ describe('project order write routing', () => {
   it('resolves desktop all-machines selection to local host when no remote computers or non-local SSH keys exist', () => {
     expect(hasNonHostLocalProjectKeys(['local:/a', 'device:dev-b:/b', ''])).toBe(false);
     expect(hasNonHostLocalProjectKeys(['local:/a', 'remote:ssh-host:/srv/app'])).toBe(true);
+    expect(isHostRepresentableProject({ projectKey: 'local:/a', remoteHostId: null, hasRemoteHostSession: false })).toBe(true);
+    expect(isHostRepresentableProject({ projectKey: 'device:dev-b:/a', remoteHostId: null, hasRemoteHostSession: false })).toBe(true);
+    expect(isHostRepresentableProject({ projectKey: 'remote:ssh-host:/srv', remoteHostId: 'ssh-host' })).toBe(false);
+    expect(isHostRepresentableProject({ projectKey: 'device:dev-b:/srv', remoteHostId: null, hasRemoteHostSession: true })).toBe(false);
     expect(resolveEffectiveProjectOrderScope('all', 'local', [])).toEqual({
       kind: 'host',
       deviceId: null,

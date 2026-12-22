@@ -185,7 +185,7 @@ import {
 } from './lib/sidebarTaskPublication';
 import { sortProjectsForSidebar, sortSessionsForSidebar } from './lib/sidebarProjectSorting';
 import {
-  isNonHostLocalProjectKey,
+  isHostRepresentableProject,
   resolveDisplayedProjectOrder,
 } from '@cindy/maker-shared/project-order-sync';
 import {
@@ -1936,7 +1936,15 @@ function ExpandedView({
     const scope = projectOrderWriteScopeForSelection(
       selectedMachineId,
       switcherRemoteDeviceIds,
-      visibleProjectUniverse.some((project) => isNonHostLocalProjectKey(project.projectKey)),
+      visibleProjectUniverse.some(
+        (project) =>
+          !project.deviceLinkDeviceId &&
+          !isHostRepresentableProject({
+            projectKey: project.projectKey,
+            remoteHostId: project.remoteHostId,
+            hasRemoteHostSession: project.sessions.some((session) => Boolean(session.remoteHostId)),
+          }),
+      ),
     );
     const hostSnapshot =
       scope.kind === 'host' && scope.deviceId === null
