@@ -84,6 +84,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  readPluginEngineAccountBlocked,
   canSwitchHostedPluginEngineAccount,
   checkBoundPluginAccountForNetworkRecovery,
   refreshPluginEngineAccountForSend,
@@ -95,7 +96,6 @@ const {
   readLocalPluginAccountQuotaModels,
   readPluginEnginePoolAccountUsages,
   readPluginEnginePoolView,
-  readPluginEngineAccountBlocked,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,

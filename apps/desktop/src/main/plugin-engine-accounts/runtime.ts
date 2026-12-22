@@ -1,10 +1,10 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
-import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   hasResolvedPluginWindowModels,
   labelHasModelScope,
@@ -809,20 +809,28 @@ async function readUsage(
   return firstReading ? pending.firstReading : read;
 }
 
+function modelQuotaUsage(
+  usage: GhostHarnessUsage | null | undefined,
+  model: string | undefined,
+  engineKey: string,
+): GhostHarnessUsage | null | undefined {
+  const labelModel = { id: concretePluginQuotaModel(model) };
+  if (!usage?.windows || !labelModel.id || !isAntigravityProviderId(pluginEngineProviderId(engineKey))
+    || !usage.windows.some(window => labelHasModelScope(window.label) && scopedLabelAppliesToModel(window.label, labelModel))) return usage;
+  return { ...usage, windows: usage.windows.filter(window => window.models
+    || !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, labelModel)) };
+}
+
 export function pluginUsageState(
   usage: GhostHarnessUsage | null | undefined,
   model: string | undefined,
   now: number,
-  engineKey: string,
+  engineKey?: string,
 ) {
-  const allWindows = usage?.windows ?? [];
+  const allWindows = (engineKey ? modelQuotaUsage(usage, model, engineKey) : usage)?.windows ?? [];
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
-  const labelModel = { id: concretePluginQuotaModel(model) };
-  const labelPools = !!labelModel.id && isAntigravityProviderId(pluginEngineProviderId(engineKey))
-    && allWindows.some(window => labelHasModelScope(window.label) && scopedLabelAppliesToModel(window.label, labelModel));
-  const windows = allWindows.filter(window => window.models
-    ? !!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)
-    : !labelPools || !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, labelModel));
+  const windows = allWindows.filter(window => !window.models
+    || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
   const live = windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   const full = live.filter(window => window.remainingPercent <= 0);
   const timed = live.filter(window => window.windowMinutes !== undefined).map(window => ({
@@ -972,13 +980,21 @@ export function readPluginEngineAccountBlocked(engineKey: string, accountId: str
   return !account || accountBlocked(state, engineKey, account, model);
 }
 
-function accountBlocked(state: AccountViewState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+function modelQuotaView(state: AccountViewState, engineKey: string, accountId: string, model: string | undefined): AccountViewState {
+  const key = accountKey(engineKey, accountId);
+  const cached = state.usage.get(key);
+  const usage = modelQuotaUsage(cached?.usage, model, engineKey);
+  return !cached || !usage || usage === cached.usage ? state : { ...state, usage: new Map([[key, { ...cached, usage }]]) };
+}
+
+function accountBlocked(view: AccountViewState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+  const state = modelQuotaView(view, engineKey, account.id, model);
   if (accountCooling(state, engineKey, account.id, model)) return true;
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
   if (snapshot && !snapshot.failed
     && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
-  return pluginUsageState(state.usage.get(key)?.usage, model, Date.now(), engineKey).limited;
+  return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
 }
 
 export async function checkBoundPluginAccountForNetworkRecovery(
