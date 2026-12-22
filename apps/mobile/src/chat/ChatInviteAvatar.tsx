@@ -1,7 +1,6 @@
-import { useState } from 'react';
 import { Image, View } from 'react-native';
 import { Users } from 'lucide-react-native';
-import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
+import { RemoteCompanionAvatar, useCachedRemoteAvatarUri } from '@/components/RemoteCompanionAvatar';
 import { botGroupMemberAvatar } from '@/session/botGroupRemote';
 import { useTheme } from '@/theme';
 import { iconSize, radius } from '@/theme/tokens';
@@ -10,13 +9,16 @@ import { chatHttpsUrl, chatMemberAvatar, type MobileChatInviteMemberAvatar } fro
 const SIZE = 88;
 const RING = 2;
 
-/** Preview summary only: never fetch the members roster before joining or borrow the inviter's avatar. */
 export function ChatInviteAvatar({ avatar, members }: { avatar?: string | null; members?: readonly MobileChatInviteMemberAvatar[] }) {
   const { colors } = useTheme();
-  const [failed, setFailed] = useState<string | null>(null);
   const visible = members?.slice(0, 5) ?? [];
   let uri: string | undefined;
-  try { if (avatar) uri = chatHttpsUrl(avatar); } catch { /* Legacy group image is optional. */ }
+  try { if (avatar) uri = chatHttpsUrl(avatar); } catch { }
+  const cachedLegacy = useCachedRemoteAvatarUri({
+    imageUrl: !visible.length ? uri : undefined,
+    deviceId: '',
+    online: true,
+  });
   const box = { width: SIZE, height: SIZE };
   const marker = <View style={[box, { backgroundColor: colors.surfaceChip, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' }]}>
     <Users size={iconSize.hero} color={colors.textTertiary} />
@@ -28,10 +30,9 @@ export function ChatInviteAvatar({ avatar, members }: { avatar?: string | null; 
       deviceId="" name={member.initial} online size={size} framed />;
   };
   if (!visible.length) return <View style={box} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    {uri && failed !== uri ? <Image source={{ uri }} onError={() => setFailed(uri!)} style={[box, { borderRadius: radius.pill }]} /> : marker}
+    {cachedLegacy.uri ? <Image source={{ uri: cachedLegacy.uri }} onError={cachedLegacy.onImageError} style={[box, { borderRadius: radius.pill }]} /> : marker}
   </View>;
   if (visible.length === 1) return <View style={box} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{person(visible[0], SIZE)}</View>;
-  // Same two-person overlap / 3–5 orbit as BotGroupAvatars, recentered on the visible contour for the 88pt identity.
   const diameter = visible.length === 2 ? SIZE * 30 / 44 + RING * 2 : SIZE * (visible.length === 3 ? 0.6 : visible.length === 4 ? 0.55 : 0.5);
   const orbit = (SIZE - diameter) / 2;
   const points = visible.map((_, i) => ({ x: orbit * Math.cos(-3 * Math.PI / 4 + i * 2 * Math.PI / visible.length),

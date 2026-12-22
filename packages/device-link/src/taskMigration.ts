@@ -1,11 +1,8 @@
-/** Same-account independent task copy. File bytes use existing peer attachments / OSS, never relay frames. */
 export const TASK_MIGRATION_CHANNEL = "maker:task-copy";
 export const TASK_MIGRATION_LOCAL_CHANNEL = "task-copy:request";
-/** `estimate` stops early with MIGRATION_TOO_MANY_FILES above this many project files. */
 export const TASK_MIGRATION_MAX_FILES = 500_000;
 export const TASK_MIGRATION_ESTIMATE_TIMEOUT_MS = 3 * 60_000;
 export const TASK_MIGRATION_RECEIVE_TIMEOUT_MS = 30 * 60_000;
-/** Most transcripts one copy sends beside its conversation package. */
 export const TASK_MIGRATION_MAX_TRANSCRIPTS = 256;
 export interface MigrationFileRef {
   ref: string;
@@ -21,7 +18,6 @@ export interface MigrationResources {
   manifestBytes: number;
   repositoryBytes: number;
   entries: number;
-  /** Native transcripts sent as separate files; absent from older sources. */
   transcriptBytes?: number;
 }
 export interface MigrationFiles {
@@ -33,11 +29,23 @@ export interface MigrationFiles {
     workspace: MigrationFile;
     repository?: MigrationFile;
   }>;
-  /**
-   * Native transcripts kept out of the conversation package, in the order the copy's
-   * workspace manifest lists them. Only sent to targets declaring `externalTranscripts`.
-   */
   transcripts?: MigrationFile[];
+}
+export interface TaskMoveOptions {
+  autoContinue: boolean;
+  whenRunning?: "wait" | "stop";
+}
+export type TaskMoveBindingKind = "schedule" | "goal" | "share" | "im" | "bot-route";
+export type TaskMoveBindingReason =
+  | "webhook"
+  | "script"
+  | "teammate"
+  | "failed";
+export interface TaskMoveBinding {
+  kind: TaskMoveBindingKind;
+  name?: string;
+  moves?: true;
+  reason?: TaskMoveBindingReason;
 }
 export type TaskMigrationRequest =
   | {
@@ -52,8 +60,13 @@ export type TaskMigrationRequest =
       sessionId: string;
       targetDeviceId: string;
       targetProject?: string | null;
+      move?: TaskMoveOptions;
     }
-  | { action: "status" | "retry" | "cancel" | "estimate"; sessionId: string }
+  | {
+      action: "status" | "retry" | "cancel" | "move-info";
+      sessionId: string;
+    }
+  | { action: "estimate"; sessionId: string; changesOnly?: true }
   | {
       action: "receive";
       id: string;
@@ -61,7 +74,8 @@ export type TaskMigrationRequest =
       targetProject: string | null;
       files: MigrationFiles;
     }
-  | { action: "receipt"; id: string; sourceSessionId: string };
+  | { action: "receipt"; id: string; sourceSessionId: string }
+  | { action: "cancel-receive"; id: string; sourceSessionId: string };
 export interface TaskMigrationView {
   supported: true;
   deviceId: string;
@@ -78,14 +92,11 @@ export interface TaskMigrationView {
     | "cancelled"
     | "receiving"
     | "active";
-  estimate?: { fileCount: number; bytes: number };
+  estimate?: { fileCount: number; bytes: number; changesOnly?: { commits: number } };
   copyEstimate?: true;
   running?: boolean;
-  /** A running copy accepts `cancel` (source staging only). Absent on older hosts. */
   cancellable?: true;
-  /** `cancel` was accepted; the running copy is unwinding. Absent on older hosts. */
   cancelling?: true;
-  /** Optional live source-side upload telemetry; absent on older hosts. Never persisted. */
   progress?: {
     phase: "sending" | "finishing";
     sentBytes: number;
@@ -95,26 +106,46 @@ export interface TaskMigrationView {
   targetDeviceId?: string;
   targetSessionId?: string;
   error?: string;
-  /** Project-relative entry blamed for `error` (e.g. a non-portable name). Absent on older hosts. */
   errorPath?: string;
-  /**
-   * Entries the copy left behind (a directory stands for its subtree), with why; `entries` is
-   * capped and `total` counts them all. Absent when nothing was skipped or on older hosts.
-   */
   skipped?: { total: number; entries: Array<{ path: string; code: string }> };
   projects?: string[];
   agents?: Array<"cc" | "codex" | "pi" | "acp">;
-  /**
-   * Available ACP plugin engine provider ids (`acp-plugin:<ghostId>:<harnessId>`)
-   * on the target computer. Absent on older hosts.
-   */
   acpProviders?: string[];
-  /** Entire Orca graph, native contexts and per-member workspaces. Absence means unsupported. */
   teamMigration?: true;
-  /** Accepts `files.transcripts` (large native transcripts streamed outside the package). */
   externalTranscripts?: true;
-  /** Bytes needed vs the limit, when `error` is a size failure. Absent on older hosts. */
+  gitMove?: true;
   errorSize?: { needed: number; limit: number };
+  taskMove?: true;
+  moving?: true;
+  waitingForTurn?: true;
+  confirming?: true;
+  targetDeviceName?: string;
+  pausedBindings?: TaskMoveBinding[];
+  movedBindings?: TaskMoveBinding[];
+  restoredBindings?: { schedules: string[]; goals: string[] };
+  moveInfo?: {
+    running: boolean;
+    bindings: TaskMoveBinding[];
+    blocked?: string;
+  };
+}
+
+function parseMoveOptions(value: unknown): TaskMoveOptions | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("MIGRATION_INVALID_REQUEST");
+  const move = value as Record<string, unknown>;
+  if (
+    typeof move.autoContinue !== "boolean" ||
+    (move.whenRunning !== undefined &&
+      move.whenRunning !== "wait" &&
+      move.whenRunning !== "stop")
+  )
+    throw new Error("MIGRATION_INVALID_REQUEST");
+  return {
+    autoContinue: move.autoContinue,
+    ...(move.whenRunning ? { whenRunning: move.whenRunning } : {}),
+  };
 }
 
 export function parseTaskMigrationRequest(
@@ -175,12 +206,18 @@ export function parseTaskMigrationRequest(
     };
   }
 
+  if (r.action === "estimate" && id(r.sessionId))
+    return {
+      action: "estimate",
+      sessionId: r.sessionId,
+      ...(r.changesOnly === true ? { changesOnly: true as const } : {}),
+    };
   if (
-    ["status", "retry", "cancel", "estimate"].includes(String(r.action)) &&
+    ["status", "retry", "cancel", "move-info"].includes(String(r.action)) &&
     id(r.sessionId)
   )
     return {
-      action: r.action as "status" | "retry" | "cancel" | "estimate",
+      action: r.action as "status" | "retry" | "cancel" | "move-info",
       sessionId: r.sessionId,
     };
   if (
@@ -188,14 +225,17 @@ export function parseTaskMigrationRequest(
     id(r.sessionId) &&
     id(r.targetDeviceId) &&
     project(r.targetProject)
-  )
+  ) {
+    const move = parseMoveOptions(r.move);
     return {
       action: "start",
       sessionId: r.sessionId,
       targetDeviceId: r.targetDeviceId,
       targetProject: r.targetProject as string | null,
+      ...(move ? { move } : {}),
     };
-  if (r.action === "receipt" && uuid(r.id) && id(r.sourceSessionId))
+  }
+  if ((r.action === "receipt" || r.action === "cancel-receive") && uuid(r.id) && id(r.sourceSessionId))
     return { action: r.action, id: r.id, sourceSessionId: r.sourceSessionId };
   if (
     r.action === "receive" &&

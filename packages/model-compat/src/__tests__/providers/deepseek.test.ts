@@ -15,10 +15,6 @@ describe('DeepSeek custom tool sanitization', () => {
     expect(next?.tools).toEqual([{ type: 'custom', name: 'apply_patch' }]);
   });
 
-  // #8559: custom providers spell DeepSeek models without the vendor prefix
-  // ("deepseek-flash"), and variants add suffixes — the sanitizer used to match
-  // only the two exact gateway ids, so the exec tool slipped through and the
-  // upstream request died with a 400.
   it('strips custom tools for unprefixed custom-provider model ids (#8559)', () => {
     for (const model of ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash-vision-exp']) {
       const next = sanitizeDeepSeekV4CustomTools(bodyWithExecTool(model));

@@ -11,8 +11,6 @@ import {
   terminateMetro,
 } from '../../scripts/sim-metro.mjs';
 
-// Regression 2026-10-29: whoami ran six slow lsof processes and treated timeout
-// as no Metro. Unit fixtures exercise the real discovery/parser without sockets.
 describe('mobile simulator listener discovery', () => {
   it('reads all requested ports from one socket snapshot, including IPv6', () => {
     const run = vi.fn(() => 'p101\nf12\nn127.0.0.1:8081\nf13\nn[::1]:8082\np202\nf14\nn*:8084\nn*:9090\n');

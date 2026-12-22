@@ -1,4 +1,3 @@
-// Compatibility exports: existing Make callers keep the same API.
 export {
   extractToolArchive as extractMakeToolArchive,
   safeArchivePath,

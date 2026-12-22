@@ -43,10 +43,6 @@ async function readJson(response: Response, signal: AbortSignal): Promise<Record
   }
 }
 
-/** Account-owned lists stay in memory, never in the public model Registry or user settings.
- * No universal OpenAI /voices endpoint exists. A catalog entry is not execution proof;
- * in particular ElevenLabs high_quality_base_model_ids is not an availability allowlist.
- */
 export async function loadSpeechVoices(
   connection: Pick<SpeechConnection, 'baseUrl' | 'headers'> & { protocol: SpeechConnection['protocol'] | 'qwen-audio-realtime' },
   modelId: string,
@@ -118,7 +114,6 @@ export async function loadSpeechVoices(
     if (connection.protocol === 'dashscope-tts' || connection.protocol === 'qwen-audio-realtime')
       return await loadDashscopeVoices(modelId, base, request, assertCurrent, connection.protocol);
     if (connection.protocol === 'minimax') {
-      // https://platform.minimax.io/docs/api-reference/voice-management-get
       const json = await request(new URL(`${base}/get_voice`), { voice_type: 'all' });
       if (record(json.base_resp).status_code !== 0) throw new Error('voice_catalog_unavailable');
       let count = 0;
@@ -133,9 +128,6 @@ export async function loadSpeechVoices(
       }
       return { source: 'provider', voices: [...voices.values()], truncated: count > 1000 };
     }
-    // https://elevenlabs.io/docs/api-reference/voices/search
-    // Preserve a custom proxy prefix and origin. Unversioned proxies can expose the
-    // legacy /voices route; failure falls back to manual entry in the UI.
     const paginated = /\/v1$/.test(base);
     const url = new URL(paginated ? `${base.slice(0, -3)}/v2/voices` : `${base}/voices`);
     if (paginated) url.searchParams.set('page_size', '100');

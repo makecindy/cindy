@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { isSharedTaskPeer, type SharedTaskOwnedItem } from '@cindy/device-link';
+import {
+  isSharedTaskPeer,
+  type SharedTaskOwnedItem,
+} from '@cindy/device-link';
 import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
 import { SessionItem, type SessionClickHandler } from '@/features/cc-agent/sidebar/SessionItem';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
@@ -12,6 +15,7 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import type { SessionMoveTarget } from '@/features/cc-agent/sidebar/sessionMoveTarget';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import type { Session } from '@/lib/ccAgent.types';
@@ -20,11 +24,10 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useRemoteProjectSessions, remoteProjectsStore } from './remoteProjectsStore';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
 import { JoinSharedTaskDialog } from './JoinSharedTaskDialog';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
-import { filterVisibleSharedTasks } from './sharedTaskVisibility';
 
-/** Uses the existing session mirror; choosing a task must not reconnect or fetch it again. */
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 const ignoreTaskAction = () => {};
 type SharedTaskSessionAction = 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive';
@@ -43,6 +46,7 @@ function sharedTaskActivity(session?: Session): number | null {
 }
 
 interface SharedTasksSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
   activeSessionId?: string | null;
   localSessions?: readonly Session[];
   runningSessionIds?: ReadonlySet<string>;
@@ -56,7 +60,7 @@ interface SharedTasksSectionProps {
   projectOptions?: readonly FolderPickerOption[];
 }
 
-export function SharedTasksSection({ activeSessionId, localSessions = [], runningSessionIds = EMPTY_IDS, attachedSessionIds = EMPTY_IDS, notifications = EMPTY_IDS, onSelect, onAction = () => {}, onRename = () => {}, onTogglePin = () => {}, onMoveSession, projectOptions = [] }: SharedTasksSectionProps) {
+export function SharedTasksSection({ scrollAnchor, activeSessionId, localSessions = [], runningSessionIds = EMPTY_IDS, attachedSessionIds = EMPTY_IDS, notifications = EMPTY_IDS, onSelect, onAction = () => {}, onRename = () => {}, onTogglePin = () => {}, onMoveSession, projectOptions = [] }: SharedTasksSectionProps) {
   const { t } = useTranslation();
   const { mode } = useSidebarMainViewMode();
   const { isAuthenticated, dataOwnerId } = useAuth();
@@ -66,38 +70,13 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
     !!session.deviceLinkDeviceId && isSharedTaskPeer(session.deviceLinkDeviceId)), [sessions]);
   const [collapsed, setCollapsed] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
-  const [owned, setOwned] = useState<SharedTaskOwnedItem[]>([]);
+  const owned = useContext(OwnedSharedTasksContext);
   const [opening, setOpening] = useState<string | null>(null);
   const pending = useRef(false);
   const epoch = useRef(0);
   useEffect(() => {
-    const captured = ++epoch.current;
-    const owner = getDataOwnerGeneration();
-    setOwned([]); setOpening(null); setJoinOpen(false); pending.current = false;
-    if (!isAuthenticated) return;
-    let loading = false;
-    const refresh = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const items = await window.electronAPI.sharedTask.account({ action: 'owned' }) as SharedTaskOwnedItem[];
-        const current = () => captured === epoch.current && isDataOwnerGenerationCurrent(owner);
-        const visible = await filterVisibleSharedTasks(items, current);
-        if (current()) setOwned(visible);
-      } catch { /* Retain the last confirmed list during transient network failures. */ }
-      finally { loading = false; }
-    };
-    void refresh();
-    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void refresh(); }, 30_000);
-    window.addEventListener('cindy:shared-task-owned-changed', refresh);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      epoch.current++; clearInterval(timer);
-      window.removeEventListener('cindy:shared-task-owned-changed', refresh);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
-    };
+    setOpening(null); setJoinOpen(false); pending.current = false;
+    return () => { epoch.current++; };
   }, [isAuthenticated, dataOwnerId, generation]);
   const rows = useMemo(() => {
     const result: SharedTaskRow[] = [];
@@ -157,19 +136,19 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       onMoveSession: navigationOnly ? undefined : onMoveSession,
       projectOptions: navigationOnly ? [] : projectOptions,
       sharedTaskRole: role,
+      scrollAnchorKey: `shared:${role}:${key}`,
     };
     return mode === 'list'
       ? <SessionCard key={key} {...props} variant="list" />
       : <SessionItem key={key} {...props} />;
   };
   if (!isAuthenticated) return null;
-  return <>{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
+  return <><SidebarScrollAnchorProbe tracker={scrollAnchor} />{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
     onContextMenu={event => {
-      // Task rows handle their own menus; group whitespace must not open the sidebar menu.
       event.preventDefault();
       event.stopPropagation();
     }}>
-    <div className="flex min-h-8 items-center justify-between gap-2">
+    <div data-scroll-key="shared:heading" className="flex min-h-8 items-center justify-between gap-2">
       <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}
         className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-full px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]">
         {collapsed ? <ChevronRight size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
@@ -212,9 +191,7 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
           }, row.key, false, 'owned', item.sharedTaskId)}
         </div>;
       }
-      // Account discovery can precede the host's session mirror. Keep navigation available
-      // without inventing a preview, activity timestamp or Agent identity.
-      return <button key={row.key} type="button"
+      return <button key={row.key} type="button" data-scroll-key={`shared:owned:${row.key}`}
         aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
         onMouseDown={preventMiddleClickAutoscroll}
         onClick={(event) => void openOwned(item, isSidebarNewWindowActivation(event))}

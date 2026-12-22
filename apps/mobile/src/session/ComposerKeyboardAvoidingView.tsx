@@ -8,14 +8,9 @@ import type { MobileKeyboardState } from '@/session/useMobileKeyboardState';
 
 interface ComposerKeyboardAvoidingViewProps extends KeyboardAvoidingViewProps {
   keyboard: MobileKeyboardState;
-  /** 全屏页面外层 SafeAreaView 已经扣除的底部高度，避免新建页重复上抬。 */
   bottomInset?: number;
 }
 
-/**
- * 任务 / 新建页都是无系统 header 的全屏布局。iOS 使用同一键盘状态控制底部
- * 留白，让输入卡片尺寸与消息视口同批更新；Android 继续由 KAV 处理缩窗。
- */
 export function ComposerKeyboardAvoidingView({
   keyboard,
   bottomInset = 0,

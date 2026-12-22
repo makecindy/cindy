@@ -8,12 +8,7 @@ import {
   isPointerInTargetZone,
 } from '../PanelDragController';
 
-/**
- * 拖面板原型的落点判定单测 —— 高亮/提交共用同一区间(所见即所得)。
- * 手势/拖影是 dev-only 交互原型,黑盒验;这里只锁纯判定逻辑不回归。
- */
 describe('computeTriggerRange', () => {
-  // 目标面板矩形 [800, 1400],默认入界余量 12。
   const LEFT = 800;
   const RIGHT = 1400;
 
@@ -57,10 +52,10 @@ describe('isDroppableRect', () => {
   });
 
   it('折叠(w-0)/隐藏(全 0)/窄条的面板没有身体,不算落点', () => {
-    expect(isDroppableRect(0, 800)).toBe(false); // 右栏折叠 w-0
-    expect(isDroppableRect(0, 0)).toBe(false); // display:none
+    expect(isDroppableRect(0, 800)).toBe(false);
+    expect(isDroppableRect(0, 0)).toBe(false);
     expect(isDroppableRect(300, 0)).toBe(false);
-    expect(isDroppableRect(20, 800)).toBe(false); // 低于最小身体尺寸
+    expect(isDroppableRect(20, 800)).toBe(false);
   });
 });
 

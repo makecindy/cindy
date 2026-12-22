@@ -1,11 +1,11 @@
+import { useState } from 'react';
+import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../../src/shared/subagentModelSettings';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { ProvidersSection } from '../../../src/renderer/components/settings/ProvidersSection';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
-import type { SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, type SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
 
-// The isolated HTTP fixture lacks secure-context randomUUID. These are only
-// correlation IDs for mock login/cancel commands; no credential is generated.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -33,7 +33,6 @@ const snapshot = {
 };
 const refreshControl = { defer: false, pending: false, release: (): void => {} };
 const keySaveControl = { pending: false, release: (): void => {} };
-// Example quota snapshots in the host's own formats: 5 hours, weekly and one model-specific window.
 const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   const now = Date.now();
   const window = (utilization: number, hours: number) => ({ utilization, resetsAt: Math.floor(now / 1000) + hours * 3600 });
@@ -48,6 +47,26 @@ const accountUsage = (providerId: string, [session, week, model]: number[]) => {
     credits: null,
   } };
 };
+const quotaHost = 'fixture-quota-host';
+const quotaMember = 'fixture-quota-member';
+const quotaRoute = {
+  id: 'auto:fixture-quota', name: '演示用量路由', auto: true, strategy: 'expiring' as const,
+  sources: [{ providerId: 'openai', agentDeviceId: quotaMember }, { providerId: 'openai', agentDeviceId: quotaHost }],
+};
+function quotaPool(deviceId: string) {
+  const accounts = (deviceId === quotaHost ? [30] : [20, 60]).map((used, index) => ({
+    id: index ? 'second' : 'default', directory: '/fixture/subscription', status: 'ready',
+    identity: `account-${deviceId}-${index + 1}@example.com`, plan: 'Plus',
+    accountKey: `openai:${deviceId}:${index}`, paused: false, limit: 4, weight: 1, running: 0,
+    usage: accountUsage('openai', [10, used, 0]),
+  }));
+  return { providerId: 'openai', kind: 'openai', configured: true, strategy: 'expiring', accounts };
+}
+function ProviderRoutingFixture() {
+  const [routing, setRouting] = useState(true);
+  return <ProvidersSection routing={routing} onRoutingChange={setRouting} />;
+}
+
 const subscriptionControl = { connected: false, commands: [] as { action?: string; providerId: string; loginKey?: string }[], cancel: (): void => {}, pending: false, finish: (_ok: boolean): void => {} };
 const unusedReceived = [{
   shareId: 'fixture-received', memberId: 'fixture-member', providerId: 'anthropic',
@@ -69,7 +88,21 @@ mountPage({
   route: '/settings?tab=providers&connect=openai',
   host: ctx => {
     const fixture = (window as unknown as { providerSourcesFixture: { devices: unknown[]; catalogs: Map<string, unknown> } }).providerSourcesFixture;
-    if (ctx.case !== 'single-computer') {
+    if (ctx.case === 'remote-source-quota') {
+      const remoteGroup = {
+        strategy: 'expiring', autoSwitch: true,
+        members: [
+          { kind: 'local', label: '演示电脑 A', providerName: 'OpenAI' },
+          { kind: 'device', agentDeviceId: quotaMember, providerId: 'openai', label: '演示电脑 B', providerName: 'OpenAI' },
+        ],
+      };
+      fixture.devices.push(
+        { deviceId: quotaHost, name: '演示电脑 A', platform: 'darwin', online: true },
+        { deviceId: quotaMember, name: '演示电脑 B', platform: 'darwin', online: true },
+      );
+      fixture.catalogs.set(quotaHost, { providers: [{ ...provider('openai', '演示订阅组'), customName: true, group: remoteGroup }] });
+      fixture.catalogs.set(quotaMember, { providers: [{ ...provider('openai'), subscriptionAccountKeys: ['account-a', 'account-b'] }] });
+    } else if (ctx.case !== 'single-computer') {
       const remote = [provider('openai'), provider('anthropic')];
       fixture.devices.push({ deviceId: 'mbp', name: 'MBP-M5', platform: 'darwin' }, { deviceId: 'mini', name: 'Chris的Mac mini', platform: 'darwin' });
       for (const id of ['mbp', 'mini']) fixture.catalogs.set(id, { providers: remote, loading: false, error: null });
@@ -77,16 +110,14 @@ mountPage({
     if (ctx.case.startsWith('local-management')) snapshot.providers[0] = { ...snapshot.providers[0], connected: false, subscriptionAccountPool: 'openai', runLocation: 'mbp' } as typeof snapshot.providers[0];
     if (ctx.case === 'empty-pool') Object.assign(snapshot.providers[0], { connected: false, removed: false, subscriptionAccountPool: 'openai' });
     if (ctx.case === 'borrowing') snapshot.providers[0] = { ...snapshot.providers[0], connected: false };
-    // Anthropic was never signed in here (no removed flag): it must still be listed, borrowed from another computer.
     if (ctx.case === 'never-signed-in') snapshot.providers[1] = { ...snapshot.providers[1], connected: false };
-    // provider-own-computers 页：OpenAI 在 own-provider / own-remote-off 场景打开了「允许被远程调用」。
     if (ctx.page === 'provider-own-computers') {
       snapshot.providers[0] = { ...snapshot.providers[0], remoteInvocationEnabled: ctx.case === 'own-provider' || ctx.case === 'own-remote-off' };
     }
-    // provider-own-computers 页：并进 OpenAI 账号池、仍有分享的旧连接，开关跟随账号池且不可在这里改。
     if (ctx.case === 'merged-shared') {
       snapshot.providers.push({
-        ...provider('openai', 'OpenAI · old connection'), id: 'openai-old', remoteInvocationEnabled: true,
+        ...provider('openai', 'OpenAI · old connection'), id: 'openai-old',
+        remoteInvocationEnabled: snapshot.providers[0].remoteInvocationEnabled,
         subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai',
       } as typeof snapshot.providers[0]);
       snapshot.providerOrder.push('openai-old');
@@ -151,6 +182,13 @@ mountPage({
         await new Promise<void>(resolve => { keySaveControl.release = () => { keySaveControl.pending = false; resolve(); }; });
       },
       maker: {
+        ...(ctx.case === 'remote-source-quota' ? {
+          auxiliaryModelHealthGet: async () => ({ status: 'ok' }),
+          auxiliaryModelSettingsGet: async () => ({ models: [], defaults: { models: [] }, isCustomized: false, customizedKeys: [] }),
+          subagentModelSettingsGet: async () => ({
+            ...SUBAGENT_MODEL_SETTINGS_DEFAULTS, defaults: SUBAGENT_MODEL_SETTINGS_DEFAULTS, isCustomized: false, customizedKeys: [],
+          }),
+        } : {}),
         listProviders: async () => snapshot,
         scanLocalCli: async () => ({ detections: [] }),
         requestProviderModelsAutoRefresh: async () => ({ ok: true }),
@@ -163,17 +201,40 @@ mountPage({
         onLocalModelStatus: subscription('localModelStatus'),
         onProviderOAuthProgress: subscription('providerOAuthProgress'),
       },
-      deviceLink: { getState: async () => ({ remoteControlEnabled: ctx.case !== 'own-remote-off' }) },
+      deviceLink: {
+        getState: async () => ({ remoteControlEnabled: ctx.case !== 'own-remote-off' }),
+        ...(ctx.case === 'remote-source-quota' ? {
+          invoke: async (deviceId: string, channel: string) => channel === SUBSCRIPTION_ACCOUNTS_CHANNEL ? quotaPool(deviceId) : null,
+          listDevices: async () => ({ devices: fixture.devices }),
+        } : {}),
+      },
+      ...(ctx.case === 'remote-source-quota' ? {
+        modelGroups: {
+          get: async () => ({ routes: [], sourceRoutes: [quotaRoute] }),
+          decisions: async () => [],
+          set: forbid('modelGroups.set'),
+        },
+      } : {}),
       providerShare: {
         command: async () => ({ ready: true, providerIds: ctx.case === 'merged-shared' ? ['openai-old'] : [] }),
         onOwnedChanged: subscription('ownedChanged'),
       },
       providerGroup: {
-        command: async (command: { action: string }) => command.action === 'list' ? {}
-          : { ready: true, providerIds: [] },
+        command: async (command: { action: string; providerId?: string; request?: { action: string; command?: { action: string } } }) => {
+          if (command.action === 'list') return {};
+          if (ctx.case !== 'remote-source-quota') return { ready: true, providerIds: [] };
+          if (command.action === 'remote-view') return { members: [] };
+          if (command.action === 'get' || (command.action === 'remote-manage'
+            && command.request?.action === 'manage-group' && command.request.command?.action === 'get')) {
+            return { providerId: command.providerId ?? 'openai', config: null, members: [] };
+          }
+          if (command.action === 'remote-manage' && command.request?.action === 'manage-share'
+            && command.request.command?.action === 'shared-provider-ids') return { ready: true, providerIds: [] };
+          return forbid(`providerGroup.command:${command.action}:${command.request?.command?.action ?? ''}`)();
+        },
         onChanged: subscription('groupChanged'),
       },
     };
   },
-  render: () => <div className="h-screen p-5"><ProvidersSection /><ToastContainer /></div>,
+  render: ctx => <div className="h-screen p-5">{ctx.case === 'remote-source-quota' ? <ProviderRoutingFixture /> : <ProvidersSection />}<ToastContainer /></div>,
 });

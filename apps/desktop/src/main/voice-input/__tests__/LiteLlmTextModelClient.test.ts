@@ -117,6 +117,50 @@ describe('LiteLlmTextModelClient', () => {
     });
   });
 
+  it('finishes at a split [DONE] without waiting for EOF or cancellation', async () => {
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const onUsage = vi.fn();
+    const stream = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        for (const chunk of [
+          chatCompletionSseChunk('{"text":"完成"}'),
+          'data: {"model":"served",\r',
+          '\ndata: "usage":{"prompt_tokens":12,"completion_tokens":2}}\r\n\r\ndata: [DO',
+          'NE]\r\n\r\ndata: {"error":{"message":"after done"}}\n\n',
+        ]) controller.enqueue(encoder.encode(chunk));
+      },
+      cancel,
+    });
+    undiciFetchMock.mockResolvedValueOnce(new Response(stream));
+    const client = new LiteLlmTextModelClient({
+      proxyApiKey: 'proxy-key',
+      baseUrl: 'https://llm-proxy.example.com',
+      onUsage,
+    });
+    const request = client.requestJson({ model: 'm', schemaName: 's', system: 'sys', user: {} });
+    await expect(Promise.race([request, new Promise(resolve => setImmediate(() => resolve('pending')))]))
+      .resolves.toEqual({ text: '完成' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(stream.locked).toBe(false);
+    expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({
+      servedModel: 'served', promptTokens: 12, completionTokens: 2,
+    }));
+    expect(accounting.record).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['', '\n\ndata: [DONE]\n\n'])('propagates a stream error before EOF or [DONE] (%j)', async (end) => {
+    undiciFetchMock.mockResolvedValueOnce(new Response(
+      chatCompletionSseChunk('{"text":"partial"}') + 'data: {"error":{"message":"stream failed"}}' + end,
+    ));
+    const client = new LiteLlmTextModelClient({
+      proxyApiKey: 'proxy-key',
+      baseUrl: 'https://llm-proxy.example.com',
+    });
+    await expect(client.requestJson({ model: 'm', schemaName: 's', system: 'sys', user: {} }))
+      .rejects.toThrow('stream failed');
+  });
+
   it('parses CRLF-delimited SSE frames from LiteLLM gateways', async () => {
     undiciFetchMock.mockImplementation(async () => makeChatCompletionSseResponse([
       { choices: [{ delta: { content: '{"text":"CRLF' } }] },
@@ -163,8 +207,6 @@ describe('LiteLlmTextModelClient', () => {
   });
 
   it('accepts a long refinement whose SSE framing exceeds the output limit', async () => {
-    // Real gateways send one or two characters per event wrapped in ~180 chars
-    // of JSON; a 1,000-character refinement streams over 100,000 bytes.
     const refined = '长'.repeat(1_000);
     const deltas = ['{"text":"', ...refined, '"}'];
     undiciFetchMock.mockImplementation(async () => makeChatCompletionSseResponse(deltas.map((content) => ({
@@ -298,13 +340,10 @@ describe('LiteLlmTextModelClient', () => {
     expect(undiciFetchMock.mock.calls[1]?.[1]).toMatchObject({
       headers: expect.objectContaining({ Authorization: 'Bearer fresh-token' }),
     });
-    // Managed voice tokens are not Cindy AI keys.
     expect(reportKeyRejectedMock).not.toHaveBeenCalled();
   });
 
   it('keeps the first target URL when the auth retry resolves a newer session', async () => {
-    // An ASR reconnect replaced the managed session between the two attempts;
-    // the retry must still go to the session the request was counted against.
     const requestTargetProvider = vi.fn(async (options?: { forceRefresh?: boolean }) => ({
       url: `https://voice.example.com/api/voice/sessions/${options?.forceRefresh ? 'session-2' : 'session-1'}/refine`,
       authorization: options?.forceRefresh ? 'Bearer fresh-token' : 'Bearer stale-token',
@@ -372,8 +411,6 @@ describe('LiteLlmTextModelClient', () => {
     expect(snapshots).toEqual(['长', '长文本', '长文本完成']);
   });
 
-  // #10105: existing coverage only sends useful deltas. Heartbeats must not
-  // keep requestJson pending indefinitely. Unit tier; real client, fake stream/time.
   it('times out a managed stream that only sends heartbeats and empty deltas', async () => {
     vi.useFakeTimers();
     const encoder = new TextEncoder();

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
 import {
   Platform,
   StyleSheet,
   View,
+  type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
@@ -22,23 +23,22 @@ import { useComposerDockKeyboardHeight } from "@/session/useComposerDockKeyboard
 function useZeroKeyboardHeight() {
   return useSharedValue(0);
 }
-// Android already resizes its window for the IME.
 const useSystemHeight =
   Platform.OS === "ios" ? useComposerDockKeyboardHeight : useZeroKeyboardHeight;
 
-/** Move the key deck as a single surface, including its toolbar. In portrait
- * the shrinking margin gives the live desktop back exactly the space revealed. */
 export function useRemoteKeyboardMotion({
   active,
   overlay,
   height,
   dismiss,
   systemDock,
+  onSlide,
 }: {
   active: boolean;
   overlay: boolean;
   height: number;
   dismiss: () => void;
+  onSlide: (fraction: number, settle: boolean) => void;
   systemDock: "none" | "overlay" | "spacer";
 }) {
   const reduceMotion = useReduceMotionEnabled();
@@ -57,11 +57,13 @@ export function useRemoteKeyboardMotion({
         .failOffsetX([-24, 24])
         .onUpdate((e) => {
           offset.value = Math.max(0, Math.min(height, e.translationY));
+          if (overlay && height > 0) runOnJS(onSlide)(offset.value / height, false);
         })
         .onEnd((e) => {
           const close =
             e.translationY > 48 &&
             (e.translationY > height / 3 || e.velocityY > 400);
+          if (overlay) runOnJS(onSlide)(close ? 1 : 0, true);
           offset.value = withTiming(
             close ? height : 0,
             { duration, easing: Easing.bezier(...motionEasing.move) },
@@ -72,13 +74,14 @@ export function useRemoteKeyboardMotion({
         })
         .onFinalize((_, success) => {
           if (!success) {
+            if (overlay) runOnJS(onSlide)(0, true);
             offset.value = withTiming(0, {
               duration,
               easing: Easing.bezier(...motionEasing.move),
             });
           }
         }),
-    [active, height, offset, dismiss, duration],
+    [active, height, offset, dismiss, duration, overlay, onSlide],
   );
   const panelStyle = useAnimatedStyle(() => ({
     transform: [
@@ -98,17 +101,40 @@ export function useRemoteKeyboardMotion({
 
 export function RemoteKeyboardLayout({
   spacerStyle,
-  phoneKeyboard,
-  deckGesture,
-  onDismiss,
   style,
   children,
 }: {
   spacerStyle: ReturnType<typeof useRemoteKeyboardMotion>["spacerStyle"];
+  style: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  return (
+    <View testID="remoteDesktop.layout" style={style}>
+      <View style={styles.fill}>{children}</View>
+      <Animated.View
+        testID="remoteDesktop.keyboardSpacer"
+        pointerEvents="none"
+        style={spacerStyle}
+      />
+    </View>
+  );
+}
+
+export function RemoteKeyboardPanel({
+  phoneKeyboard,
+  deckGesture,
+  onDismiss,
+  onLayout,
+  surfaceHeight,
+  style,
+  children,
+}: {
+  onLayout(event: LayoutChangeEvent): void;
   phoneKeyboard: boolean;
   deckGesture: ReturnType<typeof Gesture.Pan>;
   onDismiss(): void;
-  style: StyleProp<ViewStyle>;
+  surfaceHeight: number;
+  style: ComponentProps<typeof Animated.View>["style"];
   children: ReactNode;
 }) {
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
@@ -116,18 +142,15 @@ export function RemoteKeyboardLayout({
   const trackScroll = useAnimatedScrollHandler((event) => {
     scrollY.value = event.contentOffset.y;
   });
-  // UIKit needs a scrollable surface for interactive dismissal. Cancel its
-  // rubber-band translation so the desktop stays under the moving keyboard.
   const anchored = useAnimatedStyle(() => ({
     transform: [{ translateY: phoneKeyboard ? scrollY.value : 0 }],
   }));
   return (
-    <View testID="remoteDesktop.layout" style={style}>
-      <GestureDetector gesture={deckGesture}>
+    <GestureDetector gesture={deckGesture}>
+      <Animated.View testID="remoteDesktop.keyboardPanel" style={style} onLayout={onLayout}>
         <Animated.ScrollView
           testID="remoteDesktop.keyboardGesture"
-          style={styles.fill}
-          contentContainerStyle={styles.fill}
+          style={[styles.panel, { height: surfaceHeight }]}
           scrollEnabled={Platform.OS === "ios" && phoneKeyboard}
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
           keyboardShouldPersistTaps="always"
@@ -153,18 +176,16 @@ export function RemoteKeyboardLayout({
               onDismiss();
           }}
         >
-          <Animated.View style={[styles.fill, anchored]}>
+          <Animated.View style={anchored}>
             {children}
           </Animated.View>
         </Animated.ScrollView>
-      </GestureDetector>
-      <Animated.View
-        testID="remoteDesktop.keyboardSpacer"
-        pointerEvents="none"
-        style={spacerStyle}
-      />
-    </View>
+      </Animated.View>
+    </GestureDetector>
   );
 }
 
-const styles = StyleSheet.create({ fill: { flex: 1 } });
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  panel: { flexGrow: 0, flexShrink: 0 },
+});

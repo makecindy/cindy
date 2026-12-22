@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// 规则索引：按改动的文件找出要读的规则。
-//
-// 正本是各规则文档开头引用块里的两行（docs/dev-rules/development-workflow.md §4）：
-//   > **读取时机**：什么情况下要读这份规则
-//   > **适用路径**：`apps/x/**`、`packages/y/src/z.ts`      ← 仓库相对路径通配
-//   > **适用路径**：按主题                                  ← 无法按路径判定的规则
-// 本脚本只读这两行：生成 docs/dev-rules/rule-index.md（不运行任何东西也能查），
-// 并回答「这些文件要读哪些规则」。不依赖 node_modules，新 worktree 里可直接运行。
-//
-//   node scripts/rule-index.mjs write            生成索引（pnpm rules:index）
-//   node scripts/rule-index.mjs check            索引是否最新、声明是否有效
-//   node scripts/rule-index.mjs for <路径…>      这些路径要读哪些规则（pnpm rules:for）
-//   node scripts/rule-index.mjs changed          本分支改动要读哪些规则（pnpm rules:changed）
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -22,12 +9,10 @@ export const RULE_INDEX_PATH = "docs/dev-rules/rule-index.md";
 export const TOPIC_MARK = "按主题";
 const FIELD_WHEN = "读取时机";
 const FIELD_PATHS = "适用路径";
-/** 声明必须出现在文档开头，避免把正文里的引用块误读成声明。 */
 const HEADER_LINES = 60;
 
 const toPosix = (value) => String(value).replace(/\\/g, "/").replace(/^\.\//, "");
 
-/** 读出文档开头引用块里的 `> **字段**：值`；值可以折行，直到下一个字段或引用块结束。 */
 export function parseRuleHeader(text) {
 	const fields = new Map();
 	let current = null;
@@ -43,7 +28,6 @@ export function parseRuleHeader(text) {
 			if (!fields.has(current)) fields.set(current, field[2].trim());
 			else current = null;
 		} else if (current === FIELD_PATHS && !/[、，,]$/.test(fields.get(current))) {
-			// 路径列表只在上一行以分隔符结尾时折行；其后的说明文字不属于声明。
 			current = null;
 		} else if (current) {
 			fields.set(current, `${fields.get(current)} ${body.trim()}`.trim());
@@ -57,7 +41,6 @@ export function parseRuleHeader(text) {
 	return { title, when, declared: true, topic: rawPaths.startsWith(TOPIC_MARK), globs };
 }
 
-/** `**` 跨目录，`*` 与 `?` 不跨目录，`{a,b}` 多选一；其余按字面匹配。 */
 export function globToRegExp(glob) {
 	let out = "";
 	const source = toPosix(glob);
@@ -93,7 +76,6 @@ function walkMarkdown(root, relativeDir, out) {
 	}
 }
 
-/** 所有带「读取时机」或「适用路径」的规则文档，按路径排序。 */
 export function loadRules(root) {
 	const files = [];
 	walkMarkdown(root, "docs", files);
@@ -107,12 +89,10 @@ export function loadRules(root) {
 	return rules;
 }
 
-/** 声明本身的问题；`trackedFiles` 给出时还检查每条路径至少匹配一个现存文件。 */
 export function ruleProblems(rules, trackedFiles) {
 	const problems = [];
 	for (const rule of rules) {
 		if (!rule.when) problems.push(`${rule.file}: 缺少「${FIELD_WHEN}」`);
-		// 读取时机会原样进入索引；相对链接换了目录就失效，说明文字另起一个引用块。
 		if (/\]\(/.test(rule.when)) problems.push(`${rule.file}: 「${FIELD_WHEN}」里不要放链接（会原样进入索引）`);
 		if (!rule.declared) {
 			problems.push(`${rule.file}: 有「${FIELD_WHEN}」但缺少「${FIELD_PATHS}」（写路径通配，或写「${TOPIC_MARK}」）`);
@@ -134,7 +114,6 @@ export function ruleProblems(rules, trackedFiles) {
 	return problems;
 }
 
-/** 每份命中的规则及其命中的文件；按主题的规则不参与。 */
 export function rulesForFiles(rules, files) {
 	const normalized = files.map(toPosix);
 	const hits = [];
@@ -146,7 +125,6 @@ export function rulesForFiles(rules, files) {
 	return hits;
 }
 
-// 先转义反斜杠再转义竖线，否则原文里的「\|」会被读成一个转义过的竖线。
 const cell = (value) => value.replace(/\s+/g, " ").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").trim();
 function ruleLink(rule) {
 	const target = toPosix(path.posix.relative(path.posix.dirname(RULE_INDEX_PATH), rule.file));
@@ -202,7 +180,6 @@ function formatHits(rules, files) {
 
 function main(argv) {
 	const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-	// stderr 丢弃：探测基准分支时不存在的 ref 会让 git 报错，那不是给使用者看的。
 	const git = (args) =>
 		execFileSync("git", args, {
 			cwd: root,
@@ -218,7 +195,6 @@ function main(argv) {
 		return 0;
 	}
 	if (command === "check") {
-		// 含未跟踪的新文件，不含已删除但尚未提交的文件。
 		const tracked = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
 			.split("\0")
 			.filter((file) => file && fs.existsSync(path.join(root, file)))
@@ -242,7 +218,6 @@ function main(argv) {
 		return 0;
 	}
 	if (command === "changed") {
-		// 与 pnpm test:unit:related 同一口径：已提交、已暂存、未暂存和未跟踪的改动。
 		return import("./test-related.mjs").then(({ collectChangedFiles }) => {
 			const changed = collectChangedFiles(git);
 			if (changed.error) {

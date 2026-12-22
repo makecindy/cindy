@@ -1,11 +1,3 @@
-/**
- * Dictation for the question card's free-text answer.
- *
- * Reuses the same microphone session, start guards, and main-process voice
- * controller as the composer. The composer hook inserts into a TipTap editor;
- * this one inserts into the answer string, because the card's field is a
- * textarea and the composer is unmounted while the card is showing.
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FailedVoiceAudioAccumulator,
@@ -35,13 +27,16 @@ import {
 } from '@/voice-input/refinementContext';
 import { resolveVoiceInputStartGuards } from '@/voice-input/startGuards';
 import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
+import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from '@/voice-input/pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from '@/voice-input/failedAudioReplay';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
 import {
+  createStartCueEchoTracker,
   createStartCueGate,
   playVoiceInputEndCue,
   playVoiceInputStartCue,
   prepareVoiceInputCues,
+  type StartCueEchoTracker,
   type StartCueGate,
 } from '@/voice-input/startCue';
 import {
@@ -69,11 +64,26 @@ export type UseAskUserDictationOptions = {
 };
 
 type Anchor = { text: string; range: TextRange };
-type SubmittedSpan = { range: TextRange; text: string; historyId: string | null };
+type SubmittedSpan = {
+  range: TextRange;
+  text: string;
+  rawText: string;
+  beforeSpanText: string;
+  historyId: string | null;
+};
+
+type AskUserUndoState = {
+  stage: 'refined' | 'raw';
+  range: TextRange;
+  beforeSpanText: string;
+  rawText: string;
+  refinedText: string;
+  historyId: string | null;
+};
 
 function supportsSystemAudioMute(): boolean {
   const platform = window.electronAPI?.platform;
-  return platform === 'darwin' || platform === 'win32';
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux';
 }
 
 export function useAskUserDictation(
@@ -86,8 +96,10 @@ export function useAskUserDictation(
   liveText: string | null;
   lastError: string | null;
   canRetryRecognition: boolean;
-  /** The voiceprint filter just muted someone else's speech in this run. */
   speakerFiltered: boolean;
+  canUndoRefinement: boolean;
+  undoRefinement: () => boolean;
+  handleUndoKeyDown: (event: KeyboardEvent) => boolean;
   samplesRef: RecordingSamplesRef;
   start: () => boolean;
   retryRecognition: () => boolean;
@@ -110,10 +122,14 @@ export function useAskUserDictation(
   const optionsRef = useRef(options);
   const attemptRef = useRef(0);
   const runIdRef = useRef<string | null>(null);
+  const pendingStartRunRef = useRef<PendingVoiceInputRun | null>(null);
   const engineRef = useRef<WebMicAudioEngine | null>(null);
   const startCueGateRef = useRef<StartCueGate | null>(null);
+  const startCueEchoTrackerRef = useRef<StartCueEchoTracker>(createStartCueEchoTracker());
   const anchorRef = useRef<Anchor | null>(null);
   const submittedRef = useRef<SubmittedSpan | null>(null);
+  const undoStateRef = useRef<AskUserUndoState | null>(null);
+  const [canUndoRefinement, setCanUndoRefinement] = useState(false);
   const stopInFlightRef = useRef<Promise<boolean> | null>(null);
   const completionRef = useRef<{ promise: Promise<boolean>; resolve: (ok: boolean) => void } | null>(null);
   const draftTextRef = useRef<string | null>(null);
@@ -214,8 +230,6 @@ export function useAskUserDictation(
   }, []);
 
   const restoreMute = useCallback(async () => {
-    // The mute IPC is fire-and-forget at start. Waiting for it here keeps a
-    // fast failure from skipping the restore and leaving the system muted.
     const pendingMute = pendingMuteRef.current;
     if (pendingMute) await pendingMute;
     if (!mutedRef.current || !supportsSystemAudioMute()) return;
@@ -228,8 +242,8 @@ export function useAskUserDictation(
   }, []);
 
   const stopEngine = useCallback(async () => {
-    // The attempt is ending: nothing is left for the start cue to wait for.
     startCueGateRef.current?.abandon();
+    startCueEchoTrackerRef.current.reset();
     const engine = engineRef.current;
     if (!engine) return;
     try {
@@ -237,8 +251,6 @@ export function useAskUserDictation(
     } catch (error) {
       log.warn('drain microphone failed', error instanceof Error ? error.message : String(error));
     } finally {
-      // Retain ownership while draining the final PCM, then revoke it before
-      // stop waits on getUserMedia so a late capture cannot reopen this take.
       if (engineRef.current === engine) engineRef.current = null;
       await engine.stop().catch((error) => {
         log.warn('stop microphone failed', error instanceof Error ? error.message : String(error));
@@ -254,6 +266,8 @@ export function useAskUserDictation(
   const fail = useCallback(async (message: string, flags?: { captureFailed?: boolean; permissionDenied?: boolean }) => {
     attemptRef.current += 1;
     const runId = runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     anchorRef.current = null;
     setLiveText(null);
@@ -264,8 +278,8 @@ export function useAskUserDictation(
     await restoreMute();
     try {
       if (runId) await window.electronAPI.voiceInput.cancel({ runId });
+      else if (pendingRun) await pendingRun.cancel();
     } catch {
-      /* The run may never have started. */
     }
   }, [reportError, restoreMute, retainFailedAudioIfEligible, setVoiceState, stopEngine]);
 
@@ -298,12 +312,31 @@ export function useAskUserDictation(
       if (event.type === 'submitted') {
         const anchor = anchorRef.current;
         if (!anchor) return;
+        const beforeSpanText = anchor.text.slice(anchor.range.start, anchor.range.end);
+        const rawText = event.segment.basedOnText ?? event.text;
         const next = spliceText(anchor.text, anchor.range, event.text);
+        const historyId = recordVoiceInputHistory(event.text);
         submittedRef.current = {
           range: next.range,
           text: event.text,
-          historyId: recordVoiceInputHistory(event.text),
+          rawText,
+          beforeSpanText,
+          historyId,
         };
+        if (rawText !== event.text) {
+          undoStateRef.current = {
+            stage: 'refined',
+            range: next.range,
+            beforeSpanText,
+            rawText,
+            refinedText: event.text,
+            historyId,
+          };
+          setCanUndoRefinement(true);
+        } else {
+          undoStateRef.current = null;
+          setCanUndoRefinement(false);
+        }
         anchorRef.current = { text: next.value, range: next.range };
         targetRef.current.setText(next.value);
         setLiveText(next.value);
@@ -311,17 +344,10 @@ export function useAskUserDictation(
         clearRetainedAudio();
         return;
       }
-      if (event.type === 'refinement-preview') {
-        const submitted = submittedRef.current;
-        if (!submitted) return;
-        const preview = spliceText(targetRef.current.getText(), submitted.range, event.text);
-        setLiveText(preview.value);
-        return;
-      }
       if (event.type === 'refined') {
         const submitted = submittedRef.current;
         if (!submitted) return;
-        const basedOn = event.segment.basedOnText ?? submitted.text;
+        const basedOn = event.segment.basedOnText ?? submitted.rawText ?? submitted.text;
         const next = replaceUneditedSpan(
           targetRef.current.getText(),
           submitted.range,
@@ -331,6 +357,17 @@ export function useAskUserDictation(
         setLiveText(null);
         if (!next) return;
         submittedRef.current = { ...submitted, range: next.range, text: event.text };
+        if (basedOn !== event.text) {
+          undoStateRef.current = {
+            stage: 'refined',
+            range: next.range,
+            beforeSpanText: submitted.beforeSpanText,
+            rawText: basedOn,
+            refinedText: event.text,
+            historyId: submitted.historyId,
+          };
+          setCanUndoRefinement(true);
+        }
         targetRef.current.setText(next.value);
         if (submitted.historyId) updateVoiceInputHistoryEntry(submitted.historyId, event.text);
         return;
@@ -342,9 +379,6 @@ export function useAskUserDictation(
           anchorRef.current = null;
           setLiveText(null);
           if (event.state === 'error') {
-            // The controller has given up before the closing `error` event
-            // arrives, so release the microphone now. Keep runIdRef so that
-            // error event still passes the ownership check below.
             void stopEngine();
             void restoreMute();
             return;
@@ -391,11 +425,14 @@ export function useAskUserDictation(
     const selection = targetRef.current.getSelection();
     anchorRef.current = { text: targetRef.current.getText(), range: selection };
     submittedRef.current = null;
+    undoStateRef.current = null;
+    setCanUndoRefinement(false);
     draftTextRef.current = null;
     let resolveCompletion!: (ok: boolean) => void;
     const completion = new Promise<boolean>((resolve) => { resolveCompletion = resolve; });
     completionRef.current = { promise: completion, resolve: resolveCompletion };
     runIdRef.current = null;
+    pendingStartRunRef.current = null;
     audioAccumulatorRef.current.clear();
     clearRetainedAudio();
     setLastError(null);
@@ -411,11 +448,10 @@ export function useAskUserDictation(
     void (async () => {
       try {
       const settings = getVoiceInputSettings();
-      // The start cue and system mute both touch the speakers; hold them until the
-      // microphone is open so capture does not queue behind that (see createStartCueGate).
       const cueGate = createStartCueGate();
       startCueGateRef.current = cueGate;
-      // Like the composer, retain opening words while readiness is checked.
+      const cueEchoTracker = createStartCueEchoTracker();
+      startCueEchoTrackerRef.current = cueEchoTracker;
       const capturePromise = startVoiceInputCaptureSession({
         label: 'ask-user',
         workletUrl: getVoiceInputWorkletUrl(),
@@ -429,6 +465,7 @@ export function useAskUserDictation(
           if (attemptRef.current === attempt && stateRef.current === 'listening') setCaptureReady(true);
         },
         onPcmCaptured: (pcm) => audioAccumulatorRef.current.append(pcm),
+        isInStartCueEchoWindow: () => cueEchoTracker.isInEchoWindow(),
         onSamples: (pcm) => samplesRef.current?.(pcm),
         appendAudioChunk: (chunk) => { api.appendAudio(chunk); },
         onInterrupted: (message) => { if (attemptRef.current === attempt) void fail(message, { captureFailed: true }); },
@@ -441,10 +478,11 @@ export function useAskUserDictation(
       const feedback: Promise<unknown> = cueGate.released.then((play) => {
         if (!play || !settings.playInteractionSound) return;
         if (attemptRef.current !== attempt || stateRef.current !== 'listening') return;
-        return playVoiceInputStartCue();
+        cueEchoTracker.markCueStarted();
+        return playVoiceInputStartCue().finally(() => {
+          cueEchoTracker.markCueEnded();
+        });
       });
-      // A capture that never becomes ready has nothing to wait for; do not
-      // leave system mute waiting for the cap.
       void capturePromise.then((capture) => { if (!capture.ok) cueGate.abandon(); });
       if (settings.muteSystemAudio && supportsSystemAudioMute()) {
         const muteRequest = feedback.catch(() => undefined).then(async () => {
@@ -484,9 +522,42 @@ export function useAskUserDictation(
         return;
       }
 
+      const anchor = anchorRef.current;
+      const text = anchor?.text ?? '';
+      const range = anchor?.range ?? { start: text.length, end: text.length };
+      const baseContext = buildBaseVoiceInputRefinementContext({ settings });
+      const startPromise: Promise<{ ok: true; runId: string } | { ok: false; error: string }> = Promise.resolve()
+        .then(() => api.start({
+          sourceLanguage: settings.language,
+          refinementEnabled: settings.refinementEnabled,
+          refinementCacheScope: VOICE_INPUT_REFINEMENT_CACHE_SCOPE,
+          refinementContext: settings.refinementEnabled
+            ? {
+                ...baseContext,
+                selectionBefore: takeContextTail(text.slice(0, range.start), MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
+                selectedText: takeContextHead(text.slice(range.start, range.end), MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
+                selectionAfter: takeContextHead(text.slice(range.end), MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
+              }
+            : undefined,
+        }))
+        .catch((error) => ({
+          ok: false as const,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      const pendingRun = trackPendingVoiceInputRun(startPromise, (runId) => api.cancel({ runId }));
+      pendingStartRunRef.current = pendingRun;
+      const cancelPendingRun = () => {
+        if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
+        return pendingRun.cancel();
+      };
+
       const capture = await capturePromise;
-      if (attemptRef.current !== attempt) return;
+      if (attemptRef.current !== attempt) {
+        void cancelPendingRun().catch(() => undefined);
+        return;
+      }
       if (!capture.ok) {
+        void cancelPendingRun().catch(() => undefined);
         if (capture.cancelled) {
           setVoiceState('idle');
           anchorRef.current = null;
@@ -506,36 +577,18 @@ export function useAskUserDictation(
         return;
       }
 
-      const anchor = anchorRef.current;
-      const text = anchor?.text ?? '';
-      const range = anchor?.range ?? { start: text.length, end: text.length };
-      const baseContext = buildBaseVoiceInputRefinementContext({ settings });
-      let started: { ok: true; runId: string } | { ok: false; error: string };
-      try {
-        started = await api.start({
-          sourceLanguage: settings.language,
-          refinementEnabled: settings.refinementEnabled,
-          refinementCacheScope: VOICE_INPUT_REFINEMENT_CACHE_SCOPE,
-          refinementContext: settings.refinementEnabled
-            ? {
-                ...baseContext,
-                selectionBefore: takeContextTail(text.slice(0, range.start), MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
-                selectedText: takeContextHead(text.slice(range.start, range.end), MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
-                selectionAfter: takeContextHead(text.slice(range.end), MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
-              }
-            : undefined,
-        });
-      } catch (error) {
-        started = { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }
+      const started = await startPromise;
       if (attemptRef.current !== attempt) {
-        if (started.ok) void api.cancel({ runId: started.runId });
+        void cancelPendingRun().catch(() => undefined);
         return;
       }
       if (!started.ok) {
+        if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
         await fail(formatError(started.error));
         return;
       }
+      pendingRun.claim();
+      if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
       runIdRef.current = started.runId;
       capture.drainPendingChunks();
       } catch (error) {
@@ -642,16 +695,11 @@ export function useAskUserDictation(
     const stopping = (async () => {
       try {
         const completion = completionRef.current;
-        // Capture may already be live while the service is connecting. Stop it
-        // before awaiting startup so post-press speech is not included.
         await stopEngine();
-        // Cancellation/unmount settles completion even if startup IPC has not
-        // returned. Release the submitter now; startup still cancels a late run.
         await (completion ? Promise.race([startReadyRef.current, completion.promise]) : startReadyRef.current);
         if (attemptRef.current !== attempt) return false;
         const settings = getVoiceInputSettings();
         if (settings.playInteractionSound) playVoiceInputEndCue();
-        // Also release an engine whose startup finished after the first stop.
         await stopEngine();
         if (runIdRef.current) {
           if (stateRef.current === 'listening') setVoiceState('submitting');
@@ -662,8 +710,6 @@ export function useAskUserDictation(
             return false;
           }
         }
-        // IPC acknowledgement and final transcript events are separate. Only
-        // the terminal event proves that setText has received the final text.
         return completion ? await completion.promise : false;
       } catch (error) {
         if (attemptRef.current === attempt) await fail(formatError(error instanceof Error ? error.message : String(error)));
@@ -685,6 +731,8 @@ export function useAskUserDictation(
   const cancel = useCallback(async () => {
     const attempt = ++attemptRef.current;
     const runId = runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     anchorRef.current = null;
     draftTextRef.current = null;
@@ -692,16 +740,14 @@ export function useAskUserDictation(
     clearRetainedAudio();
     completionRef.current?.resolve(false);
     setLiveText(null);
-    // Retain committed text, discard only the unsubmitted live preview.
     setVoiceState('submitting');
     try {
       await stopEngine();
     } finally {
       await restoreMute();
       if (runId) await window.electronAPI.voiceInput.cancel({ runId }).catch(() => undefined);
+      else if (pendingRun) await pendingRun.cancel().catch(() => undefined);
       if (attemptRef.current === attempt) {
-        // Only the stopping promise releases its lock: main's old stop cleanup
-        // must finish before another recording can become active.
         setVoiceState('idle');
         targetRef.current.focus();
       }
@@ -716,11 +762,63 @@ export function useAskUserDictation(
     clearRetainedAudio();
     completionRef.current?.resolve(false);
     const runId = runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     void stopEngine();
     void restoreMute();
     if (runId) void window.electronAPI?.voiceInput?.cancel?.({ runId });
+    else if (pendingRun) void pendingRun.cancel().catch(() => undefined);
   }, [clearRetainedAudio, restoreMute, stopEngine]);
+
+  const undoRefinement = useCallback((): boolean => {
+    const current = undoStateRef.current;
+    if (!current || current.stage !== 'refined') return false;
+    const replaced = replaceUneditedSpan(
+      targetRef.current.getText(),
+      current.range,
+      [current.refinedText],
+      current.rawText,
+    );
+    if (!replaced) {
+      undoStateRef.current = null;
+      setCanUndoRefinement(false);
+      return false;
+    }
+    undoStateRef.current = { ...current, stage: 'raw', range: replaced.range };
+    if (submittedRef.current) {
+      submittedRef.current = { ...submittedRef.current, range: replaced.range, text: current.rawText };
+    }
+    targetRef.current.setText(replaced.value);
+    if (current.historyId) updateVoiceInputHistoryEntry(current.historyId, current.rawText);
+    setCanUndoRefinement(false);
+    return true;
+  }, []);
+
+  const handleUndoKeyDown = useCallback((event: KeyboardEvent): boolean => {
+    if (
+      event.isComposing
+      || event.altKey
+      || event.shiftKey
+      || !(event.metaKey || event.ctrlKey)
+      || event.key.toLowerCase() !== 'z'
+    ) {
+      return false;
+    }
+    const current = undoStateRef.current;
+    if (!current) return false;
+    if (current.stage === 'refined') return undoRefinement();
+    const replaced = replaceUneditedSpan(
+      targetRef.current.getText(),
+      current.range,
+      [current.rawText],
+      current.beforeSpanText,
+    );
+    undoStateRef.current = null;
+    if (!replaced) return false;
+    targetRef.current.setText(replaced.value);
+    return true;
+  }, [undoRefinement]);
 
   return {
     state,
@@ -730,6 +828,9 @@ export function useAskUserDictation(
     lastError,
     canRetryRecognition,
     speakerFiltered,
+    canUndoRefinement,
+    undoRefinement,
+    handleUndoKeyDown,
     samplesRef,
     start,
     retryRecognition,

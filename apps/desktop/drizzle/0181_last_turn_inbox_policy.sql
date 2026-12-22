@@ -1,0 +1,1 @@
+ALTER TABLE `sessions` ADD `last_turn_inbox_policy` text;

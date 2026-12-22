@@ -1,10 +1,3 @@
-/**
- * 真 Pi 二进制 + 假网关：受邀者(另一个账号)的托管会话里，系统提示只含会话目录内的说明文件
- * (受邀者的项目与个人说明)，不含会话目录之上的本机用户说明与本机全局说明；托管时 bridge 会
- * 按当前选项渲染整段系统提示，这里同时验证 cindy-guest-context 排在 bridge 之前。同账号托管
- * 会话仍按 Pi 原生规则向上读取。本机用户家目录里的 Agent Skills 也只对同账号会话可见。
- * 二进制缺失时整组 skip。
- */
 import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -77,7 +70,6 @@ describe.skipIf(!existsSync(PI_BINARY))('Pi device-hosted guest context files (r
     const globalHome = path.join(root, 'pi-global');
     for (const dir of [agentHome, workingDir, globalHome]) mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(hostUser, 'AGENTS.md'), 'HOST_ANCESTOR_CANARY');
-    // 本机用户的家目录就是会话目录的上级(与真实布局一致)，里面有自己的 Agent Skills。
     mkdirSync(path.join(hostUser, '.agents', 'skills', 'host-skill'), { recursive: true });
     writeFileSync(
       path.join(hostUser, '.agents', 'skills', 'host-skill', 'SKILL.md'),
@@ -113,7 +105,6 @@ describe.skipIf(!existsSync(PI_BINARY))('Pi device-hosted guest context files (r
       platform: process.platform,
       shell: process.platform === 'win32' ? 'powershell' : 'zsh',
       isGitRepo: false,
-      // 本用例不调用工具，隧道不会被访问。
       tunnelUrl: 'http://127.0.0.1:9/t/unused/',
       tunnelToken: 'unused',
       mcpServers: [],
@@ -152,8 +143,6 @@ describe.skipIf(!existsSync(PI_BINARY))('Pi device-hosted guest context files (r
         systems.push(JSON.stringify(JSON.parse(request!.body).system));
         toolLists.push((JSON.parse(request!.body).tools ?? []).map((tool: { name: string }) => tool.name));
       }
-      // 受邀者：模型只看到 Cindy 扩展注册的工具，Pi 自带而没被替换的(Windows 上默认开着的 powershell)不出现；
-      // 工具清单在轮次之间不变。
       if (guest) {
         expect(toolLists[0]).toEqual(expect.arrayContaining(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']));
         expect(toolLists[0]).not.toContain('powershell');
@@ -171,13 +160,11 @@ describe.skipIf(!existsSync(PI_BINARY))('Pi device-hosted guest context files (r
         expect(text).toContain('HOST_GLOBAL_CANARY');
         expect(text).toContain('HOST_SKILL_CANARY');
       }
-      // 受邀者的 Pi 会话文件只写在受邀者目录里，本机的会话目录里没有。
       const sessionFiles = (dir: string) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).map(String).filter((name) => name.endsWith('.jsonl')) : []);
       if (guest) {
         expect(sessionFiles(path.join(root, 'guest-homes', 'c1', 'pi-sessions')).length).toBeGreaterThan(0);
         expect(sessionFiles(path.join(agentHome, 'sessions'))).toEqual([]);
       }
-      // 系统提示在轮次之间保持稳定(缓存前缀)。
       expect(systems[1]).toEqual(systems[0]);
     } finally {
       await handle?.close();

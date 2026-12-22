@@ -1,30 +1,30 @@
-import { DeviceLinkError } from '@cindy/device-link';
+import { DeviceLinkError, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 
-/**
- * Returning to the foreground makes every mounted roster, card and home row refresh at once.
- * The per-peer InvokeScheduler allows 12 at a time for each computer, so several computers can
- * deliver hundreds of responses while the JS thread is also restoring the open task. These
- * refresh reads are spread out across all computers instead; anything else keeps its own path.
- */
 const LOW_PRIORITY_READ_CHANNELS: ReadonlySet<string> = new Set([
   'git-context:pr-refs:list',
   'git-context:pr-status',
   'git-context:mr-status',
   'maker:remote-resources:manifest',
   'maker:remote-resources:list',
+  'maker:schedule:list',
+  'maker:schedule:list-sidebar-index-runs',
   'sidebar-settings:get-project-order',
+  'sidebar-settings:get-project-auto-icon',
+  'sidebar-settings:get-project-icon-image',
 ]);
 
 export const LOW_PRIORITY_READ_MAX_ACTIVE = 4;
 const MAX_QUEUED = 256;
-/**
- * How long a read may wait for a slot. InvokeScheduler's own expiry only starts once a task
- * runs, so without this a backlog of slow reads would keep an expired refresh queued indefinitely.
- */
 export const LOW_PRIORITY_READ_MAX_WAIT_MS = 15_000;
 
-export function isLowPriorityRead(channel: string): boolean {
-  return LOW_PRIORITY_READ_CHANNELS.has(channel);
+export function isLowPriorityRead(channel: string, args?: readonly unknown[]): boolean {
+  if (LOW_PRIORITY_READ_CHANNELS.has(channel)) return true;
+  if (channel === REMOTE_DESKTOP_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    return (request as { op?: unknown }).op === 'screens';
+  }
+  return false;
 }
 
 interface QueuedRead {
@@ -36,13 +36,8 @@ interface QueuedRead {
 }
 
 export interface LowPriorityReadGate {
-  /**
-   * A `key` joins an identical read that has not been dispatched yet. Joining one already on the
-   * wire could hand back a snapshot taken before the change this caller is refreshing for, so an
-   * in-flight read is never shared. Pass null when the task has caller-specific cancellation.
-   * Joined callers receive the same result object, as useRemoteCompanionQuery's cards already do;
-   * consumers of these channels normalize or copy it rather than mutating it.
-   */
+  beginTaskRecovery(): void;
+  dispose(): void;
   run<T>(key: string | null, task: () => Promise<T>): Promise<T>;
 }
 
@@ -54,6 +49,9 @@ export function createLowPriorityReadGate(
   const queue: QueuedRead[] = [];
   const queuedByKey = new Map<string, QueuedRead>();
   let active = 0;
+  let disposed = false;
+  const closedError = () => new DeviceLinkError('NOT_CONNECTED', 'read owner changed');
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const expiredError = () => new DeviceLinkError('BACKPRESSURE', 'low-priority read waited too long for a slot');
   const leaveQueue = (read: QueuedRead) => {
@@ -68,17 +66,19 @@ export function createLowPriorityReadGate(
   };
 
   const drain = () => {
-    while (active < maxActive && queue.length > 0) {
+    while (active < (recoveryTimer === undefined ? maxActive : 1) && queue.length > 0) {
       const read = queue.shift()!;
       leaveQueue(read);
-      // The timer normally fires first; this covers a timer delayed by a busy JS thread.
       if (now() - read.enqueuedAt >= maxWaitMs) {
         for (const waiter of read.waiters) waiter.reject(expiredError());
         continue;
       }
       active += 1;
       void Promise.resolve()
-        .then(read.task)
+        .then(() => {
+          if (disposed) throw closedError();
+          return read.task();
+        })
         .then(
           (value) => { for (const waiter of read.waiters) waiter.resolve(value); },
           (error: unknown) => { for (const waiter of read.waiters) waiter.reject(error); },
@@ -91,7 +91,24 @@ export function createLowPriorityReadGate(
   };
 
   return {
+    dispose() {
+      disposed = true;
+      clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
+      for (const read of queue.splice(0)) {
+        leaveQueue(read);
+        for (const waiter of read.waiters) waiter.reject(closedError());
+      }
+    },
+    beginTaskRecovery() {
+      if (disposed || recoveryTimer !== undefined || maxActive <= 1) return;
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined;
+        drain();
+      }, 2_000);
+    },
     run<T>(key: string | null, task: () => Promise<T>): Promise<T> {
+      if (disposed) return Promise.reject(closedError());
       return new Promise<T>((resolve, reject) => {
         const waiter = { resolve: resolve as (value: unknown) => void, reject };
         const joined = key === null ? undefined : queuedByKey.get(key);

@@ -5,7 +5,6 @@ import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { PREVIEW_FIXTURE_PLUGIN } from '@/debug/pluginPreviewFixture';
 import { useTheme } from '@/theme';
 
-/** Development-only card-to-native-preview smoke test. No account or installed plugin. */
 export default function PluginPreviewRegression() {
   const { colors } = useTheme();
   if (!MOBILE_VISUAL_MOCK_ENABLED) return <Redirect href="/" />;

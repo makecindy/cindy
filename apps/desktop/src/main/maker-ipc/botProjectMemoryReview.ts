@@ -15,15 +15,9 @@ const HISTORICAL_BUNDLED_CHECK_SHA256 = new Set([
   '8e97ec8f8733954427efb43d81b9cd58d5940baa2d4f238737727a3903e6dd65',
   'dff1c6e5c4b697265735fb990b878cf6ef97b6810e9e4612ccf35a7da579f9d3',
   'ed9421bcbc8a12756db140f78f6aa0e15f4eb7941b4d35fbe9e7e6eb6ffa4ece',
+  'e076fcd88488a2c325a4c373285e6b9091c63ec0585116a4443de0b87d217de1',
 ]);
 
-/** The bundled check lives beside the workspace, not in its Git history: its database path is
- * local account data. Memory itself remains ordinary portable project files. No model or new
- * scheduler setting is needed to decide whether there is anything to review: 20 human messages
- * since the last review, or memory / skill files changed since then and a week passed
- * (2026-11-22: teammates of owners who chat less were never reviewed). Its record of the last
- * review sits beside it, outside Git. `bundledCheck` is false when the owner edited the check;
- * it is not part of the hook config. */
 const CURRENT_MEMORY_REVIEW_CHECK_BODY = String.raw`
 (async () => {
 const { DatabaseSync } = require('node:sqlite');
@@ -109,9 +103,10 @@ try {
     if (Number.isFinite(schedule?.created_at) && schedule.created_at < event.firedAt) messagesSince = schedule.created_at;
   }
   // Stop once the bundled minimum is met; synthetic messages never contribute.
+  // Unary + excludes the low-selectivity rewind index without changing null filtering.
   const rows = db.prepare(
     "SELECT m.content, m.agent_meta FROM bot_session_links l JOIN messages m ON m.session_id = l.session_id " +
-    "WHERE l.bot_id = ? AND m.role = 'user' AND m.rewind_at IS NULL " +
+    "WHERE l.bot_id = ? AND m.role = 'user' AND +m.rewind_at IS NULL " +
     "AND m.created_at > ? AND m.created_at <= ?"
   ).iterate(source.botId, messagesSince, event.firedAt);
   for (const row of rows) {
@@ -201,8 +196,6 @@ export async function ensureMemoryReviewHook(input: {
   const filename = '.memory-review-check-v1.cjs';
   const check = CURRENT_MEMORY_REVIEW_CHECK_BODY;
   const source = `const source = ${JSON.stringify({ databasePath: input.databasePath, botId: input.botId, workspace: input.workingDir, syntheticPrefix: UI_ACTION_TRIGGER_PREFIX })};\n` + check;
-  // Preserve an owner's edits to the supplied check. A missing database or broken check fails
-  // closed through the existing preRunHook protocol; it never silently starts the model.
   const file = path.join(input.workingDir, '..', filename);
   try {
     await fs.writeFile(file, source, { flag: 'wx' });
@@ -210,11 +203,7 @@ export async function ensureMemoryReviewHook(input: {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     if (!(await fs.lstat(file)).isFile()) throw new Error('Memory review check must be a regular file');
     const old = await fs.readFile(file, 'utf8');
-    // On another computer the supplied script needs that computer's database location. Only
-    // refresh our untouched script; never replace a check the owner has edited.
-    // Git/editor line-ending conversion does not make a bundled check owner-customized.
     const oldCheck = old.slice(old.indexOf('\n') + 1).replace(/\r\n/g, '\n');
-    // Exact prior bundled bodies; owner-edited checks stay untouched.
     const previousBundled = HISTORICAL_BUNDLED_CHECK_SHA256.has(createHash('sha256').update(oldCheck).digest('hex'));
     if (oldCheck !== check && !previousBundled && input.previousCommand) {
       return { command: input.previousCommand, timeoutMs: 10_000, bundledCheck: false };
@@ -231,7 +220,6 @@ export async function ensureMemoryReviewHook(input: {
   return { command: MEMORY_REVIEW_HOOK_COMMAND, timeoutMs: 10_000, bundledCheck: true };
 }
 
-/** Whether a `.memory-review-check-v1.cjs` file matches any untouched bundled check (current or historical). */
 export function isBundledMemoryReviewCheckScript(rawScript: string): boolean {
   if (!rawScript.startsWith('const source = {')) return false;
   const newline = rawScript.indexOf('\n');

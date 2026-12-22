@@ -42,9 +42,6 @@ export default {
     await page.getByText('Demo Model').first().waitFor();
     await ui.capture('picker');
     if (ui.case.startsWith('card-')) {
-      // Regression: the card raised its list above ConfirmDialog, but its body-portaled
-      // configuration stayed behind the scrim. Existing page/dialog pickers use another entry.
-      // Exercise real hit testing (UI tier), not a z-index or class-name snapshot.
       await page.locator('[data-row-customize]').first().click();
       const flyout = page.getByTestId('unified-model-config-flyout');
       await flyout.waitFor();

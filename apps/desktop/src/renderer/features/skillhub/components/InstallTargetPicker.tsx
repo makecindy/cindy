@@ -1,17 +1,3 @@
-/**
- * InstallTargetPicker — F-UI-2
- *
- * 选择安装位置的弹窗。市场 Clone 与本地导入共用。
- *
- * 布局：固定全屏蒙版 + 居中弹窗（width=480, cornerRadius=12）。
- * 行高：全局行 + 项目行均为 h-12 (48px)，超出 4 行时容器内可滚动。
- *
- * 安装路径策略：
- *   - 全局：不传 installPath，main 内部默认 ~/.agents/skills/<name>/（双引擎共享）
- *   - 项目：传完整 installPath = joinSkillInstallPath(projectRoot, name)
- *   - 其他目录：dialog.showOpenDirectory 拿到 basePath，拼完整路径传入
- */
-
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Button } from '@/components/ui/button';
@@ -33,12 +19,9 @@ import type { SkillhubCatalogScope } from '../../../../shared/skillhubCatalog';
 import type { DownloadProgress } from '../../../../shared/downloadProgress';
 import { useSkillhubTarget } from '../SkillhubTargetContext';
 
-/** Minimal skill identity for the picker (market Clone or local import). */
 export interface InstallTargetSkill {
   name: string;
-  /** Shown in import / custom subtitle. */
   versionLabel?: string;
-  /** Market Clone passes latestVersion; used when versionLabel is absent. */
   latestVersion?: string | number;
   description?: string;
   catalogScope?: SkillhubCatalogScope;
@@ -53,25 +36,19 @@ interface InstallTargetPickerProps {
   skill: InstallTargetSkill | null;
   onClose: () => void;
   onInstallComplete: (result?: { absolutePath?: string; name: string }) => void;
-  /**
-   * Install / import executor. Defaults to market `skillhub.install`.
-   * Import mode passes a closure that calls `skillhub.importLocal`.
-   */
   runAction?: (params: {
     name: string;
     installPath?: string;
+    destinationGrantToken?: string;
     force?: boolean;
     catalogScope?: SkillhubCatalogScope;
   }) => Promise<InstallTargetActionResult>;
-  /** i18n key override for dialog title (default installPicker.title). */
   titleKey?: string;
-  /** When set, subtitle uses this key with { name, version, description }. */
   subtitleKey?: string;
   successToastKey?: string;
   failedToastKey?: string;
 }
 
-// 最多可见的项目行数（超出滚动）
 const MAX_VISIBLE_PROJECTS = 4;
 const PROJECT_ROW_H = 48;
 const INSTALL_PICKER_TITLE_ID = 'skillhub-install-picker-title';
@@ -79,12 +56,14 @@ const INSTALL_PICKER_TITLE_ID = 'skillhub-install-picker-title';
 async function runMarketInstall(params: {
   name: string;
   installPath?: string;
+  destinationGrantToken?: string;
   force?: boolean;
   catalogScope?: SkillhubCatalogScope;
 }): Promise<InstallTargetActionResult> {
   return window.electronAPI.skillhub.install({
     name: params.name,
     installPath: params.installPath,
+    destinationGrantToken: params.destinationGrantToken,
     force: params.force,
     catalogScope: params.catalogScope,
   });
@@ -114,7 +93,6 @@ export function InstallTargetPicker({
   const [installedPaths, setInstalledPaths] = useState<Map<string, string>>(new Map());
   const [installProgress, setInstallProgress] = useState<DownloadProgress | null>(null);
 
-  // Local installs report download progress; remote targets send none and show no meter.
   useEffect(() => {
     setInstallProgress(null);
     if (!installing || !skill) return;
@@ -185,7 +163,6 @@ export function InstallTargetPicker({
     return installedPaths.get(normalizeInstallPathKey(targetPath, { windows: windowsPaths })) ?? null;
   };
 
-  // Global 行：找 registry 中不属于任何 projectRoot 的条目
   const globalInstalledVersion = (() => {
     for (const [p, v] of installedPaths) {
       if (!isInstallPathForSkill(p, skill.name, { windows: windowsPaths })) continue;
@@ -195,8 +172,6 @@ export function InstallTargetPicker({
     return null;
   })();
 
-  // 忙碌锁全流程覆盖:“其他目录”从原生目录选择开始就要持锁,否则快速连点
-  // 可启动两个选择请求;选择晚返回时还会在锁释放后再次执行安装。
   const beginInstallBusy = () => {
     if (installingRef.current) return false;
     installingRef.current = true;
@@ -208,7 +183,7 @@ export function InstallTargetPicker({
     setInstalling(false);
   };
 
-  const performInstall = async (installPath?: string) => {
+  const performInstall = async (installPath?: string, destinationGrantToken?: string) => {
     setBannerError(null);
     try {
       const execute = runAction ?? (target ? async (): Promise<InstallTargetActionResult> => {
@@ -219,7 +194,9 @@ export function InstallTargetPicker({
         if (!target.current()) return { success: false, errorCode: 'CANCELLED' };
         return result.phase === 'succeeded' ? { success: true } : { success: false, errorCode: result.phase === 'cancelled' ? 'CANCELLED' : 'UNAVAILABLE' };
       } : runMarketInstall);
-      const res = await execute({ name: skill.name, installPath, catalogScope: skill.catalogScope });
+      const request = { name: skill.name, installPath, catalogScope: skill.catalogScope,
+        ...(destinationGrantToken === undefined ? {} : { destinationGrantToken }) };
+      const res = await execute(request);
       if (res.success) {
         toast.success(
           t(successToastKey, {
@@ -242,7 +219,7 @@ export function InstallTargetPicker({
           cancelText: t('skillhub.installPicker.conflictDialog.cancel'),
         });
         if (!ok) return;
-        const forced = await execute({ name: skill.name, installPath, force: true, catalogScope: skill.catalogScope });
+        const forced = await execute({ ...request, force: true });
         if (forced.success) {
           toast.success(
             t(successToastKey, {
@@ -276,10 +253,11 @@ export function InstallTargetPicker({
   const handleOtherDirectory = async () => {
     if (target || !beginInstallBusy()) return;
     try {
-      const r = await window.electronAPI.dialog.showOpenDirectory({});
-      if (!r.success || !r.path) return;
-      const installPath = joinSkillInstallPath(r.path, skill.name);
-      await performInstall(installPath);
+      const selection = await window.electronAPI.skillhub.pickDestination(skill.name);
+      if (selection.canceled) return;
+      await performInstall(selection.installPath, selection.destinationGrantToken);
+    } catch (error) {
+      setBannerError(error instanceof Error ? error.message : String(error));
     } finally {
       endInstallBusy();
     }
@@ -299,7 +277,6 @@ export function InstallTargetPicker({
           )}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            // Capture before moving focus: this dialog may be mounted already open.
             returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             cancelRef.current?.focus();
           }}
@@ -308,11 +285,6 @@ export function InstallTargetPicker({
             if (returnFocusRef.current?.isConnected) returnFocusRef.current.focus();
           }}
           onEscapeKeyDown={(event) => {
-            // Escape 只归本弹窗消费:它可能叠在自带 window 级 Escape 监听的表面
-            // (如 SkillhubMarketPreviewPanel)之上。不拦截传播会让同一次 Escape
-            // 把底层面板一起关掉——opener 被卸载后无法归还焦点,安装中的关闭锁
-            // 也会被绕过。Radix 在 document 捕获阶段回调这里,先消费再决定是否
-            // 阻止关闭。
             event.stopPropagation();
             if (installingRef.current || event.isComposing || event.keyCode === 229) event.preventDefault();
           }}

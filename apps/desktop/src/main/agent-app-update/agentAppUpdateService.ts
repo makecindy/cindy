@@ -1,16 +1,3 @@
-/**
- * Agent-initiated Cindy updates (install / idle auto-install switch).
- *
- * The Agent never installs anything itself. Each request becomes a Host-owned
- * permission card on the calling task (Desktop, same-account phone and IM card
- * share one decision through the interaction router; Full Access cannot skip it
- * because it never passes the Agent's own approval callback). Only after the
- * owner approves does the built-in updater run, via the same check → download →
- * relaunch state machine as Settings → About.
- *
- * Restarting ends this process, so the outcome is recorded in an owner-scoped
- * marker and written back to the calling task on the next start.
- */
 import { randomUUID } from 'node:crypto';
 
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
@@ -37,10 +24,6 @@ export type AgentAppUpdateApplyResult =
   | { status: 'relaunching'; targetVersion?: string }
   | { status: 'failed'; reason: string; errorCode?: string; stagedVersion?: string };
 
-/**
- * User-visible failure text is localized from the stable error code; the
- * updater's own `reason` is Chinese diagnostic text for the model only.
- */
 const FAILURE_REASON_KEYS: Record<string, string> = {
   download_failed: 'downloadFailed',
   manifest_failed: 'manifestFailed',
@@ -63,38 +46,24 @@ export interface AgentAppUpdateMarker {
   fromVersion: string;
   targetVersion?: string;
   requestedAt: number;
-  /** Process that attempted the restart; a same-process read means it has not happened. */
   pid: number;
 }
 
 type PermissionRequest = Extract<InteractionRequest, { kind: 'permission' }>;
 
-/**
- * The account that confirmed an install. Captured once at confirmation; the
- * marker, the restart gate and every result notice stay bound to it so an
- * account switch can neither restart the next owner's app nor receive the
- * previous owner's result. Opaque to this module.
- */
 export interface AgentAppUpdateOwner {
   readonly ownerId: string;
 }
 
-/** `task-missing`: the task no longer exists for that owner, so the result can never be shown. */
 export type AgentAppUpdateNotifyOutcome = 'written' | 'task-missing';
 
 export interface AgentAppUpdateDeps {
   appVersion(): string;
   platform: NodeJS.Platform;
-  /**
-   * Whether this installation can apply an update without anyone at the
-   * computer. False for Linux system `.deb` installs, which need a pkexec
-   * password: the idle switch has no effect there and installing asks for it.
-   */
   supportsUnattendedInstall(): boolean;
   pid: number;
   now(): number;
   check(): Promise<AgentAppUpdateCheck>;
-  /** Built-in updater. `expectedVersion` is the version the owner confirmed; a different staged version is not installed. */
   apply(options: {
     expectedVersion?: string;
     beforeRelaunch: () => Promise<boolean>;
@@ -102,34 +71,23 @@ export interface AgentAppUpdateDeps {
   }): Promise<AgentAppUpdateApplyResult>;
   readAutoUpdate(): boolean;
   writeAutoUpdate(enabled: boolean): boolean;
-  /** 'owner' only for a live local turn the account owner started (see callerAuthority.ts). */
   resolveCaller(caller: AgentAppUpdateCaller): 'owner' | 'not-owner' | 'unavailable';
   countOtherRunningTasks(callerSessionId: string): number;
-  /** Background work a restart would also stop (see relaunchBusyActivity.ts); unknown is true. */
   hasBackgroundWork(): Promise<boolean>;
-  /** Host permission card on the calling task; null when that task is gone. */
   requestHostPermission(
     sessionId: string,
     sessionInstanceId: string,
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<InteractionDecision | null>;
-  /** Let the calling turn finish its reply before the restart (bounded by the host). */
   waitForCallerTurnToEnd(caller: AgentAppUpdateCaller): Promise<void>;
-  /** The current account, or null while none is active or an account boundary is pending. */
   captureOwner(): AgentAppUpdateOwner | null;
-  /** The captured account is still active and no account boundary is pending. */
   isOwnerCurrent(owner: AgentAppUpdateOwner): boolean;
-  /** The owner's restart records: one per attempted restart whose result is not yet written back. */
   marker: {
     list(owner: AgentAppUpdateOwner): AgentAppUpdateMarker[];
     add(owner: AgentAppUpdateOwner, record: AgentAppUpdateMarker): void;
     remove(owner: AgentAppUpdateOwner, requestId: string): void;
   };
-  /**
-   * Persist a visible host notice in the owner's task (idempotent per clientId).
-   * Throws on transient failure or when the owner is no longer current.
-   */
   notify(
     owner: AgentAppUpdateOwner,
     sessionId: string,
@@ -143,7 +101,6 @@ export interface AgentAppUpdateDeps {
 
 type ToolResult = Record<string, unknown>;
 
-/** Card answers that never reached the user; reporting them as a refusal would mislead. */
 const UNDELIVERED_REASONS = new Set([
   'no_interaction_route',
   'interaction_handler_failed',
@@ -152,7 +109,6 @@ const UNDELIVERED_REASONS = new Set([
 const MARKER_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface PendingNotice {
-  /** Account id, not a captured scope: a later sign-in of the same account still matches. */
   ownerId: string;
   sessionId: string;
   clientId: string;
@@ -172,7 +128,7 @@ function ownerTurnRequired(): ToolResult {
     ok: false,
     errorCode: 'OWNER_TURN_REQUIRED',
     message:
-      '只有 Cindy 主人本人在本机、手机远程或私聊中发起的请求才能更新 Cindy；自动化、其他任务、群成员或共享任务成员的消息不能触发。',
+      '只有当前 Cindy 用户本人在本机、手机远程或私聊中发起的请求才能更新 Cindy；自动化、其他任务、群成员或共享任务成员的消息不能触发。',
   };
 }
 
@@ -183,7 +139,6 @@ function callerUnavailable(): ToolResult {
 export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
   const text = (key: string, args: Record<string, string | number> = {}) =>
     interpolate(deps.translate(key), args);
-  /** One install request at a time: a pending card or a started install blocks repeats. */
   let flow: { kind: 'confirming' | 'installing'; targetVersion?: string } | null = null;
   let autoUpdateConfirming = false;
   const hintedSessions = new Set<string>();
@@ -249,7 +204,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
     };
   };
 
-  /** Outcome after a restart: compare the running version with the one before it. */
   const restartMessage = (marker: AgentAppUpdateMarker): string => {
     const version = deps.appVersion();
     return deps.compareVersions(version, marker.fromVersion) === 'newer'
@@ -276,13 +230,7 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
       text('update.agentInstall.retryHint'),
     ].join(' ');
 
-  /**
-   * Outcomes produced without a restart live only in memory: they are retried
-   * on every owner-ready delivery and on the next install request, and only
-   * while their own account is active. Nothing here blocks a new install.
-   */
   const pendingNotices: PendingNotice[] = [];
-  // Never truncated: a notice leaves only once written or its task is gone.
   const queueNotice = (notice: PendingNotice) => {
     pendingNotices.push(notice);
   };
@@ -290,7 +238,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
     const owner = deps.captureOwner();
     if (!owner) return;
     for (const notice of [...pendingNotices]) {
-      // Never write into a different account; a concurrent flush may already have delivered it.
       if (notice.ownerId !== owner.ownerId || !pendingNotices.includes(notice)) continue;
       try {
         await deps.notify(owner, notice.sessionId, notice.clientId, notice.message);
@@ -298,21 +245,13 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
         deps.logger?.warn?.('agent app update notice failed; will retry', { error: String(error) });
         continue;
       }
-      // Identity-based removal: overlapping flushes never remove another notice.
       const index = pendingNotices.indexOf(notice);
       if (index >= 0) pendingNotices.splice(index, 1);
     }
   };
 
-  /**
-   * Restart records exist only for restarts that were about to happen: each is
-   * added at the last gate before the updater spawns and read back by a later
-   * process. Records never replace each other; each is removed on its own once
-   * its result is persisted, its task is gone, or it is stale.
-   */
   const deliverRestartResults = async (owner: AgentAppUpdateOwner) => {
     for (const record of deps.marker.list(owner)) {
-      // Same process: that restart has not happened (yet).
       if (record.pid === deps.pid) continue;
       if (deps.now() - record.requestedAt > MARKER_MAX_AGE_MS) {
         deps.marker.remove(owner, record.requestId);
@@ -335,14 +274,12 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
     }
   };
 
-  /** Last gate before the updater spawns (synchronous): owner check, then the restart record. */
   const recordRestart = (owner: AgentAppUpdateOwner, request: AgentAppUpdateMarker): boolean => {
     if (!deps.isOwnerCurrent(owner)) return false;
     try {
       deps.marker.add(owner, request);
       return true;
     } catch (error) {
-      // Without the record the outcome could not be reported after the restart.
       deps.logger?.warn?.('agent app update marker write failed; not restarting', {
         error: String(error),
       });
@@ -361,12 +298,10 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
         expectedVersion: request.targetVersion,
         beforeRelaunch: async () => {
           await deps.waitForCallerTurnToEnd(caller);
-          // Logout or an account switch cancels the restart; the patch stays staged.
           return deps.isOwnerCurrent(owner);
         },
         beforeSpawn: () => recordRestart(owner, request),
       });
-      // A relaunch ends this process; the next start reports from the marker.
       if (result.status === 'relaunching') return;
       deps.logger?.warn?.('agent app update did not restart', {
         errorCode: result.errorCode,
@@ -379,7 +314,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
     } finally {
       flow = null;
     }
-    // A spawn that failed after the record was written did not restart anything.
     deps.marker.remove(owner, request.requestId);
     queueNotice({
       ownerId: owner.ownerId,
@@ -396,7 +330,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
     ): Promise<AgentAppUpdateCheck & { autoUpdateEnabled: boolean; autoUpdateHint?: true }> {
       const result = await deps.check();
       const autoUpdateEnabled = deps.readAutoUpdate();
-      // Suggest the switch at most once per task, and only when it would matter.
       const hint =
         !autoUpdateEnabled &&
         deps.supportsUnattendedInstall() &&
@@ -431,7 +364,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
         await flushNotices();
         const check = await deps.check();
         if (!UPDATABLE_STATUSES.has(check.status)) return { ...check };
-        // Every confirmation names a concrete version; the updater installs only that one.
         if (!check.targetVersion) {
           return {
             status: 'target_unknown',
@@ -445,7 +377,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
         flow.targetVersion = to;
         const outcome = await decide(caller, await buildInstallCard(caller, from, to));
         if (outcome !== 'allow') return declined(outcome);
-        // The user may have stopped or replaced the task while the card was open.
         const current = deps.resolveCaller(caller);
         if (current === 'unavailable') return callerUnavailable();
         if (current !== 'owner') return ownerTurnRequired();
@@ -480,7 +411,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
       if (authority !== 'owner') return ownerTurnRequired();
       if (deps.readAutoUpdate() === enabled)
         return { status: 'unchanged', autoUpdateEnabled: enabled };
-      // Turning the switch off stays allowed so an earlier setting can be cleared.
       if (enabled && !deps.supportsUnattendedInstall()) {
         return {
           status: 'unsupported',
@@ -525,10 +455,6 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
       }
     },
 
-    /**
-     * Owner-ready delivery: a failure recorded earlier (any process) or the
-     * outcome of an install that restarted the app. Safe to call repeatedly.
-     */
     async deliverPendingResult(): Promise<void> {
       const owner = deps.captureOwner();
       if (owner) await deliverRestartResults(owner);

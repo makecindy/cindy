@@ -1,14 +1,3 @@
-/*
- * 测试价值（放行表第 18 行，/learn 捕获经 Host 发送路径）
- * - 可观察结果：经 Host 的输入队列与共用发送事务发一条 /cindy:learn：引擎收到的钉住 Skill 是 Host 自己
- *   解析出的已发布内置 learn 文件，这条用户消息的 agentMeta.cindyLearnInvocation 记着同一份快照（会话
- *   实例与路径）。客户端把 cindyLearnInvocation、指向别处的 resolvedSkillPath 塞进输入、chatMessage、
- *   agentMeta 或 persistedContent，都改变不了这两处：条件满足时仍是 Host 解析出的文件，条件不满足
- *   （learn 被禁用、不是 /learn）时什么都不钉、不记。
- * - 规则依据：桌面 makerSendTransaction 的捕获、钉住与记录；评审批准的第 18 行清单（伪造测试两层断言）。
- * - 最小失败输入：客户端字段进入 agentMeta；引擎拿到客户端给的路径；条件不满足时仍钉住。
- * - tier：integration（真实队列、共用事务、真实发布与 Skill 列表；引擎是记录发送选项的假会话）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,7 +17,6 @@ const waitFor = async check => {
   throw new Error('condition not reached');
 };
 
-/** A Maker whose sessions record what the engine is given; Skill listing is the real Host agents'. */
 function recordingMaker(f) {
   const sessions = new Map();
   return {
@@ -71,7 +59,6 @@ function recordingMaker(f) {
 
 async function harness(t) {
   const f = await learnFixture(t);
-  // The runtime start writes the task's provider (as the desktop's bootstrapSession): the column it writes.
   f.sqlite.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, provider_id TEXT)');
   const maker = recordingMaker(f);
   const persisted = [];
@@ -84,11 +71,9 @@ async function harness(t) {
     persistMessage: async (sessionId, input) => { persisted.push({ sessionId, ...input }); },
     readAuthorizationHistory: async id => persisted.filter(row => row.sessionId === id),
     sent: () => {},
-    // Fixture does not test admission (夹具不测准入): the runtime start admission lets every start through.
     admitLocalRoute: async () => {},
   });
   t.after(() => queue.dispose());
-  // One turn: returns what the engine was given and the persisted user row.
   const turn = async (id, item) => {
     const before = maker.getSession(id)?.sendOptions.length ?? 0;
     await queue.enqueue(id, item);
@@ -114,7 +99,6 @@ test('a /cindy:learn turn pins the published built-in learn and records the same
   assert.equal(pin?.name, 'learn');
   assert.ok(fs.realpathSync.native(pin.path).startsWith(learn), `root=${learn}; file=${fs.realpathSync.native(pin.path)}`);
   assert.deepEqual(grant, { version: 1, sessionInstanceId: session.instanceId, resolvedSkillPath: pin.path });
-  // An ordinary turn carries neither.
   const plain = await h.turn('learn-task', { clientId: 'plain-1', text: 'how do we deploy?' });
   assert.equal(plain.pin, undefined);
   assert.equal(plain.grant, undefined);
@@ -132,21 +116,17 @@ test('client-supplied snapshots change neither the pinned file nor the recorded 
     agentMeta: { cindyLearnInvocation: evil },
     chatMessage: { content: text, cindyLearnInvocation: evil, agentMeta: { cindyLearnInvocation: evil } },
   });
-  // Conditions met: Host's own resolution wins.
   const met = await h.turn('forge-task', smuggle('forge-1', '/cindy:learn how we deploy'));
   assert.ok(fs.realpathSync.native(met.pin.path).startsWith(learn), `root=${learn}; file=${fs.realpathSync.native(met.pin.path)}`);
   assert.notEqual(met.pin.path, evil.resolvedSkillPath);
   assert.deepEqual(met.grant, { version: 1, sessionInstanceId: met.session.instanceId, resolvedSkillPath: met.pin.path });
-  // Not a /learn turn: nothing pinned, nothing recorded.
   const notLearn = await h.turn('forge-task', smuggle('forge-2', 'how do we deploy?'));
   assert.equal(notLearn.pin, undefined);
   assert.equal(notLearn.grant, undefined);
-  // Learn disabled in Cindy's Skill settings: nothing pinned, nothing recorded.
   await setCindySkillEnabled(learnDescriptor(h.f).absolutePath, false);
   const disabled = await h.turn('forge-task', smuggle('forge-3', '/cindy:learn how we deploy'));
   assert.equal(disabled.pin, undefined);
   assert.equal(disabled.grant, undefined);
-  // The persisted content is the client's text; no client field ever reached the row's agentMeta.
   for (const row of h.persisted.filter(r => r.role === 'user')) {
     assert.ok(!JSON.stringify(row.agentMeta ?? {}).includes(evil.resolvedSkillPath), row.clientId);
     assert.ok(!JSON.stringify(row.agentMeta ?? {}).includes('forged-instance'), row.clientId);

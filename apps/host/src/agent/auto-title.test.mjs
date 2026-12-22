@@ -317,11 +317,13 @@ test('Mixed session update records manual rename before async follow-up writes s
   await waitFor(() => f.oneShotPrompts.length === 1);
 
   const update = createHostSessionUpdate({
+    isBusyForArchive: () => false,
     publish: () => { releaseAi(); },
     persistSessionFields: async () => { await run; },
     restoreTaskToActive: async () => {},
     setModel: async () => ({}),
     onManualTitleWrite: id => f.autoTitle.markManuallyRenamed(id),
+    onPinned: () => {},
     move: {
       lookupSessionWorktreeBinding: async () => null,
       closeIdleSessionForMove: async () => true,

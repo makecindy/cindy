@@ -1,6 +1,5 @@
-/** Node-only device transport primitives; not exported from the cross-platform entry. */
 import { performance } from 'node:perf_hooks';
-import { deflateRawSync, gzipSync, gunzipSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, gunzip, gunzipSync, gzipSync, inflateRawSync } from 'node:zlib';
 
 export interface CompressionStats {
   originalBytes: number;
@@ -19,21 +18,53 @@ function result(input: Buffer, compressed: Buffer, started: number, base64: bool
   return { compressed, stats };
 }
 
-/** Retains synchronous send/error contracts in existing device-link transports. */
 export function compressGzipSync(input: Buffer, level: number, base64 = false) {
   const started = performance.now();
   return result(input, gzipSync(input, { level }), started, base64);
 }
 
+function assertValidMaxChars(maxChars: number): void {
+  if (!Number.isSafeInteger(maxChars) || maxChars < 0) {
+    throw new RangeError('invalid maxChars limit');
+  }
+}
+
 export function gunzipBase64TextBounded(base64: string, maxChars: number): string {
-  // A UTF-16 code unit needs at most three UTF-8 bytes. Bound allocation in zlib,
-  // then enforce the existing character-based device-link wire contract.
+  assertValidMaxChars(maxChars);
   const text = gunzipSync(Buffer.from(base64, 'base64'), { maxOutputLength: maxChars * 3 }).toString('utf8');
   if (text.length > maxChars) throw new RangeError('decompressed text exceeds limit');
   return text;
 }
 
-/** Push encoding (pushTransfer.ts): raw DEFLATE primed with an ASCII preset dictionary. */
+export function gunzipBase64TextBoundedAsync(base64: string, maxChars: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let compressed: Buffer;
+    try {
+      assertValidMaxChars(maxChars);
+      compressed = Buffer.from(base64, 'base64');
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    gunzip(compressed, { maxOutputLength: maxChars * 3 }, (error, output) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      try {
+        const text = output.toString('utf8');
+        if (text.length > maxChars) {
+          reject(new RangeError('decompressed text exceeds limit'));
+          return;
+        }
+        resolve(text);
+      } catch (decodeError) {
+        reject(decodeError);
+      }
+    });
+  });
+}
+
 export function deflateRawBase64Sync(text: string, level: number, dictionary: string) {
   const started = performance.now();
   const input = Buffer.from(text, 'utf8');
@@ -41,6 +72,7 @@ export function deflateRawBase64Sync(text: string, level: number, dictionary: st
 }
 
 export function inflateRawBase64TextBounded(base64: string, maxChars: number, dictionary: string): string {
+  assertValidMaxChars(maxChars);
   const text = inflateRawSync(Buffer.from(base64, 'base64'), {
     dictionary: dictionaryBytes(dictionary),
     maxOutputLength: maxChars * 3,
@@ -49,7 +81,6 @@ export function inflateRawBase64TextBounded(base64: string, maxChars: number, di
   return text;
 }
 
-// Pushes run on the main process hot path; convert each (tiny, fixed) dictionary once.
 const dictionaries = new Map<string, Buffer>();
 function dictionaryBytes(dictionary: string): Buffer {
   let bytes = dictionaries.get(dictionary);

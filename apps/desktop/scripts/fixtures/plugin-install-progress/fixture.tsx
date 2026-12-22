@@ -16,7 +16,6 @@ const noop = () => {};
 const MB = 1024 * 1024;
 const SIZE = 4.8 * MB;
 
-/** Main's pushes, delivered through the page's own subscription. */
 let push: (event: PluginMarketInstallProgress) => void = noop;
 
 function download(phase: DownloadProgress['phase'], fraction: number, extra: Partial<DownloadProgress> = {}): DownloadProgress {
@@ -29,12 +28,10 @@ function download(phase: DownloadProgress['phase'], fraction: number, extra: Par
 
 type Step = { download: DownloadProgress; consent?: true } | 'failed';
 
-/** Puts one plugin into a state exactly as the page and Main would: begin, then pushes. */
 function seed(pluginId: string, intent: PluginInstallIntent, step: Step) {
   beginPluginInstallProgress(pluginId, intent);
   if (step === 'failed') {
     push({ pluginId, download: download('downloading', 0.61) });
-    // The runner records the translated reason its failure toast showed.
     failPluginInstallProgress(pluginId, 'Download timed out');
     return;
   }

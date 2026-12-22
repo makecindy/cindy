@@ -1,10 +1,3 @@
-//! 打洞和中继的模拟：两端各在一个 NAT 后面，先经中继连上，再交换各自的公网地址、同时去验证对方，
-//! 打通了就换到直连，打不通就一直走中继；直连中途断了退回中继，恢复后再换回来。
-//!
-//! 两端都用核心的 [`Endpoint`]，地址类型是 [`SimAddr`]：中继通道代价 1，UDP 地址代价 0。
-//! 中继模拟 443 上的 WebSocket：不丢包、按顺序到，只有延迟和带宽。
-//! 交换候选地址这一步在真实产品里走已经建好的加密连接，这里直接在中继单程延迟之后交给对方，不经过连接。
-
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -13,10 +6,8 @@ use agent_net_core::{Config, Endpoint, PathAddress, SecurityStats, Stats, destin
 use crate::crypto::{AesGcm, PROLOGUE, TestCrypto};
 use crate::{Link, LinkProfile, Rng, stream_byte};
 
-/// 模拟里的地址。UDP 的 IP 用编号表示。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SimAddr {
-    /// 经中继转发到对端。
     Relay,
     Udp { ip: u32, port: u16 },
 }
@@ -34,25 +25,16 @@ impl PathAddress for SimAddr {
     }
 }
 
-/// 公网地址查询服务（STUN）的地址。只用来看这一端的 NAT 给了哪个外部端口，不转发数据。
 const STUN: SimAddr = SimAddr::Udp { ip: 9_000, port: 3478 };
-/// 这么久没有任何新数据送达就判定卡死，和别的矩阵一样只看进展。
 const STALL_LIMIT_US: u64 = 120_000_000;
 
-/// NAT 的类型，按 RFC 4787 的映射和过滤行为分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nat {
-    /// 有公网地址，没有 NAT。
     Open,
-    /// 映射和过滤都与目的地址无关（全锥形）。
     FullCone,
-    /// 映射与目的地址无关，只放行这一端发过包的 IP（受限锥形）。
     Restricted,
-    /// 映射与目的地址无关，只放行这一端发过包的 IP 和端口（端口受限锥形，家用路由器最常见）。
     PortRestricted,
-    /// 每个目的地址一个新的外部端口，只放行那个目的地址（对称型，运营商级 NAT 常见）。
     Symmetric,
-    /// UDP 全被挡：出不去也进不来，只剩中继。
     UdpBlocked,
 }
 
@@ -60,9 +42,7 @@ struct NatBox {
     kind: Nat,
     public_ip: u32,
     local_port: u16,
-    /// 目的地址 → （外部端口，最后一次往外发的时间）。对称型按目的地址分，别的类型只有一个，键是 `None`。
     mappings: BTreeMap<Option<SimAddr>, (u16, u64)>,
-    /// 往外发过包的目的地址和时间，过滤用。
     sent_to: BTreeMap<SimAddr, u64>,
     next_port: u16,
     timeout_us: u64,
@@ -73,7 +53,6 @@ impl NatBox {
         Self { kind, public_ip, local_port: 40_000, mappings: BTreeMap::new(), sent_to: BTreeMap::new(), next_port: 50_000, timeout_us }
     }
 
-    /// 往 `to` 发一个包，返回外面看到的来源地址；UDP 被挡时返回 `None`。
     fn outbound(&mut self, now_us: u64, to: SimAddr) -> Option<SimAddr> {
         match self.kind {
             Nat::UdpBlocked => return None,
@@ -88,7 +67,6 @@ impl NatBox {
             (*next_port, now_us)
         });
         if now_us.saturating_sub(entry.1) >= timeout {
-            // 映射过期了，NAT 给一个新端口。
             *next_port += 1;
             entry.0 = *next_port;
         }
@@ -97,7 +75,6 @@ impl NatBox {
         Some(SimAddr::Udp { ip: self.public_ip, port: entry.0 })
     }
 
-    /// 从 `from` 发往外部端口 `port` 的包放不放进来。
     fn inbound(&self, now_us: u64, from: SimAddr, port: u16) -> bool {
         let live = |at: u64| now_us.saturating_sub(at) < self.timeout_us;
         let SimAddr::Udp { ip: from_ip, .. } = from else { return false };
@@ -115,11 +92,9 @@ impl NatBox {
     }
 }
 
-/// 网络在某一刻的变化。
 #[derive(Clone, Debug)]
 pub struct Change {
     pub at_us: u64,
-    /// 哪一端（0 是发起方 A，1 是 B）的 NAT 换成什么类型。换成 `UdpBlocked` 就是直连断了。
     pub side: usize,
     pub nat: Nat,
 }
@@ -129,17 +104,11 @@ pub struct Scenario {
     pub seed: u64,
     pub config: Config,
     pub nats: [Nat; 2],
-    /// 两端在同一个局域网里：本机地址互相直达，候选地址里也有它。
     pub same_lan: bool,
-    /// NAT 映射多久没有往外发的包就过期。
     pub mapping_timeout_us: u64,
-    /// 直连两个方向：A 到 B、B 到 A。
     pub direct: [LinkProfile; 2],
-    /// 经中继两个方向。不丢包。
     pub relay: [LinkProfile; 2],
-    /// A 写给 B、B 写给 A 的字节数。
     pub bytes: [u64; 2],
-    /// 第一次交换候选地址之后，还没走直连的一端每隔这么久再验证一轮（上层的重试），0 表示不重试。
     pub reprobe_us: u64,
     pub changes: Vec<Change>,
     pub time_limit_us: u64,
@@ -149,17 +118,12 @@ pub struct Scenario {
 pub struct Side {
     pub security: SecurityStats,
     pub stats: Stats,
-    /// 最后的数据路径是不是直连。
     pub direct_at_end: bool,
-    /// 数据路径在中继和直连之间换了几次，和每次换的时刻。
     pub switches: u32,
     pub switch_times: Vec<u64>,
-    /// 经中继和直连发出的字节。
     pub relay_bytes: u64,
     pub direct_bytes: u64,
-    /// 发往当时还没有包到达过对端的 UDP 地址的字节：打洞时被对端 NAT 挡掉的、打洞失败时白发的验证包。
     pub unanswered_bytes: u64,
-    /// 每条直连候选／中继路径在线上出现的目的号。
     pub connection_ids: BTreeMap<SimAddr, BTreeSet<u32>>,
 }
 
@@ -168,9 +132,7 @@ pub struct Report {
     pub finished: bool,
     pub finish_us: u64,
     pub violation: Option<String>,
-    /// 两端的数据路径第一次都是直连的时刻，从握手完成算起。
     pub direct_after_us: Option<u64>,
-    /// 每次网络变化以后，过了多久两个方向都重新有数据送达。
     pub recoveries_us: Vec<Option<u64>>,
     pub sides: [Side; 2],
     pub spurious_wakes: u64,
@@ -194,15 +156,11 @@ impl Flow {
 struct Peer {
     endpoint: Endpoint<TestCrypto, SimAddr>,
     nat: NatBox,
-    /// 这一端的那条连接。
     id: Option<u32>,
-    /// 发过去的包到得了对端的 UDP 地址（这一端看到的写法）。
     reached: Vec<SimAddr>,
     last_direct: bool,
 }
 
-/// 到达：（时间，顺序，收包方，来源地址，发往的外部端口，是不是局域网里直达，内容）。
-/// NAT 的过滤在到达时判断：那时对端的 NAT 可能已经为这里开了映射。
 type Arrival = Reverse<(u64, u64, usize, SimAddr, u16, bool, Vec<u8>)>;
 
 fn local_addr(side: usize) -> SimAddr {
@@ -256,7 +214,6 @@ pub fn run(scenario: &Scenario) -> Report {
     let mut buffer = vec![0u8; scenario.config.max_packet_size];
     let mut chunk = vec![0u8; 64 * 1024];
     let mut established_at: Option<u64> = None;
-    // 下一次（重新）交换候选地址的时间。
     let mut exchange_at: Option<u64> = None;
     let mut applied = 0usize;
     let mut recovery: Vec<(u64, [Option<u64>; 2])> = Vec::new();
@@ -277,7 +234,6 @@ pub fn run(scenario: &Scenario) -> Report {
         let both_established = (0..2).all(|side| peers[side].id.and_then(|id| peers[side].endpoint.connection(id)).is_some_and(|connection| connection.is_established()));
         if both_established && established_at.is_none() {
             established_at = Some(now);
-            // 一端开始交换：它的候选地址经中继单程到达对端，对端回自己的，再单程回来。两端大约同时开始验证。
             exchange_at = Some(now + scenario.relay[0].delay_us);
         }
         if exchange_at.is_some_and(|at| at <= now) {
@@ -291,7 +247,6 @@ pub fn run(scenario: &Scenario) -> Report {
                 if scenario.same_lan {
                     candidates.push(local_addr(other));
                 }
-                // 对端经公网地址查询服务看到的自己的外部地址。
                 if let Some(reflexive) = peers[other].nat.outbound(now, STUN) {
                     candidates.push(reflexive);
                 }
@@ -451,7 +406,6 @@ pub fn run(scenario: &Scenario) -> Report {
                 if !lan && !peers[to].nat.inbound(now, from, port) {
                     continue;
                 }
-                // 发包的一端发往的那个地址到得了：发往那里的包不算白发。
                 let sender = 1 - to;
                 let sent_to = if lan { local_addr(to) } else { SimAddr::Udp { ip: public_ip(to), port } };
                 if !peers[sender].reached.contains(&sent_to) {
@@ -466,7 +420,6 @@ pub fn run(scenario: &Scenario) -> Report {
     }
 }
 
-/// 常用的两端网络：直连单程 `delay_us`、不限速；中继单程多 `relay_extra_us`。
 pub fn scenario(seed: u64, nats: [Nat; 2], delay_us: u64, relay_extra_us: u64, bytes: [u64; 2]) -> Scenario {
     let direct = LinkProfile { bits_per_second: 50_000_000, delay_us, queue_us: 100_000, ..LinkProfile::default() };
     let relay = LinkProfile { bits_per_second: 20_000_000, delay_us: delay_us + relay_extra_us, queue_us: 2_000_000, ..LinkProfile::default() };

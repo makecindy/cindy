@@ -11,9 +11,12 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (value: unknown) => value, absoluteFill: {} },
 }));
 vi.mock('react-native-webview', async () => {
-  const { forwardRef, useImperativeHandle } = await import('react');
+  const { forwardRef, useImperativeHandle, useLayoutEffect } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
-    state.web = props;
+    useLayoutEffect(() => {
+      state.web = props;
+      return () => { state.web = null; };
+    }, [props]);
     useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, goBack: state.back, reload: state.reload }));
     return null;
   }) };
@@ -31,7 +34,7 @@ function mount(snapshotClosed: Promise<void>) {
   root = createRoot(document.createElement('div'));
   act(() => root!.render(createElement(HtmlWebsiteBrowser, {
     visit: { url: 'https://example.com/', snapshotClosed }, insets: { top: 110, bottom: 82, left: 0, right: 0 },
-    chrome: { top: 62, bottom: 34, left: 12, right: 12, onClose() {} }, onReturn,
+    chrome: { top: 62, bottom: 34, left: 12, right: 150, bottomRight: 12, onClose() {} }, onReturn,
   })));
 }
 afterEach(() => { act(() => root?.unmount()); root = undefined; state.web = null; vi.clearAllMocks(); });
@@ -52,6 +55,8 @@ it('edits the current website and preserves native back/reload semantics', async
   act(() => state.web.onNavigationStateChange({ url: 'https://example.com/next', canGoBack: true, loading: false }));
   expect(state.chrome.address).toBe('https://example.com/next');
   expect(state.chrome.website).toBe(true);
+  expect(state.chrome.right).toBe(150);
+  expect(state.chrome.bottomRight).toBe(12);
   state.chrome.onBack(); expect(state.back).toHaveBeenCalledOnce();
   state.chrome.onReload(); expect(state.reload).toHaveBeenCalledOnce();
   expect(state.chrome.onNavigate('javascript:alert(1)')).toBe(false);
@@ -100,4 +105,22 @@ it('hides each renderer over the themed backing until its first document loads',
   expect(hidden()).toBe(true);
   act(() => state.web.onLoadEnd());
   expect(hidden()).toBe(false);
+});
+
+it.each([true, false])('drops the lost website before manual reload (didCrash=%s)', async didCrash => {
+  mount(Promise.resolve()); await act(async () => {});
+  const old = state.web;
+  act(() => old.onRenderProcessGone({ nativeEvent: { didCrash } }));
+  expect(state.web).toBeNull();
+  expect(state.chrome.loading).toBe(false);
+  act(() => state.chrome.onReload());
+  expect(state.web.source.uri).toBe('https://example.com/');
+  expect(state.reload).not.toHaveBeenCalled();
+  act(() => {
+    old.onRenderProcessGone();
+    old.onNavigationStateChange({ url: 'https://example.org/' });
+    old.onLoadEnd();
+  });
+  expect(state.chrome.address).toBe('https://example.com/');
+  expect(hidden()).toBe(true);
 });

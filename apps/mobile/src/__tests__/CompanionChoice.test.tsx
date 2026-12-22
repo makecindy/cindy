@@ -36,10 +36,8 @@ it('opens the system menu (Android PopupMenu / iOS UIMenu) with the checked valu
     { id: '2', title: 'Model B', state: 'off', disabled: true },
   ]);
   expect(container.textContent).toContain('Model A');
-  // An empty value is still selectable: menu IDs are positions, not values.
   await act(async () => h.menu.onAction('0')); expect(change).toHaveBeenLastCalledWith('');
   await act(async () => h.menu.onAction('2')); expect(change).toHaveBeenCalledTimes(1);
-  // No inline list or search field alongside the system menu.
   await act(async () => { container.querySelector('button')!.click(); });
   expect(container.querySelectorAll('button')).toHaveLength(1); expect(container.querySelector('input')).toBeNull();
 });

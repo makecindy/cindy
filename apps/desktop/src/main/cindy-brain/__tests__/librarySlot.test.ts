@@ -1,8 +1,3 @@
-/**
- * library 能力单测:资格审(未声明/停用拒)、管道级全链路(open/status/write/
- * read/rename/delete)、db 子集(经进程内 core)、binding 漂移 → unavailable、
- * owner scope 切换后旧会话作废且写入落新根。注入 deps + tmpdir,零 Electron。
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -23,7 +18,7 @@ import {
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { LibraryBindingStore, relocateLibraryMetaOwner } from '../libraryBinding.js';
-import { LibraryVault, readLibraryUsageSnapshot, type LibraryVaultDeps } from '../libraryVault.js';
+import { LibraryVault, readLibraryOverviewCold, readLibraryUsageSnapshot, type LibraryVaultDeps } from '../libraryVault.js';
 import { initCustomLibraryTree, openExistingCustomLibrary, parseExistingStdout } from '../libraryDirFd.js';
 import { createLibraryDbCore, type SqliteDatabaseConstructor } from '../libraryDbCore.js';
 import { LibrarySqlService } from '../librarySqlService.js';
@@ -137,6 +132,71 @@ describe('GhostLibrarySlot', () => {
   afterEach(async () => {
     await slot.disposeAll();
     await fs.promises.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('bounds installed plugin lookups for read and write on an existing default session', async () => {
+    const lookup = vi.fn(getGhost);
+    getGhost = lookup;
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    await fs.promises.writeFile(path.join(defaultRootBase, GHOST_ID, 'one.txt'), 'before');
+
+    lookup.mockClear();
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'read', path: 'one.txt' }))
+      .resolves.toMatchObject({ ok: true, content: 'before' });
+    const readLookups = lookup.mock.calls.length;
+    lookup.mockClear();
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'one.txt', content: 'after' }))
+      .resolves.toMatchObject({ ok: true, bytes: 5 });
+    expect(await fs.promises.readFile(path.join(defaultRootBase, GHOST_ID, 'one.txt'), 'utf8')).toBe('after');
+    expect({ read: readLookups, write: lookup.mock.calls.length }).toEqual({ read: 5, write: 6 });
+  });
+
+  it('rejects an uninstall during host preparation before writing', async () => {
+    await slot.disposeAll();
+    slot = new GhostLibrarySlot({
+      ...slotDeps,
+      prepareRequest: () => Promise.resolve().then(() => { ghosts.delete(GHOST_ID); }),
+    });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'NOT_DECLARED', reason: 'PERMISSION_DENIED' });
+    expect(resolveLibraryRoot).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+  });
+
+  it('does not reuse the pre-queue lookup when a plugin is disabled before writing', async () => {
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' });
+    ghosts.set(GHOST_ID, { ...ghost, enabled: false });
+    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE', reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'late.txt'))).toBe(false);
+  });
+
+  it.each([
+    { boundary: 'binding resolution', microtasks: 1, change: 'revision' },
+    { boundary: 'default root confirmation', microtasks: 2, change: 'relocation' },
+    { boundary: 'session acquisition', microtasks: 3, change: 'owner' },
+  ])('rejects a changed $change while awaiting $boundary before writing', async ({ microtasks, change }) => {
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    const resolve = LibraryBindingStore.prototype.resolveLibraryRoot.bind(bindingStore);
+    resolveLibraryRoot.mockImplementationOnce(async (id: string) => {
+      const root = await resolve(id);
+      const changeTarget = (remaining: number): void => {
+        if (remaining > 0) {
+          queueMicrotask(() => changeTarget(remaining - 1));
+        } else if (change === 'revision') {
+          ghosts.set(GHOST_ID, { ...ghost, approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000003' } });
+        } else if (change === 'relocation') {
+          slot.setRelocating(GHOST_ID, true);
+        } else {
+          scopeKey = 'local:owner-b:2';
+        }
+      };
+      changeTarget(microtasks);
+      return root;
+    });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE', reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'late.txt'))).toBe(false);
   });
 
   it('Desktop 异步退出等待已打开的作品库收尾，不新建会话', async () => {
@@ -289,8 +349,6 @@ describe('GhostLibrarySlot', () => {
     ghosts.set(GHOST_ID, makeGhost(true));
   });
 
-  // B2/B4 Host streaming must use the same owner/session epoch as public Library writes.
-  // Existing writeChunk cases do not call this entry. Minimum: owner changes between two chunks. Tier: unit.
   it('does not publish a Host import after its owner changes', async () => {
     async function* changed() { yield Buffer.from('a'); scopeKey = 'local:owner-b:1'; yield Buffer.from('b'); }
     await expect(slot.importStream(GHOST_ID, { path: 'input.txt', source: changed(), assertCurrent() {} })).rejects.toThrow('Library 请求目标已变化');
@@ -440,7 +498,6 @@ describe('GhostLibrarySlot', () => {
       steps: [{ toVersion: 1, sql: ['CREATE TABLE v1 (a TEXT)'] }],
     });
     expect(mig.ok).toBe(true);
-    // 迁移自动备份落宿主命名空间。
     const backupsDir = path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'backups');
     const backups = await fs.promises.readdir(backupsDir);
     expect(backups.some((f) => f.startsWith('pre-migrate-'))).toBe(true);
@@ -495,11 +552,6 @@ describe('GhostLibrarySlot', () => {
   }
 
   function useInProcessCustomTreeForArchiveTests(): void {
-    // These cases exercise real SQLite data, binding relocation and rollback.
-    // Repeated PowerShell startup/Add-Type under parallel Windows CI can exceed
-    // the native helper's 15s deadline before any archive assertion runs. Keep
-    // fixture metadata on disk, but inject helper IO here only; the custom-root
-    // swap/held-fd cases below and libraryVault.test.ts retain the real helpers.
     const readIfPresent = async (file: string): Promise<string | null> => {
       try {
         return await fs.promises.readFile(file, 'utf8');
@@ -837,7 +889,7 @@ describe('GhostLibrarySlot', () => {
     expect(open.location).toBe('custom');
 
     await fs.promises.rm(candidate, { recursive: true });
-    await slot.disposeAll(); // 强制重解 binding
+    await slot.disposeAll();
     const open2 = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
     if (!open2.ok || open2.op !== 'open') throw new Error(JSON.stringify(open2));
     expect(open2.state).toBe('unavailable');
@@ -858,7 +910,6 @@ describe('GhostLibrarySlot', () => {
         staging: { ...GHOST_LIBRARY_CAPABILITIES_V1.staging },
       },
     });
-    // 绝不落默认根冒充。
     expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'a.txt'))).toBe(false);
   });
 
@@ -1217,17 +1268,19 @@ describe('GhostLibrarySlot', () => {
     expect(reread.content).toBe('keep-me');
   });
 
-  it('重装自愈:meta 带 orphaned 标记时,会话建立自动清除', async () => {
+  it('重装自愈:meta 带 orphaned 标记时,会话建立后有效标记清除且不改写 meta.json', async () => {
     const root = path.join(defaultRootBase, GHOST_ID);
+    const metaPath = path.join(root, '.cindy-library', 'meta.json');
     await fs.promises.mkdir(path.join(root, '.cindy-library'), { recursive: true });
-    await fs.promises.writeFile(
-      path.join(root, '.cindy-library', 'meta.json'),
-      JSON.stringify({ version: 1, ghostId: GHOST_ID, createdAt: 1, orphaned: { at: 2, name: '旧名' } }),
-    );
+    const legacyMeta = JSON.stringify({
+      version: 1, ghostId: GHOST_ID, createdAt: 1, orphaned: { at: 2, name: '旧名' },
+    });
+    await fs.promises.writeFile(metaPath, legacyMeta);
+    expect(await readLibraryOverviewCold(root, GHOST_ID)).toMatchObject({ orphaned: true });
     const open = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
     if (!open.ok || open.op !== 'open') throw new Error(JSON.stringify(open));
-    const metaRaw = JSON.parse(await fs.promises.readFile(path.join(root, '.cindy-library', 'meta.json'), 'utf8'));
-    expect(metaRaw.orphaned).toBeUndefined();
+    expect(await readLibraryOverviewCold(root, GHOST_ID)).toMatchObject({ orphaned: false });
+    expect(await fs.promises.readFile(metaPath, 'utf8')).toBe(legacyMeta);
   });
 
   it('owner scope 切换:旧会话作废,写入落新根,不串旧 owner 数据', async () => {
@@ -1242,7 +1295,6 @@ describe('GhostLibrarySlot', () => {
     expect(w2.ok).toBe(true);
     const ownerBRoot = path.join(defaultRootBase, GHOST_ID);
     expect(fs.existsSync(path.join(ownerBRoot, 'a.txt'))).toBe(true);
-    // owner-a 的文件原样,owner-b 读不到它。
     const r = await slot.handleLibraryRequest(GHOST_ID, { op: 'read', path: 'a.txt' });
     if (!r.ok || r.op !== 'read') throw new Error(JSON.stringify(r));
     expect(r.content).toBe('owner-b');
@@ -1470,7 +1522,6 @@ describe('GhostLibrarySlot', () => {
     expect(fs.existsSync(dest)).toBe(false);
   });
 
-  // 1x1 灰度 PNG:签名 + 完整 IHDR(含 13 字节数据与 CRC) + IDAT + IEND。
   const MIN_PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg==',
     'base64',
@@ -1525,7 +1576,6 @@ describe('GhostLibrarySlot', () => {
       op: 'clipboardWrite', content: truncatedPng.toString('base64'), encoding: 'base64',
     });
     expect(truncated).toMatchObject({ ok: false, errorCode: 'PATH_INVALID', reason: 'INVALID_REQUEST' });
-    // 插进 IDAT 数据区:IHDR 结束于 33,IDAT type 后是 offset 41。
     const iendInIdat = Buffer.concat([
       MIN_PNG.subarray(0, 41),
       Buffer.from('IEND', 'ascii'),
@@ -1556,7 +1606,6 @@ describe('GhostLibrarySlot', () => {
     expect(writeClipboardPng).not.toHaveBeenCalled();
   });
 
-  /** 在 IEND 前插一个合法私有 ancillary 块(miVo),把 MIN_PNG 撑到恰好 totalBytes 字节。 */
   function paddedPng(totalBytes: number): Buffer {
     const iendAt = MIN_PNG.byteLength - 12;
     const type = Buffer.from('miVo', 'ascii');
@@ -1581,7 +1630,6 @@ describe('GhostLibrarySlot', () => {
       expect(r).toEqual({ ok: true, op: 'clipboardWrite', bytes: size });
     }
     expect(writeClipboardPng).toHaveBeenCalledTimes(3);
-    // 20,000,001 与 20,000,000 的 base64 同为 26,666,668 字符:前置长度闸放行,只能靠解码后字节闸拒。
     const overByOne = paddedPng(20_000_001).toString('base64');
     expect(overByOne.length).toBe(paddedPng(20_000_000).toString('base64').length);
     for (const content of [overByOne, paddedPng(20 * 1024 * 1024).toString('base64')]) {
@@ -1737,6 +1785,47 @@ describe('GhostLibrarySlot', () => {
     );
     await slot.disposeGhost(GHOST_ID);
     expect(syncAgentReadonlyExtraDir).toHaveBeenCalledWith(GHOST_ID, null);
+  });
+
+  it.each([
+    ['SQL disposal fails', 'SQL close failed'],
+    ['the hold retires after vault invalidation', 'Library hold expired'],
+    ['extra-dir revocation fails', 'extra-dir revoke failed'],
+  ])('a successor maintenance hold revokes the old extra-dir grant when %s', async (failure, message) => {
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const opened = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+    expect(opened).toMatchObject({ ok: true, authorizedReadonly: true });
+    const sql = createSqlService.mock.results[0].value as LibrarySqlService;
+    const vault = createVault.mock.results[0].value as LibraryVault;
+    let generation = 1;
+    const assertHeld = (expected: number) => () => {
+      if (generation !== expected) throw new Error('Library hold expired');
+    };
+    syncAgentReadonlyExtraDir.mockClear();
+    if (failure === 'SQL disposal fails') {
+      vi.spyOn(sql, 'disposeStrict').mockRejectedValueOnce(new Error(message));
+    } else if (failure === 'the hold retires after vault invalidation') {
+      const invalidate = vault.invalidateStrict.bind(vault);
+      vi.spyOn(vault, 'invalidateStrict').mockImplementationOnce(async () => {
+        await invalidate();
+        generation = 2;
+      });
+    } else {
+      syncAgentReadonlyExtraDir.mockRejectedValueOnce(new Error(message));
+    }
+
+    await expect(slot.closeForMaintenance(GHOST_ID, undefined, assertHeld(1))).rejects.toThrow(message);
+    expect(slot['sessions'].has(GHOST_ID)).toBe(false);
+    expect(slot['extraDirGrant']).toEqual({ ghostId: GHOST_ID, root });
+    generation = 2;
+    syncAgentReadonlyExtraDir.mockClear();
+
+    await slot.closeForMaintenance(GHOST_ID, undefined, assertHeld(2));
+    expect(syncAgentReadonlyExtraDir).toHaveBeenCalledExactlyOnceWith(GHOST_ID, null);
+    expect(slot['extraDirGrant']).toBeNull();
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true });
+    expect(createSqlService).toHaveBeenCalledTimes(2);
+    expect(createVault).toHaveBeenCalledTimes(2);
   });
 
   it('bind generation 变了:握手换身份,extraDirs 同步新根不留旧根', async () => {
@@ -1900,7 +1989,6 @@ describe('GhostLibrarySlot', () => {
     if (!begin.ok || begin.op !== 'writeBegin') throw new Error(JSON.stringify(begin));
     const epochs = (slot as unknown as { writeEpochByStream: Map<string, unknown> }).writeEpochByStream;
     expect(epochs.has(begin.streamId)).toBe(true);
-    // A retryable protocol error must keep the captured epoch.
     const invalid = await slot.handleLibraryRequest(GHOST_ID, { op: 'writeChunk', streamId: begin.streamId, seq: 2, content: 'x' });
     expect(invalid.ok).toBe(false);
     expect(epochs.has(begin.streamId)).toBe(true);
@@ -2509,8 +2597,6 @@ describe('GhostLibrarySlot', () => {
     expect(fs.existsSync(path.join(tmp, 'library-staging', GHOST_ID, 'tasks', begin.stagingId, 'blob.bin'))).toBe(true);
   });
 
-  // #7924 / 4420767919: host import must share the release lock; existing unit only
-  // covered delete. An overwrite during release must wait until the original is released.
   it.each(['delete', 'import'] as const)('staging.release 与并发 %s 互斥', async (operation) => {
     const body = 'pixel-bytes';
     const sha = createHash('sha256').update(body).digest('hex');
@@ -2587,5 +2673,294 @@ describe('GhostLibrarySlot', () => {
     expect(stores.size).toBeGreaterThan(0);
     await slot.disposeAll();
     expect(stores.size).toBe(0);
+  });
+
+  it('LIBRARY_UNAVAILABLE 原样透传 retryable: true 与 reason: usage-checkpoint-io，且 writeCommit 可重试不丢 epoch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const driveTimers = async <T>(start: () => Promise<T>): Promise<T> => {
+      let settled = false;
+      let wake: (() => void) | null = null;
+      const notify = () => {
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        notify();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      try {
+        const pending = start().finally(() => {
+          settled = true;
+          notify();
+        });
+        pending.catch(() => {});
+        while (!settled) {
+          if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+          else {
+            await new Promise<void>((resolve) => {
+              if (settled || vi.getTimerCount() > 0) {
+                resolve();
+                return;
+              }
+              wake = resolve;
+            });
+          }
+        }
+        return await pending;
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    };
+    try {
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'seed.txt', content: 'ok' }))
+        .toMatchObject({ ok: true });
+      await slot.disposeAll();
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
+
+      const usageFile = path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'usage.json');
+      const blockedTarget = path.join(defaultRootBase, GHOST_ID, 'always-locked.txt');
+      const streamPublishTarget = path.join(defaultRootBase, GHOST_ID, 'stream-publish-retry.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let blockUsage = true;
+      let blockStreamPublish = false;
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (blockUsage && String(dst) === usageFile) {
+          throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+        }
+        if (String(dst) === blockedTarget) {
+          throw Object.assign(new Error('target locked'), { code: 'EPERM' });
+        }
+        if (blockStreamPublish && String(src).endsWith('.stream') && String(dst).includes('.cindy-library-publish-')) {
+          throw Object.assign(new Error('publish stage locked'), { code: 'EBUSY' });
+        }
+        await realRename(src, dst);
+      });
+      try {
+        const res = await driveTimers(() =>
+          slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'blocked.txt', content: 'x' }),
+        );
+        expect(res).toMatchObject({
+          ok: false,
+          errorCode: 'LIBRARY_UNAVAILABLE',
+          retryable: true,
+          reason: 'usage-checkpoint-io',
+        });
+        expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'blocked.txt'))).toBe(false);
+
+        const began = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeBegin', path: 'stream-retry.txt', totalBytes: 4,
+        });
+        if (!began.ok || began.op !== 'writeBegin') throw new Error(JSON.stringify(began));
+        expect(await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeChunk', streamId: began.streamId, seq: 1, content: 'data',
+        })).toMatchObject({ ok: true, accepted: 4 });
+        const commitFail = await driveTimers(() =>
+          slot.handleLibraryRequest(GHOST_ID, { op: 'writeCommit', streamId: began.streamId }),
+        );
+        expect(commitFail).toMatchObject({
+          ok: false,
+          errorCode: 'LIBRARY_UNAVAILABLE',
+          retryable: true,
+          reason: 'usage-checkpoint-io',
+        });
+        blockUsage = false;
+        const commitRetry = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeCommit', streamId: began.streamId,
+        });
+        expect(commitRetry).toMatchObject({ ok: true, op: 'writeCommit', path: 'stream-retry.txt', bytes: 4 });
+
+        const writeExhausted = await driveTimers(() =>
+          slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'always-locked.txt', content: 'x' }),
+        );
+        expect(writeExhausted).toMatchObject({
+          ok: false,
+          errorCode: 'INTERNAL',
+          retryable: true,
+        });
+
+        blockStreamPublish = true;
+        const beganPublish = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeBegin', path: 'stream-publish-retry.txt', totalBytes: 5,
+        });
+        if (!beganPublish.ok || beganPublish.op !== 'writeBegin') throw new Error(JSON.stringify(beganPublish));
+        expect(await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeChunk', streamId: beganPublish.streamId, seq: 1, content: 'hello',
+        })).toMatchObject({ ok: true, accepted: 5 });
+        const publishFail = await driveTimers(() =>
+          slot.handleLibraryRequest(GHOST_ID, { op: 'writeCommit', streamId: beganPublish.streamId }),
+        );
+        expect(publishFail).toMatchObject({
+          ok: false,
+          errorCode: 'INTERNAL',
+          retryable: true,
+        });
+        blockStreamPublish = false;
+        const publishRetry = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeCommit', streamId: beganPublish.streamId,
+        });
+        expect(publishRetry).toMatchObject({
+          ok: true,
+          op: 'writeCommit',
+          path: 'stream-publish-retry.txt',
+          bytes: 5,
+        });
+        expect(await fs.promises.readFile(streamPublishTarget, 'utf8')).toBe('hello');
+      } finally {
+        renameSpy.mockRestore();
+      }
+    } finally {
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('Win32 db.open 的用量脏标记落盘退避期间数据库父目录被换成库外链接时中止，不在库外建库', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const outside = path.join(path.dirname(defaultRootBase), `outside-db-${GHOST_ID}`);
+    try {
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'data/seed.txt', content: 'ok' }))
+        .toMatchObject({ ok: true });
+      await slot.disposeAll();
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
+      await fs.promises.mkdir(outside, { recursive: true });
+
+      const usageFile = path.join(root, '.cindy-library', 'usage.json');
+      const data = path.join(root, 'data');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      let hit!: () => void;
+      const hitPromise = new Promise<void>((resolve) => { hit = resolve; });
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile && usageAttempts === 0) {
+          usageAttempts += 1;
+          await realRename(data, path.join(root, 'data-old'));
+          await fs.promises.symlink(outside, data, 'junction');
+          hit();
+          throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+        }
+        await realRename(src, dst);
+      });
+      let resolveTimer!: () => void;
+      const timerScheduled = new Promise<void>((resolve) => { resolveTimer = resolve; });
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        resolveTimer();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'data/escape.sqlite' });
+      try {
+        await hitPromise;
+        await Promise.race([
+          timerScheduled,
+          pending.then(() => { throw new Error('db.open settled before scheduling retry timer'); }),
+        ]);
+        await vi.advanceTimersToNextTimerAsync();
+        const res = await pending;
+        expect(usageAttempts).toBe(1);
+        expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+        expect(fs.existsSync(path.join(outside, 'escape.sqlite'))).toBe(false);
+      } finally {
+        timeoutSpy.mockRestore();
+        renameSpy.mockRestore();
+        await pending.catch(() => {});
+      }
+    } finally {
+      platform.mockRestore();
+      vi.useRealTimers();
+      await fs.promises.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('Win32 重试等待期间触发迁库/作废即立即中止并回 CANCELLED，不执行后续写盘；活跃会话经 readOverviewSnapshot 读取', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      const root = path.join(defaultRootBase, GHOST_ID);
+      expect(await slot.readOverviewSnapshot(GHOST_ID, root)).toBeNull();
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'seed.txt', content: 'abc' }))
+        .toMatchObject({ ok: true });
+
+      const readFileSpy = vi.spyOn(fs.promises, 'readFile');
+      const liveOverview = await slot.readOverviewSnapshot(GHOST_ID, root);
+      expect(liveOverview).toMatchObject({
+        state: 'ready',
+        meta: { ghostId: GHOST_ID },
+        usage: { usedBytes: 3, fileCount: 1, dirty: false },
+      });
+      expect(readFileSpy.mock.calls.some(([p]) => String(p).endsWith('meta.json'))).toBe(false);
+      readFileSpy.mockRestore();
+
+      const target = path.join(root, 'stale-retry.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let firstHit!: () => void;
+      const hitPromise = new Promise<void>((resolve) => { firstHit = resolve; });
+      let attempts = 0;
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          firstHit();
+          throw Object.assign(new Error('locked'), { code: 'EPERM' });
+        }
+        await realRename(src, dst);
+      });
+      let resolveTimer!: () => void;
+      const timerScheduled = new Promise<void>((resolve) => { resolveTimer = resolve; });
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        resolveTimer();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      const pending = slot.handleLibraryRequest(GHOST_ID, {
+        op: 'write', path: 'stale-retry.txt', content: 'late',
+      });
+      try {
+        await hitPromise;
+        await Promise.race([
+          timerScheduled,
+          pending.then(() => { throw new Error('request settled before scheduling retry timer'); }),
+        ]);
+        slot.setRelocating(GHOST_ID, true);
+        await vi.advanceTimersToNextTimerAsync();
+        const res = await pending;
+        expect(attempts).toBe(1);
+        expect(res).toMatchObject({
+          ok: false,
+          errorCode: 'LIBRARY_UNAVAILABLE',
+          reason: 'CANCELLED',
+        });
+        expect(res.ok === false && res.retryable).toBeUndefined();
+        expect(fs.existsSync(target)).toBe(false);
+      } finally {
+        timeoutSpy.mockRestore();
+        slot.setRelocating(GHOST_ID, false);
+        renameSpy.mockRestore();
+        await pending.catch(() => {});
+      }
+      await slot.disposeAll();
+      expect(await slot.readOverviewSnapshot(GHOST_ID, root)).toBeNull();
+    } finally {
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

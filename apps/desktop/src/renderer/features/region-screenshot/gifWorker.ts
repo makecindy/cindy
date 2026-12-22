@@ -1,8 +1,6 @@
 import EncodingWorker from './gifEncoding.worker?worker';
 import type { GifRequest, GifResponse } from './gifEncoding';
 
-/** At most one frame is in flight. Pixels and final bytes are transferred, not
- * cloned. Cancelling terminates work immediately and settles the awaiting sample. */
 export class GifWorker {
   private readonly worker: Worker;
   private sequence = 0;

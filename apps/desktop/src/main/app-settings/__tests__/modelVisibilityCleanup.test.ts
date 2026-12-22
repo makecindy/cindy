@@ -5,9 +5,6 @@ vi.mock('../preferences.js', () => ({ manageAppPreferences }));
 
 import { configureModelSettingsActions, manageAppModels } from '../models.js';
 
-// #12181: a provider that left the catalog keeps its per-model visibility
-// overrides. value=null is documented as "delete the override and follow the
-// default", so removing an orphan entry must not require re-adding the provider.
 const orphan = { providerId: 'magpie-bac7deb4', agent: 'pi' as const, modelId: 'old-model' };
 const live = { providerId: 'relay', agent: 'pi' as const, modelId: 'kept' };
 
@@ -32,9 +29,6 @@ describe('model visibility override cleanup', () => {
     expect(result).toMatchObject({ setting: 'visible', result: { customized: false } });
   });
 
-  // Codex P2: a reset for a key that was never in the catalog or in the overrides is not a
-  // no-op — the renderer records it in followCatalogKeys and nothing removes it again, so a
-  // mistyped target would pile up permanently. Only a stored orphan override may be cleared.
   it('refuses to reset a key that has neither a catalog entry nor an override', async () => {
     const mistyped = { providerId: 'magpie-bac7deb4', agent: 'pi' as const, modelId: 'old-modle' };
 
@@ -43,9 +37,6 @@ describe('model visibility override cleanup', () => {
     expect(manageAppPreferences).not.toHaveBeenCalled();
   });
 
-  // Codex P1: media entries are not in the chat selector and are read through their own
-  // source agent. This tool only owns the selector switch, so it never edits them —
-  // refusing beats reporting a reset that cleaned a key nobody reads.
   it('never edits a media-only model through the selector switch', async () => {
     configureModelSettingsActions({
       owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
@@ -62,9 +53,6 @@ describe('model visibility override cleanup', () => {
     expect(manageAppPreferences).not.toHaveBeenCalled();
   });
 
-  // Codex P1: the override map joins its parts with `:`, and provider/model ids may contain
-  // `:` too (`custom:xai`). A stored `pi:custom:xai:foo` is also spelled by the different
-  // target `(pi, custom, xai:foo)`, so "the key exists" cannot prove ownership.
   it('refuses an orphan key another catalog entry spells the same way', async () => {
     configureModelSettingsActions({
       owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
@@ -72,7 +60,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'pi:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // (pi, custom, xai:foo) reads the same key but is not the model that owns it.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'pi', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -93,7 +80,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'pi:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // (pi, custom, xai:foo) spells the media route's key but the selector switch never owns it.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'pi', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -108,8 +94,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'codex:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // The legacy snapshot projects media under the first agent (codex), so that key belongs
-    // to the media route even though the viewer reads it through `pi`.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'codex', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -123,7 +107,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'pi:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // `custom:xai` still exists but `foo` was retired, so no entry scan can see the key.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'pi', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -162,5 +145,93 @@ describe('model visibility override cleanup', () => {
     expect(manageAppPreferences).toHaveBeenCalledWith('model-visibility', undefined,
       { target: live, visible: false, defaultEnabled: true });
     expect(result).toMatchObject({ result: { visible: false, customized: true } });
+  });
+});
+
+describe('provider catalog read by an Agent', () => {
+  const heavy = (id: string, index: number) => ({ id, name: `Model ${index}`, contextWindow: 200_000,
+    efforts: ['low', 'high'], defaultEffort: 'high', mode: index === 0 ? 'image_generation' : 'chat',
+    ...(index === 0 ? { modalities: { input: ['text'], output: ['image'] } } : {}),
+    ...(index === 1 ? { disabled: true } : {}), defaultEnabled: index !== 2,
+    route: { baseUrl: 'https://upstream.invalid/v1', wireProtocol: 'openai-responses' },
+    displayPricing: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    availableInterfaces: [{ profileId: 'p', providerId: 'x', revision: 'r', api: 'openai-responses', wireModelId: id, compatibility: [] }] });
+  const catalog = () => ({
+    dataOwnerId: 'owner', ownerGeneration: 7, providerOrder: ['relay-0', 'relay-1'],
+    modelVisibilityOverrides: { 'pi:relay-0:m-2': true, 'pi:relay-1:m-3': false },
+    providers: Array.from({ length: 24 }, (_, p) => ({
+      id: `relay-${p}`, name: `Relay ${p}`, source: 'user', agents: ['claude-code', 'codex', 'pi'], connected: p !== 5,
+      ...(p === 5 ? { suspended: true } : {}), ...(p === 1 ? { subscriptionAccountPool: 'openai' } : {}),
+      routing: { pi: { baseUrl: 'https://upstream.invalid/v1' } },
+      models: Object.fromEntries(['claude-code', 'codex', 'pi'].map(agent =>
+        [agent, Array.from({ length: 60 }, (_, m) => heavy(`m-${m}`, m))])),
+      imageModels: [{ id: 'img', name: 'Image', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] }, sourceAgent: 'pi' }],
+    })),
+  });
+  const presentation = vi.fn(async () => {});
+  beforeEach(() => {
+    presentation.mockClear();
+    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 7 }), list: async () => catalog(), presentation, readContextLimits: () => ({}),
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+  });
+  const size = (value: unknown) => JSON.stringify(value).length;
+
+  it('lists every provider in a few kilobytes, without models or settings-page internals', async () => {
+    const result = await manageAppModels({ operation: 'list' }, async () => {}) as Record<string, any>;
+
+    expect(size(catalog())).toBeGreaterThan(1_000_000);
+    expect(size(result)).toBeLessThan(8_000);
+    expect(result.providers).toHaveLength(24);
+    expect(result.providers[1]).toMatchObject({ id: 'relay-1', connected: true, subscriptionAccountPool: 'openai',
+      models: { 'claude-code': 60, codex: 60, pi: 60, image: 1 } });
+    expect(result.providers[5]).toMatchObject({ id: 'relay-5', connected: false, suspended: true });
+    expect(result.providerOrder).toEqual(['relay-0', 'relay-1']);
+    for (const internal of ['dataOwnerId', 'ownerGeneration', 'modelVisibilityOverrides']) expect(result).not.toHaveProperty(internal);
+    expect(JSON.stringify(result)).not.toContain('upstream.invalid');
+  });
+
+  it('reads one provider’s models by engine, name and page, with the state the model tools act on', async () => {
+    const first = await manageAppModels({ operation: 'list', providerId: 'relay-0', agent: 'pi', limit: 4 }, async () => {}) as Record<string, any>;
+
+    expect(first).toMatchObject({ total: 61, offset: 0, nextOffset: 4, providers: [{ id: 'relay-0' }] });
+    expect(first.models).toEqual([
+      { kind: 'chat', agent: 'pi', id: 'm-0', name: 'Model 0', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] },
+        contextWindow: 200_000, efforts: ['low', 'high'], defaultEffort: 'high', visible: true },
+      expect.objectContaining({ id: 'm-1', disabled: true, visible: true }),
+      expect.objectContaining({ id: 'm-2', visible: true, visibilityCustomized: true }),
+      expect.objectContaining({ id: 'm-3', visible: true }),
+    ]);
+    expect(first.models[3]).not.toHaveProperty('visibilityCustomized');
+
+    const named = await manageAppModels({ operation: 'list', providerId: 'relay-0', query: 'IMG' }, async () => {}) as Record<string, any>;
+    expect(named).toMatchObject({ total: 1, nextOffset: null, models: [{ kind: 'image', id: 'img', agents: ['pi'], mode: 'image_generation' }] });
+
+    const widest = await manageAppModels({ operation: 'list', providerId: 'relay-0', limit: 200 }, async () => {}) as Record<string, any>;
+    expect(widest.total).toBe(181);
+    expect(size(widest)).toBeLessThan(32_000);
+    const rest = await manageAppModels({ operation: 'list', providerId: 'relay-0', offset: widest.nextOffset, limit: 200 }, async () => {}) as Record<string, any>;
+    expect(rest.offset).toBe(widest.models.length);
+    expect(rest.models[0]).not.toEqual(widest.models[0]);
+
+    expect(await manageAppModels({ operation: 'list', providerId: 'missing' }, async () => {}))
+      .toMatchObject({ providers: [], models: [], total: 0 });
+  });
+
+  it('answers a provider change with that provider only', async () => {
+    const result = await manageAppModels({ operation: 'provider', change: { action: 'rename', providerId: 'relay-3', name: 'Renamed' } },
+      async () => {}) as Record<string, any>;
+
+    expect(presentation).toHaveBeenCalledOnce();
+    expect(result.providers.map((provider: { id: string }) => provider.id)).toEqual(['relay-3']);
+    expect(size(result)).toBeLessThan(32_000);
+  });
+
+  it('keeps the original catalog shape for plugin code', async () => {
+    const result = await manageAppModels({ operation: 'list', providerId: 'relay-0', catalog: 'full' }, async () => {}) as Record<string, any>;
+
+    expect(result).toMatchObject({ scope: 'local', dataOwnerId: 'owner', ownerGeneration: 7,
+      modelVisibilityOverrides: { 'pi:relay-0:m-2': true, 'pi:relay-1:m-3': false } });
+    expect(result.providers).toHaveLength(1);
+    expect(result.providers[0].models.pi[0].route).toEqual({ baseUrl: 'https://upstream.invalid/v1', wireProtocol: 'openai-responses' });
   });
 });

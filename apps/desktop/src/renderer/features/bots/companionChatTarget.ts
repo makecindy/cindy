@@ -1,8 +1,7 @@
-// The split tree and the native window drag carry an opaque string. Task IDs
-// keep their existing representation; companion entries carry their chat path.
+export const PARTNER_TASK_DONE_VISIT_PARAM = 'partnerTaskDoneVisit';
+
 export function companionChatTarget(pathname: string, search = ''): string | null {
   if (!pathname.startsWith('/bots/')) return null;
-  // Accept encoded IDs, but never a traversal or a non-chat destination.
   try {
     if (
       pathname.split('/').some((segment) => {
@@ -38,12 +37,6 @@ export function isCompanionChatTarget(target: string): boolean {
 
 const GROUP_MESSAGE_UUID_RE = /^[0-9a-f-]{36}$/i;
 
-/**
- * Validated route for opening a companion chat or group thread reply in a
- * secondary window. Extends `companionChatTarget` with group message jump
- * parameters (`messageId`, optional `threadRootId`) while rejecting unknown
- * query keys so split-pane identities stay unaffected.
- */
 export function companionWindowBootRoute(target: string): string | null {
   const queryIndex = target.indexOf('?');
   const pathname = queryIndex >= 0 ? target.slice(0, queryIndex) : target;
@@ -54,7 +47,17 @@ export function companionWindowBootRoute(target: string): string | null {
 
   const incoming = new URLSearchParams(search);
   const [basePath, baseSearch = ''] = base.split('?');
-  if (!basePath.startsWith('/bots/groups/')) return null;
+  if (!basePath.startsWith('/bots/groups/')) {
+    const values = incoming.getAll(PARTNER_TASK_DONE_VISIT_PARAM);
+    if (values.length !== 1 || [...incoming.keys()].some(key => key !== PARTNER_TASK_DONE_VISIT_PARAM)) return null;
+    try {
+      const owner = JSON.parse(values[0]!);
+      if (owner !== null && (typeof owner !== 'string' || owner.length > 256)) return null;
+    } catch {
+      return null;
+    }
+    return `${basePath}?${incoming}`;
+  }
 
   const out = new URLSearchParams(baseSearch);
   const messageId = incoming.get('messageId');

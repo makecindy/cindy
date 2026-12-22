@@ -1,3 +1,4 @@
+import { isPeerResetRetryableInvoke } from '../invokePolicy.js';
 import { describe, expect, it } from 'vitest';
 import {
   INVOKE_TIMEOUT_OVERRIDES_MS,
@@ -6,6 +7,8 @@ import {
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
+  parseOrcaRemoteWorkerWorktreeRequest,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
@@ -23,17 +26,18 @@ const base = {
   lead: { leadSessionId: 'lead-1', leadTitle: '整理产品访谈报告', workerLabel: '转写' },
 };
 
-// Optional Host input correlation must survive the wire without breaking older requests.
-// Review bug: a report for A cleared queued B. Unit tier: real parser, one bridge request;
-// existing open/release tests do not cover this input-specific settlement metadata.
 describe('parseOrcaRemoteWorkerBridgeRequest', () => {
   const request = { sessionId: 'remote-1', leadSessionId: 'lead-1', tool: 'send_to_lead', args: { worker_id: 'worker-1' } };
   it('accepts legacy requests and copies bounded input correlation', () => {
     expect(parseOrcaRemoteWorkerBridgeRequest(request)).toEqual(request);
     const ids = ['a', 'a', 'b'];
-    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids });
+    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids, senderMessageClientId: 'a' });
     ids.push('c');
     expect(parsed.reportedInputClientIds).toEqual(['a', 'b']);
+    expect(parsed.senderMessageClientId).toBe('a');
+  });
+  it.each(['../x', 'unsafe anchor', 'x'.repeat(129)])('drops the invalid navigation anchor without blocking the report', (anchor) => {
+    expect(parseOrcaRemoteWorkerBridgeRequest({ ...request, senderMessageClientId: anchor })).toEqual(request);
   });
   it.each([null, 'a', ['../x'], Array.from({ length: 65 }, (_, i) => `input-${i}`)])(
     'rejects invalid input correlation %j', (ids) => {
@@ -42,8 +46,17 @@ describe('parseOrcaRemoteWorkerBridgeRequest', () => {
   );
 });
 
+it('keeps the plugin-engine route separate from the Worker execution computer', () => {
+  expect(parseOrcaRemoteWorkerOpenRequest({
+    ...base, agentKind: 'acp', providerId: 'acp-plugin:example:engine',
+    model: 'plugin-model', agentDeviceId: 'model-computer',
+  })).toMatchObject({
+    agentKind: 'acp', providerId: 'acp-plugin:example:engine',
+    model: 'plugin-model', agentDeviceId: 'model-computer',
+  });
+});
+
 describe('orca remote worker channels', () => {
-  // Shared-task guests are refused by the desktop shared-task gate (not in its channel list).
   it('registers caps / open / release on the same-account allowlist', () => {
     for (const channel of [
       ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -65,8 +78,6 @@ describe('orca remote worker channels', () => {
 });
 
 describe('parseOrcaRemoteWorkerOpenRequest', () => {
-  // Unit protocol regression: the execution computer must receive the selected
-  // model computer. Previously the parser silently dropped that route.
   it.each([null, 'provider-pc', 'share:approved'])('preserves the independent Agent location %s', agentDeviceId => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, agentDeviceId })).toMatchObject({ agentDeviceId });
   });
@@ -92,8 +103,28 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, model: '  ', workingDir: '' })).toEqual(base);
   });
 
+  it('preserves optional companion botId and model default flag', () => {
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, botId: 'bot_win_1', useCompanionModelDefaults: true })).toEqual({
+      ...base,
+      botId: 'bot_win_1',
+      useCompanionModelDefaults: true,
+    });
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, useCompanionModelDefaults: true })).toEqual(base);
+  });
+
+  it('preserves optional hidden flag only when true', () => {
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, hidden: true })).toEqual({
+      ...base,
+      hidden: true,
+    });
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, hidden: false })).toEqual(base);
+  });
+
   it.each([
     ['unsafe session id', { ...base, sessionId: '../x' }],
+    ['unsafe bot id', { ...base, botId: '../bot' }],
+    ['non-boolean useCompanionModelDefaults', { ...base, botId: 'bot_1', useCompanionModelDefaults: 'yes' }],
+    ['non-boolean hidden', { ...base, hidden: 'yes' }],
     ['unknown agent', { ...base, agentKind: 'gpt' }],
     ['unsupported permission mode', { ...base, permissionMode: 'ask' }],
     ['missing title', { ...base, title: ' ' }],
@@ -112,6 +143,10 @@ describe('execution host model discovery', () => {
   it('preserves remote scopes and rejects malformed inputs before discovery', () => {
     expect(parseOrcaRemoteWorkerModelsRequest({})).toEqual({});
     expect(parseOrcaRemoteWorkerModelsRequest({ agent: 'pi', agentDeviceId: 'provider-pc' })).toEqual({ agent: 'pi', agentDeviceId: 'provider-pc' });
+    expect(parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true }))
+      .toEqual({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true });
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ snapshotOnly: 'true' })).toThrow(/INVALID_PARAMS/);
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ omitLocations: 1 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 42 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agent: 'unknown' })).toThrow(/INVALID_PARAMS/);
   });
@@ -125,4 +160,26 @@ describe('parseOrcaRemoteWorkerReleaseRequest', () => {
     expect(() => parseOrcaRemoteWorkerReleaseRequest({ sessionId: 'a b' })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerReleaseRequest(null)).toThrow(/INVALID_PARAMS/);
   });
+});
+
+it.each(['low', null])('carries route effort %s in the Lead data for normal and worktree Worker opens', (routeTaskEffort) => {
+  const input = { ...base, modelGroup: 'luna', effort: 'high', workingDir: '/project',
+    lead: { ...base.lead, routeTaskEffort } };
+  expect(parseOrcaRemoteWorkerOpenRequest(input)).toMatchObject({ effort: 'high', lead: { routeTaskEffort } });
+  const worktree = { ...input, action: 'open', workerId: 'worker-1', teamId: 'team-1', leadSessionId: base.lead.leadSessionId };
+  expect(parseOrcaRemoteWorkerWorktreeRequest(worktree)).toMatchObject({ action: 'open', lead: { routeTaskEffort } });
+  expect(parseOrcaRemoteWorkerWorktreeRequest({ ...worktree, lead: base.lead })).not.toHaveProperty('lead.routeTaskEffort');
+  expect(parseOrcaRemoteWorkerOpenRequest({ ...input, modelGroup: undefined })).not.toHaveProperty('lead.routeTaskEffort');
+});
+
+it('only retries the read-only worktree status and rejects write fields on that action', () => {
+  const id = { sessionId: 'a', workerId: 'b', teamId: 'c', leadSessionId: 'd' };
+  const request = { ...id, action: 'status' };
+  expect(REMOTE_INVOKE_ALLOWLIST.has(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL)).toBe(true);
+  expect(parseOrcaRemoteWorkerWorktreeRequest(request)).toEqual(request);
+  expect(isPeerResetRetryableInvoke(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [request])).toBe(true);
+  for (const action of ['open', 'archive', 'abandon']) {
+    expect(isPeerResetRetryableInvoke(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [{ ...id, action }])).toBe(false);
+  }
+  expect(() => parseOrcaRemoteWorkerWorktreeRequest({ ...request, workingDir: '/project' })).toThrow('[INVALID_PARAMS]');
 });
