@@ -3065,6 +3065,97 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([
+    { useInlineWorker: false, removedRole: 'user' as const },
+    { useInlineWorker: false, removedRole: 'message_tombstone' as const },
+    { useInlineWorker: true, removedRole: 'user' as const },
+    { useInlineWorker: true, removedRole: 'message_tombstone' as const },
+  ])('fork.session persists removed-user refusal boundaries across nested forks (inline=$useInlineWorker, role=$removedRole)', async ({ useInlineWorker, removedRole }) => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      const switchContent = JSON.stringify({
+        fromAgentKind: 'cc',
+        toAgentKind: 'codex',
+        fromSdkSessionId: 'parent-sdk',
+        resumed: false,
+        refusedTurnClientId: 'removed',
+        handoff: 'Trimmed preview',
+        handoffChars: 5000,
+        consumed: true,
+      });
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES
+        ('u1', 'u1', 'src', 'user', 'Earlier surviving request.', 1100, NULL),
+        ('a1', 'a1', 'src', 'assistant', 'Earlier surviving reply.', 1100, NULL),
+        ('removed', 'removed', 'src', ?, ?, 1100, 1200),
+        ('a2', 'a2', 'src', 'assistant', 'Refused nested fragment.', 1100, NULL),
+        ('t2', 't2', 'src', 'tool_use', ?, 1100, NULL),
+        ('sw1', 'sw1', 'src', 'agent_switch', ?, 1100, NULL),
+        ('c1', 'c1', 'src', 'user', '/compact', 1500, NULL),
+        ('ca1', 'ca1', 'src', 'assistant', 'Compact skill output.', 1600, NULL)`,
+      [
+        removedRole,
+        removedRole === 'user' ? 'Removed refused request.' : 'null',
+        JSON.stringify({ toolName: 'Read', input: { path: 'refused-nested-file' } }),
+        switchContent,
+      ]);
+      const forkTo = async (parentId: string, childId: string, resetBoundary: string | null) => {
+        const visible = await client.query<{ client_id: string }>(
+          'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+          [parentId],
+        );
+        return client.tx('fork.session', {
+          sourceSessionId: parentId,
+          targetCreatedAt: 2000,
+          newSession: sessionRow(childId, { parentSessionId: parentId, sdkSessionId: `${childId}-sdk` }),
+          uuidMap: [],
+          detachAgentSwitchSessions: true,
+          resetHandoffBoundaryClientId: resetBoundary,
+          ...(resetBoundary ? {
+            resetHandoff: {
+              handoff: 'Supplemental pre-switch handoff',
+              handoffChars: 5000,
+              handoffTokens: 1000,
+              handoffCoverage: 'complete' as const,
+            },
+          } : {}),
+          newMessageIds: visible.map(row => ({ id: `${childId}-${row.client_id}`, clientId: `${childId}-${row.client_id}` })),
+        });
+      };
+
+      const firstFork = await forkTo('src', 'child1', 'sw1');
+      expect(firstFork.messageCount).toBe(7);
+      const child1Visible = await client.query<{ client_id: string; role: string; content: string }>(
+        'SELECT client_id, role, content FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+        ['child1'],
+      );
+      expect(child1Visible).toHaveLength(7);
+      const child1Switch = JSON.parse(child1Visible.find(row => row.client_id === 'child1-sw1')!.content) as Record<string, unknown>;
+      expect(child1Switch.refusedTurnClientId).toEqual(expect.any(String));
+      expect(child1Switch.refusedTurnClientId).not.toBe('removed');
+      expect(child1Switch.consumed).toBe(false);
+      await client.exec(
+        'UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?',
+        [JSON.stringify({ ...child1Switch, handoff: 'Trimmed preview', handoffChars: 5000, consumed: true }), 'child1', 'child1-sw1'],
+      );
+
+      const secondFork = await forkTo('child1', 'child2', 'child1-sw1');
+      expect(secondFork.messageCount).toBe(7);
+
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        for (const sid of ['child1', 'child2']) {
+          const page = await readAgentHandoffHistoryPage(sid, { limit: 200, role: 'replay' });
+          const text = buildHandoffText(page.messages, { fromLabel: 'Claude Code', toLabel: 'Codex' });
+          expect(text).toContain('Earlier surviving request.');
+          expect(text).toContain('Earlier surviving reply.');
+          expect(text).not.toMatch(/Refused nested fragment|refused-nested-file|Removed refused request/);
+        }
+        expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['sw1']))
+          .toEqual({ content: switchContent });
+      } finally { current.mockRestore(); }
+    }, { useInlineWorker });
+  });
+
   it('fork.session normalizes legacy Claude transcript parent metadata before remapping', async () => {
     await withClient(async (client) => {
       await seedSession(client, 'src');

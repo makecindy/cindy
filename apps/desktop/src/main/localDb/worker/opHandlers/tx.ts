@@ -6,7 +6,7 @@ import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from 
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { planMessageDelete } from './messageDeletePlan.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
@@ -3887,7 +3887,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = db.prepare(
-      `SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at
+      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at
        FROM messages
        WHERE session_id = ?
          AND (? IS NULL OR created_at > ?)
@@ -3895,7 +3895,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
          AND rewind_at IS NULL
        ORDER BY created_at ASC, rowid ASC`,
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt,
-      targetRowid, targetCreatedAt, targetRowid) as ForkSourceMessage[];
+      targetRowid, targetCreatedAt, targetRowid) as Array<ForkSourceMessage & { rowid: number }>;
     let sourceDigest: string | undefined;
     const getSourceDigest = (): string => {
       if (sourceDigest === undefined) {
@@ -3982,6 +3982,44 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       }
       return forkClientIds;
     };
+    const latestSwitchByMissingRefusedId = new Map<string, { created_at: number; rowid: number }>();
+    for (const message of sourceMessages) {
+      if (message.role !== 'agent_switch') continue;
+      const refusedId = parseRefusedTurnClientId(message.content);
+      if (refusedId && !getForkClientIds().has(refusedId)) {
+        latestSwitchByMissingRefusedId.set(refusedId, { created_at: message.created_at, rowid: message.rowid });
+      }
+    }
+    const refusalTombstones: Array<{ created_at: number; rowid: number; childClientId: string }> = [];
+    if (latestSwitchByMissingRefusedId.size > 0) {
+      const missingRefusedIds = Array.from(latestSwitchByMissingRefusedId.keys());
+      for (let offset = 0; offset < missingRefusedIds.length; offset += 500) {
+        const chunk = missingRefusedIds.slice(offset, offset + 500);
+        const placeholders = chunk.map(() => '?').join(',');
+        const anchors = db.prepare(
+          `SELECT client_id, created_at, rowid FROM messages
+           WHERE session_id = ? AND role IN ('user', 'message_tombstone') AND client_id IN (${placeholders})`,
+        ).all(sourceSessionId, ...chunk) as Array<{ client_id: string; created_at: number; rowid: number }>;
+        for (const anchor of anchors) {
+          const switchPos = latestSwitchByMissingRefusedId.get(anchor.client_id);
+          if (!switchPos) continue;
+          if (
+            anchor.created_at < switchPos.created_at
+            || (anchor.created_at === switchPos.created_at && anchor.rowid < switchPos.rowid)
+          ) {
+            const childClientId = randomUUID();
+            getForkClientIds().set(anchor.client_id, childClientId);
+            refusalTombstones.push({ created_at: anchor.created_at, rowid: anchor.rowid, childClientId });
+          }
+        }
+      }
+      refusalTombstones.sort((a, b) => a.created_at - b.created_at || a.rowid - b.rowid);
+    }
+    const insertTombstone = refusalTombstones.length > 0
+      ? db.prepare(
+          "INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, 'message_tombstone', 'null', NULL, NULL, NULL, ?, ?)",
+        )
+      : null;
     const insertBatch = createBatchedValuesWriter(
       db,
       `INSERT INTO messages
@@ -3991,8 +4029,26 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       '',
       9,
     );
+    let tombstoneIndex = 0;
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
+      while (
+        tombstoneIndex < refusalTombstones.length
+        && (refusalTombstones[tombstoneIndex].created_at < message.created_at
+          || (refusalTombstones[tombstoneIndex].created_at === message.created_at
+            && refusalTombstones[tombstoneIndex].rowid < message.rowid))
+      ) {
+        insertBatch.flush();
+        const tombstone = refusalTombstones[tombstoneIndex];
+        insertTombstone!.run(
+          randomUUID(),
+          tombstone.childClientId,
+          newSessionId,
+          tombstone.created_at - historyTimeOffset,
+          childCreatedAt,
+        );
+        tombstoneIndex += 1;
+      }
       const ids = newMessageIds[i];
       insertBatch.push(
         ids.id,
@@ -4062,6 +4118,17 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
     return { messageCount: sourceMessages.length };
   });
   return transaction();
+}
+
+function parseRefusedTurnClientId(rawContent: string): string | undefined {
+  try {
+    const parsed = JSON.parse(rawContent);
+    if (!isRecord(parsed) || typeof parsed.refusedTurnClientId !== 'string') return undefined;
+    const trimmed = parsed.refusedTurnClientId.trim();
+    return trimmed || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function sanitizeForkedMessageContent(

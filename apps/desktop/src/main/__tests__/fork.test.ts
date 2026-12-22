@@ -4063,29 +4063,43 @@ describe('forkSessionAtMessage', () => {
     expect(recovery.handoff).not.toContain('Stored handoff preview');
   });
 
-  it.each(['user', 'message_tombstone'])('excludes refused fragments after a removed %s anchor', async role => {
+  it.each([
+    { role: 'user', native: false, rewindAt: 1200 },
+    { role: 'message_tombstone', native: false, rewindAt: 1200 },
+    { role: 'user', native: true, rewindAt: 1200 },
+    { role: 'message_tombstone', native: true, rewindAt: 1200 },
+  ])('excludes refused fragments after a removed $role anchor (native=$native)', async ({ role, native, rewindAt }) => {
     const sqlite = new Database(':memory:');
     try {
+      const sdkSessionId = 'fresh-codex-thread';
       sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER)');
       const insert = sqlite.prepare('INSERT INTO messages (rowid, session_id, client_id, role, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?)');
-      insert.run(3, 'src-session', 'removed', role, 1100, role === 'user' ? 1200 : null);
+      insert.run(3, 'src-session', 'removed', role, 1100, rewindAt);
       insert.run(7, 'other-session', 'removed', 'user', 1500, null);
       const history = [
-        { role: 'user', content: 'Earlier question', rowid: 1 },
-        { role: 'assistant', content: 'Earlier reply', rowid: 2 },
-        { role: 'assistant', content: 'Refused output', rowid: 4 },
-        { role: 'tool_use', content: JSON.stringify({ toolName: 'Read', input: { path: 'refused-file' } }), rowid: 5 },
-        { role: 'agent_switch', rowid: 6, content: JSON.stringify({
+        { role: 'user', content: 'Earlier question', rowid: 1, createdAt: 1100 },
+        { role: 'assistant', content: 'Earlier reply', rowid: 2, createdAt: 1100 },
+        { role: 'assistant', content: 'Refused output', rowid: 4, createdAt: 1100 },
+        { role: 'tool_use', content: JSON.stringify({ toolName: 'Read', input: { path: 'refused-file' } }), rowid: 5, createdAt: 1100 },
+        { role: 'agent_switch', rowid: 6, createdAt: 1100, content: JSON.stringify({
           fromAgentKind: 'cc', toAgentKind: 'codex', resumed: false, fromSdkSessionId: 'claude-source',
           refusedTurnClientId: 'removed', handoff: 'Preview', handoffChars: 5000, consumed: true,
         }) },
-      ].map(row => makeMessageRow({ id: 'id-' + row.rowid, clientId: 'row-' + row.rowid, createdAt: 1100, ...row }));
+        ...(native ? [
+          { role: 'user', agentKind: 'codex', content: '/compact', rowid: 8, createdAt: 1500 },
+          { role: 'assistant', agentKind: 'codex', content: 'Compact reply', rowid: 9, createdAt: 1600, agentMeta: JSON.stringify({
+            turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+          }) },
+        ] : []),
+      ].map(row => makeMessageRow({ id: 'id-' + row.rowid, clientId: 'row-' + row.rowid, ...row }));
       insert.run(10, 'src-session', 'target', 'user', 2000, null);
-      selectQueue.push([makeSourceRow({ agentKind: 'codex', sdkSessionId: 'fresh-codex-thread' })], history,
-        [makeSourceRow({ agentKind: 'codex', sdkSessionId: null, parentSessionId: 'src-session' })]);
+      selectQueue.push([makeSourceRow({ agentKind: 'codex', sdkSessionId })], history,
+        [makeSourceRow({ agentKind: 'codex', sdkSessionId: native ? 'child-thread' : null, parentSessionId: 'src-session' })]);
+      if (native) forkSdkSessionMock.mockResolvedValueOnce({ newSdkSessionId: 'child-thread', uuidMap: new Map(), usedNativeForkAnchor: true });
       messageDb = drizzle(sqlite);
       await forkSessionAtMessage('src-session', 'target');
-      const { handoff } = forkRecoveryContentFromTx();
+      const tx = txCalls.find(call => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+      const handoff = native ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
       expect(handoff).toContain('Earlier question');
       expect(handoff).toContain('Earlier reply');
       expect(handoff).not.toMatch(/refused/i);
