@@ -2,7 +2,7 @@ import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import {
@@ -110,6 +110,8 @@ function SwipeableSessionRowInner({
   const armedProgress = useRef(new Animated.Value(0)).current;
   const disclosureReleaseRef = useRef<(() => void) | null>(null);
   const dragActiveRef = useRef(false);
+  const rowLayoutWidth = useRef(0);
+  const swipeInterruptedByResize = useRef(false);
   const previousRowKeyRef = useRef(rowKey);
   const previousStatusRef = useRef(session.status);
   const previousHideRightActionsRef = useRef(hideRightActions);
@@ -136,6 +138,17 @@ function SwipeableSessionRowInner({
     armedProgress.stopAnimation();
     armedProgress.setValue(0);
   }, [armedProgress]);
+
+  const handleRowLayout = useCallback((event: LayoutChangeEvent) => {
+    const width = event.nativeEvent.layout.width;
+    if (Platform.OS === 'android' && dragActiveRef.current && width !== rowLayoutWidth.current) {
+      swipeInterruptedByResize.current = true;
+      releaseDisclosureHold();
+      stopActionAnimation();
+    }
+    rowLayoutWidth.current = width;
+    onRowLayout(event);
+  }, [onRowLayout, releaseDisclosureHold, stopActionAnimation]);
 
   useEffect(() => {
     const previousStatus = previousStatusRef.current;
@@ -178,6 +191,7 @@ function SwipeableSessionRowInner({
   const handleOpenStartDrag = useCallback(() => {
     if (!methodsRef.current) return;
     dragActiveRef.current = true;
+    swipeInterruptedByResize.current = false;
     stopActionAnimation();
     setMountedActionRowKey(rowKey);
     registry.onRowOpen(rowKey, close, session.id);
@@ -197,6 +211,7 @@ function SwipeableSessionRowInner({
 
   const handleTranslationValue = useCallback((value: number) => {
     latestTranslationRef.current = value;
+    if (swipeInterruptedByResize.current) return;
     if (!hideRightActions && -value > RIGHT_PANEL_WIDTH + 4) {
       acquireDisclosureHold();
     }
@@ -221,6 +236,7 @@ function SwipeableSessionRowInner({
 
   const handleWillOpen = useCallback((direction: ClassicSwipeDirection) => {
     try {
+      if (swipeInterruptedByResize.current) return;
       const releaseTranslation = readReleaseTranslation();
       if (direction === 'left') {
         if (releaseTranslation < fullSwipeThreshold) return;
@@ -348,6 +364,7 @@ function SwipeableSessionRowInner({
     <Swipeable
       ref={methodsRef}
       hitSlop={hitSlop}
+      ignoreStaleCloseAfterDragStart={Platform.OS === 'android'}
       childrenContainerStyle={{ backgroundColor: rowSurface }}
       containerStyle={{ backgroundColor: rowSurface }}
       onSwipeableClose={handleClose}
@@ -359,7 +376,7 @@ function SwipeableSessionRowInner({
       renderRightActions={hideRightActions ? undefined : renderRightActions}
       testID={testID}
     >
-      <View onLayout={onRowLayout}>{children}</View>
+      <View onLayout={handleRowLayout}>{children}</View>
     </Swipeable>
   );
 }
