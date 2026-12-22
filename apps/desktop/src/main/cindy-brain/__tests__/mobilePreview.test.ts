@@ -96,22 +96,14 @@ describe('preview size', () => {
     expect(response.bytes.byteLength).toBe(9 * megabyte);
   });
 
-  it('drops delivered bytes under memory pressure and keeps an unfinished transfer', async () => {
-    const read = serve(30 * megabyte);
-    const preview = new MobilePluginPreview(origin, read);
-    const start = (name: string) => preview.fetch(ghost, { url: origin + name, offset: 0 }, () => {});
-    const next = (name: string, part: Awaited<ReturnType<typeof start>>) =>
-      preview.fetch(ghost, { url: origin + name, offset: part.nextOffset, revision: part.revision }, () => {});
-    const unfinished = await start('unfinished.glb');
-    let part = await start('finished.glb');
-    const { revision } = part;
-    while (part.nextOffset !== undefined) part = await next('finished.glb', part);
-    await start('third.glb');
-    await expect(preview.fetch(ghost, { url: origin + 'finished.glb', offset: 0, revision }, () => {}))
-      .rejects.toThrow('PREVIEW_CHANGED');
-    expect((await next('unfinished.glb', unfinished)).revision).toBe(unfinished.revision);
-    expect((await start('finished.glb')).status).toBe(200);
-    expect(read).toHaveBeenCalledTimes(4);
+  it('keeps a large resource readable by a retry or a second reader until the preview closes', async () => {
+    const preview = new MobilePluginPreview(origin, serve(70 * megabyte));
+    const first = await preview.fetch(ghost, { url: origin + 'scene.glb', offset: 0 }, () => {});
+    const read = (offset: number) => preview.fetch(
+      ghost, { url: origin + 'scene.glb', offset, revision: first.revision }, () => {});
+    const [second, retry] = await Promise.all([read(first.nextOffset!), read(first.nextOffset!)]);
+    expect(second.revision).toBe(first.revision);
+    expect(retry.base64).toBe(second.base64);
   });
 });
 
