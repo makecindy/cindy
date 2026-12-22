@@ -4,6 +4,8 @@
     "current": "Actual",
     "loadEarlier": "Cargar preguntas anteriores",
     "loading": "Cargando…",
+    "loadFailed": "No se pudieron cargar las preguntas anteriores. Inténtalo de nuevo.",
+    "indexUnavailable": "No se pudieron cargar todas las preguntas. Solo se muestran las preguntas del historial cargado.",
     "count_one": "{{count}} pregunta",
     "count_other": "{{count}} preguntas",
     "countMore": "{{count}}+ preguntas",
