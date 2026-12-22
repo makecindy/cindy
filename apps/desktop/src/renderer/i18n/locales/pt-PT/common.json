@@ -19634,6 +19634,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
+      "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente.",
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Pode não ser possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Pode não ser possível comunicar o resultado da tarefa.",
       "requestFormatError": "A aplicação enviou um pedido inválido, pelo que não foi possível concluir esta resposta.",

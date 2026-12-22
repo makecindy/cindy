@@ -19478,6 +19478,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
+      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing.",
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this session. Session result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",

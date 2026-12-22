@@ -599,6 +599,9 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (windowRefused || usageUnknown) {
     displayError = t(`ipcError.${ipcRefusal.code}`);
+    if (usageUnknown && sessionSource === 'bot' && !deviceLinkDeviceId) {
+      displayError = t('chat.errorBanner.companionDefaultModelHint', { message: displayError });
+    }
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
