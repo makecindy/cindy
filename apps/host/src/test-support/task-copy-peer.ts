@@ -66,13 +66,14 @@ process.on('message', async (message: { op: string; id?: string }) => {
   if (message.op === 'inspect') {
     const record = message.id ? migrationScope().readIncoming(message.id) : null;
     const rows = f.raw.prepare(`SELECT s.id, s.working_dir AS workingDir,
-      (SELECT group_concat(m.content, ' ') FROM messages m WHERE m.session_id = s.id) AS content,
+      (SELECT group_concat(content, ' ') FROM (SELECT m.content FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at, m.id)) AS content,
       (SELECT json_group_array(m.client_id) FROM messages m WHERE m.session_id = s.id) AS clients
       FROM sessions s WHERE s.agent_kind = 'acp'`).all();
     process.send!({ op: message.op, rows, stage: record?.stage ?? null, commitPending: record?.commitPending ?? null,
       move: record?.move ?? null, prompt: record?.copyProof?.prompt ?? null, sent,
       modes: f.raw.prepare('SELECT permission_mode AS permissionMode, plan_mode_enabled AS planMode FROM sessions WHERE id = ?').get(message.id ?? ''),
-      dispatched: (({ permissionMode, planMode }) => ({ permissionMode, planMode }))(arrival?.maker.sessions.get(message.id)?.options ?? {}) });
+      dispatched: (({ permissionMode, planMode }) => ({ permissionMode, planMode }))(arrival?.maker.sessions.get(message.id)?.options ?? {}),
+      profile: f.profile, media: f.raw.prepare("SELECT hash FROM media_refs WHERE ref_id = ? AND ref_kind = 'session-attachment'").pluck().all(message.id ?? '') });
     return;
   }
   process.send!({ op: message.op });

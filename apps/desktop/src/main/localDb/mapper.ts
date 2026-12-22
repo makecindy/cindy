@@ -104,6 +104,7 @@ type ScheduleRunInsert = typeof scheduleRuns.$inferInsert;
 type SessionRuntimeFields = Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'model' | 'providerId' | 'effort' | 'fastMode'> & {
   scheduledModelBaseline?: string | null;
   pendingModelChoice?: string | null;
+  sdkSessionId?: string | null;
 };
 export type SessionRuntimeProjector = (session: SessionRuntimeFields) => Partial<Session>;
 let sessionRuntimeProjector: SessionRuntimeProjector | null = null;

@@ -1673,6 +1673,32 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     Object.assign(h.session, { agentDeviceId: 'other-mac' });
     await queue2.accept();
     expect(String(await drifted)).toContain('Scheduled model route changed');
+
+    Object.assign(h.session, { agentDeviceId: 'studio' });
+    const queue3 = createQueueHarness({ busy: true });
+    const { runner: runner3 } = createRunnerHarness(h.session, queue3.deps, {
+      admitPluginEngine,
+      modelGroupStart: {
+        prepare: vi.fn(async () => null),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+        isBound: vi.fn(() => true),
+      },
+    });
+    const smartSwitched = runner3.fire(
+      heartbeatSchedule({ model: undefined, modelAgentKind: undefined, modelGroup: 'src:acp-route' }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue3.enqueueCalls).toHaveLength(1));
+    Object.assign(h.session, { agentDeviceId: 'other-mac' });
+    await queue3.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    expect(await smartSwitched).toMatchObject({ sessionId: SESSION_ID });
+    expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:agy:agy',
+      agentDeviceId: 'other-mac',
+    }));
   });
 
   it('dispatches a bound switch onto a remote plugin engine with its agentDeviceId intact', async () => {
@@ -1786,6 +1812,139 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
     expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('deepseek/deepseek-v4-pro', { providerId: 'xd' });
+  });
+
+  it('does not backfill effort when a fallback override activates before heartbeat refresh', async () => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      providerId: 'xd',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const requiresModelSwitchRebuild = vi.fn(async () => false);
+    const setEffort = vi.fn(async () => undefined);
+    Object.assign(harness.session as unknown as Record<string, unknown>, {
+      agentKind: 'codex',
+      model: 'deepseek/deepseek-v4-pro',
+      requiresModelSwitchRebuild,
+      setEffort,
+    });
+    const prepareModelPreferences = vi.fn(async () => undefined);
+    prepareModelPreferences.mockImplementationOnce(async () => {
+      acceptSessionRuntimeMutation({
+        sessionId: SESSION_ID,
+        source: 'fallback',
+        deferred: false,
+        profile: {
+          agentKind: 'codex',
+          model: 'deepseek/deepseek-v4-pro',
+          providerId: 'xd',
+          agentDeviceId: null,
+          effort: 'low',
+          fastMode: false,
+        },
+      });
+    });
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      metaEffort: 'max',
+      prepareModelPreferences,
+    });
+    const fire = runner.fire(
+      heartbeatSchedule({
+        agentKind: 'codex',
+        effort: 'high',
+        model: undefined,
+        modelAgentKind: undefined,
+        providerId: undefined,
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    harness.emit({ type: 'done', data: {} });
+
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(prepareModelPreferences).toHaveBeenNthCalledWith(1, SESSION_ID, true);
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('deepseek/deepseek-v4-pro', { providerId: 'xd' });
+    expect(setEffort).toHaveBeenCalledWith('high');
+    expect(mocks.backfillSessionMeta.mock.calls[0]?.[2]).toMatchObject({ effort: undefined, model: undefined });
+    for (const call of mocks.backfillSessionMeta.mock.calls) {
+      expect(call[2]?.effort).toBeUndefined();
+    }
+  });
+
+  it('backfills effort when a fallback override clears before heartbeat refresh', async () => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      providerId: 'xd',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const requiresModelSwitchRebuild = vi.fn(async () => false);
+    const setEffort = vi.fn(async () => undefined);
+    Object.assign(harness.session as unknown as Record<string, unknown>, {
+      agentKind: 'codex',
+      model: 'auto',
+      requiresModelSwitchRebuild,
+      setEffort,
+    });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID,
+      source: 'fallback',
+      deferred: false,
+      profile: {
+        agentKind: 'codex',
+        model: 'deepseek/deepseek-v4-pro',
+        providerId: 'xd',
+        agentDeviceId: null,
+        effort: 'low',
+        fastMode: false,
+      },
+    });
+    const prepareModelPreferences = vi.fn(async () => undefined);
+    prepareModelPreferences.mockImplementationOnce(async () => {
+      clearSessionRuntimeControlState(SESSION_ID);
+    });
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      metaEffort: 'max',
+      prepareModelPreferences,
+    });
+    const fire = runner.fire(
+      heartbeatSchedule({
+        agentKind: 'codex',
+        effort: 'high',
+        model: undefined,
+        modelAgentKind: undefined,
+        providerId: undefined,
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    harness.emit({ type: 'done', data: {} });
+
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(prepareModelPreferences).toHaveBeenNthCalledWith(1, SESSION_ID, true);
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('auto', { providerId: 'xd' });
+    expect(setEffort).toHaveBeenCalledWith('high');
+    expect(mocks.backfillSessionMeta.mock.calls[0]?.[2]).toMatchObject({ effort: 'high', model: undefined });
+    expect(mocks.backfillSessionMeta.mock.calls.at(-1)?.[2]).toMatchObject({ effort: 'high', model: undefined });
   });
 
   it('runs a bound follow-up on a scheduler-created plugin-engine task and refuses persistentSession', async () => {

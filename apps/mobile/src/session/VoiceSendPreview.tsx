@@ -8,6 +8,10 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { iconSize, lineHeight, radius, typeScale } from '@/theme/tokens';
 
 export function VoiceSendPreview({ text }: { text: string }) {
+  return text ? <VoiceSendBubble text={text} /> : null;
+}
+
+function VoiceSendBubble({ text }: { text: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -27,7 +31,7 @@ export function VoiceSendPreview({ text }: { text: string }) {
     <Animated.View
       accessible
       accessibilityState={{ busy: true }}
-      accessibilityLabel={text ? status + ' ' + text : status}
+      accessibilityLabel={status + ' ' + text}
       pointerEvents="none"
       testID="voice.pendingSend"
       style={[styles.bubble, {
@@ -35,7 +39,7 @@ export function VoiceSendPreview({ text }: { text: string }) {
         transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
       }]}
     >
-      <Text numberOfLines={2} style={styles.text}>{text || status}</Text>
+      <Text numberOfLines={2} style={styles.text}>{text}</Text>
       <Clock3 size={iconSize.sm} color={colors.textSecondary} />
     </Animated.View>
   );
