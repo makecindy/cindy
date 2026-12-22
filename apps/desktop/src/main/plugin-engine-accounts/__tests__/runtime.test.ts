@@ -1361,8 +1361,9 @@ describe('plugin engine account pool', () => {
           id: `native-${taskId}`,
           get model() { return effectiveModel; },
           send: async () => undefined,
-          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>) => {
+          compactSession: async (_instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
             await beforeDispatch?.();
+            beforeDispatch?.assertCurrent?.();
             await emit(
               { type: 'status', turnScope: 'background', data: { isRunning: true, manualCompact: true } },
               { type: 'account_usage', turnScope: 'background', data: {
@@ -2269,6 +2270,22 @@ describe('plugin engine account pool', () => {
     expect(listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === A)?.declaredModelIds).toEqual(new Set(['hydrogen']));
   });
 
+  it.each(['extract', 'merge'])('checks a bound account in its current pool after %s without replacing it', async (move) => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }, { id: 'helium', name: 'Helium' }] }];
+    const standalone = `${PROVIDER}~ab12cd34`;
+    const providerId = move === 'extract' ? PROVIDER : standalone;
+    await writePluginEngineBindings(ENGINE, ['task:moved'], A, providerId);
+    if (move === 'extract') await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, providers: { ab12cd34: { strategy: 'expiring' } }, placement: { [A]: 'ab12cd34' },
+    }));
+    h.status.set(A, { state: 'signed-in', models: ['helium', 'neon'] });
+    const row = { status: 'active', providerId, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'moved' };
+    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}) };
+    for (const model of ['helium', 'neon']) expect(await preparePluginEngineModelSwitch('moved', row, model, deps)).toBe(false);
+    await expect(preparePluginEngineModelSwitch('moved', row, 'missing', deps)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(deps.rebuild).not.toHaveBeenCalled();
+  });
+
   it('keeps an unknown original login only for declared models on the current task', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }, { id: 'helium', name: 'Helium' }] }];
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));
@@ -2397,6 +2414,33 @@ describe('plugin engine account pool', () => {
     expect(rebuild).toHaveBeenCalledOnce();
     expect(readPluginEngineBinding(ENGINE, 'task:quota-task')?.accountId).toBe(B);
     expect(listPluginEnginePoolSources(PROVIDER)?.find(account => account.id === B)?.running).toBe(1);
+  });
+
+  it('rechecks compaction authority after model refresh and at native dispatch', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    const status = { state: 'signed-in' as const, models: ['gemini-neon'] };
+    h.status.set(A, status);
+    const { handle, models } = await startQuotaHandle('gemini-neon');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      let current = true;
+      vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(async () => {
+        current = false;
+        return status;
+      });
+      const assertCurrent = vi.fn(() => { if (!current) throw new Error('retired'); });
+      const dispatch = Object.assign(async () => {}, { assertCurrent });
+      await expect(handle.compactSession!(undefined, dispatch)).rejects.toThrow('retired');
+      expect(models()).toEqual([]);
+      current = true;
+      assertCurrent.mockClear().mockImplementationOnce(() => { current = false; });
+      await expect(handle.compactSession!(undefined, dispatch)).rejects.toThrow('retired');
+      expect(models()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await handle.close();
+    }
   });
 
   it('refreshes an expired live model report before sending', async () => {

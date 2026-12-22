@@ -99,13 +99,16 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
           }
         };
       if (property === 'compactSession' && target.compactSession)
-        return (instructions?: string, beforeDispatch?: () => Promise<void>) =>
-          target.compactSession!(instructions, async () => {
+        return (instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
+          const assertCurrent = beforeDispatch?.assertCurrent;
+          return target.compactSession!(instructions, Object.assign(async () => {
             await beforeDispatch?.();
             const refresh = lease.recheckDispatch(selection.model);
             if (refresh) await refresh;
+            assertCurrent?.();
             prepareDispatch();
-          });
+          }, { assertCurrent }));
+        };
       if (property === 'setModel' && target.setModel)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
           const result = await target.setModel!(...args);
