@@ -217,7 +217,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
-          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
+          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
         return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
           route.boundSession ? pluginEngineSettingsOf : undefined);

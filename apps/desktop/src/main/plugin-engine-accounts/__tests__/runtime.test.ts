@@ -156,6 +156,61 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('waits for expired remote account models before admission and rejects a model disabled during refresh', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { admitPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
+    const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    let list!: (...args: unknown[]) => unknown;
+    const disabledModels = ['other'];
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
+      },
+      isDeviceLinkInvoke: () => true,
+      assertTrusted: () => {},
+      broadcast: () => {},
+      remoteUse: {
+        read: () => ({ supported: true, enabled: true }),
+        set: async () => ({ supported: true, enabled: true }),
+        onChange: () => () => {},
+      },
+      settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    vi.doMock('../../device-link', () => ({
+      remoteBackgroundInvoke: async (deviceId: string, channel: string, args: unknown[]) => {
+        expect(deviceId).toBe('device-b');
+        expect(channel).toBe(PLUGIN_ENGINES_INVOKE.LIST);
+        return { ok: true, result: await list(...args) };
+      },
+    }));
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      const target = { providerId: PROVIDER, model: 'extra', effort: 'high' };
+      const admit = async () => admitPluginEngineSwitchTarget(
+        target, await readRemotePluginEngines('device-b', { forAdmission: true }),
+      );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      await expect(admit()).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(async () => {
+        disabledModels.push('extra');
+        return h.status.get(A)!;
+      });
+      await expect(admit()).rejects.toMatchObject({ name: 'SessionModelUnavailableError' });
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock('../../device-link');
+      dispose();
+    }
+  });
+
   it('revalidates the account catalog for task dispatch and session switches before enforcing model settings', async () => {
     const { admitLocalPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineLocalAdmission.js');
     const { registerPluginEnginesIpc, listPluginEngineViewsForAdmission } = await import('../../maker-ipc/pluginEnginesIpc.js');
