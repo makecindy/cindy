@@ -529,14 +529,31 @@ test('a dangling directory link in the middle of the path, a linked delta file o
     await store.flush();
   }), outside);
   assert.deepEqual(readdirSync(path.join(elsewhere, 'target')), []);
+  const before = readdirSync(elsewhere, { recursive: true }).map(String).sort();
   const replaced = path.join(h.dir, 'replaced', 'usage.json');
   mkdirSync(path.dirname(replaced));
-  await assert.rejects(h.writer.transact(replaced, async tx => {
+  await h.writer.transact(replaced, async tx => {
     tx.check();
     rmSync(path.dirname(replaced), { recursive: true });
     mkdirSync(path.dirname(replaced));
+    const store = createProviderShareUsageStore(replaced, { transactionCheck: tx.check });
+    await store.reconcileMemberGenerations('owner-u1', 'device-1', shares('m1'));
+    await store.flush();
+  });
+  assert.deepEqual(generations(replaced), ['owner-u1/m1']);
+  assert.deepEqual(readdirSync(elsewhere, { recursive: true }).map(String).sort(), before);
+  const relinked = path.join(h.dir, 'relinked', 'usage.json');
+  mkdirSync(path.dirname(relinked));
+  mkdirSync(path.join(elsewhere, 'relinked'));
+  await assert.rejects(h.writer.transact(relinked, async tx => {
     tx.check();
+    rmSync(path.dirname(relinked), { recursive: true });
+    symlinkSync(path.join(elsewhere, 'relinked'), path.dirname(relinked));
+    const store = createProviderShareUsageStore(relinked, { transactionCheck: tx.check });
+    await store.reconcileMemberGenerations('owner-u1', 'device-1', shares('m1'));
+    await store.flush();
   }), outside);
+  assert.deepEqual(readdirSync(path.join(elsewhere, 'relinked')), []);
 });
 
 test('a committed key evicted from the receipt cache is refused rather than replayed, while new keys and uncommitted retries still run', async t => {
@@ -563,45 +580,86 @@ test('a committed key evicted from the receipt cache is refused rather than repl
   assert.equal((await h.writer.transact(h.host.usageFile, async () => 'fresh', { key: 'op-new-gen', issuedAt: 900 })).value, 'fresh');
 });
 
-test('the handover deadline covers stopping, draining, confirming and taking over; late callbacks never reopen and the next round is unaffected', async t => {
+test('a timed-out handover round loses its credential at once: a late takeOver cannot install, the next round waits for old callbacks within its own deadline, and close returns on time', async t => {
   const h = harness(t);
-  const confirm = gate();
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  const events: string[] = [];
+  const taking = gate();
   const deadline1 = gate();
-  let late = 0;
   const one = h.writer.handover({
     deadline: deadline1.opened,
-    confirmRetired: async () => { confirm.enter(); await confirm.opened; return true; },
-    takeOver: () => { late++; },
+    confirmRetired: () => true,
+    takeOver: async round => { taking.enter(); await taking.opened; events.push('one late takeOver'); round.assertCurrent(); events.push('one installed'); },
   });
-  await confirm.entered;
+  await taking.entered;
   deadline1.open();
   assert.equal(await one, 'refused');
-  confirm.open();
-  await Promise.resolve();
-  assert.equal(late, 0);
   assert.equal(h.writer.state().phase, 'blocked');
-  const stopper = gate();
   const deadline2 = gate();
-  const two = h.writer.handover({ deadline: deadline2.opened, stopOld: () => stopper.opened, confirmRetired: () => true, takeOver: () => { late++; } });
+  const two = h.writer.handover({ deadline: deadline2.opened, stopOld: () => { events.push('two stopOld'); }, confirmRetired: () => true });
+  await tick();
   deadline2.open();
   assert.equal(await two, 'refused');
-  const taking = gate();
-  const deadline3 = gate();
-  const three = h.writer.handover({ deadline: deadline3.opened, confirmRetired: () => true, takeOver: async () => { taking.enter(); await taking.opened; } });
-  await taking.entered;
-  deadline3.open();
-  assert.equal(await three, 'refused');
-  const four = h.writer.handover({ confirmRetired: () => true });
-  assert.equal(await four, 'handed');
-  stopper.open();
+  const three = h.writer.handover({
+    stopOld: () => { events.push('three stopOld'); },
+    confirmRetired: () => true,
+    takeOver: round => { round.assertCurrent(); events.push('three installed'); },
+  });
+  await tick();
+  assert.equal(events.length, 0);
   taking.open();
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(late, 0);
+  assert.equal(await three, 'handed');
+  assert.deepEqual([...events], ['one late takeOver', 'three stopOld', 'three installed']);
   assert.equal(h.writer.state().phase, 'open');
-  const generation = h.writer.state().generation;
   assert.equal((await h.writer.transact(h.host.usageFile, async () => 'after')).value, 'after');
-  assert.equal(h.writer.state().generation, generation);
+
+  const stopping = gate();
+  const deadline4 = gate();
+  const four = h.writer.handover({
+    deadline: deadline4.opened,
+    stopOld: async round => { stopping.enter(); await stopping.opened; round.assertCurrent(); events.push('four stopped the new generation'); },
+    confirmRetired: () => true,
+  });
+  await stopping.entered;
+  deadline4.open();
+  assert.equal(await four, 'refused');
+  const five = h.writer.handover({
+    stopOld: round => { round.assertCurrent(); events.push('five stopOld'); },
+    confirmRetired: () => true,
+    takeOver: round => { round.assertCurrent(); events.push('five installed'); },
+  });
+  await tick();
+  assert.equal(events.length, 3);
+  stopping.open();
+  assert.equal(await five, 'handed');
+  assert.deepEqual(events.slice(3), ['five stopOld', 'five installed']);
+
+  const hanging = gate();
+  const six = h.writer.handover({
+    confirmRetired: () => true,
+    takeOver: async round => { hanging.enter(); await hanging.opened; round.assertCurrent(); events.push('six installed'); },
+  });
+  await hanging.entered;
+  const deadline7 = gate();
+  let seven = 0;
+  const queued = h.writer.handover({
+    deadline: deadline7.opened,
+    stopOld: () => { seven++; }, confirmRetired: () => { seven++; return true; }, takeOver: () => { seven++; },
+  });
+  deadline7.open();
+  assert.equal(await queued, 'refused');
+  assert.equal(seven, 0);
+  const deadline8 = gate();
+  const closing = h.writer.close(deadline8.opened);
+  await tick();
+  deadline8.open();
+  assert.equal(await closing, 'refused');
+  assert.equal(h.writer.state().phase, 'closed');
+  hanging.open();
+  assert.equal(await six, 'refused');
+  assert.equal(events.includes('six installed'), false);
+  assert.equal(h.writer.state().phase, 'closed');
+  assert.equal(await h.writer.handover({ confirmRetired: () => true }), 'refused');
 });
 
 test('closing a borrowing document cancels only its borrowed work and timers, frees the file lane, and an outer cancel reaches borrowed work', async t => {

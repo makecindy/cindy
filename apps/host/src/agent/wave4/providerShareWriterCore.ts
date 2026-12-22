@@ -4,12 +4,13 @@ import path from 'node:path';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 
 export const PROVIDER_SHARE_WRITER_NOTES = {
-  single: '同一物理文件（按 profile 内的真实路径识别，基表和它的 .delta.json 用同一个键）在本进程同一时刻只有一个事务；跨进程独占靠现有 profile 准入，事务开始和每次落盘前都核对它仍有效。队列按需建立，空闲即删除，不留常驻写者和计时器。路径逐级核对：中间段若是悬空链接按越界拒绝，基表和增量的叶子不得是链接；每次 check 重新解析路径并核对父目录身份未被替换。',
+  single: '同一物理文件（按 profile 内的真实路径识别，基表和它的 .delta.json 用同一个键）在本进程同一时刻只有一个事务；跨进程独占靠现有 profile 准入，事务开始和每次落盘前都核对它仍有效。队列按需建立，空闲即删除，不留常驻写者和计时器。路径逐级核对：中间段若是悬空链接按越界拒绝，基表和增量的叶子不得是链接；每次 check 重新解析路径，结果必须仍等于开始时的真实路径，并重做逐级链接核对：途中把目录换成指向 profile 外的链接会被拒绝；换成 profile 内的普通目录时写入仍落在 profile 内，不算越权。不比对目录或文件的 inode，目录内文件被替换不在本检查范围，跨进程独占靠 profile 准入。',
   borrow: '同一租约内借用必须显式调用 tx.borrow：检查叠加外层检查和借用方视图，不重新排队，外层退出后借用随之失效。借用工作有自己的 signal 和取消集合：外层中止会传给它，借用方视图关闭只取消这段借用，不误杀外层和其他视图。外层仍开着时对同一文件另开事务会被拒绝（避免自锁）；外层退出后才发起的（含事务内排下的计时器）正常排队。会话租约只作为授权维度进 grant，不当文件锁。',
   check: '事务检查依次核对：本事务未退出、写闸未换代、文档视图仍打开、grant.check()（发起方、租约、hold、代次）、profile 准入。退出、失权、hold、换号、端点或策略换代后旧检查全部失效。',
   view: '每个窗口或文档 openView 一份视图；release 只让本视图捕获的授权失效并中止本视图在途事务，不影响其他视图和写者，也不调用 authority.invalidate。',
   receipt: '事务返回回执。工作抛错但已经 committed 时按已提交处理，不重做；reply() 另验写闸代次、视图和 grant.receipt()（真实属主与实际授权，不看 hold）。带 key 的事务按代次、文件、视图、发起时属主和 key 去重：在途时等同一个事务，已完成就原样返回原回执（送达不了由 reply() 报错，绝不重做）；未提交失败后允许重试；换号后属主不同，落到新槽位。key 必须带 issuedAt：回执缓存按条数淘汰或换代清空时记下被丢弃的最大 issuedAt，不晚于它且不在缓存里的请求按「回执已过期」拒绝，不重放。授权必须带 deliveryScope（receiptScoped），否则工厂拒绝构造。',
-  handover: '换代顺序：关闸并换代（新写和旧回包同时失效）→ 中止在途事务和登记的计时 → 等旧事务全部退出 → 确认外部旧写者已退出 → 新代取写权 → 开闸。deadline 覆盖停止、排空、确认和接管全程；任一步超时、无法确认或抛错都保持关闸，不抢接，超时后迟到的确认和接管结果一律作废，下一轮交接不受影响。回退用 retire 按同一顺序把写权交回，最后不开闸。',
+  handover: '换代顺序：发起交接时立即关闸并换代（新写和旧回包同时失效），轮到本轮时 → 中止在途事务和登记的计时 → 等旧事务全部退出 → 确认外部旧写者已退出 → 新代取写权 → 开闸。deadline 覆盖排队、等上一轮遗留回调、停止、排空、确认和接管全程，每一步启动前先查本轮是否已超时；任一步超时、无法确认或抛错都保持关闸，不抢接。每轮给 stopOld、confirmRetired、takeOver 传入本轮凭据（signal、assertCurrent），超时、被拒或写闸关闭时立即作废；成功的凭据在下一轮开始或 close 时作废。超时后仍在运行的回调会登记，下一轮先在自己的 deadline 内等它们全部结束再调用 stopOld，等不到就拒绝并保持关闸，任何时候不会有两轮回调重叠。较早的一轮完成时若已有更新的交接请求，不再开闸。close 带 deadline 时按时返回并关闭，同时作废所有轮次的凭据。回退用 retire 按同一顺序把写权交回，最后不开闸。',
+  takeOver: 'takeOver 装上写权前必须调用 round.assertCurrent()，凭据作废后不得安装；异步取得的资源在作废后由回调自己释放（可监听 round.signal）。stopOld 也只能在 assertCurrent() 通过时停止旧写者。',
 } as const;
 
 type Check = () => void;
@@ -60,10 +61,15 @@ export interface ShareWriteOptions {
   issuedAt?: number;
 }
 
+export interface ShareHandoverRound {
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+}
+
 export interface ShareHandoverStep {
-  stopOld?(): void | Promise<void>;
-  confirmRetired(): boolean | Promise<boolean>;
-  takeOver?(): void | Promise<void>;
+  stopOld?(round: ShareHandoverRound): void | Promise<void>;
+  confirmRetired(round: ShareHandoverRound): boolean | Promise<boolean>;
+  takeOver?(round: ShareHandoverRound): void | Promise<void>;
   deadline?: Promise<unknown>;
 }
 
@@ -97,7 +103,7 @@ function outside(): never {
 
 function present(target: string) {
   try {
-    return lstatSync(target, { bigint: true });
+    return lstatSync(target);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return null;
@@ -132,18 +138,9 @@ export function resolveShareWriterFile(file: string, profile: string): string {
   return real;
 }
 
-function pinFile(file: string, real: string, profile: string) {
-  let parent: string | undefined;
+function pinFile(file: string, real: string, profile: string): Check {
   return () => {
     if (resolveShareWriterFile(file, profile) !== real) outside();
-    const entry = present(path.dirname(real));
-    if (!entry) {
-      if (parent !== undefined) outside();
-      return;
-    }
-    const identity = `${entry.dev}:${entry.ino}`;
-    if (parent === undefined) parent = identity;
-    else if (parent !== identity) outside();
   };
 }
 
@@ -160,6 +157,9 @@ export function createShareWriter(sources: ShareWriterSources) {
   let evictedThrough = Number.NEGATIVE_INFINITY;
   let phase: 'open' | 'blocked' | 'closed' = 'open';
   let steps: Promise<unknown> = Promise.resolve();
+  let tickets = 0;
+  const rounds = new Set<AbortController>();
+  const lingering = new Set<Promise<void>>();
 
   function admit() {
     if (phase !== 'open') changed();
@@ -359,34 +359,67 @@ export function createShareWriter(sources: ShareWriterSources) {
     };
   }
 
-  function sequence(step: ShareHandoverStep, reopen: boolean): Promise<'handed' | 'refused'> {
+  function sequence(step: ShareHandoverStep, mode: 'handover' | 'retire' | 'close'): Promise<'handed' | 'refused'> {
     if ([...scope.getStore()?.values() ?? []].some(tx => tx.open)) return Promise.reject(new Error('Provider share writer cannot hand over from inside a transaction'));
-    const deadline = step.deadline ? step.deadline.then(() => EXPIRED, () => EXPIRED) : undefined;
-    const within = async <V>(task: () => V | Promise<V>): Promise<V> => {
-      const running = Promise.resolve().then(task);
-      const result = deadline ? await Promise.race([running, deadline]) : await running;
-      if (result === EXPIRED) throw new Error('Provider share handover deadline passed');
+    const ticket = ++tickets;
+    const controller = new AbortController();
+    const round: ShareHandoverRound = { signal: controller.signal, assertCurrent() { if (controller.signal.aborted) changed(); } };
+    let late = false;
+    let finished = false;
+    const deadline = step.deadline?.then(() => EXPIRED, () => EXPIRED);
+    void deadline?.then(() => { if (finished) return; late = true; controller.abort(); });
+    const expire = (): never => { throw new Error('Provider share handover deadline passed'); };
+    const wait = async <V>(pending: Promise<V>): Promise<V> => {
+      if (late) expire();
+      const result = deadline ? await Promise.race([pending, deadline]) : await pending;
+      if (result === EXPIRED) expire();
       return result as V;
     };
-    const next = steps.then(async () => {
-      if (phase === 'closed') return 'refused' as const;
+    const call = <V>(task: (round: ShareHandoverRound) => V | Promise<V>): Promise<V> => {
+      if (late || controller.signal.aborted) expire();
+      let running: Promise<V>;
+      try { running = Promise.resolve(task(round)); } catch (error) { running = Promise.reject(error); }
+      const settled = running.then(() => undefined, () => undefined);
+      lingering.add(settled);
+      void settled.then(() => lingering.delete(settled));
+      return wait(running);
+    };
+    const quiet = async () => { while (lingering.size) await Promise.all([...lingering]); };
+    if (phase !== 'closed') {
       phase = 'blocked';
+      generation++;
+      forgetAll();
+      for (const tx of [...active]) stop(tx);
+    }
+    const prior = steps;
+    const next = (async () => {
       try {
-        generation++;
-        forgetAll();
+        await wait(prior);
+        if (phase === 'closed' || controller.signal.aborted) return 'refused' as const;
+        phase = 'blocked';
+        for (const old of rounds) old.abort();
+        rounds.clear();
+        rounds.add(controller);
         for (const tx of [...active]) stop(tx);
-        await within(() => step.stopOld?.());
-        await within(() => Promise.all([...active].map(tx => tx.done)));
+        await wait(quiet());
+        await call(r => step.stopOld?.(r));
+        await wait(Promise.all([...active].map(tx => tx.done)));
         if (active.size) return 'refused' as const;
-        if (await within(() => step.confirmRetired()) !== true) return 'refused' as const;
-        await within(() => step.takeOver?.());
+        if (await call(r => step.confirmRetired(r)) !== true) return 'refused' as const;
+        await call(r => step.takeOver?.(r));
+        if (controller.signal.aborted) return 'refused' as const;
+        finished = true;
       } catch {
         return 'refused' as const;
       }
-      if (reopen && phase === 'blocked') phase = 'open';
+      if (mode === 'handover' && phase === 'blocked' && ticket === tickets) phase = 'open';
       return 'handed' as const;
+    })().then(result => {
+      finished = true;
+      if (result === 'refused') { controller.abort(); rounds.delete(controller); }
+      return result;
     });
-    steps = next.catch(() => undefined);
+    steps = Promise.all([prior, next]);
     return next;
   }
 
@@ -395,11 +428,14 @@ export function createShareWriter(sources: ShareWriterSources) {
     transact,
     withWriter,
     effects: (file: string, view?: ShareWriteView) => ({ withWriter: withWriter(file, view) }),
-    handover: (step: ShareHandoverStep) => sequence(step, true),
-    retire: (step: ShareHandoverStep) => sequence(step, false),
+    handover: (step: ShareHandoverStep) => sequence(step, 'handover'),
+    retire: (step: ShareHandoverStep) => sequence(step, 'retire'),
     async close(deadline?: Promise<unknown>) {
-      const result = await sequence({ confirmRetired: () => true, deadline }, false);
+      const result = await sequence({ confirmRetired: () => true, deadline }, 'close');
       phase = 'closed';
+      for (const round of rounds) round.abort();
+      rounds.clear();
+      for (const tx of [...active]) stop(tx);
       for (const view of [...views.keys()]) view.release();
       return result;
     },
