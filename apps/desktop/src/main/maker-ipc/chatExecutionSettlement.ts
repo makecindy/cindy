@@ -447,7 +447,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 return named.length ? { mentions: named } : {};
               })(),
               content: [...textBlocks, ...files, ...taskBlocks, processBlock] }),
-              ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !noReplyText }) };
+              ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.scheduledDelivery && !run.plan && !noReplyText }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
             const { messageId, members, multiple, accepts } = run.replyQuote;

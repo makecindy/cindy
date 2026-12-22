@@ -2629,6 +2629,7 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(2000);
     await service.settleLaneTurn({ ...terminal, resultText: "@Luna please continue" });
     expect(deliveries()[0][2]).not.toHaveProperty("mentions");
+    expect(deliveries()[0][2]).toMatchObject({ continueDiscussion: false });
   });
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
