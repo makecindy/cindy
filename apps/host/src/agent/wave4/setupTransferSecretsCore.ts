@@ -17,7 +17,7 @@ export interface HostSetupCustomMcp {
   getBuiltinMcpServerNames(): readonly string[];
   listCustomMcpServers(): Promise<readonly { id: string }[]>;
   customMcpServerExists(id: string): Promise<boolean>;
-  createCustomMcpServer(config: CustomMcpConfig): Promise<unknown>;
+  createCustomMcpServer(config: CustomMcpConfig, admit: () => void): Promise<unknown>;
   refreshCustomMcpProviders(): Promise<unknown>;
 }
 
@@ -88,7 +88,7 @@ export function hostSetupSecretPorts(sources: HostSetupSecretSources, assertCurr
           throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
         }
         admit();
-        await custom.createCustomMcpServer(config);
+        await custom.createCustomMcpServer(config, admit);
         admit();
       },
       storeToken(id, token, admit) {

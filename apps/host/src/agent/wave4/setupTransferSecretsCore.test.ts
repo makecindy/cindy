@@ -51,7 +51,8 @@ async function fixture(t: TestContext) {
     write: (item, value) => credentials.write(item, value, commit),
     remove: item => credentials.remove(item),
   });
-  const state = { current: true, grants: [] as string[], events: [] as string[], created: [] as string[], admitted: 0 };
+  const state = { current: true, grants: [] as string[], events: [] as string[], created: [] as string[], admitted: 0,
+    beforeInsert: undefined as undefined | (() => Promise<void>) };
   const admin: HostProviderAdmin = {
     async run(admission, work) {
       admission.admitWrite();
@@ -79,7 +80,11 @@ async function fixture(t: TestContext) {
       getBuiltinMcpServerNames: () => [],
       listCustomMcpServers: async () => [...servers.values()],
       customMcpServerExists: async id => servers.has(id),
-      async createCustomMcpServer(item) { servers.set(item.id, item); },
+      async createCustomMcpServer(item, admit) {
+        await state.beforeInsert?.();
+        admit();
+        servers.set(item.id, item);
+      },
       async refreshCustomMcpProviders() { state.events.push('refresh'); },
     }),
     async mcpChanged() { state.events.push('mcp'); },
@@ -108,6 +113,14 @@ test('a migrated MCP token lands under the owner-scoped key the Host gateway rea
   assert.equal(f.credentials.read(prefix + customMcpSecretStorageKey('notes')), 'synthetic-mcp-token');
   assert.deepEqual(f.state.events, ['refresh', 'mcp']);
   assert.deepEqual([...await f.ports.mcpIds()], ['notes']);
+});
+
+test('an MCP server is not inserted when the setup writer retires while the Host store is still preparing the row', async t => {
+  const f = await fixture(t);
+  f.state.beforeInsert = async () => { f.state.current = false; };
+  await assert.rejects(f.writer.createMcpServer(mcp, 'synthetic-mcp-token'), /retired/);
+  assert.equal(f.servers.size, 0);
+  assert.deepEqual(f.state.grants, []);
 });
 
 test('a provider the Host does not serve is refused before the provider admin runs', async t => {
