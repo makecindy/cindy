@@ -64,6 +64,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inputProjection';
 import { sortPendingInteractions } from '@/session/interactionModel';
 import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts, clearPluginPublishDraft, prunePluginPublishDrafts } from '@/session/interactionDraftStore';
+import { clearAllGoalFormDrafts, clearGoalFormDraftsForSession } from '@/session/contextSheetGoalDraft';
 import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
 import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
@@ -6297,6 +6298,7 @@ export const remoteSessionStore = {
     const existing = sessionGoalStatus.get(sessionId);
     if (sessionGoalStatus.has(sessionId) && deepValueEqual(existing, goal)) return;
     sessionGoalStatus.set(sessionId, goal);
+    if (goal != null) clearGoalFormDraftsForSession(sessionId);
     emit();
   },
 
@@ -6832,6 +6834,7 @@ export const remoteSessionStore = {
     terminalActivityBurstCount = 0;
     lastTerminalActivityEmitAt = Number.NEGATIVE_INFINITY;
     clearAllInteractionDrafts();
+    clearAllGoalFormDrafts();
     clearRemoteHistoryViews();
     deviceSessionListMutationEpochFloor = ++nextDeviceSessionListMutationEpoch;
     deviceSessionListMutationEpochs.clear();
