@@ -64,6 +64,7 @@ interface FilterRequest {
 const inflight = new Map<ListStatusFilter, FilterRequest>();
 type WorkspacePatch = Partial<Pick<Session, 'workingDir' | 'projectDir' | 'workspaceKind'>>;
 const workspacePatchesByRequest = new WeakMap<FilterRequest, Map<string, WorkspacePatch>>();
+const createdSessionsByRequest = new WeakMap<FilterRequest, Map<string, Session>>();
 const hiddenSessionIds = new Set<string>();
 
 function recordWorkspacePatch(id: string, patch: WorkspacePatch): void {
@@ -91,6 +92,38 @@ function applyPendingWorkspacePatches(rows: Session[], request: FilterRequest): 
     const patch = pending.get(row.id);
     return patch ? mergeSession(row, patch) : row;
   });
+}
+
+function recordCreatedSession(session: Session): void {
+  for (const [filter, request] of inflight) {
+    if (filter === 'archived') continue;
+    const created = createdSessionsByRequest.get(request) ?? new Map<string, Session>();
+    created.set(session.id, session);
+    createdSessionsByRequest.set(request, created);
+  }
+}
+
+function patchCreatedSession(id: string, patch: Partial<Session>): void {
+  for (const request of inflight.values()) {
+    const created = createdSessionsByRequest.get(request);
+    const session = created?.get(id);
+    if (session) created?.set(id, mergeSession(session, patch));
+  }
+}
+
+function restoreCreatedSessions(
+  rows: Session[],
+  request: FilterRequest,
+  filter: ListStatusFilter,
+): Session[] {
+  const created = createdSessionsByRequest.get(request);
+  if (!created?.size) return rows;
+  const listed = new Set(rows.map((row) => row.id));
+  const missing = [...created.values()]
+    .reverse()
+    .map((session) => sessionsStore.findById(session.id) ?? applyAutoTitlePreviews([session])[0])
+    .filter((session) => !listed.has(session.id) && belongsInFilter(session.status, filter));
+  return missing.length ? [...missing, ...rows] : rows;
 }
 
 function withoutHiddenSessions(list: Session[]): Session[] {
@@ -583,10 +616,10 @@ function logBackgroundRefreshFailure(
   );
 }
 
-function runFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
-  void sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent }).catch((error: unknown) => {
-    logBackgroundRefreshFailure('backfill', error, filter, isCurrent);
-  });
+function runFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): Promise<void> {
+  const backfill = sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent, backfill: true });
+  void backfill.catch(() => undefined);
+  return backfill;
 }
 
 function requestFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
@@ -594,14 +627,28 @@ function requestFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boole
     markTrailingFilterRefresh(filter, isCurrent);
     return;
   }
-  runFilterBackfill(filter, isCurrent);
+  void runFilterBackfill(filter, isCurrent);
 }
 
-function runTrailingFilterBackfill(filter: ListStatusFilter): void {
-  if (!trailingFilterRefreshes.has(filter)) return;
+function runTrailingFilterBackfill(filter: ListStatusFilter): Promise<void> | undefined {
+  if (!trailingFilterRefreshes.has(filter)) return undefined;
   const isCurrent = trailingFilterRefreshes.get(filter);
   trailingFilterRefreshes.delete(filter);
-  runFilterBackfill(filter, isCurrent);
+  if (isCurrent && !isCurrent()) return undefined;
+  return runFilterBackfill(filter, isCurrent);
+}
+
+async function followBackfill(
+  filter: ListStatusFilter,
+  backfill: Promise<void>,
+  firstError: unknown,
+  isCurrent?: () => boolean,
+): Promise<void> {
+  await backfill;
+  if (cache.has(filter) || (isCurrent && !isCurrent())) return;
+  const next = inflight.get(filter);
+  if (!next) throw firstError;
+  await followBackfill(filter, next.promise, firstError, isCurrent);
 }
 
 function recordSessionPinSummaryOverrides(
@@ -767,7 +814,10 @@ export const sessionsStore = {
     return null;
   },
 
-  async ensureByFilter(filter: ListStatusFilter, opts?: { fresh?: boolean; isCurrent?: () => boolean }): Promise<void> {
+  async ensureByFilter(
+    filter: ListStatusFilter,
+    opts?: { fresh?: boolean; isCurrent?: () => boolean; backfill?: boolean },
+  ): Promise<void> {
     if (!opts?.fresh && cache.has(filter)) return;
     let pending = inflight.get(filter);
     if (!pending) {
@@ -782,7 +832,9 @@ export const sessionsStore = {
       inflight.set(filter, request);
       void fetchFilter(filter, opts)
         .then((fetched) => {
-          const data = withoutHiddenSessions(applyPendingWorkspacePatches(fetched, request));
+          const data = withoutHiddenSessions(
+            restoreCreatedSessions(applyPendingWorkspacePatches(fetched, request), request, filter),
+          );
           if (inflight.get(filter) === request) {
             const current = !opts?.isCurrent || opts.isCurrent();
             let changed = false;
@@ -793,16 +845,25 @@ export const sessionsStore = {
             }
             inflight.delete(filter);
             if (current && changed) notify();
-            runTrailingFilterBackfill(filter);
+            void runTrailingFilterBackfill(filter);
           }
           request.resolve();
         })
         .catch((e) => {
+          let backfill: Promise<void> | undefined;
           if (inflight.get(filter) === request) {
             inflight.delete(filter);
-            runTrailingFilterBackfill(filter);
+            backfill = runTrailingFilterBackfill(filter);
+            if (!backfill && opts?.backfill) {
+              logBackgroundRefreshFailure('backfill', e, filter, opts.isCurrent);
+            }
           }
-          request.reject(e);
+          if (!backfill) {
+            request.reject(e);
+            return;
+          }
+          logBackgroundRefreshFailure('retrying-with-backfill', e, filter, opts?.isCurrent);
+          request.resolve(followBackfill(filter, backfill, e, opts?.isCurrent));
         });
     }
     await pending.promise;
@@ -1065,6 +1126,7 @@ export const sessionsStore = {
     }
     if (patch.hiddenAt === null) hiddenSessionIds.delete(id);
     recordWorkspacePatch(id, patch);
+    patchCreatedSession(id, patch);
     const pendingBeforePatch =
       patch.status !== undefined ? pendingStatusTransitions.get(id) : undefined;
     const sourceSession = patch.status !== undefined ? this.findById(id) : null;
@@ -1177,6 +1239,7 @@ export const sessionsStore = {
     if (!session?.id) return;
     if (!isOrdinaryTaskListSession(session)) return;
     if (hiddenSessionIds.has(session.id)) return;
+    recordCreatedSession(session);
     const [withPreview] = applyAutoTitlePreviews([session]);
     let touched = false;
     for (const [k, list] of cache) {
@@ -1194,6 +1257,7 @@ export const sessionsStore = {
     sessionSpendOverrides.delete(id);
     sessionPinSummaryOverrides.delete(id);
     sessionStatusOverrides.delete(id);
+    for (const request of inflight.values()) createdSessionsByRequest.get(request)?.delete(id);
     let touched = false;
     for (const [filter, list] of cache) {
       const next = list.filter((item) => item.id !== id);
