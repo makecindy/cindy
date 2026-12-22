@@ -51,6 +51,68 @@ describe('findUnconfirmedCommands', () => {
     expect([...findUnconfirmedCommands([a], messages, updates)]).toEqual([a]);
   });
 
+  it.each([
+    ['两次启动共用任务 ID', [call('a'), result('a'), call('b'), result('b', 'Command running in background with ID: job-a.')]],
+    ['另一份回执缺少调用', [call('a'), result('a'), result('b', 'Command running in background with ID: job-a.')]],
+    ['另一份回执缺少调用 ID', [{ ...result('b', 'Command running in background with ID: job-a.'), toolUseId: undefined }, call('a'), result('a')]],
+    ['同一调用 ID 启动两次', [call('a'), result('a'), call('a', { clientId: 'call-again' })]],
+    ['同一调用有两个任务 ID', [call('a'), result('a', 'Command running in background with ID: job-z.'), result('a')]],
+  ] as Array<[string, ChatMessage[]]>)('%s 时,只带任务 ID 的更新不算确认', (_name, messages) => {
+    const a = item('a');
+    for (const status of ['running', 'completed', 'failed', 'stopped'] as const) {
+      expect([...findUnconfirmedCommands([a], messages, new Map([['job-a', { ...update, status }]]))]).toEqual([a]);
+    }
+    expect(findUnconfirmedCommands([a], messages, new Map([['job-a', { ...update, parentToolUseId: 'tu-a' }]])).size).toBe(0);
+  });
+
+  describe('查询和停止命令的任务 ID 别名', () => {
+    const ENDED = '<status>completed</status>';
+    const KILLED = 'Successfully killed background command job-a';
+    const isUnconfirmed = (toolName: string, toolInput: unknown, content: string) => {
+      const query = call('q', { toolName, toolInput });
+      return findUnconfirmedCommands([item('a')], [call('a'), result('a'), query, result('q', content)], none).size === 1;
+    };
+
+    it.each([
+      ['BashOutput', ENDED, ['bash_id', 'task_id', 'shell_id']],
+      ['KillShell', KILLED, ['shell_id', 'task_id', 'bash_id']],
+    ] as Array<[string, string, [string, string, string]]>)('%s 按执行端的顺序读取', (toolName, content, fields) => {
+      const [first, second, third] = fields;
+      for (const field of fields) expect(isUnconfirmed(toolName, { [field]: 'job-a' }, content)).toBe(false);
+      for (const [high, low] of [[first, second], [first, third], [second, third]]) {
+        expect(isUnconfirmed(toolName, { [low]: 'job-z', [high]: 'job-a' }, content)).toBe(false);
+        expect(isUnconfirmed(toolName, { [low]: 'job-a', [high]: 'job-z' }, content)).toBe(true);
+        for (const missing of [undefined, null]) {
+          expect(isUnconfirmed(toolName, { [high]: missing, [low]: 'job-a' }, content)).toBe(false);
+        }
+        for (const invalid of ['', ' ', 0, false, {}, ['job-a']]) {
+          expect(isUnconfirmed(toolName, { [high]: invalid, [low]: 'job-a' }, content)).toBe(true);
+          expect(isUnconfirmed(toolName, { [high]: 'job-a', [low]: invalid }, content)).toBe(false);
+        }
+      }
+    });
+
+    it('TaskOutput 和无关工具不接受别名', () => {
+      expect(isUnconfirmed('TaskOutput', { task_id: 'job-a' }, ENDED)).toBe(false);
+      for (const field of ['bash_id', 'shell_id']) {
+        expect(isUnconfirmed('TaskOutput', { [field]: 'job-a' }, ENDED)).toBe(true);
+        expect(isUnconfirmed('mcp__demo__get', { [field]: 'job-a' }, ENDED)).toBe(true);
+      }
+    });
+
+    it.each([
+      ['BashOutput', ENDED],
+      ['KillShell', KILLED],
+    ])('%s 用别名查询重复使用的旧编号时,终态只归最近一次启动', (toolName, content) => {
+      const a = item('a');
+      const b = item('b');
+      const query = [call('q', { toolName, toolInput: { task_id: 'job-a' } }), result('q', content)];
+      const relaunch = [call('b'), result('b', 'Command running in background with ID: job-a.')];
+      expect([...findUnconfirmedCommands([a, b], [call('a'), result('a'), ...query, ...relaunch], none)]).toEqual([b]);
+      expect([...findUnconfirmedCommands([a, b], [call('a'), result('a'), ...relaunch, ...query], none)]).toEqual([a]);
+    });
+  });
+
   it('多条命令共用一次历史扫描,没有候选时不扫描', () => {
     const ids = Array.from({ length: 50 }, (_, index) => `n${index}`);
     let passes = 0;

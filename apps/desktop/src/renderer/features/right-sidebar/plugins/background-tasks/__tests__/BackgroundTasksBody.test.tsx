@@ -27,6 +27,7 @@ vi.mock('@/lib/makerTransport', async (original) => ({
 vi.mock('@/lib/backgroundTaskStop', () => ({ canManageBackgroundTasks: () => true, stopBackgroundTask: vi.fn() }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false, isSecondaryWindow: () => false }));
 
+import { stopBackgroundTask } from '@/lib/backgroundTaskStop';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { BackgroundTasksBody } from '../BackgroundTasksBody';
 
@@ -167,6 +168,18 @@ describe('BackgroundTasksBody 历史中已有明确终态', () => {
     expect(text()).not.toContain(UNCONFIRMED);
   });
 
+  it.each([
+    ['BashOutput', 'task_id', '<status>completed</status>'],
+    ['BashOutput', 'shell_id', '<status>completed</status>'],
+    ['KillShell', 'task_id', 'Successfully killed background command job-a'],
+    ['KillShell', 'bash_id', 'Successfully killed background command job-a'],
+  ])('没有任务更新时,%s 用 %s 得到的终态不改成未确认', async (toolName, field, content) => {
+    h.rows.push(toolUse('q', 5, toolName, { [field]: 'job-a' }), result('q', 6, content));
+    await mount();
+    expect(row('tu-a').textContent).toContain('已完成');
+    expect(text()).not.toContain(UNCONFIRMED);
+  });
+
   it('只按任务 ID 到达的终态不改成未确认', async () => {
     await mount();
     await emit('a', 'completed', { parentToolUseId: undefined });
@@ -203,5 +216,76 @@ describe('BackgroundTasksBody 历史中已有明确终态', () => {
     h.rows.push(toolUse('q', 5, 'BashOutput', { bash_id: 'job-a' }), result('q', 6, '<status>running</status>\n<output>(No new output)</output>'));
     await mount();
     expect(row('tu-a').textContent).toContain(UNCONFIRMED);
+  });
+});
+
+describe('BackgroundTasksBody 只带任务 ID 的更新', () => {
+  const FIRST = 'bash_aaaa1111';
+  const SECOND = 'bash_bbbb2222';
+  const receipt = (id: string, taskId: string, seconds: number) =>
+    result(id, seconds, `Command running in background with ID: ${taskId}. Output is being written to: /tmp/synthetic/${taskId}.output. Use BashOutput with this ID to read new output, and KillShell to stop it.`);
+  const alive = (taskId: string) => ({ taskId, taskType: 'local_bash', title: taskId });
+  const emitTaskOnly = async (taskId: string, status: string) => {
+    h.alive = status === 'running' ? [alive(taskId)] : [];
+    await act(async () => {
+      makerChatStore.__applyStreamEventForTest(sid, {
+        sessionId: sid, type: 'agent_task_update', source: 'claude-code',
+        data: { provider: 'claude-code', taskId, taskType: 'local_bash', status },
+      } as CCAgentStreamEvent);
+    });
+    await flush();
+  };
+  const openedTask = () => document.querySelector('[data-bash-command-detail]')?.getAttribute('data-bash-command-detail');
+  const stops = () => vi.mocked(stopBackgroundTask).mock.calls;
+
+  beforeEach(() => {
+    vi.mocked(stopBackgroundTask).mockReset();
+    vi.mocked(stopBackgroundTask).mockResolvedValue(undefined as never);
+    h.rows = [launch('a', '构建', 0), launch('b', '测试', 1), receipt('b', SECOND, 2), receipt('a', FIRST, 3)];
+  });
+
+  it.each([['running', '运行中'], ['completed', '已完成'], ['failed', '失败'], ['stopped', '已停止']])('已打开的未确认详情收到 %s 后保持打开', async (status, label) => {
+    await mount();
+    await open('tu-a');
+    await emitTaskOnly(SECOND, 'failed');
+    expect(openedTask()).toBe('tu-a');
+    expect(text()).toContain(UNCONFIRMED);
+    await emitTaskOnly(FIRST, status);
+    expect(openedTask()).toBe(FIRST);
+    expect(text()).toContain(label);
+    expect(text()).not.toContain(UNCONFIRMED);
+    const stop = screen.queryByRole('button', { name: '停止' });
+    expect(Boolean(stop)).toBe(status === 'running');
+    if (stop) fireEvent.click(stop);
+    await flush();
+    expect(stops()).toEqual(status === 'running' ? [[sid, FIRST]] : []);
+  });
+
+  it('任务快照晚于点击时详情保持打开', async () => {
+    let release: (value: unknown) => void = () => {};
+    h.listTasks.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    await mount();
+    await open('tu-a');
+    await act(async () => { release({ tasks: [alive(SECOND), alive(FIRST)], pendingContinuations: 0 }); });
+    await flush();
+    expect(openedTask()).toBe(FIRST);
+    fireEvent.click(screen.getByRole('button', { name: '停止' }));
+    await flush();
+    expect(stops()).toEqual([[sid, FIRST]]);
+  });
+
+  it.each(['running', 'completed', 'failed', 'stopped'])('两次启动共用任务 ID 且收到 %s 时都保持未确认', async (status) => {
+    h.rows = [launch('a', '构建', 0), receipt('a', FIRST, 1), launch('b', '测试', 2), receipt('b', FIRST, 3)];
+    await mount();
+    await emitTaskOnly(FIRST, status);
+    for (const id of ['tu-a', 'tu-b']) {
+      expect(row(id).textContent).toContain(UNCONFIRMED);
+      expect(row(id).querySelector('button[aria-label="停止"]')).toBeNull();
+    }
+    expect(Boolean(row(FIRST))).toBe(status === 'running');
+    await open('tu-a');
+    expect(openedTask()).toBe('tu-a');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
   });
 });

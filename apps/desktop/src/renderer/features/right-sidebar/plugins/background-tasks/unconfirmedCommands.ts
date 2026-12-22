@@ -8,16 +8,17 @@ import type { SessionTaskItem } from './listSessionTasks';
 const NONE: ReadonlySet<SessionTaskItem> = new Set();
 const TERMINAL_STATUS_TAGS = ['completed', 'failed', 'killed', 'stopped', 'timed_out']
   .map((status) => `<status>${status}</status>`);
-const TASK_ID_FIELDS: ReadonlyMap<string | undefined, string> = new Map([
-  ['BashOutput', 'bash_id'],
-  ['TaskOutput', 'task_id'],
-  ['KillShell', 'shell_id'],
+const TASK_ID_FIELDS: ReadonlyMap<string | undefined, readonly string[]> = new Map([
+  ['BashOutput', ['bash_id', 'task_id', 'shell_id']],
+  ['TaskOutput', ['task_id']],
+  ['KillShell', ['shell_id', 'task_id', 'bash_id']],
 ]);
 
 interface Launch {
   item: SessionTaskItem;
   taskId?: string;
   settled?: boolean;
+  ambiguous?: boolean;
 }
 
 interface Query {
@@ -26,10 +27,17 @@ interface Query {
   toolName?: string;
 }
 
+function readReceiptTaskId(content: string): string | undefined {
+  return backgroundBashResultIndicatesRunning('Bash', { run_in_background: true }, content)
+    ? /\bID:\s+([\w-]+)/i.exec(content)?.[1]
+    : undefined;
+}
+
 function readTaskId(call: ChatMessage): string | undefined {
-  const field = TASK_ID_FIELDS.get(call.toolName);
-  if (!field || !call.toolInput || typeof call.toolInput !== 'object') return undefined;
-  const id = (call.toolInput as Record<string, unknown>)[field];
+  const fields = TASK_ID_FIELDS.get(call.toolName);
+  if (!fields || !call.toolInput || typeof call.toolInput !== 'object') return undefined;
+  const input = call.toolInput as Record<string, unknown>;
+  const id = fields.map((field) => input[field]).find((value) => value !== undefined && value !== null);
   return typeof id === 'string' ? id : undefined;
 }
 
@@ -58,6 +66,8 @@ export function findUnconfirmedCommands(
   if (launches.size === 0) return NONE;
 
   const bashCalls = new Map<string, ChatMessage>();
+  const callIds = new Set<string>();
+  const receiptOwners = new Map<string, Set<string | undefined>>();
   const latestByTaskId = new Map<string, Launch>();
   const queries = new Map<string, Query>();
   for (const message of messages) {
@@ -70,9 +80,16 @@ export function findUnconfirmedCommands(
       continue;
     }
     const { toolUseId } = message;
+    const receiptTaskId = message.role === 'tool_result' ? readReceiptTaskId(message.content) : undefined;
+    if (receiptTaskId) {
+      const owners = receiptOwners.get(receiptTaskId) ?? new Set();
+      receiptOwners.set(receiptTaskId, owners.add(toolUseId || undefined));
+    }
     if (!toolUseId) continue;
     const launch = launches.get(toolUseId);
     if (message.role === 'tool_use') {
+      if (launch && callIds.has(toolUseId)) launch.ambiguous = true;
+      callIds.add(toolUseId);
       if (message.toolName === 'Bash') bashCalls.set(toolUseId, message);
       if (launch && message.agentTaskStatus) launch.settled = true;
       const taskId = readTaskId(message);
@@ -88,11 +105,12 @@ export function findUnconfirmedCommands(
     }
     const call = bashCalls.get(toolUseId);
     const taskId = call && backgroundBashResultIndicatesRunning(call.toolName, call.toolInput, message.content)
-      ? /\bID:\s+([\w-]+)/i.exec(message.content)?.[1]
+      ? receiptTaskId
       : undefined;
     if (taskId) latestByTaskId.delete(taskId);
     if (!launch) continue;
     if (taskId) {
+      if (launch.taskId && launch.taskId !== taskId) launch.ambiguous = true;
       launch.taskId = taskId;
       latestByTaskId.set(taskId, launch);
     } else {
@@ -101,10 +119,13 @@ export function findUnconfirmedCommands(
   }
 
   const unconfirmed = new Set<SessionTaskItem>();
-  for (const { item, taskId, settled } of launches.values()) {
+  for (const { item, taskId, settled, ambiguous } of launches.values()) {
     if (!taskId || settled) continue;
     const update = taskUpdates.get(taskId);
-    if (!update || (update.parentToolUseId && update.parentToolUseId !== item.toolUseId)) unconfirmed.add(item);
+    const confirmed = update?.parentToolUseId
+      ? update.parentToolUseId === item.toolUseId
+      : update && !ambiguous && receiptOwners.get(taskId)?.size === 1;
+    if (!confirmed) unconfirmed.add(item);
   }
   return unconfirmed;
 }
