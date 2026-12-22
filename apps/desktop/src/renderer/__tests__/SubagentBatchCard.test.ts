@@ -2,7 +2,10 @@
 
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/lib/toast';
+
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => `translated:${key}` } }));
 
 const { openSubagentsTabMock } = vi.hoisted(() => ({
   openSubagentsTabMock: vi.fn().mockResolvedValue(undefined),
@@ -81,6 +84,11 @@ function mkItem(
 }
 
 describe('SubagentBatchCard', () => {
+  afterEach(() => {
+    toast.dismissAll();
+    vi.restoreAllMocks();
+  });
+
   it('renders counts, role chips with overflow, surfaces failed cards when collapsed, and expands all on toggle', () => {
     openSubagentsTabMock.mockClear();
     const items = [
@@ -170,5 +178,39 @@ describe('SubagentBatchCard', () => {
     const targetCard = container.querySelector('[data-message-client-id="sub-2"]');
     expect(targetCard).not.toBeNull();
     expect(targetCard?.closest('[data-subagent-batch-highlighted="true"]')).not.toBeNull();
+  });
+
+  it('surfaces the localized sidebar tab limit toast when opening the panel hits capacity', async () => {
+    openSubagentsTabMock.mockClear();
+    openSubagentsTabMock.mockRejectedValueOnce(
+      new Error('[RIGHT_SIDEBAR_TOO_MANY_TABS] session session-batch already has 20 tabs'),
+    );
+    const toastError = vi.spyOn(toast, 'error');
+    const items = [
+      mkItem(1, 'completed'),
+      mkItem(2, 'completed'),
+      mkItem(3, 'completed'),
+      mkItem(4, 'completed'),
+    ];
+    const { container } = render(
+      React.createElement(SessionNavigationModeProvider, {
+        mode: 'route-owner',
+        sidebarPanelHostSessionId: 'session-batch',
+        children: React.createElement(SubagentBatchCard, {
+          renderItemKey: 'subagent-batch-cap',
+          batchKey: 'subagent-batch-cap',
+          items,
+          sessionId: 'session-batch',
+        }),
+      }),
+    );
+
+    const panelBtn = container.querySelector<HTMLButtonElement>('[data-subagent-batch-open-panel="true"]');
+    expect(panelBtn).not.toBeNull();
+    act(() => panelBtn!.click());
+
+    await vi.waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith('translated:ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS');
+    });
   });
 });

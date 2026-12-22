@@ -1237,6 +1237,83 @@ describe('openAcpSession handshake', () => {
     await ended;
   });
 
+  it('reconciles inferred root ancestry before handing a wire-bridged grandchild to its native parent', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const grandchildUuid = '77777777-bbbb-4ccc-8ddd-777777777777';
+
+    session.send({ type: 'user', content: 'start nested hybrid grandchild' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'parent-1',
+      title: 'Lead Worker',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${grandchildUuid}:call_grand`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    agent.update(
+      {
+        sessionUpdate: 'subagent_update',
+        sessionId: grandchildUuid,
+        title: 'Nested Worker',
+        state: { state: 'running' },
+      },
+      'parent-1',
+    );
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${grandchildUuid}:call_grand`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+    const beforeIdle = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.title === 'Nested Worker');
+    expect(beforeIdle.at(-1)?.status).toBe('running');
+
+    agent.update(
+      {
+        sessionUpdate: 'subagent_update',
+        sessionId: grandchildUuid,
+        state: { state: 'idle', stopReason: 'end_turn' },
+      },
+      'parent-1',
+    );
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'parent-1',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+
+    await vi.waitFor(() => {
+      const afterIdle = events
+        .filter((event) => event.type === 'agent_task_update')
+        .map((event) => event.data as AcpRecord)
+        .filter((u) => u.title === 'Nested Worker');
+      expect(afterIdle.at(-1)?.status).toBe('completed');
+    });
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
   it('settles nested child invoke_subagent permissions, surfaces ID-less zero-tool answers, and kills pre-tool children', async () => {
     let now = 1_000;
     const agent = createFakeAgent();

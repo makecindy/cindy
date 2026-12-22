@@ -618,14 +618,35 @@ export class AcpSubagents {
     return false;
   }
 
+  private isAncestor(candidateAncestorId: string, nodeId: string): boolean {
+    let current = this.children.get(nodeId);
+    while (current) {
+      if (current.id === candidateAncestorId) return true;
+      current = this.children.get(current.parent);
+    }
+    return false;
+  }
+
   handle(root: string, owner: string, update: AcpRecord, replay = false) {
     if (update.sessionUpdate === 'subagent_update') {
       const targetId = asNonEmptyString(update.sessionId);
-      const existing = targetId ? this.findChildById(targetId) : undefined;
+      const existing = targetId ? this.children.get(targetId) : undefined;
       if (existing) {
-        existing.wireBridged = false;
-        existing.finishPendingAfterTurn = false;
-        existing.wireMetadataUncorrelated = false;
+        const validOwner = owner === root || this.children.has(owner);
+        if (
+          validOwner
+          && existing.wireBridged
+          && existing.parent === root
+          && owner !== root
+          && !this.isAncestor(existing.id, owner)
+        ) {
+          existing.parent = owner;
+        }
+        if (existing.parent === owner) {
+          existing.wireBridged = false;
+          existing.finishPendingAfterTurn = false;
+          existing.wireMetadataUncorrelated = false;
+        }
       }
       this.announce(root, owner, update, replay);
       return true;

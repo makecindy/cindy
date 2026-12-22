@@ -19,6 +19,7 @@ import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { useSidebarPanelReachable } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { formatCompactTokens } from '@/lib/usageFormat';
@@ -273,7 +274,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
 
   const handleOpenPanel = useCallback(() => {
     if (!sessionId || !panelFocusTarget) return;
-    void openSubagentsTab(sessionId, panelFocusTarget);
+    void settleUserSidebarOpen(openSubagentsTab(sessionId, panelFocusTarget));
   }, [panelFocusTarget, sessionId]);
 
   const visibleChips = entries.slice(0, MAX_VISIBLE_ROLE_CHIPS);
