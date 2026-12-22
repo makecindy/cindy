@@ -2,6 +2,7 @@ import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const AGENT_KIND: HostIpcSchema = { type: 'string', enum: ['claude-code', 'codex', 'pi'] };
 const MONEY_CURRENCY: HostIpcSchema = { type: 'string', enum: ['USD', 'CNY'] };
+const TIME_OF_USE_SCHEDULE: HostIpcSchema = { type: 'string', enum: ['deepseek-official'] };
 
 const OWNER_STAMP: HostIpcSchema = {
   type: 'object',
@@ -51,6 +52,45 @@ const INPUT_TOKEN_PRICE_BAND: HostIpcSchema = {
   },
 };
 
+const MODEL_PRICE_TIME_OF_USE_TARIFF: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    inputPerMtok: { type: 'number' },
+    outputPerMtok: { type: 'number' },
+    cacheReadPerMtok: { type: 'number', optional: true },
+    cacheCreatePerMtok: { type: 'number', optional: true },
+    cacheCreate1hPerMtok: { type: 'number', optional: true },
+  },
+};
+
+const MODEL_PRICE_TIME_OF_USE: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    schedule: TIME_OF_USE_SCHEDULE,
+    offPeak: MODEL_PRICE_TIME_OF_USE_TARIFF,
+  },
+};
+
+const MODEL_PRICE_OVERRIDE_TIME_OF_USE_OFF_PEAK: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    inputPerMtok: { type: 'number' },
+    outputPerMtok: { type: 'number' },
+    cacheReadPerMtok: { type: 'number', optional: true, nullable: true },
+    cacheCreatePerMtok: { type: 'number', optional: true, nullable: true },
+  },
+};
+
+const MODEL_PRICE_OVERRIDE_TIME_OF_USE: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    schedule: TIME_OF_USE_SCHEDULE,
+    offPeak: MODEL_PRICE_OVERRIDE_TIME_OF_USE_OFF_PEAK,
+  },
+};
+
 const MODEL_PRICE_QUOTE: HostIpcSchema = {
   type: 'object',
   nullable: true,
@@ -81,6 +121,7 @@ const MODEL_PRICE_QUOTE: HostIpcSchema = {
       },
     },
     inputTokenPriceBands: { type: 'array', items: INPUT_TOKEN_PRICE_BAND, optional: true },
+    timeOfUse: MODEL_PRICE_TIME_OF_USE,
     costDiscount: { type: 'number', optional: true },
     currencyInferred: { type: 'boolean', optional: true },
   },
@@ -95,6 +136,7 @@ const MODEL_PRICE_OVERRIDE_VALUES: HostIpcSchema = {
     outputPerMtok: { type: 'number', optional: true },
     cacheReadPerMtok: { type: 'number', optional: true, nullable: true },
     cacheCreatePerMtok: { type: 'number', optional: true, nullable: true },
+    timeOfUse: MODEL_PRICE_OVERRIDE_TIME_OF_USE,
   },
 };
 
@@ -106,6 +148,7 @@ const MODEL_PRICE_OVERRIDE_DESIRED: HostIpcSchema = {
     outputPerMtok: { type: 'number' },
     cacheReadPerMtok: { type: 'number', optional: true, nullable: true },
     cacheCreatePerMtok: { type: 'number', optional: true, nullable: true },
+    timeOfUse: { ...MODEL_PRICE_OVERRIDE_TIME_OF_USE, nullable: true },
   },
 };
 
@@ -120,6 +163,7 @@ const MODEL_PRICE_OVERRIDE_VIEW: HostIpcSchema = {
     conflict: { type: 'boolean' },
     registryUpdatedAt: { type: 'string', nullable: true },
     allowedCurrencies: { type: 'array', items: MONEY_CURRENCY },
+    timeOfUseSchedule: { ...TIME_OF_USE_SCHEDULE, optional: true },
   },
 };
 

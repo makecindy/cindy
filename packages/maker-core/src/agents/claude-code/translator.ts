@@ -371,6 +371,7 @@ function mergeProxyUsage(
     if (!billing || billing.sdkSessionId !== ctx.getSdkSessionId()) continue;
     if (anonymousOwners.has(taskId) || anonymousOwners.has(undefined)) continue;
     const candidates = new Map<string, UsageSegment[]>();
+    const reservedAtById = new Map<string, number>();
     for (const { reservedAt, parentToolUseId, ...request } of billing.segments) {
       if (!request.id) continue;
       const sameId = segmentsByMessageId.get(request.id) ?? [];
@@ -393,6 +394,9 @@ function mergeProxyUsage(
       }
       const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
       if (!sdkId) origins.set(id, { parent, messageId: request.id });
+      if (!reservedAtById.has(id) && Number.isFinite(reservedAt) && reservedAt > 0) {
+        reservedAtById.set(id, reservedAt);
+      }
       const group = candidates.get(id);
       if (group) group.push(request);
       else candidates.set(id, [request]);
@@ -409,8 +413,9 @@ function mergeProxyUsage(
         }
         continue;
       }
+      const proxyRequestedAt = request.requestedAt ?? reservedAtById.get(id);
       if (index === undefined) {
-        merged.push({ ...request, id });
+        merged.push({ ...request, id, ...(proxyRequestedAt !== undefined ? { requestedAt: proxyRequestedAt } : {}) });
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
         const sdk1h = previous.cacheCreate1hTokens ?? 0;
@@ -420,8 +425,14 @@ function mergeProxyUsage(
         if (request.model !== previous.model || request.priceVariant !== previous.priceVariant ||
             proxy1h < sdk1h || proxy5m < sdk5m) continue;
         if (!compatibleReceiptCounts(request, previous)) continue;
-        merged[index] = request.complete ? { ...request, id } : {
+        const mergedRequestedAt = previous.requestedAt ?? proxyRequestedAt;
+        merged[index] = request.complete ? {
+          ...request,
+          id,
+          ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}),
+        } : {
           ...request, id,
+          ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}),
           inputTokens: Math.max(previous.inputTokens, request.inputTokens),
           outputTokens: Math.max(previous.outputTokens, request.outputTokens),
           cacheReadTokens: Math.max(previous.cacheReadTokens ?? 0, request.cacheReadTokens ?? 0),

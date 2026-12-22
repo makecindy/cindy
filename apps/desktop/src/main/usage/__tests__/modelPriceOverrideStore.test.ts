@@ -4,9 +4,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 
+import { cloudProviderSettingsRequestSchema } from '../../../shared/cloudProviderSettings';
 import { DEEPSEEK_TIME_OF_USE_SCHEDULE } from '../../../shared/deepseekTimeOfUse';
 import { providerReferencePriceQuote } from '../../../shared/modelPriceQuote';
 import type { ModelPriceQuote } from '../../../shared/regionalMoney';
+import { SETTINGS_READ_COLLECTION_CATALOG } from '../../../shared/settingsReadCatalog';
 import { isOfficialDeepSeekDirectTarget } from '../accountReferencePrice';
 import {
   __testing,
@@ -854,5 +856,59 @@ describe('DeepSeek official direct time-of-use overrides', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('accepts timeOfUse and null clearing in cloudProviderSettings and settingsReadCatalog schemas', () => {
+    const basePayload = {
+      op: 'model-call' as const,
+      ownerGeneration: 1,
+      call: 'price-set' as const,
+      target: { providerId: 'deepseek', agent: 'pi' as const, modelId: 'deepseek-chat' },
+    };
+    expect(
+      cloudProviderSettingsRequestSchema.safeParse({
+        ...basePayload,
+        value: {
+          currency: 'CNY',
+          inputPerMtok: 3,
+          outputPerMtok: 9,
+          cacheReadPerMtok: 0.3,
+          cacheCreatePerMtok: null,
+          timeOfUse: {
+            schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+            offPeak: {
+              inputPerMtok: 1.2,
+              outputPerMtok: 4.5,
+              cacheReadPerMtok: 0.1,
+              cacheCreatePerMtok: null,
+            },
+          },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      cloudProviderSettingsRequestSchema.safeParse({
+        ...basePayload,
+        value: {
+          currency: 'CNY',
+          inputPerMtok: 3,
+          outputPerMtok: 9,
+          timeOfUse: null,
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      SETTINGS_READ_COLLECTION_CATALOG.modelPrices.entrySchema.safeParse({
+        ordinal: 1,
+        source: 'override',
+        currency: 'CNY',
+        inputPerMtok: 3,
+        outputPerMtok: 9,
+        timeOfUse: {
+          schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+          offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5, cacheReadPerMtok: 0.1 },
+        },
+      }).success,
+    ).toBe(true);
   });
 });
