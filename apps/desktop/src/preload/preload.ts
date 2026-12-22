@@ -1,3 +1,4 @@
+import { extractIpcError } from '../shared/ipcError';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
@@ -1834,7 +1835,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     recommendations: (pluginIds?: string[]): Promise<import('../shared/pluginMarket').PluginMarketItem[]> =>
       ipcRenderer.invoke('plugin-market:recommendations', pluginIds),
     snapshot: (): Promise<import('../shared/pluginMarket').PluginMarketSnapshot> =>
-      ipcRenderer.invoke('plugin-market:snapshot'),
+      ipcRenderer.invoke('plugin-market:snapshot-with-attention').catch((error: unknown) => {
+        if (extractIpcError(error)?.code !== 'UNSUPPORTED_CAPABILITY') throw error;
+        return ipcRenderer.invoke('plugin-market:snapshot');
+      }),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>

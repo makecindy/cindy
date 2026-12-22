@@ -31,6 +31,7 @@ export function assembleMarketSharing(runtime: {
     }
     return {
       'plugin-market:snapshot': bindCommand(() => view.snapshot({ discoveryOnly: true })),
+      'plugin-market:snapshot-with-attention': bindCommand(() => view.snapshot({ discoveryOnly: true, includeAttentionIdentity: true })),
       'plugin-market:query': bindCommand(view.query.bind(view)),
       'plugin-market:recommendations': bindCommand((ids?: unknown) => view.recommendations(ids, 'public')),
       'plugin-market:lookup': bindCommand(view.lookup.bind(view)),

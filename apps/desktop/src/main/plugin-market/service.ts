@@ -666,6 +666,7 @@ export interface PluginMarketSnapshotOptions {
   legacyCatalog?: boolean;
   trigger?: 'owner-ready' | 'foreground' | 'resume' | 'periodic' | 'background' | 'catalog-query';
   discoveryOnly?: boolean;
+  includeAttentionIdentity?: boolean;
   deferReconciliation?: boolean;
   onDeferredReconciliationSettled?: () => void;
   onDefaultReconciliationOutcome?: (outcome: 'completed' | 'failed') => void;
@@ -1775,8 +1776,9 @@ export class PluginMarketService {
   private withUpdateConsentHolds(
     items: PluginMarketItem[],
     owner: ActiveAppSession,
+    includeAttentionIdentity = false,
   ): PluginMarketItem[] {
-    if (this.automaticUpgradeConsentHolds.size === 0 && this.deferredManualUpgrades.size === 0) {
+    if (!includeAttentionIdentity && this.automaticUpgradeConsentHolds.size === 0 && this.deferredManualUpgrades.size === 0) {
       return items;
     }
     return items.map((item) => {
@@ -1800,11 +1802,13 @@ export class PluginMarketService {
         && held.releaseKey === item.releaseId
         && held.contentKey === contentKey;
       const isScheduled = scheduled?.releaseId === item.releaseId;
-      if (!needsConsent && !isScheduled && !automaticConsent) return item;
+      const includeContentKey = includeAttentionIdentity && contentKey !== undefined;
+      if (!needsConsent && !isScheduled && !automaticConsent && !includeContentKey) return item;
       return carryInstallSnapshot(item, {
         ...item,
         ...(needsConsent ? { updateRequiresConsent: true as const } : {}),
         ...(automaticConsent ? { automaticUpdateRequiresConsent: true as const } : {}),
+        ...(includeContentKey ? { automaticUpdateContentKey: contentKey } : {}),
         ...(isScheduled ? { updateScheduled: true as const } : {}),
       });
     });
@@ -2412,7 +2416,7 @@ export class PluginMarketService {
     if (options.onConsentHoldsChanged) this.consentHoldsChangedListener = options.onConsentHoldsChanged;
     const owner = getActiveAppSession();
     const ownerKey = marketOwnerKey(this.ports, owner);
-    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation,
+    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation, !!options.includeAttentionIdentity,
       ...(options.legacyCatalog ? [true] : []), ...(options.customSourcesOnly ? ['custom-only'] : [])]);
     const generation = this.installGeneration();
     const existing = marketOperation() ? undefined : this.snapshotFlights.get(key);
@@ -2533,6 +2537,7 @@ export class PluginMarketService {
         items: this.withUpdateConsentHolds(
           this.projectCustomItems(customDiscovery.entries, local),
           owner,
+          options.includeAttentionIdentity,
         ),
         unavailableReason,
         customSourceNames,
@@ -2741,6 +2746,7 @@ export class PluginMarketService {
     const items = this.withUpdateConsentHolds(
       [...serverItems, ...this.projectCustomItems(customDiscovery.entries, local)],
       owner,
+      options.includeAttentionIdentity,
     );
     requireSameMarketOwner(owner);
     const snapshot = {

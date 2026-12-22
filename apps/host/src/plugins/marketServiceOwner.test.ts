@@ -1026,6 +1026,13 @@ async function heldUpdateFixture(t: TestContext) {
     },
   };
   state.after = (hop) => {
+    if (hop.path === '/api/plugins/resolve') {
+      const targets = (hop.body as { targets: { key: string }[] }).targets;
+      return Response.json({
+        schemaVersion: 2,
+        results: targets.map(({ key }) => ({ key, status: 'available', plugin: upgradedPlugin, matchesQuery: true })),
+      });
+    }
     if (hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins') {
       return Response.json({ schemaVersion: 2, plugins: [upgradedPlugin], nextCursor: null, counts: null });
     }
@@ -1062,6 +1069,20 @@ async function heldUpdateFixture(t: TestContext) {
 
   return { ...f, listUpdateAttention, setRuntime(value: typeof current) { current = value; } };
 }
+
+test('only the attention snapshot exposes the rendered release identity', async t => {
+  const { commands, open, listUpdateAttention } = await heldUpdateFixture(t);
+  const original = await commands['plugin-market:snapshot'](open().request);
+  const enriched = await commands['plugin-market:snapshot-with-attention'](open().request);
+  const [hold] = listUpdateAttention();
+  assert.ok(hold);
+  const item = original.items.find(candidate => candidate.pluginId === hold.pluginId);
+  assert.equal(item?.installState, 'update-available');
+  assert.equal(item?.automaticUpdateContentKey, undefined);
+  assert.deepEqual(enriched.items.find(candidate => candidate.pluginId === hold.pluginId), {
+    ...item, automaticUpdateContentKey: hold.contentKey,
+  });
+});
 
 test('assembled attention reads follow the active runtime and release a closed catalog', async t => {
   const { commands, listUpdateAttention, runtime, setRuntime } = await heldUpdateFixture(t);

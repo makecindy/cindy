@@ -876,6 +876,7 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
       });
     }),
     'plugin-market:snapshot': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true }))),
+    'plugin-market:snapshot-with-attention': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true, includeAttentionIdentity: true }))),
     'plugin-market:query': bind(({ service, project }, ...args: Parameters<PluginMarketService['query']>) => project(service.query(...args))),
     'plugin-market:recommendations': bind(({ service }, ids?: unknown) => service.recommendations(ids, 'public')),
     'plugin-market:lookup': bind(({ service, project }, ids: string[]) => project(service.lookup(ids))),

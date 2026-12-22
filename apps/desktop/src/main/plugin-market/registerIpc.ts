@@ -284,6 +284,15 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
       }),
     );
   }));
+  ipcMain.handle('plugin-market:snapshot-with-attention', scoped((event) => {
+    return invokePluginMarket(() =>
+      snapshotAndSignalRemovalNotice({
+        discoveryOnly: true,
+        includeAttentionIdentity: true,
+        onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
+      }),
+    );
+  }));
   ipcMain.handle('plugin-market:query', scoped((event, input: unknown) => {
     const query = requireObject(input, 'query');
     return invokePluginMarket(() => service().query(query));

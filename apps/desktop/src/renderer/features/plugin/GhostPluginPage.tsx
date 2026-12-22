@@ -1024,8 +1024,13 @@ function LocalPluginCatalogSource({
     } catch {
     }
     setIgnoredRound(currentRoundKey);
-    ignorePluginUpdateAttention(mode, dataOwnerId, dataOwnerGeneration);
-  }, [currentRoundKey, dataOwnerGeneration, dataOwnerId, ignoredRoundKey, mode]);
+    ignorePluginUpdateAttention(mode, dataOwnerId, dataOwnerGeneration, marketItems.flatMap(item =>
+      item.installState === 'update-available' && item.automaticUpdateContentKey
+        ? [{ source: item.sourceType === 'server' ? 'server' as const : 'custom' as const,
+            pluginId: item.pluginId, releaseKey: item.releaseId, contentKey: item.automaticUpdateContentKey }]
+        : [],
+    ));
+  }, [currentRoundKey, dataOwnerGeneration, dataOwnerId, ignoredRoundKey, marketItems, mode]);
 
   const updateBatch = useSyncExternalStore(subscribeUpdateAllBatch, getUpdateAllBatchState);
   const updateRows = updateBatch.rows;

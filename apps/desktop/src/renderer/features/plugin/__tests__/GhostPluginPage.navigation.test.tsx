@@ -350,7 +350,9 @@ it('switches a remembered remote catalog to the exact local plugin settings', as
   }
 });
 
-it('re-shows the installed update bar for pending confirmation holds and persists ignored attention on ignore-round', async () => {
+it.each([false, true])('re-shows the installed update bar for pending confirmation holds and persists ignored attention on ignore-round (newer hold: %s)', async (newer) => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration(auth.dataOwnerId, auth.dataOwnerGeneration);
   const hold = {
     source: 'server' as const,
     pluginId: detail.pluginId,
@@ -370,6 +372,8 @@ it('re-shows the installed update bar for pending confirmation holds and persist
     ...detail,
     namespace: null,
     version: '1.0.0',
+    releaseId: hold.releaseKey,
+    automaticUpdateContentKey: hold.contentKey,
     installState: 'update-available' as const,
     updateRequiresConsent: true as const,
   };
@@ -380,7 +384,7 @@ it('re-shows the installed update bar for pending confirmation holds and persist
     customSourceNames: [],
     unavailableCustomSourceNames: [],
   });
-  window.electronAPI.pluginMarket.listUpdateAttention = vi.fn(async () => [hold]);
+  window.electronAPI.pluginMarket.listUpdateAttention = vi.fn(async () => [newer ? { ...hold, releaseKey: 'release-3', contentKey: 'release-3' } : hold]);
 
   const ordinaryKey = ignoredRoundStorageKey(auth.mode, auth.dataOwnerId);
   localStorage.setItem(ordinaryKey, `${detail.pluginId}@1.0.0`);
@@ -393,8 +397,9 @@ it('re-shows the installed update bar for pending confirmation holds and persist
   const attentionKey = ignoredUpdateAttentionStorageKey(auth.mode, auth.dataOwnerId);
   expect(localStorage.getItem(attentionKey)).toBe(pluginUpdateAttentionBatchKey([hold]));
   await waitFor(() => {
-    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.ignoreRound' })).toBeNull();
+    expect(Boolean(screen.queryByRole('button', { name: 'settings.ghosts.page.ignoreRound' }))).toBe(newer);
   });
+  setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
 });
 
 describe('installed list ordering', () => {

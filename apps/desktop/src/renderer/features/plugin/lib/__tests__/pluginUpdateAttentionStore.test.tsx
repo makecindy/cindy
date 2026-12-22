@@ -80,6 +80,49 @@ describe('pluginUpdateAttentionStore', () => {
     vi.unstubAllGlobals();
   });
 
+  it('retains the last successful result after a failed read and refreshes on foreground', async () => {
+    render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+    listUpdateAttention.mockRejectedValueOnce(new Error('disconnected'));
+    await act(async () => listeners.forEach(listener => listener()));
+    expect(screen.getByTestId('attention').textContent).toBe('on');
+    holds = [];
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('off'));
+  });
+
+  it('recovers an initial failed read on a later foreground event', async () => {
+    listUpdateAttention.mockRejectedValueOnce(new Error('disconnected'));
+    render(<AttentionProbe />);
+    await waitFor(() => expect(listUpdateAttention).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+  });
+
+  it('ignores only the displayed release when a newer hold arrives before dismissal', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+    const displayed = [holdA];
+    holds = [{ ...holdA, releaseKey: 'release-3', contentKey: 'release-3' }];
+    await act(async () => listeners.forEach(listener => listener()));
+    act(() => ignorePluginUpdateAttention('local', 'owner-a', 1, displayed));
+    expect(screen.getByTestId('attention').textContent).toBe('on');
+  });
+
+  it('does not ignore newer custom content with the same release', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const old = { ...holdA, source: 'custom' as const, contentKey: 'old-content' };
+    holds = [old];
+    render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+    holds = [{ ...old, contentKey: 'new-content' }];
+    await act(async () => listeners.forEach(listener => listener()));
+    act(() => ignorePluginUpdateAttention('local', 'owner-a', 1, [old]));
+    expect(screen.getByTestId('attention').textContent).toBe('on');
+  });
+
   it('persists ignored batches per account across restarts and re-shows on new holds', async () => {
     const first = render(<AttentionProbe />);
     await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));

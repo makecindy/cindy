@@ -25,6 +25,7 @@ let activeConsumers = 0;
 let activeOwnerKey: string | null = null;
 let activeStorageKey: string | null = null;
 let unsubscribeIpc: (() => void) | null = null;
+let unsubscribeHost: (() => void) | null = null;
 let requestSequence = 0;
 
 function attentionOwnerKey(
@@ -78,10 +79,7 @@ function loadForOwner(ownerKey: string): void {
   void listUpdateAttention().then((next) => {
     if (activeConsumers === 0 || activeOwnerKey !== ownerKey || current !== requestSequence) return;
     emit({ ownerKey, holds: Array.isArray(next) ? next : [] });
-  }).catch(() => {
-    if (activeConsumers === 0 || activeOwnerKey !== ownerKey || current !== requestSequence) return;
-    emit({ ownerKey, holds: [] });
-  });
+  }, () => undefined);
 }
 
 function onStorage(event: StorageEvent): void {
@@ -90,8 +88,22 @@ function onStorage(event: StorageEvent): void {
   emit();
 }
 
+function refreshOnForeground(): void {
+  if (document.visibilityState !== 'hidden' && activeConsumers > 0 && activeOwnerKey !== null) {
+    loadForOwner(activeOwnerKey);
+  }
+}
+
 function attachConsumer(ownerKey: string, storageKey: string): () => void {
-  if (activeConsumers === 0) window.addEventListener('storage', onStorage);
+  if (activeConsumers === 0) {
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', refreshOnForeground);
+    window.addEventListener('online', refreshOnForeground);
+    document.addEventListener('visibilitychange', refreshOnForeground);
+    unsubscribeHost = window.electronAPI?.hostConnection?.onStateChanged(state => {
+      if (state.status === 'connected' && activeOwnerKey !== null) loadForOwner(activeOwnerKey);
+    }) ?? null;
+  }
   activeStorageKey = storageKey;
   activeConsumers += 1;
   if (activeOwnerKey !== ownerKey) {
@@ -115,11 +127,16 @@ function attachConsumer(ownerKey: string, storageKey: string): () => void {
     activeConsumers = Math.max(0, activeConsumers - 1);
     if (activeConsumers === 0) {
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', refreshOnForeground);
+      window.removeEventListener('online', refreshOnForeground);
+      document.removeEventListener('visibilitychange', refreshOnForeground);
       activeStorageKey = null;
       requestSequence += 1;
       activeOwnerKey = null;
       unsubscribeIpc?.();
       unsubscribeIpc = null;
+      unsubscribeHost?.();
+      unsubscribeHost = null;
       snapshot = { ownerKey: null, holds: [], revision: snapshot.revision + 1 };
     }
   };
@@ -129,6 +146,7 @@ export function ignorePluginUpdateAttention(
   mode: AuthMode,
   dataOwnerId: string | null,
   dataOwnerGeneration: number,
+  renderedHolds?: readonly PluginUpdateAttentionHold[],
 ): void {
   const ownerKey = attentionOwnerKey(mode, dataOwnerId, dataOwnerGeneration);
   const storageKey = ignoredUpdateAttentionStorageKey(mode, dataOwnerId);
@@ -146,6 +164,12 @@ export function ignorePluginUpdateAttention(
     }
     emit();
   };
+  if (renderedHolds) {
+    if (!isDataOwnerGenerationCurrent({ dataOwnerId, generation: dataOwnerGeneration })) return;
+    if (activeOwnerKey !== null && activeOwnerKey !== ownerKey) return;
+    persist(renderedHolds);
+    return;
+  }
   if (snapshot.ownerKey === ownerKey) {
     persist(snapshot.holds);
     return;
@@ -192,8 +216,13 @@ export const __testing = {
     activeOwnerKey = null;
     activeStorageKey = null;
     window.removeEventListener('storage', onStorage);
+    window.removeEventListener('focus', refreshOnForeground);
+    window.removeEventListener('online', refreshOnForeground);
+    document.removeEventListener('visibilitychange', refreshOnForeground);
     unsubscribeIpc?.();
     unsubscribeIpc = null;
+    unsubscribeHost?.();
+    unsubscribeHost = null;
     memoryIgnoredBatchByStorageKey.clear();
     snapshot = { ownerKey: null, holds: [], revision: snapshot.revision + 1 };
   },
