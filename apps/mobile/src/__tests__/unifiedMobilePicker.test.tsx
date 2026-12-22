@@ -3233,6 +3233,25 @@ it.each<[string, () => Record<string, unknown>, () => any, () => any, Record<str
   expect(test.prefs.favorites).toEqual([]);
 });
 
+it.each([
+  ['the same account', 'home'],
+  ['another account', 'work'],
+])('rejects editing a merged favorite onto a configuration already saved under %s', async (_name, otherAccount) => {
+  const saved = { fast: false, agent: 'codex', modelId: 'xai/grok-5' };
+  const edited = { ...saved, uid: 'edited', providerId: 'home', effort: 'medium' };
+  const other = { ...saved, uid: 'other', providerId: otherAccount, effort: 'high' };
+  test.prefs.favorites = [edited, other];
+  await mount(undefined, mergedAccounts(['home', 'work']));
+  const favorites = test.view.groups.find((group: any) => group.key === 'favorites').rows;
+  const row = favorites.find((item: any) => item.favorite?.uid === 'edited');
+  await act(async () => test.view.onOptions(row));
+  await act(async () => test.view.options.onEditFavorite());
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config, effort: 'high' }));
+  await act(async () => test.view.options.onSaveEdit());
+  expect(test.view.error).toBe('models.unified.favoriteExists');
+  expect(test.prefs.favorites).toEqual([edited, other]);
+});
+
 it('leaves favorites out of the row menus until they are ready', async () => {
   test.favoritesReady = false;
   await mount(undefined, withHarnesses([harness]));

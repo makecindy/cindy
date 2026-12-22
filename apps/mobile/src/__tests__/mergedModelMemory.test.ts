@@ -19,6 +19,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 
 const home: HostExpandedCandidate = { agentKind: 'codex', providerId: 'home', model: 'gpt-6' };
 const work: HostExpandedCandidate = { agentKind: 'codex', providerId: 'work', model: 'gpt-6-work' };
+const spare: HostExpandedCandidate = { agentKind: 'codex', providerId: 'spare', model: 'gpt-6-spare' };
 const studio: HostExpandedCandidate = { agentKind: 'cc', providerId: 'studio', model: 'gpt-6', agentDeviceId: 'studio-mac' };
 const plugin: HostExpandedCandidate = { agentKind: 'acp', providerId: 'acp-plugin:agy', model: 'gpt-6' };
 
@@ -86,6 +87,21 @@ it('counts a new change as the latest even if the phone clock was set back', asy
   await phoneMemory.hydrateDraftModelMemory();
   onMac().setEffort('codex', 'work', 'gpt-6-work', 'high');
   expect(merged([home, work]).effort()).toBe('high');
+});
+
+it('counts changes made before the stored settings were read as the latest, in the order they were made', async () => {
+  disk.set(phoneMemory.__storageKeyFor(''), JSON.stringify({
+    mac: { 'codex:home': { effortByModel: { 'gpt-6': 'low' }, effortChangedAt: { 'gpt-6': Date.now() + 86_400_000 } } },
+  }));
+  onMac().setEffort('codex', 'work', 'gpt-6-work', 'medium');
+  onMac().setEffort('codex', 'spare', 'gpt-6-spare', 'high');
+  await phoneMemory.hydrateDraftModelMemory();
+  expect(merged([home, work]).effort()).toBe('medium');
+  expect(merged([home, work, spare]).effort()).toBe('high');
+  await phoneMemory.__flushForTest();
+  phoneMemory.__resetForTest();
+  await phoneMemory.hydrateDraftModelMemory();
+  expect(merged([home, work, spare]).effort()).toBe('high');
 });
 
 it('uses settings saved by earlier versions until the next change', async () => {

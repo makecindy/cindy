@@ -136,11 +136,30 @@ function sanitize(raw: unknown): MemoryMap {
   return prune(out);
 }
 
-function advanceClock(map: MemoryMap): void {
+function changeTimes(map: MemoryMap): number[] {
+  const times: number[] = [];
   for (const slots of Object.values(map)) {
     for (const slot of Object.values(slots)) {
-      for (const at of [...Object.values(slot.effortChangedAt), ...Object.values(slot.fastChangedAt)]) {
-        lastChange = Math.max(lastChange, at);
+      times.push(...Object.values(slot.effortChangedAt), ...Object.values(slot.fastChangedAt));
+    }
+  }
+  return times;
+}
+
+function advanceClock(map: MemoryMap): void {
+  for (const at of changeTimes(map)) lastChange = Math.max(lastChange, at);
+}
+
+function moveChangesAfter(pending: MemoryMap, earlier: MemoryMap): void {
+  const stored = changeTimes(earlier);
+  const waiting = changeTimes(pending);
+  if (stored.length === 0 || waiting.length === 0) return;
+  const shift = Math.max(...stored) + 1 - Math.min(...waiting);
+  if (shift <= 0) return;
+  for (const slots of Object.values(pending)) {
+    for (const slot of Object.values(slots)) {
+      for (const changes of [slot.effortChangedAt, slot.fastChangedAt]) {
+        for (const modelId of Object.keys(changes)) changes[modelId] = changes[modelId]! + shift;
       }
     }
   }
@@ -229,6 +248,7 @@ export function createModelMemoryStore(
     const disk = await readDisk(account);
     if (ticket !== epoch) return;
     const bucket = bucketFor(account);
+    moveChangesAfter(bucket.data, disk);
     const next = overlay(disk, bucket.data, bucket.tombstones);
     const changed = JSON.stringify(bucket.data) !== JSON.stringify(next);
     advanceClock(next);

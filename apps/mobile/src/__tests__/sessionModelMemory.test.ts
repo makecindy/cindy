@@ -89,6 +89,43 @@ describe('model settings changed in an existing task', () => {
     expect(read()).toEqual(['medium', false]);
   });
 
+  it('treat only the echo of a reset as an echo, so a later computer update to the same value is kept', () => {
+    const task = makeSessionModelMemory('mac', vi.fn());
+    const model = { sessionId: 'task', agent: 'codex', providerId: 'openai', model: 'gpt-6' };
+    task.setEffort('codex', 'openai', 'gpt-6', 'high');
+    task.clearEffort('codex', 'openai', 'gpt-6', 'medium');
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBeUndefined();
+
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBe('medium');
+  });
+
+  it('wait for one echo per reset sent to the computer', () => {
+    const task = makeSessionModelMemory('mac', vi.fn());
+    const model = { sessionId: 'task', agent: 'codex', providerId: 'openai', model: 'gpt-6' };
+    task.clearEffort('codex', 'openai', 'gpt-6', 'medium');
+    task.clearEffort('codex', 'openai', 'gpt-6', 'medium');
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBeUndefined();
+    applySessionModelPrefPush('mac', { ...model, effort: 'medium' });
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBe('medium');
+  });
+
+  it('stop expecting the echo of a reset after a minute', () => {
+    vi.useFakeTimers();
+    try {
+      const task = makeSessionModelMemory('mac', vi.fn());
+      task.clearEffort('codex', 'openai', 'gpt-6', 'medium');
+      vi.advanceTimersByTime(61_000);
+      applySessionModelPrefPush('mac', { sessionId: 'task', agent: 'codex', providerId: 'openai', model: 'gpt-6', effort: 'medium' });
+      expect(onMac().getEffort('codex', 'openai', 'gpt-6')).toBe('medium');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['a computer sharing one task', sharedTaskHostPeer('shared-task', 'mac'), {}],
     ['an unknown agent', 'mac', { agent: 'gemini' }],
