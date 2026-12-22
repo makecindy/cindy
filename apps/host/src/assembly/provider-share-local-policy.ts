@@ -8,7 +8,10 @@ import {
 type PluginEngineEntry = { providerId: string; name: string; models: ReadonlyArray<{ id: string; displayName?: string }> };
 
 export interface HostProviderShareLocalPolicyDeps {
-  remoteModelAccess: Pick<ReturnType<typeof createRemoteModelAccessStore>, 'read' | 'set' | 'setTokenLimit'>;
+  remoteModelAccess: Pick<ReturnType<typeof createRemoteModelAccessStore>, 'read' | 'set' | 'setTokenLimit'>
+    & Partial<Pick<ReturnType<typeof createRemoteModelAccessStore>, 'setOwnerTokenLimit'>>;
+  owner?: ProviderShareLocalPolicySources['owner'];
+  capturePolicy?: ProviderShareLocalPolicySources['capturePolicy'];
   pluginEngines(): readonly PluginEngineEntry[];
   captureOwner(): () => void;
   assertCurrent(): void;
@@ -24,7 +27,11 @@ export function createHostProviderShareLocalPolicy(deps: HostProviderShareLocalP
   return createProviderShareLocalPolicy({
     limits: { read: readRemoteAgentLimitsState, save: (value, check) => saveRemoteAgentLimits(value, check) },
     ...(deps.usage ? { usage: deps.usage } : {}),
+    ...(deps.owner ? { owner: deps.owner } : {}),
+    ...(deps.capturePolicy ? { capturePolicy: deps.capturePolicy } : {}),
     access: {
+      readOwnerLimit: providerId => access.read(providerId).ownerTokenLimit,
+      ...(access.setOwnerTokenLimit ? { setOwnerLimit: access.setOwnerTokenLimit.bind(access) } : {}),
       read: (providerId, memberId) => access.read(providerId, memberId),
       save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
         access.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
