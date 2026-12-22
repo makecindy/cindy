@@ -27,7 +27,6 @@ export function BotBasicProfileFields({
   onDescriptionBlur,
 }: {
   avatarControl?: ReactNode;
-  /** IME composition handlers shared by both text fields (see useBotSettingsAutosave). */
   composition?: { onCompositionStart: () => void; onCompositionEnd: () => void };
   onNameBlur?: () => void;
   onDescriptionBlur?: () => void;
@@ -38,7 +37,6 @@ export function BotBasicProfileFields({
   avatarBusy?: boolean;
   autoFocusName?: boolean;
   readOnly?: boolean;
-  /** Unsaved local selection; never persisted as an avatar address. */
   avatarPreview?: string;
 }) {
   const { t } = useBotTranslation();

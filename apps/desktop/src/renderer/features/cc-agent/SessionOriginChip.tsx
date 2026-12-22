@@ -8,13 +8,14 @@ import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Tip } from '@/components/ui/tooltip';
 import { useSessionDelegatingBot } from '@/features/bots/botFollowScopes';
+import { canonicalBotSessionId } from '@/features/bots/botStore';
 import {
   remoteProjectsStore,
   useRemoteSessionTitle,
 } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import type { Session } from '@/lib/ccAgent.types';
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import { isInteractiveSessionNavigationMode, useSessionNavigationMode } from './embeddedSessionNavigation';
@@ -28,10 +29,6 @@ function useLiveOriginTitle(sessionId: string | undefined, remote: boolean): str
   return remote ? remoteTitle : localTitle;
 }
 
-/**
- * 由其他任务经 `send_to_session`（create 模式）打开的普通任务，在任务头部展示安静的来源标记，
- * 点击可跳转回来源任务。与 `BotTaskOwnerChip` 互斥（伙伴打开的任务已由伙伴 chip 说明）。
- */
 export function SessionOriginChip({ session }: { session: Session }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -39,6 +36,7 @@ export function SessionOriginChip({ session }: { session: Session }) {
   const delegatingBot = useSessionDelegatingBot(session);
   const origin = session.createdBySession;
   const senderSessionId = origin?.sessionId;
+  const originMessageClientId = origin?.messageClientId;
   const sourceTarget = parseSourceSessionTarget(senderSessionId);
   const hostDeviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(session.id);
   const liveTitle = useLiveOriginTitle(
@@ -47,11 +45,27 @@ export function SessionOriginChip({ session }: { session: Session }) {
   );
   const { openTarget: openCrossDeviceTarget } = useSessionLinkTarget(
     sourceTarget?.deviceId
-      ? buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId })
+      ? originMessageClientId
+        ? buildSessionMessageDeepLink(sourceTarget.sessionId, originMessageClientId, {
+            deviceId: sourceTarget.deviceId,
+          })
+        : buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId })
       : '',
   );
+  const botCanonicalSessionId =
+    delegatingBot && Array.isArray(delegatingBot.sessions)
+      ? canonicalBotSessionId(delegatingBot)
+      : null;
+  const coveredByBotOwnerChip = Boolean(
+    delegatingBot
+    && sourceTarget
+    && !sourceTarget.deviceId
+    && !hostDeviceId
+    && botCanonicalSessionId
+    && botCanonicalSessionId === sourceTarget.sessionId,
+  );
 
-  if (!origin || session.orcaRemoteLead || delegatingBot) return null;
+  if (!origin || session.orcaRemoteLead || coveredByBotOwnerChip) return null;
 
   const title = (liveTitle ?? origin.title)?.trim();
   const device = origin.deviceName?.trim()
@@ -75,7 +89,22 @@ export function SessionOriginChip({ session }: { session: Session }) {
       return;
     }
     if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, sourceTarget.sessionId);
-    navigate(`/cc-agent/${encodeURIComponent(sourceTarget.sessionId)}`);
+    const route = `/cc-agent/${encodeURIComponent(sourceTarget.sessionId)}`;
+    if (originMessageClientId) {
+      navigate(route, {
+        state: {
+          searchJump: {
+            kind: 'conversation-search',
+            sessionId: sourceTarget.sessionId,
+            messageId: originMessageClientId,
+            messageIdKind: 'clientId',
+            messageClientId: originMessageClientId,
+          },
+        },
+      });
+      return;
+    }
+    navigate(route);
   };
 
   if (!canNavigate) {

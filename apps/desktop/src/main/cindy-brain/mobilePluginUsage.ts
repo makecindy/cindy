@@ -1,7 +1,6 @@
 import type { PluginUsageSummary, PluginConfigurationSummary } from '@cindy/device-link';
 import type { GhostSetupAssessment, InstalledGhost } from '../../shared/ghost.js';
 
-/** Read-only detail projection; setup presence checks are not credential validity checks. */
 export function mobilePluginUsage(
   ghost: InstalledGhost,
   assessment?: GhostSetupAssessment,

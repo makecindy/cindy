@@ -14,18 +14,14 @@ import {
 type Action = ManagementItem['actions'][number];
 type Phase = Extract<ManagementResult, { kind: 'operation' }>['phase'];
 
-/** Target settings-domain values shown in the same notification sections. */
 export interface CloudBotNotificationPreferences {
-  /** `undefined` while the target does not report the domain (e.g. no webhook yet). */
   wecomEnabled?: boolean;
   feishuSessionEnabled?: boolean;
   setWecomEnabled(enabled: boolean): Promise<void>;
   setFeishuSessionEnabled(enabled: boolean): Promise<void>;
-  /** Re-read the domains after a management action changed what the target reports. */
   refresh(): void;
 }
 
-/** Target-scoped controllers for the local notification sections of a personal bot card. */
 export function CloudBotNotificationSettings({
   channel,
   item,
@@ -39,7 +35,6 @@ export function CloudBotNotificationSettings({
   channel: 'wecom' | 'feishu' | 'discord';
   item: ManagementItem;
   targetName: string;
-  /** Typed WeCom webhook, owned by the parent so a list reload keeps it. */
   webhookDraft?: [string, (next: string) => void];
   preferences?: CloudBotNotificationPreferences;
   disabled: boolean;
@@ -76,7 +71,6 @@ export function CloudBotNotificationSettings({
         hint={t('cloudSettings.wecomGroupHint', { name: targetName })}
         wecomGroup={{
           configured: item.status === 'connected',
-          // Unreported before a webhook exists; the native switch is disabled then anyway.
           enabled: preferences?.wecomEnabled === true,
           maskedKey: item.detail,
           busy: pending || saving,
@@ -126,8 +120,6 @@ export function CloudBotNotificationSettings({
         }}
       />
     );
-  // A native fieldset disables every control while the target is offline or busy;
-  // `contents` keeps the card's own spacing exactly as on the local page.
   return (
     <fieldset disabled={disabled || pending} className="contents">
       {view}

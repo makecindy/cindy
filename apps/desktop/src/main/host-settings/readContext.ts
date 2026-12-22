@@ -4,7 +4,6 @@ import { dataOwnerStorageKey, isAppSessionBoundaryPending, peekCommittedAppSessi
 import { peekCommittedAuthIdentity } from '../authManager.js';
 import type { CoreSettingsReadContext } from './readers/core.js';
 
-/** 只使用已提交的内存身份和现有 profile 定位；不加载会话、不初始化鉴权、不创建目录。 */
 export function getSettingsReadContext(): CoreSettingsReadContext | null {
   try {
     if (isAppSessionBoundaryPending()) return null;
@@ -34,7 +33,6 @@ export function getSettingsReadContext(): CoreSettingsReadContext | null {
   }
 }
 
-/** 任何上下文漂移都丢弃整次读取；静态错误不得夹带 owner、路径或底层异常。 */
 export function assertSettingsReadContext(captured: CoreSettingsReadContext): void {
   const current = getSettingsReadContext();
   if (!current || current.mode !== captured.mode || current.dataOwnerId !== captured.dataOwnerId

@@ -13,11 +13,6 @@ export type TextTargetWatchMapResult =
 const SENTENCE_END_PUNCTUATION = /[。！？.!?\n]/;
 const BOUNDARY_ABSORB_SLACK = 2;
 
-/**
- * Maps a tracked voice-inserted string slice across a controlled input value
- * change (`prevFullText` -> `nextFullText`) without relying on ProseMirror
- * transactions.
- */
 export function mapTextTargetWatchRange(
   prevFullText: string,
   nextFullText: string,
@@ -58,8 +53,6 @@ export function mapTextTargetWatchRange(
 
   const delta = nextEnd - prevEnd;
 
-  // Edit strictly before the segment (or pure insertion right before `start`):
-  // shift the range without marking the segment edited.
   if (prevEnd <= start) {
     return {
       status: 'unchanged',
@@ -69,7 +62,6 @@ export function mapTextTargetWatchRange(
     };
   }
 
-  // Edit strictly after the segment.
   if (prefix > end) {
     return {
       status: 'unchanged',
@@ -79,8 +71,6 @@ export function mapTextTargetWatchRange(
     };
   }
 
-  // Pure insertion right at `end` (e.g. completing a truncated trailing word or
-  // retyping after backspacing the end of the segment).
   if (prefix === end && prevEnd === end) {
     const inserted = nextFullText.slice(prefix, nextEnd);
     const prevChar = end > start ? prevFullText[end - 1] : '';
@@ -106,7 +96,6 @@ export function mapTextTargetWatchRange(
     };
   }
 
-  // Edit contained inside [start, end].
   if (prefix >= start && prevEnd <= end) {
     const nextRangeEnd = end + delta;
     const text = nextFullText.slice(start, nextRangeEnd);
@@ -120,13 +109,11 @@ export function mapTextTargetWatchRange(
     };
   }
 
-  // Edit encompasses the entire tracked segment plus surrounding text.
   if (prefix < start && prevEnd >= end) {
     if (nextEnd === prefix) return { status: 'cleared' };
     return { status: 'lost' };
   }
 
-  // Edit crosses the left boundary.
   if (prefix < start && prevEnd > start && prevEnd < end) {
     const nextRangeStart = start - prefix <= BOUNDARY_ABSORB_SLACK ? prefix : nextEnd;
     const nextRangeEnd = end + delta;
@@ -140,7 +127,6 @@ export function mapTextTargetWatchRange(
     };
   }
 
-  // Edit crosses the right boundary.
   const nextRangeEnd = prevEnd - end <= BOUNDARY_ABSORB_SLACK ? nextEnd : prefix;
   if (nextRangeEnd <= start) return { status: 'cleared' };
   return {

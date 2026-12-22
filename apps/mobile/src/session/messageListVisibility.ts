@@ -1,11 +1,10 @@
+import { hasReadableGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
-/** One store per LegendList lifetime; only rows whose visibility changes are notified. */
 export class MessageListVisibility {
   private readonly viewportListeners = new Set<() => void>();
   constructor(readonly viewport?: () => { top: number; bottom: number } | undefined) {}
 
-  // Only quota-blocked inline pages subscribe. Normal list scrolling performs no measurements.
   onViewportChange(listener: () => void): () => void {
     this.viewportListeners.add(listener);
     return () => { this.viewportListeners.delete(listener); };
@@ -15,11 +14,28 @@ export class MessageListVisibility {
     for (const listener of this.viewportListeners) listener();
   }
 
-  private visibleKeys = new Set<string>();
+  private readonly oversized = new Set<string>();
+
+  updateOversized(key: string, onScreen: boolean): void {
+    if (onScreen === this.oversized.has(key)) return;
+    if (onScreen) this.oversized.add(key);
+    else this.oversized.delete(key);
+    for (const listener of this.listeners.get(key) ?? []) listener();
+  }
+
+  isOnScreen(key: string): boolean {
+    return this.isVisible(key) || this.oversized.has(key);
+  }
+
+  private visibleKeys: Set<string> | undefined;
   private listeners = new Map<string, Set<() => void>>();
 
+  visibilityOf(key: string): boolean | undefined {
+    return this.visibleKeys?.has(key);
+  }
+
   isVisible(key: string): boolean {
-    return this.visibleKeys.has(key);
+    return this.visibilityOf(key) ?? false;
   }
 
   subscribe(key: string, listener: () => void): () => void {
@@ -37,9 +53,9 @@ export class MessageListVisibility {
 
   update(viewableItems: readonly { key: string; isViewable: boolean }[]): void {
     const next = new Set(viewableItems.filter(item => item.isViewable).map(item => item.key));
-    const changed = new Set([...this.visibleKeys, ...next]);
+    const changed = new Set(this.visibleKeys ? [...this.visibleKeys, ...next] : this.listeners.keys());
     for (const key of changed) {
-      if (this.visibleKeys.has(key) === next.has(key)) changed.delete(key);
+      if (this.visibleKeys?.has(key) === next.has(key)) changed.delete(key);
     }
     this.visibleKeys = next;
     for (const key of changed) {
@@ -49,31 +65,34 @@ export class MessageListVisibility {
 }
 
 export const MessageListVisibilityContext = createContext<MessageListVisibility | null>(null);
-/**
- * Whether the message row is really in view (unlike heavy-content visibility, the focused row does not count unless it
- * is). null outside a message list, where the content is the screen itself.
- */
 export const MessageListItemViewableContext = createContext<boolean | null>(null);
+export const MessageListItemInViewportContext = createContext<boolean | null>(null);
 
 export function useMessageListItemVisible(key: string, override?: MessageListVisibility | null): boolean {
   const parent = useContext(MessageListVisibilityContext);
-  const store = override ?? parent;
+  return useRowVisibilitySnapshot(override ?? parent, key, false) === true;
+}
+
+export function useRowVisibilitySnapshot(store: MessageListVisibility | null, key: string, initial?: boolean): boolean | undefined {
   const subscribe = useCallback((listener: () => void) => store?.subscribe(key, listener) ?? (() => {}), [store, key]);
-  const getSnapshot = useCallback(() => store?.isVisible(key) ?? false, [store, key]);
-  // LegendList's useViewability reads during render, then subscribes in an effect
-  // without replaying the latest value. useSyncExternalStore closes that gap,
-  // including the first layout notification arriving before this row subscribes.
+  const getSnapshot = useCallback(() => store?.visibilityOf(key) ?? initial, [store, key, initial]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** ScrollView rows report content coordinates; reuse the list's per-row subscriptions. */
 export class ScrollViewMessageVisibility extends MessageListVisibility {
+  private readable = new MessageListVisibility();
+  isReadable(key: string): boolean { return this.readable.isVisible(key); }
+  subscribeReadable(key: string, listener: () => void): () => void { return this.readable.subscribe(key, listener); }
+  layoutFor(key: string) { return this.layouts.get(key); }
+
   private layouts = new Map<string, { y: number; height: number }>();
   private offsetY = 0;
   private height = 0;
   private active = true;
+  private topInset = 0;
 
-  setActive(active: boolean): void {
+  setActive(active: boolean, topInset = 0): void {
+    this.topInset = topInset;
     this.active = active;
     this.refresh();
   }
@@ -103,20 +122,26 @@ export class ScrollViewMessageVisibility extends MessageListVisibility {
   }
 
   private refresh(): void {
+    this.readable.update([...this.layouts].map(([key, layout]) => ({
+      key,
+      isViewable: this.active && hasReadableGroupMention(
+        Math.max(0, Math.min(this.offsetY + this.height, layout.y + layout.height) - Math.max(this.offsetY + this.topInset, layout.y)),
+        layout.height, this.height - this.topInset),
+    })));
     this.update([...this.layouts].map(([key, layout]) => ({
       key,
-      isViewable: this.active && this.height > 0 && layout.height > 0
-        && layout.y < this.offsetY + this.height && layout.y + layout.height > this.offsetY,
+      isViewable: this.active && this.height > this.topInset && layout.height > 0
+        && layout.y < this.offsetY + this.height && layout.y + layout.height > this.offsetY + this.topInset,
     })));
   }
 }
 
-export function useScrollViewMessageVisibility(scope: string, keys: readonly string[], active = true): ScrollViewMessageVisibility {
+export function useScrollViewMessageVisibility(scope: string, keys: readonly string[], active = true, topInset = 0): ScrollViewMessageVisibility {
   const store = useMemo(() => new ScrollViewMessageVisibility(), [scope]);
   useLayoutEffect(() => {
-    store.setActive(active);
+    store.setActive(active, topInset);
     return () => store.setActive(false);
-  }, [store, active]);
+  }, [store, active, topInset]);
   useEffect(() => store.retain(keys), [store, keys]);
   return store;
 }

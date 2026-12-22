@@ -1,9 +1,6 @@
 import type { AuthState } from '../authManager.js';
 import type { ModelAccessStatus } from '../../shared/modelAccess.js';
 
-// Process-local quota source invalidation. Credential sync changes the source
-// generation, but quota reads never require a successful sync or an inference Key.
-// No keys or endpoint values leave the main process.
 let owner: string | null = null;
 let endpoint: string | null = null;
 let source: ModelAccessStatus['source'] = null;
@@ -34,20 +31,16 @@ export function onQuotaCredentialSourceChanged(listener: (ownerKey: string | nul
   return () => { listeners.delete(listener); };
 }
 
-/** Owner generation also fences same-membership realm switches and repairs. */
 export function cloudQuotaOwnerKey(auth: Pick<AuthState, 'mode' | 'dataOwnerId' | 'ownerGeneration'>): string | null {
   return auth.mode === 'cloud' && auth.dataOwnerId
     ? `cloud:${auth.dataOwnerId}:${auth.ownerGeneration}` : null;
 }
 
-// The sync owner must still match both membership and realm. The reader is wired
-// by Model Access; quota reads do not import its runtime or start credential sync.
 let readCurrentCredentialStatus: (() => ModelAccessStatus | null) | null = null;
 export function setQuotaCredentialStatusReader(reader: () => ModelAccessStatus | null): void {
   readCurrentCredentialStatus = reader;
 }
 
-/** Reset the process-local credential snapshot without notifying production listeners. */
 export function __resetQuotaCredentialStateForTesting(
   ownerKey: string | null,
   status: ModelAccessStatus,

@@ -8,7 +8,6 @@ import { SETTINGS_SNAPSHOT_V2_FIELD_IDS, type SettingsSnapshotV2FieldId } from '
 export { SETTINGS_SNAPSHOT_V2_FIELD_IDS, type SettingsSnapshotV2FieldId } from './settingsSnapshotV2FieldIds.js';
 export type { SettingsSnapshotFieldId, SettingsSnapshotCollectionId } from './settingsReadCatalog.js';
 
-/** v1 的 8 KiB 常量和 parser 留在原模块，绝不借 v2 放宽旧报文。 */
 export const SETTINGS_SNAPSHOT_V2_SCHEMA_VERSION = 2 as const;
 export const SETTINGS_SNAPSHOT_V2_MAX_BYTES = 128 * 1024;
 export const SETTINGS_SNAPSHOT_V2_FIXED_MAX_BYTES = 96 * 1024;
@@ -83,7 +82,6 @@ export const settingsSnapshotReportV2Schema = reportV2Shape.superRefine((value, 
   if (!validateSettingsSnapshotBudget(value).ok) ctx.addIssue({ code: 'custom', message: 'SNAPSHOT_BUDGET_EXCEEDED' });
 });
 
-/** JSON 的实际 UTF-8 长度，不能拿 JS 字符数、字段数或格式化后的大小代替。 */
 export function settingsSnapshotUtf8Bytes(value: unknown): number {
   const json = JSON.stringify(value);
   return json === undefined ? 0 : new TextEncoder().encode(json).byteLength;
@@ -98,7 +96,6 @@ export interface SettingsSnapshotBudgetResult {
   ok: boolean; version: 1 | 2; bytes: number; fixedBytes: number; collectionsBytes: number; envelopeBytes: number;
   violations: SettingsSnapshotBudgetViolation[];
 }
-/** 只负责预算。调用方先走 strict parser；rawBytes 是未经 JSON 规整的原始 HTTP body 大小。 */
 export function validateSettingsSnapshotBudget(
   report: { schemaVersion: 1 } | SettingsSnapshotReportV2, rawBytes?: number,
 ): SettingsSnapshotBudgetResult {
@@ -120,7 +117,6 @@ export function validateSettingsSnapshotBudget(
   return { ok: violations.length === 0, version: report.schemaVersion, bytes, fixedBytes, collectionsBytes, envelopeBytes, violations };
 }
 
-/** 仅用于初始化一次采样；聚合器必须逐项以实际读取结果覆盖，不代表读取已完成。 */
 export function createSettingsSnapshotV2UnavailableFields(status: SettingsSnapshotUnavailableStatus = 'unavailable'): SettingsSnapshotFieldsV2 {
   return Object.fromEntries(SETTINGS_SNAPSHOT_V2_FIELD_IDS.map(id => [id, { status }])) as SettingsSnapshotFieldsV2;
 }
@@ -128,17 +124,12 @@ export function createSettingsSnapshotV2UnavailableCollections(status: SettingsS
   return Object.fromEntries(SETTINGS_READ_COLLECTION_IDS.map(id => [id, { status, total: null, omitted: null, entries: [] }])) as unknown as SettingsSnapshotCollectionsV2;
 }
 
-/** 公共目录证据由调用者注入，不发起网络、读取凭据、归一化或哈希私密标识。 */
 export function projectSettingsSnapshotPublicReference(raw: string | null, publicIds: ReadonlySet<string>): z.infer<typeof settingsReadReferenceSchema> {
   if (raw === null || raw.length === 0) return { configured: false };
   return publicIds.has(raw) && settingsReadPublicIdentifierSchema.safeParse(raw).success
     ? { configured: true, publicId: raw } : { configured: true };
 }
 
-/**
- * 所有摘要先保留，再按目录序轮转分配明细。只裁动态条目，不截字符串、不动固定字段。
- * 输入必须已是逐条安全投影；本函数绝不吞掉非法条目或把未知总量伪装成完整。
- */
 export function boundSettingsSnapshotCollections(input: SettingsSnapshotCollectionsV2): SettingsSnapshotCollectionsV2 {
   const output = createSettingsSnapshotV2UnavailableCollections();
   for (const id of SETTINGS_READ_COLLECTION_IDS) {
@@ -171,7 +162,6 @@ export function boundSettingsSnapshotCollections(input: SettingsSnapshotCollecti
       const original = input[id];
       const target = output[id];
       if (original.status !== 'complete' && original.status !== 'partial') continue;
-      // 被某轮容量阻断的集合不跳过中间项，保持原持久顺序。
       if (target.entries.length !== index || original.entries.length <= index) continue;
       const candidate = { ...target, entries: [...target.entries, original.entries[index]],
         omitted: target.total === null ? null : target.total - index - 1,
@@ -206,7 +196,6 @@ export const settingsSnapshotCapabilitiesSchema = z.union([
     limits: z.strictObject({ v1: capabilityV1Limit }) }),
 ]);
 
-/** 两仓共同的非秘密 fixture，状态值也有完整叶子，不冒充实际 Host 已读取报告。 */
 export const SETTINGS_SNAPSHOT_V2_COMPATIBILITY_FIXTURE: SettingsSnapshotReportV2 = {
   schemaVersion: 2, reportId: '00000000-0000-4000-8000-000000000002', baseRevision: 0, capturedAtMs: 1_800_000_000_000,
   fields: { ...createSettingsSnapshotV2UnavailableFields('unsupported'),

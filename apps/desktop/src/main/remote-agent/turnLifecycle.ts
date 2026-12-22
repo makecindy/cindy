@@ -1,6 +1,3 @@
-/** Product activity which can open an automatic turn after a remote terminal.
- * Match Session's provider-initiated turn boundary, rather than busy snapshots.
- */
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 
@@ -16,10 +13,6 @@ export function startsRemoteProductTurn(event: AgentEvent): boolean {
     || event.type === 'tool_use' || event.type === 'tool_result' || event.type === 'tool_result_full';
 }
 
-/** Own terminals by send generation without changing the provider event or wire.
- * An unresolved prior turn may drain one done/idle tail after the next send.
- * Progress proves the new owner; silent-stop and real start errors remain valid.
- */
 interface TerminalOwnershipState {
   generation: number;
   runningGeneration: number;
@@ -31,7 +24,6 @@ interface TerminalOwnershipState {
   aborted: boolean;
 }
 
-/** One transition rule also advances the old owner while acceptance is pending. */
 function observeOwnership(state: TerminalOwnershipState, event: AgentEvent): boolean {
   if (event.turnScope === 'background') return false;
   if ((event.type === 'done' || event.type === 'status') && isTurnContinuationBoundaryEvent(event)) return false;
@@ -55,14 +47,9 @@ function observeOwnership(state: TerminalOwnershipState, event: AgentEvent): boo
     state.priorGeneration = null;
     return false;
   }
-  // Before acceptance, an idle/error pair can still drain from N. Without
-  // that idle evidence a dispatch-time start failure remains current. After
-  // acceptance, preserve result-only errors following the consumed idle tail.
   if (event.type === 'error' && state.priorGeneration !== null
     && ((state.dispatchId !== undefined && state.priorError === null && state.terminalKind === 'idle')
       || (state.dispatchId === undefined && state.terminalKind === null))) {
-    // Session consumes the prior fence with this error when N had already
-    // reported running; otherwise its paired done can still be an old tail.
     if (state.dispatchId !== undefined && state.runningGeneration === state.priorGeneration) {
       state.priorGeneration = null;
     }
@@ -82,7 +69,6 @@ export class RemoteTurnTerminalOwnership {
     terminalKind: null, priorError: null, dispatchId: undefined,
     active: false, aborted: false,
   };
-  // A single fixed-size checkpoint, never an event buffer or a replay path.
   private pending: { callId: string; previous: TerminalOwnershipState } | undefined;
 
   beginSend(unsettled: boolean, dispatchId: string, previousActive = unsettled, previousAborted = false): void {
@@ -100,7 +86,6 @@ export class RemoteTurnTerminalOwnership {
   }
 
   acceptSend(dispatchId: string): void {
-    // A settled prior error only fences its missing done until acceptance.
     if (this.state.dispatchId !== dispatchId) return;
     if (this.state.priorError === 'settled') this.state.priorGeneration = null;
     this.state.priorError = null;

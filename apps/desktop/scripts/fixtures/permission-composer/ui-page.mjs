@@ -15,11 +15,21 @@ export default {
   notCovered: 'Live task persistence and execution; model catalog, capabilities and voice input use scenario data',
   stubs,
   cases: {
+    native: { about: 'Local app controls a task with native tool access' },
+    'client-only': { about: 'Local app controls a task with app tools only', viewport: { width: 390, height: 420 } },
     default: { about: 'Existing task uses a quiet icon beside the attachment button' },
     'new-task': { about: 'New task keeps the complete permission label' },
     narrow: { about: 'Existing task in narrow desktop pane', viewport: { width: 390, height: 420 } },
   },
   async check(page, ui) {
+    if (ui.case === 'native' || ui.case === 'client-only') {
+      const key = ui.case === 'native' ? 'localAgent.nativePermissions' : 'localAgent.clientPermissions';
+      const status = page.getByText(await ui.t(key), { exact: true });
+      await status.click();
+      assert.equal(await page.getByRole('listbox').count(), 0);
+      await ui.capture('app-permissions');
+      return;
+    }
     const label = await ui.t('newChat.permissionSelector.modes.claude-code.bypassPermissions.label');
     const button = page.getByRole('button', { name: await ui.t('newChat.permissionSelector.triggerAria', { label }), exact: true });
     await button.waitFor();
@@ -31,14 +41,10 @@ export default {
       const send = await page.getByRole('button', { name: await ui.t('newChat.sendButton.send'), exact: true }).boundingBox();
       const leftSpacing = permission.x + permission.width / 2 - plus.x - plus.width / 2;
       const rightSpacing = send.x + send.width / 2 - mic.x - mic.width / 2;
-      // Send matches dictation at 30px since 2026-11-18 (DESIGN §14.4 composer send / stop):
-      // right centres sit 15 + 8 + 15 = 38px apart, 5px wider than the left pair.
       assert.ok(Math.abs(leftSpacing - (rightSpacing - 5)) < 0.5, `Button spacing: left=${leftSpacing}, right=${rightSpacing}`);
     }
     await ui.capture('collapsed');
     if (ui.case !== 'new-task') {
-      // Regression: the permission icon used a soft fill without the + button's border.
-      // Compare actual painted styles after each real hover, in both themes.
       const paint = (element) => {
         const style = getComputedStyle(element);
         return [style.backgroundColor, style.borderTopColor, style.color];

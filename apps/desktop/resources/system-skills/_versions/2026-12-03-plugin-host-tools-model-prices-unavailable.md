@@ -1,0 +1,1 @@
+Report `pricing_directory_unavailable` from the `model-prices` channel when the carrying process has no public catalog wired, instead of answering an empty `quotes` list that callers would price as zero.

@@ -1,7 +1,3 @@
-// The desktop's sessionPiTurnUsage: its core (sessionPiTurnUsageCore.ts, shared with the Node Host), with the desktop
-// functions it imported before bound to its ports (turnUsagePorts.ts), each resolved when called.
-// The core calls no port while its module loads (export * evaluates it before the binding below runs);
-// each port is resolved when it is called. This module's imports are the ones sessionPiTurnUsage.ts had.
 import './turnUsageContext.js';
 import '../maker-host/subscription-account-auth.js';
 import './piUsageReceipts.js';
@@ -12,6 +8,7 @@ import { recordSessionTurnSpend, recordSessionTurnTokens } from '../sessionSpend
 import { piUsageToTokens, recordSchedulerTurnCost, recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { recordProviderAccountActivity } from '../maker-host/provider-account-usage.js';
+import { recordSubscriptionCapacityTurn } from '../usage/subscriptionCapacityRuntime.js';
 import { getGatewayModelPricingForModel } from '../usage/modelPricing.js';
 import { triggerClaudeSubscriptionUsageRefresh, triggerCodexAccountUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './usage.js';
 import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnSpend } from '../usageBroadcaster.js';
@@ -27,6 +24,7 @@ bindTurnUsagePorts({
   recordTurnUsageOnMessage: (...args) => recordTurnUsageOnMessage(...args),
   triggerClaudeAccountUsageRefresh: (...args) => triggerClaudeAccountUsageRefresh(...args),
   recordProviderAccountActivity: (...args) => recordProviderAccountActivity(...args),
+  recordSubscriptionCapacityTurn: (...args) => recordSubscriptionCapacityTurn(...args),
   getGatewayModelPricingForModel: (...args) => getGatewayModelPricingForModel(...args),
   triggerClaudeSubscriptionUsageRefresh: (...args) => triggerClaudeSubscriptionUsageRefresh(...args),
   triggerCodexAccountUsageRefresh: (...args) => triggerCodexAccountUsageRefresh(...args),

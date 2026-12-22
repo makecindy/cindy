@@ -1,0 +1,1 @@
+ALTER TABLE `sessions` ADD `im_channel` text;

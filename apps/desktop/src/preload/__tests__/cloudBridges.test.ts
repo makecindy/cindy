@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// Unit: the preload's cloud bridges and the launch argument Main gives only the main window.
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => ({ ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn() } }));
 import { cloudWindowBridges } from '../cloudBridges';

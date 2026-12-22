@@ -22,7 +22,6 @@ export type VoiceCallRecord = {
   handoffs: VoiceCallHandoff[];
 };
 
-/** Persisted metadata can come from an older or incomplete history projection. */
 export function readVoiceCallRecord(value: unknown): VoiceCallRecord | null {
   if (!value || typeof value !== 'object') return null;
   const record = value as Partial<VoiceCallRecord>;

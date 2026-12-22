@@ -1,14 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：createHostAgentGraph 组装出的 ClaudeCodeAgent 读到的 claudeHooks
- *   （maker-core 在 claude-code/index.ts 交给 SDK）。
- * - 规则依据：桌面 maker-host/index.ts 给 Claude 装三组钩子（读图缩放、Bash 并发闸门、电脑操作
- *   防护），放行表第 10 行；Host 之前一个也没有。
- * - 断言：事件表的组成与桌面同一组函数拼出来的相同；读图钩子放过非图片；并发闸门的上限从
- *   本 profile 的代理资源设置现读，满员时第二条命令排队，第一条结束后放行；电脑操作防护拒绝
- *   Bash 里模拟键鼠，理由随本 owner 的 computer 插件开关变化。
- * - tier：unit（只构造实例、直接调钩子，不起子进程、不调模型）。
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -20,8 +9,6 @@ import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 function fixtureHarnessRoot(profile) {
@@ -39,7 +26,6 @@ const providerConfig = {
   codexAccounts: { setCodexAccountRetirement: () => {}, isCodexAccountProvider: () => false, codexAccountState: () => ({ authenticated: false }) },
 };
 
-/** Events and, per matcher, its tool and number of hooks. */
 const shape = table => Object.fromEntries(Object.entries(table).map(([event, matchers]) =>
   [event, matchers.map(matcher => [matcher.matcher ?? null, matcher.hooks.length])]));
 
@@ -57,11 +43,12 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
   const hooks = graph.agent.deps.claudeHooks;
   assert.ok(hooks, 'the Claude agent has hooks');
 
-  // The same composition as the desktop's (maker-host/index.ts), built from the same functions.
   const { createBashConcurrencyHooks, mergeClaudeHooks } = await import('../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.ts');
   const { createReadImageHook } = await import('../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.ts');
   const { createDesktopInputShellGuardHooks, SHELL_DESKTOP_INPUT_DISABLED_REASON } = await import('../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.ts');
+  const { createMacosHeadlessChromeShellGuardHooks } = await import('../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.ts');
   const { SHELL_DESKTOP_INPUT_DENIAL_REASON } = await import('../../../../packages/maker-core/src/agents/shared/desktop-input-shell.ts');
+  const { SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON } = await import('../../../../packages/maker-core/src/agents/shared/macos-headless-chrome-shell.ts');
   const { createCommandConcurrencyGate } = await import('../../../desktop/src/main/maker-host/command-concurrency-gate.ts');
   const { createMakerLogger } = await import('../../../desktop/src/main/maker-host/logger-adapter.ts');
   const logger = createMakerLogger('test');
@@ -69,6 +56,7 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
     { PreToolUse: [{ matcher: 'Read', hooks: [createReadImageHook(logger)] }] },
     createBashConcurrencyHooks(createCommandConcurrencyGate({ readMaxConcurrent: () => 0, log: logger }), logger),
     createDesktopInputShellGuardHooks(() => true, logger),
+    createMacosHeadlessChromeShellGuardHooks(logger),
   );
   assert.deepEqual(shape(hooks), shape(desktop));
 
@@ -84,14 +72,12 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
     return results;
   };
 
-  // Read of a file that is not an image passes through unchanged.
   const notes = path.join(profile, 'notes.txt');
   fs.writeFileSync(notes, 'text');
   const read = await run('PreToolUse', 'Read', { file_path: notes }, 'read-1');
   assert.equal(read.length, 1);
   assert.equal(read[0].hookSpecificOutput?.updatedInput, undefined);
 
-  // The Bash gate reads this profile's agent resource settings at each admission.
   const { writeAgentResourceSetting } = await import('../../../desktop/src/main/maker-host/agent-resource-settings-store.ts');
   writeAgentResourceSetting('maxConcurrentCommands', 1);
   await run('PreToolUse', 'Bash', { command: 'true' }, 'bash-1');
@@ -103,10 +89,8 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
   await second;
   assert.equal(secondAdmitted, true, 'it runs once the first one ends');
   await run('PostToolUse', 'Bash', {}, 'bash-2');
-  // Back to the default (no limit): the guard checks below pass the gate without holding a slot.
   writeAgentResourceSetting('maxConcurrentCommands', 0);
 
-  // Desktop input simulated in Bash is denied; the reason follows this owner's computer plugin.
   const keystroke = { command: `osascript -e 'tell application "System Events" to keystroke "x"'` };
   const decision = async () => (await run('PreToolUse', 'Bash', keystroke, `guard-${Math.random()}`))
     .map(result => result.hookSpecificOutput).filter(output => output?.permissionDecision === 'deny');
@@ -121,6 +105,19 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
     const denied = await decision();
     assert.equal(denied.length, 1, `denied with computer use ${enabled ? 'on' : 'off'}`);
     assert.equal(denied[0].permissionDecisionReason, reason);
+  }
+
+  const headlessChrome = {
+    command: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/out.png http://127.0.0.1:3000`,
+  };
+  const chromeDenied = (await run('PreToolUse', 'Bash', headlessChrome, 'chrome-guard-1'))
+    .map(result => result.hookSpecificOutput)
+    .filter(output => output?.permissionDecision === 'deny');
+  if (process.platform === 'darwin') {
+    assert.equal(chromeDenied.length, 1, 'denied on macOS to prevent Dock pollution');
+    assert.equal(chromeDenied[0].permissionDecisionReason, SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON);
+  } else {
+    assert.equal(chromeDenied.length, 0, 'passes through on non-macOS platforms');
   }
 });
 

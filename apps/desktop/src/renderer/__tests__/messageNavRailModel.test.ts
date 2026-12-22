@@ -1,8 +1,4 @@
 import { resolveUserDisplayText } from '@/components/chat/userMessageDisplayText';
-/**
- * messageNavRailModel 纯逻辑单测:条目派生过滤 / 当前提问判定 / 空间与截断规划。
- * 全部 node 环境,无 DOM(组件侧几何测量不在此覆盖,见 MessageNavRail.tsx 注释)。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
@@ -12,30 +8,154 @@ import {
   NAV_RAIL_BACKFILL_TARGET_ENTRIES,
   NAV_RAIL_EXCERPT_MAX_CHARS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
+  NAV_RAIL_MAX_HEIGHT_RATIO,
   NAV_RAIL_MAX_TICKS,
   NAV_RAIL_MIN_ENTRIES,
   NAV_RAIL_MIN_GUTTER_PX,
   NAV_RAIL_TICK_PITCH_PX,
+  appendDroppedNavRailEntries,
+  collectDroppedUnindexedNavRailEntries,
+  collectPrevUserMessageTargets,
   deriveNavRailEntries,
   hasNavRailRoom,
+  mergeNavRailEntries,
   normalizeExcerpt,
   pickActiveNavId,
+  pickActiveNavIdFromMounted,
   pickScrubEdgeDirection,
   pickVisibleNavRange,
-  planNavRailWindow,
-  planNavRailTickWidth,
+  pickVisibleNavRangeFromMounted,
+  planNavRailScrollLayout,
   planNavRailTickProgress,
+  planNavRailTickWidth,
+  planNavRailWindow,
+  prependOlderNavIndexPage,
+  previousOwnNavIndex,
   promptPreviewLine,
+  nearestOwnNavIndex,
   shouldBackfillForNavRail,
+  shouldFetchFullNavIndex,
   stepNavRailWindow,
 } from '@/components/chat/messageNavRailModel';
 import { forwardNavRailWheel } from '@/components/chat/messageNavRailWheel';
+import { placeAnsweredAskUserMessages } from '@/components/chat/askUserMessagePlacement';
+import { mapServerMessages } from '@/lib/makerChatStore';
 
 function msg(
   partial: Partial<ChatMessage> & { clientId: string; role: ChatMessage['role'] },
 ): ChatMessage {
   return { content: '', ...partial } as ChatMessage;
 }
+
+function ask(clientId: string, extra: Partial<ChatMessage> = {}): ChatMessage {
+  return msg({ clientId, role: 'ask_user', askUserStatus: 'answered', askUserRequestId: clientId,
+    askUserQuestions: [{ id: 'color', question: 'Which color?' }, { id: 'size', question: 'Which size?' }],
+    askUserAnswers: { color: 'Blue' }, ...extra });
+}
+
+describe('answered question navigation', () => {
+  it('keeps a standalone IM guest card out of personal navigation without hiding legacy answers', () => {
+    const entries = deriveNavRailEntries([
+      ask('guest', { askUserAnsweredBy: { kind: 'im_guest' } }),
+      ask('self', { askUserAnsweredBy: { kind: 'owner' } }),
+      ask('legacy'),
+    ]);
+    expect(entries.map(entry => [entry.id, entry.preview, entry.isOwn])).toEqual([
+      ['guest', 'Blue', false], ['self', 'Blue', true], ['legacy', 'Blue', true],
+    ]);
+    expect(entries.filter(entry => entry.isOwn).map(entry => entry.id)).toEqual(['self', 'legacy']);
+  });
+
+  it('shows answers in question order and attaches the assistant excerpt to the synchronous card', () => {
+    const entries = deriveNavRailEntries([
+      msg({ clientId: 'prompt', role: 'user', content: 'Start' }),
+      msg({ clientId: 'before', role: 'assistant', content: 'Intro' }),
+      ask('card', { askUserAnswers: { size: 'Large', color: 'Blue' } }),
+      msg({ clientId: 'after', role: 'assistant', content: '**Done**' }),
+    ]);
+    expect(entries).toMatchObject([
+      { id: 'prompt', preview: 'Start', answerExcerpt: 'Intro' },
+      { id: 'card', preview: 'Blue · Large', isAnswer: true, isOwn: true, answerExcerpt: 'Done' },
+    ]);
+  });
+
+  it('places an async card after its hidden reply and keeps navigation in scroll order', () => {
+    const requestId = 'codex:thread:1';
+    const card = ask('card', { askUserRequestId: requestId, createdAt: '2026-01-01T00:00:00Z' });
+    const ordinary = msg({ clientId: 'ordinary', role: 'user', content: 'Another question' });
+    const reply = msg({ clientId: `question-reply:answered:${requestId}:digest`, role: 'user', content: '', isSyntheticTrigger: true, createdAt: '2026-01-01T00:00:01Z' });
+    const excerpt = msg({ clientId: 'after', role: 'assistant', content: 'Going with blue' });
+    const messages = [card, ordinary, reply, excerpt];
+    const ordered = placeAnsweredAskUserMessages(messages);
+    expect(ordered).toEqual([ordinary, reply, { ...card, createdAt: reply.createdAt }, excerpt]);
+    expect(placeAnsweredAskUserMessages(ordered)).toBe(ordered);
+    expect(messages[0]).toBe(card);
+    const entries = deriveNavRailEntries(ordered);
+    expect(entries).toMatchObject([
+      { id: 'ordinary', preview: 'Another question' },
+      { id: 'card', preview: 'Blue', isAnswer: true, isOwn: true, answerExcerpt: 'Going with blue' },
+    ]);
+    expect(entries[0].answerExcerpt).toBeUndefined();
+    expect(pickActiveNavId(entries.map((entry) => entry.id), 150, (index) => [40, 140][index])).toBe('card');
+  });
+
+  it.each(['visible queue', 'settled card plus visible queue', 'hidden queue', 'legacy steer', 'hidden steer'])(
+    'keeps one answer for %s and preserves follow-ups', (scenario) => {
+      const requestId = 'codex:thread:1';
+      const visible = scenario === 'visible queue' || scenario === 'settled card plus visible queue';
+      const synthetic = scenario.startsWith('hidden');
+      const steered = scenario.endsWith('steer');
+      const replyId = `question-reply:${synthetic ? 'answered:' : ''}${requestId}:digest`;
+      const messages = [
+        ask('card', { askUserRequestId: requestId, ...(scenario === 'visible queue' && { askUserStatus: 'expired' }) }),
+        msg({ clientId: replyId, role: 'user', content: '> Which color?\n\nBlue',
+          ...(synthetic && { isSyntheticTrigger: true }), ...(steered && { delivery: 'steer' }) }),
+        msg({ clientId: 'after', role: 'assistant', content: 'Got it' }),
+        msg({ clientId: `question-reply:followup:${requestId}:digest`, role: 'user', content: 'Also use navy' }),
+      ];
+      const entries = deriveNavRailEntries(placeAnsweredAskUserMessages(messages));
+      expect(entries).toMatchObject([
+        { id: visible ? replyId : 'card', preview: 'Blue', isOwn: true, isAnswer: true, answerExcerpt: 'Got it' },
+        { id: `question-reply:followup:${requestId}:digest`, preview: 'Also use navy', isOwn: true },
+      ]);
+      expect(entries[1].isAnswer).toBeUndefined();
+    },
+  );
+
+  it('keeps partial and image-only answers and filters by the recorded responder', () => {
+    const entries = deriveNavRailEntries([
+      ask('partial'),
+      ask('image', { askUserAnswers: {}, askUserImages: [{ url: 'https://example.com/photo.png', mimeType: 'image/png', originalName: 'photo.png' }] }),
+      ask('member', { askUserAnsweredBy: { kind: 'shared_member', displayName: 'Lin' } }),
+      ask('skipped', { askUserAnswers: {}, askUserSkippedKeys: ['color', 'size'] }),
+      ask('withdrawn', { askUserStatus: 'expired', askUserWithdrawalReason: 'No longer needed' }),
+      ask('expired', { askUserStatus: 'expired' }),
+      ask('pending', { askUserStatus: 'pending' }),
+      ask('blank', { askUserAnswers: { color: ' ' } }),
+    ]);
+    expect(entries).toMatchObject([
+      { id: 'partial', preview: 'Blue', isOwn: true },
+      { id: 'image', preview: '', attachmentsOnly: 1, isOwn: true },
+      { id: 'member', preview: 'Blue', isOwn: false, responderName: 'Lin' },
+    ]);
+    expect(entries.filter((entry) => entry.isOwn).map((entry) => entry.id)).toEqual(['partial', 'image']);
+  });
+
+  it('restores a saved image-only answer as an entry after reopening the conversation', () => {
+    const [saved] = mapServerMessages([{
+      id: 'row-image-answer', clientId: 'image-answer', sessionId: 'session', role: 'ask_user',
+      content: {
+        status: 'answered', questions: [{ id: 'place', question: 'Where?' }], answers: {},
+        images: [{ url: 'https://example.com/photo.png', mimeType: 'image/png', originalName: 'photo.png' }],
+      },
+      createdAt: '2026-01-01T00:00:00Z', toolUseId: null, agentMeta: null,
+    }]);
+    expect(saved.askUserStatus).toBe('answered');
+    expect(deriveNavRailEntries([saved])).toMatchObject([
+      { id: 'image-answer', preview: '', attachmentsOnly: 1, isOwn: true, isAnswer: true },
+    ]);
+  });
+});
 
 describe('deriveNavRailEntries', () => {
   it('只收真实用户提问,跳过 assistant / tool / 合成行 / 系统卡', () => {
@@ -49,11 +169,9 @@ describe('deriveNavRailEntries', () => {
     ];
     const entries = deriveNavRailEntries(messages);
     expect(entries.map((e) => e.id)).toEqual(['u1', 'u4']);
-    expect(entries[1].preview).toBe('第三问');
+    expect(entries[1].preview).toBe('第三问 补充');
   });
 
-  // Unit / DESIGN.md §4 Desktop message nav rail preview。既有自动化刻度用例
-  // 无法区分设备和发送人；同一条 IM 改一次发送人就应改变归属，插件盖章始终优先。
   it('按聊天来源判定本人，兼容只有设备或缺少发送人的旧 IM 消息', () => {
     const hook = { im: 'slack' };
     const remote = { deviceId: 'phone', platform: 'mobile' as const };
@@ -64,7 +182,6 @@ describe('deriveNavRailEntries', () => {
       [{ hookSource: { ...hook, origin: { sender: { isOwner: false } } } }, false],
       [{ sourcePlugin: { pluginId: 'relay' }, hookSource: hook }, false],
       [{ automationOrigin: { kind: 'session', senderBotId: 'bot' } }, false],
-      // 群请求也会记录队友点名 Cindy 的话（chatServer 只给主人原话加核实戳），照聊天署名写发言人。
       [{ automationOrigin: { kind: 'session', groupRequest: { groupId: 'g', speakerId: 'teammate' } } }, false],
       [{ automationOrigin: { kind: 'session', senderBotId: 'bot', groupThread: { groupId: 'g', speakerId: 'member' } } }, false],
       [{ sharedAuthorName: 'Alex', sourceDevice: remote }, false],
@@ -76,36 +193,77 @@ describe('deriveNavRailEntries', () => {
     }
   });
 
+  it('本人合并非引用行并限制预览长度，其他来源仍只取第一行', () => {
+    const content = '第一问  \n> 引用内容\n\n 第二问\t补充';
+    const entries = deriveNavRailEntries([
+      msg({ role: 'user', clientId: 'own', content }),
+      msg({ role: 'user', clientId: 'guest', content, sharedAuthorName: 'guest' }),
+      msg({ role: 'user', clientId: 'long', content: '长'.repeat(200) }),
+    ]);
+    expect(entries.map(e => e.preview)).toEqual(['第一问 第二问 补充', '第一问', '长'.repeat(160)]);
+  });
+
   it('空输入返回空数组', () => {
     expect(deriveNavRailEntries([])).toEqual([]);
   });
 
-  it('保留自动化来源标记,供导航条用短刻度区分', () => {
+  it('排除默认折叠的定时自动化触发，并截断上一轮回答归属；保留 Hook、跨任务、Orca 与手动提问', () => {
     const entries = deriveNavRailEntries([
       msg({ clientId: 'u1', role: 'user', content: '手动提问' }),
+      msg({ clientId: 'a1', role: 'assistant', content: '手动回答' }),
       msg({
         clientId: 'u2',
         role: 'user',
         content: '自动提问',
-        automationOrigin: { kind: 'scheduler', scheduleId: 'schedule-1' },
+        automationOrigin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR 跟进' },
       }),
+      msg({ clientId: 'a2', role: 'assistant', content: '自动巡检结果' }),
+      msg({
+        clientId: 'u2b',
+        role: 'user',
+        content: '脱敏自动提问',
+        automationOrigin: { kind: 'scheduler' },
+      }),
+      msg({ clientId: 'a2b', role: 'assistant', content: '脱敏自动回答' }),
       msg({ clientId: 'u3', role: 'user', content: '普通提问', automationOrigin: undefined }),
-      // 其他任务经工具发来的消息不是每轮重复的调度 prompt,保持普通刻度。
       msg({
         clientId: 'u4',
         role: 'user',
         content: '任务发来',
         automationOrigin: { kind: 'session', senderSessionId: 'caller' },
       }),
-      // Hook 渠道(IM)提问复用 scheduler 来源,但它是真人提问,不是自动化。
       msg({
         clientId: 'u5',
         role: 'user',
         content: 'Slack 提问',
         automationOrigin: { kind: 'scheduler', scheduleId: 'hook:slack-1', scheduleName: 'Hook · Slack' },
       }),
+      msg({
+        clientId: 'u6',
+        role: 'user',
+        content: '旧版 IM 提问',
+        hookSource: { im: 'slack' },
+        automationOrigin: { kind: 'scheduler' },
+      }),
     ]);
-    expect(entries.map((entry) => entry.isAutomation)).toEqual([false, true, false, false, false]);
+    expect(entries.map((entry) => entry.id)).toEqual(['u1', 'u3', 'u4', 'u5', 'u6']);
+    expect(entries[0].answerExcerpt).toBe('手动回答');
+  });
+
+  it('collectPrevUserMessageTargets 同步排除合成触发与折叠的定时自动化消息', () => {
+    const { userMessageIds, previewById } = collectPrevUserMessageTargets([
+      { type: 'message', message: msg({ clientId: 'u1', role: 'user', content: '手动提问' }) },
+      { type: 'message', message: msg({ clientId: 'syn', role: 'user', content: '合成触发', isSyntheticTrigger: true }) },
+      { type: 'message', message: msg({ clientId: 'auto-1', role: 'user', content: '定时巡检', automationOrigin: { kind: 'scheduler', scheduleId: 's1' } }) },
+      { type: 'message', message: msg({ clientId: 'auto-2', role: 'user', content: '共享脱敏自动化', automationOrigin: { kind: 'scheduler' } }) },
+      { type: 'message', message: msg({ clientId: 'hook', role: 'user', content: 'Slack 提问', automationOrigin: { kind: 'scheduler', scheduleId: 'hook:slack-1' } }) },
+      { type: 'message', message: msg({ clientId: 'task', role: 'user', content: '跨任务提问', automationOrigin: { kind: 'session', senderSessionId: 'caller' } }) },
+      { type: 'work_group' },
+    ]);
+    expect(userMessageIds).toEqual(['u1', 'hook', 'task']);
+    expect(previewById.get('u1')).toBe('手动提问');
+    expect(previewById.has('auto-1')).toBe(false);
+    expect(previewById.has('auto-2')).toBe(false);
   });
 
   it('运行中插话(delivery=steer)不算新一轮,不产生刻度', () => {
@@ -116,7 +274,6 @@ describe('deriveNavRailEntries', () => {
     ];
     const entries = deriveNavRailEntries(messages);
     expect(entries.map((e) => e.id)).toEqual(['u1']);
-    // 回答摘要仍归属真实提问,不被插话截走。
     expect(entries[0].answerExcerpt).toBe('继续回答第一问');
   });
 
@@ -384,8 +541,6 @@ describe('deriveNavRailEntries', () => {
   });
 
   it('JSON 数组字面量提问不被二次解析,保留刻度与原文预览', () => {
-    // store 入库已把 content 归一成可见正文;这里再 parseUserContent 会把
-    // 数组当 SDK content blocks 解空、丢刻度(PR #830 review)。
     const messages = [msg({ clientId: 'u1', role: 'user', content: '[1,2,3]' })];
     const entries = deriveNavRailEntries(messages);
     expect(entries).toHaveLength(1);
@@ -407,7 +562,17 @@ describe('deriveNavRailEntries', () => {
         hookSource: { im: 'feishu' },
       }),
     ];
-    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置');
+    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置 <thread_context>foo</thread_context> 有什么问题');
+  });
+});
+
+describe('own question navigation', () => {
+  const entries = deriveNavRailEntries([true, false, false, false, true].map((own, index) =>
+    msg({ role: 'user', clientId: String(index), content: '问题', ...(!own && { sharedAuthorName: 'Guest' }) })));
+  it('吸附到最近本人刻度，等距取较早者；阅读位置仍取较早的本人轮次', () => {
+    expect(entries.map((_, index) => nearestOwnNavIndex(entries, index))).toEqual([0, 0, 0, 4, 4]);
+    expect(entries.map((_, index) => previousOwnNavIndex(entries, index))).toEqual([0, 0, 0, 0, 4]);
+    expect(nearestOwnNavIndex(entries.slice(1, 4), 1)).toBe(-1);
   });
 });
 
@@ -448,6 +613,19 @@ describe('normalizeExcerpt', () => {
   it('行首负号数字不是列表符,不剥', () => {
     expect(normalizeExcerpt('-5度 是正文')).toBe('-5度 是正文');
   });
+
+  it('剥掉 HTML 注释,含剥一层后才拼出的隐藏注释', () => {
+    const nested = (depth: number) => '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth);
+    expect(normalizeExcerpt('<!-- cindy:marker -->\n正文')).toBe('正文');
+    expect(normalizeExcerpt(nested(1) + '可见')).toBe('可见');
+    expect(normalizeExcerpt(nested(3) + '可见')).toBe('可见');
+  });
+
+  it('深层嵌套注释只扫有限轮,不随层数平方变慢', () => {
+    const depth = 20_000;
+    const nested = '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth) + '可见';
+    expect(normalizeExcerpt(nested).length).toBeLessThanOrEqual(NAV_RAIL_EXCERPT_MAX_CHARS);
+  }, 2_000);
 
   it('截断到摘要上限', () => {
     expect(normalizeExcerpt('长'.repeat(500))).toHaveLength(NAV_RAIL_EXCERPT_MAX_CHARS);
@@ -495,13 +673,11 @@ describe('pickActiveNavId', () => {
   const ids = ['u1', 'u2', 'u3', 'u4'];
 
   it('取最后一条顶边已越过阈值线的提问', () => {
-    // 阈值 100:u1/u2 已滚出(顶边在阈值上方),u3/u4 还在下方。
     const tops = [-500, 40, 300, 900];
     expect(pickActiveNavId(ids, 100, (i) => tops[i])).toBe('u2');
   });
 
   it('未挂载(渲染窗口外)视作已越过阈值', () => {
-    // u3 未挂载 → 它必然在视口上方,当前项就是 u3(u4 还在视口下方)。
     const tops: Array<number | null> = [null, null, null, 900];
     expect(pickActiveNavId(ids, 100, (i) => tops[i])).toBe('u3');
   });
@@ -521,8 +697,6 @@ describe('pickActiveNavId', () => {
   });
 
   it('二分查找:千级条目单次判定只测 O(log n) 个锚点', () => {
-    // 每次 topAt = querySelector + getBoundingClientRect(强制布局读),
-    // 且在 rAF 里逐帧调用 — 访问次数必须是对数级(PR #830 review)。
     const n = 1024;
     const bigIds = Array.from({ length: n }, (_, i) => `u${i}`);
     let touched = 0;
@@ -530,7 +704,7 @@ describe('pickActiveNavId', () => {
       touched += 1;
       return i * 100;
     });
-    expect(active).toBe('u1'); // 顶边 100 恰好压线
+    expect(active).toBe('u1');
     expect(touched).toBeLessThanOrEqual(Math.ceil(Math.log2(n)) + 2);
   });
 });
@@ -541,7 +715,6 @@ describe('pickVisibleNavRange', () => {
     pickVisibleNavRange(ids, viewTop, viewBottom, (i) => tops[i]);
 
   it('视口横跨两轮:两轮都在范围里', () => {
-    // 轮次区间:u1=[-500,-100) u2=[-100,200) u3=[200,900) u4=[900,∞)
     expect(rangeOf([-500, -100, 200, 900], 0, 700)).toEqual({ startIndex: 1, endIndex: 2 });
   });
 
@@ -554,7 +727,6 @@ describe('pickVisibleNavRange', () => {
   });
 
   it('未挂载(渲染窗口外)的轮次内容在视口上方,其自身可跨进视口', () => {
-    // u1/u2 未挂载;u3 顶边 400 → u2 的轮次 [-∞,400) 与视口相交。
     expect(rangeOf([null, null, 400, 900], 0, 700)).toEqual({ startIndex: 1, endIndex: 2 });
   });
 
@@ -563,15 +735,11 @@ describe('pickVisibleNavRange', () => {
   });
 
   it('回归:视口顶只剩上一轮的空白余量(调用方已按容差抬高顶边)→ 上一轮不亮', () => {
-    // 实拍缺陷(2026-07-28):当前轮顶边在视口顶下方 ~30px,那 30px 全是
-    // 消息间距/落点偏移的空白,上一轮却被点亮。调用方把顶边抬高
-    // NAV_RAIL_ACTIVE_FUDGE_PX(40) 后,30 < 40 → 上一轮出局。
     const tops = [-800, -300, 30, 900];
     expect(rangeOf(tops, 0 + NAV_RAIL_ACTIVE_FUDGE_PX, 700)).toEqual({
       startIndex: 2,
       endIndex: 2,
     });
-    // 反例:当前轮顶边压过阈值线(60 > 40),上一轮的正文确实还在屏上 → 亮。
     const tops2 = [-800, -300, 60, 900];
     expect(rangeOf(tops2, 0 + NAV_RAIL_ACTIVE_FUDGE_PX, 700)).toEqual({
       startIndex: 1,
@@ -585,7 +753,6 @@ describe('pickVisibleNavRange', () => {
 });
 
 describe('planNavRailWindow', () => {
-  // 1,030px 的带子按 9px 纵距本可放 114 根,一窗上限压到 50 根。
   const BAND_PX = 1030;
 
   it('空间充裕、条目不足一窗:从头铺满,不截断', () => {
@@ -611,7 +778,6 @@ describe('planNavRailWindow', () => {
     expect(plan.capacity).toBe(NAV_RAIL_MAX_TICKS);
     expect(plan.startIndex).toBe(1200 - Math.floor((NAV_RAIL_MAX_TICKS - 1) / 2));
     expect(plan.hiddenBefore).toBe(1200 - Math.floor((NAV_RAIL_MAX_TICKS - 1) / 2));
-    // 起点 >0 要留一格给"更早还有 N 条"占位,窗内刻度比上限少一根。
     expect(plan.slotCount).toBe(NAV_RAIL_MAX_TICKS - 1);
   });
 
@@ -633,7 +799,6 @@ describe('planNavRailWindow', () => {
       anchorStart: 1175,
     });
     expect(anchored.startIndex).toBe(1175);
-    // 逼近上边距则重新居中,不让人贴在窗口边缘
     const escaped = planNavRailWindow({
       entryCount: 2405,
       availableHeightPx: BAND_PX,
@@ -650,7 +815,6 @@ describe('planNavRailWindow', () => {
       activeIndex: 2404,
       anchorStart: null,
     });
-    // 占位占掉一格后,末窗仍需盖住最后一条(否则当前轮没有刻度可点)。
     expect(plan.startIndex).toBe(2405 - (NAV_RAIL_MAX_TICKS - 1));
     expect(plan.startIndex + plan.slotCount).toBe(2405);
   });
@@ -691,8 +855,6 @@ describe('planNavRailWindow', () => {
   });
 
   it('最小容量居中:阅读位置的下一条提问仍在窗内', () => {
-    // 36–44px 的窄带只放得下 4 格;起点 >0 时又要让出"⋯"一格,
-    // 按 capacity 居中会把阅读位置顶到带尾,后面那条提问就点不到了。
     const plan = planNavRailWindow({
       entryCount: 40,
       availableHeightPx: 36,
@@ -728,7 +890,6 @@ describe('planNavRailWindow', () => {
 
 describe('stepNavRailWindow', () => {
   it('首次从 0 向下推进:目标按出现占位后的刻度数算', () => {
-    // 0→1 会多出"⋯"占位,窗口从 [0..49] 变成 [1..49],末根是 49 而不是 50。
     expect(
       stepNavRailWindow({ start: 0, dir: 1, entryCount: 60, capacity: NAV_RAIL_MAX_TICKS }),
     ).toEqual({ start: 1, targetIndex: NAV_RAIL_MAX_TICKS - 1 });
@@ -764,10 +925,6 @@ describe('planNavRailTickWidth', () => {
     expect(planNavRailTickWidth({ distance: null, isActive: true, inView: true })).toBe('w-[26px]');
   });
 
-  it('自动化刻度保持更短的层级', () => {
-    expect(planNavRailTickWidth({ distance: null, isActive: false, inView: false, isAutomation: true })).toBe('w-[26px]');
-  });
-
   it('交互进度按目标及邻居距离衰减', () => {
     expect([null, 0, 1, 2, 3, 4].map(planNavRailTickProgress)).toEqual([0, 1, 0.7, 0.4, 0.2, 0]);
   });
@@ -775,7 +932,6 @@ describe('planNavRailTickWidth', () => {
 
 describe('hasNavRailRoom', () => {
   it('内容列两侧留白足够才有空间', () => {
-    // 容器 880 + 两侧各 44 = 968 恰好够
     expect(hasNavRailRoom(880 + NAV_RAIL_MIN_GUTTER_PX * 2, 880)).toBe(true);
     expect(hasNavRailRoom(880 + NAV_RAIL_MIN_GUTTER_PX * 2 - 1, 880)).toBe(false);
   });
@@ -799,13 +955,21 @@ describe('forwardNavRailWheel', () => {
 });
 
 
-// Unit regression: bubble and navigation share this projection, which formerly
-// returned JSON-quoted history verbatim. Human examples must remain literal.
 it('shows readable delegated history only on attributed task messages', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n\\n保留 `\\\\n`"';
   expect(resolveUserDisplayText({ content, automationOrigin: { kind: 'session' } }))
     .toContain('第一段\n\n保留 `\\n`');
   expect(resolveUserDisplayText({ content })).toBe(content);
+});
+
+it('keeps IM code examples literal and strips the legacy thread hint', () => {
+  const hook = (content: string) => resolveUserDisplayText({ content, hookSource: { im: 'feishu' } });
+  const code = '<p>Example: `<b>text</b>`</p>';
+  expect(hook(code)).toBe(code);
+  expect(hook('<p><b>text</b></p>')).toBe('text');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息)\nActual question')).toBe('Actual question');
+  expect(hook('<thread_context>Earlier message')).toBe('<thread_context>Earlier message');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息')).toBe('(thread 历史中的消息');
 });
 
 describe('pickScrubEdgeDirection', () => {
@@ -846,5 +1010,237 @@ describe('pickScrubEdgeDirection', () => {
     expect(
       pickScrubEdgeDirection({ ...base, clientY: 695, clientX: base.railLeft - 24 }),
     ).toBe(1);
+  });
+});
+
+describe('planNavRailScrollLayout', () => {
+  it('将导轨最大高度限制为可用高度的 70% 并在溢出时开启滚动', () => {
+    expect(NAV_RAIL_MAX_HEIGHT_RATIO).toBe(0.7);
+    const shortLayout = planNavRailScrollLayout(5, 600);
+    expect(shortLayout.scrollable).toBe(false);
+    expect(shortLayout.maxHeightPx).toBe(420);
+    expect(shortLayout.totalHeightPx).toBe(5 * NAV_RAIL_TICK_PITCH_PX);
+
+    const longLayout = planNavRailScrollLayout(120, 600);
+    expect(longLayout.scrollable).toBe(true);
+    expect(longLayout.maxHeightPx).toBe(420);
+    expect(longLayout.totalHeightPx).toBe(120 * NAV_RAIL_TICK_PITCH_PX);
+  });
+});
+
+describe('mergeNavRailEntries', () => {
+  it('合并全量索引与已加载窗口并保留已加载项的实时摘要', () => {
+    const indexed = [
+      { id: 'u1', preview: '第一问', sender: { createdAt: '2026-01-01T00:00:01.000Z' }, isOwn: true, answerExcerpt: '旧摘要' },
+      { id: 'u2', preview: '第二问', sender: { createdAt: '2026-01-01T00:00:02.000Z' }, isOwn: true, answerExcerpt: '二旧' },
+    ];
+    const loaded = [
+      { id: 'u2', preview: '第二问', sender: { createdAt: '2026-01-01T00:00:02.000Z' }, isOwn: true, answerExcerpt: '二新' },
+      { id: 'u3', preview: '第三问', sender: { createdAt: '2026-01-01T00:00:03.000Z' }, isOwn: true },
+    ];
+    expect(mergeNavRailEntries(indexed, loaded, true).map((e) => [e.id, e.answerExcerpt])).toEqual([
+      ['u1', '旧摘要'],
+      ['u2', '二新'],
+      ['u3', undefined],
+    ]);
+    expect(mergeNavRailEntries(null, loaded, true).map((e) => e.id)).toEqual(['u2', 'u3']);
+    expect(mergeNavRailEntries(indexed, loaded, false).map((e) => e.id)).toEqual(['u2', 'u3']);
+  });
+
+  it('部分快照与更早阅读孤岛或中间缺口合并时严格保持时间顺序，避免 measure 提前 break 误判当前位置', () => {
+    const entry = (id: string, sec: number) => ({
+      id,
+      preview: id,
+      isOwn: true,
+      sender: { createdAt: new Date(sec * 1000).toISOString() },
+    });
+    const newestPage = [entry('u5', 5), entry('u6', 6)];
+    const olderIsland = [entry('u1', 1), entry('u2', 2)];
+    const mergedIsland = mergeNavRailEntries(newestPage, olderIsland, true);
+    expect(mergedIsland.map((e) => e.id)).toEqual(['u1', 'u2', 'u5', 'u6']);
+    expect(
+      pickActiveNavIdFromMounted(
+        mergedIsland.map((e) => e.id),
+        40,
+        [
+          { index: 0, top: -100 },
+          { index: 1, top: 20 },
+        ],
+      ),
+    ).toBe('u2');
+
+    const withGap = mergeNavRailEntries([entry('u1', 1), entry('u5', 5)], [entry('u3', 3)], true);
+    expect(withGap.map((e) => e.id)).toEqual(['u1', 'u3', 'u5']);
+
+    const withOptimisticTail = mergeNavRailEntries(
+      [entry('u1', 1), entry('u2', 2)],
+      [entry('u2', 2), { id: 'u-opt', preview: '乐观提问', isOwn: true, sender: {} }],
+      true,
+    );
+    expect(withOptimisticTail.map((e) => e.id)).toEqual(['u1', 'u2', 'u-opt']);
+
+    const prepended = prependOlderNavIndexPage([entry('u1', 1), entry('u2', 2)], [entry('u3', 3), entry('u4', 4)]);
+    expect(prepended.map((e) => e.id)).toEqual(['u1', 'u2', 'u3', 'u4']);
+  });
+});
+
+describe('pickActiveNavIdFromMounted / pickVisibleNavRangeFromMounted', () => {
+  it('只基于已挂载的 DOM 锚点定位当前项与可视范围，忽略未加载条目', () => {
+    const ids = Array.from({ length: 15 }, (_, i) => `u${i}`);
+    const anchors = [
+      { index: 10, top: -120 },
+      { index: 11, top: 40 },
+      { index: 12, top: 420 },
+      { index: 13, top: 960 },
+    ];
+    expect(pickActiveNavIdFromMounted(ids, 40, anchors)).toBe('u11');
+    expect(pickVisibleNavRangeFromMounted(ids, 0, 600, anchors)).toEqual({
+      startIndex: 10,
+      endIndex: 12,
+    });
+    expect(pickActiveNavIdFromMounted(ids, 40, [])).toBeNull();
+    expect(pickVisibleNavRangeFromMounted(ids, 0, 600, [])).toBeNull();
+  });
+});
+
+describe('shouldFetchFullNavIndex', () => {
+  it('仅在普通任务、导航开启、历史就绪且存在未加载历史时才拉取分页索引', () => {
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: true,
+        hasUnloadedHistory: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: true,
+        hasUnloadedHistory: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: true,
+        sessionId: 'buddy-dm-1',
+        historyLoaded: true,
+        hasUnloadedHistory: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: false,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: true,
+        hasUnloadedHistory: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: undefined,
+        historyLoaded: true,
+        hasUnloadedHistory: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: false,
+        hasUnloadedHistory: true,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('collectDroppedUnindexedNavRailEntries & appendDroppedNavRailEntries', () => {
+  const mkEntry = (id: string, sec?: number) => ({
+    id,
+    preview: `prompt-${id}`,
+    isOwn: true,
+    sender: sec !== undefined ? { createdAt: new Date(sec * 1000).toISOString() } : {},
+  });
+
+  it('只收集从已载入窗口裁剪且不在索引与显式删除集合中的条目', () => {
+    const e1 = mkEntry('u1', 1);
+    const e2 = mkEntry('u2', 2);
+    const e3 = mkEntry('u3', 3);
+    const e4 = mkEntry('u4', 4);
+    const e5 = mkEntry('u5', 5);
+
+    const dropped = collectDroppedUnindexedNavRailEntries(
+      [e1, e2],
+      [e2, e3, e4, e5],
+      [e5],
+      new Set(['u4']),
+    );
+    expect(dropped.map((entry) => entry.id)).toEqual(['u3']);
+  });
+
+  it('appendDroppedNavRailEntries 按时间序插入裁剪项并在无变更或索引为空时保持原引用', () => {
+    const e1 = mkEntry('u1', 1);
+    const e2 = mkEntry('u2', 2);
+    const e3 = mkEntry('u3', 3);
+    const e4 = mkEntry('u4', 4);
+    const indexed = [e1, e4];
+
+    expect(appendDroppedNavRailEntries(null, [e3])).toBeNull();
+    expect(appendDroppedNavRailEntries(indexed, [])).toBe(indexed);
+    expect(appendDroppedNavRailEntries(indexed, [e4])).toBe(indexed);
+
+    const next = appendDroppedNavRailEntries(indexed, [e2, e3]);
+    expect(next?.map((entry) => entry.id)).toEqual(['u1', 'u2', 'u3', 'u4']);
+  });
+
+  it('跨全量索引与已载入窗口按 answerRequestId 去重 ask_user 卡片与可见回复，避免底部重复条目', () => {
+    const u1 = mkEntry('u1');
+    const u2 = mkEntry('u2');
+    const card = {
+      id: 'ask-card-1',
+      preview: 'Blue',
+      isOwn: true,
+      isAnswer: true,
+      answerRequestId: 'req-1',
+      sender: {},
+    };
+    const visibleReply = {
+      id: 'question-reply:req-1:1600',
+      preview: 'Blue',
+      isOwn: true,
+      isAnswer: true,
+      answerRequestId: 'req-1',
+      sender: {},
+    };
+
+    const indexedWithReply = [u1, u2, visibleReply];
+    const olderLoadedWithCard = [u1, card];
+    expect(
+      mergeNavRailEntries(indexedWithReply, olderLoadedWithCard, true).map((entry) => entry.id),
+    ).toEqual(['u1', 'u2', 'question-reply:req-1:1600']);
+
+    const indexedWithCard = [u1, card, u2];
+    const newerLoadedWithReply = [u2, visibleReply];
+    expect(
+      mergeNavRailEntries(indexedWithCard, newerLoadedWithReply, true).map((entry) => entry.id),
+    ).toEqual(['u1', 'u2', 'question-reply:req-1:1600']);
+
+    expect(
+      collectDroppedUnindexedNavRailEntries(indexedWithReply, [u1, card], [u1]),
+    ).toEqual([]);
+    expect(
+      collectDroppedUnindexedNavRailEntries([u1], [u1, card], [u1, visibleReply]),
+    ).toEqual([]);
+    expect(
+      appendDroppedNavRailEntries(indexedWithCard, [visibleReply])?.map((entry) => entry.id),
+    ).toEqual(['u1', 'u2', 'question-reply:req-1:1600']);
   });
 });

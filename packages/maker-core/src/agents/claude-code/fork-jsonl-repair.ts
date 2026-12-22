@@ -1,6 +1,13 @@
 import { promises as fs } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 
 import { findClaudeSessionJsonl, resolveClaudeProjectsRoot } from './claude-projects-fs.js';
+import {
+  BufferedHandleWriter,
+  copyHandleToHandle,
+  forEachHandleLine,
+  replaceFileFromTemp,
+} from './jsonl-file-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -32,6 +39,23 @@ export interface CompactMetadataRepair {
   invalidRefs: Array<{ field: string; ref: string }>;
   removedPreservedSegment: boolean;
   removedPreservedMessages: boolean;
+}
+
+interface CompactBoundarySummary {
+  lineIndex: number;
+  uuid?: string;
+  compactMetadata?: JsonObject;
+}
+
+interface ForkCompactRepairPlan {
+  changed: boolean;
+  repairedMetadataByLine: Map<number, JsonObject>;
+  compactBoundaryCount: number;
+  remappedCompactRefCount: number;
+  unresolvedCompactRefCount: number;
+  invalidPreservedSegmentRefCount: number;
+  clearedInvalidPreservedSegmentRefCount: number;
+  compactMetadataRepairs: CompactMetadataRepair[];
 }
 
 export function isRecord(value: unknown): value is JsonObject {
@@ -85,12 +109,11 @@ function remapUuidStrings(
   return { value, changed: false, remapped: 0, unresolved: 0 };
 }
 
-function invalidPreservedSegmentRefs(
-  entry: JsonObject,
+function invalidPreservedSegmentRefsFromMetadata(
+  metadata: JsonObject | undefined,
   newUuids: Set<string>,
 ): Array<{ field: string; ref: string }> {
-  const metadata = entry.compactMetadata;
-  if (!isRecord(metadata)) return [];
+  if (!metadata) return [];
   const segment = metadata.preservedSegment;
   if (!isRecord(segment)) return [];
 
@@ -104,22 +127,16 @@ function invalidPreservedSegmentRefs(
   return invalidRefs;
 }
 
-function countInvalidPreservedSegmentRefs(entry: JsonObject, newUuids: Set<string>): number {
-  return invalidPreservedSegmentRefs(entry, newUuids).length;
-}
-
 function clearInvalidCompactBoundaryMetadata(
-  entry: JsonObject,
+  boundaryUuid: string | undefined,
+  metadata: JsonObject | undefined,
   newUuids: Set<string>,
-): { entry: JsonObject; repair?: CompactMetadataRepair } {
-  if (entry.type !== 'system' || entry.subtype !== 'compact_boundary' || !isRecord(entry.compactMetadata)) {
-    return { entry };
-  }
+): { metadata?: JsonObject; repair?: CompactMetadataRepair } {
+  if (!metadata) return { metadata };
 
-  const invalidRefs = invalidPreservedSegmentRefs(entry, newUuids);
-  if (invalidRefs.length === 0) return { entry };
+  const invalidRefs = invalidPreservedSegmentRefsFromMetadata(metadata, newUuids);
+  if (invalidRefs.length === 0) return { metadata };
 
-  const metadata = entry.compactMetadata;
   const removedPreservedSegment = Object.prototype.hasOwnProperty.call(metadata, 'preservedSegment');
   const removedPreservedMessages = Object.prototype.hasOwnProperty.call(metadata, 'preservedMessages');
   const nextMetadata: JsonObject = { ...metadata };
@@ -127,27 +144,14 @@ function clearInvalidCompactBoundaryMetadata(
   delete nextMetadata.preservedMessages;
 
   return {
-    entry: { ...entry, compactMetadata: nextMetadata },
+    metadata: nextMetadata,
     repair: {
-      boundaryUuid: typeof entry.uuid === 'string' ? entry.uuid : undefined,
+      boundaryUuid,
       invalidRefs,
       removedPreservedSegment,
       removedPreservedMessages,
     },
   };
-}
-
-function collectUuidMap(entries: JsonObject[]): Map<string, string> {
-  const uuidMap = new Map<string, string>();
-  for (const entry of entries) {
-    const uuid = entry.uuid;
-    const forkedFrom = entry.forkedFrom;
-    const oldUuid = isRecord(forkedFrom) ? forkedFrom.messageUuid : undefined;
-    if (typeof uuid === 'string' && typeof oldUuid === 'string') {
-      uuidMap.set(oldUuid, uuid);
-    }
-  }
-  return uuidMap;
 }
 
 function finitePositiveNumber(value: unknown): number | undefined {
@@ -193,21 +197,6 @@ function usageContextTokens(entry: JsonObject): number | undefined {
   return total > 0 ? total : undefined;
 }
 
-function estimateInitialContextTokens(entries: JsonObject[]): number {
-  let contextTokens = 0;
-  for (const entry of entries) {
-    if (isCompactBoundary(entry)) {
-      contextTokens = compactPostTokens(entry) ?? 0;
-      continue;
-    }
-    const usageTokens = usageContextTokens(entry);
-    if (usageTokens !== undefined) {
-      contextTokens = usageTokens;
-    }
-  }
-  return contextTokens;
-}
-
 function parseJsonlLine(line: string, index: number): JsonObject {
   try {
     return JSON.parse(line) as JsonObject;
@@ -217,74 +206,111 @@ function parseJsonlLine(line: string, index: number): JsonObject {
   }
 }
 
-export function repairForkedClaudeJsonlText(text: string): Omit<RepairForkedClaudeJsonlResult, 'filePath'> & {
-  text: string;
-} {
-  const hadTrailingNewline = text.endsWith('\n');
-  const rawLines = text.split('\n');
-  if (hadTrailingNewline) rawLines.pop();
+interface ForkMetadataAccumulator {
+  uuidMap: Map<string, string>;
+  newUuids: Set<string>;
+  compactBoundaries: CompactBoundarySummary[];
+  nonBoundaryCompactMetadata: JsonObject[];
+  initialContextTokens: number;
+}
 
-  const entries = rawLines.map(parseJsonlLine);
-  const uuidMap = collectUuidMap(entries);
-  const newUuids = new Set(
-    entries.map((entry) => entry.uuid).filter((uuid): uuid is string => typeof uuid === 'string'),
-  );
+function createForkMetadataAccumulator(): ForkMetadataAccumulator {
+  return {
+    uuidMap: new Map<string, string>(),
+    newUuids: new Set<string>(),
+    compactBoundaries: [],
+    nonBoundaryCompactMetadata: [],
+    initialContextTokens: 0,
+  };
+}
 
+function accumulateForkEntry(
+  acc: ForkMetadataAccumulator,
+  entry: JsonObject,
+  lineIndex: number,
+): void {
+  const uuid = entry.uuid;
+  if (typeof uuid === 'string') {
+    acc.newUuids.add(uuid);
+    const forkedFrom = entry.forkedFrom;
+    const oldUuid = isRecord(forkedFrom) ? forkedFrom.messageUuid : undefined;
+    if (typeof oldUuid === 'string') {
+      acc.uuidMap.set(oldUuid, uuid);
+    }
+  }
+
+  if (isCompactBoundary(entry)) {
+    acc.initialContextTokens = compactPostTokens(entry) ?? 0;
+    acc.compactBoundaries.push({
+      lineIndex,
+      uuid: typeof uuid === 'string' ? uuid : undefined,
+      compactMetadata: isRecord(entry.compactMetadata) ? entry.compactMetadata : undefined,
+    });
+    return;
+  }
+
+  const usageTokens = usageContextTokens(entry);
+  if (usageTokens !== undefined) {
+    acc.initialContextTokens = usageTokens;
+  }
+  if (isRecord(entry.compactMetadata) && isRecord(entry.compactMetadata.preservedSegment)) {
+    acc.nonBoundaryCompactMetadata.push({
+      preservedSegment: {
+        headUuid: entry.compactMetadata.preservedSegment.headUuid,
+        anchorUuid: entry.compactMetadata.preservedSegment.anchorUuid,
+        tailUuid: entry.compactMetadata.preservedSegment.tailUuid,
+      },
+    });
+  }
+}
+
+function planForkCompactRepair(acc: ForkMetadataAccumulator): ForkCompactRepairPlan {
   let changed = false;
   let compactBoundaryCount = 0;
   let remappedCompactRefCount = 0;
   let unresolvedCompactRefCount = 0;
   let clearedInvalidPreservedSegmentRefCount = 0;
   const compactMetadataRepairs: CompactMetadataRepair[] = [];
-  const changedLineIndexes = new Set<number>();
+  const repairedMetadataByLine = new Map<number, JsonObject>();
+  let invalidPreservedSegmentRefCount = 0;
 
-  const nextEntries = entries.map((entry, index) => {
-    if (entry.type !== 'system' || entry.subtype !== 'compact_boundary') {
-      return entry;
-    }
-
+  for (const boundary of acc.compactBoundaries) {
     compactBoundaryCount += 1;
-    let nextEntry = entry;
+    let nextMetadata = boundary.compactMetadata;
     let lineChanged = false;
-    if (isRecord(entry.compactMetadata)) {
-      const result = remapUuidStrings(entry.compactMetadata, uuidMap);
+    if (nextMetadata) {
+      const result = remapUuidStrings(nextMetadata, acc.uuidMap);
       remappedCompactRefCount += result.remapped;
       unresolvedCompactRefCount += result.unresolved;
-      if (result.changed) {
+      if (result.changed && isRecord(result.value)) {
         changed = true;
         lineChanged = true;
-        nextEntry = { ...entry, compactMetadata: result.value };
+        nextMetadata = result.value;
       }
     }
 
-    const cleaned = clearInvalidCompactBoundaryMetadata(nextEntry, newUuids);
+    const cleaned = clearInvalidCompactBoundaryMetadata(boundary.uuid, nextMetadata, acc.newUuids);
     if (cleaned.repair) {
       changed = true;
       lineChanged = true;
       clearedInvalidPreservedSegmentRefCount += cleaned.repair.invalidRefs.length;
       compactMetadataRepairs.push(cleaned.repair);
+      nextMetadata = cleaned.metadata;
     }
-    if (lineChanged) changedLineIndexes.add(index);
-    return cleaned.entry;
-  });
 
-  let invalidPreservedSegmentRefCount = 0;
-  for (const entry of nextEntries) {
-    invalidPreservedSegmentRefCount += countInvalidPreservedSegmentRefs(entry, newUuids);
+    if (lineChanged && nextMetadata) {
+      repairedMetadataByLine.set(boundary.lineIndex, nextMetadata);
+    }
+    invalidPreservedSegmentRefCount += invalidPreservedSegmentRefsFromMetadata(nextMetadata, acc.newUuids).length;
   }
 
-  const nextText = changed
-    ? `${nextEntries
-      .map((entry, index) => (changedLineIndexes.has(index) ? JSON.stringify(entry) : rawLines[index]))
-      .join('\n')}${hadTrailingNewline ? '\n' : ''}`
-    : text;
+  for (const metadata of acc.nonBoundaryCompactMetadata) {
+    invalidPreservedSegmentRefCount += invalidPreservedSegmentRefsFromMetadata(metadata, acc.newUuids).length;
+  }
 
   return {
-    text: nextText,
     changed,
-    uuidMap,
-    lineCount: entries.length,
-    initialContextTokens: estimateInitialContextTokens(nextEntries),
+    repairedMetadataByLine,
     compactBoundaryCount,
     remappedCompactRefCount,
     unresolvedCompactRefCount,
@@ -294,14 +320,50 @@ export function repairForkedClaudeJsonlText(text: string): Omit<RepairForkedClau
   };
 }
 
+export function repairForkedClaudeJsonlText(text: string): Omit<RepairForkedClaudeJsonlResult, 'filePath'> & {
+  text: string;
+} {
+  const hadTrailingNewline = text.endsWith('\n');
+  const rawLines = text.split('\n');
+  if (hadTrailingNewline) rawLines.pop();
+
+  const acc = createForkMetadataAccumulator();
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const entry = parseJsonlLine(rawLines[index], index);
+    accumulateForkEntry(acc, entry, index);
+  }
+
+  const plan = planForkCompactRepair(acc);
+  const nextText = plan.changed
+    ? `${rawLines
+      .map((rawLine, index) => {
+        const nextMetadata = plan.repairedMetadataByLine.get(index);
+        if (!nextMetadata) return rawLine;
+        const entry = parseJsonlLine(rawLine, index);
+        return JSON.stringify({ ...entry, compactMetadata: nextMetadata });
+      })
+      .join('\n')}${hadTrailingNewline ? '\n' : ''}`
+    : text;
+
+  return {
+    text: nextText,
+    changed: plan.changed,
+    uuidMap: acc.uuidMap,
+    lineCount: rawLines.length,
+    initialContextTokens: acc.initialContextTokens,
+    compactBoundaryCount: plan.compactBoundaryCount,
+    remappedCompactRefCount: plan.remappedCompactRefCount,
+    unresolvedCompactRefCount: plan.unresolvedCompactRefCount,
+    invalidPreservedSegmentRefCount: plan.invalidPreservedSegmentRefCount,
+    clearedInvalidPreservedSegmentRefCount: plan.clearedInvalidPreservedSegmentRefCount,
+    compactMetadataRepairs: plan.compactMetadataRepairs,
+  };
+}
+
 function backupTimestamp(): string {
   return new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', '');
 }
 
-/**
- * 为会话 jsonl 创建 `.bak.<timestamp>` 备份(写不进就换个后缀重试)。
- * fork 修复与 jsonl-tool-id-normalize 共用同一份备份语义。
- */
 export async function createClaudeJsonlBackup(
   filePath: string,
   original: string,
@@ -311,18 +373,45 @@ export async function createClaudeJsonlBackup(
     const suffix = `${backupTimestamp()}${attempt === 0 ? '' : `-${attempt}`}`;
     const backupPath = `${filePath}.bak.${suffix}`;
     try {
-      // mode 沿用源文件权限(转录可能 0600,备份不应变 0644 暴露给同机用户)。
       await fs.writeFile(backupPath, original, {
         encoding: 'utf8',
         flag: 'wx',
         ...(mode !== undefined ? { mode } : {}),
       });
-      // writeFile 的 mode 受进程 umask 影响,创建后 chmod 才能真正还原权限
-      // (codex-connector review: Apply chmod after creating transcript copies)。
       if (mode !== undefined) await fs.chmod(backupPath, mode).catch(() => undefined);
       return backupPath;
     } catch (error) {
       if (isRecord(error) && error.code === 'EEXIST') continue;
+      throw error;
+    }
+  }
+  throw new Error(`Unable to create unique Claude JSONL backup for ${filePath}`);
+}
+
+async function createClaudeJsonlBackupFromHandle(
+  filePath: string,
+  sourceHandle: FileHandle,
+  mode?: number,
+): Promise<string> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const suffix = `${backupTimestamp()}${attempt === 0 ? '' : `-${attempt}`}`;
+    const backupPath = `${filePath}.bak.${suffix}`;
+    let writer: FileHandle | undefined;
+    try {
+      writer = await fs.open(backupPath, 'wx', mode);
+    } catch (error) {
+      if (isRecord(error) && error.code === 'EEXIST') continue;
+      throw error;
+    }
+    try {
+      await copyHandleToHandle(sourceHandle, writer);
+      if (mode !== undefined) await writer.chmod(mode).catch(() => undefined);
+      await writer.close();
+      writer = undefined;
+      return backupPath;
+    } catch (error) {
+      if (writer) await writer.close().catch(() => undefined);
+      await fs.rm(backupPath, { force: true }).catch(() => undefined);
       throw error;
     }
   }
@@ -337,29 +426,82 @@ export async function repairForkedClaudeSessionJsonl(
   if (!filePath) {
     throw new Error(`Claude session JSONL ${options.sessionId} not found under ${projectsRoot}`);
   }
-  const original = await fs.readFile(filePath, 'utf8');
-  const repaired = repairForkedClaudeJsonlText(original);
+
+  let sourceHandle: FileHandle | undefined = await fs.open(filePath, 'r');
   let backupPath: string | undefined;
+  let tmpPath: string | undefined;
 
-  if (repaired.changed) {
-    // 备份沿用源转录权限: 0600 转录不得被备份成 0644(Copilot review)。
-    const originalMode = (await fs.stat(filePath)).mode & 0o777;
-    backupPath = await createClaudeJsonlBackup(filePath, original, originalMode);
-    await fs.writeFile(filePath, repaired.text, 'utf8');
+  try {
+    const acc = createForkMetadataAccumulator();
+    const passSummary = await forEachHandleLine(sourceHandle, (rawLine, index) => {
+      const entry = parseJsonlLine(rawLine.toString('utf8'), index);
+      accumulateForkEntry(acc, entry, index);
+    });
+
+    const plan = planForkCompactRepair(acc);
+
+    if (plan.changed) {
+      const originalMode = (await sourceHandle.stat()).mode & 0o777;
+      backupPath = await createClaudeJsonlBackupFromHandle(filePath, sourceHandle, originalMode);
+      tmpPath = `${filePath}.repair-${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`;
+      const tmpHandle = await fs.open(tmpPath, 'w', originalMode);
+      try {
+        const writer = new BufferedHandleWriter(tmpHandle);
+        await forEachHandleLine(sourceHandle, async (rawLine, index) => {
+          if (index > 0) await writer.write('\n');
+          const nextMetadata = plan.repairedMetadataByLine.get(index);
+          if (!nextMetadata) {
+            await writer.write(rawLine);
+            return;
+          }
+          const entry = parseJsonlLine(rawLine.toString('utf8'), index);
+          await writer.write(JSON.stringify({ ...entry, compactMetadata: nextMetadata }));
+        });
+        if (passSummary.hadTrailingNewline) {
+          await writer.write('\n');
+        }
+        await writer.flush();
+        await tmpHandle.chmod(originalMode).catch(() => undefined);
+      } finally {
+        await tmpHandle.close();
+      }
+
+      await sourceHandle.close();
+      sourceHandle = undefined;
+
+      const replacementPath = tmpPath;
+      tmpPath = undefined;
+      const { recoveredFromBackup } = await replaceFileFromTemp(
+        replacementPath,
+        filePath,
+        originalMode,
+        backupPath,
+      );
+      if (recoveredFromBackup) {
+        throw new Error('Failed to write repaired Claude session JSONL. Restored original from backup.');
+      }
+    }
+
+    return {
+      filePath,
+      changed: plan.changed,
+      ...(backupPath ? { backupPath } : {}),
+      uuidMap: acc.uuidMap,
+      lineCount: passSummary.lineCount,
+      initialContextTokens: acc.initialContextTokens,
+      compactBoundaryCount: plan.compactBoundaryCount,
+      remappedCompactRefCount: plan.remappedCompactRefCount,
+      unresolvedCompactRefCount: plan.unresolvedCompactRefCount,
+      invalidPreservedSegmentRefCount: plan.invalidPreservedSegmentRefCount,
+      clearedInvalidPreservedSegmentRefCount: plan.clearedInvalidPreservedSegmentRefCount,
+      compactMetadataRepairs: plan.compactMetadataRepairs,
+    };
+  } finally {
+    if (sourceHandle) {
+      await sourceHandle.close().catch(() => undefined);
+    }
+    if (tmpPath) {
+      await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+    }
   }
-
-  return {
-    filePath,
-    changed: repaired.changed,
-    ...(backupPath ? { backupPath } : {}),
-    uuidMap: repaired.uuidMap,
-    lineCount: repaired.lineCount,
-    initialContextTokens: repaired.initialContextTokens,
-    compactBoundaryCount: repaired.compactBoundaryCount,
-    remappedCompactRefCount: repaired.remappedCompactRefCount,
-    unresolvedCompactRefCount: repaired.unresolvedCompactRefCount,
-    invalidPreservedSegmentRefCount: repaired.invalidPreservedSegmentRefCount,
-    clearedInvalidPreservedSegmentRefCount: repaired.clearedInvalidPreservedSegmentRefCount,
-    compactMetadataRepairs: repaired.compactMetadataRepairs,
-  };
 }

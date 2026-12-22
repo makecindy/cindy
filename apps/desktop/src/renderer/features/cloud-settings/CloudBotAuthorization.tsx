@@ -38,10 +38,8 @@ import {
   useCloudImTarget,
 } from './CloudImNative';
 
-/** Same accordion and group layout as local IM settings; only cloud tickets are executed. */
 export function CloudBotAuthorization(
   props: CloudAuthorizationProps & {
-    /** Target device; the native IM cards call it over its private DeviceLink channel. */
     deviceId: string;
     settings?(itemId: string, section?: 'defaults' | 'telegram'): ReactNode;
     summary?(itemId: string): ImDefaultSettingsSummary | null;
@@ -67,8 +65,6 @@ export function CloudBotAuthorization(
     checking,
   } = useCloudAuthorization(props, 'bots');
   const [expanded, setExpanded] = useState<Record<string, string | null>>({});
-  // Cards remount on every list reload (their key carries the ticket), so the typed
-  // webhook lives here to survive a failed save, as the local input does.
   const [wecomWebhook, setWecomWebhook] = useState('');
   const wecomEditing =
     props.online &&
@@ -81,11 +77,9 @@ export function CloudBotAuthorization(
     if (!wecomEditing) setWecomWebhook('');
   }, [wecomEditing]);
   const disabled = !props.online || requesting || loading;
-  // Runtimes with the IM channel get the local cards; older ones keep the ticket cards below.
   const native = useCloudImTarget({
     deviceId: props.deviceId,
     deviceName: props.name,
-    // The trial has no instance to call; it keeps the ticket cards.
     enabled: props.online && props.active && !props.trial,
     items,
     run: (item, action) => run(item, action, {}, { confirmed: true }),
@@ -96,18 +90,14 @@ export function CloudBotAuthorization(
   const nativeIm = native.support === 'ready';
   const nativeFailed = native.support === 'failed';
   const officialOperation = operationItem?.startsWith('bot:official:') ?? false;
-  // Notification items belong inside their channel card. An older target lists none,
-  // and its cards keep the explicit "not available" note.
   const notificationsSupported = items.some((item) => item.group === BOT_NOTIFICATION_GROUP);
   const notificationSettings = (channel: PersonalBotChannel) => {
     if (channel !== 'wecom' && channel !== 'feishu' && channel !== 'discord') return undefined;
-    // Like the credential forms, no webhook input stays on screen for an offline target.
     if (!props.online) return null;
     if (!notificationsSupported) return undefined;
     const item = items.find(
       (entry) => entry.id === BOT_NOTIFICATION_ITEMS[channel === 'wecom' ? 'wecomGroup' : channel],
     );
-    // Feishu, like the local card, shows no notification section before credentials exist.
     if (!item) return channel === 'feishu' ? null : undefined;
     const own = operationItem === item.id;
     return (
@@ -131,8 +121,6 @@ export function CloudBotAuthorization(
     )
       ? t(`settings.${id.slice(4)}Bot.title`)
       : fallback;
-  // Official channels reuse the local card copy; other items (e.g. a bound Slack
-  // workspace) name the target instance instead.
   const description = (id: string) =>
     id === 'bot:official:slack'
       ? t('settings.remoteControl.hook.slackDescription')
@@ -143,13 +131,11 @@ export function CloudBotAuthorization(
     <ImBotSettingsFrame
       context={
         <>
-          {/* Re-read on its own (category, window and network changes): no reload here. */}
           <p className="text-13 text-[var(--settings-section-desc)]">
             {t('cloudSettings.authScope', { name: props.name })}
           </p>
           {failure && failure !== 'readFailed' && (
             <p role="alert" className="text-13 text-[var(--text-secondary)]">
-              {/* A binding that did not complete, in the reused card's words. */}
               {t(
                 failure === 'authNotDone'
                   ? 'settings.remoteControl.hook.binding.state.failed'
@@ -165,13 +151,10 @@ export function CloudBotAuthorization(
               onReload={(readFailure ?? native.readFailure)!.reload}
             />
           )}
-          {/* While reading, nothing: the page's notice says it. */}
         </>
       }
     >
       {(['cindy', 'personal'] as const).map((group) => {
-        // The instance's IM channel is not answering: its cards wait for it instead of falling
-        // back to the ticket cards.
         if (nativeFailed) return null;
         const entries = items.filter(
           (item) =>
@@ -181,7 +164,6 @@ export function CloudBotAuthorization(
         if (group === 'cindy' && nativeIm)
           return (
             <ImBotGroupSection key={group} group={group} idPrefix="cloud-">
-              {/* The reused cards show their own binding state: only the sign-in prompt. */}
               {officialOperation && prompt && (
                 <div className="flex flex-col gap-2">
                   {prompt &&
@@ -428,7 +410,6 @@ export function CloudBotAuthorization(
                             key={action.id}
                             variant="secondary"
                             size="md"
-                            // While an unknown result is read back, only the buttons spin.
                             loading={own && checking}
                             disabled={disabled || busy}
                             onClick={() => void run(item, action)}
@@ -450,7 +431,6 @@ export function CloudBotAuthorization(
           </ImBotGroupSection>
         );
       })}
-      {/* No channel offered by this instance (as RemoteBotSettings). */}
       {!loading && !failure && !items.length && !nativeIm && !nativeFailed && (
         <p className="py-3 text-13 text-[var(--text-secondary)]">{t('bots.remoteSettings.unsupported')}</p>
       )}

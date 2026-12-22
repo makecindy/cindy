@@ -5,12 +5,6 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 
-/**
- * Who the official X account's questions go to, and assigning it to or releasing it from one teammate.
- * The teammate's channel page shows it for a teammate on this computer (inside the X card of
- * `HookConnectionsSection`) and for one on another computer (`RemoteOfficialXCard`); both pass the call
- * that changes the assignment on the computer that runs X.
- */
 export function CompanionXAssignment({
   companion,
   companionBotId,
@@ -20,11 +14,8 @@ export function CompanionXAssignment({
   settingId,
 }: {
   companion: { id: string; name: string };
-  /** The teammate the account is assigned to now, if any. */
   companionBotId: string | null;
-  /** `expectedBotId` is the assignment this change replaces, so a concurrent change is not overwritten. */
   assign(assign: boolean, expectedBotId: string | null): Promise<void>;
-  /** Shown instead of the assign button while this teammate cannot be assigned here. */
   unavailable?: ReactNode;
   onFailed?(): void;
   settingId?: string;

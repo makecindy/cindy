@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./slack-upload": "./src/slackUpload.ts",
     "./client": "./src/client.ts",
     "./protocol": "./src/protocol.ts"
   },
@@ -23,7 +24,8 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@cindy/file-browser-core": "workspace:*"
+    "@cindy/file-browser-core": "workspace:*",
+    "mime": "4.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

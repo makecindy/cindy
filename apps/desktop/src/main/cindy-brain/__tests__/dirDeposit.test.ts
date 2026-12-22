@@ -1,9 +1,3 @@
-/**
- * dirDeposit.test.ts — 目录过户票据库单测(纯 Node,规则 14)。
- * 覆盖:workdir 钳制、收集排除清单、限额、票据单次消费 / TTL / ghostId 绑定、
- * 读取闭包字节正确。规则 23:全部路径在 os.tmpdir 下,收尾清理。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -81,12 +75,9 @@ describe('DirDepositVault', () => {
     const r = vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
     if (!r.ok) throw new Error('deposit failed');
 
-    // 别的意识先试:取不走,票据保留
     expect(vault.take('g2', r.receipt.token)).toBeNull();
     expect(vault.take('g1', r.receipt.token)).not.toBeNull();
-    // 已消费:重放无效
     expect(vault.take('g1', r.receipt.token)).toBeNull();
-    // 伪造票据
     expect(vault.take('g1', '00000000-0000-4000-8000-000000000000')).toBeNull();
   });
 
@@ -97,7 +88,6 @@ describe('DirDepositVault', () => {
     const r = vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
     if (!r.ok) throw new Error('deposit failed');
     clock += GHOST_DIR_DEPOSIT_TTL_MS - 1;
-    // 未过期时可正常发一张新票再验旧票(sweep 不误伤)
     clock += GHOST_DIR_DEPOSIT_TTL_MS + 2;
     expect(vault.take('g1', r.receipt.token)).toBeNull();
   });
@@ -114,12 +104,10 @@ describe('DirDepositVault', () => {
 
       expect(vault.deposit({ ghostId: 'g1', dirAbs: 'dist', workdirAbs: workdir }).ok).toBe(false);
       expect(vault.deposit({ ghostId: 'g1', dirAbs: path.join(workdir, 'nope'), workdirAbs: workdir }).ok).toBe(false);
-      // 单文件过户(2026-07-13 起允许):文件路径按单文件票据处理。
       const single = vault.deposit({ ghostId: 'g1', dirAbs: path.join(dir, 'index.html'), workdirAbs: workdir });
       expect(single.ok).toBe(true);
       if (single.ok) expect(single.receipt.rel_paths).toEqual(['index.html']);
       expect(vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: '' }).ok).toBe(false);
-      // 前缀伪装:workdir 同级的 `<workdir>-evil` 不算在内
       const sibling = `${workdir}-evil`;
       await fs.promises.mkdir(sibling, { recursive: true });
       await fs.promises.writeFile(path.join(sibling, 'f.txt'), 'x');
@@ -146,10 +134,9 @@ describe('DirDepositVault', () => {
       await fs.promises.writeFile(path.join(outside, 'secret.txt'), 'ssh-key');
       const linkPath = path.join(workdir, 'evil-link');
       try {
-        // Windows 用 junction(无需管理员),POSIX 用目录软链。
         await fs.promises.symlink(outside, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
       } catch {
-        return; // 环境不允许建链接(极少数受限 CI),跳过——其余平台仍覆盖
+        return;
       }
       const vault = new DirDepositVault();
       const r = vault.deposit({ ghostId: 'g1', dirAbs: linkPath, workdirAbs: workdir });
@@ -318,7 +305,6 @@ describe('DirDepositVault userGranted 旁路(workdir 外确认卡通过后)', ()
   });
 });
 
-// Unit: the private upload must not consume a ticket from another call of the same plugin.
 it('binds private uploads to the originating call without changing legacy ticket reads', async () => {
   const dir = await makeSite('upload', {'proof.txt':'proof'});
   const vault = new DirDepositVault();

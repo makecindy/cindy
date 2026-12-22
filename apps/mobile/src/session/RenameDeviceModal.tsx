@@ -1,4 +1,4 @@
-import { Modal, StyleSheet, View } from 'react-native';
+import { Modal, Platform, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
@@ -12,6 +12,7 @@ import {
   spacing,
   typeScale,
 } from '@/theme/tokens';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 
 export function RenameDeviceModal({
   draft,
@@ -33,6 +34,12 @@ export function RenameDeviceModal({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: 'rename-device',
+    visible,
+    awaitDismiss: Platform.OS === 'ios',
+  });
   const canSave = draft.trim().length > 0 && !saving;
   return (
     <Modal
@@ -40,7 +47,8 @@ export function RenameDeviceModal({
       animationType="fade"
       transparent
       visible={visible}
-      // 带取消按钮的对话框:点背景不关闭;保存中连 Android 返回键也不关闭。
+      onShow={presentation.markShown}
+      onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
       onRequestClose={() => {
         if (!saving) onCancel();
       }}
@@ -78,7 +86,6 @@ export function RenameDeviceModal({
               {error}
             </Text>
           ) : null}
-          {/* 确认对统一规则:共享满宽纵排组(保存在上/取消居底),置于卡片底部。 */}
           <MainWindowActionGroup
             primaryActions={[
               {
@@ -111,7 +118,6 @@ export function RenameDeviceModal({
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
-    // 报错说明:13/18 errorText(黑白系),红色只留给状态点与破坏性按钮。
     error: { color: colors.errorText, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption },
     renameDeviceBackdrop: {
       alignItems: 'center',
@@ -136,7 +142,6 @@ const makeStyles = (colors: ThemeColors) =>
       fontWeight: fontWeight.semibold,
       lineHeight: lineHeight.title,
     },
-    // 单行输入统一胶囊形(与登录、设置的单行输入一致)。
     renameDeviceInput: {
       backgroundColor: colors.surface,
       borderColor: colors.border,

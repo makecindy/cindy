@@ -7,7 +7,6 @@ const routeKey = (row: AuxiliaryModelHealthEvent) => row.auxiliaryRef ?? JSON.st
 const sameError = (a: AuxiliaryModelHealthEvent, b: AuxiliaryModelHealthEvent) =>
   a.errorRevision === b.errorRevision && a.lastErrorAt === b.lastErrorAt && a.httpStatus === b.httpStatus;
 
-/** Conversation pushes invalidate a view. Only the current main-process snapshot may raise a notice. */
 function subscribeToConversation(
   sessionId: string,
   publish: (rows: AuxiliaryModelHealthEvent[]) => void,
@@ -44,7 +43,7 @@ function subscribeToConversation(
         publish([...live.values()]);
         break;
       }
-    } catch { /* Leave the last confirmed view until another invalidation. */ }
+    } catch { }
     finally { reading = false; }
   };
   publish([]);
@@ -68,7 +67,6 @@ function subscribeToConversation(
   return () => { disposed = true; off?.(); };
 }
 
-/** Pushes carry only statistics. Read private details once per error in this view's scope. */
 export function useAuxiliaryRouteHealth(onChange?: (event: AuxiliaryModelHealthEvent) => void, sessionId?: string) {
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const [rows, setRows] = useState<AuxiliaryModelHealthEvent[]>([]);
@@ -97,7 +95,7 @@ export function useAuxiliaryRouteHealth(onChange?: (event: AuxiliaryModelHealthE
           else if (latest && sameError(latest, row)) current.set(key, { ...latest, upstreamMessage: row.upstreamMessage });
         }
         publish();
-      } catch { /* A live summary remains usable if its private detail cannot be read. */ }
+      } catch { }
       finally {
         initial = false;
         changed.clear();

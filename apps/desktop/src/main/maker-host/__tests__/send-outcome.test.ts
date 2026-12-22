@@ -185,8 +185,6 @@ describe('desktop send outcome helper', () => {
     });
   });
 
-  // #9636 / engineering-conventions §3.2: production sanitizer must keep known
-  // runtime categories but reject even identifier-shaped secrets. Unit, no I/O.
   it('retains explicit runtime codes without exposing message or arbitrary code text', () => {
     for (const code of ['SESSION_CLOSED', 'SESSION_CLOSING', 'SESSION_ERROR', 'SESSION_CLEANUP_PENDING', 'PRECONDITION_FAILED']) {
       expect(sanitizeSendOutcomeError(Object.assign(new Error('PROMPT_SECRET /private/file'), { code })))
@@ -198,8 +196,6 @@ describe('desktop send outcome helper', () => {
     }
   });
 
-  // Protocol contract: selected-plugin skip/block failures must survive the
-  // same sanitizer as other host failures, without exposing their raw message.
   it('exports the host failure code list used for sanitizer allow-listing', async () => {
     expect(HOST_SEND_FAILURE_CODES).toEqual([
       'WORKDIR_MISSING',
@@ -321,9 +317,6 @@ function collectTypeDiagnostics(source: string): string[] {
   const loggerPath = path.resolve(__dirname, '..', 'logger.fixture.d.ts').replace(/\\/g, '/');
   const files = new Map<string, string>([
     [testPath, source],
-    // 这里的 maker-core fixture 只为类型互斥测试提供最小边界。
-    // 如果 packages/maker-core/src/session.ts 的 SessionSendResult 新增分支，
-    // 需要同步评估这里是否也要扩展，否则测试会比生产类型更窄。
     [makerCorePath, `
       export type SessionSendResult =
         | { accepted: true }
@@ -369,8 +362,6 @@ function collectTypeDiagnostics(source: string): string[] {
     }
     return originalGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
   };
-  // 类型互斥测试只关心 send-outcome.ts 的公开类型，不需要解析 maker-core/logger
-  // 的真实源码图；用虚拟声明把 Program 限到最小边界，避免全量并发时超时。
   host.resolveModuleNames = (moduleNames) =>
     moduleNames.map((moduleName) => {
       if (moduleName === '../send-outcome.js') {

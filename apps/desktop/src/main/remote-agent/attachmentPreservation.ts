@@ -20,7 +20,6 @@ function preservedPath(reply: unknown): string {
   return file;
 }
 
-/** Only removed attachments cross the existing authenticated reverse HTTP lane. */
 export function remoteAttachmentPreservation(exchange: Exchange, assertCurrent: () => void): PreserveAttachmentBatch {
   return async (signal, operation) => {
     const id = randomUUID();
@@ -36,7 +35,6 @@ export function remoteAttachmentPreservation(exchange: Exchange, assertCurrent: 
     try {
       const result = await operation(async (bytes, mimeType, index) => {
         if (!begun) {
-          // Mark before awaiting: an unknown begin receipt still needs cleanup.
           begun = true;
           await send({ action: 'begin' });
         }
@@ -52,7 +50,6 @@ export function remoteAttachmentPreservation(exchange: Exchange, assertCurrent: 
       if (result !== null && begun) await send({ action: 'commit' });
       return result;
     } finally {
-      // No write replay after uncertain delivery. The receiver also owns timeout/close cleanup.
       if (begun) await exchange({ action: 'abort', id }, AbortSignal.timeout(5000)).catch(() => undefined);
     }
   };
@@ -73,11 +70,6 @@ interface Batch {
   releaseDisk: Array<() => void>;
 }
 
-/**
- * The receiving task is captured locally. Neither session IDs nor destinations
- * are accepted from the provider. The normal media keeper owns publication,
- * compensation, account checks and eventual task deletion.
- */
 export function createAttachmentPreservationReceiver(
   preserveBatch: PreserveAttachmentBatch,
   projectPath: (file: string) => Promise<string>,
@@ -127,7 +119,6 @@ export function createAttachmentPreservationReceiver(
         ready(preserve);
         return await completion ? true : null;
       });
-      // Capture rejection immediately, including owner changes while waiting for the store lock.
       void batch.done.catch(failed);
       batches.set(id, batch);
       arm(id, batch);
@@ -170,8 +161,6 @@ export function createAttachmentPreservationReceiver(
         if (offset !== batch.bytes || typeof data !== 'string' || !data.length || data.length > Math.ceil(CHUNK_BYTES / 3) * 4) throw new Error('Invalid attachment chunk');
         const bytes = Buffer.from(data, 'base64');
         if (bytes.toString('base64') !== data || bytes.length > CHUNK_BYTES) throw new Error('Invalid attachment encoding');
-        // Incoming chunk, staged keeper copy and publication share the normal
-        // process-wide recovery admission budget, including allocation overhead.
         batch.releaseDisk.push(await reserveAttachmentTransferDisk((bytes.length + 8192) * 4));
         current();
         batch.directory ??= await mkdtemp(path.join(tmpdir(), 'cindy-remote-attachment-'));

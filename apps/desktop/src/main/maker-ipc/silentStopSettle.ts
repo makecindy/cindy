@@ -8,7 +8,6 @@ type SilentStopSession = NonNullable<ReturnType<Maker['getSession']>>;
 
 export type SilentStopSettleReason = 'exhausted' | 'skip' | 'send-failed';
 
-/** What settling a silent-stop done reads and acts through (the desktop: register.ts). */
 export interface SilentStopSettlePorts {
   silentStopTurnLeaseGate: Pick<SilentStopTurnLeaseGate, 'settle'>;
   sessionTurnLeaseTracker: Pick<SessionTurnLeaseTracker, 'markTurnEndedAndCheckIdle'>;
@@ -18,7 +17,6 @@ export interface SilentStopSettlePorts {
   productTurnUsageTargetTracker: Pick<ProductTurnUsageTargetTracker, 'clear'>;
   sessionTurnActivityTracker: Pick<SessionTurnActivityTracker, 'scheduleIdleAfterTerminalBroadcast'>;
   noteClaudeSessionTurnState(sessionId: string, running: boolean): void;
-  /** The input coordinator as it is when the settle runs. */
   agentInputCoordinatorHolder: Pick<AgentInputCoordinator, 'onTurnEvent' | 'onExternalTurnSettled'> | null | undefined;
   settlePendingCredentialSwitch(sessionId: string, source: string): void;
   settlePendingSessionRuntimeControlHolder: ((sessionId: string, reason: string) => void) | null | undefined;
@@ -32,12 +30,6 @@ export interface SilentStopSettlePorts {
   };
 }
 
-/**
- * silent-stop done 时 idle 转换被延迟(避免假完成通知);当守卫决定不续跑时
- * (skip / exhausted / send 失败)补发被推迟的 idle + coordinator done 信号,
- * 让 renderer 正确显示 stopped、scheduler/hook runner 收到 done 并 finish。
- * Shared by the desktop (register.ts settleSilentStopDone) and the Node Host.
- */
 export async function settleSilentStopDoneWithPorts(
   sessionId: string,
   reason: SilentStopSettleReason,

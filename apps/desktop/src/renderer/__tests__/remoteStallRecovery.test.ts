@@ -1,15 +1,3 @@
-/**
- * remoteStallRecovery.test.ts —— 控制端「卡死 Generating」恢复(makerChatStore 侧)。
- *
- * 锁住两件事:
- *  - finalizeStuckRemoteTurn:远程会话卡死(isRunning/isStreaming=true)时强制收尾 → 清 flag;
- *    幂等(二次 no-op、快照引用不变);本机会话整体 no-op(零回归)。
- *  - reconcileRemoteMessages 的 force:isStreaming 时默认仍跳过(happy-path 守卫不破),
- *    force=true 才放行补回(供 stall 看门狗在确认被控端 not-running 后补丢失消息)。
- *
- * 通过 initGlobalListeners + onEvent 驱动一个 status(isRunning=true)事件把会话推进「在跑/在串」态
- * (reducer 与 onRemotePush 远程路径同源),会话本身经 remoteProjectsStore 注册成远程。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Message } from '@/lib/ccAgent.types';
@@ -93,7 +81,6 @@ function dbMessage(sessionId: string, id: string, content: string, ts: string, r
   return { id, clientId: `client-${id}`, sessionId, role, content, toolUseId: null, agentMeta: null, createdAt: ts };
 }
 
-/** 经 onEvent 推一个 status(isRunning)事件:reducer 把 state.isStreaming / agentStatus.isRunning 翻起。 */
 function emitRunning(sessionId: string, isRunning: boolean): void {
   onEvent?.({
     sessionId,
@@ -106,7 +93,7 @@ async function openRemoteStuck(s: string, initial: Message[]): Promise<void> {
   remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s }] as never);
   makerChatStore.ensureInitialMessages(s);
   await flush();
-  emitRunning(s, true); // → isRunning=true + isStreaming=true(卡死的 Generating 态)
+  emitRunning(s, true);
 }
 
 beforeEach(() => {
@@ -137,7 +124,6 @@ describe('finalizeStuckRemoteTurn', () => {
     expect(after.isStreaming).toBe(false);
     expect(after.streamingClientId).toBeNull();
 
-    // 幂等:已收尾再调 → 不新建对象(引用不变)
     makerChatStore.finalizeStuckRemoteTurn(s);
     expect(makerChatStore.getSnapshot(s)).toBe(after);
   });
@@ -167,14 +153,13 @@ describe('finalizeStuckRemoteTurn', () => {
 
   it('本机会话 → no-op(不收尾,isRunning 保持)', async () => {
     const s = sid();
-    // 不注册进 remoteProjectsStore → 本机会话
     makerChatStore.ensureInitialMessages(s);
     await flush();
     emitRunning(s, true);
     expect(makerChatStore.getSnapshot(s).agentStatus.isRunning).toBe(true);
 
     makerChatStore.finalizeStuckRemoteTurn(s);
-    expect(makerChatStore.getSnapshot(s).agentStatus.isRunning).toBe(true); // 未被收尾
+    expect(makerChatStore.getSnapshot(s).agentStatus.isRunning).toBe(true);
   });
 });
 
@@ -186,11 +171,11 @@ describe('reconcileRemoteMessages — force(stall 看门狗放行)', () => {
 
     remoteList = [
       dbMessage(s, 'a1', '在', '2026-06-15T00:00:01.000Z'),
-      dbMessage(s, 'a2', '收到', '2026-06-15T00:00:02.000Z'), // 被控端有、控制端缺
+      dbMessage(s, 'a2', '收到', '2026-06-15T00:00:02.000Z'),
     ];
-    makerChatStore.reconcileRemoteMessages(s); // 无 force
+    makerChatStore.reconcileRemoteMessages(s);
     await flush();
-    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-a1']); // 未补
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-a1']);
   });
 
   it('isStreaming + force=true → 放行补回缺失消息', async () => {
@@ -202,6 +187,6 @@ describe('reconcileRemoteMessages — force(stall 看门狗放行)', () => {
     ];
     makerChatStore.reconcileRemoteMessages(s, { force: true });
     await flush();
-    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-a1', 'client-a2']); // 补回
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-a1', 'client-a2']);
   });
 });

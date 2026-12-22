@@ -1,14 +1,3 @@
-/**
- * 影子 catalog 的术语表门禁。
- *
- * mobile 有一批**不走 i18next** 的手写多语 catalog(loginMessages / newSessionMessages),
- * 原因是它们在 React 渲染树之外、更早期被同步调用。根脚本 check-i18n-glossary.mjs 只扫
- * locale JSON,扫不到这些 .ts —— 这是引入术语表时明确记录在案的盲区,本测试把它补上。
- *
- * 走 vitest 而不是扩展根脚本:vitest 本就能解析 TS 与路径别名,直接 import 拿到运行时对象,
- * 比在 node 脚本里正则抠 TS 源码可靠得多(嵌套结构下正则根本判不准 locale 归属)。
- * 规则函数复用 scripts/shared/glossary-rules.mjs,与根门禁同一套判定,不另写一份。
- */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -38,7 +27,6 @@ interface GlossaryTerm {
   id: string;
   status: "decided" | "proposed";
   en: string;
-  /** status=proposed 的术语允许还没定译法,与 glossary.schema.json 一致 */
   translations?: Record<string, string>;
   forbidden?: Record<string, (string | { text: string; whenEn: string })[]>;
   exempt?: string[];
@@ -55,11 +43,6 @@ const glossary = JSON.parse(
   terms: GlossaryTerm[];
 };
 
-/**
- * 引入英文写法规则(DESIGN.md §11.1 / §11.2)时这些手写 catalog 的既有问题,指纹为
- * `key\trule\t命中次数\t文案摘要`(与根门禁 baseline 同口径,见 auditEnglishCopy)。
- * 只减不增:修好一条就删一条,新增违规直接失败。
- */
 const KNOWN_ENGLISH_COPY_ISSUES: readonly string[] = [
   "mobile/authErrorMessages:CAPTCHA_INVALID\ten-please\tplease×1\t2239888f2752",
   "mobile/authErrorMessages:CAPTCHA_REQUIRED\ten-please\tplease×1\te13f3f7e2c9d",
@@ -78,35 +61,27 @@ const KNOWN_ENGLISH_COPY_ISSUES: readonly string[] = [
   "mobile/loginMessages:ssoOrgDetected\ten-straight-quote\t\"×2\t8ada013c7603",
 ];
 
-/**
- * 把影子 catalog 摊平成 (source, locale, key, value)。
- * source 前缀与根脚本的 `mobile/<ns>:` 保持同一形态,便于 exempt 复用同一套写法。
- */
 function collectEntries(): { locale: string; key: string; value: string }[] {
   const out: { locale: string; key: string; value: string }[] = [];
 
-  // loginMessages: locale → key → string
   for (const [locale, table] of Object.entries(loginMessages)) {
     for (const [key, value] of Object.entries(table)) {
       out.push({ locale, key: `mobile/loginMessages:${key}`, value });
     }
   }
 
-  // authErrorMessages: errorCode → locale → string(与上面维度相反)
   for (const [code, table] of Object.entries(authErrorMessages)) {
     for (const [locale, value] of Object.entries(table)) {
       out.push({ locale, key: `mobile/authErrorMessages:${code}`, value });
     }
   }
 
-  // newSessionMessages: locale → key → string
   for (const [locale, table] of Object.entries(newSessionMessages)) {
     for (const [key, value] of Object.entries(table)) {
       out.push({ locale, key: `mobile/newSessionMessages:${key}`, value });
     }
   }
 
-  // fullAccessConfirmation: locale → key → string。
   for (const [locale, table] of Object.entries(FULL_ACCESS_CONFIRMATION_COPY)) {
     for (const [key, value] of Object.entries(table)) {
       out.push({
@@ -153,10 +128,8 @@ function collectEntries(): { locale: string; key: string; value: string }[] {
 
 const entries = collectEntries();
 
-/** 标点豁免:与根门禁同源,只作用于半角标点检查(不含省略号)。 */
 const isHalfWidthExempt = makeExemptChecker(glossary.punctuationExempt);
 
-/** key → 英文源文案。条件禁用要按 key 查英文源,放进三重循环里线性扫会随 catalog 增长恶化。 */
 const sourceByKey = new Map(
   entries
     .filter((e) => e.locale === glossary.sourceLocale)
@@ -174,29 +147,20 @@ describe("影子 catalog 术语一致性", () => {
 
   it("不使用术语表的禁用译法", () => {
     const violations: string[] = [];
-    // proposed 术语不能整个跳过:根脚本扫不到这些 TS catalog,一跳过,它们在这份语料里的
-    // 命中数就从「待裁决术语现在有多少处」的统计里彻底消失——而那个数字正是裁决讨论的依据。
-    // 与根门禁同一分级:decided 阻断,proposed 只提示。
     const notes: string[] = [];
     for (const term of glossary.terms) {
       const isExempt = makeExemptChecker(term.exempt);
       for (const { locale, key, value } of entries) {
         if (isExempt(key)) continue;
         for (const entry of term.forbidden?.[locale] ?? []) {
-          // 条件禁用（{ text, whenEn }）依赖英文源判断，而影子 catalog 的 en 表
-          // 与 zh 表是同一份对象的不同 locale 分支，这里按 key 取同名英文条目。
           const bad = typeof entry === "string" ? entry : entry.text;
           const whenEn = typeof entry === "string" ? null : entry.whenEn;
           if (!occursIn(stripNonProse(value), bad)) continue;
           if (whenEn) {
-            // 复用共享匹配器:词边界与真实复数形态(Proxy → proxies)都由它统一处理。
-            // 这里原先抄了一份正则,与根门禁各自演进早晚失配。
             const source = sourceByKey.get(key);
             if (!source || !sourceMentions(stripNonProse(source), whenEn))
               continue;
           }
-          // 与根门禁一致:只报事实与英文源,不给替换目标。术语表是参考不是替换表——
-          // 该换成什么取决于英文源与这个 key 的用途,得读了语境再定。
           const source = sourceByKey.get(key);
           const line =
             `${locale} ${key}: 「${bad}」是 ${term.en} 条目下的禁用译法` +
@@ -223,12 +187,9 @@ describe("影子 catalog 术语一致性", () => {
       const isExempt = makeExemptChecker(term.exempt);
       for (const { locale, key, value } of entries) {
         if (isExempt(key)) continue;
-        // 触发条件统一由 caseStandardFor 判定(含 alsoAllowed 允许英文原词的情形),
-        // 与根门禁同一份逻辑。
         const standard = caseStandardFor(term, locale);
         if (!standard) continue;
         const hit = findCaseMismatch(stripNonProse(value), standard);
-        // 大小写的正确目标与语境无关、唯一确定,这里给目标是帮忙不是误导(同根门禁)。
         if (!hit) continue;
         const line = `${locale} ${key}: 「${hit}」应为「${standard}」`;
         if (term.status === "decided") violations.push(line);
@@ -248,8 +209,6 @@ describe("影子 catalog 术语一致性", () => {
     const violations: string[] = [];
     for (const { locale, key, value } of entries) {
       const prose = normalizeForPunctuation(value);
-      // 与根门禁一致:punctuationExempt 只豁免半角标点、不豁免省略号。
-      // 两边不一致的话,加一条豁免会让根门禁放行、而本测试误报阻断 CI。
       if (HALFWIDTH_PUNCT_LOCALES.has(locale) && !isHalfWidthExempt(key)) {
         const mark = findHalfWidthPunct(prose);
         if (mark)
@@ -270,7 +229,6 @@ describe("影子 catalog 术语一致性", () => {
   });
 
   it("英文写法符合 DESIGN.md §11.1 / §11.2", () => {
-    // 根门禁只读 locale JSON,登录页等手写 catalog 的英文写法规则由这里把关,豁免与根门禁同源。
     const { added, stale } = auditEnglishCopy(
       entries.filter((e) => e.locale === glossary.sourceLocale),
       {

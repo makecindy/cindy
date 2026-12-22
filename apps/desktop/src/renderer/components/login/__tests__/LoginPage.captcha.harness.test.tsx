@@ -12,20 +12,6 @@ import {
 } from '@cindy/auth-client';
 import { createScenarioFetch } from '@cindy/auth-client/fixtures';
 
-/**
- * 登录人机验证(captcha)harness 测试:
- *  - providers:email-captcha 场景驱动「providers 主动触发」路径——重发前
- *    overlay 先出现,webview 回传 token 后 dispatch body 才带 captchaToken;
- *  - phone_request_code 预接线：服务端未来下发即可启用短信发码闸;
- *  - 取消 = 不派发、不报错;
- *  - CAPTCHA_REQUIRED 错误驱动兜底(providers 无 captcha 字段时服务端刚开开关)
- *    自动出题一次后原参重试;
- *  - parseLoginCaptchaResult 的 hash 契约解析。
- *
- * webview 在 jsdom 中是未知元素:组件经 addEventListener 挂事件,测试直接
- * dispatchEvent 一个带 url 的 did-navigate-in-page 事件模拟挑战页回传。
- */
-
 const loginHook = vi.hoisted(() => ({
   value: {
     isLoading: false,
@@ -45,8 +31,6 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/hooks/useLogin', () => ({ useLogin: () => loginHook.value }));
 vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => null }));
-// 重发倒计时置零:本文件测的是发码前的 captcha 闸,identifier → verification-code
-// 的 step 迁移会武装 60s 倒计时,把重发链接换成倒计时文案,先掐掉。
 vi.mock('../useResendCountdown', () => ({
   useResendCountdown: () => ({ remaining: 0, arm: vi.fn() }),
 }));
@@ -67,7 +51,6 @@ function scenarioClient(scenario: string) {
   });
 }
 
-/** identifier(带 captcha providers)→ verification-code:重发链路的现网状态序列。 */
 async function statesFor(
   scenario: string,
   kind: VerificationKind = 'email',
@@ -111,9 +94,7 @@ function setState(rerender: (ui: React.ReactElement) => void, state: AuthFlowSta
   rerender(<LoginPage />);
 }
 
-/** 模拟挑战页把结果写进 location.hash(桌面回传通道)。 */
 async function emitCaptchaResult(fragment: string) {
-  // overlay 先提交、webview 再由 effect append；Windows CI 上两步可能跨 tick。
   const webview = await waitFor(() => {
     const candidate = document.querySelector('webview');
     expect(candidate, 'captcha webview 应已挂载').not.toBeNull();
@@ -143,12 +124,11 @@ afterEach(() => {
 describe('LoginPage captcha 前置闸(providers 主动触发)', () => {
   it('重发前先出题,token 回传后 dispatch body 携带 captchaToken', async () => {
     const { identifier, verification } = await statesFor('providers:email-captcha');
-    const { rerender } = mount(identifier); // identifier 步落 captchaConfigRef
+    const { rerender } = mount(identifier);
     setState(rerender, verification);
 
     fireEvent.click(screen.getByText('login.resendCode'));
     await screen.findByTestId('login-captcha-overlay');
-    // overlay 打开时不应已派发
     expect(loginHook.value.dispatchWithResult).not.toHaveBeenCalled();
 
     await emitCaptchaResult('cindy-captcha=ok.scenario-captcha-token');
@@ -160,7 +140,6 @@ describe('LoginPage captcha 前置闸(providers 主动触发)', () => {
         captchaToken: 'scenario-captcha-token',
       }),
     );
-    // 结果回传后 overlay 关闭
     await waitFor(() =>
       expect(screen.queryByTestId('login-captcha-overlay')).toBeNull(),
     );
@@ -293,7 +272,6 @@ describe('LoginPage captcha 前置闸(providers 主动触发)', () => {
     const duplicate = gate!();
     await expect(duplicate).resolves.toBeNull();
     await screen.findByTestId('login-captcha-overlay');
-    // overlay 先提交，WebView 再由 effect 插入；Windows CI 上两步可能跨 tick。
     await waitFor(() => expect(document.querySelectorAll('webview')).toHaveLength(1));
 
     await emitCaptchaResult('cindy-captcha=ok.single-flight-token');
@@ -310,15 +288,12 @@ describe('LoginPage captcha 前置闸(providers 主动触发)', () => {
   });
 
   it('identifier 提交的 discover 兜底:自动链吃到 CAPTCHA_REQUIRED 后出题重发发码', async () => {
-    // providers 不带 captcha(providers 缓存旧于服务端开关):自动链不带 token
-    // 发码,错误码从 discover 动作冒泡回 submitEmailDiscover。
     const { identifier } = await statesFor('providers:email-only');
     mount(identifier);
     loginHook.value.dispatchWithResult
       .mockResolvedValueOnce({ success: false, code: 'CAPTCHA_REQUIRED' })
       .mockResolvedValueOnce({ success: true, code: null });
 
-    // 先勾协议 radio 再提交(identifier 提交过 requireConsent 门)
     fireEvent.click(screen.getByTestId('login-consent-radio'));
     fireEvent.change(screen.getByTestId('login-input'), {
       target: { value: 'user@example.com' },
@@ -343,7 +318,6 @@ describe('LoginPage captcha 前置闸(providers 主动触发)', () => {
   });
 
   it('CAPTCHA_REQUIRED 错误驱动兜底:自动出题一次后原参重试', async () => {
-    // providers 不带 captcha(模拟服务端刚开开关、客户端 providers 缓存过旧)
     const { identifier, verification } = await statesFor('providers:email-only');
     const { rerender } = mount(identifier);
     setState(rerender, verification);
@@ -382,14 +356,12 @@ describe('parseLoginCaptchaResult(挑战页 hash 回传契约)', () => {
       status: 'err',
       code: 'expired',
     });
-    // 越界 token(>2048)拒
     expect(
       parseLoginCaptchaResult(
         `${CHALLENGE_BASE}#cindy-captcha=ok.${'a'.repeat(2049)}`,
         CHALLENGE_BASE,
       ),
     ).toBeNull();
-    // 空 token / 非法编码 / 无关 hash / 非 URL
     expect(
       parseLoginCaptchaResult(`${CHALLENGE_BASE}#cindy-captcha=ok.`, CHALLENGE_BASE),
     ).toBeNull();
@@ -410,7 +382,6 @@ describe('parseLoginCaptchaResult(挑战页 hash 回传契约)', () => {
         CHALLENGE_BASE,
       ),
     ).toBeNull();
-    // 异常错误码收敛为 unknown
     expect(
       parseLoginCaptchaResult(`${CHALLENGE_BASE}#cindy-captcha=err.<script>`, CHALLENGE_BASE),
     ).toEqual({ status: 'err', code: 'unknown' });

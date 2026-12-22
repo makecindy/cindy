@@ -9,14 +9,12 @@ import {
 
 export type VoiceInputDictionaryFilter = 'all' | VoiceInputDictionaryEntrySource;
 
-/** 编辑框一行一个误识别写法，便于直接增删和调整。 */
 export function formatVoiceInputDictionaryAliasDraft(
   aliases: VoiceInputDictionaryEntry['aliases'],
 ): string {
   return aliases.map((alias) => alias.text).join('\n');
 }
 
-/** 按行读取，归一化、去重并排除与主词条相同的写法。逗号和分号可以是别名正文。 */
 export function parseVoiceInputDictionaryAliasDraft(draft: string, termText: string): string[] {
   const termKey = dictionaryTermKey(termText);
   const seen = new Set<string>();

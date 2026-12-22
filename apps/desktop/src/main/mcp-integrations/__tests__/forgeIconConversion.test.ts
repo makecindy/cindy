@@ -70,7 +70,6 @@ describe('createForgeIconConverter', () => {
     await expect(result).resolves.toEqual(Buffer.from('png'));
     expect(child.kill).toHaveBeenCalledTimes(1);
 
-    // The slot remains occupied until the utility process has actually exited.
     await expect(convert('/tmp/overlap.png')).rejects.toThrow('转换繁忙');
     child.exit(0);
   });
@@ -124,8 +123,6 @@ describe('createForgeIconConverter', () => {
     first.emit('error', 'FatalError', 'forge-icon', 'diagnostic report');
     await expect(failed).rejects.toThrow('转换进程异常');
 
-    // 模拟 error 后没有 exit：当前请求已 fail-fast，隔离窗口内不允许
-    // 第二个转换进程与旧进程并发。
     await expect(convert('/tmp/next-after-error.png')).rejects.toThrow('转换繁忙');
     expect(fork).toHaveBeenCalledTimes(1);
 
@@ -133,15 +130,12 @@ describe('createForgeIconConverter', () => {
     expect(first.kill).toHaveBeenCalledTimes(2);
     await expect(convert('/tmp/still-busy-after-error.png')).rejects.toThrow('转换繁忙');
 
-    // Electron 在进程结束后会把 pid 清空；converter 必须继续使用 kill 前
-    // 保存的最后一个有效 PID，不能因当前属性变成 undefined 而永久占槽。
     first.pid = undefined;
     first.alive = false;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(probePid).toHaveBeenCalledWith(104);
     const next = convert('/tmp/next-after-error-recovered.png');
     const request = second.request();
-    // 旧实例迟到的 exit 不能清掉已经启动的新一代 active 槽位。
     first.exit(1);
     await expect(convert('/tmp/overlap-after-old-exit.png')).rejects.toThrow('转换繁忙');
     expect(fork).toHaveBeenCalledTimes(2);
@@ -295,7 +289,6 @@ describe('createForgeIconConverter', () => {
     await vi.advanceTimersByTimeAsync(50);
     await failedExpectation;
 
-    // kill 返回 false 不能证明旧进程已经退出；即使首轮窗口到期，仍保持单飞。
     await expect(convert('/tmp/next-after-kill-false.png')).rejects.toThrow('转换繁忙');
     expect(fork).toHaveBeenCalledTimes(1);
 
@@ -318,7 +311,7 @@ describe('createForgeIconConverter', () => {
     second.exit(0);
   });
 
-  it('转换结果超过安装器上限时回退失败', async () => {
+  it('转换结果超过跨端 180 KiB 上限时回退失败', async () => {
     const child = new FakeConversionChild(110);
     const convert = createForgeIconConverter({
       fork: () => child,
@@ -330,7 +323,7 @@ describe('createForgeIconConverter', () => {
       kind: 'result',
       id: request.id,
       ok: true,
-      png: new Uint8Array(512 * 1024 + 1),
+      png: new Uint8Array(180 * 1024 + 1),
     });
 
     await expect(result).rejects.toThrow('转换结果必须在');

@@ -7,8 +7,6 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../profile/profileRegistryMod
 import { resolveGithubAuthRecovery } from '../githubRecoveryHost.js';
 import type { AuthRecoveryRequest } from '../host.js';
 
-// Unit: exercise the production wiring and real githubConnection with a synthetic
-// fetch. Policy tests alone cannot prove credential precedence or owner isolation.
 const h = vi.hoisted(() => ({
   owner: 1, mode: 'cloud' as ActiveAppSession['mode'], dataOwnerId: 'test-owner' as string | null,
   boundary: false, ghost: null as InstalledGhost | null,
@@ -124,8 +122,6 @@ describe('GitHub recovery host wiring', () => {
     expect(await resolveGithubAuthRecovery(request)).toBeNull();
   });
 
-  // PR #6349: a successful /user probe must not redirect to an instance that
-  // networkSlot rejects before reading either credential source.
   it.each(['pending', 'unconfirmed'] as const)('rejects %s instances before reading credentials', async (identity) => {
     h.ghost!.namespaceState = identity;
     if (identity === 'pending') delete h.ghost!.namespace;
@@ -145,8 +141,6 @@ describe('GitHub recovery host wiring', () => {
     expect(h.readSecret).not.toHaveBeenCalled();
   });
 
-  // Direct/BYOK plugins are available to local profiles; signed-out startup is
-  // a different state and must never read a profile's credentials.
   it('offers recovery for a local profile using its existing GitHub connection', async () => {
     h.mode = 'local'; h.dataOwnerId = LOCAL_PROFILE_DATA_OWNER_ID;
     const result = await resolveGithubAuthRecovery(request);

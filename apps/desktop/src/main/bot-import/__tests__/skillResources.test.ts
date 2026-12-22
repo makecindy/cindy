@@ -72,8 +72,6 @@ it('retains and materializes native interpreter aliases without copying them int
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EPERM') { ctx.skip(); return; } throw error; }
 });
 
-// Unit: exercise the authorized runtime entry with an archive, not legacy inline
-// files. The private directory must disappear when the command rejects.
 it('materializes archived originals for a command and removes them after failure', async () => {
   const source = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-runtime-archive-'));
   let temporary = '';

@@ -23,7 +23,7 @@ try {
 } catch { checks.push({ name: 'bundle', ok: false, detail: 'missing or invalid manifest' }); }
 const configCandidates = [path.join(appDir, 'config.local.json'), process.env.CINDY_HEADLESS_CONFIG_FILE].filter(Boolean);
 let configured = Boolean(process.env.CINDY_HEADLESS_API_KEY && process.env.CINDY_HEADLESS_BASE_URL);
-for (const file of configCandidates) { try { await access(file); configured = true; break; } catch { /* continue */ } }
+for (const file of configCandidates) { try { await access(file); configured = true; break; } catch { } }
 checks.push({ name: 'gateway', ok: configured, detail: configured ? 'configured (secret not read)' : 'missing' });
 const failed = checks.filter((check) => !check.ok);
 console.log(JSON.stringify({ status: failed.length ? 'MISSING_DEPENDENCY' : 'READY', repoRoot, checks }, null, 2));

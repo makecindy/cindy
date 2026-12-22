@@ -6,7 +6,6 @@ import { formatWecomInteractionPrompt, WecomTextInteractions } from '../textInte
 import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
 import { setMainLocale } from '../../../i18n.desktop';
 
-// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -58,7 +57,6 @@ describe('formatWecomInteractionPrompt', () => {
     } as unknown as WecomIM;
     const interactions = new WecomTextInteractions(im);
     const sharedPermission = createSharedPermission();
-    // The Host accepts the proposal but holds execution while paused.
     sharedPermission.decide = vi.fn(() => true);
     const result = interactions.handle('owner', permissionRequest({}), { sharedPermission });
     await Promise.resolve();
@@ -82,7 +80,6 @@ describe('formatWecomInteractionPrompt', () => {
     );
 
     expect(prompt).toContain('需要确认工具“运行命令”');
-    // Shell tools show the command itself, not a JSON envelope.
     expect(prompt).toContain('操作：\n```\npnpm test\n```');
     expect(prompt).toContain('回复“允许”执行一次');
     expect(prompt).not.toContain('自动审批没完成');

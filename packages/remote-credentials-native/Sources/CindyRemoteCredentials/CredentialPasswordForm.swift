@@ -22,7 +22,6 @@ struct CredentialLabels {
   subscript(_ key: String) -> String { values[key] ?? key }
 }
 
-/// Password entry never creates an RN/Expo field or a JavaScript string.
 @MainActor
 final class CredentialPasswordForm: UIViewController, UIAdaptivePresentationControllerDelegate, UITextFieldDelegate {
   private let labels: CredentialLabels
@@ -79,7 +78,6 @@ final class CredentialPasswordForm: UIViewController, UIAdaptivePresentationCont
     row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     if !saveRequired { stack.addArrangedSubview(row) }
     let context = LAContext()
-    // Discover the hardware type without requesting authentication or changing preferences.
     _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
     let explanationKey: String
     switch context.biometryType {

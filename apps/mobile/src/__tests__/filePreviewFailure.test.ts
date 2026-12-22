@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { attachmentFailureKey } from '@/session/attachmentFailure';
 import { i18n } from '@/i18n';
 import {
   filePreviewFailureKind,
@@ -10,14 +11,11 @@ beforeAll(async () => {
 });
 
 describe('filePreviewFailure', () => {
-  // Regression (#5426): the preview page rendered the raw host error string, so a
-  // missing source file surfaced as "[MEDIA_FETCH_FAILED] [MEDIA_SOURCE_MISSING] …"
-  // instead of the same friendly copy the conversation body already used (#5327).
-  it('replaces the raw source-missing code with the shared friendly copy', () => {
+  it('describes a missing file without assuming it is an image', () => {
     const error = new Error('[MEDIA_FETCH_FAILED] [MEDIA_SOURCE_MISSING] Media source is missing on this Host');
     expect(filePreviewFailureKind(error)).toBe('sourceMissing');
     const text = filePreviewFailureText(error);
-    expect(text).toBe(i18n.t('message.lightbox.sourceMissing'));
+    expect(text).toBe(i18n.t('files.presentation.preview.failure.notFound'));
     expect(text).not.toContain('MEDIA_SOURCE_MISSING');
     expect(text).not.toContain('MEDIA_FETCH_FAILED');
   });
@@ -43,4 +41,15 @@ describe('filePreviewFailure', () => {
     expect(filePreviewFailureKind('下载失败')).toBe('plain');
     expect(filePreviewFailureText('下载失败')).toBe('下载失败');
   });
+});
+
+it.each([
+  ['MEDIA_SOURCE_MISSING', 'files.presentation.preview.failure.notFound'],
+  ['ENOENT', 'files.presentation.preview.failure.notFound'],
+  ['DEVICE_OFFLINE', 'message.lightbox.deviceOffline'],
+  ['PERMISSION_DENIED', 'files.presentation.preview.failure.forbidden'],
+  ['OTHER', 'deviceLink.remoteError.mediaFetchFailed'],
+])('shows a localized attachment failure without raw diagnostics for %s', (code, key) => {
+  expect(attachmentFailureKey(Object.assign(new Error('internal path'), { code }))).toBe(key);
+  expect(i18n.exists(key)).toBe(true);
 });

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { Tooltip } from '@/components/ui/tooltip';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
@@ -27,15 +28,11 @@ vi.mock('../messageLinkActions', async (original) => ({
 vi.mock('@/features/right-sidebar/lib/openInSidebarFileBrowser', () => ({ openDirInSidebarFileBrowser: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
-// #11145: real MarkdownRenderer entry, unlike the pure stat-cache tests, must
-// turn an inline ~/ reference into an actionable file on its owning device.
-// Minimal failing input: `~/Documents/report.html` in /remote/project.
-// Unit/DOM tier: synthetic IPC only; this fixture also exercises mounted
-// recovery and changing file origins, which static renderer guards cannot.
 const href = '~/Documents/report.html';
-const resolved = '/Users/remote/Documents/report.html'; // Remote POSIX wire path, not host OS.
+const resolved = '/Users/remote/Documents/report.html';
 const invoke = vi.fn();
 const chatStat = vi.fn();
+const chatResolveHome = vi.fn();
 const localResolve = vi.fn();
 const events = new Map<string, Set<(value: any) => void>>();
 const eventNames = ['onPresenceChanged', 'onStatusChanged', 'onPeerLinkReopened', 'onResponsivenessChanged'];
@@ -58,6 +55,7 @@ beforeEach(() => {
   localResolve.mockReset().mockResolvedValue({});
   invoke.mockReset().mockResolvedValue({ status: 'unique', candidates: [resolved], kind: 'file' });
   chatStat.mockReset().mockImplementation(async ({ absPath }) => ({ verdict: absPath === resolved ? 'file' : 'nonfile' }));
+  chatResolveHome.mockReset().mockResolvedValue({ status: 'unique', candidates: ['/home/ssh/Documents/report.html'], kind: 'file' });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     deviceLink: { invoke, ...Object.fromEntries(eventNames.map(name => [name, (listener: (value: any) => void) => {
       const listeners = events.get(name) ?? new Set();
@@ -65,7 +63,7 @@ beforeEach(() => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     }])) },
-    fileBrowser: { chatStat }, resolvePath: localResolve, resolvePathBatch: localResolve,
+    fileBrowser: { chatStat, chatResolveHome }, resolvePath: localResolve, resolvePathBatch: localResolve,
   } });
 });
 afterEach(() => {
@@ -77,9 +75,6 @@ afterEach(() => {
 
 describe('remote home references', () => {
   it.each(['mount', 'recovery'])('drains many distinct references without starving the device on %s', async boundary => {
-    // PR #11154 P2: 141 distinct paths exceed the real shared scheduler's
-    // 12 active + 128 queued budget. DOM/unit: use that production scheduler,
-    // hold the service reply, then verify every chip and an unrelated action.
     const scheduler = new InvokeScheduler();
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -117,8 +112,6 @@ describe('remote home references', () => {
   });
 
   it.each(['hidden', 'unmounted', 'owner-changed'])('drops unsent lookups when %s', async boundary => {
-    // Queuing must not move work past its view/account lifetime. Five mounted
-    // references leave unsent work behind two held requests; no wall-clock wait.
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     invoke.mockImplementation(async () => { await gate; return { status: 'none', candidates: [] }; });
@@ -133,10 +126,6 @@ describe('remote home references', () => {
   });
 
   it('keeps newly mounted duplicates recoverable when older lookups fill the cache', async () => {
-    // Smallest pressure case: the 500-entry cap is occupied by pending lookups,
-    // then a new mounted reference must remain registered for recovery.
-    // Another device fills this owner-wide cache without occupying the new
-    // reference's own bounded dispatch slots.
     let finishOlder!: (value: unknown) => void;
     const older = new Promise(resolve => { finishOlder = resolve; });
     invoke.mockImplementation((_device, _channel, [args]) => args.href === href
@@ -212,9 +201,6 @@ describe('remote home references', () => {
   });
 
   it('recovers only the responsive device without a presence, link or focus change', async () => {
-    // PR #11154: a circuit-open lookup fails while presence and relay stay online.
-    // This production-renderer regression supplies only the recovery event;
-    // existing reconnect cases cannot detect this missing event subscription.
     invoke.mockRejectedValue(new Error('DEVICE_UNRESPONSIVE'));
     const a = render(reply('`' + href + '` and `' + href + '`'));
     const b = render(reply(undefined, 'remote-b'));
@@ -284,9 +270,6 @@ describe('remote home references', () => {
     expect(localResolve).not.toHaveBeenCalled();
   });
 
-  // DESIGN §14.5: the resolved-chip tests miss links that only resolve after a click.
-  // DOM/unit: the real MarkdownRenderer keeps Cmd-click's browser destination
-  // when [demo.html](documents/demo.html) first becomes available during lookup.
   it('keeps Cmd-click on a local HTML link when its file is found on click', async () => {
     const view = render(reply('[demo.html](documents/demo.html)', 'unused', '/repo', { kind: 'local' }));
     await act(async () => {});
@@ -301,15 +284,12 @@ describe('remote home references', () => {
   });
 
   it.each(['~/.config', '~/report.html'])('preserves resolved directory kind outside the workdir for %s', async directoryHref => {
-    // PR #11154: the owner knows this is a directory, but chatStat cannot inspect
-    // paths outside the workdir. Existing file-only fixtures lose this boundary.
-    // Unit/DOM: actual renderer click must explain the boundary, not fetch a file.
     invoke.mockResolvedValue({ status: 'unique', candidates: ['/Users/remote/' + directoryHref.slice(2)], kind: 'directory' });
     chatStat.mockResolvedValue({ verdict: 'unknown' });
     const view = render(reply('`' + directoryHref + '`'));
     await act(async () => {});
     await act(async () => fireEvent.click(view.container.querySelector('code[role="button"]')!));
-    expect(toast.error).toHaveBeenCalledWith(i18n.t('chat.remoteFile.outsideWorkdir'));
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('chat.remoteFile.dirOutsideWorkdir'));
     expect(openHtmlFileByPreference).not.toHaveBeenCalled();
     expect(openDirInSidebarFileBrowser).not.toHaveBeenCalled();
     expect(localResolve).not.toHaveBeenCalled();
@@ -352,7 +332,6 @@ describe('remote home references', () => {
   });
 
   it.each(['file', undefined] as const)('keeps a failed stat bounded after resolving home with kind %s', async kind => {
-    // Older resolver replies omit the optional kind; retain their file fallback.
     invoke.mockResolvedValue({ status: 'unique', candidates: [resolved], kind });
     chatStat.mockRejectedValue(new Error('disconnected after home lookup'));
     const view = render(reply());
@@ -378,6 +357,26 @@ describe('remote home references', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('leaves a shared-task guest\'s home references plain without asking the host, SSH or this computer', async () => {
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    const view = render(reply(undefined, peer));
+    await act(async () => {});
+    await act(async () => {
+      emit('onResponsivenessChanged', { deviceId: peer, unresponsive: false, recovered: true });
+      emit('onPeerLinkReopened', { deviceId: peer });
+      emit('onPresenceChanged', { deviceId: peer, online: true });
+      emit('onStatusChanged', { status: 'online' });
+      fireEvent.focus(window);
+    });
+    fireEvent.click(view.container.querySelector('code')!);
+    await act(async () => {});
+    expect(view.container.querySelector('code[role="button"]')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(chatResolveHome).not.toHaveBeenCalled();
+    expect(localResolve).not.toHaveBeenCalled();
+    expect(openHtmlFileByPreference).not.toHaveBeenCalled();
+  });
+
   it('keeps local home resolution on the local batch service', async () => {
     localResolve.mockResolvedValue({ [href]: { status: 'unique', candidates: ['/local/Documents/report.html'], kind: 'file' } });
     const view = render(reply(undefined, '', '/local/project', { kind: 'local' }));
@@ -386,5 +385,25 @@ describe('remote home references', () => {
     expect(localResolve).toHaveBeenCalledWith({ hrefs: [href], workingDir: '/local/project' });
     expect(invoke).not.toHaveBeenCalled();
     expect(chatStat).not.toHaveBeenCalled();
+  });
+
+  it('resolves ~/ references on SSH hosts through fileBrowser.chatResolveHome without touching local or deviceLink', async () => {
+    const sshResolved = '/home/ssh/Documents/report.html';
+    chatStat.mockResolvedValue({ verdict: 'file' });
+    const sshOrigin = { kind: 'ssh', remoteHostId: 'ssh-host-1' } as const;
+    const view = render(reply('`' + href + '` and [Open SSH](' + href + ')', '', '/srv/work', sshOrigin));
+    await act(async () => {});
+    expect(view.container.querySelector('code[role="button"]')).not.toBeNull();
+    expect(chatResolveHome).toHaveBeenCalledWith({ origin: sshOrigin, href });
+    expect(chatStat).toHaveBeenCalledWith({ origin: sshOrigin, workdir: '/srv/work', absPath: sshResolved });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(localResolve).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(view.getByRole('link', { name: 'Open SSH' })));
+    expect(openHtmlFileByPreference).toHaveBeenCalledWith(
+      'session',
+      sshResolved,
+      expect.any(Function),
+      expect.objectContaining({ origin: sshOrigin }),
+    );
   });
 });

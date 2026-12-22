@@ -66,6 +66,25 @@ function createFixture() {
   };
 }
 
+test('reads frozen objects by byte count including repeated blobs, UTF-8 names, CRLF and empty content', () => {
+  const fixture = createFixture();
+  try {
+    const dir = path.join(fixture.repo, 'apps', 'desktop', 'drizzle');
+    const files = ['0001_三.sql', '0002_space name.sql', '0003_empty.sql', '0004_tail.sql'];
+    const contents = ["SELECT '甲';\r\n", "SELECT '甲';\r\n", '', 'SELECT 2;'];
+    files.forEach((name, i) => fs.writeFileSync(path.join(dir, name), contents[i]));
+    git(fixture.repo, 'add', '.');
+    git(fixture.repo, 'commit', '-m', 'more migrations');
+    fs.writeFileSync(path.join(dir, files[0]), "SELECT '甲';\n");
+    fs.writeFileSync(path.join(dir, files[3]), 'SELECT 3;');
+    const result = findFrozenMigrationChanges(fixture.repo, 'HEAD');
+    assert.equal(result.migrationCount, 5);
+    assert.deepEqual(result.violations, [{ path: 'apps/desktop/drizzle/0004_tail.sql', kind: 'modified' }]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('fixed baseline allows new migrations while migrated SQL stays unchanged', () => {
   const fixture = createFixture();
   try {
@@ -256,6 +275,72 @@ test('fixed runtime baseline permits restoring a script after main recorded a ba
     });
     assert.deepEqual(result.fixedCheck.violations, []);
     assert.deepEqual(result.mainCheck?.violations, []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('batched freeze validation handles large multi-file sets and reports exact violations', () => {
+  const fixture = createFixture();
+  try {
+    const drizzleDir = path.join(fixture.repo, 'apps', 'desktop', 'drizzle');
+    const scriptsDir = path.join(drizzleDir, 'scripts');
+    const total = 40;
+    for (let i = 1; i <= total; i += 1) {
+      const seq = String(i).padStart(4, '0');
+      const sqlPayload = `-- 迁移 ${seq} 中文说明\nCREATE TABLE t_${seq} (id TEXT PRIMARY KEY, body TEXT DEFAULT '${'甲'.repeat(120)}');\n`;
+      fs.writeFileSync(path.join(drizzleDir, `${seq}_batch.sql`), sqlPayload);
+      if (i % 2 === 0) {
+        fs.writeFileSync(
+          path.join(scriptsDir, `${seq}_batch.ts`),
+          `function run() { return "${'乙'.repeat(80)}_${seq}"; }\nmodule.exports = { run };\n`,
+        );
+      }
+    }
+    git(fixture.repo, 'add', '.');
+    git(fixture.repo, 'commit', '-m', 'add large migration batch');
+    const batchAnchor = git(fixture.repo, 'rev-parse', 'HEAD');
+
+    const clean = findFrozenMigrationChanges(fixture.repo, batchAnchor);
+    assert.equal(clean.migrationCount, total + 1);
+    assert.equal(clean.runtimeScriptCount, total / 2 + 1);
+    assert.deepEqual(clean.violations, []);
+
+    fs.rmSync(path.join(drizzleDir, '0005_batch.sql'));
+    fs.writeFileSync(path.join(drizzleDir, '0012_batch.sql'), 'SELECT 12;\n');
+    fs.writeFileSync(
+      path.join(scriptsDir, '0013_batch.ts'),
+      'function run() {}\nmodule.exports = { run };\n',
+    );
+    fs.writeFileSync(
+      path.join(scriptsDir, '0020_batch.ts'),
+      'function run() { return "changed"; }\nmodule.exports = { run };\n',
+    );
+
+    assert.deepEqual(findFrozenMigrationChanges(fixture.repo, batchAnchor).violations, [
+      { path: 'apps/desktop/drizzle/0005_batch.sql', kind: 'deleted' },
+      { path: 'apps/desktop/drizzle/0012_batch.sql', kind: 'modified' },
+      { path: 'apps/desktop/drizzle/scripts/0013_batch.ts', kind: 'added-runtime-script' },
+      { path: 'apps/desktop/drizzle/scripts/0020_batch.ts', kind: 'modified' },
+    ]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('findFrozenMigrationChanges wraps missing baseline commit errors consistently', () => {
+  const fixture = createFixture();
+  try {
+    const baselinePath = path.join(fixture.repo, 'apps', 'desktop', 'drizzle', 'migration-baseline.json');
+    fs.rmSync(baselinePath);
+    git(fixture.repo, 'add', '-u');
+    git(fixture.repo, 'commit', '-m', 'remove baseline');
+    const missingBaselineAnchor = git(fixture.repo, 'rev-parse', 'HEAD');
+
+    assert.throws(
+      () => findFrozenMigrationChanges(fixture.repo, missingBaselineAnchor),
+      /无法核对 .* 的 runtime baseline/,
+    );
   } finally {
     fixture.cleanup();
   }

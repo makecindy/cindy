@@ -1,7 +1,3 @@
-/**
- * VendorReadinessBadge — M33: vendor 就绪状态 emoji badge（F7-mini）
- */
-
 import type { Readiness } from '@/hooks/useVendorReadiness';
 import { useTranslation } from 'react-i18next';
 

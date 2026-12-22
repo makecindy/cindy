@@ -1,10 +1,3 @@
-/**
- * Shared capped-diff thresholds and pure summary helpers.
- *
- * Main owns git IO, but renderer also needs the exact capped decision when it
- * narrows an already-capped worktree diff to a last-turn subset.
- */
-
 import type {
   ReviewCappedDiffData,
   ReviewCappedDiffReason,
@@ -20,8 +13,6 @@ export const SINGLE_FILE_CHANGED_LINES_THRESHOLD = 15000;
 export const SINGLE_FILE_CHANGED_BYTES_THRESHOLD = 3 * 1024 * 1024;
 export const SINGLE_FILE_MAX_LINE_BYTES_THRESHOLD = 1024 * 1024;
 
-// Safety valve only. Normal large diffs should enter capped mode instead of
-// surfacing a hard-reject empty state.
 export const CAPPED_DIFF_HARD_FILE_COUNT_GUARD = 5000;
 
 export function summarizeDiffEntries(entries: readonly ReviewDiffSummaryEntry[]): ReviewCappedDiffStats {

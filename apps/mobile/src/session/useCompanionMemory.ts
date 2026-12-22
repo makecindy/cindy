@@ -6,7 +6,6 @@ import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
 import { loadCompanionProfile, type CompanionProfileData, type ProfilePanel } from './companionProfileData';
 
-/** Mirrors the host store limits; the host service validates again before writing. */
 export const COMPANION_MEMORY_TITLE_MAX = 100;
 export const COMPANION_MEMORY_BODY_MAX_BYTES = 8192;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -30,13 +29,11 @@ const utf8Bytes = (value: string) => {
   return bytes;
 };
 export const memoryBodyTooLong = (body: string) => utf8Bytes(body.trim()) > COMPANION_MEMORY_BODY_MAX_BYTES;
-/** Same normalization the host applies on save, so whitespace alone never counts as an edit. */
 const normalized = ({ title, body }: Content): Content => ({ title: title.replace(/\s+/g, ' ').trim(), body: body.trim() });
 const sameContent = (left: Content, right: Content) => {
   const a = normalized(left); const b = normalized(right);
   return a.title === b.title && a.body === b.body;
 };
-/** Provider failures arrive as INTERNAL; only a stable NOT_FOUND says the memory is gone. */
 const isNotFound = (error: unknown) => /(^|\[|\s)NOT_FOUND(\]|\s|:|$)/.test(error instanceof Error ? error.message : String(error));
 
 function toDetail(data: CompanionProfileData, locale: string): CompanionMemoryDetail {
@@ -59,7 +56,6 @@ export function companionMemoryGroups(data: CompanionProfileData | null, locale:
   }));
 }
 
-/** "Today" or a short date, optionally with the time, in the UI language. */
 export function companionMemoryDate(timestamp: number | undefined, locale: string, today: string, withTime = false): string {
   if (timestamp === undefined) return '';
   const date = new Date(timestamp);
@@ -72,7 +68,6 @@ export function companionMemoryDate(timestamp: number | undefined, locale: strin
     return withTime ? date.toLocaleString() : date.toLocaleDateString();
   }
 }
-/** Host-owned form field copy for the editor, keyed by field id. */
 export function companionMemoryFieldLabel(detail: CompanionMemoryDetail | null, id: 'title' | 'body', locale: string): string {
   const field = detail?.form?.action?.fields?.find(item => item.id === id);
   return field ? resolveRemoteText(field.label, locale) : '';
@@ -85,20 +80,12 @@ export interface CompanionMemoryOptions {
   deviceName: string;
   collectionId: string;
   resourceKind: string;
-  /** Host-provided saved-memories page; absent on hosts that predate it. */
   listResourceId?: string;
   online: boolean;
-  /** The page is shown; leaving it resets to the list. */
   active: boolean;
-  /** Account / device / teammate / visibility identity. Late results from another binding are dropped. */
   binding: string;
 }
 
-/**
- * Saved-memories page state shared by the SwiftUI and React Native views: list (grouped,
- * host search) → detail → edit. Every write first re-reads the entry: a changed revision
- * means the teammate wrote meanwhile, so nothing is overwritten and the user chooses.
- */
 export function useCompanionMemory(o: CompanionMemoryOptions) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -122,9 +109,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
   const viewRef = useRef<CompanionMemoryView>('list');
   const draftRef = useRef<Content>(draft);
   const saveStateRef = useRef<CompanionMemorySaveState>('idle');
-  /** Host version the draft is based on; every write is checked against it. */
   const base = useRef<CompanionMemoryDetail | null>(null);
-  /** Content accepted by the host whose post-save read did not arrive yet. */
   const accepted = useRef<Content | null>(null);
   const queryRef = useRef('');
   const listStale = useRef(false);
@@ -153,7 +138,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     finally { if (current()) setListLoading(false); }
   }, [o.listResourceId, o.online, o.openLink, o.deviceId, o.invoke, o.collectionId, o.resourceKind, locale]);
 
-  // A new account, teammate or sheet opening, or leaving the page starts from a fresh list.
   useEffect(() => {
     generation.current++; inFlight.current = false; base.current = null; accepted.current = null; queryRef.current = '';
     if (searchTimer.current) clearTimeout(searchTimer.current);
@@ -162,7 +146,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     if (o.active && o.online) void loadList('');
     return () => { generation.current++; if (searchTimer.current) clearTimeout(searchTimer.current); };
   }, [o.binding, o.active, o.listResourceId]);
-  // Reconnecting shows what the list page could not read while offline; drafts are untouched.
   useEffect(() => { if (o.active && o.online && viewRef.current === 'list') void loadList(queryRef.current); }, [o.online]);
 
   const setQuery = (value: string) => {
@@ -220,7 +203,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     const submitted = normalized(draftRef.current);
     let expected = current.revision;
     try {
-      // Renew the one-use host action only against the version this draft started from.
       const fresh = await readDetail(current.resourceId);
       if (stale()) return false;
       if (fresh.revision !== current.revision && !(accepted.current && sameContent(fresh, accepted.current))) { conflict(fresh); return false; }
@@ -237,8 +219,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
         const toast = response.effects.find(effect => effect.kind === 'toast');
         if (toast?.kind === 'toast') setReceipt(toast.message);
         accepted.current = submitted; listStale.current = true;
-        // The receipt is authoritative; a failed follow-up read only delays the new base version.
-        try { const next = await readDetail(current.resourceId); if (!stale()) adopt(next); } catch { /* keep `accepted` */ }
+        try { const next = await readDetail(current.resourceId); if (!stale()) adopt(next); } catch { }
         if (stale()) return false;
       }
       setSaveState('saved');
@@ -246,7 +227,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     } catch (error) {
       if (stale()) return false;
       if (isNotFound(error)) { markMissing(); return false; }
-      // An ambiguous failure (e.g. lost acknowledgement) is reconciled by reading, never by replaying.
       try {
         const next = await readDetail(current.resourceId);
         if (stale()) return false;
@@ -270,7 +250,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
   };
   const keepMine = async () => {
     if (!latest || inFlight.current) return;
-    // The user has seen the newer version and still chooses theirs: save against that version.
     adopt(latest); setLatest(null); setSaveState('idle');
     await save();
   };
@@ -280,7 +259,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
       { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: () => resolve(true) },
     ], { cancelable: true, onDismiss: () => resolve(false) });
   });
-  /** Before leaving the editor: save when possible, otherwise the user decides to discard or stay. */
   const settle = async (): Promise<boolean> => {
     if (viewRef.current !== 'edit') return !inFlight.current;
     if (await save()) return true;
@@ -338,7 +316,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
       { text: label(confirmation?.confirmLabel ?? action.label), style: 'destructive', onPress: () => { void performRemove(current); } },
     ]);
   };
-  /** Sheet back: step out of edit, then detail; `false` means the list should leave the page. */
   const back = async (): Promise<boolean> => {
     if (inFlight.current) return true;
     if (viewRef.current === 'edit') {

@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["builtin-api-key-has", "builtin-api-key-remove", "builtin-api-key-store"]
+}

@@ -12,7 +12,6 @@ export interface PrivateChatContext {
   owner: CurrentDbClientSnapshot;
 }
 
-/** The database row selected by the host owns the attachment list. Never follow paths in prose. */
 export function privateMessageParts(raw: string, role: string) {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { value = raw; }
@@ -35,7 +34,6 @@ export function privateMessageParts(raw: string, role: string) {
   return { text: text.trim() || null, attachments: names, imageUrls: [...new Set(urls)] };
 }
 
-/** Context images use the platform's regular image normalization, only for the wire message. */
 export async function prependPrivateChatContext(message: HandoffWireMessage, context: PrivateChatContext,
   targetSessionId: string, prepare: PrepareMessage): Promise<HandoffWireMessage> {
   const current = typeof message === 'string' ? message : message.content;

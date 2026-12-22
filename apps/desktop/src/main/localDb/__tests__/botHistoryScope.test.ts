@@ -38,8 +38,6 @@ describe('resolveBotHistorySessionIds', () => {
 
 describe('listBotRecallSessionIds', () => {
   it('keeps every chat session ahead of background tasks within the bound, newest first', async () => {
-    // 恢复前的旧对话(更早)+ 当前对话,再加一堆比它们都新的后台任务;群专线、受派任务
-    // (含完成后转成 history 的,无论 bot_delegations 行还在不在)都不是私聊,哪怕更新也不进清单。
     h.sqlite!.exec(`
       INSERT INTO bot_session_links (session_id, bot_id, created_at, role, route_key) VALUES
         ('bot-main-old', 'bot-1', 0, 'history', NULL),
@@ -56,7 +54,6 @@ describe('listBotRecallSessionIds', () => {
       sessionIds: ['bot-main', 'bot-main-old', 'task-5', 'task-4'],
       chatsTruncated: false,
     });
-    // 名额够时全部带上;非伙伴 / 未知调用方 / 零名额都为空。
     expect(await listBotRecallSessionIds('bot-main', 50)).toEqual({
       sessionIds: ['bot-main', 'bot-main-old', 'task-5', 'task-4', 'task-3', 'task-2', 'task-1', 'task-0', 'child-1'],
       chatsTruncated: false,
@@ -64,7 +61,6 @@ describe('listBotRecallSessionIds', () => {
     expect(await listBotRecallSessionIds('owner-task', 4)).toEqual({ sessionIds: [], chatsTruncated: false });
     expect(await listBotRecallSessionIds('missing', 4)).toEqual({ sessionIds: [], chatsTruncated: false });
     expect(await listBotRecallSessionIds('bot-main', 0)).toEqual({ sessionIds: [], chatsTruncated: false });
-    // 私聊比名额多:只放最新的,并如实标记没放全(后台任务一个都不占名额)。
     expect(await listBotRecallSessionIds('bot-main', 1)).toEqual({ sessionIds: ['bot-main'], chatsTruncated: true });
   });
 });

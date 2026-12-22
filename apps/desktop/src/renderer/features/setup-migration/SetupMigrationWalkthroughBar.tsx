@@ -1,9 +1,3 @@
-/**
- * "Go through the list" bar (docs/product-rules/new-device-setup-migration.md): after a setup,
- * the one-time checklist (sign-ins, keys, permissions) is walked item by item. Each step opens the
- * item's own Settings page; an item this computer can recognize as finished moves on by itself,
- * the others are confirmed with "Done, next". Nothing here signs in or stores anything.
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ListChecks, X } from 'lucide-react';
@@ -25,7 +19,6 @@ const REFRESH_MS = 4000;
 const AUTO_NEXT_MS = 1200;
 const FINISHED_CLOSE_MS = 4000;
 
-/** Next item to open after moving past the current one, or null when the list is finished. */
 export function nextWalkthroughItem(
   items: readonly SetupMigrationChecklistItem[],
 ): SetupMigrationChecklistItem | null {
@@ -93,7 +86,6 @@ export function SetupMigrationWalkthroughBar() {
     if (next) openChecklistRoute(next);
   };
 
-  // Finished here (a key saved, an account connected): move on by itself.
   useEffect(() => {
     if (!current?.done) return;
     const timer = window.setTimeout(goNext, AUTO_NEXT_MS);

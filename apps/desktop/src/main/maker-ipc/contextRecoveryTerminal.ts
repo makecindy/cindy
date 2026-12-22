@@ -6,7 +6,6 @@ import type * as persist from '../messagePersistBroadcaster.desktop.js';
 import type * as rollover from './contextOverflowRollover.js';
 import type { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 
-/** Recovery owns only the claimed terminal; platform IO stays in the launcher. */
 export interface ContextRecoveryTerminalPorts {
   getRollover(): FinishSessionTerminalEventDeps['contextOverflowRolloverHolder'];
   getSuppressedBroadcasts(): FinishSessionTerminalEventDeps['overflowSuppressedBroadcasts'];
@@ -31,7 +30,6 @@ type Input = Pick<PreparedSessionEvent, 'event' | 'attributedEvent' | 'broadcast
   persistId: SessionDeliveryResult['persistId'];
 };
 
-/** Must run synchronously before any terminal observer can release its owner. */
 export function claimContextRecoveryTerminal(ports: ContextRecoveryTerminalPorts, input: Input): rollover.OverflowClaimResult {
   const { session, event, attributedEvent, isPlannedUpgradeClose, isRemoteAuthRetry,
     isGatewayProxyTokenRecovery, autoResumeSuppressesPersist } = input;
@@ -70,14 +68,11 @@ export function deferContextRecoveryTerminal(ports: ContextRecoveryTerminalPorts
   return recoveryOwnsUnsuccessfulBoundary;
 }
 
-/** Starts settlement without awaiting it; the event pipeline stays synchronous. */
 export function settleContextRecoveryTerminal(ports: ContextRecoveryTerminalPorts, input: Input,
   overflowClaim: rollover.OverflowClaimResult, notifyUnsuccessfulProductTurn: () => void): boolean {
   const { session, event, attributedEvent, broadcastEvent, eventAgentMeta, persistId } = input;
     if (overflowClaim === 'claimed') {
       const overflowErrorData = attributedEvent.data;
-      // Duplicate terminals can replace the session-indexed stash while this
-      // promise is pending. Keep this claim's own broadcast for failure.
       const claimedBroadcast = ports.getSuppressedBroadcasts().get(session.id);
       const ownedBroadcast = claimedBroadcast?.event === broadcastEvent ? claimedBroadcast : undefined;
       let overflowFailureSurfaced = false;
@@ -130,7 +125,6 @@ export function settleContextRecoveryTerminal(ports: ContextRecoveryTerminalPort
           surfaceOverflowFailure();
         });
     } else if (overflowClaim === 'in-flight') {
-      // 同一 turn 的重复终态 error：继续压住，避免污染历史。
       if (ports.getSuppressedBroadcasts().get(session.id)?.event === broadcastEvent) {
         ports.getSuppressedBroadcasts().delete(session.id);
       }

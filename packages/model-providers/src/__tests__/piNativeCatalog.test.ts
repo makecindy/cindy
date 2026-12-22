@@ -14,7 +14,6 @@ it.each([
   const base = { provider: fixture.provider, api: fixture.api, baseUrl: 'https://source.example/v1' };
   const converted = toCindyCatalog({ [fixture.provider]: [
     { ...base, id: fixture.previous, contextWindow: 345000 },
-    // A parallel route cannot supply this connection's fallback window.
     { ...base, id: fixture.previous.replace(/6|4\.8/, fixture.provider === 'xai' ? '4.8.1' : '6.9'),
       baseUrl: 'https://other.example/v1', contextWindow: 9000 },
     { ...base, id: fixture.future },

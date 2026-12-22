@@ -1,4 +1,3 @@
-/** Integration-only plugin for chat file handoff: references on open, bytes only on click. */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -16,7 +15,6 @@ export async function handoffFixture() {
     version: '1.0.0', kind: 'chip', entry: 'main.js', network: { hosts: [new URL(HANDOFF_UPLOAD_URL).hostname] }, tools,
     mcpApps: { ui: { resources: [{ uri: 'ui://import', file: 'ui/import.html' }],
       tools: { open_import: { resourceUri: 'ui://import' }, confirm_import: { visibility: ['app'] } } } } };
-  // The page parses the signed read URL locally and uploads only after the click.
   const main = `cindy.onHostMessage(async message=>{if(message.type!=='tool-call')return;
     if(message.tool==='open_import'){cindy.send({type:'tool-result',callId:message.callId,ok:true,result:{content:[{type:'text',text:'Import page ready'}]}});return;}
     const reply=await cindy.fetch({url:${JSON.stringify(HANDOFF_UPLOAD_URL)},method:'POST',upload:{handoff:[message.args.file]}});

@@ -84,9 +84,6 @@ describe('buildSnapshotFilePlan', () => {
     ]);
   });
 
-  // #6901: the file-count gate must run before per-path IO, and the directory
-  // cache must not hide a nested .git created between two captures. Real fs
-  // fixtures belong in the integration tier; existing tests only scan once.
   it('rejects an oversized status plan before inspecting its paths', async () => {
     const lstat = vi.spyOn(fs, 'lstat');
     await expect(buildSnapshotFilePlanFromEntries(repoPath, [
@@ -294,8 +291,6 @@ describe('buildSnapshotFilePlan', () => {
     );
   });
 
-  // #7259, git-integration tier: cancel while native filesystem metadata is
-  // pending. Existing scans only covered completed lstat calls.
   it('stops a stalled file scan and ignores the late filesystem result', async () => {
     await writeRepoFile(repoPath, 'slow.txt', 'slow');
     const budget = new OperationBudget(10_000);
@@ -326,10 +321,6 @@ describe('buildSnapshotFilePlan', () => {
     }
   });
 
-  // #7259: prove the exclusion changes real Git enumeration, including gitfile layouts.
-  // Creation's mocked Git tests cannot verify root anchoring or tracked-file preservation.
-  // Minimal input: managed noise, a tracked file and a nested same-name directory.
-  // Windows 2026-10-26: this file alone took 4.07s wall clock (Vitest 2.33s).
   it('excludes managed untracked files through a gitfile without hiding tracked or ordinary project files', async () => {
     const gitDir = path.join(testRoot, 'separate git');
     await git(repoPath, ['init', '--separate-git-dir', gitDir]);
@@ -344,7 +335,6 @@ describe('buildSnapshotFilePlan', () => {
     await writeRepoFile(repoPath, 'ordinary/user.txt', 'keep');
     await writeRepoFile(repoPath, 'cache/cache.txt', 'noise');
 
-    // Non-managed paths must not cause any local rule changes.
     await ensureManagedWorktreeExcluded(repoPath, path.join(repoPath, 'ordinary', 'example'));
     expect(await fs.readFile(exclude, 'utf8')).toBe('# local rule\ncache/\n');
     await Promise.all([
@@ -360,9 +350,6 @@ describe('buildSnapshotFilePlan', () => {
     await expect(fs.access(path.join(repoPath, '.gitignore'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  // #7259 / #6901: sibling files used to repeat ancestor .git I/O. Existing
-  // nested-repo tests do not cover scan-local reuse or invalidation between scans.
-  // Two sibling files and a later .git marker are the minimal input (git-integration tier).
   it.each(['directory', 'file'])('reuses ancestor checks only within one scan, then detects a new .git %s', async (kind) => {
     await writeRepoFile(repoPath, 'src/deep/a.ts', 'a');
     await writeRepoFile(repoPath, 'src/deep/b.ts', 'b');

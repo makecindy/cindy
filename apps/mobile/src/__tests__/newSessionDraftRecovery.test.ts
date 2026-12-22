@@ -2,10 +2,15 @@ import { restoreNewSessionDraft } from '@/session/newSessionForm';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { newSessionAttachment } from './fixtures/newSession';
 import { expect, it, vi } from 'vitest';
-import { DEFAULT_NEW_SESSION_DRAFT } from '../session/newSession';
+import {
+  applyPluginEnginePick,
+  buildRemoteCreateSessionOptions,
+  DEFAULT_NEW_SESSION_DRAFT,
+  isNewSessionDraftMissingPayloadOnly,
+  validateNewSessionDraft,
+} from '../session/newSession';
+import { needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
 
-// Unit: restore the production form boundary; recovered text, Plan and remote Agent
-// must be available before the next composer event (mobile-development: creation recovery).
 function fixture() {
   const state = { draft: { ...DEFAULT_NEW_SESSION_DRAFT }, selection: { start: 0, end: 0 }, plan: false, files: [] as RemoteSerializedAttachment[] };
   const bindings = {
@@ -19,6 +24,10 @@ function fixture() {
     setPlanModeDraftOn: (value: boolean) => { state.plan = value; },
     setDraft: vi.fn((value: typeof state.draft) => { state.draft = value; }),
     setRemoteAgentChoice: vi.fn(),
+    setPluginEngineChoice: vi.fn(),
+    setModelGroupChoice: vi.fn(),
+    setAttachedSourceRouteChoice: vi.fn(),
+    setPinnedSourceDeviceId: vi.fn(),
   };
   const apply = (...args: Parameters<typeof restoreNewSessionDraft> extends [unknown, ...infer Rest] ? Rest : never) =>
     restoreNewSessionDraft(bindings, ...args);
@@ -30,7 +39,6 @@ it.each([true, false])('restores Plan=%s and makes recovered text immediately av
   const draft = { ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'Recovered message', model: 'saved-model', permissionMode: 'ask' };
   const files = [newSessionAttachment({ id: 'saved-file' })];
   f.apply(draft, files, { enabled, restorePermissionMode: 'ask' });
-  // Slash/mention/voice actions read these refs before another text-change event.
   const caret = f.firstMessageSelectionRef.current.end;
   const edited = f.firstMessageRef.current.slice(0, caret) + ' appended' + f.firstMessageRef.current.slice(caret);
   expect(edited).toBe('Recovered message appended');
@@ -41,21 +49,116 @@ it.each([true, false])('restores Plan=%s and makes recovered text immediately av
   expect(f.attachmentsRef.current).toBe(files);
   expect(f.state.files).toBe(files);
   expect(f.userTouchedWorkspaceRef.current && f.userTouchedRuntimeRef.current && f.appliedPermissionMemoryRef.current).toBe(true);
-  // A previously captured runtime preference continuation is now stale.
   expect(f.runtimeActionSeqRef.current).not.toBe(10);
 });
 
 it('splits a saved remote Agent back into the remote choice and leaves the draft local', () => {
   const f = fixture();
   const saved = { ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'hi', agentKind: 'codex' as const, model: 'gpt-5.5',
-    providerId: 'openai', effort: 'high', fastMode: true, agentDeviceId: 'share:s1' };
+    providerId: 'openai', effort: 'high', fastMode: true, agentDeviceId: 'share:s1', pluginEngine: null };
   f.apply(saved, [], undefined, 'controlled-a');
   expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.setPluginEngineChoice).toHaveBeenCalledWith(null);
   expect(f.setRemoteAgentChoice).toHaveBeenCalledWith({
     controlledDeviceId: 'controlled-a',
     pick: { deviceId: 'share:s1', agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: true },
   });
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'local' }, []);
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setAttachedSourceRouteChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPinnedSourceDeviceId).toHaveBeenLastCalledWith(null);
+});
+
+it('splits a saved remote or local plugin engine into pluginEngineChoice without poisoning draft or remoteAgentChoice', () => {
+  const f = fixture();
+  const builtin = {
+    ...DEFAULT_NEW_SESSION_DRAFT,
+    firstMessage: 'run with agy',
+    agentKind: 'codex' as const,
+    model: 'gpt-6.2',
+    providerId: 'openai',
+    effort: 'high',
+    permissionMode: 'bypassPermissions',
+  };
+  const remoteSaved = applyPluginEnginePick(builtin, {
+    providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    permissionMode: 'bypassPermissions',
+    agentDeviceId: 'mac-studio',
+  });
+  f.apply(remoteSaved, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.setRemoteAgentChoice).toHaveBeenCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenCalledWith({
+    controlledDeviceId: 'mbp-16',
+    selection: {
+      providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+      deviceId: 'mac-studio',
+    },
+    permissionMode: 'bypassPermissions',
+    recoveryPending: true,
+  });
+  expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(f.state.draft, null))).toMatchObject({
+    agentKind: 'codex',
+    model: 'gpt-6.2',
+    providerId: 'openai',
+  });
+
+  const localSaved = applyPluginEnginePick(builtin, {
+    providerId: 'acp-plugin:acme:engine',
+    model: '',
+    effort: '',
+    permissionMode: 'default',
+    agentDeviceId: 'mbp-16',
+  });
+  f.apply(localSaved, [], undefined, 'mbp-16');
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    selection: { providerId: 'acp-plugin:acme:engine', modelId: 'default' },
+    permissionMode: 'default',
+    recoveryPending: true,
+  });
+
+  const legacySmartRoutedRemoteAcp = {
+    ...builtin,
+    agentDeviceId: 'mac-studio',
+    pluginEngine: {
+      providerId: 'acp-plugin:acme:engine',
+      model: 'gemini-3-pro',
+      effort: 'medium',
+      permissionMode: 'default',
+    },
+  };
+  f.apply(legacySmartRoutedRemoteAcp, [], undefined, 'mbp-16');
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    selection: {
+      providerId: 'acp-plugin:acme:engine',
+      modelId: 'gemini-3-pro',
+      effort: 'medium',
+      deviceId: 'mac-studio',
+    },
+    permissionMode: 'default',
+    recoveryPending: true,
+  });
+
+  f.apply({
+    ...builtin,
+    agentDeviceId: 'mac-studio',
+    pluginEngine: { providerId: 'not-a-plugin', model: 'x', effort: '', permissionMode: 'default' },
+  }, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
   expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
 });
 
@@ -65,4 +168,77 @@ it('uses the same text recovery without inventing a Plan snapshot for legacy sta
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'legacy draft' }, []);
   expect(f.firstMessageRef.current).toBe('legacy draft');
   expect(f.state.plan).toBe(true);
+});
+
+it('restores a saved custom model group on draft recovery and validates cold-start drafts without leaking wire fields', () => {
+  const f = fixture();
+  const coldStartDraft = {
+    ...DEFAULT_NEW_SESSION_DRAFT,
+    workspaceKind: 'dialogue' as const,
+    model: '',
+    firstMessage: 'hello via custom route',
+    modelGroup: { id: 'route-fast', name: 'Fast Route', effort: 'high' },
+  };
+  expect(validateNewSessionDraft(coldStartDraft)).toBeNull();
+  expect(isNewSessionDraftMissingPayloadOnly({ ...coldStartDraft, firstMessage: '' })).toBe(true);
+  expect(buildRemoteCreateSessionOptions(coldStartDraft)).not.toHaveProperty('modelGroup');
+
+  const pendingRecord = {
+    version: 1,
+    accountId: 'acc',
+    deviceId: 'mbp-16',
+    item: {
+      clientId: 'c1',
+      sessionId: 's1',
+      text: 'hello',
+      createdAt: '2026-12-07T00:00:00.000Z',
+      attachmentSlots: [],
+    },
+    createdAt: 1,
+    state: 'queued',
+    uploads: [],
+    creation: {
+      draft: coldStartDraft,
+      needsHostCreation: true,
+      deviceName: 'MBP',
+      planModeArm: false,
+      restorePermissionMode: null,
+    },
+  } as unknown as DurableOutboxRecord;
+  expect(needsHostCreation(pendingRecord)).toBe(false);
+  expect(needsHostCreation({
+    ...pendingRecord,
+    creation: {
+      ...pendingRecord.creation!,
+      modelRoute: { routeId: 'route-fast', isSourceRoute: false, keptModelName: '' },
+    },
+  })).toBe(true);
+
+  const routedThenFailed = {
+    ...coldStartDraft,
+    agentDeviceId: 'studio-mac',
+    pluginEngine: {
+      providerId: 'acp-plugin:acme:engine',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      permissionMode: 'auto',
+      agentDeviceId: 'studio-mac',
+    },
+  };
+  f.apply(routedThenFailed, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('modelGroup');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    id: 'route-fast',
+    name: 'Fast Route',
+    effort: 'high',
+  });
+
+  f.apply({ ...coldStartDraft, modelGroup: { id: 'src:merged:opus', name: 'Expanded' } }, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('modelGroup');
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
 });

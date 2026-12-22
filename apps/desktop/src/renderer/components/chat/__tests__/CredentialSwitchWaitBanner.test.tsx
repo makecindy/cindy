@@ -17,8 +17,6 @@ afterEach(() => {
   getSession.mockClear();
 });
 
-// L342 N2, renderer unit. A same-task wait has the existing pending-picker display.
-// The cross-task banner is a different entry, with its own title lookup and cancel control.
 it('does not render the cross-task banner or fetch a title for the task settling its own choice', () => {
   const session = { sessionId: 'self', blockedBySessionIds: ['self'] };
   const { container } = render(<CredentialSwitchWaitBanner {...session} onCancel={vi.fn()} />);

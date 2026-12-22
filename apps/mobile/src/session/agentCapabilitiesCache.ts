@@ -1,38 +1,101 @@
-/**
- * agentCapabilitiesCache —— 远程 agent 能力表的 (deviceId, agentKind) 内存缓存。
- * ---------------------------------------------------------------------------
- * capabilities 是模型 / 权限 / effort 选择器的唯一数据源,旧行为每次进会话页 /
- * 新建页都重新走一次 device-link 往返,期间面板显示「正在读取远程运行能力」+
- * 空模型列表,返回后选项弹入(可见跳变)。能力表按 (设备, agent) 基本不变,
- * 这里对照 deviceProvidersCache 的先例做内存缓存:命中先画,后台静默刷新覆盖
- * (规则 7:先有内容再刷新)。纯逻辑零 react-native,node 可单测。
- */
+import { isProviderAccessDeniedError, MetadataSnapshotExpiry, readProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import {
+  coldStartRelayKey,
+  getColdStartScope,
+  getColdStartValue,
+  metadataDiskDeadline,
+  putColdStartValue,
+  subscribeColdStart,
+} from './mobileColdStartCache';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 
+type CapabilityListener = (value: MobileAgentCapabilities | null) => void;
+
 const cache = new Map<string, MobileAgentCapabilities>();
+const freshKeys = new Set<string>();
+const accessRevisions = new Map<string, number>();
+const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
+const requestTimes = new WeakMap<object, { wall: number; mono: number }>();
 const deviceGen = new Map<string, number>();
-const listeners = new Map<string, Set<(value: MobileAgentCapabilities) => void>>();
+const listeners = new Map<string, Set<CapabilityListener>>();
+const retiring = new Set<string>();
 const inflight = new Map<string, { generation: number; promise: Promise<unknown> }>();
 
-/** Share page and push-triggered reads. A newer generation waits for the old
- * physical read to settle, but never adopts its result or revives an old owner. */
-export function fetchAgentCapabilities(
+function canUseColdStartCapabilities(): boolean {
+  const scope = getColdStartScope();
+  if (!scope) return false;
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return false;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === coldStartRelayKey(getActiveSelfHostedRelay());
+}
+
+export function isAgentCapabilitiesSupersededError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message === 'Capabilities read superseded' || message === 'Catalog refresh superseded';
+}
+
+function fetchAgentCapabilitiesInternal(
   deviceId: string,
   agentKind: string,
   fetcher: () => Promise<unknown>,
+  retriedSuperseded: boolean,
 ): Promise<unknown> {
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
   const generation = getAgentCapabilitiesGeneration(deviceId);
+  const owner = getMobileAuthOwner();
+  const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
   deviceGen.set(deviceId, generation);
   const pending = inflight.get(key);
   if (pending) {
-    if (pending.generation === generation) return pending.promise;
+    if (pending.generation === generation) {
+      if (retriedSuperseded) return pending.promise;
+      return pending.promise.catch((error: unknown) => {
+        if (isAgentCapabilitiesSupersededError(error) && isAgentCapabilitiesGenerationCurrent(deviceId, generation)) {
+          return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, true);
+        }
+        throw error;
+      });
+    }
     return pending.promise.catch(() => undefined).then(() => {
-      if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) throw new Error('Capabilities read superseded');
-      return fetchAgentCapabilities(deviceId, agentKind, fetcher);
+      if (
+        !isAgentCapabilitiesGenerationCurrent(deviceId, generation)
+        || !isMobileAuthOwnerCurrent(owner)
+        || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
+      ) throw new Error('Capabilities read superseded');
+      return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, retriedSuperseded);
     });
   }
-  const promise = Promise.resolve().then(fetcher);
+  expiry.retain(key);
+  const requestedAt = { wall: Date.now(), mono: performance.now() };
+  const promise = Promise.resolve().then(fetcher).then((raw) => {
+    if (inflight.get(key)?.promise === promise) inflight.delete(key);
+    if (raw && typeof raw === 'object') requestTimes.set(raw, requestedAt);
+    return raw;
+  }, (error: unknown) => {
+    if (inflight.get(key)?.promise === promise) inflight.delete(key);
+    if (
+      isAgentCapabilitiesGenerationCurrent(deviceId, generation)
+      && isMobileAuthOwnerCurrent(owner)
+      && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+      && isProviderAccessDeniedError(error)
+    ) {
+      accessRevisions.set(key, (accessRevisions.get(key) ?? 0) + 1);
+      if (canUseColdStartCapabilities()) putColdStartValue('capabilities', key, null);
+      retireSnapshot(key);
+    }
+    throw error;
+  });
   inflight.set(key, { generation, promise });
   void promise.finally(() => {
     if (inflight.get(key)?.promise === promise) inflight.delete(key);
@@ -40,15 +103,33 @@ export function fetchAgentCapabilities(
   return promise;
 }
 
+export function fetchAgentCapabilities(
+  deviceId: string,
+  agentKind: string,
+  fetcher: () => Promise<unknown>,
+): Promise<unknown> {
+  return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, false);
+}
+
 export function buildAgentCapabilitiesCacheKey(deviceId: string, agentKind: string): string {
   return `${deviceId} ${agentKind}`;
 }
 
 export function getCachedAgentCapabilities(key: string): MobileAgentCapabilities | null {
-  return cache.get(key) ?? null;
+  if (!expiry.valid(key)) return null;
+  const live = cache.get(key);
+  if (live) return live;
+  return canUseColdStartCapabilities() ? getColdStartValue('capabilities', key) : null;
 }
 
-/** 捕获设备当前能力代际；请求完成时必须带回同一代际才能提交。 */
+export function isAgentCapabilitiesFresh(key: string): boolean {
+  return freshKeys.has(key) && expiry.valid(key) && cache.has(key);
+}
+
+export function getAgentCapabilitiesAccessRevision(key: string): number {
+  return accessRevisions.get(key) ?? 0;
+}
+
 export function getAgentCapabilitiesGeneration(deviceId: string): number {
   return deviceGen.get(deviceId) ?? 0;
 }
@@ -60,46 +141,108 @@ export function isAgentCapabilitiesGenerationCurrent(
   return getAgentCapabilitiesGeneration(deviceId) === generation;
 }
 
-/** 订阅某设备某 agent 的当前代能力快照。 */
 export function subscribeAgentCapabilities(
   deviceId: string,
   agentKind: string,
-  listener: (value: MobileAgentCapabilities) => void,
+  listener: CapabilityListener,
 ): () => void {
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
-  const bucket = listeners.get(key) ?? new Set<(value: MobileAgentCapabilities) => void>();
+  const bucket = listeners.get(key) ?? new Set<CapabilityListener>();
+  const stopDisk = subscribeColdStart(() => {
+    if (!cache.has(key)) {
+      listener(canUseColdStartCapabilities() ? getColdStartValue('capabilities', key) : null);
+    }
+  });
   bucket.add(listener);
   listeners.set(key, bucket);
   return () => {
+    stopDisk();
     bucket.delete(listener);
     if (bucket.size === 0) listeners.delete(key);
   };
 }
 
-/** 只提交当前设备代际的结果；成功后通知已挂载页面一次性换入完整快照。 */
+export function hasAgentCapabilitiesConsumers(deviceId: string, agentKind: string): boolean {
+  return listeners.has(buildAgentCapabilitiesCacheKey(deviceId, agentKind));
+}
+
+export function agentCapabilitiesRequestedAt(raw: unknown) {
+  return (raw && typeof raw === 'object' ? requestTimes.get(raw) : undefined)
+    ?? { wall: Date.now(), mono: performance.now() };
+}
+
 export function commitAgentCapabilities(
   deviceId: string,
   agentKind: string,
   generation: number,
   value: MobileAgentCapabilities,
+  raw?: unknown,
 ): boolean {
   if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return false;
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
+  const requestedAt = agentCapabilitiesRequestedAt(raw);
+  if (!expiry.remember(key, raw, requestedAt, () => retireSnapshot(key))) {
+    if (canUseColdStartCapabilities()) putColdStartValue('capabilities', key, null);
+    retireSnapshot(key);
+    return false;
+  }
+  if (canUseColdStartCapabilities()) {
+    putColdStartValue('capabilities', key, value, metadataDiskDeadline(raw, requestedAt));
+  }
   cache.set(key, value);
+  if (readProviderMetadataContinuity(raw)?.stale) freshKeys.delete(key);
+  else freshKeys.add(key);
   for (const listener of listeners.get(key) ?? []) listener(value);
   return true;
 }
 
-/** device-link:设备下线 / 切换时按 deviceId 前缀驱逐(与 providers 缓存同时机由调用方触发)。 */
-export function evictAgentCapabilitiesForDevice(deviceId: string): void {
-  const prefix = `${deviceId} `;
-  for (const key of cache.keys()) {
-    if (key.startsWith(prefix)) cache.delete(key);
-  }
-  deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
+function retireSnapshot(key: string): void {
+  expiry.forget(key);
+  freshKeys.delete(key);
+  if (!cache.delete(key)) return;
+  queueMicrotask(() => {
+    if (cache.has(key)) return;
+    for (const listener of listeners.get(key) ?? []) listener(null);
+  });
 }
 
-/** 清空缓存(登出账号隔离用;测试亦复用)。 */
+export function markAgentCapabilitiesStaleForDevice(deviceId: string, source?: 'provider-push'): void {
+  deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
+  const prefix = `${deviceId} `;
+  if (source === 'provider-push') {
+    for (const [key, read] of inflight) {
+      if (!key.startsWith(prefix) || retiring.has(key)) continue;
+      retiring.add(key);
+      inflight.delete(key);
+      const release = () => retiring.delete(key);
+      void read.promise.then(release, release);
+    }
+  }
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) {
+      freshKeys.delete(key);
+      expiry.retain(key);
+    }
+  }
+}
+
+export function evictAgentCapabilitiesForDevice(deviceId: string): void {
+  if (canUseColdStartCapabilities()) {
+    for (const agent of ['claude-code', 'codex', 'pi']) putColdStartValue('capabilities', buildAgentCapabilitiesCacheKey(deviceId, agent), null);
+  }
+  const prefix = `${deviceId} `;
+  deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
+  for (const key of accessRevisions.keys()) {
+    if (key.startsWith(prefix)) accessRevisions.delete(key);
+  }
+  for (const key of freshKeys) {
+    if (key.startsWith(prefix)) freshKeys.delete(key);
+  }
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) retireSnapshot(key);
+  }
+}
+
 export function resetAgentCapabilitiesCache(): void {
   const deviceIds = new Set(deviceGen.keys());
   for (const key of [...cache.keys(), ...listeners.keys()]) {
@@ -109,5 +252,10 @@ export function resetAgentCapabilitiesCache(): void {
   for (const deviceId of deviceIds) {
     deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
   }
-  cache.clear();
+  accessRevisions.clear();
+  freshKeys.clear();
+  for (const key of cache.keys()) retireSnapshot(key);
 }
+
+subscribeMobileAuthOwner(() => resetAgentCapabilitiesCache());
+subscribeSelfHostedRelayRoute(() => resetAgentCapabilitiesCache());

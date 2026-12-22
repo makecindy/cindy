@@ -1,17 +1,4 @@
-import { providerPresetOAuth } from '@cindy/model-providers';
-/**
- * generic-oauth Runner + oauth-token 路由分支 + active-catalog 发现模型泛化 merge 单测。
- *
- * 覆盖（存储 / fetch / 时钟注入，不联网、不触电 Electron）：
- *   - blob 缓存读写、has/logout 语义；
- *   - 临期单飞刷新：refresh_token 交换、登出竞态不回写、并发只刷一次；
- *   - 请求等待刷新，状态读取不启动刷新；
- *   - discoverGenericOAuthModels 解析 OpenAI /models 形状 + 失败回 null；
- *   - buildRouteDecision 的 oauth-token 分支（Bearer 覆盖、cc 抹 x-api-key、codex 抹 OpenAI
- *     账号元数据头、无 token passthrough）；
- *   - 登录流（回环回调模拟）成功路径 + 凭证落盘失败的登录硬失败 / 刷新保内存态语义；
- *   - setDiscoveredProviderModels 的 additions-only merge。
- */
+import { githubCopilotOAuth, providerPresetOAuth } from '@cindy/model-providers';
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -32,6 +19,7 @@ import {
   discoverGenericOAuthModels,
   resetGenericOAuthMemoryCache,
   runGenericOAuthLogin,
+  readCopilotUsageCredential,
   type GenericOAuthStorage,
 } from '../generic-oauth.desktop.js';
 import {
@@ -121,7 +109,7 @@ afterEach(() => {
 
 function seedBlob(providerId: string, blob: Record<string, unknown>): void {
   storage.map.set(providerId, JSON.stringify(blob));
-  resetGenericOAuthMemoryCache(); // 让下次读走注入 storage
+  resetGenericOAuthMemoryCache();
 }
 
 describe('Copilot account-specific model discovery (#6663)', () => {
@@ -132,8 +120,6 @@ describe('Copilot account-specific model discovery (#6663)', () => {
     fetchResponder = () => new Response('{"data":[{"id":"test-model"}]}');
     const original = 'https://api.individual.githubcopilot.com';
     const expected = `https://api.${account}.githubcopilot.com/models`;
-    // Regression: login derives the URL from the preset, unlike the old fixture
-    // which supplied /models and concealed the erroneous /v1/models request.
     const automatic = await discoverGenericOAuthModels('copilot-account', oauth, deriveModelsDiscoveryUrl(original), 'pi');
     expect(automatic).toMatchObject([{ id: 'test-model' }]);
     expect(fetchCalls.map(call => call.url)).toEqual([expected]);
@@ -187,12 +173,9 @@ describe('manual model refresh for saved OAuth providers', () => {
     };
   }
 
-  // Unit: refresh must reuse the saved login for both OpenRouter catalogs. The
-  // former single-response fixture rejected the speech URL and hid its models.
   for (const presetId of ['openrouter', 'nous']) {
     it.each(['claude-code', 'codex', 'pi'] as const)(`${presetId} refresh uses the saved login and upstream protocol for %s`, async agent => {
       const provider = savedProvider(presetId);
-      // Display IDs and owner-scoped storage IDs deliberately differ.
       seedBlob('scoped-account', { access_token: 'fake-oauth-access' });
       const requests: string[] = [];
       const result = await fetchSavedOAuthProviderModels(provider, agent, 'scoped-account', () => true,
@@ -200,21 +183,25 @@ describe('manual model refresh for saved OAuth providers', () => {
           requests.push(String(url));
           expect(init?.headers).toEqual({ authorization: 'Bearer fake-oauth-access' });
           expect(init?.redirect).toBe('error');
-          if (new URL(String(url)).searchParams.get('output_modalities') === 'speech') {
+          const modality = new URL(String(url)).searchParams.get('output_modalities');
+          if (modality === 'speech') {
             return new Response(JSON.stringify({ data: [{
               id: 'minimax/speech-2.8-turbo', architecture: { output_modalities: ['speech'] },
             }] }));
           }
+          if (modality === 'image') return new Response(JSON.stringify({ data: [{
+            id: 'test-image', architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+          }] }));
           return new Response(JSON.stringify({ data: [{ id: 'new-model', context_length: 123456 }] }));
         });
       const modelsUrl = provider.auth.oauth!.modelsDiscoveryUrl!;
       expect(requests).toEqual(presetId === 'openrouter'
-        ? [modelsUrl, `${modelsUrl}?output_modalities=speech`] : [modelsUrl]);
+        ? [modelsUrl, `${modelsUrl}?output_modalities=speech`, `${modelsUrl}?output_modalities=image`] : [modelsUrl]);
       expect(result).toMatchObject({ ok: true, models: [
         { id: 'new-model', contextWindow: 123456 },
         ...(presetId === 'openrouter' ? [{
           id: 'minimax/speech-2.8-turbo', discoveredMetadata: { mode: 'audio_speech' },
-        }] : []),
+        }, { id: 'test-image', discoveredMetadata: { mode: 'image_generation' } }] : []),
       ] });
       expect(JSON.stringify(result)).not.toContain('fake-oauth-access');
     });
@@ -259,20 +246,53 @@ describe('manual model refresh for saved OAuth providers', () => {
     expect(requests).toBe(0);
   });
 
-  // A new catalog must not reuse a revoked owner snapshot or publish a late result.
-  // Keep the original one-request maximum when ownership changes on the first reply.
-  it.each(['before-request', 'during-request', 'during-speech-request'])('discards a refresh after account/config changes %s', async phase => {
+  it.each(['automatic', 'saved'] as const)('rejects the in-flight %s catalog on provider logout', async entry => {
+    const provider = savedProvider();
+    const oauth = provider.auth.oauth!;
+    const base = oauth.modelsDiscoveryUrl!;
+    const speech = base + '?output_modalities=speech';
     seedBlob('scoped-account', { access_token: 'fake-access' });
+    fetchResponder = async (url) => {
+      if (url === speech) {
+        await Promise.resolve();
+        logoutGenericOAuth('scoped-account');
+      }
+      return new Response('{"data":["model"]}');
+    };
+    if (entry === 'automatic') {
+      expect(await discoverGenericOAuthModels('scoped-account', oauth)).toBeNull();
+    } else {
+      const fetcher: typeof fetch = async (url, init) => {
+        fetchCalls.push({ url: String(url), headers: init?.headers as Record<string, string> });
+        return fetchResponder(String(url));
+      };
+      expect(await fetchSavedOAuthProviderModels(provider, 'pi', 'scoped-account', () => true, fetcher))
+        .toEqual({ ok: false, code: 'AUTH_INVALID' });
+    }
+    expect(fetchCalls.map(call => call.url)).toEqual([base, speech]);
+    for (const call of fetchCalls) expect(call.headers).toEqual({ authorization: 'Bearer fake-access' });
+  });
+
+  it.each(['before-request', 'during-request', 'during-speech-request', 'during-image-request'] as const)('discards a refresh after account/config changes %s', async phase => {
+    seedBlob('scoped-account', { access_token: 'fake-access' });
+    const provider = savedProvider();
+    const base = provider.auth.oauth!.modelsDiscoveryUrl!;
+    const urls = [base, base + '?output_modalities=speech', base + '?output_modalities=image'];
+    const count = { 'before-request': 0, 'during-request': 1, 'during-speech-request': 2, 'during-image-request': 3 }[phase];
     let current = phase !== 'before-request';
-    let requests = 0;
-    const result = await fetchSavedOAuthProviderModels(savedProvider(), 'pi', 'scoped-account', () => current,
-      async () => {
-        requests++;
-        if (phase === 'during-request' || requests === 2) current = false;
+    const requests: string[] = [];
+    const result = await fetchSavedOAuthProviderModels(provider, 'pi', 'scoped-account', () => current,
+      async (url, init) => {
+        requests.push(String(url));
+        expect(init?.headers).toEqual({ authorization: 'Bearer fake-access' });
+        if (String(url) === urls[count - 1]) {
+          await Promise.resolve();
+          current = false;
+        }
         return new Response('{"data":["model"]}');
       });
     expect(result).toEqual({ ok: false, code: 'AUTH_INVALID' });
-    expect(requests).toBe(phase === 'before-request' ? 0 : phase === 'during-request' ? 1 : 2);
+    expect(requests).toEqual(urls.slice(0, count));
   });
 });
 
@@ -393,8 +413,6 @@ describe('临期刷新（单飞）', () => {
     expect((await decision)?.localHandler).toBeTypeOf('function');
   });
 
-  // #7942: 生产模型发现入口；用挂起的刷新响应验证首个请求的凭证与出站顺序。
-  // 内存存储和 fetch 注入，不访问真实账号、网络或系统钥匙串。
   it('does not dispatch model discovery until an expired credential refresh completes', async () => {
     seedBlob('acme', { access_token: 'fake-expired', refresh_token: 'fake-refresh', expires_at: nowMs - 1 });
     let release!: (response: Response) => void;
@@ -436,7 +454,6 @@ describe('临期刷新（单飞）', () => {
   it('刷新期间登出 → 不回写（撤销登出是禁止的）', async () => {
     seedBlob('acme', { access_token: 'old', refresh_token: 'rt-1', expires_at: nowMs + 1_000 });
     fetchResponder = () => {
-      // 刷新响应到达前用户登出。
       logoutGenericOAuth('acme');
       return new Response(JSON.stringify({ access_token: 'new', expires_in: 3600 }), {
         status: 200,
@@ -513,8 +530,6 @@ describe('临期刷新（单飞）', () => {
 });
 
 describe('登录流与凭证落盘失败', () => {
-  /** 模拟浏览器授权：解析授权 URL 里的回调地址与 state，回打回环回调（fire-and-forget——
-   *  回调响应要等 succeed()/close() 才写回，await 会与登录流互相等死锁）。 */
   function autoAuthorize(): void {
     configureGenericOAuth({
       openExternal: async (authUrl) => {
@@ -612,8 +627,8 @@ describe('登录流与凭证落盘失败', () => {
     fetchResponder = () =>
       new Response(JSON.stringify({ access_token: 'new', expires_in: 3600 }), { status: 200 });
     await refreshGenericOAuthIfNeeded('acme', OAUTH);
-    expect(readCachedGenericOAuthAccessToken('acme', OAUTH)).toBe('new'); // 内存态已是新 token
-    expect(JSON.parse(storage.map.get('acme')!).access_token).toBe('old'); // 盘上还是旧值
+    expect(readCachedGenericOAuthAccessToken('acme', OAUTH)).toBe('new');
+    expect(JSON.parse(storage.map.get('acme')!).access_token).toBe('old');
   });
 
   it('Device Grant：展示一次性代码，按 pending / slow_down 轮询并安全落盘', async () => {
@@ -808,44 +823,42 @@ describe('登录流与凭证落盘失败', () => {
 });
 
 describe('discoverGenericOAuthModels', () => {
-  // PR #6900 unit regression: the login follow-up (unlike saved refresh) could
-  // send more Bearer requests after cancellation. Hold a real catalog response
-  // at each async boundary; no subsequent page or late result may escape.
-  it.each(['before-request', 'first-page', 'next-page', 'speech-page', 'active'] as const)(
-    'checks login ownership before every catalog request: %s', async (phase) => {
+  it.each([
+    ['before-request', 0], ['first-page', 1], ['next-page', 2], ['speech-page', 3],
+    ['next-speech-page', 4], ['image-page', 5], ['next-image-page', 6], ['active', 6],
+  ] as const)(
+    'checks login ownership before every catalog request: %s', async (phase, count) => {
       seedBlob('router', { access_token: 'fake-login-key' });
       const oauth = providerPresetOAuth('openrouter')!;
       const endpoint = oauth.modelsDiscoveryUrl!;
       let current = phase !== 'before-request';
-      let release!: (value: unknown) => void;
-      const waiting = new Promise<unknown>(resolve => { release = resolve; });
-      const pausedUrl = phase === 'next-page' ? `${endpoint}?cursor=next`
-        : phase === 'speech-page' ? `${endpoint}?output_modalities=speech` : endpoint;
+      const speech = endpoint + '?output_modalities=speech';
+      const image = endpoint + '?output_modalities=image';
+      const urls = [endpoint, endpoint + '?cursor=next', speech, speech + '&cursor=voice', image, image + '&cursor=art'];
+      const waiting = Promise.withResolvers<void>();
+      const pausedUrl = urls[count - 1];
       fetchResponder = (url) => {
-        const payload = url.includes('output_modalities=speech')
-          ? { data: [{ id: 'tts', architecture: { output_modalities: ['speech'] } }] }
-          : { data: ['chat'], ...(url === endpoint ? { next_cursor: 'next' } : {}) };
-        const response = new Response(JSON.stringify(payload));
-        if (url === pausedUrl && current && phase !== 'active') {
-          response.json = () => waiting.then(() => payload);
-        }
+        const modality = new URL(url).searchParams.get('output_modalities');
+        const data = modality ? [{ id: modality === 'speech' ? 'tts' : 'art',
+          architecture: { input_modalities: ['text'], output_modalities: [modality] } }] : ['chat'];
+        const next = new Map([[endpoint, 'next'], [speech, 'voice'], [image, 'art']]).get(url);
+        const response = new Response();
+        response.json = async () => {
+          if (url === pausedUrl && phase !== 'active') await waiting.promise;
+          return { data, next_cursor: next };
+        };
         return response;
       };
       const pending = discoverGenericOAuthModels('router', oauth, undefined, 'claude-code', () => current);
       if (phase !== 'before-request' && phase !== 'active') {
-        await vi.waitFor(() => expect(fetchCalls.at(-1)?.url).toBe(pausedUrl));
+        await vi.waitFor(() => expect(fetchCalls.some(call => call.url === pausedUrl)).toBe(true));
         current = false;
-        release(undefined);
+        waiting.resolve();
       }
       const result = await pending;
-      expect(fetchCalls.map(({ url }) => url)).toEqual(
-        phase === 'before-request' ? [] : [endpoint,
-          ...(['next-page', 'speech-page', 'active'].includes(phase) ? [`${endpoint}?cursor=next`] : []),
-          ...(['speech-page', 'active'].includes(phase) ? [`${endpoint}?output_modalities=speech`] : []),
-        ],
-      );
+      expect(fetchCalls.map(({ url }) => url)).toEqual(urls.slice(0, count));
       for (const request of fetchCalls) expect(request.headers).toEqual({ authorization: 'Bearer fake-login-key' });
-      if (phase === 'active') expect(result?.map(model => model.id)).toEqual(['chat', 'tts']);
+      if (phase === 'active') expect(result?.map(model => model.id)).toEqual(['chat', 'tts', 'art']);
       else expect(result).toBeNull();
     },
   );
@@ -864,7 +877,7 @@ describe('discoverGenericOAuthModels', () => {
   });
 
   it('未登录 / 非 2xx / 坏形状 → null', async () => {
-    expect(await discoverGenericOAuthModels('acme', OAUTH)).toBeNull(); // 未登录
+    expect(await discoverGenericOAuthModels('acme', OAUTH)).toBeNull();
     seedBlob('acme', { access_token: 'at' });
     fetchResponder = () => new Response('{}', { status: 401 });
     expect(await discoverGenericOAuthModels('acme', OAUTH)).toBeNull();
@@ -893,7 +906,7 @@ describe('discoverGenericOAuthModels', () => {
     expect(fetchCalls[0]?.url).toBe('https://derived.example/v1/models');
     const noDiscovery = { ...OAUTH, modelsDiscoveryUrl: undefined };
     expect(await discoverGenericOAuthModels('acme', noDiscovery)).toBeNull();
-    expect(fetchCalls).toHaveLength(1); // 第二次没发请求
+    expect(fetchCalls).toHaveLength(1);
   });
 });
 
@@ -954,9 +967,6 @@ describe('oauth-token 路由分支', () => {
       headerDelete: ['anthropic-beta', 'x-api-key'],
     });
     const dc = buildRouteDecision(routing, null, 'codex', null, 'at-9');
-    // codex：描述符自带的删除项保留，并整组追加 OpenAI 账号元数据头
-    // （ChatGPT OAuth spawn 的子进程会带这些头，发往第三方上游前必须抹掉；
-    // 自定义供应商目录条目无法声明 headerDelete，只能靠 oauth-token 分支代码层兜底）。
     expect(dc?.headerDelete).toEqual(
       expect.arrayContaining([
         'anthropic-beta',
@@ -993,8 +1003,8 @@ describe('oauth-token 路由分支', () => {
     });
     setSessionProvider('sess-ht', 'acme');
     expect(isHostInjectedAuthSession('sess-ht', 'codex')).toBe(true);
-    expect(isHostInjectedAuthSession('sess-ht', 'claude-code')).toBe(false); // 该 agent 无路由
-    expect(isHostInjectedAuthSession('sess-unknown', 'codex')).toBe(false); // 未选供应商
+    expect(isHostInjectedAuthSession('sess-ht', 'claude-code')).toBe(false);
+    expect(isHostInjectedAuthSession('sess-unknown', 'codex')).toBe(false);
   });
 
   it('resolveSessionRouteDecision 经注入 token reader 走通全链路', async () => {
@@ -1018,7 +1028,6 @@ describe('oauth-token 路由分支', () => {
     });
     setSessionProvider('sess-1', 'acme');
     setOAuthTokenReader((id) => (id === 'acme' ? 'at-x' : null));
-    // OAuth 路由统一等待异步 reader。
     const d = await resolveSessionRouteDecision('sess-1', 'claude-code', null);
     expect(d?.headerOverride?.authorization).toBe('Bearer at-x');
     expect(d?.upstreamOverride).toBe('https://api.acme.example');
@@ -1097,13 +1106,10 @@ describe('setDiscoveredProviderModels additions-only merge', () => {
     ]);
     const p = getActiveCatalog().providers.find((x) => x.id === 'my-sub')!;
     expect(p.models['claude-code']!.map((m) => m.id)).toEqual(['disc-a']);
-    // 清理进程级单例状态，避免泄漏到其它用例。
     setDiscoveredProviderModels('my-sub', 'claude-code', []);
     setCustomProviders([]);
   });
 });
-
-// ── PR3:generic 裸文本 done 消除(callback-pages-classification 页壳改造点 5)──
 
 describe('close() 回执路径(裸 done 消除)', () => {
   it('code 已回、exchange 未决时取消 → 浏览器收到品牌化失败页,绝不再收裸文本 done(唯一输出路径断言)', async () => {
@@ -1119,7 +1125,6 @@ describe('close() 回执路径(裸 done 消除)', () => {
         const state = u.searchParams.get('state')!;
         callbackResponse = fetch(`${redirect}?code=code-1&state=${encodeURIComponent(state)}`);
       },
-      // token exchange 悬挂直到 abort:复现「code 已回、succeed/fail 前流程被终结」
       fetchImpl: ((_url: RequestInfo | URL, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
           exchangeStarted();
@@ -1138,7 +1143,6 @@ describe('close() 回执路径(裸 done 消除)', () => {
     const body = await (await callbackResponse!).text();
     expect(body).not.toBe('done');
     expect(body).not.toContain('>done<');
-    // 唯一输出路径 = shared builder(legacy visual):品牌失败页 + provider 文案
     expect(body).toContain('data-cindy-oauth-result="error"');
     expect(body).toContain('<span class="badge"');
     expect(body).toContain('Acme');
@@ -1178,6 +1182,7 @@ describe('explicit provider metadata fields', () => {
           defaultEffort: null,
           supportsFastMode: false,
           supportsImageInput: false,
+          supportsAudioInput: true,
         },
       },
     ]);
@@ -1249,6 +1254,61 @@ describe('official preset OAuth contracts', () => {
     expect(fetchCalls[0]!.url).toBe('https://api.github.com/copilot_internal/v2/token');
     expect(fetchCalls[0]!.headers?.authorization).toBe('Bearer test-github');
     expect(readCachedGenericOAuthAccessToken('copilot-test', undefined)).toBe('test-copilot-inference');
+  });
+
+  it('Copilot on GitHub Enterprise signs in and exchanges on the company domain', async () => {
+    const oauth = githubCopilotOAuth('acme.ghe.com');
+    fetchResponder = url => url.endsWith('/login/device/code')
+      ? new Response(JSON.stringify({ device_code: 'test-device', user_code: 'TEST-CODE', verification_uri: 'https://acme.ghe.com/login/device', expires_in: 900, interval: 5 }))
+      : url.endsWith('/login/oauth/access_token')
+        ? new Response(JSON.stringify({ access_token: 'test-ghe-github' }))
+        : new Response(JSON.stringify({ token: 'test-ghe-inference', expires_at: nowMs / 1000 + 3600 }));
+    const result = await runGenericOAuthLogin({ id: 'copilot-ghe', name: 'Copilot' }, oauth);
+    expect(result.ok).toBe(true);
+    expect(fetchCalls.map(call => call.url)).toEqual([
+      'https://acme.ghe.com/login/device/code',
+      'https://acme.ghe.com/login/oauth/access_token',
+      'https://api.acme.ghe.com/copilot_internal/v2/token',
+    ]);
+    expect(readCachedGenericOAuthAccessToken('copilot-ghe', undefined)).toBe('test-ghe-inference');
+    expect(readCopilotUsageCredential('copilot-ghe', oauth)?.key).toBe('test-ghe-github');
+  });
+
+  it('Copilot reports an account without Copilot access instead of a generic failure', async () => {
+    fetchResponder = url => url.endsWith('/login/device/code')
+      ? new Response(JSON.stringify({ device_code: 'test-device', user_code: 'TEST-CODE', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }))
+      : url.endsWith('/login/oauth/access_token')
+        ? new Response(JSON.stringify({ access_token: 'test-github' }))
+        : new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+    const result = await runGenericOAuthLogin({ id: 'copilot-none', name: 'Copilot' }, providerPresetOAuth('github-copilot')!);
+    expect(result).toEqual({ ok: false, reason: 'copilot_not_entitled' });
+    expect(storage.map.has('copilot-none')).toBe(false);
+  });
+
+  it.each([
+    ['a spent primary rate limit', { message: 'API rate limit exceeded' }, { 'x-ratelimit-remaining': '0' }],
+    ['a secondary rate limit with only retry-after', { message: 'Forbidden' }, { 'retry-after': '60' }],
+    ['a secondary rate limit described in the body', { message: 'You have exceeded a secondary rate limit.' }, {}],
+    ['an organization SAML SSO requirement', { message: 'Forbidden' }, { 'x-github-sso': 'required; url=https://github.com/orgs/acme/sso' }],
+    ['an integration permission error', { message: 'Resource not accessible by integration' }, {}],
+  ])('Copilot does not mistake %s for missing access', async (_case, body, headers) => {
+    fetchResponder = url => url.endsWith('/login/device/code')
+      ? new Response(JSON.stringify({ device_code: 'test-device', user_code: 'TEST-CODE', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }))
+      : url.endsWith('/login/oauth/access_token')
+        ? new Response(JSON.stringify({ access_token: 'test-github' }))
+        : new Response(JSON.stringify(body), { status: 403, headers });
+    const result = await runGenericOAuthLogin({ id: 'copilot-limited', name: 'Copilot' }, providerPresetOAuth('github-copilot')!);
+    expect(result).toEqual({ ok: false, reason: 'copilot_token_exchange_failed' });
+  });
+
+  it('Copilot reports a plain 403 from the exchange as missing access', async () => {
+    fetchResponder = url => url.endsWith('/login/device/code')
+      ? new Response(JSON.stringify({ device_code: 'test-device', user_code: 'TEST-CODE', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }))
+      : url.endsWith('/login/oauth/access_token')
+        ? new Response(JSON.stringify({ access_token: 'test-github' }))
+        : new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 });
+    const result = await runGenericOAuthLogin({ id: 'copilot-forbidden', name: 'Copilot' }, providerPresetOAuth('github-copilot')!);
+    expect(result).toEqual({ ok: false, reason: 'copilot_not_entitled' });
   });
 });
 

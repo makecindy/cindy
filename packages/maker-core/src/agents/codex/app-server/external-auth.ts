@@ -1,9 +1,3 @@
-/**
- * Codex 0.153.4's experimental external ChatGPT authentication contract.
- * Keep this adapter covered by the real-binary contract test before runtime upgrades.
- * Credentials stay in the selected account's managed home; this process only holds
- * access tokens in memory, while CODEX_HOME remains the native history's home.
- */
 export interface CodexChatgptTokens {
   accessToken: string;
   chatgptAccountId: string;
@@ -29,7 +23,6 @@ export async function assertCodexEphemeralAuth(
   }
 }
 
-/** Must run before spawn: initialize itself can otherwise load the old auth.json. */
 export function useCodexHistoryHome(
   env: Record<string, string>,
   historyHome: string,
@@ -39,14 +32,12 @@ export function useCodexHistoryHome(
     'OPENAI_FEDERATION_RULE_ID', 'OPENAI_IDENTITY_TOKEN_FILE', 'OPENAI_WORKLOAD_IDENTITY_CONTEXT']);
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    // Windows child environments are case-insensitive, including CODEX_HOME aliases.
     if (!replacedKeys.has(platform === 'win32' ? key.toUpperCase() : key)) result[key] = value;
   }
   result.CODEX_HOME = historyHome;
   return result;
 }
 
-/** One identity per host, including reconnects. Never log/echo authentication payloads. */
 export class CodexExternalAuthSession {
   private accountId: string | undefined;
   private accessToken: string | undefined;
@@ -72,7 +63,6 @@ export class CodexExternalAuthSession {
       this.accessToken = tokens.accessToken;
       return tokens;
     } catch {
-      // A source/JSON-RPC error may include credentials. Do not retain its cause.
       throw new Error('Codex account authentication is unavailable or has changed');
     } finally {
       if (timer) clearTimeout(timer);

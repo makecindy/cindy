@@ -1,4 +1,3 @@
-/** Universal host retirement page. No former plugin code, settings, or webview is mounted. */
 import { Info, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -32,7 +31,7 @@ export function RetiredFeatureDetail({
   if (!descriptor) return null;
   const base = 'settings.ghosts.retirement';
   return (
-    <div className="h-full overflow-y-auto bg-[var(--surface)] [scrollbar-gutter:stable_both-edges]" onScroll={onScroll}>
+    <div className="app-wallpaper-surface h-full overflow-y-auto bg-[var(--surface)] [scrollbar-gutter:stable_both-edges]" onScroll={onScroll}>
       <PluginDetailTopBar label={t('settings.ghosts.detail.backToList')} onBack={onBack} scrolled={scrolled} />
       <article className={cn(PLUGIN_MANAGEMENT_FRAME_CLASS, 'pb-12 pt-5')}>
         <header>
@@ -46,6 +45,9 @@ export function RetiredFeatureDetail({
           </div>
           <p className="mt-3 text-14 leading-6 text-[var(--text-secondary)]">
             {t(`${descriptor.copyKey}.description`)}
+          </p>
+          <p className="plugin-wallpaper-note mt-3 text-12 leading-5 text-[var(--text-tertiary)]">
+            {t(`${descriptor.copyKey}.dataNotice`)}
           </p>
         </section>
         {ghost.retirement?.eligible && descriptor.replacement ? (
@@ -84,9 +86,6 @@ export function RetiredFeatureDetail({
             </div>
           </section>
         ) : null}
-        <p className="mt-5 text-12 leading-5 text-[var(--text-tertiary)]">
-          {t(`${descriptor.copyKey}.dataNotice`)}
-        </p>
         <Button variant="secondary" className="mt-5" onClick={onUninstall}>
           {t(`${base}.remove`)}
         </Button>
