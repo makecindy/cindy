@@ -92,6 +92,51 @@ describe('subscription plan context window', () => {
     }
   });
 
+  describe('after an online catalog refresh', () => {
+    const refreshed = (contextWindow: number | undefined) => {
+      const presets = structuredClone(BUNDLED_CATALOG.presets!);
+      for (const runtime of Object.values(presets.find(item => item.id === arkPreset.id)!.runtimes)) {
+        const model = runtime!.models.find(item => item.id === MODEL_ID)!;
+        if (contextWindow === undefined) delete model.contextWindow;
+        else model.contextWindow = contextWindow;
+      }
+      return presets;
+    };
+
+    it.each(AGENTS)('shows the refreshed window %s runs with', (agent) => {
+      for (const extra of [{}, { discoveredMetadata: {} }]) {
+        const provider = view(planConfig(everyAgent(extra)), refreshed(1_024_000));
+        expect(modelOf(provider, agent)).toMatchObject({ contextWindow: 1_024_000, contextWindowVerified: true });
+        expect(shown(provider, agent)).toBe(1_024_000);
+      }
+    });
+
+    it.each(AGENTS)('keeps configured, then discovered, ahead of the refreshed window for %s', (agent) => {
+      const discoveredMetadata = { contextWindow: 800_000 };
+      expect(shown(view(planConfig(everyAgent({ discoveredMetadata })), refreshed(1_024_000)), agent)).toBe(800_000);
+      expect(shown(view(planConfig(everyAgent({ contextWindow: 500_000, discoveredMetadata })), refreshed(1_024_000)), agent)).toBe(500_000);
+    });
+
+    it.each(AGENTS)('does not present an unverified fallback as the window for %s', (agent) => {
+      const provider = view(planConfig({}), refreshed(undefined));
+      expect(modelOf(provider, agent).contextWindow).toBe(500_000);
+      expect(modelOf(provider, agent).contextWindowVerified).not.toBe(true);
+      expect(shown(provider, agent)).toBe(presetWindow);
+    });
+
+    it.each(AGENTS)('keeps a saved limit out of the default window for %s', (agent) => {
+      const provider = view(planConfig({}), refreshed(1_024_000));
+      const limited = { ...modelOf(provider, agent), contextWindowOverride: 300_000 };
+      expect(subscriptionPlanModelDetails(provider, agent, limited)!.contextWindow).toBe(1_024_000);
+    });
+  });
+
+  it.each(AGENTS)('keeps a verified public window unknown when the plan does not declare one for %s', (agent) => {
+    const provider = view(planConfig({}, arkPreset, 'kimi-k3'));
+    expect(modelOf(provider, agent).contextWindowVerified).toBe(true);
+    expect(shown(provider, agent)).toBeUndefined();
+  });
+
   it('changes only the working window for other plans', () => {
     for (const preset of BUNDLED_CATALOG.presets!) {
       for (const agent of AGENTS) {
