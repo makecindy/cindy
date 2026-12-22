@@ -130,14 +130,30 @@ async function pathExists(file: string): Promise<boolean> {
   }
 }
 
-async function copyExclusively(stage: string, target: string): Promise<void> {
+async function removeIfStill(file: string, created: fs.BigIntStats): Promise<void> {
+  const current = await fs.promises.lstat(file, { bigint: true }).catch(() => null);
+  if (current && current.dev === created.dev && current.ino === created.ino) await removeIfPresent(file);
+}
+
+async function copyExclusively(stage: string, target: string, journal: CopyJournal): Promise<void> {
+  let handle: fs.promises.FileHandle;
   try {
-    await fs.promises.copyFile(stage, target, fs.constants.COPYFILE_EXCL);
+    handle = await fs.promises.open(target, 'wx');
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return;
     throw error;
   }
-  await flushFile(target);
+  let unrecorded: fs.BigIntStats | null = null;
+  try {
+    unrecorded = await handle.stat({ bigint: true });
+    await journal.record({ copy: target, stage, mode: 'copy' });
+    unrecorded = null;
+    await handle.writeFile(await fs.promises.readFile(stage));
+    await handle.datasync();
+  } finally {
+    await handle.close();
+    if (unrecorded) await removeIfStill(target, unrecorded).catch(() => undefined);
+  }
 }
 
 async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal): Promise<void> {
@@ -158,8 +174,7 @@ async function copyFileIfAbsent(source: string, target: string, journal: CopyJou
     const code = (error as NodeJS.ErrnoException | null)?.code ?? '';
     if (code === 'EEXIST') return;
     if (!HARD_LINK_UNSUPPORTED.includes(code)) throw error;
-    await journal.record({ copy: target, stage, mode: 'copy' });
-    await copyExclusively(stage, target);
+    await copyExclusively(stage, target, journal);
   }
 }
 
