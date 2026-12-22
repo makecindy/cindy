@@ -103,6 +103,7 @@ function harness() {
     networkRecoveryAutoResume: { noteUserAction: vi.fn() },
     scheduleBotRemoteResourceChangedForSession: vi.fn(),
     pendingInteractionResolvers: entries,
+    deferredRemoteWorkerTerminals: new Map(),
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),
     agentInputCoordinatorHolder: coordinator, inputCoordinator: coordinator,

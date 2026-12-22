@@ -2242,7 +2242,7 @@ describe('production Session event pipeline', () => {
       isHostLocallyOffline: () => !online, isDeviceLinkPeerOnline: () => online,
       probeHostOutboundConnectivity: async () => online, remoteBackgroundInvoke: async () => ({ ok: online }),
     };
-    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const slice = (start: string, end: string) => {
       const offset = source.indexOf(start);
       return source.slice(offset, source.indexOf(end, offset + start.length));
@@ -2364,7 +2364,7 @@ describe('production Session event pipeline', () => {
       readInterruptedTurnAutoResumeSettings: () => ({ enabled: true }), isSessionSharedTaskActive: () => false,
       log: { info: vi.fn() },
     };
-    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const deferStart = source.indexOf('function deferEndedRemoteWorkerTerminal(');
     const deferEnd = source.indexOf('function finishRemoteWorkerTerminal(', deferStart);
     const recordStart = source.indexOf('export function recordRemoteRunEnded(');

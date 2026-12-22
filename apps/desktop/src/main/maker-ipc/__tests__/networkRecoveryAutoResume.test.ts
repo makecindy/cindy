@@ -1292,7 +1292,7 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
 
 function loadRemoteProbeAuthorization(bindings: Record<string, unknown>):
   NonNullable<NetworkRecoveryAutoResumeDeps['remoteDeviceProbe']>['authorizationEpoch'] {
-  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('    authorizationEpoch: (sessionId, token, peer) => {');
   const end = source.indexOf('    probe: async (peer)', start);
   if (start < 0 || end < 0) throw new Error('Remote recovery probe wiring not found');
@@ -1311,7 +1311,7 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
     REMOTE_RUN_ENDED_REASON,
     ...bindings,
   };
-  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const helperStart = source.indexOf('async function resumeStartupScheduledContinuation(');
   const helperEnd = source.indexOf('async function resumeStartupInterruptedSessionNow(', helperStart);
   const wakeStart = source.indexOf('  continueSession: async (sessionId, token, info, connectivityCheckedAt)', source.indexOf('const networkRecoveryAutoResume ='));
@@ -1345,7 +1345,7 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
     settlingRemoteWorkerTerminals: new Set(),
     ...bindings,
   };
-  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const eligibleStart = source.indexOf('async function isNetworkRecoveryAutoResumeEligible(');
   const restoreStart = source.indexOf('async function restoreSavedNetworkRecoveryWait(');
   const cancelStart = source.indexOf('  cancel: (sessionId, token)', source.indexOf('const networkRecoveryAutoResume ='));
@@ -1399,7 +1399,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     input.createOpts = { ...input.createOpts, orcaRole: 'worker', agentDeviceId: 'host' };
     const revoke = coordinator.rememberDirectWorkerInput(runtime, 2, input, coordinator.getInputAbortSignal(sessionId));
     const read = { runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native', deviceId: 'host', target: 'host' };
-    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const body = source.slice(source.indexOf('export function recordRemoteRunEnded('), source.indexOf('function interruptedRemoteReadProjection('));
     const ports = {
       agentInputCoordinatorHolder: coordinator, log: { info: vi.fn() }, networkRecoverySuspended: false,
@@ -1475,7 +1475,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       const acceptSteer = Promise.withResolvers<void>();
       const persistLate = mode === 'late steer persistence';
       const deferred = new Map();
-      const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+      const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
       const userActionStart = source.indexOf('    onUserAction: (sessionId) => {', source.indexOf('    noteSessionClearBoundary,'));
       const userActionEnd = source.indexOf('    onSchedulerQueueHeadRetryClaim:', userActionStart);
       const onUserAction = new Function('deferredRemoteWorkerTerminals', 'networkRecoveryAutoResume', 'usageLimitAutoResume', 'turnNotificationRegistry',
@@ -2350,7 +2350,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
   });
 
   it.each(['owner', 'permission', 'storage'] as const)('logs a redacted reason when remote read recovery is rejected by %s', async rejection => {
-    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const start = source.indexOf('export function recordRemoteReadInterrupted(');
     const end = source.indexOf('export function clearRemoteReadInterruption(', start);
     const code = transpileModule(source.slice(start, end).replace('export function', 'function')

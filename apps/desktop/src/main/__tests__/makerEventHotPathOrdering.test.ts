@@ -354,7 +354,8 @@ describe('maker:event hot path ordering', () => {
     const binding = source.match(/finalizeOrcaSuppressedTerminal:\s*(\w+),/);
     expect(binding).not.toBeNull();
     const name = binding![1];
-    const start = source.indexOf(`function ${name}(`);
+    const asyncStart = source.indexOf(`async function ${name}(`);
+    const start = asyncStart >= 0 ? asyncStart : source.indexOf(`function ${name}(`);
     expect(start).toBeGreaterThanOrEqual(0);
     const end = source.indexOf('\n}\n', start);
     expect(end).toBeGreaterThan(start);

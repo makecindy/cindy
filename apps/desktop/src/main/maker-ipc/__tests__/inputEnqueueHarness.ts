@@ -83,6 +83,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   const ports = {
     mixedProviderCanRetryTurn: () => true,
+    onInputReplacingRemoteWorkerRecovery: () => {},
     workerInputs: new WeakSet<object>(),
     modelGroupInputs: new WeakMap<object, string>(),
     ...bindings,
