@@ -682,7 +682,8 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       }
       const unavailable = code !== null && UNREACHABLE_CODES.has(code);
       if (unavailable) setReachable(deviceId, false);
-      const failure = unavailable ? code : 'POLL_FAILED';
+      const failure = unavailable || code === 'BACKPRESSURE' || code === 'CHANNEL_NOT_ALLOWED'
+        ? code : 'POLL_FAILED';
       if (device.failureCode !== failure) {
         device.failureCode = failure;
         deps.log.warn('orca remote worker: poll failed', { deviceId, code: failure });

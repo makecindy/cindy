@@ -168,6 +168,30 @@ describe('remote Worker device polling', () => {
   const pendingReport = { clientIds: ['c-1'], baselineMessageId: null };
   const other = { ...ref, deviceId: 'other-pc', workerId: 'worker-b', proxySessionId: 'proxy-b' };
 
+  it('deduplicates controlled poll diagnostics until the code changes or polling succeeds', async () => {
+    const { runtime, deps, invoke } = setup({ running: true });
+    const fail = async (error: unknown) => {
+      invoke.mockRejectedValueOnce(error);
+      await runtime.pollNow();
+    };
+    try {
+      await fail(new Error('[BACKPRESSURE] synthetic detail'));
+      await fail({ code: 'BACKPRESSURE' });
+      await fail(new Error('[CHANNEL_NOT_ALLOWED] synthetic channel'));
+      await fail(new Error('[PRIVATE_CODE] synthetic detail'));
+      await fail({ code: 'OTHER_PRIVATE_CODE' });
+      await runtime.pollNow();
+      await fail(new Error('synthetic detail'));
+      expect(runtime.isReachable(ref.proxySessionId)).toBe(true);
+      expect(vi.mocked(deps.log.warn).mock.calls).toEqual(
+        ['BACKPRESSURE', 'CHANNEL_NOT_ALLOWED', 'POLL_FAILED', 'POLL_FAILED'].map(code =>
+          ['orca remote worker: poll failed', { deviceId: ref.deviceId, code }]),
+      );
+    } finally {
+      runtime.stop();
+    }
+  });
+
   function setupPolling(isOwnerCurrent = () => true) {
     vi.useFakeTimers({ now: 0 });
     const { coreRuntime, deps, invoke, state } = setup({ running: true });
