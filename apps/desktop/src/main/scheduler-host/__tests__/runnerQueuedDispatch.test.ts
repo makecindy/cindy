@@ -4920,10 +4920,12 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   it('reconciles Pi preparation after a pending selection restores the saved runtime before acceptance', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     let effectiveModel = 'fallback-model';
+    let inTurn = false;
     Object.assign(harness.session, { agentKind: 'pi', model: 'fallback-model' });
     mocks.getSessionProvider.mockReturnValue('byom-a');
     const queue = createQueueHarness({ busy: true });
     const applyPiModelSelectionUnderLock = vi.fn(async (_id: string, model: string, providerId: string | null) => {
+      if (inTurn) return { status: 'deferred' as const };
       Object.assign(harness.session, { model });
       mocks.getSessionProvider.mockReturnValue(providerId);
       return { status: 'applied' as const };
@@ -4954,11 +4956,13 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect.objectContaining({ refreshPiConfiguration: true, scheduledQueuePreparation: true }),
     );
     effectiveModel = 'saved-model';
+    inTurn = true;
     Object.assign(harness.session, { model: 'saved-model' });
     await request.onAccepted?.({ permissionMode: 'ask', planMode: false });
+    expect(applyPiModelSelectionUnderLock).toHaveBeenCalledTimes(1);
     expect(applyPiModelSelectionUnderLock).toHaveBeenLastCalledWith(
-      SESSION_ID, 'saved-model', 'byom-a',
-      { model: 'saved-model', providerId: 'byom-a' },
+      SESSION_ID, 'fallback-model', 'byom-a',
+      { model: 'fallback-model', providerId: 'byom-a' },
       expect.objectContaining({ refreshPiConfiguration: true, scheduledQueuePreparation: true }),
     );
     harness.emit({ type: 'done', data: {}, source: 'pi' });
@@ -5047,6 +5051,25 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
     expect(logger.warn.mock.calls.filter(([message]) => message.includes('runtime profile read failed'))).toHaveLength(1);
     expect(logger.info.mock.calls.filter(([message]) => message.includes('runtime profile read recovered'))).toHaveLength(1);
+  });
+
+  it('dispatches queued heartbeat when runtime routing preparation reads fail', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(harness.session, { agentKind: 'codex', model: 'auto' });
+    mocks.getSessionProvider.mockReturnValue(null);
+    const queue = createQueueHarness({ busy: true });
+    const { runner, maker, logger } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      readSessionRuntimeProfile: async () => null,
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    vi.mocked(maker.getSessionMeta).mockRejectedValueOnce(new Error('db busy'));
+    mocks.getSessionRowSnapshot.mockRejectedValueOnce(new Error('db busy'));
+    await queue.accept();
+    harness.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(logger.warn.mock.calls.some(([message]) => message.includes('queued preparation read failed'))).toBe(true);
   });
 
   it('refreshes queued runtime routing without prepareModelPreferences', async () => {

@@ -608,6 +608,7 @@ export interface SchedulerRunnerRuntime {
 export class MakerScheduleRunner implements ScheduleRunner {
   private readonly rejectedBillingProviders = new Map<string, string>();
   private readonly runtimeProfileFailures = new Map<string, string>();
+  private readonly preparationReadFailures = new Map<string, string>();
   private scheduler: Scheduler | null = null;
   private readonly schedulerRunContextOwners = new Map<string, SchedulerRunContextOwner>();
   private readonly permissionMismatchStreaks = new Map<
@@ -637,6 +638,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw new ScheduledModelDispatchStaleError();
       }
     } });
+  }
+
+  private noteQueuedPrepReadFailure(
+    scheduleId: string, sessionId: string, stage: 'meta' | 'row-snapshot', error: unknown,
+  ) {
+    const key = `${sessionId}:${stage}`;
+    const detail = describeErrorChain(error);
+    if (this.preparationReadFailures.get(key) === detail) return;
+    this.preparationReadFailures.set(key, detail);
+    this.deps.logger.warn?.('[runner] queued preparation read failed (non-fatal)', {
+      scheduleId, sessionId, stage, error: detail,
+    });
   }
 
   private async runtimeHeartbeatRouting(
@@ -3825,10 +3838,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
           } else {
             await this.deps.prepareModelPreferences?.(sessionId, hasOverride);
           }
-          const meta = await this.deps.maker.getSessionMeta(sessionId);
+          const meta = await (refreshesRuntimeRouting
+            ? this.deps.maker.getSessionMeta(sessionId).catch((error: unknown) => {
+                this.noteQueuedPrepReadFailure(schedule.id, sessionId, 'meta', error);
+                return null;
+              })
+            : this.deps.maker.getSessionMeta(sessionId));
           const rowSnapshot = !meta || getSessionProvider(sessionId) === undefined
             || routingBaseline.agentDeviceId !== undefined
-            ? await this.runtime.getSessionRowSnapshot(sessionId)
+            ? await (refreshesRuntimeRouting
+                ? this.runtime.getSessionRowSnapshot(sessionId).catch((error: unknown) => {
+                    this.noteQueuedPrepReadFailure(schedule.id, sessionId, 'row-snapshot', error);
+                    return null;
+                  })
+                : this.runtime.getSessionRowSnapshot(sessionId))
             : null;
           const refreshedProviderId = getSessionProvider(sessionId)
             ?? (rowSnapshot ? (rowSnapshot.providerId ?? null) : (meta ? null : routingBaseline.providerId));
@@ -3971,9 +3994,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 };
                 if (live.agentKind === 'pi' && (preparedPiRoute?.model !== runtimeRouting.model
                   || preparedPiRoute.providerId !== runtimeRouting.providerId)) {
-                  preparedPiRoute = await this.prepareQueuedPiRouting(
-                    schedule, sessionId, live, routingBaseline, ctx.signal,
-                  );
+                  preparedPiRoute = live.model === runtimeRouting.model
+                    && getSessionProvider(sessionId) === runtimeRouting.providerId
+                    ? { model: runtimeRouting.model, providerId: runtimeRouting.providerId }
+                    : await this.prepareQueuedPiRouting(
+                        schedule, sessionId, live, routingBaseline, ctx.signal,
+                      );
                 }
               }
             }
