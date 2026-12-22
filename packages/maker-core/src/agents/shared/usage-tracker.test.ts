@@ -2,6 +2,36 @@ import { describe, expect, it } from 'vitest';
 
 import { UsageTracker } from './usage-tracker';
 
+describe('UsageTracker context after compaction', () => {
+  it('retains the display value but rejects late pre-compact segments until a fresh main request', () => {
+    const tracker = new UsageTracker();
+    tracker.upsertApiCallUsage('before', { inputTokens: 100, outputTokens: 1, cacheReadTokens: 300 });
+    tracker.setContextTokensAfterCompact(0);
+    tracker.upsertApiCallUsage('before', { inputTokens: 110, outputTokens: 2 });
+    tracker.upsertApiCallUsage('child', { inputTokens: 200, outputTokens: 1 }, { updateContext: false });
+    expect(tracker.snapshot().contextTokens).toBe(400);
+    expect(tracker.contextPredatesCompact).toBe(true);
+
+    tracker.upsertApiCallUsage('after', { inputTokens: 400, outputTokens: 1 });
+    expect(tracker.contextPredatesCompact).toBe(false);
+    expect(tracker.snapshot().contextTokens).toBe(400);
+  });
+
+  it('ignores compact totals and empty results but accepts the next result-only prompt', () => {
+    const tracker = new UsageTracker();
+    tracker.ingestApiCallUsage({ inputTokens: 400, outputTokens: 1 });
+    tracker.setContextTokensAfterCompact(0);
+    tracker.endTurn({ inputTokens: 900, outputTokens: 10, replaceLastApi: false });
+    tracker.endTurn({ inputTokens: 0, outputTokens: 0 });
+    expect(tracker.contextPredatesCompact).toBe(true);
+    expect(tracker.snapshot().contextTokens).toBe(400);
+
+    tracker.endTurn({ inputTokens: 10, outputTokens: 1, cacheReadTokens: 110 });
+    expect(tracker.contextPredatesCompact).toBe(false);
+    expect(tracker.snapshot().contextTokens).toBe(120);
+  });
+});
+
 describe('UsageTracker.getTurnUsage', () => {
   it('completes context cache buckets without changing request metering or the known prompt input', () => {
     const tracker = new UsageTracker();

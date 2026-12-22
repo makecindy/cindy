@@ -12,6 +12,12 @@
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。
 
+## 远程桌面多显示器独立窗口（多屏控多屏）
+
+- `RemoteDesktopCapabilities` 追加可选能力位 `multiDisplay?: true`（仅当被控端启用远程桌面、支持多路采集与按屏输入隔离且物理显示器数 > 1 时声明；Desktop Host 仅在 macOS/Windows 声明；handoff 与 liveScreen 能力裁剪白名单不包含该字段）。`op: "start"` 追加可选字段 `multiDisplay?: true`（禁止与 `handoff` 或 `screen` 同时传入）。
+- 仅当被控端声明 `capabilities.multiDisplay === true` 时，新版控制端才展示多屏标签页与独立窗口分离/合并入口，并在 `start` 请求中携带 `multiDisplay: true`，为同一被控主机的不同显示器并行持有独立租约与 WebRTC 会话；跨控制端互斥与抢占语义保持不变。
+- 滚动兼容：新版控制端连接未声明 `multiDisplay` 的旧被控端时不发送 `multiDisplay` 且隐藏多窗口入口，保持原有单窗口切换显示器流程；旧控制端连接新版被控端时忽略 `capabilities.multiDisplay` 且 `start` 不带 `multiDisplay`，被控端照旧走单租约逻辑。仅当被控端同时声明 `capabilities.channelRequests === true` 与 `capabilities.multiDisplay === true` 时，`switchDisplay` 才走既有 WebRTC 控制数据通道；不支持无感视频切换的被控端返回 `DESKTOP_CHANNEL_UNSUPPORTED`（旧端返回 `INVALID_REQUEST`），控制端均自动回退信令转发，旧端不受影响。无新增中转帧、独立 IPC 通道或数据库迁移。
+
 ## 跨区供应商分享目录的只读核验
 
 - 官方签发区域的 `POST /api/device-link/provider-shares/x/session` 可追加 `directoryReadSupported: true`。仅当明确声明支持时，客户端向同一签发区域发送 `POST /x/directory`，请求体为 `{}`，认证为现有的 `ProviderShareGuest` 凭证，响应为 `{ shares: ReceivedShare[] }`。
@@ -432,4 +438,13 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 
 - 共享包 `@cindy/device-link-sharing` 与自建中转 `@cindy/agent-net-relay` 同步将 `PROVIDER_SHARE_LINK_TTL_MS` 放宽为 24 小时，`POST /api/device-link/provider-shares/requests`（含跨区 `/x/requests` 与 Agent-Net 同路径）在校验签名身份名片后原子消耗一次性链接并直接返回 `status: 'approved'`、`shareId`、`memberId`（保留占位 `pairingCode: '0000'` 与跨区 `requestToken` 兼容旧端）。`GET /api/device-link/provider-shares` 在每个 `OwnerShare` 上追加可选字段 `links?: Array<{ linkId, createdAt, expiresAt }>`（仅未过期且未使用链接摘要，不含明文口令），并新增 `POST /api/device-link/provider-shares/links/:linkId/revoke`（空体 `{}`，仅宿主设备可调，返回 `{ linkId, status: 'withdrawn' }`）。
 - 桌面端与手机端远控管理通道 `provider-group:remote`（`manage-share`）与本地 `provider-share:command` 追加 `revoke-link` 动作（参数 `{ linkId }`，64 位小写 hex 摘要）；`ProviderShareOwnedView` 追加可选 `links`。
+- 手机通过同账号的 `provider-group:remote` 向一台选定的在线电脑发送 `{ action: 'receive-share', operation: 'preview' | 'accept', link }`。预览仅返回分享人和供应商显示名，用户确认后才执行接收。接收返回状态。旧服务端返回待审批时附带配对码、请求 ID 和过期时间。手机通过同一通道的 `{ action: 'receive-share', operation: 'status', requestId }` 只读查询这台电脑现有的轮询结果，不增加服务端请求。状态仅在当前账号会话内对实际发起接收的控制端可见，过期后短暂保留。同一请求 ID 复用桌面已有轮询。老电脑回包没有请求 ID 时，新手机版提示核对结果。旧电脑不识别此动作时可复制链接到电脑打开。此动作不开放给分享访客，也不扩展 `manage-share` 的权限。
 - 滚动兼容：保留旧 `approve`、`reject`、`withdraw`、`GET /requests/:requestId` 及 `status: 'pending'` 展示与轮询路径；连旧服务端或旧被控电脑时，`OwnerShare.links` 缺省且前端隐藏未用链接撤销列表，受邀端遇到旧服务端返回 `status: 'pending'` 时自动回退到既有等待审批与配对码流程；新客户端连接旧被控电脑尝试 `revoke-link` 时按既有 `UNSUPPORTED_CAPABILITY` 降级提示。无新增中转帧、独立通道或数据库迁移。
+
+## Host 间任务复制携带授权图片与本地 Git 历史
+
+- 沿用 `maker:task-copy`，不新增通道、动作或中转帧。约定见[任务复制的图片与 Git 历史](protocol-compatibility/task-copy-media-git.md)。
+
+## Host 间任务移动交接计划与 Goal
+
+- 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。

@@ -21,11 +21,14 @@ import {
   type MaintenanceMachine,
 } from '../../maintenance-exit-proof.js';
 import { createMaintenanceWriterCheck, type BoundReceipt } from '../../maintenance-launch.js';
+import type { DbMaintenanceStartupHandover } from './dbMaintenanceStartupCore.js';
 import { waitForMaintenanceRelease } from '../../maintenance-release.js';
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
 import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import {
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
+  DB_SLIMMING_MAINTENANCE_BOT_ID,
+  dbSlimmingMaintenanceReceiptKind,
   resolveMaintenanceReceiptKind,
   workspaceMaintenanceReceiptKind,
   type MaintenanceReceiptKind,
@@ -780,17 +783,19 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     return attemptId === undefined || pendingCommit.attemptId === attemptId;
   }
 
-  async function registerWorkspaceReceipt(
+  async function registerReceiptOfKind(
+    expectedKind: string,
+    label: string,
     ownerId: string,
     ownerGeneration: number,
-    receipt: Parameters<WorkspaceMaintenanceCheck>[0],
+    receipt: { readonly id: string; readonly botId: string; readonly processToken: string },
   ): Promise<void> {
     if (!supervised || disposed) {
-      failClosed('Workspace migration schedule requires a registered Host maintenance supervisor');
+      failClosed(`${label} schedule requires a registered Host maintenance supervisor`);
     }
     const kind = resolveMaintenanceReceiptKind(receiptKinds, receipt.botId);
-    if (kind !== workspaceMaintenanceReceiptKind) {
-      failClosed('Workspace migration receipt kind unavailable');
+    if (!kind || kind.kind !== expectedKind) {
+      failClosed(`${label} receipt kind unavailable`);
     }
     const profileIdentity = readMaintenanceProfileIdentity(options.profileDir);
     const bound = await supervised.registerReceipt({
@@ -802,6 +807,34 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       registrarToken: receipt.processToken,
     });
     registered.set(receipt.id, { target: bound.target, stamp: bound.stamp, kind });
+  }
+
+  function registerWorkspaceReceipt(
+    ownerId: string,
+    ownerGeneration: number,
+    receipt: Parameters<WorkspaceMaintenanceCheck>[0],
+  ): Promise<void> {
+    return registerReceiptOfKind(workspaceMaintenanceReceiptKind.kind, 'Workspace migration', ownerId, ownerGeneration, receipt);
+  }
+
+  function registerDbSlimmingReceipt(
+    ownerId: string,
+    ownerGeneration: number,
+    receipt: { readonly id: string; readonly processToken: string },
+  ): Promise<void> {
+    return registerReceiptOfKind(dbSlimmingMaintenanceReceiptKind.kind, 'Database maintenance', ownerId, ownerGeneration, {
+      ...receipt,
+      botId: DB_SLIMMING_MAINTENANCE_BOT_ID,
+    });
+  }
+
+  function dbStartupHandover(): DbMaintenanceStartupHandover | null {
+    if (!supervised) return null;
+    const { store, machine } = supervised;
+    return {
+      resolveSuccessor: resolveVerifiedBoundReceipt,
+      writerCheck: (resolve) => createMaintenanceWriterCheck(store, machine, resolve),
+    };
   }
 
   async function discardRegisteredReceipt(receiptId: string): Promise<void> {
@@ -856,6 +889,9 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     maintenanceControl: supervised ? maintenanceControl : undefined,
     openDatabasePorts,
     registerWorkspaceReceipt,
+    registerDbSlimmingReceipt,
+    hasRegisteredReceipt: (receiptId: string) => !disposed && registered.has(receiptId),
+    dbStartupHandover,
     discardRegisteredReceipt,
     prepareSupervisedRestart,
     withCommitAttempt,

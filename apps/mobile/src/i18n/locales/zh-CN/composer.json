@@ -144,7 +144,6 @@
     "preparing": "正在准备语音识别…",
     "accessibilityAction": "按住说话",
     "notice": {
-      "notHeard": "没听清，再说一次",
       "micDenied": "要先允许使用麦克风",
       "unsupported": "这台设备暂时用不了本机语音识别",
       "failed": "没能开始听，再按住试一次"

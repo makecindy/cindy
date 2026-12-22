@@ -7,6 +7,7 @@ import { Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type
 import { useTranslation } from 'react-i18next';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
+import { GroupExternalLinkSpan } from './GroupExternalLinkSpan';
 import { playHaptic } from '@/platform/haptics';
 import { showActionMenu } from '@/platform/chrome/showActionMenu';
 import { copyMessageText } from './messageActions';
@@ -248,14 +249,15 @@ function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles,
         );
       }
       const clickable = options.richContent && options.interactive !== false && /^https?:\/\//i.test(inline.url);
-      return <Span key={index} style={[textStyle, clickable && styles.link, linkDisplay?.github && styles.githubChip]}
-        onPress={clickable ? event => { event.stopPropagation(); void Linking.openURL(inline.url).catch(() => undefined); } : undefined}
-        onLongPress={clickable ? event => {
+      const linkStyle = [textStyle, clickable && styles.link, linkDisplay?.github && styles.githubChip];
+      if (!clickable) return <Span key={index} style={linkStyle}>{text}</Span>;
+      return <GroupExternalLinkSpan key={index} url={inline.url} SpanText={Span} style={linkStyle} stopPropagation
+        onLongPress={event => {
           event.stopPropagation();
           options.onChildLongPress?.();
           playHaptic('selection');
           options.onLinkLongPress?.(inline.url);
-        } : undefined}>{text}</Span>;
+        }}>{text}</GroupExternalLinkSpan>;
     }
     return <Span key={index} style={textStyle}>{excluded || !segments ? text : renderMentionSegments(segments.flatMap(segment => {
       const from = Math.max(start, segment.start);
