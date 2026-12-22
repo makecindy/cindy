@@ -499,10 +499,10 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
     code = /(?:^|[\s,{])"code"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
     type = /(?:^|[\s,{])"type"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
   }
-  if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
   if (code === 'rate_limit_exceeded') return code;
-  return type === 'insufficient_quota' || type === 'budget_exceeded' || type === 'insufficient_balance_error'
-    ? type : undefined;
+  if (type === 'budget_exceeded' || type === 'insufficient_balance_error') return type;
+  if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
+  return type === 'insufficient_quota' ? type : undefined;
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {

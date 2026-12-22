@@ -225,7 +225,6 @@ interface CodexImageGenerationLogParams {
 
 export interface CodexProxyHostPorts {
   diagnoseLocalResponsesLifecycle?: boolean;
-  normalizeBudgetResponses?: boolean;
   hasAttestedCodexDescendantMcpContext?(threadId: string, rootThreadId: string, sessionId: string): boolean;
   canCodexDescendantCallGhost?(threadId: string, rootThreadId: string, sessionId: string): Promise<boolean>;
   canCodexDescendantReadback?(threadId: string, rootThreadId: string, sessionId: string, instance: string, tool: string): Promise<boolean>;
@@ -4955,7 +4954,7 @@ async function createCodexProxyHandle(
         },
       };
     },
-    rewriteErrorResponse: ports.normalizeBudgetResponses && !guestProviderId ? rewriteCodexBudgetResponse : undefined,
+    rewriteErrorResponse: guestProviderId ? undefined : rewriteCodexBudgetResponse,
     transformResponse: (ctx) => {
       const response = {
         contentType: ctx.responseHeaders['content-type'] ?? '',

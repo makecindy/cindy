@@ -402,6 +402,8 @@ describe('Bot candidate recovery', () => {
     { errorStatus: 429, message: budgetExceeded },
     { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error"}}' },
     { message: '429: {"error":{"type":"insufficient_balance_error","message":"Insufficient balance"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"insufficient_quota"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error","code":"credit_balance_exhausted"}}' },
     { reason: 'request_budget_exceeded', errorStatus: 429, message: 'This request exceeds the available budget.' },
     { sdkError: 'rate_limit', errorStatus: 429, message: 'API Error: Request rejected (429) · Quota exceeded: this request exceeds the available budget.' },
   ])('stops model group and companion recovery on a gateway budget rejection: %j', (signals) => {
