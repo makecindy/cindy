@@ -5,7 +5,7 @@ import { upsertRecentWorkdir } from '../localDb/ipc/recentWorkdirs';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast';
 import { getSelfDeviceId, remoteInvoke } from '../device-link';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop';
-import { taskCopyPeerPartLimit, tryUploadPeerAttachment } from '../device-link/filePeer';
+import { taskCopyPeerChunkCaps, taskCopyPeerPartLimit, tryUploadPeerAttachment } from '../device-link/filePeer';
 import { uploadLocalFile, removeRemote, MAX_MEDIA_BYTES } from '../device-link/mediaTransfer.desktop';
 import {
   materializeRemoteAttachment,
@@ -42,6 +42,7 @@ const migration = createTaskMigrationService({
   readDeviceLinkSettings: () => readDeviceLinkSettings(),
   tryUploadPeerAttachment: (...args) => tryUploadPeerAttachment(...args),
   taskCopyPeerPartLimit: (...args) => taskCopyPeerPartLimit(...args),
+  taskCopyPeerChunkCaps: (...args) => taskCopyPeerChunkCaps(...args),
   uploadLocalFile: (...args) => uploadLocalFile(...args),
   removeRemote: (...args) => removeRemote(...args),
   get maxMediaBytes() { return MAX_MEDIA_BYTES; },

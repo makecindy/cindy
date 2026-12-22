@@ -28,6 +28,8 @@ export interface MigrationHandoff {
   restoredBindings?: { schedules: string[]; goals: string[] };
   bindingBasis?: TaskMoveBindingBasis;
   finalized?: true;
+  retainedUntil?: number;
+  sourceRevision?: string;
 }
 export interface HandoffDependencies {
   save(record: MigrationHandoff): Promise<void>;
