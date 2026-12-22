@@ -3,7 +3,7 @@ import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
 import { parseBotGroupAttachmentLinkHref, type BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
+import { Alert, Linking, Pressable, Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
@@ -16,6 +16,7 @@ import { HighlightedCodeText } from './HighlightedCodeText';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
+import { HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botGroupMentionTone, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
@@ -308,17 +309,15 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
       ))}
     </View>
   );
-  return <View style={styles.tableScroll}>
-    <ScrollView horizontal style={styles.tableScroll} onLayout={onLayout}>
-      <View style={[styles.table, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
-        {renderRow(block.header, `${block.key}:header`, true)}
-        {block.rows.map(row => renderRow(row.cells, row.key))}
-      </View>
-    </ScrollView>
-    {options.richContent && options.interactive !== false ? (
+  return <HorizontalSwipeScrollBlock style={styles.tableScroll} scrollStyle={styles.tableScroll} onScrollLayout={onLayout}
+    footer={options.richContent && options.interactive !== false ? (
       <MarkdownBlockCopyButton kind="table" text={mobileMarkdownTableToTsv(block)} />
-    ) : null}
-  </View>;
+    ) : null}>
+    <View style={[styles.table, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
+      {renderRow(block.header, `${block.key}:header`, true)}
+      {block.rows.map(row => renderRow(row.cells, row.key))}
+    </View>
+  </HorizontalSwipeScrollBlock>;
 }
 
 function renderCodeBlock(
