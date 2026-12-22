@@ -30,6 +30,7 @@ let epoch = 0;
 type PendingWrite = { expected: number; change: (snapshot: Snapshot) => boolean; resolve: () => void };
 const writeQueues = new Map<string, { pending: PendingWrite[]; running: Promise<void> }>();
 const snapshots = new Map<string, Snapshot>();
+const reading = new Map<string, Promise<Snapshot>>();
 const unsaved = new Set<string>();
 const listeners = new Set<() => void>();
 let revision = 0;
@@ -229,10 +230,7 @@ function normalize(raw: unknown): Snapshot {
   return out;
 }
 
-export async function readRemoteResourceSnapshot(userId: string): Promise<Snapshot> {
-  if (!userId) return empty();
-  const cached = snapshots.get(userId);
-  if (cached) return cached;
+const loadSnapshot = async (userId: string): Promise<Snapshot> => {
   const expected = epoch;
   const raw = await AsyncStorage.getItem(storageKeyForUser(userId)).catch(() => null);
   let value = empty();
@@ -243,6 +241,17 @@ export async function readRemoteResourceSnapshot(userId: string): Promise<Snapsh
     if (raw) emit();
   }
   return snapshots.get(userId)!;
+};
+
+export async function readRemoteResourceSnapshot(userId: string): Promise<Snapshot> {
+  if (!userId) return empty();
+  const cached = snapshots.get(userId);
+  if (cached) return cached;
+  const inFlight = reading.get(userId);
+  if (inFlight) return inFlight;
+  const read = loadSnapshot(userId).finally(() => { if (reading.get(userId) === read) reading.delete(userId); });
+  reading.set(userId, read);
+  return read;
 }
 
 export const peekRemoteResourceSnapshot = (userId: string): Snapshot | undefined => snapshots.get(userId);
@@ -638,7 +647,7 @@ export function cachedBotItem(userId: string, collectionId: string, deviceId: st
     && item.ref.kind === 'bot' && item.ref.id === botId)?.item ?? null;
 }
 export async function clearRemoteResourceCache(): Promise<void> {
-  epoch += 1; snapshots.clear(); unsaved.clear(); followIndex = null; emit();
+  epoch += 1; snapshots.clear(); reading.clear(); unsaved.clear(); followIndex = null; emit();
   await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX) || key.startsWith(LEGACY_FAILURE_READ_PREFIX))).catch(() => undefined);
@@ -647,6 +656,7 @@ export async function clearRemoteResourceCache(): Promise<void> {
 subscribeSelfHostedRelayRoute(() => {
   epoch += 1;
   snapshots.clear();
+  reading.clear();
   unsaved.clear();
   followIndex = null;
   emit();

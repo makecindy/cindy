@@ -12,8 +12,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: vi.fn(async () => [...disk.keys()]),
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
-import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceRead, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceRead, peekRemoteResourceSnapshot, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { chatReadAt, chatRoomRow, resolveChatRowPreview, type ChatSnapshot } from '@/chat/chatServerClient';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
   item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' }, display: { title: 'Writer', lastReplyAt }, revision: '1', links: [] },
@@ -329,4 +330,68 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     parseSpy.mockRestore();
     stringifySpy.mockRestore();
   }
+});
+
+const RELAY = { relayId: 'relay-alpha', name: 'Alpha Relay', baseUrl: 'https://relay-a.example.invalid', credential: null, signing: null };
+const scopeSwitches: Array<[string, () => Promise<void>]> = [
+  ['an account switch', () => clearRemoteResourceCache()],
+  ['a relay switch', async () => { setActiveSelfHostedRelay(RELAY); }],
+];
+
+it('reads the disk snapshot once for callers that arrive while it is still loading', async () => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  const key = 'cindy.remoteResources.v1.alice';
+  disk.set(key, JSON.stringify({ items: { teammates: rows('home', 100) } }));
+  let finish!: (raw: string | null) => void;
+  vi.mocked(storage.getItem).mockClear().mockImplementationOnce(() => new Promise<string | null>((resolve) => { finish = resolve; }));
+  const six = Array.from({ length: 6 }, () => readRemoteResourceSnapshot('alice'));
+  expect(storage.getItem).toHaveBeenCalledTimes(1);
+  finish(disk.get(key)!);
+  const loaded = await Promise.all(six);
+  expect(new Set(loaded).size).toBe(1);
+  expect(loaded[0].items.teammates[0].host.deviceId).toBe('home');
+  expect(peekRemoteResourceSnapshot('alice')).toBe(loaded[0]);
+});
+
+it.each(scopeSwitches)('does not let a read that straddled %s stand in for the next caller', async (_trigger, switchScope) => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  const get = vi.mocked(storage.getItem);
+  const diskRead = get.getMockImplementation()!;
+  const previous = JSON.stringify({ items: { teammates: rows('former', 100) } });
+  const current = JSON.stringify({ items: { teammates: rows('current', 200) } });
+  const pending: Array<(raw: string | null) => void> = [];
+  get.mockClear().mockImplementation(() => new Promise<string | null>((resolve) => { pending.push(resolve); }));
+  try {
+    disk.set('cindy.remoteResources.v1.alice', previous);
+    const stale = readRemoteResourceSnapshot('alice');
+    await switchScope();
+    const fresh = readRemoteResourceSnapshot('alice');
+    expect(get).toHaveBeenCalledTimes(2);
+    disk.set(get.mock.calls[1]![0], current);
+    pending[0](previous);
+    expect(await stale).toEqual({ home: [], items: {}, read: {}, readSequences: {} });
+    expect(peekRemoteResourceSnapshot('alice')).toBeUndefined();
+    const late = readRemoteResourceSnapshot('alice');
+    expect(get).toHaveBeenCalledTimes(2);
+    pending[1](current);
+    const [freshSnapshot, lateSnapshot] = await Promise.all([fresh, late]);
+    expect(lateSnapshot).toBe(freshSnapshot);
+    expect(freshSnapshot.items.teammates[0].host.deviceId).toBe('current');
+    expect(peekRemoteResourceSnapshot('alice')).toBe(freshSnapshot);
+  } finally {
+    pending.forEach((resolve) => resolve(null));
+    get.mockImplementation(diskRead);
+    setActiveSelfHostedRelay(null);
+  }
+});
+
+it('leaves no shared read behind when the storage read throws, so the next caller reads again', async () => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  disk.set('cindy.remoteResources.v1.alice', JSON.stringify({ items: { teammates: rows('home', 100) } }));
+  vi.mocked(storage.getItem).mockClear().mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+  await expect(readRemoteResourceSnapshot('alice')).rejects.toThrow('storage unavailable');
+  expect(peekRemoteResourceSnapshot('alice')).toBeUndefined();
+  const snapshot = await readRemoteResourceSnapshot('alice');
+  expect(storage.getItem).toHaveBeenCalledTimes(2);
+  expect(snapshot.items.teammates[0].host.deviceId).toBe('home');
 });
