@@ -166,6 +166,8 @@
   "videoRelay": "서버 영상 중계",
   "screenshotRelay": "서버 스크린샷 중계",
   "packetLoss": "패킷 손실 {{value}}",
+  "networkRoundTrip": "왕복 시간 {{ms}} ms",
+  "frameFetchTime": "화면 가져오기 시간 {{ms}} ms",
   "roundTrip": "왕복 {{ms}} ms",
   "frameTime": "화면 준비 {{ms}} ms",
   "rotate": "화면 회전",
