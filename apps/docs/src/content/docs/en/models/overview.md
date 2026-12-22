@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
@@ -30,9 +31,10 @@ sources:
   - "apps/desktop/src/renderer/assets/recapCharts.ts"
   - "apps/desktop/src/main/usage/recapProviderYears.ts"
   - "packages/maker-shared/src/recapConnections.ts"
+  - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-19
-verifiedRevision: 14dce39eaa70c544e024bb0e24d5134e47c372df
+verified: 2026-12-20
+verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -43,6 +45,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Why don’t I see a year in review card?
+
+From December 15 through January 7, Cindy shows an invitation on the desktop new task page and mobile home screen if you had token usage on at least seven days in the year being reviewed. The days can be spread out. Using multiple computers on the same day counts once.
+
+You can still open your year in review from **Settings → Usage history** after just one day of usage or after opening or dismissing the invitation.
 
 ## Why does my year in review show fewer subscriptions than expected?
 
@@ -94,3 +102,9 @@ A local Codex task can use both project instructions and personal instructions f
 To use the same preference across accounts in Cindy, open **Settings → Personalization**, find **Custom Prompts**, enter the preference and select **Save**. This setting also applies to Claude sessions in Cindy. Start a new local Codex task to check the result. For example, set “Start each answer with a one-sentence summary” and then ask a regular question.
 
 If the result is unexpected, check which account the task used and whether its directory also contains `AGENTS.override.md`. When reporting the issue, share how you connected the account and which files exist. Omit full paths, instruction text and credentials.
+
+## Use Google AI Ultra with Pi
+
+In **Settings → Model Providers**, select **Add provider**, then **Google AI Ultra (Pi)**. If Cindy detects an existing Ultra login in your local Pi configuration, choose **Use local Pi sign-in**. Otherwise, choose **Sign in** and finish Google authorization in your browser. In a new Pi task, pick one of the Ultra models.
+
+Cindy reads the Ultra login from the Pi directory specified by `PI_CODING_AGENT_DIR`, or from `~/.pi/agent` by default. It stores a separate copy for the current Cindy profile. Cindy's Pi runtime refreshes that copy independently. If the authorization expires or you switch accounts in the CLI, open the connection again and import the intended login.

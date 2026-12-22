@@ -186,6 +186,24 @@ afterEach(() => {
   mocks.searchChatHistoryHybrid.mockReset();
 });
 
+it('matches whole title characters and returns offsets in the original title', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, created_at, updated_at) VALUES
+        ('release', '📌 发布 🚀', 1, 1),
+        ('unrelated', '🙂 周报 🪀', 2, 2),
+        ('city', 'İstanbul', 3, 3);
+    `);
+    for (const [query, id, indices] of [['🚀', 'release', [6, 7]], ['bul', 'city', [5, 6, 7]]] as const) {
+      const { results } = await searchConversations({ query, semanticMode: 'keyword' });
+      expect(results.map(item => [item.session.id, item.titleMatchIndices])).toEqual([[id, indices]]);
+    }
+  } finally { db.close(); }
+});
+
 it('searches task pins and pinned project history before limiting the page', async () => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');
@@ -729,6 +747,31 @@ it('merges cloud companion hits into searchConversations and searchCompanionHist
     expect(failOpenResult.results).toEqual([]);
   } finally {
     clearCurrentDbClient(client);
+    db.close();
+  }
+});
+
+it('removes a bound remote Worker before applying the search result limit', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  const remoteLead = { leadDeviceId: 'lead-device', leadSessionId: 'lead', workerLabel: 'developer' };
+  try {
+    db.prepare('INSERT INTO sessions (id, title, status, created_at, updated_at, orca_remote_lead) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('entity', 'needle', 'active', 2, 2, JSON.stringify(remoteLead));
+    db.prepare('INSERT INTO sessions (id, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('ordinary', 'needle', 'active', 1, 1);
+    const request = { query: 'needle', limit: 1, sortBy: 'activityDesc' as const };
+    const search = async (status: 'active' | 'all') =>
+      (await searchConversations({ ...request, filters: { status } })).results.map(item => item.session.id);
+    expect(await search('all')).toEqual(['ordinary']);
+    db.prepare('UPDATE sessions SET orca_remote_lead = ? WHERE id = ?')
+      .run(JSON.stringify({ ...remoteLead, releasedAt: 3, runtimeClosed: true }), 'entity');
+    expect(await search('active')).toEqual(['ordinary']);
+    expect(await search('all')).toEqual(['entity']);
+    db.prepare('UPDATE sessions SET orca_remote_lead = NULL WHERE id = ?').run('entity');
+    expect(await search('active')).toEqual(['entity']);
+  } finally {
     db.close();
   }
 });

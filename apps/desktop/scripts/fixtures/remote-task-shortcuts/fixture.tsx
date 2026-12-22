@@ -7,7 +7,9 @@ import { FeatureSidebarSlotProvider, useRegisterContentHeader } from '../../../s
 import { TaskRemoteDesktopButton } from '../../../src/renderer/features/remote-desktop/TaskRemoteDesktopButton';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 
-const names = ctx.case === 'multiple' ? ['Orbit', 'Rally'] : ['Orbit'];
+const names = ctx.case === 'crowded'
+  ? Array.from({ length: 16 }, (_, i) => `Orbit ${i + 1}`)
+  : ctx.case === 'multiple' ? ['Orbit', 'Rally'] : ['Orbit'];
 
 function TaskTitle() {
   useRegisterContentHeader(useMemo(() => (

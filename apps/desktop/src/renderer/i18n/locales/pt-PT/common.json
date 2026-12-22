@@ -1641,6 +1641,8 @@
     "standbyControlPurpose": "Permita o uso remoto do teclado e do rato em Acessibilidade.",
     "standbyFullControl": "É necessário controlar todo o Mac. Se permitir apenas algumas aplicações, o macOS bloqueia a entrada remota.",
     "standbyDragHint": "Autorize {{app}} nas Definições do Sistema. Se não aparecer, arraste a aplicação contornada da janela flutuante para a lista e autorize-a.",
+    "standbyPickerHint": "Autorize {{app}} nas Definições do Sistema. Se faltar na gravação do ecrã, clique em + sob a lista, arraste a app da janela flutuante para o seletor de ficheiros e clique em Abrir.",
+    "standbyControlHint": "Clique em + e escolha {{app}}. Se já constar da lista, clique em ⓘ junto à app para rever as permissões.",
     "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
     "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
@@ -3629,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "Não foi possível escolher uma pasta para a cópia de segurança. Tente novamente.",
         "dbSlimmingScanFailed": "Não foi possível analisar a base de dados. Tente novamente.",
         "dbSlimmingScheduleFailed": "Não foi possível agendar a limpeza da base de dados. Analise novamente e volte a tentar.",
+        "dbSlimmingRestartRefused": "O Cindy não conseguiu reiniciar para limpar a base de dados. Nada foi alterado. Tente novamente mais tarde",
         "dbSlimmingBackupMissing": "Não foi possível encontrar a cópia de segurança da limpeza mais recente.",
         "dbSlimmingBackupOpenFailed": "Não foi possível abrir a localização da cópia de segurança da limpeza. Tente novamente.",
         "dbSlimmingReportTasks": "Serão limpas {{deleted}} tarefas marcadas como eliminadas e {{archived}} tarefas arquivadas",
@@ -3669,6 +3672,11 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpar {{size}}",
         "confirmCleanupNoSize": "Limpar",
+        "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Tente fazer a limpeza mais tarde.",
+        "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Espaço libertado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
+        "cleanupTmpDone": "Ficheiros temporários removidos: {{removed}}.",
+        "cleanupTmpIncomplete": "Ficheiros temporários removidos: {{removed}}. Não foi possível remover {{skipped}}. Tente novamente mais tarde.",
+        "cleanupPartial": "Espaço libertado: {{size}}. Itens não removidos: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} libertados",
         "cleanupFailed": "A limpeza falhou",
         "cleanupResult": "Limpeza concluída, {{size}} libertados; {{skipped}} itens foram ignorados em segurança porque o seu estado mudou",
@@ -5669,6 +5677,8 @@
         "codexResetCredits": "{{count}} créditos de reposição de limite"
       },
       "localAccount": {
+        "usePi": "Usar a sessão local do Pi",
+        "piUnavailable": "A sessão local do Pi já não está disponível. Inicie sessão com a Google.",
         "useClaude": "Iniciar sessão com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente dentro de momentos."
       },
@@ -14240,6 +14250,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Fechar",
         "scheduledToast": "Movimentação agendada para o próximo reinício da Cindy",
+        "restartRefused": "O Cindy não conseguiu reiniciar desta vez. A mudança continua agendada. Tente reiniciar novamente mais tarde",
         "cancelledToast": "Movimentação cancelada",
         "previewTitle": "Pronto para mover o espaço de trabalho",
         "previewSummary": "Tamanho dos ficheiros: {{size}}",
@@ -15739,6 +15750,7 @@
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
       "remoteDefaultModelRequired": "Defina um modelo predefinido disponível para os amigos em {{device}} e tente novamente.",
+      "remoteModelSyncRequired": "As definições de modelo de {{device}} ainda não foram sincronizadas. Ligue a aplicação para computador e tente novamente após a sincronização.",
       "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo predefinido para amigos.",
       "modelForThisBot": "Esta seleção aplica-se apenas a este amigo.",
@@ -16379,6 +16391,7 @@
         "thinking": "A raciocinar…",
         "speaking": "A falar…",
         "paused": "Em pausa · microfone desligado",
+        "notStarted": "Chamada não iniciada",
         "error": "Ligação de voz perdida · microfone desligado",
         "question": "Escolha uma opção · diga o número ou o nome",
         "confirmation": "A aguardar a sua confirmação · microfone desligado",
@@ -16396,6 +16409,7 @@
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
         "guideOutdated": "As definições de voz do modelo mudaram. Abra as definições de voz e tente novamente.",
         "speechTimeout": "O tempo limite da resposta de voz foi excedido",
+        "companionSpeechUnsupported": "O motor atual do seu amigo não suporta chamadas com síntese de voz. Selecione Áudio em tempo real nas definições de voz ou mude de motor e tente novamente.",
         "modelUnavailable": "Nenhum modelo de voz está configurado no computador remoto. Verifique Definições → Voz nesse computador.",
         "unsupportedHost": "O computador remoto não suporta chamadas de voz remotas. Atualize a aplicação nesse computador e tente novamente.",
         "hostOffline": "O computador remoto está offline ou desligado. Volte a ligar e tente novamente."
@@ -18084,7 +18098,10 @@
         "customTitle": "Antes de utilizar este modelo",
         "customHint": "É necessário fazer um pedido antes de utilizar. Clique para ver os detalhes.",
         "provider": "Fornecedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Assim que o acesso for confirmado, a Cindy prepara o plugin necessário. Na primeira utilização, poderá ser preciso descarregar uma ferramenta e iniciar sessão.",
+        "pluginPreparationMixed": "Assim que o acesso for confirmado, a Cindy prepara o plugin necessário se o utilizares. Na primeira utilização, poderá ser preciso descarregar uma ferramenta e iniciar sessão.",
+        "pluginSettingsLocked": "Obtém acesso antes de configurares o plugin necessário."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
@@ -19784,6 +19801,7 @@
       "revealImage": "Mostrar imagem na pasta",
       "revealImageSidebar": "Mostrar no explorador de ficheiros",
       "openInBrowser": "Abrir no navegador",
+      "openWithPlugin": "Abrir com {{name}}",
       "openWithApp": "Abrir com a aplicação predefinida",
       "openWithAppFailed": "Falha ao abrir",
       "saveAs": "Guardar como…",
@@ -21265,10 +21283,10 @@
       "savedModel": {
         "loading": "A ligar ao modelo selecionado…",
         "checkFailed": "Não foi possível verificar o modelo selecionado",
-        "engine": "O motor selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "source": "A origem selecionada não está disponível. Escolhe um modelo para esta tarefa.",
-        "model": "O modelo selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "thisTaskOnly": "O modelo selecionado aplica-se apenas a esta tarefa"
+        "engine": "O motor selecionado não está disponível. Escolhe outro modelo.",
+        "source": "A origem selecionada não está disponível. Escolhe outro modelo.",
+        "model": "O modelo selecionado não está disponível. Escolhe outro modelo.",
+        "recentEffortOnly": "O nível de raciocínio anterior aplica-se apenas a esta tarefa"
       },
       "deviceStillLoading": "O dispositivo remoto ainda está a carregar. Aguarde",
       "remoteDefaultsLoadFailed": "Não foi possível carregar as definições do dispositivo remoto. Verifique a ligação; a Cindy está a tentar novamente.",
@@ -23647,6 +23665,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automatização e o respetivo histórico são eliminados 7 dias após a expiração. As falhas por ler adiam a limpeza. As tarefas associadas são mantidas.",
       "label": "Data e hora de fim",
       "clear": "Limpar",
       "hint": "Deixe vazio para não limitar. Fuso horário: {{timezone}}. Após esta data e hora, não se iniciam novas execuções automáticas; as já iniciadas podem terminar.",
@@ -25261,6 +25280,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Personalizado",
+        "roleName": "Nome da função personalizada",
+        "customRoleRequired": "Introduza um nome de função personalizado",
+        "identityConflict": "Este campo foi alterado noutro local. Descarte a sua edição para usar o valor mais recente.",
+        "saveChanges": "Guardar alterações",
+        "saving": "A guardar…",
+        "saved": "Guardado",
+        "saveAndContinue": "Guardar e continuar",
+        "editingMember": "A editar {{name}}",
+        "remainingChanges": "Algumas alterações foram guardadas. Tente guardar as restantes novamente.",
+        "deferred-engine": "O motor mudou. Verifique o modo de permissões antes de voltar a guardar.",
+        "clearPendingMembers": "Limpar membros a adicionar",
         "contextConfirmationRequired": "O novo modelo tem uma janela de contexto menor. Abra a tarefa deste membro para mudar de modelo. As suas alterações foram mantidas.",
         "runtime": "Configuração de execução",
         "saveRuntime": "Guardar configuração de execução",
@@ -28418,6 +28449,8 @@
     "pluginLoginBusy": "Já está a iniciar sessão. Aguarde a conclusão.",
     "pluginLoginUnsupported": "O plugin não suporta este método de início de sessão.",
     "pluginLoginInvalidSecret": "O plugin não consegue usar esta chave. Verifique-a e tente novamente.",
+    "pluginLoginFailed": "O plugin não conseguiu concluir o início de sessão. Tente novamente.",
+    "pluginLoginUnconfirmed": "O plugin indicou que a sessão foi iniciada, mas não foi possível confirmar o estado da conta. Tente novamente.",
     "existing": {
       "menu": "Outras formas de adicionar contas",
       "connect": "Conectar um login existente…",
@@ -29587,7 +29620,8 @@
       "markDone": "Marcar como resolvida",
       "markOpen": "Marcar como pendente",
       "openTask": "Abrir tarefa",
-      "recalled": "O remetente retirou esta mensagem."
+      "recalled": "O remetente retirou esta mensagem.",
+      "handleHere": "Tratar neste computador"
     },
     "note": {
       "person": "O Cindy vai tratar na tarefa de {{name}}.",
@@ -29612,7 +29646,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite automático por pessoa",
       "capValue": "{{n}} por hora",
-      "hint": "Só este computador trata as mensagens, e isso só muda quando o alterar. Pode definir o que acontece à chegada para cada pessoa."
+      "hint": "As respostas regressam automaticamente ao computador e à tarefa que enviaram a mensagem."
     },
     "mode": {
       "person": "Uma tarefa por pessoa",
@@ -29658,6 +29692,7 @@
       "request": "Enviar pedido",
       "requested": "Pedido enviado. A aguardar que a pessoa aceite",
       "already": "Já podem trocar mensagens",
+      "incoming": "A pessoa enviou um pedido. Aceite em Mensagens.",
       "self": "Este é o seu próprio código do cartão",
       "notFound": "Ninguém tem este código do cartão",
       "hint": "Envie este código a alguém. Depois do pedido, aceite em Mensagens."

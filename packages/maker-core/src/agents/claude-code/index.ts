@@ -186,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
+import { claudeDoneUsageSnapshot, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -244,6 +244,7 @@ import {
 } from '../shared/device-hosted.js';
 import { isSensitiveCredentialPath } from '../shared/sensitive-credential-paths.js';
 import { classifyShellCommand } from '../shared/auto-review.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 
 type ClaudeSdkEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -1509,6 +1510,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     if (hosted && !env.MCP_TIMEOUT) env.MCP_TIMEOUT = String(DEVICE_HOSTED_MCP_TIMEOUT_MS);
     if (!opts.remoteHostId && !hosted && !reviewMode && opts.sessionId) {
       Object.assign(env, this.deps.runtimeConfig.taskShellEnv?.({ sessionId: opts.sessionId }));
+    }
+    if (!opts.remoteHostId) {
+      applyMacOsPkillGuardEnv(env, { mode: 'path-only' });
     }
     if (guestRouteHeader) {
       env.ANTHROPIC_CUSTOM_HEADERS = env.ANTHROPIC_CUSTOM_HEADERS
@@ -4319,7 +4323,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
       eventQueue.push({
         type: 'status',
-        data: { status: 'Done', ...usageTracker.snapshot(), isRunning: false },
+        data: { status: 'Done', ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId), isRunning: false },
         source: 'claude-code',
       });
       const doneEvent: AgentEvent = {
@@ -5396,6 +5400,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 modelUsageStartsAtZeroQueries.has(currentQ),
               getLogTitle: () => lastSendTitle,
               tracker: usageTracker,
+              preserveUnmeasuredContext: !!configuredResumeSessionId,
               onSessionId: (sid) => {
                 if (sid && unacceptedForks.has(currentQ)) {
                   sdkSessionId = sid;
@@ -5457,10 +5462,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               ...(autoCompactController
                 ? {
                     onUsageUpdate: (used, window) => {
+                      if (usageTracker.contextPredatesCompact) return;
                       autoCompactController.onUsageUpdate(used, window);
                     },
                     onCompactBoundary: () => {
-                      hostAutoCompactInFlight = false;
                       autoCompactController.onCompactBoundary();
                     },
                   }
@@ -6573,7 +6578,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             type: 'status',
             data: {
               status: 'Done',
-              ...usageTracker.snapshot(),
+              ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId),
               isRunning: false,
               ...steerDoneData,
             },

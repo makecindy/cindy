@@ -20,8 +20,12 @@ import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsS
 import { reconcileRemoteLegacyErrorTurn, removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import {
+  capturePeerUpstreamAttempt,
+  clearPeerUpstreamDisconnected,
+  isPeerUpstreamDisconnectedError,
   isRemoteChannelBackedOff,
   markRemoteChannelUnsupported,
+  recordPeerUpstreamDisconnected,
   recordRemoteSessionListRejection,
   remoteSessionSyncResumeGeneration,
 } from './remoteChannelBackoff';
@@ -255,7 +259,7 @@ export async function readRemoteScheduleIndex(
       );
   const snapshot = raw as Partial<ScheduleSidebarIndexSnapshot> | null;
   if (!Array.isArray(snapshot?.runs)) throw new Error('Invalid remote schedule index');
-  return projectScheduleSidebarIndex(snapshot.runs);
+  return { index: projectScheduleSidebarIndex(snapshot.runs), policies: snapshot.inflightPolicies };
 }
 
 export type ReadAndSyncRemoteScheduleIndexResult =
@@ -594,6 +598,7 @@ async function runRefreshRemoteDeviceSessions(
       return 'deferred';
     }
     let listRejection: unknown;
+    const upstreamFence = capturePeerUpstreamAttempt(deviceId);
     try {
       if (opts.scope !== 'schedule') {
         const value = await window.electronAPI.deviceLink.invoke(
@@ -615,6 +620,7 @@ async function runRefreshRemoteDeviceSessions(
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
+        clearPeerUpstreamDisconnected(deviceId);
         remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
         if (status === 'active') {
           for (const session of ordinary) reconcileRemoteLegacyErrorTurn(deviceId, session);
@@ -667,6 +673,13 @@ async function runRefreshRemoteDeviceSessions(
       if (err === listRejection) {
         recordRemoteSessionListRejection(deviceId, err, resumeGeneration);
       }
+      if (isPeerUpstreamDisconnectedError(err)) {
+        if (err === listRejection) {
+          recordPeerUpstreamDisconnected(deviceId, err, upstreamFence);
+        }
+        log.debug(`refreshRemoteDeviceSessions peer upstream disconnected for ${deviceId.slice(0, 8)}`, err);
+        return 'gave-up';
+      }
       if (isSlowTransientError(message)) timeoutAttempts++;
       const canRetry =
         attempt < maxAttempts - 1 &&
@@ -690,6 +703,7 @@ function scheduleDeviceFailure(error: unknown): 'revoked' | 'gave-up' | undefine
   const code = extractIpcError(error)?.code;
   if (code === ACCESS_REVOKED_MARKER || String(error).includes(ACCESS_REVOKED_MARKER)) return 'revoked';
   if (code === 'DEVICE_LINK_DEVICE_UNRESPONSIVE') return 'gave-up';
+  if (isPeerUpstreamDisconnectedError(error)) return 'gave-up';
   return undefined;
 }
 
@@ -707,6 +721,7 @@ async function runRefreshRemoteDeviceSchedule(
     if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
       return { result: 'superseded' };
     let optionalIndexFailure = false;
+    let upstreamFence = capturePeerUpstreamAttempt(deviceId);
     try {
       const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
       let scheduleIndexError: unknown;
@@ -717,13 +732,14 @@ async function runRefreshRemoteDeviceSchedule(
         const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
         try {
           const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
-          const index = await readRemoteScheduleIndex(
+          const { index, policies } = await readRemoteScheduleIndex(
             deviceId,
             opts.background !== undefined ? { background: opts.background } : undefined,
           );
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };
-          if (!pendingIndex.commit(index)) return { result: 'superseded' };
+          if (!pendingIndex.commit(index, policies)) return { result: 'superseded' };
+          clearPeerUpstreamDisconnected(deviceId);
           committedIndex = index;
           if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
             lastScheduleIndexRead.set(deviceId, indexRead);
@@ -751,11 +767,13 @@ async function runRefreshRemoteDeviceSchedule(
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };
           if (unresponsiveDevicesStore.has(deviceId)) return { result: 'gave-up' };
+          upstreamFence = capturePeerUpstreamAttempt(deviceId);
           const raw = await window.electronAPI.deviceLink.invoke(
             deviceId, 'maker:schedule:list', [null, { sessionBindings: true }],
           );
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };
+          clearPeerUpstreamDisconnected(deviceId);
           remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
         } catch (error) {
           if (scheduleDeviceFailure(error)) throw error;
@@ -777,7 +795,12 @@ async function runRefreshRemoteDeviceSchedule(
         return { result: 'superseded' };
       }
       const deviceFailure = scheduleDeviceFailure(err);
-      if (deviceFailure) return { result: deviceFailure, error: err };
+      if (deviceFailure) {
+        if (isPeerUpstreamDisconnectedError(err)) {
+          recordPeerUpstreamDisconnected(deviceId, err, upstreamFence);
+        }
+        return { result: deviceFailure, error: err };
+      }
       const message = err instanceof Error ? err.message : String(err);
       if (isSlowTransientError(message)) timeoutAttempts++;
       const canRetry =

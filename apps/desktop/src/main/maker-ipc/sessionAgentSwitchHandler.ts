@@ -1052,6 +1052,7 @@ export async function performSessionAgentSwitch(
     onRelocationMutationStart?: () => void;
     forceRelocation?: boolean;
     cleanSafetyRebuild?: boolean;
+    fallbackHandoffRebuild?: boolean;
     accountReplay?: UserReplayTarget;
     retryClientId?: string;
     refusedTurnClientId?: string;
@@ -1072,7 +1073,7 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
-  const clearPreviousOverride = params.modelChoiceCommit?.binding && params.localSubscriptionAccount?.changes
+  const clearPreviousOverride = params.modelChoiceCommit?.binding || params.routeChangeAttribution?.by === 'model-group'
     ? captureSessionRuntimeOverrideCleanup(sessionId) : undefined;
   if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
   const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
@@ -1310,7 +1311,8 @@ export async function performSessionAgentSwitch(
       && !!modelGroupCandidateAccountId(params.modelGroupPickedKey)));
   if (params.applyNow === true) params.localSubscriptionAccount?.validate?.();
   const cleanSafetyRebuild = params.cleanSafetyRebuild === true && params.applyNow === true;
-  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild;
+  const fallbackHandoffRebuild = params.fallbackHandoffRebuild === true && params.applyNow === true && !row.remoteHostId;
+  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild || fallbackHandoffRebuild;
   const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && (!!row.orcaRole || !!parseOrcaRemoteLead(row.orcaRemoteLead)) && fromDbKind === toDbKind;
   let remoteHandoffWindow: number | null | void = undefined;
   if (builtinTarget && targetAgentDeviceId && (rebuildingRoute || orcaGroupReturnRebuild || fromDbKind !== toDbKind)) {
@@ -1405,6 +1407,9 @@ export async function performSessionAgentSwitch(
         model,
         engineReady: true,
         deferred: result.deferred,
+        ...(result.deferred && deps.pendingSwitches?.revision
+          ? { pendingSwitchRevision: deps.pendingSwitches.revision(sessionId) }
+          : {}),
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
       };
     }
@@ -2487,9 +2492,11 @@ export function applyPendingAgentSwitchIfIdle(
     } catch (err) {
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
+      const isConfigStagedIntent = intent.configStaged === true;
       const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
         || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE'
-        || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent));
+        || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN'
+          && (isUserPendingAgentSwitchIntent(intent) || isConfigStagedIntent));
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;

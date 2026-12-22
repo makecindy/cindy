@@ -360,6 +360,7 @@ import {
 import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowFocusOptions,
+  SidebarTabWindowFocusResult,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -2179,8 +2180,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setDetached: (
       detached: boolean,
       handoff?: RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow.js').SidebarReturnPhase,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
-      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
+      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff, ...(phase ? [phase] : [])),
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),
     ready: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:ready'),
@@ -2214,7 +2216,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<SidebarTabWindowFocusResult | void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),
@@ -4391,6 +4393,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     limitMb?: number;
   }> => ipcRenderer.invoke('text-file:read-preview', params),
 
+  listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
+  openWithPlugin: (filePath: string, instanceId: string) =>
+    ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
   openPath: (filePathOrUrl: string) =>
     invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl),
 
@@ -4953,6 +4958,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<{
       success: boolean;
       error?: string;
+      protectionComplete?: boolean;
       zeroRef: { count: number; bytes: number; hashes: string[]; protectedCount: number };
       cache: {
         totalBytes: number;
@@ -6182,6 +6188,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         input: import('../shared/localDbMaintenance').DbSlimmingScheduleInput,
       ): Promise<import('../shared/localDbMaintenance').DbSlimmingScheduleResult> =>
         ipcRenderer.invoke('local-db:maintenance:schedule', input),
+      restartOutcome: (
+        attempt: string,
+      ): Promise<import('../shared/localDbMaintenance').DbSlimmingRestartOutcomeResult> =>
+        ipcRenderer.invoke('local-db:maintenance:restart-outcome', attempt),
       getLastResult: (): Promise<import('../shared/localDbMaintenance').DbSlimmingResult | null> =>
         ipcRenderer.invoke('local-db:maintenance:last-result'),
       openLastBackupDirectory: (): Promise<{ opened: boolean }> =>
@@ -6285,8 +6295,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
           botId: string,
         ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:cancel', botId),
-        restart: (botId: string): Promise<{ relaunching: boolean }> =>
+        restart: (
+          botId: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartResult> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:restart', botId),
+        restartOutcome: (
+          attempt: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartOutcomeResult> =>
+          ipcRenderer.invoke('local-db:bots:workspace-migration:restart-outcome', attempt),
         getStartupProgress: (): Promise<
           import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress | null
         > => ipcRenderer.invoke('local-db:bots:workspace-migration:startup-progress'),
@@ -7212,7 +7228,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ): Promise<{ ok: boolean; reason?: string }> =>
       ipcRenderer.invoke('maker:provider:oauth:login', providerId, options),
     providerOAuthLogout: (

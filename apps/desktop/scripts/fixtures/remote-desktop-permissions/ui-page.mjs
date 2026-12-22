@@ -18,6 +18,16 @@ export default {
       data: { flow: true, osRelease: '27.3.0' },
       viewport: { width: 520, height: 830 },
     },
+    'mac-legacy-drop': {
+      about: 'macOS 27.2.9 still accepts direct list drops for both permissions.',
+      data: { flow: true, modal: true, macSystemVersion: '27.2.9', osRelease: '27.3.0' },
+      viewport: { width: 420, height: 600 },
+    },
+    'mac-permission-picker': {
+      about: 'macOS 27.3 uses the recording picker, then the control list and info button.',
+      data: { flow: true, modal: true, macSystemVersion: '27.3', osRelease: '26.3.0' },
+      viewport: { width: 420, height: 600 },
+    },
     retry: {
       about: 'Retry screen recording in another window on an earlier version of macOS.',
       data: { flow: true, modal: true, osRelease: '26.4.0' },
@@ -32,7 +42,7 @@ export default {
       data: { screenRecording: 'granted' },
     },
     modern: {
-      about: 'macOS 27 asks for System & App Protection Override and explains whole-Mac control',
+      about: 'macOS 27.3 asks for System & App Protection Override and explains whole-Mac control',
       data: { osRelease: '27.3.0', screenRecording: 'granted', appName: 'Cindy 远程桌面' },
     },
     'generic-icon': {
@@ -101,8 +111,19 @@ async function checkPermissionFlow(page, ui) {
   });
   await input.waitFor();
   await screen.waitFor();
+  const app = await dialog.getByTestId('permission-listed-app').locator('p').first().innerText();
+  const legacy = ui.case === 'retry' || ui.case === 'mac-legacy-drop';
+  const hint = (key) => ui.t(legacy ? 'remoteDesktop.standbyDragHint' : key, { app });
+  await dialog.getByText(await hint('remoteDesktop.standbyPickerHint'), { exact: true }).waitFor();
   await ui.capture('permissions');
+  if (ui.case === 'mac-permission-picker') {
+    await input.click();
+    await dialog
+      .getByText(await hint('remoteDesktop.standbyControlHint'), { exact: true })
+      .waitFor();
+  }
   await screen.click();
+  await dialog.getByText(await hint('remoteDesktop.standbyPickerHint'), { exact: true }).waitFor();
   assert.equal(
     await page.evaluate(() => document.documentElement.dataset.permission),
     'screenRecording',
@@ -110,6 +131,7 @@ async function checkPermissionFlow(page, ui) {
   await ui.emit('systemGrant', 'screenRecording');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await screen.waitFor({ state: 'detached' });
+  await dialog.getByText(await hint('remoteDesktop.standbyControlHint'), { exact: true }).waitFor();
   await input.click();
   assert.equal(
     await page.evaluate(() => document.documentElement.dataset.permission),

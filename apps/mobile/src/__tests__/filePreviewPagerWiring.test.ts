@@ -35,7 +35,7 @@ describe('remote file preview pager wiring', () => {
 
   it('exposes source readiness only on the visible loaded text page', () => {
     const textPage = source.slice(source.indexOf('function TextPreviewPage('), source.indexOf('function ImagePreviewPage('));
-    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{state.lines.join\("\\n"\)\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
+    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{previewText\}[\s\S]*?lines=\{state\.lines\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
     expect(sourceList).not.toBeNull();
     const loadingBranch = textPage.indexOf("state.status === 'loading' ? (");
     const unavailableBranch = textPage.indexOf("state.status === 'unavailable' ? (");
@@ -67,10 +67,14 @@ describe('remote file preview pager wiring', () => {
     expect(source).toContain('const pdfSource = useMemo(() => (url ? { uri: url } : null), [url]);');
     expect(source).toContain('<PdfDocumentPreview uri={pdfSource.uri} />');
     const reader = readSource('src/session/PdfDocumentPreview.tsx');
-    expect(reader).toContain('key={`${uri}:${retry}`}');
+    expect(reader).toContain('key={webViewKey}');
+    expect(reader).toContain('JSON.stringify([uri, retry, colors.surface, colors.textPrimary])');
+    expect(reader).toContain(': `${uri}:${retry}`');
     expect(reader).toContain('source={{ html }}');
+    expect(reader).toContain('injectedJavaScript={MARKDOWN_FILE_PAGER_SCRIPT}');
+    expect(reader).not.toContain('navigation.count > 1 ? MARKDOWN_FILE_PAGER_SCRIPT');
     const document = reader.slice(reader.indexOf('const html = useMemo('), reader.indexOf('const command ='));
-    expect(document).toContain('[base64, pdfRuntime, colors.surface, colors.textPrimary]');
+    expect(document).toContain('[previewData, pdfRuntime, colors.surface, colors.textPrimary]');
     expect(document).not.toMatch(/\b(?:status|zoom|page)\b/);
   });
 

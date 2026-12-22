@@ -99,7 +99,7 @@ export function replaceAtomically(file: string, value: unknown) {
 
 export async function providerGroupFixture(context: TestContext, options: FixtureOptions = {}) {
   const t = lifoCleanup(context);
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-group-read-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-group-read-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
   const workDir = path.join(root, 'work');

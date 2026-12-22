@@ -4,6 +4,7 @@ import {
   sourcePathCandidatesFromDescriptor,
 } from '@cindy/maker-shared';
 
+import { extractTurnFiles } from '@cindy/maker-shared/payload-summary';
 import type { AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths';
 import { toWorkdirRel } from '../../shared/workdirPath';
@@ -19,6 +20,8 @@ export interface GeneratedFileRef {
   ready?: boolean;
   artifact?: DocumentArtifactMetadata;
   artifactConfirmed?: boolean;
+  delivered?: boolean;
+  displayTitle?: string;
   packageToolUseId?: string;
 }
 
@@ -383,5 +386,19 @@ export function collectGeneratedFiles(
       byKey.delete(dedupeKeyForPath(canonicalizeWindowsShape(resolveToolFilePath(raw, workingDir))));
     }
   }
-  return [...byKey.values()];
+  const delivered = new Map<string, GeneratedFileRef>();
+  for (const msg of messages) {
+    if (msg.role !== 'tool_use' || !msg.toolUseId) continue;
+    const result = resultByToolUseId.get(msg.toolUseId);
+    if (!result) continue;
+    for (const file of extractTurnFiles(msg.mcpToolName ?? msg.toolName ?? '', result)) {
+      const key = dedupeKeyForPath(file.path);
+      const ref: GeneratedFileRef = { ...byKey.get(key), path: file.path, source: 'tool', name: file.name, ready: true };
+      if (file.delivery === 'explicit') {
+        delivered.set(key, { ...ref, delivered: true, displayTitle: file.title });
+        byKey.delete(key);
+      } else if (!delivered.has(key)) byKey.set(key, ref);
+    }
+  }
+  return [...delivered.values(), ...byKey.values()];
 }

@@ -47,6 +47,8 @@ async function fixture(
     busy?: boolean;
     alwaysTimeout?: boolean;
     portal?: boolean;
+    dropChannelHeartbeats?: boolean;
+    inputTimeout?: boolean;
     heartbeat?: () => Promise<{ controlling: boolean }>;
     offer?: () => Promise<{ sdp: string }>;
   } = {},
@@ -54,6 +56,7 @@ async function fixture(
   const start = deferred();
   const stop = deferred();
   const requests: RemoteDesktopRequest[] = [];
+  const channelHeartbeats = vi.fn();
   let capabilityAttempts = 0;
   let startAttempts = 0;
   let hostLease: string | null = null;
@@ -61,6 +64,11 @@ async function fixture(
     owner: () => 'account',
     readClipboard: () => '',
     writeClipboard: () => {},
+    channel: (_generation, _id, request) => {
+      if (!options.dropChannelHeartbeats || request.op !== 'heartbeat') return false;
+      channelHeartbeats(request);
+      return true;
+    },
     request: async (_device, request, check) => {
       check();
       requests.push(request);
@@ -69,6 +77,7 @@ async function fixture(
         if (options.legacyTimeout && ++capabilityAttempts === 1) throw new Error('INVOKE_TIMEOUT');
         return {
           version: 1,
+          ...(options.dropChannelHeartbeats && { channelRequests: true, signalingContinuity: true }),
           idleLock: options.idleLock,
           enabled: true,
           canControl: true,
@@ -100,6 +109,7 @@ async function fixture(
         return {};
       }
       if (request.op === 'offer' && options.offer) return options.offer();
+      if (request.op === 'input' && options.inputTimeout) throw new Error('INVOKE_TIMEOUT');
       if (request.op === 'heartbeat' && options.heartbeat) return options.heartbeat();
       if (request.op === 'control' || request.op === 'heartbeat') return { controlling: true };
       return { jpeg: null };
@@ -152,7 +162,7 @@ async function fixture(
     connection.updateTargetName(name);
     activityListener?.(connection.snapshot());
   };
-  return { start, stop, requests, restart, rename, hostLease: () => hostLease };
+  return { start, stop, requests, channelHeartbeats, restart, rename, hostLease: () => hostLease };
 }
 
 it('refreshes a renamed target without restarting an in-flight or live connection', async () => {
@@ -212,6 +222,103 @@ it('dumps recent heartbeat results only on failure and preserves the timeout/ret
   expect(JSON.stringify(data)).not.toContain('lease-one');
   await vi.advanceTimersByTimeAsync(3000);
   expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(2);
+});
+
+it('bounds unanswered video heartbeats without replaying input or repeatedly restarting a silent lease', async () => {
+  const current = await fixture({ idleLock: true, dropChannelHeartbeats: true, inputTimeout: true });
+  const present = () => runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  const move = (sequence: number) => runtime.post?.({
+    type: 'input', epoch: 'lease-one', sequence, events: [{ kind: 'move', x: 0.2, y: 0.7 }],
+  });
+  present();
+  move(1);
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'ack', epoch: 'lease-one', sequence: 1 });
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(current.channelHeartbeats).toHaveBeenCalledTimes(3);
+  expect(snapshot).toMatchObject({ status: 'reconnecting', ready: false, controlling: false });
+  expect(current.requests.some((r) => r.op === 'stop' || r.op === 'frame')).toBe(false);
+  move(2);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(current.requests.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+    resume: true, idleTimeoutMinutes: 5,
+  });
+  expect(snapshot).toMatchObject({ ready: false, controlling: false });
+  move(3);
+  present();
+  expect(snapshot).toMatchObject({ ready: true, controlling: true });
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'connectionTimeout', controlling: false });
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(current.requests.filter((r) => r.op === 'input').map((r) => r.sequence)).toEqual([1]);
+  expect(current.channelHeartbeats).toHaveBeenCalledTimes(6);
+  expect(current.requests.some((r) => r.op === 'heartbeat')).toBe(false);
+  expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(2);
+  expect(current.requests.some((r) => r.op === 'start' && r.takeover)).toBe(false);
+});
+
+it.each([false, true])('does not rearm video recovery on a pre-frame heartbeat (late reply: %s)', async (late) => {
+  const reply = deferred();
+  let video = true;
+  const current = await fixture({ heartbeat: async () => {
+    if (video) throw new Error('INVOKE_TIMEOUT');
+    if (late) await reply.promise;
+    return { controlling: true };
+  } });
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(snapshot.status).toBe('reconnecting');
+  video = false;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(current.requests.filter((r) => r.op === 'heartbeat')).toHaveLength(6);
+  expect(snapshot.controlling).toBe(false);
+  video = true;
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  reply.resolve();
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'connectionTimeout', controlling: false });
+  expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(2);
+});
+
+it('restarts the timeout window on each confirmed heartbeat even with a static picture', async () => {
+  let calls = 0;
+  const current = await fixture({ heartbeat: async () => {
+    if (++calls % 5 !== 0) throw new Error('INVOKE_TIMEOUT');
+    return { controlling: true };
+  } });
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(calls).toBe(20);
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true });
+  expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(1);
+});
+
+it('does not carry timeouts or pending requests across a retry with a reused lease id', async () => {
+  const old = deferred();
+  const replacement = deferred();
+  let calls = 0;
+  await fixture({ heartbeat: async () => {
+    calls++;
+    if (calls === 2) await old.promise;
+    if (calls === 3) await replacement.promise;
+    throw new Error('INVOKE_TIMEOUT');
+  } });
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  await vi.advanceTimersByTimeAsync(6000);
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(calls).toBe(3);
+  old.resolve();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(calls).toBe(3);
+  replacement.resolve();
+  await vi.advanceTimersByTimeAsync(9000);
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(snapshot).toMatchObject({ status: 'reconnecting', ready: false, controlling: false });
 });
 
 it('does not attach a late old heartbeat result to a replacement display lease', async () => {

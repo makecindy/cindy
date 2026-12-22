@@ -1609,6 +1609,8 @@
     "standbyControlPurpose": "손쉬운 사용에서 원격 키보드 및 마우스 조작을 허용하세요.",
     "standbyFullControl": "Mac 전체를 제어할 권한이 필요합니다. 일부 앱만 허용하면 원격 입력이 차단됩니다.",
     "standbyDragHint": "시스템 설정에서 {{app}} 앱을 허용하세요. 목록에 없으면 안내 창에서 테두리가 있는 앱을 목록으로 드래그한 다음 허용하세요.",
+    "standbyPickerHint": "시스템 설정에서 {{app}}을 허용하세요. 화면 기록 목록에 없으면 목록 아래 +를 클릭하고 플로팅 창의 앱을 파일 선택 창으로 드래그한 뒤 열기를 클릭하세요.",
+    "standbyControlHint": "+를 눌러 {{app}}을 선택하세요. 이미 목록에 있으면 앱 옆의 ⓘ를 눌러 권한을 확인하세요.",
     "standbyAutoCheck": "권한 상태를 자동으로 확인합니다.",
     "standbySteps": "자세한 단계 보기",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
@@ -3543,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "백업 폴더를 선택할 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingScanFailed": "데이터베이스를 검사할 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingScheduleFailed": "데이터베이스 정리를 예약할 수 없습니다. 다시 검사한 후 시도해 주세요.",
+        "dbSlimmingRestartRefused": "데이터베이스 정리를 위한 다시 시작을 하지 못했습니다. 데이터는 바뀌지 않았습니다. 잠시 후 다시 시도하세요",
         "dbSlimmingBackupMissing": "최근 정리 백업을 찾을 수 없습니다.",
         "dbSlimmingBackupOpenFailed": "정리 백업 위치를 열 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingReportTasks": "소프트 삭제 작업 {{deleted}}개와 보관된 작업 {{archived}}개를 정리합니다",
@@ -3583,6 +3586,11 @@
         "cancelButton": "취소",
         "confirmCleanup": "{{size}} 정리",
         "confirmCleanupNoSize": "정리",
+        "cleanupProtectionUnavailable": "사용 중인 파일을 확인할 수 없어 정리할 수 없습니다. 나중에 다시 시도하세요.",
+        "cleanupInterrupted": "사용 중인 파일을 확인할 수 없어 정리를 중지했습니다. {{size}}을 확보하고 {{skipped}}개 항목을 건너뛰었습니다. 나중에 다시 시도하세요.",
+        "cleanupTmpDone": "임시 파일 {{removed}}개를 삭제했습니다.",
+        "cleanupTmpIncomplete": "임시 파일 {{removed}}개를 삭제했고 {{skipped}}개는 삭제하지 못했습니다. 나중에 다시 시도하세요.",
+        "cleanupPartial": "{{size}}을 확보했습니다. {{skipped}}개 항목은 정리하지 못했습니다. 나중에 다시 시도하세요.",
         "cleanupDoneToast": "{{size}}를 확보했습니다",
         "cleanupFailed": "정리 실패",
         "cleanupResult": "정리 완료, {{size}}를 확보했습니다. {{skipped}}개 항목은 상태가 변경되어 안전하게 건너뛰었습니다",
@@ -5530,6 +5538,8 @@
         "codexResetCredits": "한도 초기화 크레딧 {{count}}장"
       },
       "localAccount": {
+        "usePi": "이 기기의 Pi 로그인 사용",
+        "piUnavailable": "이 기기의 Pi 로그인을 사용할 수 없습니다. Google 계정으로 로그인하세요.",
         "useClaude": "Claude Code로 로그인",
         "unavailable": "내장 Claude Code가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요."
       },
@@ -14051,6 +14061,7 @@
         "cancel": "취소",
         "dismissFailed": "닫기",
         "scheduledToast": "다음 Cindy 재시작 시 이동하도록 예약했습니다",
+        "restartRefused": "이번에는 Cindy를 다시 시작하지 못했습니다. 이동 예약은 그대로입니다. 잠시 후 다시 시작해 보세요",
         "cancelledToast": "워크스페이스 이동이 취소되었습니다",
         "previewTitle": "워크스페이스 이동 준비 완료",
         "previewSummary": "파일 크기: {{size}}",
@@ -15528,6 +15539,7 @@
       "generate": "동반자 만들기",
       "modelRequired": "위에서 사용 가능한 모델을 선택한 후 계속해 주세요.",
       "remoteDefaultModelRequired": "{{device}}에서 사용할 수 있는 동반자 기본 모델을 설정한 후 다시 시도하세요.",
+      "remoteModelSyncRequired": "{{device}}의 모델 설정이 아직 동기화되지 않았습니다. 데스크톱 앱을 연결하고 동기화가 완료된 후 다시 시도하세요.",
       "remoteCreateUnconfirmed": "{{device}}에서 생성되었는지 확인할 수 없습니다. 같은 동반자를 열려면 다시 시도하세요.",
       "modelFollowsDefault": "동반자 기본 모델을 따릅니다.",
       "modelForThisBot": "이 선택은 이 동반자에게만 적용됩니다.",
@@ -16164,6 +16176,7 @@
         "thinking": "생각 중…",
         "speaking": "읽는 중…",
         "paused": "일시 중지 · 마이크 꺼짐",
+        "notStarted": "통화가 시작되지 않음",
         "error": "음성 연결이 끊어졌습니다 · 마이크 꺼짐",
         "question": "선택 대기 중 · 옵션 번호나 이름을 말하세요",
         "confirmation": "확인 대기 · 마이크 꺼짐",
@@ -16181,6 +16194,7 @@
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
         "guideOutdated": "모델의 음성 설정이 변경되었습니다. 음성 설정을 열고 다시 시도하세요.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다",
+        "companionSpeechUnsupported": "현재 동반자 엔진은 음성 합성 통화를 지원하지 않습니다. 음성 설정에서 실시간 음성을 선택하거나 동반자 엔진을 변경한 후 다시 시도하세요.",
         "modelUnavailable": "상대 컴퓨터에 사용 가능한 음성 모델이 설정되어 있지 않습니다. 해당 컴퓨터의 설정 → 음성에서 확인하세요.",
         "unsupportedHost": "상대 컴퓨터는 원격 음성 대화를 지원하지 않습니다. 해당 컴퓨터의 앱을 업데이트한 후 다시 시도하세요.",
         "hostOffline": "상대 컴퓨터가 오프라인이거나 연결이 끊겼습니다. 다시 연결한 후 시도하세요."
@@ -17829,7 +17843,10 @@
         "customTitle": "이 모델을 사용하기 전에",
         "customHint": "사용 전에 신청해야 합니다. 클릭하여 자세한 내용을 확인하세요.",
         "provider": "제공자: {{provider}}",
-        "destination": "{{domain}} 열기"
+        "destination": "{{domain}} 열기",
+        "pluginPreparation": "이용 자격이 확인되면 Cindy가 필요한 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginPreparationMixed": "이용 자격이 확인된 뒤 연결된 플러그인을 사용하면 Cindy가 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginSettingsLocked": "이용 자격을 얻은 뒤 연결된 플러그인을 설정할 수 있습니다."
       },
       "hidden": "숨김",
       "modelListAria": "모델 목록",
@@ -19519,6 +19536,7 @@
       "revealImage": "이미지 폴더 열기",
       "revealImageSidebar": "파일 브라우저에서 보기",
       "openInBrowser": "브라우저에서 열기",
+      "openWithPlugin": "{{name}}(으)로 열기",
       "openWithApp": "기본 앱으로 열기",
       "openWithAppFailed": "열지 못했습니다",
       "saveAs": "다른 이름으로 저장…",
@@ -20930,10 +20948,10 @@
       "savedModel": {
         "loading": "선택한 모델에 연결하는 중…",
         "checkFailed": "선택한 모델을 확인할 수 없습니다",
-        "engine": "선택한 엔진을 사용할 수 없습니다. 이 작업에 사용할 모델을 선택하세요.",
-        "source": "선택한 소스를 사용할 수 없습니다. 이 작업에 사용할 모델을 선택하세요.",
-        "model": "선택한 모델을 사용할 수 없습니다. 이 작업에 사용할 모델을 선택하세요.",
-        "thisTaskOnly": "선택한 모델은 이 작업에만 적용됩니다"
+        "engine": "선택한 엔진을 사용할 수 없습니다. 다른 모델을 선택하세요.",
+        "source": "선택한 소스를 사용할 수 없습니다. 다른 모델을 선택하세요.",
+        "model": "선택한 모델을 사용할 수 없습니다. 다른 모델을 선택하세요.",
+        "recentEffortOnly": "이전 추론 강도는 이 작업에만 적용됩니다"
       },
       "deviceStillLoading": "원격 기기가 아직 로딩 중입니다. 잠시 기다려 주세요",
       "remoteDefaultsLoadFailed": "원격 기기 설정을 불러오지 못했습니다. 연결을 확인하세요. Cindy가 다시 시도하고 있습니다.",
@@ -23248,6 +23266,7 @@
       }
     },
     "deadline": {
+      "retention": "만료 7일 후 이 자동화와 실행 기록이 삭제됩니다. 읽지 않은 실패 기록이 있으면 삭제가 연기됩니다. 연결된 작업은 유지됩니다.",
       "label": "종료 날짜 및 시간",
       "clear": "지우기",
       "hint": "비워 두면 제한이 없습니다. 시간은 {{timezone}} 기준입니다. 종료 시간 이후에는 자동 실행을 시작하지 않으며, 이미 시작한 실행은 완료됩니다.",
@@ -24840,6 +24859,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "사용자 지정",
+        "roleName": "사용자 지정 역할 이름",
+        "customRoleRequired": "사용자 지정 역할 이름을 입력하세요",
+        "identityConflict": "이 필드가 다른 곳에서 변경되었습니다. 편집 내용을 버리면 최신 값을 사용할 수 있습니다.",
+        "saveChanges": "변경 사항 저장",
+        "saving": "저장 중…",
+        "saved": "저장됨",
+        "saveAndContinue": "저장하고 계속",
+        "editingMember": "{{name}} 편집 중",
+        "remainingChanges": "일부 변경 사항을 저장했습니다. 나머지 항목을 다시 시도하세요.",
+        "deferred-engine": "엔진이 전환되었습니다. 권한 모드를 확인한 뒤 다시 저장하세요.",
+        "clearPendingMembers": "추가 예정 멤버 지우기",
         "contextConfirmationRequired": "새 모델의 컨텍스트 창이 더 작습니다. 이 멤버의 작업을 열어 모델을 전환하세요. 변경 사항은 유지됩니다.",
         "runtime": "실행 설정",
         "saveRuntime": "실행 설정 저장",
@@ -27929,6 +27960,8 @@
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
     "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
     "pluginLoginInvalidSecret": "플러그인이 이 키를 사용할 수 없습니다. 키를 확인하고 다시 시도하세요.",
+    "pluginLoginFailed": "플러그인에서 로그인을 완료하지 못했습니다. 다시 시도하세요.",
+    "pluginLoginUnconfirmed": "플러그인에서 로그인에 성공했다고 알렸지만 계정 상태를 확인할 수 없습니다. 다시 시도하세요.",
     "existing": {
       "menu": "계정 추가 방법",
       "connect": "기존 로그인 연결…",
@@ -29066,7 +29099,8 @@
       "markDone": "처리됨으로 표시",
       "markOpen": "미처리로 표시",
       "openTask": "작업 열기",
-      "recalled": "보낸 사람이 이 메시지를 회수했습니다."
+      "recalled": "보낸 사람이 이 메시지를 회수했습니다.",
+      "handleHere": "이 컴퓨터에서 처리"
     },
     "note": {
       "person": "Cindy에게 맡기면 {{name}} 님의 작업에서 처리합니다.",
@@ -29091,7 +29125,7 @@
       "minutes": "{{n}}분",
       "cap": "1인당 자동 처리 한도",
       "capValue": "시간당 {{n}}회",
-      "hint": "이 컴퓨터에서만 처리하며, 직접 바꿀 때만 변경됩니다. 받은 뒤 동작은 사람마다 따로 설정할 수 있습니다."
+      "hint": "답장은 메시지를 보낸 컴퓨터와 작업으로 자동으로 돌아옵니다."
     },
     "mode": {
       "person": "사람마다 작업 하나",
@@ -29137,6 +29171,7 @@
       "request": "친구 요청",
       "requested": "요청함. 상대의 수락 대기 중",
       "already": "이미 서로 메시지를 보낼 수 있습니다",
+      "incoming": "상대방이 요청을 보냈습니다. 메시지에서 수락하세요",
       "self": "내 명함 코드입니다",
       "notFound": "이 명함 코드를 찾을 수 없습니다",
       "hint": "이 코드를 상대에게 보내세요. 상대가 요청하면 메시지에서 수락합니다."

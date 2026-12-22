@@ -7,6 +7,7 @@ const {
   clientConnectMock,
   clientCtorMock,
   existsSyncMock,
+  execFileMock,
   transportCtorMock,
 } = vi.hoisted(() => ({
   callToolMock: vi.fn(),
@@ -15,10 +16,13 @@ const {
   clientConnectMock: vi.fn(),
   clientCtorMock: vi.fn(),
   existsSyncMock: vi.fn(),
+  execFileMock: vi.fn(),
   transportCtorMock: vi.fn(),
 }));
 
 const originalPlatform = process.platform;
+
+vi.mock('node:child_process', () => ({ execFile: execFileMock }));
 
 function setPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', {
@@ -103,6 +107,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   setPlatform('darwin');
   existsSyncMock.mockReturnValue(true);
+  execFileMock.mockImplementation((_file, _args, _options, callback) => callback(null, '  --direct\n', ''));
   clientConnectMock.mockResolvedValue(undefined);
   clientCloseMock.mockResolvedValue(undefined);
   listToolsMock.mockResolvedValue({ tools: [{ name: 'get_window_state', inputSchema: {
@@ -117,6 +122,28 @@ afterAll(() => {
 });
 
 describe('persistent switch locator connection', () => {
+  it('passes the advertised legacy MCP arguments and rechecks after reconnecting', async () => {
+    execFileMock.mockImplementationOnce((_file, _args, _options, callback) =>
+      callback(null, 'Options:\n  --legacy-mcp    Serve individual tools\n', ''));
+
+    await locateComputerUseSwitchTarget();
+    await locateComputerUseSwitchTarget();
+    expect(execFileMock).toHaveBeenCalledOnce();
+    expect(transportCtorMock.mock.calls[0]?.[0].args).toEqual(['mcp', '--legacy-mcp']);
+
+    await closeComputerUseSwitchLocator();
+    await locateComputerUseSwitchTarget();
+    expect(transportCtorMock.mock.calls[1]?.[0].args).toEqual(['mcp']);
+  });
+
+  it('keeps the default MCP arguments when legacy probing fails', async () => {
+    execFileMock.mockImplementationOnce((_file, _args, _options, callback) =>
+      callback(new Error('timed out'), '', ''));
+
+    await expect(locateComputerUseSwitchTarget()).resolves.toMatchObject({ status: 'found' });
+    expect(transportCtorMock.mock.calls[0]?.[0].args).toEqual(['mcp']);
+  });
+
   it.each([true, false])('locates switches using the advertised observation format (modern=%s)', async (modern) => {
     listToolsMock.mockResolvedValue({ tools: [{ name: 'get_window_state', inputSchema: {
       properties: { pid: {}, window_id: {}, include_screenshot: {}, ...(modern ? { tree_format: {} } : {}), query: {}, max_elements: {}, max_depth: {}, session: {} },
