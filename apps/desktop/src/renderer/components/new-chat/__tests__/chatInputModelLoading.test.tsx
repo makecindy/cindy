@@ -3009,6 +3009,335 @@ it.each([
   }
 });
 
+describe('a refused local /clear racing the delayed draft save', () => {
+  const source = 'clear-delayed-save-source';
+  const command = '/clear old';
+  const sentImage = {
+    id: 'sent-image', name: 'sent.png', path: 'clipboard://sent-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const newImage = { ...sentImage, id: 'new-image', path: 'clipboard://new-image', base64: 'AQ==' };
+  const lines = () => h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+  const attachmentIds = () => (getComposerDraft(source)?.attachments ?? []).map(({ id }) => id);
+
+  async function start() {
+    const reply = Promise.withResolvers<boolean>();
+    const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+      (_text, _model, _effort, _permission, _files, _mentions, options) => {
+        options?.onLocalClearResolved?.(true);
+        return reply.promise;
+      },
+    );
+    const inputProps = { ...companionProps(), onSend };
+    function Composer() {
+      const attachmentState = useAttachments(source, source);
+      return <ChatInput {...inputProps} sessionId={source} draftKey={source} attachmentState={attachmentState} />;
+    }
+    const open = async () => {
+      const view = render(<Composer />);
+      await act(async () => {});
+      h.editor!.view.setProps({ handleScrollToSelection: () => true });
+      return view;
+    };
+    const send = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [sentImage] });
+    const view = await open();
+    await send();
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0]).toBe(command);
+    expect(onSend.mock.calls[0][4]?.map(({ id }) => id)).toEqual([sentImage.id]);
+    expect(lines()).toEqual([]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => { h.editor!.commands.setContent('Temporary'); await vi.advanceTimersByTimeAsync(120); });
+    expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc('Temporary'));
+    return { reply, onSend, open, send, view };
+  }
+
+  afterEach(() => {
+    cleanup();
+    clearDraft(source);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { scenario: 'just deleted', newer: '', wait: 0, image: false, close: false, text: [command], files: ['sent-image'] },
+    { scenario: 'deleted just before the save', newer: '', wait: 119, image: false, close: false, text: [command], files: ['sent-image'] },
+    { scenario: 'deleted and saved', newer: '', wait: 120, image: false, close: false, text: [command], files: ['sent-image'] },
+    { scenario: 'replaced just now', newer: 'Newer draft', wait: 0, image: false, close: false, text: ['Newer draft'], files: [] },
+    { scenario: 'replaced just before the save', newer: 'Newer draft', wait: 119, image: false, close: false, text: ['Newer draft'], files: [] },
+    { scenario: 'text deleted but a new image kept', newer: '', wait: 0, image: true, close: false, text: [], files: ['new-image'] },
+    { scenario: 'deleted and closed', newer: '', wait: 0, image: false, close: true, text: [command], files: ['sent-image'] },
+    { scenario: 'replaced and closed', newer: 'Newer draft', wait: 0, image: false, close: true, text: ['Newer draft'], files: [] },
+  ])('restores the text and image only when no newer draft is left ($scenario)', async ({ newer, wait, image, close, text, files }) => {
+    const f = await start();
+    if (image) await act(async () => { saveComposerDraft(source, { text: plainTextToTiptapDoc('Temporary'), attachments: [newImage] }); });
+    await act(async () => { h.editor!.commands.setContent(newer, { emitUpdate: true }); await vi.advanceTimersByTimeAsync(wait); });
+    if (wait < 120) expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc('Temporary'));
+    if (close) f.view.unmount();
+    await act(async () => { f.reply.resolve(false); });
+    if (close) await f.open();
+    expect(lines()).toEqual(text);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(lines()).toEqual(text);
+    expect(attachmentIds()).toEqual(files);
+
+    f.onSend.mockClear();
+    f.onSend.mockResolvedValue(true);
+    await f.send();
+    expect(f.onSend).toHaveBeenCalledOnce();
+    expect(f.onSend.mock.calls[0][0].trim()).toBe(text.join('\n'));
+    expect((f.onSend.mock.calls[0][4] ?? []).map(({ id }) => id)).toEqual(files);
+  });
+
+  it.each([
+    { scenario: 'deleted', newer: '' },
+    { scenario: 'replaced', newer: 'Newer draft' },
+  ])('leaves the same task of the next account alone ($scenario)', async ({ newer }) => {
+    const previousOwner = getDataOwnerGeneration();
+    const nextOwner = 'clear-delayed-save-next-owner';
+    const f = await start();
+    try {
+      await act(async () => {
+        h.editor!.commands.setContent(newer, { emitUpdate: true });
+        setDataOwnerGeneration(nextOwner);
+        setComposerDraftOwner(nextOwner);
+        saveComposerDraft(source, { text: plainTextToTiptapDoc('Next account draft'), attachments: [newImage] });
+      });
+      await act(async () => { f.reply.resolve(false); });
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc('Next account draft'));
+      expect(attachmentIds()).toEqual([newImage.id]);
+      f.view.unmount();
+      await f.open();
+      expect(lines()).toEqual(['Next account draft']);
+      expect(attachmentIds()).toEqual([newImage.id]);
+    } finally {
+      cleanup();
+      clearDraft(source);
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+      setComposerDraftOwner(previousOwner.dataOwnerId);
+    }
+  });
+});
+
+describe('a refused local /clear after its composer was rebuilt', () => {
+  const source = 'clear-rebuilt-source';
+  const other = 'clear-rebuilt-other';
+  const command = '/clear old';
+  const sentImage = {
+    id: 'rebuilt-sent-image', name: 'sent.png', path: 'clipboard://rebuilt-sent-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const newImage = { ...sentImage, id: 'rebuilt-new-image', path: 'clipboard://rebuilt-new-image', base64: 'AQ==' };
+  const linesOf = (editor: Editor) => editor.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+  const attachmentIds = (task = source) => (getComposerDraft(task)?.attachments ?? []).map(({ id }) => id);
+  const storedText = (task = source) => getComposerDraft(task)?.text ?? null;
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const write = (editor: Editor, text: string) => act(async () => { editor.commands.setContent(text, { emitUpdate: true }); });
+
+  async function start(keepOriginalOn?: string) {
+    const reply = Promise.withResolvers<boolean>();
+    const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+      (_text, _model, _effort, _permission, _files, _mentions, options) => {
+        options?.onLocalClearResolved?.(true);
+        return reply.promise;
+      },
+    );
+    const inputProps = { ...companionProps(), onSend };
+    function Composer({ task }: { task: string }) {
+      const attachmentState = useAttachments(task, task);
+      return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+    }
+    const open = async (task = source) => {
+      const previous = h.editor;
+      const view = render(<Composer task={task} />);
+      await act(async () => {});
+      const editor = h.editor!;
+      expect(editor).not.toBe(previous);
+      editor.view.setProps({ handleScrollToSelection: () => true });
+      return { editor, view };
+    };
+    saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [sentImage] });
+    const original = await open();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0]).toBe(command);
+    expect(onSend.mock.calls[0][4]?.map(({ id }) => id)).toEqual([sentImage.id]);
+    expect(storedText()).toBeNull();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    if (keepOriginalOn) await act(async () => { original.view.rerender(<Composer task={keepOriginalOn} />); });
+    else {
+      original.view.unmount();
+      await wait(1);
+      expect(original.editor.isDestroyed).toBe(true);
+    }
+    const refuse = async () => { await act(async () => { reply.resolve(false); }); };
+    return { onSend, open, original, refuse };
+  }
+
+  afterEach(() => {
+    cleanup();
+    clearDraft(source);
+    clearDraft(other);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { scenario: 'just deleted', newer: '', waited: 0, image: false, text: [command], files: [sentImage.id] },
+    { scenario: 'deleted just before the save', newer: '', waited: 119, image: false, text: [command], files: [sentImage.id] },
+    { scenario: 'deleted and saved', newer: '', waited: 120, image: false, text: [command], files: [sentImage.id] },
+    { scenario: 'replaced just now', newer: 'Newer draft', waited: 0, image: false, text: ['Newer draft'], files: [] },
+    { scenario: 'replaced just before the save', newer: 'Newer draft', waited: 119, image: false, text: ['Newer draft'], files: [] },
+    { scenario: 'text deleted but a new image kept', newer: '', waited: 0, image: true, text: [], files: [newImage.id] },
+  ])('restores the text and image only when no newer draft is left ($scenario)', async ({ newer, waited, image, text, files }) => {
+    const f = await start();
+    const { editor } = await f.open();
+    await write(editor, 'Temporary');
+    await wait(120);
+    if (image) await act(async () => { saveComposerDraft(source, { text: plainTextToTiptapDoc('Temporary'), attachments: [newImage] }); });
+    await write(editor, newer);
+    await wait(waited);
+    if (waited < 120) expect(storedText()).toEqual(plainTextToTiptapDoc('Temporary'));
+    await f.refuse();
+    expect(linesOf(editor)).toEqual(text);
+    await wait(240);
+    expect(linesOf(editor)).toEqual(text);
+    expect(attachmentIds()).toEqual(files);
+
+    f.onSend.mockClear();
+    f.onSend.mockResolvedValue(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    expect(f.onSend).toHaveBeenCalledOnce();
+    expect(f.onSend.mock.calls[0][0].trim()).toBe(text.join('\n'));
+    expect((f.onSend.mock.calls[0][4] ?? []).map(({ id }) => id)).toEqual(files);
+  });
+
+  it('keeps the first words typed into the rebuilt composer before they are saved', async () => {
+    const f = await start();
+    const { editor } = await f.open();
+    await write(editor, 'First words');
+    expect(storedText()).toBeNull();
+    await f.refuse();
+    await wait(240);
+    expect(linesOf(editor)).toEqual(['First words']);
+    expect(storedText()).toEqual(plainTextToTiptapDoc('First words'));
+    expect(attachmentIds()).toEqual([]);
+  });
+
+  it.each([
+    { edited: 0, waited: 0 }, { edited: 0, waited: 119 },
+    { edited: 1, waited: 0 }, { edited: 1, waited: 119 },
+  ])('restores beside another empty composer (edited=$edited waited=$waited)', async ({ edited, waited }) => {
+    const f = await start();
+    const editors = [(await f.open()).editor, (await f.open()).editor];
+    await write(editors[edited], 'Temporary');
+    await wait(120);
+    await write(editors[edited], '');
+    await wait(waited);
+    await f.refuse();
+    await wait(240);
+    expect(linesOf(editors[edited])).toEqual([command]);
+    expect(storedText()?.content?.[0]).toEqual(plainTextToTiptapDoc(command).content![0]);
+    expect(attachmentIds()).toEqual([sentImage.id]);
+  });
+
+  it.each([
+    { deleted: 0, saved: true }, { deleted: 1, saved: true },
+    { deleted: 0, saved: false }, { deleted: 1, saved: false },
+  ])('keeps the draft of another composer (deleted=$deleted saved=$saved)', async ({ deleted, saved }) => {
+    const f = await start();
+    const editors = [(await f.open()).editor, (await f.open()).editor];
+    const kept = editors[1 - deleted];
+    await write(editors[deleted], 'Temporary');
+    await wait(120);
+    await write(kept, 'Other draft');
+    if (saved) await wait(120);
+    await write(editors[deleted], '');
+    await f.refuse();
+    expect(linesOf(kept)).toEqual(['Other draft']);
+    await wait(240);
+    expect(linesOf(kept)).toEqual(['Other draft']);
+    expect(linesOf(editors[deleted])).toEqual([]);
+    expect(attachmentIds()).toEqual([]);
+  });
+
+  it.each([0, 1])('keeps unsaved first words in either open composer (edited=%s)', async (edited) => {
+    const f = await start();
+    const editors = [(await f.open()).editor, (await f.open()).editor];
+    await write(editors[edited], 'First words');
+    await f.refuse();
+    await wait(240);
+    expect(linesOf(editors[edited])).toEqual(['First words']);
+    expect(storedText()).toEqual(plainTextToTiptapDoc('First words'));
+    expect(attachmentIds()).toEqual([]);
+  });
+
+  it('leaves another task alone while its original composer shows that task', async () => {
+    saveComposerDraft(other, { text: plainTextToTiptapDoc('Other task'), attachments: [newImage] });
+    const f = await start(other);
+    const { editor } = await f.open();
+    await write(editor, 'Temporary');
+    await wait(120);
+    await write(f.original.editor, 'Other task edited');
+    await write(editor, '');
+    await f.refuse();
+    expect(storedText(other)).toEqual(plainTextToTiptapDoc('Other task'));
+    expect(linesOf(editor)).toEqual([command]);
+    expect(attachmentIds()).toEqual([sentImage.id]);
+    await wait(240);
+    expect(linesOf(f.original.editor)).toEqual(['Other task edited']);
+    expect(storedText(other)).toEqual(plainTextToTiptapDoc('Other task edited'));
+    expect(attachmentIds(other)).toEqual([newImage.id]);
+  });
+
+  it.each([
+    { newer: '', returned: false }, { newer: 'Newer draft', returned: false },
+    { newer: '', returned: true }, { newer: 'Newer draft', returned: true },
+  ])('ignores a result from before an account switch (newer=$newer returned=$returned)', async ({ newer, returned }) => {
+    const previousOwner = getDataOwnerGeneration();
+    const nextOwner = 'clear-rebuilt-next-owner';
+    const f = await start();
+    const { editor, view } = await f.open();
+    await write(editor, 'Temporary');
+    await wait(120);
+    await write(editor, newer);
+    try {
+      await act(async () => {
+        setDataOwnerGeneration(nextOwner);
+        setComposerDraftOwner(nextOwner);
+        saveComposerDraft(source, { text: plainTextToTiptapDoc('Next account draft'), attachments: [newImage] });
+      });
+      if (returned) {
+        await act(async () => {
+          setDataOwnerGeneration(previousOwner.dataOwnerId);
+          setComposerDraftOwner(previousOwner.dataOwnerId);
+        });
+      }
+      await f.refuse();
+      await wait(240);
+      if (returned) {
+        expect(linesOf(editor)).toEqual(newer ? [newer] : []);
+        expect(attachmentIds()).toEqual([]);
+        await act(async () => {
+          setDataOwnerGeneration(nextOwner);
+          setComposerDraftOwner(nextOwner);
+        });
+      }
+      view.unmount();
+      expect(storedText()).toEqual(plainTextToTiptapDoc('Next account draft'));
+      expect(attachmentIds()).toEqual([newImage.id]);
+      const reopened = await f.open();
+      expect(linesOf(reopened.editor)).toEqual(['Next account draft']);
+    } finally {
+      cleanup();
+      clearDraft(source);
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+      setComposerDraftOwner(previousOwner.dataOwnerId);
+      clearDraft(source);
+    }
+  });
+});
+
 it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside the call action and accepts it with %s', async (accept) => {
   const onSend = vi.fn().mockResolvedValue(true);
   const onStartVoiceConversation = vi.fn();

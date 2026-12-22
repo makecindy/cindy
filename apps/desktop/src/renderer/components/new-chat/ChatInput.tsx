@@ -136,6 +136,7 @@ import {
 } from '@/lib/fileDrop';
 import {
   draftHasContent,
+  hasDraftAfterPendingSaves,
   getDraft as getComposerDraft,
   hasPendingDraftAttachments,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
@@ -152,6 +153,7 @@ import {
   restoreRemoteOptimisticDraft,
   setComposerDraftImeComposing,
   subscribeDraft as subscribeComposerDraft,
+  registerDraftEditor,
   registerDraftFlush,
   tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
@@ -1997,6 +1999,16 @@ export function ChatInput({
   draftSaveSchedulerRef.current ??= createComposerDraftSaveScheduler();
   useEffect(() => storageKey ? registerDraftFlush(storageKey, () => {
     if (storageKeyForDraftRef.current === storageKey) draftSaveSchedulerRef.current?.flush();
+  }) : undefined, [storageKey]);
+  useEffect(() => storageKey ? registerDraftEditor(storageKey, {
+    flush: () => {
+      if (storageKeyForDraftRef.current === storageKey) draftSaveSchedulerRef.current?.flush();
+    },
+    hasText: () => {
+      const current = editorRef.current;
+      return storageKeyForDraftRef.current === storageKey && !!current && !current.isDestroyed &&
+        tiptapDocHasContent(current.getJSON());
+    },
   }) : undefined, [storageKey]);
   const caretScrollEditorRef = useRef<Editor | null>(null);
   const caretScrollSchedulerRef = useRef<ReturnType<typeof createComposerFrameScheduler> | null>(
@@ -5682,6 +5694,7 @@ export function ChatInput({
             latestStorageKeyRef.current === sourceStorageKey &&
             storageKeyForDraftRef.current === sourceStorageKey &&
             !editor.isDestroyed;
+          if (localClearResolution && isCurrentComposer) draftSaveSchedulerRef.current?.flush();
           const liveDraft = isCurrentComposer
             ? {
                 text: isEditorEmpty(editor) ? null : editor.getJSON(),
@@ -5691,7 +5704,9 @@ export function ChatInput({
             : undefined;
           if (localClearResolution && (
             draftHasContent(liveDraft) ||
-            draftHasContent(getComposerDraft(sourceStorageKey)) ||
+            (isCurrentComposer
+              ? draftHasContent(getComposerDraft(sourceStorageKey))
+              : hasDraftAfterPendingSaves(sourceStorageKey)) ||
             hasPendingDraftAttachments(sourceStorageKey)
           )) return;
           const recoveryOptions = recoveryBatch ? { recoveryBatch } : undefined;
