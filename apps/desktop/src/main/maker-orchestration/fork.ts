@@ -552,6 +552,7 @@ async function resolveForkNativeSource(
   );
   const rebuildBoundary = invalidated ? parseContextRebuildBoundary(invalidated.content) : null;
   const rebuildReason = rebuildBoundary?.reason ?? null;
+  const includeDiscardedSwitches = sideChat && !historyTarget && invalidated != null && !rebuildBoundary;
   const nextSwitch = await client.queryOne<{
     content: string;
     created_at: number;
@@ -560,11 +561,11 @@ async function resolveForkNativeSource(
     `SELECT content, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'agent_switch'
-        AND rewind_at IS NULL
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
+        AND (rewind_at IS NULL OR ? = 1)
       ORDER BY created_at ASC, rowid ASC
       LIMIT 1`,
-    positionParams,
+    [...positionParams, includeDiscardedSwitches ? 1 : 0],
   );
   let rewindBoundary: MessagePosition | undefined;
   if (!historyTarget && invalidated && !rebuildBoundary) {
