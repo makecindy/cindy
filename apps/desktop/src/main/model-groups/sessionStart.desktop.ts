@@ -119,7 +119,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       });
     })().catch((error: unknown) => log.warn('model group start note failed', { sessionId, error: String(error) }));
   },
-  t: (key, values) => t(key as never, values as never) as string,
+  t: (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
   locale: () => getResolvedMainLocale(),
   locationName: resolveDesktopModelGroupLocationName,
   now: () => Date.now(),

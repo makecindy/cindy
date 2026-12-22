@@ -119,5 +119,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.CHANNEL_REPLY, generation, id, outcome),
     credential: (generation, action, enabled) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CREDENTIAL, generation, action, enabled),
+    openDisplay: (generation, displayId, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        displayId,
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
+    mergeDisplay: (generation, displayId) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'merge', displayId }),
+    mergeAllDisplays: (generation) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'mergeAll' }),
+    dragDisplayHover: (generation, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        action: position ? 'dragHover' : 'dragClear',
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
   } satisfies RemoteDesktopViewerApi,
 });

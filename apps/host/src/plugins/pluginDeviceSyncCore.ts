@@ -14,6 +14,7 @@ export interface HostPluginSyncLink {
 }
 
 export interface HostPluginDeviceSyncPorts {
+  automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]['automationHost'];
   scope(): string;
   active(): boolean;
   keyFile(): string | null;
@@ -43,6 +44,7 @@ export function createHostPluginDeviceSync(ports: HostPluginDeviceSyncPorts): Ho
     decrypt: ciphertext => codec!.decrypt(ciphertext.toString('base64')),
   });
   const sync = new PluginDeviceSync({
+    ...(ports.automationHost ? { automationHost: ports.automationHost } : {}),
     scope: ports.scope,
     keys,
     getGhost: ports.getGhost,

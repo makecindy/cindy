@@ -1945,6 +1945,40 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it.each([
+    ['selected label', 'Blue (Recommended)'],
+    ['custom text resembling a combined answer', '["Blue (Recommended)","note"]'],
+    ['dismissal', undefined],
+  ] as const)('requests a single optional value for extension select and responds once on %s', async (_, answer) => {
+    const handle = await start();
+    const id = 'extension-select';
+    const title = 'Pick a color';
+    const options = ['Red', 'Blue (Recommended)'];
+    const answers: Record<string, string> = {};
+    if (answer !== undefined) answers[title] = answer;
+    const resolve = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'ask_user_question', answers }));
+    handle.setInteractionResolver(resolve);
+    try {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      await waitForResponse(id);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({
+        kind: 'ask_user_question',
+        requestId: id,
+        questions: [{
+          question: title,
+          header: title,
+          options: options.map(label => ({ label })),
+          answerConstraints: { required: false },
+        }],
+      });
+      expect(captured.sent.filter(message => message.id === id)).toEqual([{
+        type: 'extension_ui_response', id, ...(answer === undefined ? { cancelled: true } : { value: answer }),
+      }]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('only confirms an explicit, final Pi dialog choice', async () => {
     const handle = await start();
     const decisions: Record<string, Omit<Extract<InteractionDecision, { kind: 'ask_user_question' }>, 'kind'>> = {

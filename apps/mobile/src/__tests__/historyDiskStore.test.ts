@@ -371,12 +371,15 @@ describe('history disk cache', () => {
     const { cache } = fixture(4);
     const first = (await cache.writeWithFile('a', 'old', current))!;
     expect(cache.isResident('a', first)).toBe(true);
+    expect(await cache.readWithFile('a', current)).toEqual({ text: 'old', file: first });
     await cache.write('b', 'new', current);
     expect(cache.isResident('a', first)).toBe(false);
+    expect(await cache.readWithFile('a', current)).toBeNull();
     const latest = (await cache.writeWithFile('a', 'now', current))!;
     expect(cache.peek('a')).toBe(true);
     expect(cache.isResident('a', first)).toBe(false);
     expect(cache.isResident('a', latest)).toBe(true);
+    expect(await cache.readWithFile('a', current)).toEqual({ text: 'now', file: latest });
   });
   it('scopes clear(matches) to matching keys so clearing one task never cancels an unrelated in-flight write', async () => {
     const h = fixture(HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
