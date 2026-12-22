@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { constants, createZstdCompress, zstdCompressSync } from 'node:zlib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({ zstd: true }));
 vi.mock('node:zlib', async importOriginal => {
@@ -22,13 +22,24 @@ import { decodeZstdJsonRequest } from './request-body-decoding.js';
 import { closeTestConnections, listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 
 const cleanup: Array<() => Promise<void>> = [];
+let temporaryRoot: string;
+beforeEach(async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'encoded-request-test-'));
+  cleanup.push(async () => {
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  });
+  for (const name of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(name, directory);
+  expect(tmpdir()).toBe(directory);
+  temporaryRoot = directory;
+});
 afterEach(async () => {
   runtime.zstd = true;
   for (const close of cleanup.splice(0).reverse()) await close();
   await closeTestConnections();
 });
 
-const spools = async () => (await readdir(tmpdir())).filter(name => /^cindy-(request|replay)-/.test(name)).sort();
+const spools = async () => (await readdir(temporaryRoot)).sort();
 
 function payload(images = 8, size = 6000) {
   return Buffer.from(JSON.stringify({ model: 'fixture', input: [
@@ -108,7 +119,6 @@ const zstd = { 'content-encoding': 'zstd' };
 
 describe('oversized zstd requests', () => {
   it.each([false, true])('controls the decoded body like a plain one when chunked is %s', async chunked => {
-    const before = await spools();
     const plain = payload();
     const encoded = zstdCompressSync(plain);
     expect(encoded.length).toBeGreaterThan(20_000);
@@ -121,7 +131,7 @@ describe('oversized zstd requests', () => {
     expect(Number(received[1]!.headers['content-length'])).toBe(received[1]!.body.length);
     expect(received[1]!.body.length).toBeLessThanOrEqual(20_000);
     expect(sources[1]!.equals(plain)).toBe(true);
-    await vi.waitFor(async () => expect(await spools()).toEqual(before));
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
   });
 
   it('allows JSON parameters and case-insensitive media types', async () => {
@@ -159,14 +169,13 @@ describe('oversized zstd requests', () => {
     ['another media type', good, { ...zstd, 'content-type': 'application/octet-stream' }],
     ['a different JSON media type', good, { ...zstd, 'content-type': 'application/json-patch+json' }],
   ])('rejects %s with the local 413 and forwards nothing', async (_name, body, headers) => {
-    const before = await spools();
     const { proxy, received, logs } = await harness();
     const result = await post(proxy.url, body(), headers);
     expect(result.status).toBe(413);
     expect(result.text).toContain('exceeds proxy limit of 20000 bytes');
     expect(received).toHaveLength(0);
     expect(JSON.stringify(logs)).not.toMatch(/synthetic result|synthetic follow up|base64/);
-    await vi.waitFor(async () => expect(await spools()).toEqual(before));
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
   });
 
   it.each([false, true])('never forwards a plain body labelled as zstd when chunked is %s', async chunked => {
@@ -177,7 +186,6 @@ describe('oversized zstd requests', () => {
   });
 
   it.each([false, true])('refuses oversized encoded input before the body ends when chunked is %s', async chunked => {
-    const before = await spools();
     const { proxy, received, sources } = await harness();
     const status = await new Promise<number>((resolve, reject) => {
       const req = request(`${proxy.url}/v1/responses`, { method: 'POST', agent: false, headers: {
@@ -189,7 +197,7 @@ describe('oversized zstd requests', () => {
     expect(status).toBe(413);
     expect(received).toHaveLength(0);
     expect(sources).toHaveLength(0);
-    await vi.waitFor(async () => expect(await spools()).toEqual(before));
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
   });
 
   it('rejects a frame that asks for a window above 8 MiB', async () => {
@@ -245,7 +253,6 @@ describe('oversized zstd requests', () => {
   });
 
   it('stops without forwarding when the client cancels during control', async () => {
-    const before = await spools();
     let entered!: () => void;
     const started = new Promise<void>(resolve => { entered = resolve; });
     const aborted = vi.fn();
@@ -259,28 +266,35 @@ describe('oversized zstd requests', () => {
     req.on('error', () => {});
     req.end(body);
     await started;
+    expect(await spools()).toEqual([expect.stringMatching(/^cindy-request-/)]);
     req.destroy();
     await vi.waitFor(() => expect(aborted).toHaveBeenCalledOnce());
-    await vi.waitFor(async () => expect(await spools()).toEqual(before));
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
     expect(received).toHaveLength(0);
   });
 
   it('replays the original decoded JSON after an upstream size rejection, including a disk spool', async () => {
-    const before = await spools();
     const limit = 4 * 1024 * 1024;
     const plain = payload(6, 1_300_000);
     expect(plain.length).toBeGreaterThan(8 * 1024 * 1024);
-    const { proxy, received, sources } = await harness({ limit, statuses: [413] });
+    const during: string[][] = [];
+    const { proxy, received, sources } = await harness({
+      limit, statuses: [413], onControl: async () => { during.push(await spools()); },
+    });
     expect((await post(proxy.url, zstdCompressSync(plain), zstd)).status).toBe(200);
     expect(received).toHaveLength(2);
     expect(sources).toHaveLength(2);
     expect(sources[1]!.equals(plain)).toBe(true);
+    expect(during).toEqual([
+      [expect.stringMatching(/^cindy-request-/)],
+      [expect.stringMatching(/^cindy-replay-/)],
+    ]);
     for (const attempt of received) {
       expect(attempt.headers).not.toHaveProperty('content-encoding');
       expect(Number(attempt.headers['content-length'])).toBe(attempt.body.length);
       expect(() => JSON.parse(attempt.body.toString())).not.toThrow();
     }
-    await vi.waitFor(async () => expect(await spools()).toEqual(before));
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
   });
 
   function gate() {
