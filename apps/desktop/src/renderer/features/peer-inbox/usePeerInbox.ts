@@ -7,10 +7,12 @@ let current: PeerInboxSnapshot | null = null;
 let owner = getDataOwnerGeneration();
 let loading: Promise<void> | null = null;
 let stale = false;
+let refreshEpoch = 0;
 let unsubscribe: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
 function reset(): void {
+  refreshEpoch += 1;
   owner = getDataOwnerGeneration();
   current = null;
   loading = null;
@@ -26,15 +28,16 @@ function refresh(): Promise<void> {
     return loading;
   }
   const requestOwner = owner;
+  const requestEpoch = refreshEpoch;
   const flight = (async () => {
     do {
       stale = false;
       const snapshot = await window.electronAPI.getPeerInboxSnapshot().catch(() => null);
-      if (snapshot && owner === requestOwner && getDataOwnerGeneration() === requestOwner) {
+      if (snapshot && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner) {
         current = snapshot;
         listeners.forEach(listener => listener());
       }
-    } while (stale && owner === requestOwner && getDataOwnerGeneration() === requestOwner);
+    } while (stale && refreshEpoch === requestEpoch && owner === requestOwner && getDataOwnerGeneration() === requestOwner);
   })();
   loading = flight;
   void flight.then(

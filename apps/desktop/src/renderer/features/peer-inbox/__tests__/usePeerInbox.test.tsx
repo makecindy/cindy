@@ -154,3 +154,42 @@ it('settles a failed snapshot flight and allows the next refresh', async () => {
   await expect(pending).resolves.toEqual({ ok: true, data: null });
   expect(result.current.snapshot?.settings?.unseen).toBe(0);
 });
+
+it('ignores a late snapshot from an old subscription after same-owner resubscribe', async () => {
+  const first = renderHook(() => usePeerInbox());
+  const late = requests.shift()!;
+  first.unmount();
+
+  const second = renderHook(() => usePeerInbox());
+  await resolve(requests.shift()!, 0);
+  await resolve(late, 7);
+
+  expect(requests).toHaveLength(0);
+  expect(second.result.current.snapshot?.settings?.unseen).toBe(0);
+});
+
+it('keeps a new subscription action pending through its own follow-up after an old snapshot', async () => {
+  const first = renderHook(() => usePeerInbox());
+  const late = requests.shift()!;
+  first.unmount();
+
+  const second = renderHook(() => usePeerInbox());
+  await resolve(requests.shift()!, 0);
+  changed();
+  let returned = false;
+  const pending = second.result.current.act({ kind: 'seen' }).then(value => { returned = true; return value; });
+  await flush();
+  expect(requests).toHaveLength(1);
+
+  await resolve(late, 7);
+  expect(requests).toHaveLength(1);
+  expect(returned).toBe(false);
+  expect(second.result.current.snapshot?.settings?.unseen).toBe(0);
+  await resolve(requests.shift()!, 0);
+  await flush();
+  expect(requests).toHaveLength(1);
+  expect(returned).toBe(false);
+  await resolve(requests.shift()!, 0);
+  await expect(pending).resolves.toEqual({ ok: true, data: null });
+  expect(second.result.current.snapshot?.settings?.unseen).toBe(0);
+});
