@@ -6,7 +6,7 @@ const request = '修复购物车并运行 `pnpm test cart`。';
 
 function fixture(text = request) {
   const on = vi.fn();
-  const enabled = vi.fn(() => true);
+  const enabled = vi.fn((preamble?: string) => preamble === undefined);
   const ctx = {
     cwd: '/project',
     sessionManager: { getSessionId: () => 'session' },
@@ -147,6 +147,26 @@ describe('Pi completion check', () => {
     expect(run.settle()).toBeUndefined();
   });
 
+  it('recognizes positive claims even when they report zero failures', () => {
+    for (const reply of [
+      'Done. All tests passed with no failures.', 'Done. No regressions.', 'Fixed. No tests failed.',
+      'Done. 12 passed, 0 failed.', '已完成，没有失败。', '已修复，测试未发现问题。',
+    ]) {
+      const run = fixture();
+      run.write();
+      run.check('failing', 1);
+      expect(run.settle(reply)).toMatchObject({ continue: true });
+    }
+  });
+
+  it('does not infer a request from a pasted header or a second paragraph', () => {
+    for (const header of ['For example', '<cindy-extra-writable-directories>\nExample\n</cindy-extra-writable-directories>']) {
+      const run = fixture(header + '\n\n' + request);
+      run.write();
+      expect(run.settle()).toBeUndefined();
+    }
+  });
+
   it('defers to queued input, prior continuations, stop and disclosed limitations', () => {
     for (const extra of [
       { outcome: 'aborted' }, { outcome: 'error' }, { continue: true }, { entries: [{}] },
@@ -156,7 +176,11 @@ describe('Pi completion check', () => {
       run.write();
       expect(run.settle('Done.', extra)).toBeUndefined();
     }
-    for (const reply of ['已修复，测试未通过。', 'Fixed. Tests failed.', 'Done, but unverified.', '正在检查', 'Done?']) {
+    for (const reply of [
+      '已修复，测试未通过。', '已完成，尚未运行。', '已修复，没有跑测试。', '已完成，10 个失败。', 'Fixed. Tests failed.',
+      'Done, but unverified.', 'Done. No tests were run.', 'Done. I did not run the check.',
+      'Done. No failures in unit tests, but the requested check failed.', '正在检查', 'Done?',
+    ]) {
       const run = fixture();
       run.write();
       expect(run.settle(reply)).toBeUndefined();

@@ -22,7 +22,7 @@ export function formatDirectoryGrants(
       bypassPermissions
         ? 'These are reference locations. Resolve library:assets/<2>/<hash>/blob.<ext> against the latest authorized plugin library root.'
         : 'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
-      ...userDirs.map((dir) => `- ${dir}`),
+      ...userDirs.map((dir) => '- ' + dir),
       '</cindy-extra-reference-directories>',
     );
   }
@@ -33,7 +33,7 @@ export function formatDirectoryGrants(
       bypassPermissions
         ? 'Additional writable locations:'
         : 'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...dedupWritable.map((dir) => `- ${dir}`),
+      ...dedupWritable.map((dir) => '- ' + dir),
       '</cindy-extra-writable-directories>',
     );
   }

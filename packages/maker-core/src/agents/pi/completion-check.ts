@@ -37,15 +37,17 @@ type CheckApi = {
   on<K extends keyof Events>(name: K, handler: (event: Events[K], ctx: Context) => unknown): void;
 };
 
-export function installCompletionCheck(pi: CheckApi, enabled: () => boolean, newId: () => string) {
+export function installCompletionCheck(pi: CheckApi, enabled: (preamble?: string) => boolean, newId: () => string) {
   const marker = 'cindy:verification-checkpoint';
   const check = /^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|typecheck)|node --test|(?:python3? -m )?(?:pytest|unittest)|(?:go|cargo) test|(?:npx |pnpm exec )?(?:vitest run|jest|tsc --noEmit))(?: [a-zA-Z0-9_./:-]+)*$/;
   const claim = /^(?:已(?:经)?(?:完成|修复|解决|实现)|修复完成|测试(?:全部)?通过|(?:done|fixed|completed|implemented|all tests passed)\b)/i;
-  const caveat = /未|没|失败|无法|不(?:能|通过|可|确定)|跳过|受阻|仍需|待(?:验证|运行|确认|测试)|\b(?:not|no|never|fail(?:ed|ing|ures?)?|unable|cannot|skipped|pending|blocked|unverified|untested|except|but)\b|n['’]t\b/i;
+  const allClear = /\b(?:no|zero|0) (?:(?:tests?|checks?) )?(?:failures?|failed|failing tests?|regressions?)\b|(?:没有|未发现|无|零|(?<!\d)0\s*(?:个|项)?)(?:测试)?(?:失败|问题|回归|错误)/gi;
+  const caveat = /未|没|失败|无法|不(?:能|通过|可|确定)|跳过|受阻|仍需|待(?:验证|运行|确认|测试)|\b(?:not|no (?:tests?|checks?|verification|results?|evidence)|never|fail(?:ed|ing|ures?)?|unable|cannot|skipped|pending|blocked|unverified|untested|except|but)\b|n['’]t\b/i;
   type Turn = {
     session: string;
     cwd: string;
     command: string;
+    prompt: string;
     changed: boolean;
     status: 'missing' | 'failed' | 'stale' | 'passed';
     seen: Set<string>;
@@ -69,18 +71,22 @@ export function installCompletionCheck(pi: CheckApi, enabled: () => boolean, new
   pi.on('input', (event, ctx) => {
     clear();
     if (event.source !== 'rpc' || event.streamingBehavior || !ctx.isIdle?.()) return;
-    const command = requestedCommand(event.text);
-    if (!command || !check.test(command) || !ctx.cwd || !enabled()) return;
+    const prompt = event.text;
+    if (typeof prompt !== 'string' || prompt.length > 65_536) return;
+    const boundary = prompt.lastIndexOf('\n\n');
+    const command = requestedCommand(boundary < 0 ? prompt : prompt.slice(boundary + 2));
+    if (!command || !check.test(command) || !ctx.cwd) return;
+    if (!enabled(boundary < 0 ? undefined : prompt.slice(0, boundary))) return;
     const session = ctx.sessionManager?.getSessionId?.();
     if (!session) return;
     turn = {
-      session, cwd: ctx.cwd, command, changed: false, status: 'missing',
+      session, cwd: ctx.cwd, command, prompt, changed: false, status: 'missing',
       writes: new Set(), seen: new Set(), active: new Map(),
     };
   });
 
   pi.on('before_agent_start', ({ prompt }) => {
-    if (turn && requestedCommand(prompt) !== turn.command) clear();
+    if (turn && prompt !== turn.prompt) clear();
   });
 
   pi.on('tool_execution_start', ({ toolName, toolCallId, args, parentToolCallId }) => {
@@ -123,7 +129,7 @@ export function installCompletionCheck(pi: CheckApi, enabled: () => boolean, new
     const last = event.context.contextMessages?.at(-1);
     if (last?.role !== 'assistant' || last.stopReason !== 'stop' || !Array.isArray(last.content)) return;
     const text = last.content.filter(part => part?.type === 'text').map(part => part.text).join('\n').trim();
-    if (!claim.test(text) || caveat.test(text) || text.includes('?') || text.includes('？')) return;
+    if (!claim.test(text) || caveat.test(text.replace(allClear, '')) || text.includes('?') || text.includes('？')) return;
     turn.ticket = newId();
     return {
       entries: [{ type: 'custom_message', customType: marker, content: '[Verification checkpoint]',

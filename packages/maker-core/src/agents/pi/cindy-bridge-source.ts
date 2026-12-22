@@ -1,4 +1,6 @@
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
+import { formatDirectoryGrants } from '../shared/directory-grants.js';
+import { formatLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { isPiPlan } from './plan.js';
 import { installCompletionCheck } from './completion-check.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
@@ -5192,8 +5194,19 @@ export default async function cindyBridge(piApi: any) {
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   if (process.env.CINDY_PI_TURN_TOOL_POLICY && process.env.CINDY_PI_SESSION_ID && !guestToolGate && !CINDY_HOSTED &&
       !taskSystemPromptFile && !process.env[SUBAGENT_RUN_DIR_ENV] && process.env.CINDY_PI_REVIEW_ONLY !== '1') {
-    (${installCompletionCheck.toString()})(pi, () => !toolsDisabledForTurn() && !modelRequestControlActive &&
-      pi.getActiveTools?.().includes('bash') && !currentPermissionState().reviewOnly, randomUUID);
+    const grants = ${formatDirectoryGrants.toString()};
+    const libraryMapping = ${formatLibraryNativeReadContext.toString()};
+    (${installCompletionCheck.toString()})(pi, (preamble?: string) => {
+      if (toolsDisabledForTurn() || modelRequestControlActive || !pi.getActiveTools?.().includes('bash')) return false;
+      const state = currentPermissionState();
+      if (state.reviewOnly || preamble === undefined) return !state.reviewOnly;
+      if (!preamble) return false;
+      const { readOnlyRoots, writableRoots, libraryRoot } = state;
+      const dirs = grants(readOnlyRoots.sort(), writableRoots.sort(), libraryRoot, state.mode === 'bypassPermissions');
+      const library = libraryRoot && path.isAbsolute(libraryRoot) && readOnlyRoots.includes(libraryRoot)
+        ? libraryMapping(libraryRoot, []) : '';
+      return preamble === dirs || preamble === library || preamble === [dirs, library].filter(Boolean).join('\n\n');
+    }, randomUUID);
   }
   const runtimeRequestModel = runtimeModelRouting.requestModel;
   // Pi action APIs are unavailable while loading extensions. Reuse the launch

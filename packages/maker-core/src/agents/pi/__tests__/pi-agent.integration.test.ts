@@ -1003,6 +1003,44 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     return events;
   }
 
+  it('checks a completion claim after Pi prepends the directory grants', { timeout: 30_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-verify-'));
+    const workingDir = path.join(root, 'project');
+    const reference = path.join(root, 'reference');
+    const output = path.join(root, 'output');
+    for (const dir of [workingDir, reference, output]) mkdirSync(dir);
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'verify-with-directories', workingDir, model: 'pi-test-model',
+        permissionMode: 'ask', extraDirs: [reference], writableDirs: [output],
+      });
+      handle.setInteractionResolver(async request => ({
+        kind: 'permission',
+        behavior: request.kind === 'permission' && request.toolName === 'write' && request.input.path === 'cart.ts'
+          ? 'allow' : 'deny',
+      }));
+      scriptedResponses.push(
+        anthropicToolUseBody('write', { path: 'cart.ts', content: 'export const qty = 1;' }),
+        anthropicStreamBody('Done. No regressions.'),
+        anthropicStreamBody('The requested test is unverified.'),
+      );
+      const start = seenRequests.length;
+      await sendCompletedTurn(handle, 'Fix the cart and run `pnpm test cart`.');
+      const turn = seenRequests.slice(start);
+      expect(turn[0]!.body).toContain('<cindy-extra-reference-directories>');
+      expect(turn[0]!.body).toContain('<cindy-extra-writable-directories>');
+      expect(readFileSync(path.join(workingDir, 'cart.ts'), 'utf8')).toContain('qty = 1');
+      expect(turn.map(req => req.body.includes('requested verification'))).toEqual([false, false, true]);
+      await sendCompletedTurn(handle, 'Describe the file.');
+      expect(seenRequests.at(-1)!.body).not.toContain('requested verification');
+    } finally {
+      scriptedResponses.length = 0;
+      await handle?.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('publishes native automatic compaction usage before continuing tools and resumes compacted history',
     { timeout: 30_000 }, async () => {
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-compact-usage-'));
