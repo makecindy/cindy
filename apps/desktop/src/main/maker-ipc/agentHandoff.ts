@@ -1306,8 +1306,9 @@ function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
   }
   let failure: Pair | undefined;
   for (const pair of pairs.values()) {
-    if (!pair || pair.result <= (failure?.result ?? check)) continue;
-    if (entries[pair.call]!.recovery !== 'command') continue;
+    if (!pair || pair.call === check || pair.result <= (failure?.result ?? check)) continue;
+    const operation = entries[pair.call]!.recovery;
+    if (operation !== 'command' && operation !== 'check') continue;
     if (isFailedOutcome(entries[pair.result]!.record?.outcome)) failure = pair;
   }
   if (failure) evidence.push(failure.call, failure.result);

@@ -121,6 +121,15 @@ describe('context overflow recovery', () => {
     expect(history).toMatch(/cart-check[\s\S]*3 passed[\s\S]*Wrong quantity/);
   });
 
+  it.each([6_300, 8_000])('retains a late test failure alongside a passing concurrent check at %i tokens', targetContextWindow => {
+    const [start, failure] = tool('slow', 'Bash', { command: 'pnpm test limits' }, { exitCode: 1, fullText: 'Negative quantity' });
+    const result = recover([...edit, start!, ...verify, failure!], { targetContextWindow });
+    expect(result.handoffCoverage).toBe('condensed');
+    const history = replay(result.handoff);
+    expect(history).toMatch(/pnpm test limits[\s\S]*pnpm test cart[\s\S]*3 passed[\s\S]*Negative quantity/);
+    expect(history.match(/Negative quantity/g)).toHaveLength(1);
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
