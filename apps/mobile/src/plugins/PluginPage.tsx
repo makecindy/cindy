@@ -199,6 +199,7 @@ export function PluginPage({
     setContent(undefined);
     setError(false);
     setConfirm(undefined);
+    setAnswering(false);
     setDirectoryRequest(undefined);
     setModelPicker(undefined);
     completedModelPickers.current.clear();
