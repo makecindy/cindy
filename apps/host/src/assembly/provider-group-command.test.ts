@@ -100,7 +100,8 @@ async function fixture(t: TestContext) {
     writable: true, beforeMutation: () => {}, onSelf: () => {}, locks: [] as boolean[], effects: [] as string[], remote: [] as string[],
     policy: null as HostGroupWriterPolicy | null,
     rows: new Map<string, ProviderGroupSessionRow>(), patches: [] as string[], moves: true, live: true,
-    codexReads: [] as string[], codexLocks: [] as boolean[], onCodexRead: () => {},
+    codexReads: [] as string[], codexLocks: [] as boolean[], onCodexRead: (_providerId?: string) => {},
+    pooledLogin: { email: 'pooled@example.com', accountId: 'acct-pooled999999' },
   };
   const policy: HostGroupWriterPolicy = {
     check() { if (!state.writable) throwIpcError('PRECONDITION_FAILED', 'Host provider group writer retired'); },
@@ -148,12 +149,12 @@ async function fixture(t: TestContext) {
       readRateLimits: async providerId => {
         state.codexReads.push(providerId ?? 'openai');
         state.codexLocks.push(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')));
-        state.onCodexRead();
+        state.onCodexRead(providerId);
         return { rateLimits: { limitId: 'codex', limitName: 'Codex', primary: { usedPercent: 42, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null, planType: 'plus' } } as never;
       },
       consumeResetCredit: async () => refused('reset'),
       readAccountIdentity: async providerId => providerId?.startsWith('openai-account:')
-        ? { email: 'pooled@example.com', accountId: 'acct-pooled999999' } : { email: 'owner@example.com', accountId: 'acct-1234567890' },
+        ? state.pooledLogin : { email: 'owner@example.com', accountId: 'acct-1234567890' },
     } },
   });
   const ownerHold = holdGen;
@@ -346,6 +347,21 @@ for (const [name, raise, refusal, stored] of [
     assert.equal(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')), false);
   });
 }
+
+test('a pooled account signing in to another ChatGPT login while its quota is read refuses the refresh instead of answering the earlier login\'s saved quota', async t => {
+  const f = await fixture(t), w = await f.open();
+  const work = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000042`;
+  await updatePool('openai', pool => ({ ...pool, accounts: [...pool.accounts, { id: work, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'pooled@example.com' }] }));
+  await writeStoredAccountUsage('openai', work, { appServerBuckets: { codex: { limitId: 'codex', limitName: 'Codex', updatedAt: 1_700_000_000_000, primary: { usedPercent: 10, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null } }, accountFingerprint: 'earlier-login', updatedAt: 1_700_000_000_000 });
+  f.state.onCodexRead = providerId => {
+    if (providerId === `openai-account:${work}`) f.state.pooledLogin = { email: 'other@example.com', accountId: 'acct-other99999999' };
+  };
+  await assert.rejects(w.invoke(refreshQuota), /^Error: 409 PRECONDITION_FAILED: ACCOUNT_CHANGED: Codex account changed while reading rate limits; retry after the account settles$/);
+  assert.deepEqual(f.state.codexReads, [`openai-account:${work}`]);
+  assert.equal(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')), false);
+  f.state.onCodexRead = () => {};
+  assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: null, [work]: 42 });
+});
 
 test('rebalance preference and decision go through the Host writer into the session prefs file, and the turn takes an accepted decision once', async t => {
   const f = await fixture(t), w = await f.open();

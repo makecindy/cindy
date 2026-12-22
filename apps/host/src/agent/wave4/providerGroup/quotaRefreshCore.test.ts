@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createIpcError } from '../../../../../desktop/src/shared/ipc-errors.js';
 import type { AccountActionControl, AccountQuotaPoolView } from './accountActions.js';
 import { createProviderGroupHostQuotaRefresh, type ProviderGroupCodexQuotaTarget } from './quotaRefreshCore.js';
 
@@ -29,7 +30,7 @@ function harness() {
     live: true, writable: true, delivered: true,
     targets: TARGETS as readonly ProviderGroupCodexQuotaTarget[] | null,
     reads: [] as string[], views: 0, warnings: [] as string[],
-    failing: new Set<string>(),
+    failing: new Set<string>(), refused: new Set<string>(),
     onRead: undefined as ((providerId: string) => void) | undefined,
     onView: undefined as (() => void) | undefined,
   };
@@ -47,6 +48,7 @@ function harness() {
       state.reads.push(providerId);
       state.onRead?.(providerId);
       if (state.failing.has(providerId)) throw new Error('rate limits unavailable');
+      if (state.refused.has(providerId)) throw createIpcError('PRECONDITION_FAILED', 'ChatGPT account changed');
       return { rateLimits: { limitId: 'codex', limitName: 'Codex', primary: { usedPercent: LIVE_PERCENT[providerId], windowMinutes: 300, resetsAt: 3 }, secondary: null, planType: 'pro' }, rateLimitsByLimitId: null };
     },
     async readPoolView() { state.views++; state.onView?.(); return VIEW; },
@@ -86,6 +88,18 @@ test('accounts whose live read fails keep their stored quota in the answer, and 
   assert.deepEqual(percents(await h.refresh()), { default: 5, work: 20, imported: 7, 'key-1': null });
   assert.deepEqual(h.state.reads, ['openai', 'openai-account:work', 'codex-imported']);
   assert.deepEqual(h.state.warnings, ['PROVIDER_GROUP_QUOTA_REFRESH_FAILED']);
+});
+
+test('a read the usage service refuses, such as another login on that account, refuses the refresh instead of answering the stored quota', async () => {
+  const h = harness();
+  h.state.failing = new Set(['openai']);
+  h.state.refused = new Set(['openai-account:work']);
+  await assert.rejects(h.refresh(), /^Error: \[PRECONDITION_FAILED\] ChatGPT account changed$/);
+  assert.deepEqual([h.state.reads.length, h.state.views, h.state.warnings], [3, 0, []]);
+  const retiring = harness();
+  retiring.state.refused = new Set(['openai-account:work']);
+  retiring.state.onRead = () => { retiring.state.live = false; };
+  await assert.rejects(retiring.refresh(), /Provider group owner retired/);
 });
 
 test('a refresh that cannot start reads nothing', async () => {
