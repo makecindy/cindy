@@ -32,6 +32,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   createWindowGhostInstallConsentPrompt: vi.fn(),
   getGhostManager: vi.fn(),
   setGhostUninstallLedgerPreparer: vi.fn(),
+  setGhostMarketSourceReplacementListener: vi.fn(),
 }));
 
 beforeEach(() => {

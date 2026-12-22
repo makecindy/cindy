@@ -1119,6 +1119,46 @@ test('foreground catalog failures and recovery update the background attention o
   assert.deepEqual(listUpdateAttention(), initial);
 });
 
+test('a successful local-file replacement clears the old market hold and a rejected update preserves it', async t => {
+  const { runtime, manager, lease, ledger, published, listUpdateAttention } = await heldUpdateFixture(t);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'market-attention-local-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = await writeTestCindyPackage(path.join(dir, 'local.cindy'), { ...manifest, version: '3.0.0' }, { 'main.js': '' });
+  const inspected = await manager.inspect(file);
+  assert.ok(!('rejection' in inspected));
+  const [ghost] = manager.listReadOnly();
+  assert.ok(ghost);
+  const installed = ledger.installationForPlugin({ ghostId, namespace: null });
+  assert.ok(installed);
+  ledger.upsertInstallation({ ...installed, source: 'local-market', sourceKey: 'fixture-local-market' });
+  const lifecycle = createHostPluginLifecycle({ runtime, log, seedRoots: () => [], provisionIdentity: () => null,
+    packaged: true, admission: () => lease });
+  manager.configureSourceArchive({
+    captureArchiveAdmission: () => () => lease.assertCurrent(),
+    settleMarketReplacement: (runtimeId, change, revision, check) =>
+      ledger.settleReplacedRoute(runtimeId, change, revision, owner, check),
+    async onArchiveSourceState() {},
+    async onCommittedSourceArchive() {},
+  });
+  const selection = {
+    expectedInstalledInstanceId: installedGhostStoragePart(ghost),
+    expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval),
+    expectedPackageSha256: inspected.packageSha256,
+  };
+  const initial = listUpdateAttention();
+  assert.equal(initial.length, 1);
+  const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
+  const before = eventCount();
+  await assert.rejects(lifecycle.update(file, selection, async () => false));
+  assert.deepEqual(listUpdateAttention(), initial);
+  assert.equal(eventCount(), before);
+  const result = await lifecycle.update(file, selection, async () => true);
+  assert.equal(result.ghost.manifest.version, '3.0.0');
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.installed, false);
+  assert.deepEqual(listUpdateAttention(), []);
+  assert.equal(eventCount(), before + 1);
+});
+
 test('successful Host market uninstall clears its consent hold and publishes the change', async t => {
   const { listUpdateAttention, runtime, manager, lease, ledger, published } = await heldUpdateFixture(t);
   const db = { drizzle: {

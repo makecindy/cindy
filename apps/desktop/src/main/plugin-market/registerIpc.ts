@@ -19,6 +19,7 @@ import {
   sendToTrustedAppWindows,
   getGhostManager,
   setGhostUninstallLedgerPreparer,
+  setGhostMarketSourceReplacementListener,
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
 import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
@@ -271,6 +272,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     setGhostUninstallLedgerPreparer((ghostId) =>
       service().prepareLocalUninstallTracking(ghostId),
     );
+    setGhostMarketSourceReplacementListener(runtimeId => service().clearUninstalledPluginAttention(runtimeId));
     service().setConsentHoldsChangedListener(signalUpdateConsentHoldsChanged);
   }
   ipcMain.handle('plugin-market:list-update-attention', scoped(() => {
