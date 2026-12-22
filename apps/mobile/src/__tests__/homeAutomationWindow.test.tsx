@@ -10,9 +10,13 @@ import { expect, it, vi } from 'vitest';
 import { getRemoteSessionPreviewCollapse, toRemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import {
   configureReorderDragPan,
+  createDragOrHoldOptionsController,
   REORDER_DRAG_HOLD_MS,
 } from '@/session/dragOrHoldOptions';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
+import { projectDropIndexFromY, reorderVisibleProjectByDropIndex, resolveVirtualizedDropIndex } from '@/session/homeProjectOrder';
+import { reorderPinnedItemByDropIndex } from '@/session/homeSections';
+import { projectOrderWriteLedger, resolveProjectOrderWriteScope } from '@cindy/maker-shared/project-order-sync';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
@@ -52,7 +56,7 @@ function evaluatePanMoveBeforeLongPress(
 }
 
 function createRecordedPan() {
-  const callbacks: Record<string, ((event?: unknown) => void) & { __closure?: object }> = {};
+  const callbacks: Record<string, ((event?: unknown, success?: boolean) => void) & { __closure?: object }> = {};
   const config: RecordedPanConfig = {};
   const pan: Record<string, (...args: any[]) => unknown> = {};
   for (const method of [
@@ -85,8 +89,8 @@ function extractGestureInitializer(functionName: string, variableName: string): 
 it('keeps task data out of the project drag worklet and requires long press before project/pinned drag activates', () => {
   const require = createRequire(import.meta.url);
   const { transformSync } = require('@babel/core');
-  const projectCode = transformSync(`function build(project, onDragStart, onDragMove, onDragEnd) {
-    const kind = 'project', displayTitle = project.title;
+  const projectCode = transformSync(`function build(project, onDragStart, onDragMove, onDragEnd, kind = 'project') {
+    const displayTitle = project.title;
     return ${extractGestureInitializer('ProjectRow', 'dragGesture')};
   }`, {
     filename: __filename, babelrc: false, configFile: false,
@@ -148,17 +152,21 @@ it('keeps task data out of the project drag worklet and requires long press befo
 
   projectPan.callbacks.onStart({ absoluteY: 140 });
   projectPan.callbacks.onUpdate({ absoluteY: 160 });
-  projectPan.callbacks.onFinalize();
+  projectPan.callbacks.onFinalize({}, true);
   expect(start).toHaveBeenCalledWith({ absoluteY: 140, count: 1, key: 'project', title: 'Project' });
   expect(move).toHaveBeenCalledWith(160);
   expect(finish).toHaveBeenCalledOnce();
 
   pinnedPan.callbacks.onStart({ absoluteY: 220 });
   pinnedPan.callbacks.onUpdate({ absoluteY: 260 });
-  pinnedPan.callbacks.onFinalize();
+  pinnedPan.callbacks.onFinalize({}, true);
   expect(pinnedStart).toHaveBeenCalledWith(220);
   expect(pinnedMove).toHaveBeenCalledWith(260);
   expect(pinnedFinish).toHaveBeenCalledOnce();
+  expect(buildProject(project, start, move, finish, 'dialogue')).toBeNull();
+  expect(buildProject(project, undefined, move, finish)).toBeNull();
+  expect(buildPinned(null, pinnedStart, vi.fn(), pinnedMove, pinnedFinish)).toBeNull();
+  expect(buildPinned('session-1', pinnedStart, vi.fn(), undefined, pinnedFinish)).toBeNull();
 });
 
 function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}) {
@@ -373,4 +381,93 @@ it('connects native layout and scroll measurements through the real tracker to r
       .reduce((sum, node) => sum + Number(node.dataset.spacer), 0);
     expect(spacers + rows().length * 60).toBe(12000);
   } finally { act(() => root.unmount()); }
+});
+
+it.each(['Project', 'Pinned'] as const)('clears the %s preview without persisting a cancelled reorder', (kind) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const names = [`begin${kind}Drag`, `move${kind}Drag`, `end${kind}Drag`];
+  const prefix = kind === 'Project' ? 'project' : 'pinned';
+  const rowGestureSource = kind === 'Project'
+    ? extractGestureInitializer('ProjectRow', 'dragGesture')
+    : extractGestureInitializer('HomeListRowInner', 'pinnedDragGesture');
+  const code = ts.transpileModule([
+    ...names.map(name => `const ${name} = ${extractGestureInitializer('HomeScreenContent', name)};`),
+    `const gesture = ${rowGestureSource};`,
+    `return gesture;`,
+  ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const keys = ['a', 'b', 'c'];
+  const pinned = keys.map(id => ({ title: id, session: { id } }));
+  const knownOrder = keys.map(id => `${id}\0`);
+  const save = vi.fn();
+  const owner = { current: 1 };
+  const node = (y: number) => ({
+    measureInWindow: (measure: (...values: number[]) => void) => measure(0, y, 300, 56),
+  });
+  const rows = new Map(keys.map((key, i) => [key, node(100 + i * 56)]));
+  let handlers!: ReturnType<typeof createRecordedPan>['callbacks'];
+  const container = document.createElement('div'), root = createRoot(container);
+  const wired = code.replace('const gesture =', kind === 'Project'
+    ? 'const [onDragStart, onDragMove, onDragEnd] = [beginProjectDrag, moveProjectDrag, endProjectDrag]; const gesture ='
+    : 'const [onPinnedDragStart, onPinnedDragMove, onPinnedDragEnd] = [beginPinnedDrag, movePinnedDrag, endPinnedDrag]; const handlePinnedDragStart = (absoluteY) => beginPinnedDrag({ absoluteY, key: "a", title: "a" }); const gesture =');
+  function App() {
+    const [projectDrag, setProjectDrag] = useState<unknown>(null), [pinnedDrag, setPinnedDrag] = useState<unknown>(null);
+    const live = useRef({
+      [`${prefix}DragEpochRef`]: { current: 0 }, [`${prefix}DragRef`]: { current: null },
+      [`${prefix}DragY`]: { value: 0 },
+      [`${prefix}DragHoldControllerRef`]: { current: createDragOrHoldOptionsController() },
+    }).current;
+    const bindings = {
+      ...live, useCallback: (fn: unknown) => fn, useMemo: (make: () => unknown) => make(),
+      runOnJS: (fn: unknown) => fn, Gesture: { Pan: () => createRecordedPanForRender() }, configureReorderDragPan,
+      accountGeneration: 1, homeAccountGenerationRef: owner, playHaptic: vi.fn(),
+      swipeRegistry: { closeOpenRow: vi.fn() }, homeRootRef: { current: node(0) },
+      sections: [], visibleProjectKeys: keys, visiblePins: pinned, pinnedOrder: knownOrder, preferenceOwner: 'owner',
+      projectHeaderRefs: { current: rows }, pinnedRowRefs: { current: rows },
+      projectOptionOpenersRef: { current: new Map() }, projectDropIndexFromY,
+      setProjectDrag, setPinnedDrag, resolveVirtualizedDropIndex, reorderVisibleProjectByDropIndex, reorderPinnedItemByDropIndex,
+      saveHomeViewPreferences: save, setProjectOrder: vi.fn(), setManualProjectOrder: vi.fn(), setPinnedOrder: vi.fn(),
+      viewPrefsTouchedRef: { current: false }, resetDisplayOrder: vi.fn(), manualProjectOrder: keys,
+      home: { projects: [] }, hostProjectOrders: new Map(), selectedDeviceId: undefined, invoke: vi.fn(),
+      resolveProjectOrderWriteScope, projectOrderWriteLedger, controllerKeysFromHost: vi.fn(), applyHostProjectOrder: vi.fn(),
+      kind: 'project', project: { key: 'a', sessionCount: 1 }, displayTitle: 'a', pinnedSessionId: 'a',
+    };
+    new Function(...Object.keys(bindings), wired)(...Object.values(bindings));
+    return <div data-scrolling={!(projectDrag || pinnedDrag)}>{projectDrag || pinnedDrag ? <span>preview</span> : null}</div>;
+  }
+  function createRecordedPanForRender() {
+    const pan = createRecordedPan();
+    handlers = pan.callbacks;
+    return pan.pan;
+  }
+  const begin = () => act(() => handlers.onStart({ absoluteY: 128 }));
+  const move = () => act(() => handlers.onUpdate({ absoluteY: 252 }));
+  const finalize = (success: boolean) => act(() => handlers.onFinalize({}, success));
+  const assertRestored = () => {
+    expect(container.textContent).toBe('');
+    expect(container.firstElementChild?.getAttribute('data-scrolling')).toBe('true');
+  };
+  try {
+    act(() => root.render(<App />));
+    begin(); move();
+    expect(container.textContent).toBe('preview');
+    expect(container.firstElementChild?.getAttribute('data-scrolling')).toBe('false');
+    finalize(false);
+    assertRestored();
+    expect(save).not.toHaveBeenCalled();
+
+    begin();
+    finalize(true);
+    assertRestored();
+    expect(save).not.toHaveBeenCalled();
+
+    begin(); move();
+    finalize(true);
+    assertRestored();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(kind === 'Project'
+      ? { projectOrder: 'custom', manualProjectOrder: ['b', 'c', 'a'] }
+      : { pinnedOrder: { owner: 'owner', keys: ['b\0', 'c\0', 'a\0'] } });
+  } finally {
+    act(() => root.unmount());
+  }
 });
