@@ -161,6 +161,17 @@ test('browser local entry is unavailable without querying Host auth', async () =
   assert.equal(b.calls.length, 0);
 });
 
+test('browser splash skips the optional Host migration observer and can clean up startup progress', async () => {
+  const { api, calls, window } = browser();
+  const migration = api.localDb.migration;
+  assert.equal(migration.observeHost, undefined);
+  const unsubscribe = migration.onStartupProgress(() => {});
+  assert.equal(await migration.getStartupProgress(), null);
+  unsubscribe();
+  assert.equal(calls.length, 0);
+  assert.equal(window.__cindyRpcFailures?.length ?? 0, 0);
+});
+
 test('initializing auth preserves the actual Host auth verdict', async () => {
   for (const state of [
     { user: { id: 'test-user' }, mode: 'cloud', canEnterApp: true },

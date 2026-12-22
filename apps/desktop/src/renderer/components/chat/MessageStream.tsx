@@ -1351,7 +1351,7 @@ export function collectTaskImageGallery(
   for (const item of items) {
     liveKeys.add(item.key);
     const cached = cache?.entries.get(item.key);
-    if (cached?.item === item) {
+    if (cached && sameMediaSourceItem(cached.item, item)) {
       gallery.push(...cached.images);
       for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
       continue;
@@ -1911,6 +1911,7 @@ export function buildRenderItems(
       }
     }
     const workingDir = opts?.workingDir ?? '';
+    const explicit = new Map<string, GeneratedFileRef>();
     if (workingDir) {
       const start = Date.parse(messages[lo]?.createdAt ?? '');
       const end = Date.parse(messages[hi]?.createdAt ?? '');
@@ -1936,6 +1937,10 @@ export function buildRenderItems(
       }
       for (const file of collectCachedGeneratedFiles(slice, workingDir)) {
         const normalized = pathKey(file.path);
+        if (file.delivered) {
+          explicit.set(normalized, file);
+          continue;
+        }
         if (exactPaths.has(normalized) && changeSets.length > 0) continue;
         generatedByPath.set(normalized, file);
       }
@@ -1947,7 +1952,8 @@ export function buildRenderItems(
         }
       }
     }
-    const generatedFiles = [...generatedByPath.values()];
+    for (const key of explicit.keys()) generatedByPath.delete(key);
+    const generatedFiles = [...explicit.values(), ...generatedByPath.values()];
     if (generatedFiles.length === 0) return;
     let turnStartMs: number | null = null;
     for (const message of slice) {

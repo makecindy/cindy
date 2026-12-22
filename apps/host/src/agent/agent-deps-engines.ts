@@ -80,6 +80,7 @@ export const PORTS_ONLY_PI_READS = {
   resolvePiRuntimeModels: undefined,
   resolveRemotePiBinaryPath: undefined,
   spawnPiSubagentRunner: undefined,
+  getGhostRosterSnapshot: undefined,
 } as const satisfies UnreadPorts;
 
 export const PORTS_ONLY_CLAUDE_READS = {

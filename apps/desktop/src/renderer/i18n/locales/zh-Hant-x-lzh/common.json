@@ -3588,6 +3588,9 @@
         "confirmCleanupNoSize": "清之",
         "cleanupProtectionUnavailable": "未能查明諸檔所用，暫緩清理。請稍後再試。",
         "cleanupInterrupted": "未明諸檔所用，清理已止。已騰出 {{size}}，略過 {{skipped}} 項。請稍後再試。",
+        "cleanupTmpDone": "已清臨時檔 {{removed}} 個。",
+        "cleanupTmpIncomplete": "已清臨時檔 {{removed}} 個，尚餘 {{skipped}} 個未清。請稍後再試。",
+        "cleanupPartial": "已騰出 {{size}}，尚有 {{skipped}} 項未清。請稍後再試。",
         "cleanupDoneToast": "已釋 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已畢，釋 {{size}}；{{skipped}} 項因狀態有變，已安然略過",
@@ -5535,6 +5538,8 @@
         "codexResetCredits": "限額重計之券 {{count}} 張"
       },
       "localAccount": {
+        "usePi": "用此機 Pi 登入",
+        "piUnavailable": "此機 Pi 登入之憑證已不可用，可用 Google 名籍登入。",
         "useClaude": "以 Claude Code 登門",
         "unavailable": "內建 Claude Code 尚未就緒，請稍候再試。"
       },
@@ -15534,6 +15539,7 @@
       "generate": "造同伴",
       "modelRequired": "請於上方擇可用模型，乃續。",
       "remoteDefaultModelRequired": "請於「{{device}}」先擇同伴可用之預設模型，再試。",
+      "remoteModelSyncRequired": "「{{device}}」之模型設定尚未同步。請接通桌面端，待同步後再試。",
       "remoteCreateUnconfirmed": "「{{device}}」建伴與否未明。可重試，以啟原同伴。",
       "modelFollowsDefault": "從同伴預設模型。",
       "modelForThisBot": "此擇僅用於此同伴。",
@@ -19521,6 +19527,7 @@
       "revealImage": "開圖所在目錄",
       "revealImageSidebar": "於卷瀏覽器中示之",
       "openInBrowser": "於瀏覽器開",
+      "openWithPlugin": "以 {{name}} 開之",
       "openWithApp": "以預設應用開之",
       "openWithAppFailed": "開之未成",
       "saveAs": "另存…",
@@ -29085,7 +29092,8 @@
       "markDone": "標為已理",
       "markOpen": "標為未理",
       "openTask": "啟差事",
-      "recalled": "此書已為彼撤回。"
+      "recalled": "此書已為彼撤回。",
+      "handleHere": "於此機處置"
     },
     "note": {
       "person": "付與 Cindy 後，入 {{name}} 之差事而理。",
@@ -29110,7 +29118,7 @@
       "minutes": "{{n}} 分",
       "cap": "每人自理之限",
       "capValue": "每時辰 {{n}} 次",
-      "hint": "唯此機理書，欲易之須君親為。每人可另設書至後如何。"
+      "hint": "所發之訊得復，自動歸原機原差事。"
     },
     "mode": {
       "person": "一人一差事",
@@ -29156,6 +29164,7 @@
       "request": "請為友",
       "requested": "已請，候彼允之",
       "already": "君與彼已可互致訊",
+      "incoming": "彼已發來申請，請於訊息中同意",
       "self": "此乃君之名帖碼",
       "notFound": "未見此名帖碼",
       "hint": "以名帖碼付之，彼請後君於訊中允之。"

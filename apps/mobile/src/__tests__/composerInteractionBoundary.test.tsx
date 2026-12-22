@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { useComposerResize, type UseComposerResizeInput } from '@/session/useComposerResize';
 import { useContextSheetDrag, type UseContextSheetDragInput } from '@/session/useContextSheetDrag';
 
@@ -125,6 +126,22 @@ beforeEach(() => {
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
+
+it('keeps the iOS composer frame mounted when motion preferences change during a hold', () => {
+  let pill!: ReturnType<typeof useComposerPillOpen>;
+  function Harness() {
+    pill = useComposerPillOpen(true, vi.fn());
+    return null;
+  }
+  act(() => root.render(createElement(Harness)));
+  const token = pill.expandToken;
+  expect(token).toBeDefined();
+  expect(pill.onCollapsedPress).toBeDefined();
+  runtime.reduceMotion = true;
+  act(() => root.render(createElement(Harness)));
+  expect(pill.expandToken).toBe(token);
+  expect(pill.onCollapsedPress).toBeUndefined();
+});
 
 const composerInput = (): UseComposerResizeInput => ({
   contentHeight: 60, autoMaxContentHeight: 120, windowHeight: 900,

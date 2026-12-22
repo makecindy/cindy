@@ -1308,6 +1308,7 @@ export function createInputQueue(deps) {
         const check = () => { assertCurrent(); refuseWhileHeld(); assertHome(); };
         check();
         const { applied, boundary, goalCleared } = applyMonotonicSessionClearBoundary(id, clearedAtMs, check);
+        if (applied) deps.pendingHandoff?.sealClearBoundary(id);
         coordinator.observeClearBoundary(id, boundary);
         if (!applied) return false;
         forgetDocumentLocks(id);
@@ -2641,6 +2642,7 @@ export function createInputQueue(deps) {
               coordinator.observeClearBoundary(id, boundary);
               return api.projection(id);
             }
+            deps.pendingHandoff?.sealClearBoundary(id);
             forgetDocumentLocks(id);
             state.admission++;
             coordinator.clearSession(id, boundary);
