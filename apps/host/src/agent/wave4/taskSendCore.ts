@@ -5,10 +5,14 @@ import {
 } from '@cindy/device-link';
 import { copyDigest } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
+import type { RepositoryProof } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { abortedUpload, peerExpiresParts, withCopyCleanup, type PendingCopy } from './taskCopyCleanupCore.js';
 import { captureTaskSnapshot } from './taskSnapshotCore.js';
+import type { TaskWait } from './taskWaitingCore.js';
 
-export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & { peerCopyDigest?: string; peerMove?: string };
+export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & {
+  peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerGit?: RepositoryProof; peerImages?: string[];
+};
 type Guard = (() => void) & { assertDeliveryCurrent?(): void };
 type Reply = { ok: true; result: unknown } | { ok: false; error?: unknown };
 
@@ -19,6 +23,7 @@ export interface TaskCopySourceLink {
   uploadTaskMigrationFile(device: string, body: Buffer,
     options: { preSend(): void; signal: AbortSignal; handoffId?: string; beforeFinish?(ref: string): void }): Promise<string>;
   discardTaskMigrationFile(device: string, ref: string, options: { preSend(): void; signal?: AbortSignal; handoffId?: string }): Promise<unknown>;
+  trackTaskMigrationActivity?(admit: boolean): () => void;
 }
 
 type Receipt = TaskMigrationView & {
@@ -27,7 +32,7 @@ type Receipt = TaskMigrationView & {
     continuation?: unknown;
   };
 };
-type Plan = TaskMigrationView & { peerCopy?: unknown; peerMove?: unknown; peerArrival?: unknown };
+type Plan = TaskMigrationView & { peerCopy?: unknown; peerMove?: unknown; peerArrival?: unknown; peerProject?: unknown; peerMedia?: unknown };
 
 function revoked(): never { throw new Error('MIGRATION_ACCESS_REVOKED'); }
 function conflict(): never { throw new Error('MIGRATION_ID_CONFLICT'); }
@@ -52,7 +57,7 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
   const { link, peer } = captured;
   return {
     ...captured,
-    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest, beforeResend?: () => Promise<void>) {
+    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest, beforeResend?: () => Promise<() => void>) {
       const preSend = () => { check(); captured.writable(); };
       const { id, sessionId: sourceSessionId, sourceDeviceId } = record;
       if (expected.id !== id || expected.sessionId !== sourceSessionId || expected.targetDeviceId !== peer) conflict();
@@ -82,9 +87,10 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
         if (resend.action !== 'receive' || resend.id !== id || resend.sourceSessionId !== sourceSessionId ||
             copyDigest(resend) !== expected.peerCopyDigest) conflict();
         preSend();
-        await beforeResend?.();
-        preSend();
-        await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [resend], { preSend });
+        const assets = await (beforeResend ?? conflict)();
+        const resending = () => { preSend(); assets(); };
+        resending();
+        await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [resend], { preSend: resending });
         stage = await query('receipt');
       }
       if (stage === 'cancelled') return 'cancelled' as const;
@@ -104,15 +110,20 @@ function uncertainRef(error: unknown, peer: string, id: string) {
   return error.ref;
 }
 
-export async function preflightTaskCopy(record: OutgoingCopy, settlement: TaskSettlement, resources: MigrationResources, preSend: () => void) {
+export async function preflightTaskCopy(
+  record: OutgoingCopy, settlement: TaskSettlement, resources: MigrationResources, preSend: () => void, images = 0,
+) {
   preSend();
   const reply = await settlement.link.invokeTaskMigration(settlement.peer, TASK_MIGRATION_CHANNEL, [
-    { action: 'preflight', targetProject: null, resources },
+    { action: 'preflight', targetProject: record.targetProject, resources },
   ], { preSend });
   preSend();
+  const refusal = !reply.ok && /^(?:Error: )?(MIGRATION_HOST_NOT_READY|MIGRATION_TARGET_UNKNOWN)\b/.exec(String((reply.error as { message?: unknown } | undefined)?.message ?? ''))?.[1];
+  if (refusal) throw new Error(refusal);
   const plan = reply.ok && reply.result as Plan;
-  if (!plan || plan.supported !== true || plan.deviceId !== settlement.peer ||
-      (record.move && !acceptsMove(plan, record.autoContinue === true))) throw new Error('MIGRATION_UNSUPPORTED');
+  if (!plan || plan.supported !== true || plan.deviceId !== settlement.peer || (record.targetProject && plan.peerProject !== 1) ||
+      (record.move && !acceptsMove(plan, record.autoContinue === true)) || (images && plan.peerMedia !== 1) ||
+      (resources.repositoryBytes && (!record.move || plan.peerCopy !== 1))) throw new Error('MIGRATION_UNSUPPORTED');
 }
 
 export function acceptsMove(plan: Plan, autoContinue: boolean) {
@@ -136,7 +147,8 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
   const snapshot = await captureTaskSnapshot({
     ...input, handoffId: id, check: preSend, ...(record.move && { move: { autoContinue: record.autoContinue === true } }),
   });
-  await preflightTaskCopy(record, settlement, snapshot.resources, preSend);
+  await preflightTaskCopy(record, settlement, snapshot.resources, preSend, snapshot.images.length);
+  const sending = () => { preSend(); snapshot.checkAssets(); };
   const issued = new Map<string, string>();
   let recorded = false;
   async function uploadPart(part: Buffer): Promise<MigrationFileRef> {
@@ -167,9 +179,7 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     };
     let ref: string;
     try {
-      ref = await link.uploadTaskMigrationFile(peer, part, Object.freeze({
-        preSend: () => { preSend(); snapshot.checkAssets(); }, signal, handoffId: id, beforeFinish,
-      }));
+      ref = await link.uploadTaskMigrationFile(peer, part, Object.freeze({ preSend: sending, signal, handoffId: id, beforeFinish }));
     } catch (error) {
       open = false;
       if (!attempted) {
@@ -202,16 +212,17 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
       session: await send(snapshot.session),
       workspace: await send(snapshot.workspace),
       manifest: await send(snapshot.manifest),
+      ...(snapshot.repository && { repository: await send(snapshot.repository) }),
     };
     await snapshot.confirm();
-    const receive = parseTaskMigrationRequest({ action: 'receive', id, sourceSessionId, targetProject: null, files });
+    const receive = parseTaskMigrationRequest({ action: 'receive', id, sourceSessionId, targetProject: record.targetProject, files });
     if (receive.action !== 'receive') failed();
     preSend();
-    const pending = withCopyCleanup({ ...record, peerCopyDigest: copyDigest(receive) }, input.owner, { files, next: 0 });
+    const pending = withCopyCleanup({ ...record, peerCopyDigest: copyDigest(receive), peerImages: snapshot.images }, input.owner, { files, next: 0 });
     input.publish(pending);
     recorded = true;
     preSend();
-    await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [receive], { preSend });
+    await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [receive], { preSend: sending });
     return await input.settle(pending);
   } finally {
     if (!recorded && issued.size) {

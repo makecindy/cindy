@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { collect } from './collect.mjs';
+import { compareRecovery, mobileRecoveryReport } from './recovery.mjs';
 import { desktopReport } from './desktop.mjs';
 import { compare, report, validateBaseline } from './report.mjs';
 
@@ -11,6 +12,7 @@ function readJson(path) {
 }
 
 const usage = [
+  'pnpm bench:connection --mobile-log <diagnostics.gz> [--baseline previous.json --network wifi|cellular] [--output new.json]',
   'pnpm bench:connection --profile <lab-name> [--baseline previous.json] [--output new.json] <receipt.json> ...',
   'pnpm bench:connection --profile <lab-name> --lab <trusted USB adapter directory> [--rounds 3] [--output new.json]',
   'pnpm bench:connection --profile <lab-name> --desktop <trace.json> [--output new.json]',
@@ -23,10 +25,29 @@ function main() {
     allowPositionals: true,
     options: {
       help: { type: 'boolean' }, profile: { type: 'string' }, lab: { type: 'string' },
-      desktop: { type: 'string' }, rounds: { type: 'string' }, baseline: { type: 'string' }, output: { type: 'string' },
+      'mobile-log': { type: 'string' }, network: { type: 'string' }, desktop: { type: 'string' }, rounds: { type: 'string' }, baseline: { type: 'string' }, output: { type: 'string' },
     },
   });
   if (values.help) return process.stdout.write(usage + '\n');
+  if (values['mobile-log'] !== undefined) {
+    const path = values['mobile-log'];
+    if (!path || positionals.length || (values.baseline === undefined) !== (values.network === undefined)
+        || Object.keys(values).some(key => !['mobile-log', 'output', 'baseline', 'network'].includes(key))) {
+      throw new Error(usage);
+    }
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > 16 * 1024 * 1024) throw new Error('expected a regular gzip file under 16 MiB');
+    const report = mobileRecoveryReport(readFileSync(path));
+    if (values.baseline !== undefined) {
+      report.comparison = compareRecovery(readJson(values.baseline), report, values.network);
+      if (report.comparison.outcome !== 'improved') process.exitCode = 2;
+    }
+    const json = JSON.stringify(report, null, 2) + '\n';
+    if (values.output) writeFileSync(values.output, json, { flag: 'wx', mode: 0o600 });
+    process.stdout.write(json);
+    return;
+  }
+  if (values.network !== undefined) throw new Error(usage);
   if (values.desktop !== undefined) {
     if (!values.desktop || positionals.length || values.lab !== undefined || values.rounds !== undefined
       || values.baseline !== undefined) throw new Error(usage);

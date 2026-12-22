@@ -107,7 +107,7 @@ export interface GuestDetail { id: string; title: string; guest: boolean; owner:
 export interface GuestApproval { id: string; title: string; detail: string; risk?: string; approvalKey?: string }
 export interface GuestPage {title:string; rows:Row[]; before?:string; guest?:boolean}
 export interface CallTurn { id: string; role: string; text: string; at: number; failed?: boolean }
-export interface ViewState {savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
+export interface ViewState {savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; taskItem?: Row; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -235,6 +235,7 @@ export class Workspace {
   removeUpload(id: string): void;
   retryFile(id?: string): Promise<boolean | undefined>;
   reconnect(): Promise<void>;
+  historicalWorkerRows(status: string, query: string, scope: string): Row[];
   setHomeScope(id: string): void;
   setHomeStatus(status: string): Promise<void> | void;
   more(): Promise<void>;

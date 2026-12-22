@@ -75,6 +75,16 @@ export async function collectModelDiscoveryPagesWithStatus(
   fetchPage: (url: string) => Promise<unknown>,
   discoverOpenRouterImages = true,
 ): Promise<CollectedModelDiscoveryPages> {
+  return collectCatalog(first, endpoint, fetchPage, discoverOpenRouterImages);
+}
+
+async function collectCatalog(
+  first: unknown,
+  endpoint: string,
+  fetchPage: (url: string) => Promise<unknown>,
+  discoverOpenRouterImages: boolean,
+  supplementModality?: 'speech' | 'image',
+): Promise<CollectedModelDiscoveryPages> {
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
@@ -121,6 +131,11 @@ export async function collectModelDiscoveryPagesWithStatus(
       let resolved: URL;
       try { resolved = new URL(link, current); } catch { break; }
       if (resolved.origin !== origin.origin || resolved.pathname !== origin.pathname || resolved.username || resolved.password) break;
+      if (supplementModality) {
+        const filters = resolved.searchParams.getAll('output_modalities');
+        if (filters.length === 0) resolved.searchParams.set('output_modalities', supplementModality);
+        else if (filters.length !== 1 || filters[0] !== supplementModality) break;
+      }
       next.href = resolved.href;
     } else if (data.has_more === true || hasUnfollowedPagination(data, collected)) break;
     else { complete = true; break; }
@@ -136,7 +151,7 @@ export async function collectModelDiscoveryPagesWithStatus(
       url.searchParams.set('output_modalities', modality);
       let supplement: CollectedModelDiscoveryPages;
       try {
-        supplement = await collectModelDiscoveryPagesWithStatus(await fetchPage(url.href), url.href, fetchPage, discoverOpenRouterImages);
+        supplement = await collectCatalog(await fetchPage(url.href), url.href, fetchPage, discoverOpenRouterImages, modality);
       } catch {
         complete = false;
         continue;

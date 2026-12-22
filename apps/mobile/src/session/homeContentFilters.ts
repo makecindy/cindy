@@ -1,6 +1,7 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
+import { mobileHomeSessionProjectKey } from '@cindy/maker-shared/mobile-home';
+import { getSessionListActivityAt, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
 import { groupAutomationListItems, isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
@@ -18,8 +19,11 @@ import {
   createSessionListTranslator,
   localizeRemoteSessionListItem,
   type RemoteSessionListItem,
+  type RemoteSessionLiveActivity,
 } from './sessionList';
 import { resolveMobileSessionRightStatus } from './sessionRightStatus';
+import { isSharedHomeSession } from './sharedHomeGroup';
+import type { RemoteSession } from './types';
 
 type HomeTaskFilterRow = Pick<RemoteSessionListItem, 'session' | 'lastActivityAt'>
   & Partial<Pick<RemoteSessionListItem, 'liveActivity' | 'pendingInteractionCount' | 'scheduleInfo'>>;
@@ -148,4 +152,43 @@ export function filterSharedHomeRows<Row extends { item?: RemoteSessionListItem 
     if (!item) return [];
     return [item === row.item ? row : { ...row, item }];
   });
+}
+
+export function createOrcaLeadHomeVisibilityPredicate(options: {
+  selectedDeviceId: string | null;
+  filters: HomeContentFilters;
+  nowMs: number;
+  ownedSharedSessions?: ReadonlySet<string>;
+  teammateKey?: (session: RemoteSession) => string | undefined;
+  isGroupAssistantSession?: (session: RemoteSession) => boolean;
+  readLiveActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null | undefined;
+  readPendingInteractionCount?: (session: RemoteSession) => number;
+  readScheduleInfo?: (session: RemoteSession) => RemoteSessionListItem['scheduleInfo'] | undefined;
+}): (session: RemoteSession) => boolean {
+  const matchesContent = createHomeTaskContentPredicate(options.filters, options.nowMs);
+  return (session) => {
+    const device = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
+    if (options.selectedDeviceId && !isSharedTaskPeer(options.selectedDeviceId) && options.selectedDeviceId !== device) {
+      return false;
+    }
+    const shared = isSharedHomeSession(session, options.ownedSharedSessions);
+    if (session.pinnedAt && !shared) return true;
+    if (!shared && !projectFilterIncludes(
+      options.filters.projects,
+      mobileHomeSessionProjectKey(session) ?? HOME_DIALOGUE_FILTER_KEY,
+    )) {
+      return false;
+    }
+    return matchesContent(
+      {
+        session,
+        lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
+        liveActivity: options.readLiveActivity?.(session) ?? null,
+        pendingInteractionCount: options.readPendingInteractionCount?.(session) ?? 0,
+        scheduleInfo: options.readScheduleInfo?.(session) ?? null,
+      },
+      () => options.teammateKey?.(session),
+      () => options.isGroupAssistantSession?.(session) === true,
+    );
+  };
 }

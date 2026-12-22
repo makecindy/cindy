@@ -1,5 +1,11 @@
 import { admitProviderShareCommand, receivedProviderCatalogs, setReceivedShareNote } from './providerShareCommandsCore.js';
 import {
+  executeProviderShareReshareDecideCommand,
+  parseProviderShareReshareDecideCommand,
+  providerShareReshareControllerMatcher,
+  type ProviderShareReshareDecidePorts,
+} from './providerShareReshareDecideCore.js';
+import {
   executeProviderSharePureNodeCommand,
   isProviderSharePureNodeAction,
   isShareableProviderId,
@@ -21,6 +27,7 @@ import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import {
   executeMemberTokenLimitCommand,
+  executeOwnerTokenLimitCommand,
   parseMemberTokenLimitCommand,
   readOwnedMemberTokenLimitStatus,
 } from './providerShareMemberTokenLimitCore.js';
@@ -31,8 +38,9 @@ import {
 import {
   readMemberBudgetStatus,
   readMemberTokenLimitStatus,
+  readOwnerTokenLimitStatus,
+  supportsMemberBudget,
 } from './providerShareBudgetRuntime.js';
-import { supportsSubscriptionFastPolicy, type AgentKind } from '@cindy/model-providers';
 import { providerFastPolicy } from '../maker-host/provider-fast-policy-store.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
 import { invalidateSharedProviderCatalogCache, notifyProviderShareCatalogChanged } from './dispatch.desktop.js';
@@ -43,15 +51,10 @@ import { app, BrowserWindow, ipcMain, Notification } from 'electron';
 import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 
 import {
-  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
-  MAX_FRAME_BYTES,
   REMOTE_AGENT_CHANNEL,
-  isProviderAccessDeniedError,
-  DeviceLinkError,
   parseProviderSharePeer,
   providerShareGuestPeer,
-  scrubProviderShareLabel,
   type InvokeResultPayload,
   type ProviderShareReceived,
 } from '@cindy/device-link';
@@ -60,20 +63,11 @@ import {
   PROVIDER_SHARE_IPC,
   type ProviderShareCommand,
   type ProviderShareLinkCreated,
-  type ProviderShareMemberView,
-  type ProviderShareModelUsageView,
-  type ProviderShareMoney,
   type ProviderShareOwnerState,
-  type ProviderShareUsageRange,
-  type ProviderOwnUsageView,
-  type ProviderPartyUsageView,
-  type ProviderUsageDayView,
-  type ProviderUsageHistoryView,
 } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
-import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
+import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import {
-  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
 } from '../../shared/pluginEngines.js';
 import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-brain/pluginHarnesses.js';
@@ -83,6 +77,12 @@ import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-st
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
+import { createProviderShareOwnerViews, parseProviderShareOwnerViewCommand, trimProviderUsageHistory } from './providerShareOwnerViewCore.js';
+import {
+  createProviderShareLink, executeProviderShareOwnerWriteCommand, parseProviderShareOwnerWriteCommand,
+  type ProviderShareCreateLinkPorts, type ProviderShareOwnerWritePorts,
+} from './providerShareOwnerWriteCore.js';
+import { executeProviderShareFastPolicyCommand, parseProviderShareFastPolicyCommand, type ProviderShareFastPolicyPorts } from './providerShareFastPolicyCore.js';
 import { createProviderShareInsightsReader } from './providerShareInsights.js';
 import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './providerShareQuota.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
@@ -90,33 +90,21 @@ import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { focusMainWindow } from '../deepLink.js';
 import { isFocusedAppContentWindow } from '../windowFocusClassifier.js';
-import { getActiveCatalog } from '../maker-host/active-catalog.js';
+
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { getGatewayModelPricing, getModelPriceQuote } from '../usage/modelPricing.js';
-import { catalogModelReferencePriceQuote } from '../../shared/modelPriceQuote.js';
-import {
-  getReferenceModelPricing,
-  readModelPriceOverridesSnapshot,
-  type ModelPriceOverridesSnapshot,
-} from '../usage/referenceModelPricing.js';
-import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
-import {
-  computePriceQuoteTurnMoney,
-  isOfficialAnthropicProviderConnection,
-  normalizeModelIdForPricing,
-} from '../usage/turnCostCalculator.js';
+import { getGatewayModelPricing } from '../usage/modelPricing.js';
+import { getReferenceModelPricing, readModelPriceOverridesSnapshot } from '../usage/referenceModelPricing.js';
+
 import { rememberIssuedClipboardText } from '../textClipboard.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
-import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
 import { providerShareMemberNotes, providerShareReceivedNotes } from './providerShareMemberNotes.js';
 import { exportProviderShareRoster } from './providerShareRosterExport.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { readProviderManagementShares } from '../provider-group/managementClient.js';
 import type { ProviderShareManagementCommand } from '../../shared/providerManagement.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import {
   abortProviderShareReshareRuns,
   getControllerDisplayName,
@@ -140,11 +128,10 @@ import {
   leaveProviderShare,
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
-  parseProviderShareAgentDeviceId,
-  providerShareDirectoryRegion,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
+  setReceivedShareCredentialConsent,
   getProviderShareRequest,
   startProviderShareGuest,
   stopProviderShareGuest,
@@ -159,7 +146,8 @@ import {
   invalidateProviderShareGuestPrefsCache,
   isProviderShareCredentialConsentSkipped,
 } from './providerShareGuestPrefs.js';
-import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
+import { parseProviderShareGuestRequestCommand } from './providerShareGuestRequestCore.js';
+import { createProviderShareGuestReads, parseProviderShareGuestReadCommand } from './providerShareGuestReadCore.js';
 import {
   applyLocalLinkRevocation,
   applyLocalMemberChange,
@@ -186,13 +174,12 @@ import {
   listProviderShareReshares,
   pruneProviderShareReshares,
   setProviderShareReshareEvents,
-  type ProviderShareResharePeer,
   type ProviderShareReshareEvents,
   type ProviderShareReshareRecord,
 } from './providerShareReshare.js';
-import { getProviderShareUsageStore, installProviderShareUsageStore, providerUsageLocalDay } from './providerShareUsageStore.js';
+import { getProviderShareUsageStore, installProviderShareUsageStore } from './providerShareUsageStore.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from './settings-store.desktop.js';
-import { currentProviderPartyUsageStore, type ProviderPartyUsage } from '../usage/providerPartyUsageStore.js';
+import { currentProviderPartyUsageStore } from '../usage/providerPartyUsageStore.js';
 
 const log = createLogger('provider-share');
 
@@ -323,17 +310,9 @@ function retryDirectForgets(): Promise<void> {
   return work;
 }
 
-function reshareControllerMatcher(record: ProviderShareResharePeer): (controller: string) => boolean {
-  return (controller) => {
-    const peer = parseProviderSharePeer(controller);
-    return peer?.role === 'guest' && peer.shareId === record.shareId && peer.memberId === record.memberId
-      && peer.deviceId === record.deviceId;
-  };
-}
-
 function abortReshares(records: readonly ProviderShareReshareRecord[]): void {
   for (const record of records) {
-    void abortProviderShareReshareRuns(reshareControllerMatcher(record), record.key).catch((error) => {
+    void abortProviderShareReshareRuns(providerShareReshareControllerMatcher(record), record.key).catch((error) => {
       log.warn('provider share reshare abort failed', { error: error instanceof Error ? error.message : String(error) });
     });
   }
@@ -346,6 +325,13 @@ function pruneReshares(match: (record: ProviderShareReshareRecord) => boolean): 
     log.warn('provider share reshare cleanup failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }
+
+const reshareDecidePorts: ProviderShareReshareDecidePorts = {
+  decide: (id, decision, now, check) => decideProviderShareReshare(id, decision, now, check),
+  abort: (records) => abortReshares(records),
+  changed: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+  now: () => Date.now(),
+};
 
 const reshareEvents: ProviderShareReshareEvents = {
   requested(records) {
@@ -697,11 +683,6 @@ function requireRunning(): void {
   if (!running) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
 }
 
-function usageRange(range: unknown): ProviderShareUsageRange {
-  if (range !== '7d' && range !== 'month' && range !== 'all') throwIpcError('INVALID_PARAMS', 'Invalid range');
-  return range;
-}
-
 export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throwIpcError('INVALID_PARAMS', 'Invalid command');
   const value = raw as Record<string, unknown>;
@@ -710,495 +691,145 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
   }
   switch (value.action) {
     case 'get-fast-policy':
-    case 'set-fast-policy': {
-      if (!isShareableProviderId(value.providerId)) throwIpcError('INVALID_PARAMS', 'Invalid providerId');
-      if (value.action === 'get-fast-policy') return { action: value.action, providerId: value.providerId };
-      if (typeof value.allowFast !== 'boolean') throwIpcError('INVALID_PARAMS', 'allowFast must be a boolean');
-      return { action: value.action, providerId: value.providerId, allowFast: value.allowFast };
-    }
+    case 'set-fast-policy':
+      return parseProviderShareFastPolicyCommand(value);
     case 'get-model-access':
     case 'set-model-access':
       return parseProviderShareModelAccessCommand(value);
     case 'get-member-token-limit':
     case 'set-member-token-limit':
+    case 'get-owner-token-limit':
+    case 'set-owner-token-limit':
       return parseMemberTokenLimitCommand(value);
     case 'quota-account':
       if (!isShareableProviderId(value.providerId)) throwIpcError('INVALID_PARAMS', 'Invalid providerId');
       return { action: value.action, providerId: value.providerId };
     case 'insights':
-      if (typeof value.includeUsage !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid insights scope');
-      return { action: 'insights', shareId: text(value.shareId, 'shareId', 128), includeUsage: value.includeUsage };
+      return parseProviderShareGuestReadCommand(value);
     case 'get-run-limits':
     case 'reset-run-limits':
     case 'set-run-limits':
       return parseProviderShareRunLimitsCommand(value);
     case 'shared-provider-ids':
-      return { action: value.action };
     case 'owned':
-      if (value.includeUsage !== undefined && typeof value.includeUsage !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid owned usage scope');
-      return { action: 'owned', range: usageRange(value.range),
-        ...(value.includeUsage !== undefined ? { includeUsage: value.includeUsage } : {}) };
     case 'own-usage':
-      return { action: 'own-usage', providerId: text(value.providerId, 'providerId'), range: usageRange(value.range) };
     case 'usage-history':
-      return { action: 'usage-history', providerId: text(value.providerId, 'providerId') };
+      return parseProviderShareOwnerViewCommand(value);
     case 'create-link':
-      return { action: 'create-link', providerId: text(value.providerId, 'providerId') };
-    case 'revoke-link': {
-      const linkId = text(value.linkId, 'linkId', 64);
-      if (!/^[a-f0-9]{64}$/.test(linkId)) throwIpcError('INVALID_PARAMS', 'Invalid linkId');
-      return { action: 'revoke-link', linkId };
-    }
+    case 'revoke-link':
     case 'approve':
     case 'reject':
-      return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
-    case 'set-member': {
-      const status = value.status;
-      if (status !== 'pause' && status !== 'resume' && status !== 'remove') throwIpcError('INVALID_PARAMS', 'Invalid status');
-      return { action: 'set-member', memberId: text(value.memberId, 'memberId', 128), status };
-    }
-    case 'set-member-note': {
-      if (typeof value.note !== 'string' || value.note.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH) {
-        throwIpcError('INVALID_PARAMS', 'Invalid member note');
-      }
-      return { action: 'set-member-note', memberId: text(value.memberId, 'memberId', 128), note: normalizeProviderShareMemberNote(value.note) };
-    }
-    case 'reshare-decide': {
-      const decision = value.decision;
-      if (decision !== 'approve' && decision !== 'reject') throwIpcError('INVALID_PARAMS', 'Invalid decision');
-      return { action: 'reshare-decide', id: text(value.id, 'id', 64), decision };
-    }
-    case 'retry-model-catalog': {
-      const agentDeviceId = text(value.agentDeviceId, 'agentDeviceId', 128);
-      if (!parseProviderShareAgentDeviceId(agentDeviceId)) throwIpcError('INVALID_PARAMS', 'Invalid shared provider');
-      return { action: value.action, agentDeviceId };
-    }
+    case 'set-member':
+    case 'set-member-note':
+      return parseProviderShareOwnerWriteCommand(value);
+    case 'reshare-decide':
+      return parseProviderShareReshareDecideCommand(value);
+    case 'retry-model-catalog':
     case 'received':
-      return { action: 'received' };
-    case 'received-snapshot': {
-      if (value.favoriteRecovery === undefined) return { action: 'received-snapshot' };
-      const recovery = value.favoriteRecovery as Record<string, unknown> | null;
-      if (!recovery || !isDataOwnerPushStamp(recovery.ownerStamp) || !Array.isArray(recovery.regions) ||
-          recovery.regions.length > 2 || !recovery.regions.every((region) => region === 'cn' || region === 'global'))
-        throwIpcError('INVALID_PARAMS', 'Invalid favorite recovery');
-      const revision = recovery.cleanedLeftMemberRevision;
-      if (revision !== undefined && (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1))
-        throwIpcError('INVALID_PARAMS', 'Invalid favorite cleanup receipt');
-      return { action: 'received-snapshot', favoriteRecovery: { ownerStamp: recovery.ownerStamp, regions: recovery.regions,
-        ...(revision !== undefined ? { cleanedLeftMemberRevision: revision } : {}) } };
-    }
+    case 'received-snapshot':
+      return parseProviderShareGuestReadCommand(value);
     case 'preview':
     case 'send-request':
-      return { action: value.action, link: text(value.link, 'link', 4096) };
     case 'get-request':
     case 'withdraw':
-      return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
     case 'leave':
-      return { action: 'leave', memberId: text(value.memberId, 'memberId', 128) };
     case 'set-credential-consent':
-      if (typeof value.skip !== 'boolean') throwIpcError('INVALID_PARAMS', 'skip is required');
-      return { action: 'set-credential-consent', shareId: text(value.shareId, 'shareId', 128), skip: value.skip };
+      return parseProviderShareGuestRequestCommand(value);
     default:
       throwIpcError('INVALID_PARAMS', 'Unknown command');
   }
 }
 
-type ProviderShareUsageEstimateRow = Omit<ProviderShareModelUsageView, 'amount'> & { sdkCostUsd: number; day?: string };
+const guestReads = createProviderShareGuestReads({
+  running: () => running,
+  findReceivedShare: shareId => findReceivedShare(shareId),
+  accessEpoch: shareId => providerShareAccessEpoch(shareId),
+  invoke: () => shareInvoke,
+  received: () => getReceivedShares(),
+  refresh: reason => refreshReceivedShares(reason),
+  snapshot: recovery => getReceivedSharesSnapshot(recovery),
+  changeSequence: () => providerShareReceivedChangeSequence(),
+  resolveWhenReady: (agentDeviceId, options) => resolveRemoteAgentTargetWhenReady(agentDeviceId, options),
+});
 
-function perTurnAverageMoney(row: ProviderShareUsageEstimateRow, price: ModelPriceQuote | undefined) {
-  const turns = row.turns > 1 ? row.turns : 1;
-  const money = computePriceQuoteTurnMoney({
-    inputTokens: row.inputTokens / turns,
-    outputTokens: row.outputTokens / turns,
-    cacheReadTokens: row.cacheReadTokens / turns,
-    cacheCreateTokens: row.cacheCreateTokens / turns,
-  }, price);
-  return money && { amount: money.amount * turns, currency: money.currency };
-}
+const ownerViews = createProviderShareOwnerViews({
+  running: () => running,
+  ownedShares: () => getProviderShareHostSnapshot(),
+  usageStore: () => getProviderShareUsageStore(),
+  partyUsage: () => currentProviderPartyUsageStore(),
+  reshares: () => listProviderShareReshares(),
+  memberNotes: () => providerShareMemberNotes.read(),
+  activeControllers: () => providerShareActiveControllers(),
+  memberTokenLimit: (providerId, memberId) => readOwnedMemberTokenLimitStatus(providerId, memberId, {
+    readLimit: (provider, member) => remoteModelAccess.read(provider, member).memberTokenLimit,
+    readStatus: (provider, member) => readMemberTokenLimitStatus(provider, member),
+  }),
+  quietRequestIds: () => getProviderShareQuietRequestIds(),
+  watchedRequests: () => getProviderShareWatchedRequests(),
+  deviceName: deviceId => getControllerDisplayName(deviceId) ?? readLastKnownDeviceNames()[deviceId] ?? null,
+  pricing: {
+    gateway: () => getGatewayModelPricing(),
+    reference: (...args) => getReferenceModelPricing(...args),
+    overrides: () => readModelPriceOverridesSnapshot(),
+  },
+});
+const { ownerState, ownUsage, usageHistory } = ownerViews;
+const fastPolicyPorts: ProviderShareFastPolicyPorts = {
+  listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+  allows: providerId => providerFastPolicy.allows(providerId),
+  save: (providerId, allowFast, assertScope) => providerFastPolicy.set(providerId, allowFast, assertScope),
+  captureOwner: () => captureProviderManagementScope(),
+  async changed(providerId) {
+    emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
+    broadcastLocal(MAKER_PUSH.PROVIDER_CHANGED, {});
+    tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
+    notifyProviderShareCatalogChanged(providerId);
+    await notifySubscriptionFastPolicyChanged();
+  },
+};
 
-function createUsageEstimator() {
-  let gatewayPricing: ReturnType<typeof getGatewayModelPricing> | undefined;
-  let overrides: ModelPriceOverridesSnapshot | undefined;
-  const referencePricing = new Map<string, ReturnType<typeof getReferenceModelPricing>>();
-  let catalogProviders: ReturnType<typeof getActiveCatalog>['providers'] | undefined;
-  let modelRegistry: ReturnType<typeof getActiveCatalog>['modelRegistry'] | undefined;
-  const getCatalogProvider = (providerId: string | null) => {
-    if (!providerId) return undefined;
-    catalogProviders ??= getActiveCatalog().providers;
-    return catalogProviders.find((item) => item.id === providerId);
-  };
-  const isOpaqueRow = (
-    providerId: string | null,
-    agent: AgentKind | undefined,
-    model: string,
-  ): boolean => {
-    if (!providerId || providerId === 'xd') return false;
-    const provider = getCatalogProvider(providerId);
-    if (isOfficialAnthropicProviderConnection(providerId, provider, agent, model)) return false;
-    if (!provider?.models) return false;
-    const agents = agent ? [agent] : (Object.keys(provider.models) as AgentKind[]);
-    return agents.some((candidateAgent) =>
-      (provider.models[candidateAgent] ?? []).some(
-        (entry) =>
-          (entry.opaqueModelId === true || entry.discoveredSource?.kind === 'magpie') &&
-          normalizeModelIdForPricing(entry.id) === model,
-      ),
-    );
-  };
-  const referenceCatalog = (day: string | undefined) => {
-    const key = day ?? '';
-    let pricing = referencePricing.get(key);
-    if (!pricing) {
-      overrides ??= readModelPriceOverridesSnapshot();
-      pricing = getReferenceModelPricing({ at: day, overrides });
-      referencePricing.set(key, pricing);
-    }
-    return pricing;
-  };
-  return async (row: ProviderShareUsageEstimateRow): Promise<ProviderShareMoney | null> => {
-    const sdkMoney: ProviderShareMoney | null = row.sdkCostUsd > 0 ? { amount: row.sdkCostUsd, currency: 'USD' } : null;
-    const agent = row.kind === 'claude-code' || row.kind === 'codex' || row.kind === 'pi' ? row.kind : undefined;
-    const model = normalizeModelIdForPricing(row.model);
-    const provider = getCatalogProvider(row.providerId);
-    const isOfficialAnthropic = isOfficialAnthropicProviderConnection(
-      row.providerId,
-      provider,
-      agent,
-      model,
-    );
-    if (isOfficialAnthropic && sdkMoney) {
-      overrides ??= readModelPriceOverridesSnapshot();
-      const hasAnthropicOverride = Object.values(overrides).some(
-        (entry) => entry?.providerId === row.providerId,
-      );
-      if (!hasAnthropicOverride) return sdkMoney;
-    }
-    const hasTokenDeltas =
-      row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheCreateTokens > 0;
-    if (!hasTokenDeltas) {
-      if (sdkMoney && isOpaqueRow(row.providerId, agent, model)) return null;
-      return sdkMoney;
-    }
-    const isNativePluginEngineRow =
-      row.kind === 'acp'
-      && pluginEngineKeyFromProviderId(row.providerId) !== null
-      && pluginEngineHostProviderIdFromProviderId(row.providerId) === null;
-    try {
-      const pricing = row.providerId === 'xd'
-        ? await (gatewayPricing ??= getGatewayModelPricing())
-        : referenceCatalog(row.day);
-      let price = getModelPriceQuote(pricing, row.providerId, model, agent);
-      if (!price && isNativePluginEngineRow && row.providerId) {
-        modelRegistry ??= getActiveCatalog().modelRegistry;
-        price = catalogModelReferencePriceQuote(row.providerId, model, modelRegistry, { at: row.day });
-      }
-      if (!sdkMoney || !isOfficialAnthropic || price?.source === 'user-override') {
-        const money = perTurnAverageMoney(row, price);
-        if (money) return money;
-      }
-    } catch (error) {
-      log.warn('provider share usage estimate failed', { error: String(error) });
-    }
-    if (sdkMoney && isOpaqueRow(row.providerId, agent, model)) return null;
-    return sdkMoney;
-  };
-}
+export { trimProviderUsageHistory };
 
-async function ownerState(range: ProviderShareUsageRange, includeUsage = true): Promise<ProviderShareOwnerState> {
-  const scope = includeUsage ? {} : { includeUsage: false as const };
-  if (!running) return { ready: false, ...scope, shares: [] };
-  const estimate = includeUsage ? createUsageEstimator() : null;
-  const shares = getProviderShareHostSnapshot();
-  const usageStore = includeUsage ? getProviderShareUsageStore() : null;
-  if (usageStore) await usageStore.preload?.();
-  const usage = usageStore ? usageStore.query(new Set(shares.map((share) => share.shareId)), range) : [];
-  const reshares = listProviderShareReshares();
-  const notes = providerShareMemberNotes.read();
-  const runningTasks = new Map<string, number>();
-  for (const controller of providerShareActiveControllers()) {
-    const peer = parseProviderSharePeer(controller);
-    if (peer?.role !== 'guest') continue;
-    const key = `${peer.shareId}\u0000${peer.memberId}`;
-    runningTasks.set(key, (runningTasks.get(key) ?? 0) + 1);
-  }
-  return {
-    ready: true,
-    ...scope,
-    shares: await Promise.all(shares.map(async (share) => ({
-      shareId: share.shareId,
-      providerId: share.providerId,
-      providerLabel: share.providerLabel,
-      createdAt: share.createdAt,
-      requests: share.requests,
-      ...(share.links !== undefined ? { links: share.links } : {}),
-      members: await Promise.all(share.members.map(async (member): Promise<ProviderShareMemberView> => {
-        const record = usage.find((item) => item.shareId === share.shareId && item.memberId === member.memberId);
-        const tokenLimit = readOwnedMemberTokenLimitStatus(share.providerId, member.memberId, {
-          readLimit: (providerId, memberId) => remoteModelAccess.read(providerId, memberId).memberTokenLimit,
-          readStatus: readMemberTokenLimitStatus,
-        });
-        return {
-          ...member,
-          note: notes[member.memberId] ?? null,
-          ...(tokenLimit ? { tokenLimit } : {}),
-          lastUsedAt: record?.lastUsedAt ?? null,
-          runningTasks: runningTasks.get(`${share.shareId}\u0000${member.memberId}`) ?? 0,
-          reshares: reshares
-            .filter((item) => item.shareId === share.shareId && item.memberId === member.memberId)
-            .map((item) => ({
-              id: item.id,
-              name: item.name,
-              avatarUrl: item.avatar,
-              state: item.state,
-              requestedAt: item.requestedAt,
-              decidedAt: item.decidedAt ?? null,
-            })),
-          models: await Promise.all((record?.models ?? []).map(async (model) => ({
-            kind: model.kind,
-            providerId: model.providerId,
-            memberKey: model.memberKey,
-            model: model.model,
-            turns: model.turns,
-            inputTokens: model.inputTokens,
-            outputTokens: model.outputTokens,
-            cacheReadTokens: model.cacheReadTokens,
-            cacheCreateTokens: model.cacheCreateTokens,
-            amount: estimate ? await estimate(model) : null,
-          }))),
-        };
-      })),
-    }))),
-    quietRequestIds: getProviderShareQuietRequestIds(),
-    watchedRequests: getProviderShareWatchedRequests(),
-  };
-}
+const createLinkPorts: ProviderShareCreateLinkPorts = {
+  requireRunning: () => requireRunning(),
+  remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
+  remoteInvocationAllowed: providerId => isRemoteProviderInvocationAllowed(providerId),
+  pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
+  pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
+  listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+  deviceId: () => getDeviceId(),
+  createLink: (input, assertCurrent) => providerShareApi.createLink(input, assertCurrent),
+  markActive: () => markProviderShareHostActive(),
+  refresh: reason => refreshProviderShareHost(reason),
+  linkFor: invitation => providerShareLinkFor(invitation),
+};
 
-async function ownUsage(providerId: string, range: ProviderShareUsageRange): Promise<ProviderOwnUsageView> {
-  const estimate = createUsageEstimator();
-  const { local, devices, relays } = currentProviderPartyUsageStore().query(providerId, range);
-  const lastKnownNames = readLastKnownDeviceNames();
-  const view = async (party: ProviderPartyUsage): Promise<ProviderPartyUsageView> => ({
-    deviceId: party.deviceId,
-    deviceName: party.deviceId
-      ? (getControllerDisplayName(party.deviceId) ?? lastKnownNames[party.deviceId] ?? null)
-      : null,
-    lastUsedAt: party.lastUsedAt,
-    models: await Promise.all(party.models.map(async (model) => ({
-      kind: model.kind,
-      providerId,
-      memberKey: model.memberKey,
-      model: model.model,
-      turns: model.turns,
-      inputTokens: model.inputTokens,
-      outputTokens: model.outputTokens,
-      cacheReadTokens: model.cacheReadTokens,
-      cacheCreateTokens: model.cacheCreateTokens,
-      amount: await estimate({ ...model, providerId }),
-    }))),
-  });
-  return {
-    providerId,
-    local: local ? await view(local) : null,
-    devices: await Promise.all(devices.map(view)),
-    relays: await Promise.all(relays.map(view)),
-  };
-}
-
-const USAGE_HISTORY_MAX_ROWS = 5_000;
-const USAGE_HISTORY_FRAME_SAFETY_BYTES = 1_024;
-const USAGE_HISTORY_MAX_BYTES = MAX_FRAME_BYTES - USAGE_HISTORY_FRAME_SAFETY_BYTES;
-
-type UsageHistoryRowRef =
-  | { group: 'self'; row: number; day: string; order: number }
-  | { group: 'relay'; party: number; row: number; day: string; order: number }
-  | { group: 'member'; party: number; row: number; day: string; order: number };
-
-export function trimProviderUsageHistory(history: ProviderUsageHistoryView): ProviderUsageHistoryView {
-  const refs: UsageHistoryRowRef[] = [];
-  let order = 0;
-  history.self.days.forEach((row, index) => refs.push({ group: 'self', row: index, day: row.day, order: order++ }));
-  history.relays.forEach((party, partyIndex) => {
-    party.days.forEach((row, rowIndex) => refs.push({ group: 'relay', party: partyIndex, row: rowIndex, day: row.day, order: order++ }));
-  });
-  history.members.forEach((party, partyIndex) => {
-    party.days.forEach((row, rowIndex) => refs.push({ group: 'member', party: partyIndex, row: rowIndex, day: row.day, order: order++ }));
-  });
-  refs.sort((a, b) => b.day.localeCompare(a.day) || a.order - b.order);
-
-  const materialize = (count: number): ProviderUsageHistoryView => {
-    const kept = refs.slice(0, count);
-    const selfRows = new Set(kept.filter((ref) => ref.group === 'self').map((ref) => ref.row));
-    const relayRows = new Map<number, Set<number>>();
-    const memberRows = new Map<number, Set<number>>();
-    for (const ref of kept) {
-      if (ref.group === 'relay') {
-        const rows = relayRows.get(ref.party) ?? new Set<number>();
-        rows.add(ref.row);
-        relayRows.set(ref.party, rows);
-      } else if (ref.group === 'member') {
-        const rows = memberRows.get(ref.party) ?? new Set<number>();
-        rows.add(ref.row);
-        memberRows.set(ref.party, rows);
-      }
-    }
-    const truncated = count < refs.length;
-    const coverageStart = truncated && kept.length > 0
-      ? kept.reduce((day, ref) => day < ref.day ? day : ref.day, kept[0]!.day)
-      : history.coverageStart;
-    return {
-      ...history,
-      coverageStart,
-      self: { ...history.self, days: history.self.days.filter((_, index) => selfRows.has(index)) },
-      relays: history.relays.map((party, partyIndex) => ({
-        ...party,
-        days: party.days.filter((_, rowIndex) => relayRows.get(partyIndex)?.has(rowIndex) ?? false),
-      })),
-      members: history.members.map((party, partyIndex) => ({
-        ...party,
-        days: party.days.filter((_, rowIndex) => memberRows.get(partyIndex)?.has(rowIndex) ?? false),
-      })),
-    };
-  };
-
-  const fits = (count: number): boolean => Buffer.byteLength(JSON.stringify(materialize(count)), 'utf8') <= USAGE_HISTORY_MAX_BYTES;
-  let count = Math.min(refs.length, USAGE_HISTORY_MAX_ROWS);
-  if (!fits(count)) {
-    let low = 0;
-    let high = count;
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2);
-      if (fits(middle)) low = middle;
-      else high = middle - 1;
-    }
-    count = low;
-  }
-  return materialize(count);
-}
-
-async function usageHistory(providerId: string): Promise<ProviderUsageHistoryView> {
-  const estimate = createUsageEstimator();
-  const own = currentProviderPartyUsageStore().history(providerId);
-  const shares = running ? getProviderShareHostSnapshot().filter((share) => share.providerId === providerId) : [];
-  const memberKeys = new Set(shares.flatMap((share) => share.members.map((member) => JSON.stringify([share.shareId, member.memberId]))));
-  const usageStore = getProviderShareUsageStore();
-  if (usageStore) await usageStore.preload?.();
-  const members = usageStore?.history(new Set(shares.map((share) => share.shareId)), {
-    maxRows: USAGE_HISTORY_MAX_ROWS + 1,
-    memberKeys,
-  }) ?? [];
-  const lastKnownNames = readLastKnownDeviceNames();
-  const history = trimProviderUsageHistory({
-    providerId,
-    todayKey: providerUsageLocalDay(Date.now()),
-    coverageStart: null,
-    self: {
-      ...own.self,
-      days: own.self.days.map((row) => ({ ...row, providerId, amount: null })),
-    },
-    relays: own.relays.map((relay) => ({
-      ...relay,
-      deviceName: getControllerDisplayName(relay.deviceId) ?? lastKnownNames[relay.deviceId] ?? null,
-      days: relay.days.map((row) => ({ ...row, providerId, amount: null })),
-    })),
-    members: members.map((member) => ({
-      ...member,
-      days: member.days.map((row) => ({ ...row, amount: null })),
-    })),
-  });
-
-  const days = async (
-    rows: ReadonlyArray<ProviderUsageDayView & { sdkCostUsd?: number }>,
-  ): Promise<ProviderUsageDayView[]> =>
-    Promise.all(rows.map(async (row) => {
-      const usage = { ...row, sdkCostUsd: row.sdkCostUsd ?? 0 };
-      return {
-        day: usage.day,
-        kind: usage.kind,
-        providerId: usage.providerId,
-        memberKey: usage.memberKey,
-        model: usage.model,
-        turns: usage.turns,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        cacheReadTokens: usage.cacheReadTokens,
-        cacheCreateTokens: usage.cacheCreateTokens,
-        amount: await estimate(usage),
-      };
-    }));
-  return trimProviderUsageHistory({
-    ...history,
-    self: { ...history.self, days: await days(history.self.days) },
-    relays: await Promise.all(history.relays.map(async (relay) => ({
-      ...relay,
-      days: await days(relay.days),
-    }))),
-    members: await Promise.all(history.members.map(async (member) => ({
-      ...member,
-      days: await days(member.days),
-    }))),
-  });
-}
-
-async function createLink(
+function createLink(
   providerId: string,
   assertCurrent: () => void = () => undefined,
   requireLinkId = false,
 ): Promise<ProviderShareLinkCreated> {
-  assertCurrent();
-  requireRunning();
-  if (!readDeviceLinkSettings().remoteControlEnabled) throwIpcError('PRECONDITION_FAILED', 'Remote control is off');
-  if (!isRemoteProviderInvocationAllowed(providerId)) throwIpcError('PRECONDITION_FAILED', 'Remote invocation is off for this provider');
-  let providerLabel: string;
-  if (pluginEngineKeyFromProviderId(providerId)) {
-    if (!isPluginEngineOfferedToGuests(providerId)) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin engine is not available for sharing');
-    }
-    const engine = listPluginEngineViews().find((item) => item.providerId === providerId);
-    if (!engine || engine.availability.state === 'unavailable' || engine.remoteUse?.shareSupported !== true) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin engine is not available for sharing');
-    }
-    providerLabel = scrubProviderShareLabel(engine.name, [], providerId);
-  } else {
-    const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
-    assertCurrent();
-    const provider = providers.find((item) => item.id === providerId);
-    if (!provider || !provider.connected || provider.agents.length === 0) throwIpcError('PRECONDITION_FAILED', 'Provider is not available');
-    providerLabel = scrubProviderShareLabel(provider.name, [provider.subscriptionAccount?.identity, provider.openAiAccount?.identity], provider.id);
-  }
-  if (!getDeviceId()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device is not registered');
-  assertCurrent();
-  let created: Awaited<ReturnType<typeof providerShareApi.createLink>>;
-  try {
-    created = await providerShareApi.createLink({
-      providerId,
-      providerLabel,
-      deviceName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
-    }, assertCurrent);
-  } catch (error) {
-    assertCurrent();
-    throw error;
-  }
-  assertCurrent();
-  if (requireLinkId && !created.linkId) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote share links require an update to the provider share server');
-  }
-  markProviderShareHostActive();
-  void refreshProviderShareHost('link');
-  const link = providerShareLinkFor(created.invitation);
-  return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
+  return createProviderShareLink(providerId, createLinkPorts, assertCurrent, requireLinkId);
 }
 
-function insightsFailureCode(error: { code: unknown; message?: string }): IpcErrorCode {
-  const code = typeof error.code === 'string' ? error.code : '';
-  return code === 'CHANNEL_NOT_ALLOWED' ? 'UNSUPPORTED_CAPABILITY'
-    : code === 'BACKPRESSURE' ? 'DEVICE_LINK_BUSY'
-    : code === 'DEVICE_UNRESPONSIVE' ? 'DEVICE_LINK_DEVICE_UNRESPONSIVE'
-    : code === 'DEVICE_OFFLINE' ? 'DEVICE_LINK_DEVICE_OFFLINE'
-    : code === 'INVOKE_TIMEOUT' ? 'DEVICE_LINK_TIMEOUT'
-    : ['NOT_CONNECTED', 'LINK_NOT_OPEN', 'PEER_RESET'].includes(code) ? 'DEVICE_LINK_NOT_CONNECTED'
-    : isProviderAccessDeniedError(error) || code === 'REMOTE_DISABLED' ? 'PERMISSION_DENIED'
-    : 'DEVICE_LINK_UNAVAILABLE';
-}
+const ownerWritePorts: ProviderShareOwnerWritePorts = {
+  requireRunning: () => requireRunning(),
+  createLink: (providerId, assertCurrent) => createLink(providerId, assertCurrent),
+  clearRequestQuiet: providerId => clearProviderShareRequestQuiet(providerId),
+  issued: (link, expiresAt) => rememberIssuedClipboardText(link, expiresAt),
+  revokeLink: linkId => providerShareApi.revokeLink(linkId),
+  approve: requestId => providerShareApi.approve(requestId),
+  reject: requestId => providerShareApi.reject(requestId),
+  setMember: (memberId, status) => providerShareApi.setMember(memberId, status),
+  applyLinkRevocation: linkId => applyLocalLinkRevocation(linkId),
+  applyRequestDecision: requestId => applyLocalRequestDecision(requestId),
+  applyMemberChange: (memberId, status, proof) => applyLocalMemberChange(memberId, status, proof),
+  refresh: reason => refreshProviderShareHost(reason),
+  captureOwner: () => captureProviderManagementScope(),
+  captureMemberWrite: memberId => captureProviderShareMemberWrite(memberId),
+  setMemberNote: (memberId, note, assertCurrent) => providerShareMemberNotes.set(memberId, note, assertCurrent),
+  ownedChanged: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+};
 
 function requireCompleteProviderShareSnapshot() {
   const shares = getProviderShareHostCompleteSnapshot();
@@ -1271,6 +902,23 @@ const memberTokenLimitPorts = {
   },
 };
 
+const ownerTokenLimitPorts = {
+  requireRunning,
+  captureOwner: captureProviderManagementScope,
+  refreshHost: () => refreshProviderShareHost('management'),
+  preloadUsage: () => Promise.resolve(),
+  providerName: memberTokenLimitPorts.providerName,
+  readLimit: (providerId: string) => remoteModelAccess.read(providerId).ownerTokenLimit,
+  setLimit: (
+    providerId: string,
+    tokenLimit: import('../../shared/providerShareBudget.js').ProviderShareMemberTokenLimit | null,
+    assertScope: () => void,
+    assertOwner: () => void,
+  ) => remoteModelAccess.setOwnerTokenLimit(providerId, tokenLimit, assertScope, assertOwner),
+  readStatus: readOwnerTokenLimitStatus,
+  afterLimitSaved: memberTokenLimitPorts.afterLimitSaved,
+};
+
 const modelAccessPorts: ProviderShareModelAccessPorts = {
   captureOwner: () => captureProviderManagementScope(),
   member: {
@@ -1306,37 +954,17 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
   assertCurrent();
   switch (command.action) {
     case 'get-fast-policy':
-    case 'set-fast-policy': {
-      if (pluginEngineKeyFromProviderId(command.providerId)) {
-        if (command.action === 'set-fast-policy') {
-          throwIpcError('INVALID_PARAMS', 'Fast policy is available only for supported subscription accounts');
-        }
-        return { supported: false, allowFast: false };
-      }
-      const assertOwner = captureProviderManagementScope();
-      const assertScope = () => { assertCurrent(); assertOwner(); };
-      const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
-      assertScope();
-      const provider = providers.find(entry => entry.id === command.providerId);
-      const supported = supportsSubscriptionFastPolicy(provider);
-      if (command.action === 'set-fast-policy') {
-        if (!supported) throwIpcError('INVALID_PARAMS', 'Fast policy is available only for supported subscription accounts');
-        await providerFastPolicy.set(command.providerId, command.allowFast, assertScope);
-        emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-        broadcastLocal(MAKER_PUSH.PROVIDER_CHANGED, {});
-        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
-        notifyProviderShareCatalogChanged(command.providerId);
-        await notifySubscriptionFastPolicyChanged();
-        assertScope();
-      }
-      return { supported, allowFast: supported ? providerFastPolicy.allows(command.providerId) : true };
-    }
+    case 'set-fast-policy':
+      return executeProviderShareFastPolicyCommand(command, fastPolicyPorts, assertCurrent);
     case 'get-model-access':
     case 'set-model-access':
       return executeProviderShareModelAccessCommand(command, modelAccessPorts, assertCurrent);
     case 'get-member-token-limit':
     case 'set-member-token-limit':
       return executeMemberTokenLimitCommand(command, assertCurrent, memberTokenLimitPorts);
+    case 'get-owner-token-limit':
+    case 'set-owner-token-limit':
+      return executeOwnerTokenLimitCommand(command, assertCurrent, ownerTokenLimitPorts);
     case 'get-visibility':
     case 'set-visibility':
     case 'get-credential-consent': {
@@ -1346,38 +974,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     }
     case 'quota-account':
       return readProviderShareQuotaAccountResult(command.providerId);
-    case 'insights': {
-      const assertOwner = captureProviderManagementScope();
-      const share = findReceivedShare(command.shareId);
-      const revision = providerShareAccessEpoch(command.shareId);
-      if (!share || share.status !== 'active') throwIpcError('PERMISSION_DENIED', 'Provider share is not available');
-      if (!shareInvoke) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share connection is not ready');
-      const assertShare = () => {
-        assertOwner();
-        const latest = findReceivedShare(command.shareId);
-        if (providerShareAccessEpoch(command.shareId) !== revision || !latest || latest.memberId !== share.memberId || latest.status !== 'active') {
-          throwIpcError('PERMISSION_DENIED', 'Provider share changed');
-        }
-      };
-      const response = await shareInvoke(`share:${command.shareId}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [{ version: 1, includeUsage: command.includeUsage }], { preSend: assertShare })
-        .catch(error => {
-          assertShare();
-          if (error instanceof DeviceLinkError
-            || (error instanceof Error && 'code' in error && error.code === 'DEVICE_UNRESPONSIVE')) {
-            throwIpcError(insightsFailureCode(error), 'Provider share insights are not available');
-          }
-          throw error;
-        });
-      assertShare();
-      if (!response.ok) {
-        throwIpcError(insightsFailureCode(response.error), 'Provider share insights are not available');
-      }
-      const result = parseProviderShareInsights(response.result);
-      if (!result || (command.includeUsage && result.status.usage === 'not-requested') || (!command.includeUsage && (result.usage !== null || !['disabled', 'not-requested'].includes(result.status.usage)))) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'Provider share insights require an update');
-      }
-      return result;
-    }
+    case 'insights':
+      return guestReads.execute(command, captureProviderManagementScope());
     case 'get-run-limits':
     case 'set-run-limits':
     case 'reset-run-limits':
@@ -1385,12 +983,7 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
         read: readRemoteAgentLimitsState, save: value => saveRemoteAgentLimits(value), usage: remoteAgentLimitUsage,
       }, assertCurrent);
     case 'shared-provider-ids':
-      return {
-        ready: running,
-        providerIds: running
-          ? [...new Set(getProviderShareHostSnapshot().filter(share => share.members.length > 0).map(share => share.providerId))]
-          : [],
-      };
+      return ownerViews.sharedProviderIds();
     case 'owned':
       if (running && command.includeUsage !== false) markProviderShareHostActive(60_000);
       return ownerState(command.range, command.includeUsage);
@@ -1398,67 +991,20 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       return ownUsage(command.providerId, command.range);
     case 'usage-history':
       return usageHistory(command.providerId);
-    case 'create-link': {
-      const created = await createLink(command.providerId, assertCurrent);
-      await clearProviderShareRequestQuiet(command.providerId);
-      assertCurrent();
-      rememberIssuedClipboardText(created.link, created.expiresAt);
-      return created;
-    }
+    case 'create-link':
     case 'revoke-link':
-      requireRunning();
-      await providerShareApi.revokeLink(command.linkId);
-      assertCurrent();
-      applyLocalLinkRevocation(command.linkId);
-      void refreshProviderShareHost('revoke-link');
-      return { ok: true };
     case 'approve':
     case 'reject':
-      requireRunning();
-      if (command.action === 'approve') await providerShareApi.approve(command.requestId);
-      else await providerShareApi.reject(command.requestId);
-      assertCurrent();
-      applyLocalRequestDecision(command.requestId);
-      void refreshProviderShareHost(command.action);
-      return { ok: true };
-    case 'set-member': {
-      requireRunning();
-      const result = await providerShareApi.setMember(command.memberId, command.status);
-      assertCurrent();
-      applyLocalMemberChange(command.memberId, result.status, result.authorityCommit);
-      void refreshProviderShareHost('member');
-      return { ok: true };
-    }
-    case 'set-member-note': {
-      const assertOwner = captureProviderManagementScope();
-      requireRunning();
-      await refreshProviderShareHost('management');
-      assertCurrent();
-      assertOwner();
-      const assertMember = captureProviderShareMemberWrite(command.memberId);
-      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); assertMember(); });
-      emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-      return { ok: true };
-    }
+    case 'set-member':
+    case 'set-member-note':
+      return executeProviderShareOwnerWriteCommand(command, ownerWritePorts, assertCurrent);
     case 'reshare-decide': {
-      const decided = await decideProviderShareReshare(command.id, command.decision, Date.now(), assertCurrent);
-      assertCurrent();
-      if (!decided) throwIpcError('NOT_FOUND', 'This request is no longer pending');
-      if (decided.previous === 'approved' && decided.record.state !== 'approved') abortReshares([decided.record]);
-      emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-      return { ok: true };
+      return executeProviderShareReshareDecideCommand(command, reshareDecidePorts, assertCurrent);
     }
-    case 'retry-model-catalog': {
-      const previousSequence = providerShareReceivedChangeSequence();
-      await resolveRemoteAgentTargetWhenReady(command.agentDeviceId, { retryDirectory: true });
-      const receivedChangeSequence = providerShareReceivedChangeSequence();
-      return previousSequence === receivedChangeSequence ? { ok: true } : { ok: true, receivedChangeSequence };
-    }
+    case 'retry-model-catalog':
     case 'received':
-      if (running) void refreshReceivedShares('ui');
-      return getReceivedShares();
     case 'received-snapshot':
-      return getReceivedSharesSnapshot(command.favoriteRecovery);
+      return guestReads.execute(command, assertCurrent);
     case 'preview':
       return previewProviderShare(command.link);
     case 'send-request':
@@ -1471,12 +1017,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'leave':
       await leaveProviderShare(command.memberId);
       return { ok: true };
-    case 'set-credential-consent': {
-      const share = findReceivedShare(command.shareId);
-      if (!share) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
-      await setProviderShareCredentialConsentFromIpc(command.shareId, providerShareDirectoryRegion(share), command.skip);
-      return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
-    }
+    case 'set-credential-consent':
+      return setReceivedShareCredentialConsent(command.shareId, command.skip);
   }
 }
 

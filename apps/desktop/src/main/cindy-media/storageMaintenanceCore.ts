@@ -216,19 +216,18 @@ export function createStorageMaintenance(ports: {
         const deadDirs = complete
           ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot(), assertCurrent)
           : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
-        const tmpFilesRemoved = complete && params.cleanTmpFiles
-          ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent)
-          : 0;
-        const tmpFilesSkipped = !complete && params.cleanTmpFiles
-          ? (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length
-          : 0;
+        let tmpFiles = { removed: 0, skipped: 0 };
+        if (params.cleanTmpFiles) {
+          if (complete) tmpFiles = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent);
+          else tmpFiles.skipped = (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length;
+        }
         const result: StorageCleanupResult = {
           protectionComplete: complete,
           zeroRef,
           cacheEvicted,
           deadDirs,
-          tmpFilesRemoved,
-          tmpFilesSkipped,
+          tmpFilesRemoved: tmpFiles.removed,
+          tmpFilesSkipped: tmpFiles.skipped,
           freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes,
         };
         log.info('storage cleanup done', {
@@ -236,7 +235,7 @@ export function createStorageMaintenance(ports: {
           zeroRefSkipped: zeroRef.skipped,
           cacheEvicted: cacheEvicted.deleted,
           deadDirsRemoved: deadDirs.removed,
-          tmpFilesRemoved,
+          tmpFilesRemoved: tmpFiles.removed,
           freedBytes: result.freedBytes,
         });
         return result;

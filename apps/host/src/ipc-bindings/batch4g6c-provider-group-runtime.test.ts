@@ -426,6 +426,41 @@ test('an ordinary failure drops the computer\'s other stand-ins without counting
   await assert.rejects(read('maker:get-capabilities', briefOffline), { code: 'DEVICE_OFFLINE' });
 });
 
+test('MODEL_VISIBILITY_NOT_READY keeps sibling stand-ins and coalesced failures return ok:false to all waiters', async () => {
+  const link = { getRemoteLinkCloseEpoch: () => 0 };
+  const continuity = createHostProviderGroupContinuity({
+    ownerKey: () => 'owner-a', isBoundaryPending: () => false, deviceLinkEndpoint: () => 'wss://relay.invalid', deviceLink: () => link,
+  });
+  const stamped = (value: Record<string, unknown>) => ({ ok: true as const, result: { ...value, providerContinuity: { stale: false, remainingMs: BUDGET_MS } } });
+  const read = (channel: string, request: () => Promise<unknown> | unknown) => continuity.read({
+    deviceId: 'mini', link, channel, args: [], ownFreshness: true, allowed: () => true,
+    request: async () => await request() as Awaited<ReturnType<Parameters<typeof continuity.read>[0]['request']>>,
+  });
+  await read('maker:get-capabilities', () => stamped({ caps: { chat: true } }));
+  const before = continuity.captureAccess('mini');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const notReady = { ok: false as const, error: { code: 'MODEL_VISIBILITY_NOT_READY', message: 'directory not ready yet' } };
+  const leader = read('maker:provider:list', async () => {
+    calls += 1;
+    await gate;
+    return notReady;
+  });
+  const follower = read('maker:provider:list', async () => {
+    calls += 1;
+    return notReady;
+  });
+  release();
+  const [first, second] = await Promise.all([leader, follower]);
+  assert.equal(calls, 1);
+  assert.deepEqual(first, notReady);
+  assert.deepEqual(second, notReady);
+  assert.equal(before(), true);
+  const standIn = await read('maker:get-capabilities', briefOffline) as { ok: true; result: { providerContinuity: { stale: boolean } } };
+  assert.equal(standIn.result.providerContinuity.stale, true);
+});
+
 function continuityHarness() {
   const links = { current: { getRemoteLinkCloseEpoch: () => 0 } };
   const continuity = createHostProviderGroupContinuity({
