@@ -534,7 +534,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                   model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
                   effort: isPluginEngineEffort(atomicSelection?.effort) ? atomicSelection.effort : '',
                 })
-          : agentSwitchDeps.admitPluginEngineTarget!({
+          : await agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
               effort: byokEffort ?? atomicSelection?.effort,

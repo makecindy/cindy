@@ -244,6 +244,13 @@ export interface AgentSwitchSessionRow {
 
 const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
+interface AdmittedPluginEngineTarget {
+  model: string;
+  effort: string;
+  permissionMode: string;
+  engineName: string;
+}
+
 export interface MakerSessionAgentSwitchHandlerDeps {
   resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   resolveProviderGroupTarget?(
@@ -298,12 +305,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     model: string;
     effort?: unknown;
     permissionMode?: string | null;
-  }): {
-    model: string;
-    effort: string;
-    permissionMode: string;
-    engineName: string;
-  };
+  }): AdmittedPluginEngineTarget | Promise<AdmittedPluginEngineTarget>;
   admitRemotePluginEngineTarget?(
     deviceId: string,
     target: {
@@ -312,12 +314,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       effort?: unknown;
       permissionMode?: string | null;
     },
-  ): Promise<{
-    model: string;
-    effort: string;
-    permissionMode: string;
-    engineName: string;
-  }>;
+  ): Promise<AdmittedPluginEngineTarget>;
   describePluginEngine?(providerId: string | null): string | null;
   getSessionRow(sessionId: string): Promise<AgentSwitchSessionRow | null>;
   getLiveSession(sessionId: string): {
@@ -1158,7 +1155,7 @@ export async function performSessionAgentSwitch(
   const baselineMode = parseScheduledModelBaseline(modelChoiceCommit?.scheduledBaseline)?.permissionMode;
   const permissionMode = params.permissionMode || (builtinTarget && baselineMode
     ? deps.resolveBuiltinPermissionMode?.(builtinTarget, baselineMode) ?? baselineMode : baselineMode);
-  let pluginTarget: ReturnType<NonNullable<MakerSessionAgentSwitchHandlerDeps['admitPluginEngineTarget']>> | null = null;
+  let pluginTarget: AdmittedPluginEngineTarget | null = null;
   const stayingOnRemotePluginEngine = (!builtinTarget && sourceIsPluginEngine && !!row.agentDeviceId
     && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === row.agentDeviceId)
     && (row.providerId ?? null) === (normalizedProviderId ?? null)
@@ -1199,16 +1196,14 @@ export async function performSessionAgentSwitch(
       effort: admitBoundByok() ?? params.effort,
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
-    if (!pluginTargetDeviceId) {
-      if (!deps.admitPluginEngineTarget) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
-      }
-      return deps.admitPluginEngineTarget(target);
-    }
-    if (!deps.admitRemotePluginEngineTarget) {
-      throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here');
-    }
-    const admitted = await readBeforeAgentSwitch(deps.admitRemotePluginEngineTarget(pluginTargetDeviceId, target), signal);
+    const admission = pluginTargetDeviceId
+      ? deps.admitRemotePluginEngineTarget
+        ? deps.admitRemotePluginEngineTarget(pluginTargetDeviceId, target)
+        : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
+      : deps.admitPluginEngineTarget
+        ? deps.admitPluginEngineTarget(target)
+        : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
+    const admitted = await readBeforeAgentSwitch(admission, signal);
     throwIfAgentSwitchAborted(signal);
     if (deps.readOwnerGeneration?.() !== ownerGeneration) {
       throwIpcError('PRECONDITION_FAILED', 'the signed-in account changed while choosing a plugin engine');
