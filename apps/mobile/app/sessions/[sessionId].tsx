@@ -721,6 +721,7 @@ import {
   reconcileOptimisticUserMessages,
   type OptimisticUserMessage,
 } from '@/session/optimisticUserMessages';
+import { historySnapshotAgedOutAnchor } from '@/session/outboxHistoryCache';
 import { useWaitingComputerRecovery } from '@/session/useWaitingComputerRecovery';
 import { isMaintenanceDraft } from '@/session/maintenanceOutboxDraft';
 import { usePendingOutboxActions, usePendingSendActions } from '@/session/usePendingSendActions';
@@ -5259,6 +5260,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const confirmationFallback = isHistoryViewUnavailable(historyView.snapshot.error) ? rawMessages : EMPTY_MESSAGES;
   const confirmedUserClientIds = useMemo(() => confirmedHistoryUserClientIds(historyView.snapshot, confirmationFallback),
     [historyView.snapshot, confirmationFallback]);
+  const agedOutConfirmedOutboxClientIds = useMemo(() => {
+    if (!historyView.snapshot.ready || taskOutboxRecords.length === 0) return EMPTY_CLIENT_IDS;
+    const ids = new Set<string>();
+    for (const record of taskOutboxRecords) {
+      if (
+        record.state === 'host-owned'
+        && record.historyConfirmed === true
+        && record.historyAnchor
+        && !record.cancelRequested
+        && historySnapshotAgedOutAnchor(historyView.snapshot, record.historyAnchor)
+      ) {
+        ids.add(record.item.clientId);
+      }
+    }
+    return ids.size > 0 ? ids : EMPTY_CLIENT_IDS;
+  }, [historyView.snapshot, taskOutboxRecords]);
   const rawHistoryDeviceId = remoteSessionStore.getSessionDeviceId(sessionId);
   const messageHandoffActive = useMemo(() => hasActiveOutboxHandoff(
     durableOutboxRecords,
@@ -5271,11 +5288,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       } : undefined;
       return new Set([
         ...inputProjection.pendingQueue.map((item) => item.clientId),
+        ...agedOutConfirmedOutboxClientIds,
         ...repliedHistoryUserClientIds(historyView.snapshot, rawMessages, confirmedOutbox),
       ]);
     },
   ), [durableOutboxRecords, deviceId, sessionId, outboxConnectionState, rawHistoryDeviceId, taskOutboxRecords,
-    inputProjection.pendingQueue, historyView.snapshot, rawMessages]);
+    inputProjection.pendingQueue, agedOutConfirmedOutboxClientIds, historyView.snapshot, rawMessages]);
   const creationRunning = creationTask?.status === 'running';
   const creationStartedAt = creationRunning ? creationTask.startedAt : null;
   const creationSlowPhase = useSlowSendVisible(creationStartedAt) ? (creationTask?.phase ?? null)
@@ -5482,12 +5500,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || !!inputProjection.unsentInputs?.length;
   const queueHiddenClientIds = useMemo(() => {
     if (!needsMessageIds) return EMPTY_CLIENT_IDS;
-    const ids = new Set<string>();
+    const ids = new Set<string>(agedOutConfirmedOutboxClientIds);
     for (const message of messages) {
       if (message.clientId) ids.add(message.clientId);
     }
     return ids;
-  }, [messages, needsMessageIds]);
+  }, [agedOutConfirmedOutboxClientIds, messages, needsMessageIds]);
   const effectiveOptimisticUsers = useMemo(() => taskOutboxRecords.length === 0 ? optimisticUsers : mergeAnchoredOutboxOptimisticUsers(
     optimisticUsers,
     taskOutboxRecords,
