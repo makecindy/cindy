@@ -789,7 +789,9 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
-        "im": "Tâches IM"
+        "im": "Tâches IM",
+        "taskSuggestions": "Suggestions de tâches",
+        "inboxClearedHint": "Message de boîte de réception vide"
       },
       "taskInfoSection": {
         "identity": "Repères de tâche",

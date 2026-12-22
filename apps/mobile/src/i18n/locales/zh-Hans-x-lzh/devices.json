@@ -781,7 +781,9 @@
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
         "teammates": "同伴之务",
-        "im": "即时通讯之务"
+        "im": "即时通讯之务",
+        "taskSuggestions": "差事之荐",
+        "inboxClearedHint": "收件箱既清之示"
       },
       "taskInfoSection": {
         "identity": "差事之识",

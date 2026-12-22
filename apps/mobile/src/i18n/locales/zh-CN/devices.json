@@ -781,7 +781,9 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
-        "im": "IM 任务"
+        "im": "IM 任务",
+        "taskSuggestions": "任务推荐",
+        "inboxClearedHint": "收件箱清空提示"
       },
       "taskInfoSection": {
         "identity": "任务标识",

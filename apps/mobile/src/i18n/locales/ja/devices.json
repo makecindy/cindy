@@ -781,7 +781,9 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
-        "im": "IM タスク"
+        "im": "IM タスク",
+        "taskSuggestions": "タスクの提案",
+        "inboxClearedHint": "受信トレイが空のときのメッセージ"
       },
       "taskInfoSection": {
         "identity": "タスクの目印",

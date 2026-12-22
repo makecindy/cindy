@@ -789,7 +789,9 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
-        "im": "Tareas de IM"
+        "im": "Tareas de IM",
+        "taskSuggestions": "Sugerencias de tareas",
+        "inboxClearedHint": "Aviso de bandeja de entrada vacía"
       },
       "taskInfoSection": {
         "identity": "Identificadores de la tarea",
