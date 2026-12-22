@@ -166,7 +166,7 @@ export interface FinishSessionTerminalEventDeps {
     sessionId: string,
     clientId: string,
     replyText: string,
-    options?: { preferPersistedContent?: boolean },
+    options?: { preferPersistedContent?: boolean; waitFor?: Promise<unknown> },
   ) => void;
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn' | 'noteWorkerProductTerminal'> | null;
 }
@@ -542,17 +542,20 @@ export function finishSessionTerminalEvent(
       if (deps.onCompletedAssistantReplyForTranslation) {
         const assistantPersistId = turnAssistantPersistId;
         const hadHook = Boolean(hookPromise);
-        void drainPersistQueue().then(async () => {
+        const ready = drainPersistQueue().then(async () => {
           if (hookPromise) {
             await hookPromise.catch(() => undefined);
           }
-          deps.onCompletedAssistantReplyForTranslation?.(
-            session.id,
-            assistantPersistId,
-            replyText,
-            hadHook ? { preferPersistedContent: true } : undefined,
-          );
         });
+        deps.onCompletedAssistantReplyForTranslation(
+          session.id,
+          assistantPersistId,
+          replyText,
+          {
+            waitFor: ready,
+            ...(hadHook ? { preferPersistedContent: true } : {}),
+          },
+        );
       }
     }
     const isFailedTurnCompletionTail =

@@ -214,4 +214,41 @@ describe('translationRelayOutputCore', () => {
     });
     expect(translateAssistantOutput).not.toHaveBeenCalled();
   });
+
+  it('snapshots relay state synchronously before awaiting waitFor when a later turn mutates the registry', async () => {
+    const registry = createTranslationRelayTurnRegistry();
+    registry.markTurn('s8', { targetLocale: 'ja', modelRef: 'pin-turn-1' });
+    let releaseHook!: () => void;
+    const waitFor = new Promise<void>((resolve) => {
+      releaseHook = resolve;
+    });
+    const translateAssistantOutput = vi.fn(async () => ({
+      status: 'translated' as const,
+      text: '翻訳済み',
+    }));
+
+    const orchestrator = createTranslationRelayOutputOrchestrator({
+      turnRegistry: registry,
+      readSettings: () => ({ enabled: false, targetLanguage: 'zh-CN', model: '' }),
+      getUiLocale: () => 'zh-CN',
+      readMessageContent: vi.fn(async () => 'Post-hook English reply.'),
+      translateAssistantOutput,
+      persistAssistantTranslation: vi.fn(async () => true),
+      broadcastUpdate: vi.fn(),
+    });
+
+    const pending = orchestrator.translateCompletedAssistantReply('s8', 'a9', 'Pre-hook reply.', {
+      preferPersistedContent: true,
+      waitFor,
+    });
+    registry.clearTurn('s8');
+    releaseHook();
+    await pending;
+
+    expect(translateAssistantOutput).toHaveBeenCalledWith(expect.objectContaining({
+      targetLocale: 'ja',
+      modelRef: 'pin-turn-1',
+      text: 'Post-hook English reply.',
+    }));
+  });
 });

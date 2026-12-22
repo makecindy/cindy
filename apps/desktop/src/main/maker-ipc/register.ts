@@ -8541,7 +8541,7 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
     sessionId: string,
     clientId: string,
     replyText: string,
-    options?: { preferPersistedContent?: boolean },
+    options?: { preferPersistedContent?: boolean; waitFor?: Promise<unknown> },
   ) => {
     const ownerScope = captureDataOwnerBroadcastScope();
     const orchestrator = createTranslationRelayOutputOrchestrator({

@@ -317,5 +317,14 @@ export async function applyMessageTranslationRelayRow(
       isNull(messages.rewindAt),
     ));
   if (!client.drizzleWithPreSend) assertCommit?.();
-  return (await stmt.run()).changes > 0;
+  const changed = (await stmt.run()).changes > 0;
+  if (changed && update.content !== undefined) {
+    const invalidate = drizzleForWrite(client, assertCommit)
+      .update(sessions)
+      .set({ listPreview: null, listPreviewRole: null })
+      .where(eq(sessions.id, sessionId));
+    if (!client.drizzleWithPreSend) assertCommit?.();
+    await invalidate.run();
+  }
+  return changed;
 }

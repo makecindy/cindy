@@ -10,7 +10,7 @@ import {
 import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
 import type { UtilityTextRequestOptions } from './oneShotCandidatesCore.js';
 
-const CODE_FENCE_PATTERN = /(^|\n)([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]*\3[ \t]*(?=\n|$)/g;
+const FENCE_OPEN_PATTERN = /^[ \t]*(`{3,}|~{3,})/;
 const PLACEHOLDER_PREFIX = '[[[CINDY_CODE_BLOCK_';
 const PLACEHOLDER_SUFFIX = ']]]';
 const CJK_SCRIPT_LOCALES: ReadonlySet<TranslationRelayTargetLocale> = new Set([
@@ -38,13 +38,48 @@ export interface ProtectedCodeBlocks {
 
 export function protectFencedCodeBlocks(text: string): ProtectedCodeBlocks {
   const blocks: string[] = [];
-  const masked = text.replace(CODE_FENCE_PATTERN, (match, leadingNewline: string) => {
-    const block = leadingNewline ? match.slice(leadingNewline.length) : match;
-    const index = blocks.length;
-    blocks.push(block);
-    return `${leadingNewline}${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`;
-  });
-  return { masked, blocks };
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    const stripped = line.endsWith('\r') ? line.slice(0, -1) : line;
+    const openMatch = FENCE_OPEN_PATTERN.exec(stripped);
+    if (openMatch) {
+      const marker = openMatch[1]!;
+      const markerChar = marker[0]!;
+      const markerLen = marker.length;
+      const info = stripped.slice(openMatch[0].length);
+      const validOpener = markerChar !== '`' || !info.includes('`');
+      if (validOpener) {
+        let closeIdx = -1;
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const candidate = lines[j]!.endsWith('\r') ? lines[j]!.slice(0, -1) : lines[j]!;
+          const closeMatch = FENCE_OPEN_PATTERN.exec(candidate);
+          if (
+            closeMatch
+            && closeMatch[1]![0] === markerChar
+            && closeMatch[1]!.length >= markerLen
+            && candidate.slice(closeMatch[0].length).trim().length === 0
+          ) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx !== -1) {
+          const block = lines.slice(i, closeIdx + 1).join('\n');
+          const index = blocks.length;
+          blocks.push(block);
+          out.push(`${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`);
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+    }
+    out.push(line);
+    i += 1;
+  }
+  return { masked: out.join('\n'), blocks };
 }
 
 export function restoreFencedCodeBlocks(

@@ -1482,6 +1482,8 @@ const sevenCalls = (first: unknown): Record<string, unknown[]> => ({
   'maker:auxiliary-model-settings:get': [],
   'maker:auxiliary-model-settings:set': [{ models: [first] }],
   'maker:auxiliary-model-settings:test': [{ models: [first] }],
+  'maker:translation-relay-settings:get': [],
+  'maker:translation-relay-settings:set': [{ enabled: true, targetLanguage: 'zh-CN', model: '' }],
   'maker:claude-oauth:status': [],
 });
 const signedProviderCalls = [

@@ -195,16 +195,7 @@ export function createTurnExecutor(deps) {
           behindDurableWrites(sid, `translation-relay:${sid}:${cid}`, () =>
             applyMessageTranslationRelayRow(getDbClient(), sid, cid, update)),
         broadcastUpdate: publishTranslationRelayUpdate,
-        refreshSessionListPreview: async (sid) => {
-          const latest = await latestVisiblePreview(sid);
-          if (!latest || !deps.isCurrent()) return;
-          const patch = sessionListPreviewPatch(latest.content, latest.role);
-          await getDbClient().drizzle.update(sessions).set({
-            listPreview: patch.listPreview,
-            listPreviewRole: patch.listPreviewRole,
-          }).where(eq(sessions.id, sid)).run();
-          deps.hub?.publish?.({ type: 'session_changed', action: 'update', sessionId: sid, patch });
-        },
+        refreshSessionListPreview: (sid) => refreshListPreview(sid),
         isCurrent: () => deps.isCurrent(),
         log,
       })

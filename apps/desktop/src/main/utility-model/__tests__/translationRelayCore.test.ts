@@ -55,6 +55,7 @@ describe('translationRelayCore', () => {
     expect(shouldTranslateUserTextToEnglish('/compact', 'zh-CN')).toBe(false);
     expect(shouldTranslateUserTextToEnglish('[UI_ACTION_TRIGGER] continue', 'zh-CN')).toBe(false);
     expect(shouldTranslateUserTextToEnglish('```ts\nconst a = "中文";\n```', 'zh-CN')).toBe(false);
+    expect(shouldTranslateUserTextToEnglish('```js\nconst a = "中文";\n````', 'zh-CN')).toBe(false);
     expect(shouldTranslateUserTextToEnglish('Refactor the parser module', 'zh-CN')).toBe(false);
     expect(shouldTranslateUserTextToEnglish('请帮我重构 parser 模块', 'zh-CN')).toBe(true);
     expect(shouldTranslateUserTextToEnglish('Refactoriza el módulo', 'es')).toBe(true);

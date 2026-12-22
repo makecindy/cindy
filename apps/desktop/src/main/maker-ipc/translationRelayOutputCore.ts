@@ -70,7 +70,7 @@ export function createTranslationRelayOutputOrchestrator(
     sessionId: string,
     clientId: string,
     initialReplyText: string,
-    options?: { preferPersistedContent?: boolean },
+    options?: { preferPersistedContent?: boolean; waitFor?: Promise<unknown> },
   ): Promise<void> {
     if (!sessionId || !clientId) return;
     if (deps.isCurrent && !deps.isCurrent()) return;
@@ -90,6 +90,10 @@ export function createTranslationRelayOutputOrchestrator(
     }
 
     if (!targetLocale) return;
+    if (options?.waitFor) {
+      await options.waitFor.catch(() => undefined);
+    }
+    if (deps.isCurrent && !deps.isCurrent()) return;
     let replyText = '';
     if (options?.preferPersistedContent && deps.readMessageContent) {
       const persisted = await deps.readMessageContent(sessionId, clientId);
