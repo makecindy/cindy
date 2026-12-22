@@ -8,6 +8,7 @@ import type { HostGroupScheduling, HostProviderGroupRuntime, HostProviderGroupRu
 import { readProviderGroupSessionPrefs } from './accountActions.js';
 import type { ProviderGroupCommandPorts } from './commandCore.js';
 import { createProviderGroupHostOwner, type ProviderGroupHostCommandOwner } from './hostOwnerCore.js';
+import { createProviderGroupHostQuotaRefresh, hostCodexQuotaTargets, type ProviderGroupHostQuotaSources } from './quotaRefreshCore.js';
 import { createProviderGroupHostRebalance, type ProviderGroupHostRebalance, type ProviderGroupRebalanceSessionPorts } from './rebalanceCore.js';
 import type { ProviderGroupShareGuestPort } from './remoteManage.js';
 
@@ -63,10 +64,11 @@ export interface ProviderGroupHostRuntimeSources {
   accounts(): HostProviderGroupCommandSources['accounts'];
   readonly share: ProviderGroupSharePorts;
   readonly session: ProviderGroupRebalanceSessionPorts;
+  readonly quota: ProviderGroupHostQuotaSources;
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   createRuntime(deps: HostProviderGroupRuntimeDeps): HostProviderGroupRuntime;
   createCommand(sources: HostProviderGroupCommandSources): ProviderGroupHostCommandOwner;
-  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED'): void;
+  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED' | 'PROVIDER_GROUP_QUOTA_REFRESH_FAILED'): void;
 }
 
 export interface ProviderGroupHostBundle {
@@ -248,11 +250,20 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         now: () => Date.now(),
         warn: code => sources.warn(code),
       });
+      const quota = createProviderGroupHostQuotaRefresh({
+        readCodexRateLimits: providerId => sources.quota.readCodexRateLimits(providerId),
+        readPoolView: providerId => sources.quota.readPoolView(providerId),
+        targets: hostCodexQuotaTargets,
+        live,
+        now: Date.now,
+        warn: code => sources.warn(code),
+      });
       const { remote } = cutover;
       const command = sources.createCommand({
         ...sources.command,
         shareChanged: providerId => { if (live()) sources.share.shareChanged(providerId); },
         rebalance,
+        quota,
         profileDir: sources.profileDir,
         storage,
         runtime: reads,
