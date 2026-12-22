@@ -980,12 +980,45 @@ describe('group timeline', () => {
     expect(byId('botGroup.task.live')).toBeNull();
   });
 
-  it('uses the shared Android keyboard avoidance behavior for the group composer', async () => {
+  it('uses keyboard padding without fixing the Android group height at its first layout', async () => {
     h.platform.OS = 'android';
     await render();
-    expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'height' });
+    expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'padding' });
     expect(h.headerBlur).toEqual([]);
     expect(byId('botGroup.timelineViewport')!.style.minHeight).toBe('');
+  });
+
+  it.each([undefined, '11111111-1111-4111-8111-111111111111'])('retains an Android group or thread draft and one send control while resizing with the keyboard open (%s)', async threadRootId => {
+    h.platform.OS = 'android';
+    const original = h.window;
+    onTestFinished(() => { h.window = original; });
+    const deviceId = threadRootId ? '' : 'mac';
+    h.chat.server = Boolean(threadRootId);
+    const state = group({ openPlan: null, serverBacked: Boolean(threadRootId), ...(threadRootId
+      ? { messages: [message(threadRootId, 1, { authorKind: 'user', content: 'Topic root' })] }
+      : {}) });
+    h.window = { ...original, width: 840, height: 420 };
+    await render(state, 'ready', threadRootId, deviceId);
+    await act(async () => { h.row.onFocus(); h.row.onChangeText('Keep the draft on resize'); });
+    const composer = byId('composer-row');
+
+    h.keyboardVisible = true;
+    h.window = { ...original, width: 320, height: 700 };
+    await render(state, 'ready', threadRootId, deviceId);
+    expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'padding' });
+    expect(byId('composer-row')).toBe(composer);
+    expect(h.row.value).toBe('Keep the draft on resize');
+    expect(all('botGroup.composer.send')).toHaveLength(1);
+    expect(byId('botGroup.composer.send')?.disabled).toBe(false);
+
+    h.window = { ...original, width: 840, height: 390 };
+    await render(state, 'ready', threadRootId, deviceId);
+    expect(byId('composer-row')).toBe(composer);
+    expect(h.row.value).toBe('Keep the draft on resize');
+    await click('botGroup.composer.send');
+    expect(h.chat.act.mock.calls.filter(([name]: [string]) => name === 'send')).toEqual([
+      ['send', expect.objectContaining({ text: 'Keep the draft on resize' })],
+    ]);
   });
 
   it('floats the iOS header on the task header blur instead of an opaque band', async () => {
