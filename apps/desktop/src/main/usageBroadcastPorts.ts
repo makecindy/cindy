@@ -24,6 +24,7 @@ export interface UsageBroadcastPorts {
     amounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
     videoSettlements?: VideoSettlementDisplay[];
+    imageBillingPending?: true;
     money: RegionalMoney | null;
     costUsd: number;
     hasEstimatedValue: boolean;

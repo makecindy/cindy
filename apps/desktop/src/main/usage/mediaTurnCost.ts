@@ -69,11 +69,11 @@ export async function refreshMediaUserTurnCost(
       : null);
   const current = raw && meta.turnCostIsEstimate === true ? asValueEstimateMoney(raw) : raw;
   const round = userRoundCostProjection(prior, current, meta.turnUsageDetails);
-  if (!round && !prior.videoSettlements?.length) return null;
+  if (!round && !prior.videoSettlements?.length && !prior.imageBillingPending) return null;
   const { money, isEstimate, userTurnAmounts } = round ?? { money: null, isEstimate: false, userTurnAmounts: undefined };
   const patch = {
     turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(meta.turnUsageDetails),
-      additionalCosts: prior.additionalCosts, userTurnAmounts, videoSettlements: prior.videoSettlements }),
+      additionalCosts: prior.additionalCosts, userTurnAmounts, videoSettlements: prior.videoSettlements, imageBillingPending: prior.imageBillingPending }),
     ...(money ? { userTurnCost: money, userTurnCostIsEstimate: isEstimate, userTurnCostUsd: money.currency === 'USD' ? money.amount : null } : {}),
   };
   await db.exec(

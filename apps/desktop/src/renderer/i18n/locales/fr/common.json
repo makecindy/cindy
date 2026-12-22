@@ -19540,6 +19540,7 @@
       "turnCost": "Coût de ce tour",
       "turnCostEstimated": "Valeur des jetons de ce tour (équivalent au prix de l'API)",
       "turnCostEstimatedValue": "Valeur : {{cost}}",
+      "imageBillingPending": "Coût de l’image à vérifier",
       "videoSettlementPending": "Facturation vidéo en cours",
       "videoSettlementCharged": "Coût vidéo {{cost}}",
       "videoSettlementComplete": "Vidéo facturée",

@@ -187,7 +187,7 @@ test('a profile hold mid-video discards the result, writes nothing while held, a
   assert.equal(f.a.sessionCost('task-1'), 1.5);
 });
 
-for (const billingHeaders of ['legacy', 'both', 'cindy'] as const) {
+for (const billingHeaders of ['legacy', 'both', 'cindy', 'conflicting'] as const) {
   test(`a settlement still pending when the Host restarts is settled once model access is ready, with no plugin request (${billingHeaders})`, async t => {
     const f = await videoFixture(t, { billingHeaders });
     f.gw.settleOnContent = false;
@@ -209,6 +209,17 @@ for (const billingHeaders of ['legacy', 'both', 'cindy'] as const) {
     assert.equal(f.a.charged(), 1.5);
   });
 }
+
+test('keeps polling and delivers the video even with no settlement headers', async t => {
+  const f = await videoFixture(t, { billingHeaders: 'missing' });
+  const result = await f.send({ kind: 'gen_video', prompt: 'waves', callId: 'no-billing' });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(f.gw.polls.includes('video-task-1'));
+  assert.equal(f.gw.downloads, 1);
+  assert.deepEqual(f.a.galleryHashes(), [result.hash]);
+  assert.deepEqual(f.a.settlements(), []);
+  assert.equal(f.a.spendRows(), 0);
+});
 
 test('a page closed while the gateway accepts the video still records the charge, but the plugin gets no result', async t => {
   const f = await videoFixture(t);

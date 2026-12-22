@@ -708,6 +708,14 @@ describe('MessageActionBar', () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
+  it('shows that image billing is pending without a zero amount', () => {
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="image result" align="left"
+      turnUsageDetails={{ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+        totalTokens: 0, cacheHitRate: null, imageBillingPending: true }} />);
+    expect(screen.getByText('chat.messageActionBar.imageBillingPending')).toBeTruthy();
+    expect(screen.queryByText(/[¥$]0/)).toBeNull();
+  });
+
   it('shows a pending video settlement without inventing zero, then displays the exact final zero', () => {
     const details = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
       totalTokens: 0, cacheHitRate: null };

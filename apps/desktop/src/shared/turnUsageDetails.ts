@@ -16,6 +16,7 @@ export interface TurnUsageDetails extends UsageBillingSource {
   userTurnAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
+  imageBillingPending?: true;
   estimatedAmounts?: RegionalMoney[];
   inputTokens: number;
   outputTokens: number;
@@ -42,6 +43,7 @@ export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
   userTurnAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
+  imageBillingPending?: true;
   estimatedAmounts?: RegionalMoney[];
   inputTokens?: number;
   outputTokens?: number;
@@ -138,7 +140,7 @@ export function aggregateTurnUsageDetails(
 ): TurnUsageDetails | null {
   const details = detailsList.filter(
     (item): item is TurnUsageDetails =>
-      Boolean(item && (item.totalTokens > 0 || item.turnDurationMs !== undefined || item.additionalCosts?.length || item.userTurnAmounts?.length || item.actualAmounts?.length || item.perModelCost?.length || item.videoSettlements?.length)),
+      Boolean(item && (item.totalTokens > 0 || item.turnDurationMs !== undefined || item.additionalCosts?.length || item.userTurnAmounts?.length || item.actualAmounts?.length || item.perModelCost?.length || item.videoSettlements?.length || item.imageBillingPending)),
   );
   if (details.length === 0) return null;
 
@@ -202,6 +204,7 @@ export function aggregateTurnUsageDetails(
     userTurnAmounts: details.at(-1)?.userTurnAmounts,
     additionalCosts: [...details].reverse().find(detail => detail.additionalCosts)?.additionalCosts,
     videoSettlements: [...details].reverse().find(detail => detail.videoSettlements)?.videoSettlements,
+    imageBillingPending: details.some(detail => detail.imageBillingPending) ? true : undefined,
     firstUserRound: details.some((detail) => detail.firstUserRound === true),
     trace: [...details].reverse().find(detail => detail.trace)?.trace,
   });
@@ -224,6 +227,7 @@ export function mergeTurnUsageDetailsForMessage(
   return {
     ...base,
     ...(incoming.userTurnAmounts && { userTurnAmounts: incoming.userTurnAmounts }),
+    ...((incoming.imageBillingPending || existing.imageBillingPending) && { imageBillingPending: true }),
     ...((incoming.videoSettlements ?? existing.videoSettlements) && { videoSettlements: incoming.videoSettlements ?? existing.videoSettlements }),
     ...(turnDurationMs > 0 ? { turnDurationMs } : {}),
   };
@@ -249,7 +253,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
   const perModelCost = sanitizePerModelCost(input.perModelCost);
   const videoSettlements = normalizeVideoSettlementDisplays(input.videoSettlements);
   const additionalCosts = input.additionalCosts?.map(normalizeRegionalMoney).filter((money): money is RegionalMoney => !!money);
-  if (totalTokens <= 0 && turnDurationMs === undefined && !additionalCosts?.length && !estimatedAmounts?.length && !actualAmounts?.length && !userTurnAmounts?.length && !perModelCost?.length && !videoSettlements?.length) return null;
+  if (totalTokens <= 0 && turnDurationMs === undefined && !additionalCosts?.length && !estimatedAmounts?.length && !actualAmounts?.length && !userTurnAmounts?.length && !perModelCost?.length && !videoSettlements?.length && !input.imageBillingPending) return null;
 
   const cacheDenominator = inputTokens + cacheReadTokens + cacheCreateTokens;
   const cacheHitRate = cacheDenominator > 0 ? cacheReadTokens / cacheDenominator : null;
@@ -262,6 +266,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     ...normalizeUsageBillingSource(input),
     ...(additionalCosts?.length ? { additionalCosts } : {}),
     ...(videoSettlements ? { videoSettlements } : {}),
+    ...(input.imageBillingPending === true ? { imageBillingPending: true } : {}),
     ...(actualAmounts?.length && { actualAmounts }),
     ...(userTurnAmounts?.length && { userTurnAmounts }),
     ...(estimatedAmounts?.length ? { estimatedAmounts } : {}),
@@ -295,6 +300,7 @@ export function normalizeTurnUsageDetails(value: unknown): TurnUsageDetails | un
       userTurnAmounts: Array.isArray(raw.userTurnAmounts) ? raw.userTurnAmounts : undefined,
       estimatedAmounts: Array.isArray(raw.estimatedAmounts) ? raw.estimatedAmounts : undefined,
       videoSettlements: normalizeVideoSettlementDisplays(raw.videoSettlements),
+      imageBillingPending: raw.imageBillingPending === true ? true : undefined,
       additionalCosts: Array.isArray(raw.additionalCosts) ? raw.additionalCosts as RegionalMoney[] : undefined,
       inputTokens: typeof raw.inputTokens === 'number' ? raw.inputTokens : undefined,
       outputTokens: typeof raw.outputTokens === 'number' ? raw.outputTokens : undefined,

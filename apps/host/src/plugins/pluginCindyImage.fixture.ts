@@ -114,6 +114,8 @@ async function openOwner(root: string, ownerId: string) {
   const count = (sql: string, ...args: unknown[]) => Number(opened.db.prepare(sql).pluck().get(...args));
   return {
     client, db: opened.db,
+    billingPending: () => opened.db.prepare("SELECT json_extract(agent_meta, '$.imageBillingPending') FROM messages WHERE id = ?").pluck().get('message-1'),
+    spendRows: () => count('SELECT COUNT(*) FROM daily_spend'),
     invocations: () => count('SELECT COUNT(*) FROM media_invocations'),
     invocationStates: () => opened.db.prepare('SELECT state FROM media_invocations ORDER BY created_at, id').pluck().all() as string[],
     charged: () => count('SELECT COALESCE(SUM(cost_amount), 0) FROM daily_spend'),
@@ -135,7 +137,7 @@ export interface ImageFixtureOptions {
   syncing?: boolean;
   video?: readonly string[];
   mediaRequest?: boolean;
-  billingHeaders?: 'legacy' | 'both' | 'cindy';
+  billingHeaders?: 'legacy' | 'both' | 'cindy' | 'missing' | 'conflicting';
 }
 
 export interface FixtureVideoTask {
@@ -199,16 +201,28 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     audio: [] as Array<{ path: string; contentType: string; raw: Buffer }> };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
-    const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+    const billingReplyHeaders = (headers: Record<string, string>): Record<string, string> => {
       const { billingHeaders = 'legacy' } = options;
-      const replyHeaders: Record<string, string> = { 'content-type': 'application/json' };
+      const replyHeaders: Record<string, string> = {};
       for (const [name, value] of Object.entries(headers)) {
         const cindyName = name === 'X-Nova-AIGateway-Billing' ? 'Cindy-Media-Billing'
           : name.startsWith('X-Xindong-') ? name.replace('X-Xindong-', 'Cindy-') : undefined;
-        if (!cindyName || billingHeaders !== 'cindy') replyHeaders[name] = value;
-        if (cindyName && billingHeaders !== 'legacy') replyHeaders[cindyName] = value;
+        if (!cindyName) {
+          replyHeaders[name] = value;
+          continue;
+        }
+        if (billingHeaders === 'missing') continue;
+        if (billingHeaders !== 'cindy') {
+          replyHeaders[name] = billingHeaders !== 'conflicting' ? value
+            : name === 'X-Nova-AIGateway-Billing' ? Buffer.from(JSON.stringify({ cost: 9 })).toString('base64url')
+              : name === 'X-Xindong-Charged-Amount' ? '9' : value;
+        }
+        if (billingHeaders !== 'legacy') replyHeaders[cindyName] = value;
       }
-      res.writeHead(status, replyHeaders);
+      return replyHeaders;
+    };
+    const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...billingReplyHeaders(headers) });
       res.end(JSON.stringify(body));
     };
     if (req.method === 'GET' && url.pathname === '/api/model-access/models') {
@@ -259,7 +273,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       gw.onContent?.();
       if (gw.settleOnContent) task.settled = true;
       if (gw.contentStatus !== 200) return json(gw.contentStatus, { error: 'unavailable' }, headers);
-      res.writeHead(200, { 'content-type': 'video/mp4', ...settlementHeaders(task, `ref-${task.id}`) });
+      res.writeHead(200, { 'content-type': 'video/mp4', ...billingReplyHeaders(settlementHeaders(task, `ref-${task.id}`)) });
       res.end(MP4);
       return;
     }

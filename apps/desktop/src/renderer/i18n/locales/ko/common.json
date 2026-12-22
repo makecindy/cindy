@@ -19288,6 +19288,7 @@
       "turnCost": "이번 턴 비용",
       "turnCostEstimated": "이번 턴 토큰 가치(API 단가 환산)",
       "turnCostEstimatedValue": "가치 {{cost}}",
+      "imageBillingPending": "이미지 비용 확인 대기 중",
       "videoSettlementPending": "동영상 정산 중",
       "videoSettlementCharged": "동영상 실제 청구액 {{cost}}",
       "videoSettlementComplete": "동영상 정산 완료",

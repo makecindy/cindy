@@ -52,6 +52,7 @@ export interface PriorUserRoundCost {
   amounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
+  imageBillingPending?: true;
   money: RegionalMoney | null;
   costUsd: number;
   hasEstimatedValue: boolean;
@@ -454,6 +455,8 @@ export async function hydrateLegacyUserTurnCosts(
   let roundValues: RegionalMoney[] = [];
   let additionalCosts: RegionalMoney[] = [];
   let videoSettlements: VideoSettlementDisplay[] | undefined;
+  let imageBillingPending = false;
+  const pendingImageClientIds = new Set<string>();
   const videoByClientId = new Map<string, VideoSettlementDisplay[]>();
   let hasRealUserBoundary = false;
   let costUsd = 0;
@@ -462,6 +465,7 @@ export async function hydrateLegacyUserTurnCosts(
     if (row.role === 'user' && row.meta?.autoResume !== true) {
       hasRealUserBoundary = true;
       videoSettlements = normalizeVideoSettlementDisplays(row.meta?.videoSettlements);
+      imageBillingPending = row.meta?.imageBillingPending === true;
       const recorded = row.meta?.mediaCosts;
       additionalCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
         .filter((value): value is RegionalMoney => !!value && value.amount > 0) : [];
@@ -472,6 +476,7 @@ export async function hydrateLegacyUserTurnCosts(
       continue;
     }
     if (row.role !== 'assistant') continue;
+    if (imageBillingPending) pendingImageClientIds.add(row.clientId);
     if (videoSettlements) videoByClientId.set(row.clientId, videoSettlements);
     if (additionalCosts.length) additionalByClientId.set(row.clientId, additionalCosts);
     const meta = row.meta;
@@ -522,7 +527,8 @@ export async function hydrateLegacyUserTurnCosts(
     const additional = additionalByClientId.get(message.clientId);
     const userTurnAmounts = mixedRoundByClientId.get(message.clientId);
     const videoSettlements = videoByClientId.get(message.clientId);
-    if (additional || userTurnAmounts || videoSettlements) {
+    const pendingImageBilling = pendingImageClientIds.has(message.clientId);
+    if (additional || userTurnAmounts || videoSettlements || pendingImageBilling) {
       const round = roundMoneyByClientId.get(message.clientId);
       hydrated ??= history.slice();
       hydrated[index] = { ...message, agentMeta: { ...agentMeta,
@@ -531,7 +537,8 @@ export async function hydrateLegacyUserTurnCosts(
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts, videoSettlements,
+          imageBillingPending: pendingImageBilling ? true : undefined }) ?? undefined,
       } };
       continue;
     }
@@ -719,6 +726,7 @@ export async function readPriorUserRoundCost(
     hasEstimatedValue,
     ...(additionalCosts.length ? { additionalCosts } : {}),
     ...(videoSettlements ? { videoSettlements } : {}),
+    ...(boundary.meta?.imageBillingPending === true ? { imageBillingPending: true } : {}),
     ...(isFirstUserRound ? { isFirstUserRound } : {}),
   };
 }

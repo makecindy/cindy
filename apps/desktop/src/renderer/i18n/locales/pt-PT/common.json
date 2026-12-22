@@ -19540,6 +19540,7 @@
       "turnCost": "Custo desta interação",
       "turnCostEstimated": "Valor dos tokens nesta interação (equivalente ao preço da API)",
       "turnCostEstimatedValue": "Valor de {{cost}}",
+      "imageBillingPending": "Custo da imagem por verificar",
       "videoSettlementPending": "Liquidação do vídeo pendente",
       "videoSettlementCharged": "Cobrança do vídeo {{cost}}",
       "videoSettlementComplete": "Vídeo liquidado",

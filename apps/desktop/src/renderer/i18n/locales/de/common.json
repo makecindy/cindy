@@ -19353,6 +19353,7 @@
       "turnCost": "Kosten dieser Runde",
       "turnCostEstimated": "Tokenwert dieser Runde (entsprechend API-Preis)",
       "turnCostEstimatedValue": "Wert: {{cost}}",
+      "imageBillingPending": "Bildkosten werden geprüft",
       "videoSettlementPending": "Videoabrechnung ausstehend",
       "videoSettlementCharged": "Videokosten {{cost}}",
       "videoSettlementComplete": "Video abgerechnet",

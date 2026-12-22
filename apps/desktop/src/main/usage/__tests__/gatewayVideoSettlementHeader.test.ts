@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mergeGatewayVideoBilling, readGatewayVideoBilling } from '../gatewayVideoSettlementHeader.js';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
 
 function response(headers: Record<string, string> = {}, status = 200): Response {
   return new Response(null, { status, headers });
@@ -49,7 +52,7 @@ describe('video settlement response projection', () => {
   });
 
   it('uses each Cindy settlement field ahead of its legacy equivalent', () => {
-    expect(readGatewayVideoBilling(response({
+    const conflicting = response({
       'X-Xindong-Billing-Mode': 'legacy',
       'X-Xindong-Settlement-Ref': 'old-ref',
       'X-Xindong-Settlement-State': 'pending',
@@ -58,7 +61,11 @@ describe('video settlement response projection', () => {
       'X-Xindong-Settlement-Id': 'old-id',
       'X-Xindong-Settlement-Outcome': 'old-outcome',
       ...Object.fromEntries(Object.entries(completeHeaders).map(([name, value]) => [name.replace('X-Xindong-', 'Cindy-'), value])),
-    }))).toEqual(readGatewayVideoBilling(response(completeHeaders)));
+    });
+    warn.mockClear();
+    expect(readGatewayVideoBilling(conflicting)).toEqual(readGatewayVideoBilling(response(completeHeaders)));
+    readGatewayVideoBilling(conflicting);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Conflicting Gateway video settlement headers', { field: 'Billing-Mode' });
   });
 
   it('preserves exact decimal charged amount and uses ref separately from settlement id', () => {

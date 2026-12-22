@@ -1,3 +1,8 @@
+import { createLogger } from '../logger.js';
+
+const log = createLogger('gatewayVideoSettlement');
+const diagnosedHeaders = new WeakSet<Headers>();
+
 export type GatewayVideoSettlementCurrency = 'CNY' | 'USD';
 
 export type GatewayVideoSettlement =
@@ -16,7 +21,13 @@ export type GatewayVideoBillingProjection =
   | { mode: 'final'; settlement: GatewayVideoSettlement | null };
 
 function settlementHeader(headers: Headers, name: string): string | null {
-  return headers.get(`Cindy-${name}`) ?? headers.get(`X-Xindong-${name}`);
+  const current = headers.get(`Cindy-${name}`);
+  const previous = headers.get(`X-Xindong-${name}`);
+  if (current !== null && previous !== null && current !== previous && !diagnosedHeaders.has(headers)) {
+    diagnosedHeaders.add(headers);
+    log.warn('Conflicting Gateway video settlement headers', { field: name });
+  }
+  return current ?? previous;
 }
 
 function opaqueHeader(value: string | null): string | null {

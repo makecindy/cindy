@@ -12,7 +12,7 @@ const notCharged = (f: Awaited<ReturnType<typeof imageFixture>>) => {
   assert.equal(f.a.gallery(), 0);
 };
 
-for (const billingHeaders of ['legacy', 'both', 'cindy'] as const) {
+for (const billingHeaders of ['legacy', 'both', 'cindy', 'conflicting'] as const) {
   test(`a gateway image lands in the plugin gallery and is billed to the task that asked for it (${billingHeaders})`, async t => {
     const f = await imageFixture(t, { billingHeaders });
     f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
@@ -28,6 +28,17 @@ for (const billingHeaders of ['legacy', 'both', 'cindy'] as const) {
     assert.equal(f.a.sessionCost('task-1'), 0.25);
   });
 }
+
+test('returns the generated image and marks cost pending when the gateway sends no billing headers', async t => {
+  const f = await imageFixture(t, { billingHeaders: 'missing' });
+  f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+  const result = await f.send({ kind: 'gen_image', prompt: 'a calm blue fox', callId: 'call-1' });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(f.a.galleryHashes(), [result.hash]);
+  assert.equal(f.a.billingPending(), 1);
+  assert.equal(f.a.spendRows(), 0);
+  assert.equal(f.a.sessionCost('task-1'), 0);
+});
 
 test('tiers and explicit gateway models pick models the way Desktop does', async t => {
   const f = await imageFixture(t);

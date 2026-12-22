@@ -103,6 +103,7 @@ describe('Gateway media billing', () => {
       'X-Nova-AIGateway-Billing': encode({ cost: 5 }),
     } });
     await Promise.all([record(res), record(res)]);
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith('Conflicting Gateway image billing headers');
     expect(mocks.tx).toHaveBeenCalledExactlyOnceWith(
       'usage.recordMediaSpend', expect.objectContaining({ amount: 0.75, currency: 'CNY' }),
     );

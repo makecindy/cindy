@@ -530,14 +530,17 @@ export function MessageActionBar({
       })();
 
     const videoSettlements = turnUsageDetails?.videoSettlements;
-    if (!videoSettlements?.length) return [costText, tokensText];
+    const pendingImage = turnUsageDetails?.imageBillingPending && <span key="image-billing" className={metaTextClassName}>
+      {t('chat.messageActionBar.imageBillingPending')}
+    </span>;
+    if (!videoSettlements?.length) return [pendingImage ? <Fragment key="media-cost">{costText || tokensText}{pendingImage}</Fragment> : costText, pendingImage ? null : tokensText];
     const videoLines = videoSettlements.map(item => item.state === 'pending'
       ? t('chat.messageActionBar.videoSettlementPending')
       : t('chat.messageActionBar.videoSettlementCharged', { cost: `${item.currency === 'CNY' ? '¥' : '$'}${item.chargedAmount}` }));
     const videoLabel = videoLines.length === 1 ? videoLines[0]
       : videoSettlements.some(item => item.state === 'pending') ? t('chat.messageActionBar.videoSettlementPending')
       : t('chat.messageActionBar.videoSettlementComplete');
-    return [<Fragment key="video-settlement-cost">{costText || tokensText}<Tooltip.Root key="video-settlement">
+    return [<Fragment key="video-settlement-cost">{costText || tokensText}{pendingImage}<Tooltip.Root key="video-settlement">
       <Tooltip.Trigger asChild><span className={metaTextClassName}>{videoLabel}</span></Tooltip.Trigger>
       <Tooltip.Content><span className="whitespace-pre-line">{videoSettlements.map((item, index) => `${item.model}: ${videoLines[index]}`).join('\n')}</span></Tooltip.Content>
     </Tooltip.Root></Fragment>, null];

@@ -19288,6 +19288,7 @@
       "turnCost": "このターンの消費",
       "turnCostEstimated": "このターンの token 価値(API 単価換算)",
       "turnCostEstimatedValue": "価値 {{cost}}",
+      "imageBillingPending": "画像料金は確認待ち",
       "videoSettlementPending": "動画の精算中",
       "videoSettlementCharged": "動画の確定料金 {{cost}}",
       "videoSettlementComplete": "動画の精算済み",
