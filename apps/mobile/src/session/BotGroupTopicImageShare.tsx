@@ -83,11 +83,11 @@ function resolveGroupShareAuthor(
   };
 }
 
-export function BotGroupTopicImageShare({ messages, allIds, members = [], identityFor, resolveMedia, selectionScope, onBusyChange }: {
+export function BotGroupTopicImageShare({ messages, allIds, members = [], identityFor, resolveMedia, selectionScope, onBusyChange, focused = true }: {
   messages: BotGroupMessageView[]; allIds: string[];
   members?: readonly BotGroupMemberView[];
   identityFor?: (botId: string, fallbackName?: string, member?: Pick<BotGroupMemberView, 'name' | 'avatar' | 'avatarColor' | 'avatarUrl'>) => BotGroupIdentity;
-  selectionScope: string; onBusyChange(busy: boolean): void;
+  selectionScope: string; onBusyChange(busy: boolean): void; focused?: boolean;
   resolveMedia?: (id: string, signal?: AbortSignal) => Promise<BotGroupAttachment>;
 }) {
   const { t } = useTranslation(); const { colors, mode } = useTheme(); const dimensions = useWindowDimensions();
@@ -204,7 +204,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
     })();
   }, [prepared]);
   return <>
-    {selectionActive ? <ShareSelectionBar busy={busy} count={messages.length} onCancel={() => { stop(); shareSelectionStore.exit(); }} onShare={() => void start()} /> : null}
+    {selectionActive ? <ShareSelectionBar busy={busy} count={messages.length} focused={focused} onCancel={() => { stop(); shareSelectionStore.exit(); }} onShare={() => void start()} /> : null}
     {prepared ? <ConversationShareSvg ref={svg} allShareableIds={allIds} messages={prepared} colors={palette} width={buildConversationShareContentWidth(dimensions)} /> : null}
   </>;
 }

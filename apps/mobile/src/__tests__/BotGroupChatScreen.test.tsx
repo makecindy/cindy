@@ -82,6 +82,7 @@ const h = vi.hoisted(() => ({
   hardwareBack: null as null | (() => boolean),
   sessionEntry: undefined as 'drillDown' | undefined,
   hookCalls: vi.fn(),
+  announce: vi.fn(), announceQueued: vi.fn(),
   local: null as any,
   discarded: [] as any[],
   deleted: [] as string[],
@@ -247,6 +248,8 @@ vi.mock('react-native', () => {
         h.screenReaderListeners.add(listener);
         return { remove: () => h.screenReaderListeners.delete(listener) };
       },
+      announceForAccessibility: h.announce,
+      announceForAccessibilityWithOptions: h.announceQueued,
     },
     Animated: { createAnimatedComponent: (component: any) => component, View: box('div'), Value: class { setValue() {} interpolate() { return this; } }, timing: () => ({ start() {}, stop() {} }),
       loop: () => ({ start() {}, stop() {} }), sequence: () => ({}) },
@@ -5006,6 +5009,26 @@ describe('mobile group threads', () => {
     await click('session.shareImage.cancel');
     expect(h.row.value).toBe('Keep my draft');
     expect(h.chat.act).not.toHaveBeenCalled();
+  });
+
+  it('stays silent about an image share while another route covers the group chat', async () => {
+    h.chat.server = true;
+    h.focused = false;
+    await render(threadGroup({ messages: [rootMessage(), message('reply', 2, { threadRootId: rootId, content: 'Reply' })] }), 'ready', rootId, '');
+    await openTopicMenu('reply');
+    await click('botGroup.thread.context.reply.action.image');
+    await click('session.shareImage.share');
+    expect([...h.announce.mock.calls, ...h.announceQueued.mock.calls].map(call => String(call[0]))).toEqual([]);
+  });
+
+  it('queues the generating announcement of an image share while the group chat route is focused', async () => {
+    h.chat.server = true;
+    await render(threadGroup({ messages: [rootMessage(), message('reply', 2, { threadRootId: rootId, content: 'Reply' })] }), 'ready', rootId, '');
+    await openTopicMenu('reply');
+    await click('botGroup.thread.context.reply.action.image');
+    await click('session.shareImage.share');
+    expect(h.announceQueued).toHaveBeenCalledWith('session.shareImage.generating', { queue: true });
+    expect(h.announce).not.toHaveBeenCalled();
   });
 
   it('keeps the task link when returning from a topic opened directly from a task', async () => {

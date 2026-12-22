@@ -1943,7 +1943,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         </Pressable>
       </View> : null}
       <BotGroupTopicImageShare key={shareScope} selectionScope={shareScope} messages={selectedMessages} allIds={shareableIds}
-        members={group.members} identityFor={identityFor} resolveMedia={chat.media} onBusyChange={setImageShareBusy} />
+        members={group.members} identityFor={identityFor} resolveMedia={chat.media} onBusyChange={setImageShareBusy} focused={focused} />
       {groupExecutionAvailable && !imageSelectionActive && !threadRootId && group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} online={composerEditable} act={chat.act} /> : null}
       {groupExecutionAvailable ? (threadRootId && rootDeleted ? <Text style={styles.offline} testID="botGroup.topicRootDeleted">{t('groupChat.thread.rootDeletedReadOnly')}</Text>
         : threadRootId && rootLocked ? <View style={styles.lockedBar} testID="botGroup.topicRootLocked">

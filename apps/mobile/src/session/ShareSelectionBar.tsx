@@ -1,7 +1,14 @@
 import { HomeHeaderGlassButton } from "./HomeHeaderGlassButton";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Share as ShareIcon, X } from "lucide-react-native";
-import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import {
+  AccessibilityInfo,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
 import { ShareImageNativeButton } from "@/session/ShareImageNativeButton";
@@ -19,11 +26,13 @@ import {
 export function ShareSelectionBar({
   busy,
   count,
+  focused = true,
   onCancel,
   onShare,
 }: {
   busy?: boolean;
   count: number;
+  focused?: boolean;
   onCancel(): void;
   onShare(): void;
 }) {
@@ -64,7 +73,10 @@ export function ShareSelectionBar({
     <Pressable
       accessibilityLabel={t("session.shareImage.share")}
       accessibilityRole="button"
-      accessibilityState={{ disabled: busy === true || count === 0 }}
+      accessibilityState={{
+        disabled: busy === true || count === 0,
+        busy: busy === true,
+      }}
       disabled={busy === true || count === 0}
       onPress={onShare}
       style={({ pressed }) => [
@@ -79,13 +91,31 @@ export function ShareSelectionBar({
         size={iconSize.sm}
         strokeWidth={iconStroke.regular}
       />
-      <Text ellipsizeMode="tail" numberOfLines={1} style={styles.shareLabel}>
+      <Text
+        accessibilityLiveRegion="polite"
+        ellipsizeMode="tail"
+        numberOfLines={1}
+        style={styles.shareLabel}
+      >
         {busy
           ? t("session.shareImage.generating")
           : t("session.shareImage.share")}
       </Text>
     </Pressable>
   );
+
+  const lastGenerating = useRef(false);
+  useEffect(() => {
+    const generating = busy === true;
+    if (generating === lastGenerating.current) return;
+    lastGenerating.current = generating;
+    if (generating && focused && Platform.OS === "ios") {
+      AccessibilityInfo.announceForAccessibilityWithOptions(
+        t("session.shareImage.generating"),
+        { queue: true },
+      );
+    }
+  }, [busy, focused, t]);
 
   return (
     <View
