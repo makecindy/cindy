@@ -253,6 +253,12 @@ describe('windowsDisplayModesCore', () => {
 
   it('integrates with RemoteDesktopController to advertise resolutionRestore and restore original resolution on stop', async () => {
     let rect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    const display = () => ({
+      id: '1',
+      name: 'Display 1',
+      width: Math.round(rect.width / 1.5),
+      height: Math.round(rect.height / 1.5),
+    });
     const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
       if (args[0] === '--display-modes') return { stdout: modesJson(rect.width, rect.height, 144) };
       if (args[0] === '--display-mode') {
@@ -274,7 +280,7 @@ describe('windowsDisplayModesCore', () => {
         canControl: true,
         platform: 'win32',
         displayModes: await manager.available(),
-        displays: [{ id: '1', name: 'Display 1', width: rect.width, height: rect.height }],
+        displays: [display()],
       }),
       frame: async () => null,
       startInput: async () => {},
@@ -283,6 +289,7 @@ describe('windowsDisplayModesCore', () => {
       stopVideo: () => {},
       offer: async () => 'answer',
       changed: () => {},
+      listDisplays: () => [display()],
       displayModes: (id) => manager.read(id, rect),
       displayPresent: async () => true,
       resolution: async (id, modeId, beforeChange, expected) => {
@@ -306,7 +313,8 @@ describe('windowsDisplayModesCore', () => {
       op: 'start',
       displayId: '1',
       control: true,
-    })) as { lease: string };
+    })) as { lease: string; display: { width: number; height: number } };
+    expect(started.display).toMatchObject({ width: 2560, height: 1440 });
     const listed = await controller.request('mac', { op: 'displayModes', lease: started.lease });
     expect(listed).toEqual([mode1080, mode1440, mode4k]);
     expect(controller.displayGeometryMatches('1', 3840, 2160, WINDOWS_DISPLAY_RECT_TOLERANCE)).toBe(false);
@@ -318,12 +326,10 @@ describe('windowsDisplayModesCore', () => {
       temporary: true,
       control: true,
     })) as { display: { width: number; height: number } };
-    expect(changed.display).toMatchObject({ width: 1920, height: 1080 });
+    expect(changed.display).toMatchObject({ width: 1280, height: 720 });
     expect(rect).toEqual({ x: 0, y: 0, width: 1920, height: 1080 });
-    expect(controller.displayGeometryMatches('1', 1920, 1080)).toBe(true);
-    expect(controller.displayGeometryMatches('1', 1921, 1079)).toBe(false);
-    expect(controller.displayGeometryMatches('1', 1921, 1079, WINDOWS_DISPLAY_RECT_TOLERANCE)).toBe(true);
-    expect(controller.displayGeometryMatches('1', 1923, 1080, WINDOWS_DISPLAY_RECT_TOLERANCE)).toBe(false);
+    expect(controller.displayGeometryMatches('1', 1280, 720)).toBe(true);
+    expect(controller.displayGeometryMatches('1', 1281, 719)).toBe(false);
 
     await controller.stopAndRestore();
     expect(rect).toEqual({ x: 0, y: 0, width: 3840, height: 2160 });

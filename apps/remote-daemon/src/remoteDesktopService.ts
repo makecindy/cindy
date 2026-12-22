@@ -322,6 +322,7 @@ export class RemoteDesktopService {
           } : {}),
         };
       },
+      listDisplays: () => this.adapter.listDisplays(),
       frame: async (displayId, cursorOverlay, lease) => {
         if (!this.adapter.readFrame) return null;
         if (this.adapter.platform !== 'darwin')

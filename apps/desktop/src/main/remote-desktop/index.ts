@@ -177,14 +177,12 @@ import {
   setDesktopDisplayMode,
   waitForWindowsDisplay,
   windowsDisplayModesAvailable,
-  windowsPhysicalRectForDisplay,
   readDesktopInputAccess,
   resolveDesktopInputBinary,
   readDesktopLockState,
   lockDesktopScreen,
   requestDesktopInputPermission,
 } from './inputHost';
-import { WINDOWS_DISPLAY_RECT_TOLERANCE } from './windowsDisplayModesCore';
 import { getDeepLinkMainWindow } from '../deepLink';
 import { getActiveRemoteDaemonBridge } from '../remote-daemon-bridge/index.desktop.js';
 import { RemoteDesktopPermissionsService } from './permissions';
@@ -2686,21 +2684,11 @@ export function registerRemoteDesktopIpc(
         metrics.every(
           (metric) => metric === 'bounds' || metric === 'workArea' || metric === 'scaleFactor',
         ) &&
-        (process.platform === 'win32'
-          ? (() => {
-              const rect = display.bounds ? windowsPhysicalRectForDisplay(display) : null;
-              return remoteDesktop.displayGeometryMatches(
-                String(display.id),
-                rect?.width ?? display.size.width,
-                rect?.height ?? display.size.height,
-                WINDOWS_DISPLAY_RECT_TOLERANCE,
-              );
-            })()
-          : remoteDesktop.displayGeometryMatches(
-              String(display.id),
-              display.size.width,
-              display.size.height,
-            ))
+        remoteDesktop.displayGeometryMatches(
+          String(display.id),
+          display.size.width,
+          display.size.height,
+        )
       ) &&
       metrics.some(
         (metric) => metric === 'bounds' || metric === 'scaleFactor' || metric === 'rotation',

@@ -4408,7 +4408,7 @@ it.each([true, false])(
   },
 );
 
-it('matches Windows display-metrics-changed against physical dimensions with DPI rounding tolerance', () => {
+it('matches Windows display-metrics-changed against the source lease display units', () => {
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'win32' });
   h.stop.mockClear();
@@ -4424,7 +4424,7 @@ it('matches Windows display-metrics-changed against physical dimensions with DPI
 
     h.geometryMatches.mockReturnValueOnce(true);
     onMetrics({}, scaledDisplay, ['bounds', 'workArea', 'scaleFactor']);
-    expect(h.geometryMatches).toHaveBeenLastCalledWith('1', 2561, 1440, 2);
+    expect(h.geometryMatches).toHaveBeenLastCalledWith('1', 1707, 960);
     expect(h.stop).not.toHaveBeenCalled();
 
     h.geometryMatches.mockReturnValueOnce(false);

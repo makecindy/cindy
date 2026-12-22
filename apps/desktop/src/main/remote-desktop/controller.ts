@@ -1073,12 +1073,20 @@ export class RemoteDesktopController {
       );
       await this.resolutionWrite;
       requireCurrent();
-      const display = {
+      let display: RemoteDesktopDisplay = {
         id: active.sourceDisplayId,
         name: active.display.name,
         width: selected.width,
         height: selected.height,
       };
+      if (this.deps.listDisplays) {
+        const refreshed = (await this.deps.listDisplays()).find(
+          (item) => item.id === active.sourceDisplayId,
+        );
+        requireCurrent();
+        if (!refreshed) throw new Error('DESKTOP_DISPLAY_MISSING');
+        display = refreshed;
+      }
       const resumed = videoKept && (await this.resumeVideo(display, active.lease));
       requireCurrent();
       active.display = display;

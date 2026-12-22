@@ -686,6 +686,38 @@ describe('remote desktop authority and lifecycle', () => {
     );
   });
 
+  it('keeps temporary source-screen leases in the current display-list units', async () => {
+    const h = harness();
+    let dip = { width: 2560, height: 1440 };
+    const capabilities = h.deps.capabilities;
+    h.deps.capabilities = async () => ({
+      ...(await capabilities()),
+      displays: [{ id: '1', name: 'Main', ...dip }],
+    });
+    h.deps.listDisplays = () => [{ id: '1', name: 'Main', ...dip }];
+    h.deps.displayModes = async () => [
+      { id: '1', width: 3840, height: 2160, current: true },
+      { id: '2', width: 1920, height: 1080, current: false },
+    ];
+    h.deps.resolution = vi.fn(async (_display, _mode, beforeChange) => {
+      beforeChange();
+      dip = { width: 1280, height: 720 };
+    });
+    const { lease } = await h.start();
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    const changed = await h.controller.request('phone', {
+      op: 'resolution',
+      lease,
+      modeId: '2',
+      temporary: true,
+    });
+    expect(changed).toMatchObject({
+      lease,
+      display: { id: '1', width: 1280, height: 720 },
+      controlling: false,
+    });
+  });
+
   it('keeps shutdown pending until resolution restoration finishes', async () => {
     const h = harness();
     h.deps.displayModes = async () => [
