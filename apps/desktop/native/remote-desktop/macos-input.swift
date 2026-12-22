@@ -540,7 +540,8 @@ final class RemoteWindowFollower {
       shortcut = nil
       return nil
     }
-    if down && keys.contains(55) && keys.isSubset(of: [55, 56, 48])
+    let commandHeld = keys.contains(55) || keys.contains(54)
+    if down && commandHeld && keys.isSubset(of: [54, 55, 56, 60, 48])
       && (code == "Tab" || (keys.count == 1 && ["KeyO", "ArrowDown"].contains(code))) {
       if shortcut == nil {
         if code == "Tab", let before = focusedPid() { shortcut = .switched(before) }
@@ -552,7 +553,7 @@ final class RemoteWindowFollower {
     } else if !down, let intent = shortcut, keys.subtracting([keyCodes[code] ?? 0]).isEmpty {
       shortcut = nil
       return (intent, serial)
-    } else if down && code != "ShiftLeft" { shortcut = nil }
+    } else if down && code != "ShiftLeft" && code != "ShiftRight" { shortcut = nil }
     return nil
   }
 }

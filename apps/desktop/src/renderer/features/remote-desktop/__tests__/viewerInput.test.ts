@@ -416,18 +416,19 @@ it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s
   expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
 });
 
-function macToWindowsKeys() {
+function macToWindowsKeys(extendedKeys = false) {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
-    desktopFiles: true, fileClipboard: true, macKeyboard: true, clipboardModifier: 'control' });
+    desktopFiles: true, fileClipboard: true, macKeyboard: true, clipboardModifier: 'control',
+    extendedKeys });
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointerdown');
   pointer('pointerup');
   vi.advanceTimersByTime(70);
   messages = [];
-  const input = document.getElementById('keyboard-input')!;
+  const target = document.getElementById('stage')!;
   return (code: string, down: boolean) => {
-    input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
-      bubbles: true, code, metaKey: code !== 'MetaLeft' || down,
+    target.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      bubbles: true, code, metaKey: (code !== 'MetaLeft' && code !== 'MetaRight') || down,
     }));
     vi.advanceTimersByTime(70);
   };
@@ -443,6 +444,42 @@ it.each(['copy', 'paste'])('keeps the Mac Command key out of Windows file %s eve
   viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
   vi.advanceTimersByTime(70);
   expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it.each(['copy', 'paste'])('defers MetaRight on Mac-to-Windows file %s when extendedKeys is enabled and preserves intentional tap', action => {
+  const key = macToWindowsKeys(true);
+  key('MetaRight', true);
+  key(action === 'copy' ? 'KeyC' : 'KeyV', true);
+  const intents = messages.filter(m => m.type === 'fileIntent');
+  expect(intents.map(m => m.action)).toEqual([action]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
+  vi.advanceTimersByTime(70);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+  key('MetaRight', false);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+
+  messages = [];
+  key('MetaRight', true);
+  key('MetaRight', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaRight', true],
+    ['MetaRight', false],
+  ]);
+
+  messages = [];
+  key('MetaRight', true);
+  key('KeyA', true);
+  key('KeyC', true);
+  const secondIntent = messages.find(m => m.type === 'fileIntent')!;
+  viewer.receive({ type: 'hostPasteDone', pasteId: secondIntent.pasteId });
+  vi.advanceTimersByTime(70);
+  key('MetaRight', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaRight', true],
+    ['KeyA', true],
+    ['KeyA', false],
+    ['MetaRight', false],
+  ]);
 });
 
 it('pastes ordinary text once using Ctrl+V after Mac file detection and keeps Command held for the next chord', () => {

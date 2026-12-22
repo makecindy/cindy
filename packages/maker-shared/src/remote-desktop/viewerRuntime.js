@@ -2222,14 +2222,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   const hardwareKeys = new Set();
   const commandKeys = new Set();
   let deferredCommand = null;
+  const isCommandKey = (code) => code === "MetaLeft" || code === "MetaRight";
   const isModifier = (code) =>
     /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code);
   const hasCommandHeld = () =>
     hardwareKeys.has("MetaLeft") || hardwareKeys.has("MetaRight");
   function sendDeferredCommand() {
     if (!deferredCommand) return;
+    const code = deferredCommand.code;
     deferredCommand = null;
-    pressKey("MetaLeft");
+    pressKey(code);
   }
   function pressKey(code) {
     if (!hardwareKeys.has(code)) {
@@ -2240,8 +2242,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     queue({ kind: "key", code, down: true });
   }
   function releaseKey(code, send) {
-    if (code === "MetaLeft" && deferredCommand) {
-      if (send && deferredCommand === "tap") sendDeferredCommand();
+    if (deferredCommand && code === deferredCommand.code) {
+      if (send && deferredCommand.mode === "tap") sendDeferredCommand();
       else {
         deferredCommand = null;
         return send;
@@ -2289,9 +2291,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (desktopFiles && fileClipboard && !e.shiftKey && (chord || (macKeyboard ? e.metaKey : e.ctrlKey)) &&
         (code === "KeyC" || code === "KeyV")) {
       if (macKeyboard && clipboardModifier === "control" && e.metaKey &&
-          (deferredCommand || hardwareKeys.has("MetaLeft"))) {
+          (deferredCommand || hasCommandHeld())) {
+        const commandCode =
+          deferredCommand?.code ??
+          (hardwareKeys.has("MetaRight") ? "MetaRight" : "MetaLeft");
         if (hardwareKeys.has("MetaLeft")) releaseKey("MetaLeft", true);
-        deferredCommand = "clipboard";
+        if (hardwareKeys.has("MetaRight")) releaseKey("MetaRight", true);
+        deferredCommand = { code: commandCode, mode: "clipboard" };
       }
       if (!e.repeat) queueHostPaste(code === "KeyC" ? "copy" : "paste");
       return true;
@@ -2346,9 +2352,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         }
         return;
       }
-      if (code === "MetaLeft" && macKeyboard && clipboardModifier === "control" &&
+      if (isCommandKey(code) && macKeyboard && clipboardModifier === "control" &&
           desktopFiles && fileClipboard && !hardwareKeys.size) {
-        deferredCommand ??= "tap";
+        if (!deferredCommand) deferredCommand = { code, mode: "tap" };
+        else if (deferredCommand.code !== code) {
+          sendDeferredCommand();
+          pressKey(code);
+        }
         return;
       }
       if (clipboardShortcut(e, code)) return;
