@@ -3074,17 +3074,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const session = context.sessionId;
           if (!db || !session || !context.sessionInstanceId) throw new Error('OWNER_INPUT_REQUIRED');
           const owner = activeOwnerScopeKey();
-          const boundary = getTaskActionInputState(session).boundary;
+          const initialInput = getTaskActionInputState(session);
           const assertCurrent = () => {
             const input = getTaskActionInputState(session);
             const subject = resolveHostExecutionSubject({
               accountScopeActive: input.ownerInput || input.accountScoped === true,
               outlet: 'companion',
               sessionId: session,
+              sharedTaskGuest: isSharedGuestTurnActive(session),
             });
             if (isAppSessionBoundaryPending() || owner !== activeOwnerScopeKey() || db !== tryGetDbClient() ||
+                readChannelToolScope(context) !== null ||
                 !evaluateCapabilityPolicy(subject, 'imessageDirect').allowed ||
-                input.boundary !== boundary || getTaskActionSession(session)?.instanceId !== context.sessionInstanceId) {
+                input.boundary !== initialInput.boundary || input.key !== initialInput.key ||
+                getTaskActionSession(session)?.instanceId !== context.sessionInstanceId) {
               throw new Error('OWNER_INPUT_REQUIRED');
             }
           };
