@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, us
 import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { RichContentContext, useDeferredRichContent } from './richContentContext';
 import { Directory, File, Paths } from 'expo-file-system';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -290,6 +291,20 @@ export interface MermaidExportTemp {
   release(): void;
 }
 
+function isExpectedMermaidExportCleanupError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return name === 'AbortError' || code === 'ENOENT';
+}
+
+function isMermaidExportTempAbsent(file: File): boolean {
+  try {
+    return !file.exists;
+  } catch {
+    return false;
+  }
+}
+
 export async function writeMermaidExportPngTemp(base64: string): Promise<MermaidExportTemp | null> {
   let temporary: MermaidExportTemp | undefined;
   let complete = false;
@@ -301,7 +316,18 @@ export async function writeMermaidExportPngTemp(base64: string): Promise<Mermaid
     temporary = {
       uri: file.uri,
       release() {
-        try { if (file.exists) file.delete(); } catch { }
+        let stage: 'inspect' | 'remove' = 'inspect';
+        try {
+          if (!file.exists) return;
+          stage = 'remove';
+          file.delete();
+        } catch (error) {
+          if (isExpectedMermaidExportCleanupError(error) || (stage === 'remove' && isMermaidExportTempAbsent(file))) return;
+          mobileDebugLog('warn', 'files', 'mermaid export temporary cleanup failed', {
+            stage,
+            code: 'MERMAID_EXPORT_TEMP_CLEANUP_FAILED',
+          });
+        }
       },
     };
     const FileSystem = await import('expo-file-system/legacy');

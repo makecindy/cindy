@@ -60,6 +60,7 @@ const diagramExport = vi.hoisted(() => ({
   openAnnotation: vi.fn(),
   files: new Map<string, number>(),
   remove: vi.fn(),
+  inspect: vi.fn(),
   writeNative: vi.fn(),
   unmountRejects: new Map<string, (reason: Error) => void>(),
 }));
@@ -112,6 +113,7 @@ vi.mock('@/session/mermaidWebView', async (load) => {
 
 const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean) => void), systemMenu: false }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
@@ -450,7 +452,10 @@ vi.mock("expo-file-system", () => ({
     uri: string;
     constructor(dir: { uri: string }, name: string) { this.uri = `${dir.uri}/${name}`; }
     get size() { return diagramExport.files.get(this.uri) ?? 0; }
-    get exists() { return diagramExport.files.has(this.uri); }
+    get exists() {
+      diagramExport.inspect(this.uri);
+      return diagramExport.files.has(this.uri);
+    }
     delete() { diagramExport.remove(this.uri); diagramExport.files.delete(this.uri); }
   },
   Paths: { cache: { uri: 'file:///fixture/cache' } },
@@ -3429,5 +3434,73 @@ describe('diagram export belongs to the current preview', () => {
     expect(await writeMermaidExportPngTemp('BB==')).toBeNull();
     expect(diagramExport.remove).toHaveBeenCalledTimes(2);
     expect([...diagramExport.files.entries()]).toEqual([[other, 34]]);
+  });
+
+  it.each(['inspect', 'remove'] as const)('reports only a fixed code when owned temp cleanup cannot %s', async (stage) => {
+    const { writeMermaidExportPngTemp } = await vi.importActual<typeof import('@/session/mermaidWebView')>('@/session/mermaidWebView');
+    const sink = vi.fn();
+    diagramExport.files.clear();
+    diagramExport.inspect.mockReset();
+    diagramExport.remove.mockReset();
+    diagramExport.writeNative.mockImplementationOnce(async (uri: string) => { diagramExport.files.set(uri, 10); });
+    setMobileDebugSink(sink);
+    try {
+      const output = await writeMermaidExportPngTemp('AA==');
+      if (!output) throw new Error('missing synthetic owned file');
+      const failure = Object.assign(new Error(`synthetic secret details for ${output.uri}`), { code: 'ERR_UNABLE_TO_DELETE' });
+      (stage === 'inspect' ? diagramExport.inspect : diagramExport.remove).mockImplementationOnce(() => { throw failure; });
+      expect(() => output.release()).not.toThrow();
+      expect(sink).toHaveBeenCalledExactlyOnceWith('warn', 'files', [
+        'mermaid export temporary cleanup failed',
+        { stage, code: 'MERMAID_EXPORT_TEMP_CLEANUP_FAILED' },
+      ]);
+      expect(diagramExport.files.has(output.uri)).toBe(true);
+      expect(diagramExport.remove).toHaveBeenCalledTimes(stage === 'remove' ? 1 : 0);
+    } finally {
+      setMobileDebugSink(undefined);
+      diagramExport.inspect.mockReset();
+      diagramExport.remove.mockReset();
+      diagramExport.files.clear();
+    }
+  });
+
+  it('does not warn for missing, concurrently removed, or canceled owned temp cleanup', async () => {
+    const { writeMermaidExportPngTemp } = await vi.importActual<typeof import('@/session/mermaidWebView')>('@/session/mermaidWebView');
+    const sink = vi.fn();
+    diagramExport.files.clear();
+    diagramExport.inspect.mockReset();
+    diagramExport.remove.mockReset();
+    setMobileDebugSink(sink);
+    const prepare = async () => {
+      diagramExport.writeNative.mockImplementationOnce(async (uri: string) => { diagramExport.files.set(uri, 10); });
+      const output = await writeMermaidExportPngTemp('AA==');
+      if (!output) throw new Error('missing synthetic owned file');
+      return output;
+    };
+    try {
+      const absent = await prepare();
+      diagramExport.files.delete(absent.uri);
+      absent.release();
+      expect(diagramExport.remove).not.toHaveBeenCalled();
+
+      const disappeared = await prepare();
+      diagramExport.remove.mockImplementationOnce((uri: string) => {
+        diagramExport.files.delete(uri);
+        throw Object.assign(new Error('synthetic native delete after concurrent removal'), { code: 'ERR_UNABLE_TO_DELETE' });
+      });
+      disappeared.release();
+      expect(diagramExport.remove).toHaveBeenCalledExactlyOnceWith(disappeared.uri);
+
+      const canceled = await prepare();
+      diagramExport.remove.mockImplementationOnce(() => { throw Object.assign(new Error('synthetic cancel'), { name: 'AbortError' }); });
+      canceled.release();
+      expect(diagramExport.remove).toHaveBeenCalledTimes(2);
+      expect(sink).not.toHaveBeenCalled();
+    } finally {
+      setMobileDebugSink(undefined);
+      diagramExport.inspect.mockReset();
+      diagramExport.remove.mockReset();
+      diagramExport.files.clear();
+    }
   });
 });
