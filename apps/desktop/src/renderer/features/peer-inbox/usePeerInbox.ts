@@ -26,22 +26,21 @@ function refresh(): Promise<void> {
     return loading;
   }
   const requestOwner = owner;
-  const flight = window.electronAPI.getPeerInboxSnapshot()
-    .then((snapshot) => {
-      if (loading !== flight || getDataOwnerGeneration() !== requestOwner) return;
-      current = snapshot;
-      listeners.forEach(listener => listener());
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      if (loading !== flight) return;
-      loading = null;
-      if (stale) {
-        stale = false;
-        void refresh();
+  const flight = (async () => {
+    do {
+      stale = false;
+      const snapshot = await window.electronAPI.getPeerInboxSnapshot().catch(() => null);
+      if (snapshot && owner === requestOwner && getDataOwnerGeneration() === requestOwner) {
+        current = snapshot;
+        listeners.forEach(listener => listener());
       }
-    });
+    } while (stale && owner === requestOwner && getDataOwnerGeneration() === requestOwner);
+  })();
   loading = flight;
+  void flight.then(
+    () => { if (loading === flight) loading = null; },
+    () => { if (loading === flight) loading = null; },
+  );
   return flight;
 }
 
@@ -74,7 +73,7 @@ export async function runPeerInboxAction<T = unknown>(action: PeerInboxAction): 
   const result = await window.electronAPI.runPeerInboxAction(action)
     .catch((): PeerInboxActionResult => ({ ok: false, code: 'FAILED' }));
   if (getDataOwnerGeneration() !== requestOwner) return { ok: false, code: 'UNAVAILABLE' };
-  await refresh();
+  if (listeners.size > 0) await refresh();
   if (getDataOwnerGeneration() !== requestOwner) return { ok: false, code: 'UNAVAILABLE' };
   return result as PeerInboxActionResult<T>;
 }
