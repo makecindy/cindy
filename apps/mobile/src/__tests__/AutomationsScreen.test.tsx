@@ -799,6 +799,60 @@ describe('AutomationsScreen', () => {
     expect(h.alert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'automations.form.cancel',
+    'sheetModal.backdrop',
+    'sheetSurface.close',
+    'sheetModal.requestClose',
+  ])('protects a change to just the execution computer on %s', async (close) => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) =>
+      channel === 'maker:schedule:list' ? [] : null);
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const press = async (id: string) => {
+      await act(async () => find(id)!.click());
+      await flush();
+    };
+    const computer = 'automations.form.deviceDropdown';
+    const switchTo = async (id: string) => {
+      await press(computer);
+      await press(`automations.form.device.${id}`);
+    };
+    await press('automations.headerCreate');
+    expect(find(computer)?.textContent).toContain('MacBook');
+    await switchTo('win-2');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0]?.[0]).toBe('automations.form.unsavedTitle');
+    const buttons = h.alert.mock.calls[0]![2] as Array<{ style: string; onPress?: () => void }>;
+    expect(buttons[0].style).toBe('cancel');
+    await act(async () => buttons[0].onPress?.());
+    expect(find(computer)?.textContent).toContain('Workstation');
+
+    await switchTo('mac-1');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(find('automations.formSheet')).toBeNull();
+
+    await press('automations.headerCreate');
+    await switchTo('win-2');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(2);
+    const discard = h.alert.mock.calls[1]![2][1];
+    expect(discard.style).toBe('destructive');
+    await act(async () => discard.onPress());
+    await flush();
+    expect(find('automations.formSheet')).toBeNull();
+    await press('automations.headerCreate');
+    expect(find(computer)?.textContent).toContain('MacBook');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(2);
+    expect(find('automations.formSheet')).toBeNull();
+    expect(h.invoke.mock.calls.some((call) => call[1] === 'maker:schedule:create')).toBe(false);
+  });
+
   it('confirms before discarding a typed automation form on Android back and closes only from the alert', async () => {
     h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [];

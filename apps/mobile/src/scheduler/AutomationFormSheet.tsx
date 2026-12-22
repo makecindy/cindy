@@ -297,6 +297,7 @@ export function AutomationFormSheet({
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
   const initialFormRef = useRef<AutomationFormSnapshot | null>(null);
+  const deviceBeforeSelectionRef = useRef<string | null>(null);
 
   const formSessionKey = visible
     ? mode === 'edit'
@@ -314,6 +315,7 @@ export function AutomationFormSheet({
     setSnap('full');
     const initial = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
     initialFormRef.current = initial;
+    deviceBeforeSelectionRef.current = null;
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
@@ -416,6 +418,7 @@ export function AutomationFormSheet({
   const handleSelectDevice = (nextDeviceId: string) => {
     setSelectedDeviceId(nextDeviceId);
     if (nextDeviceId !== selectedDeviceId) {
+      deviceBeforeSelectionRef.current ??= selectedDeviceId;
       setModelDisplay(null);
       setDraft((prev) => ({
         ...prev,
@@ -473,7 +476,9 @@ export function AutomationFormSheet({
 
   const requestClose = () => {
     if (saving) return false;
-    if (!isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
+    const originalDeviceId = deviceBeforeSelectionRef.current;
+    const deviceChanged = mode === 'create' && originalDeviceId !== null && selectedDeviceId !== originalDeviceId;
+    if (!deviceChanged && !isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
       onClose();
       return false;
     }
