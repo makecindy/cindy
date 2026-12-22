@@ -463,6 +463,97 @@ describe('local history during clear', () => {
       }
     });
 
+    describe('resumed Pi runs that reuse a task id', () => {
+      const run = (s: string, status: string, offset: number, data: Record<string, unknown> = {}) =>
+        report(s, 'pi-task', status, { provider: 'pi', parentToolUseId: 'pi-task', taskType: 'pi_subagent', createdAt: at(offset), ...data });
+      const row = (s: string) => makerChatStore.getSnapshot(s).taskUpdates?.get('pi-task');
+      const inSession = async (body: (s: string) => void) => {
+        const s = sid();
+        await openSession(s);
+        try { body(s); } finally { makerChatStore.purgeSession(s); }
+      };
+
+      it.each([
+        ['completed', 'running', 0], ['completed', 'running', 1], ['completed', 'running', 2],
+        ['completed', 'completed', 0], ['completed', 'completed', 1], ['completed', 'completed', 2],
+        ['running', 'running', 0], ['running', 'completed', 1], ['running', 'completed', 2],
+        ['failed', 'failed', 0], ['failed', 'failed', 1], ['failed', 'failed', 2],
+        ['stopped', 'completed', 0], ['stopped', 'completed', 2],
+      ])('keeps the new run after an old %s one when it is %s and %i of its reports beat the clear', (old, end, early) =>
+        inSession(s => {
+          run(s, 'running', -500);
+          run(s, old, -500, { summary: 'old result', usage: { totalTokens: 7 } });
+          const reports = [() => run(s, 'running', 300), () => run(s, end, 300)];
+          reports.slice(0, early).forEach(send => send());
+          clearAt(s, 0);
+          clearAt(s, 0);
+          reports.slice(early).forEach(send => send());
+          expect(state(s).rows).toEqual([`pi-task:${end}`]);
+          run(s, end, 300);
+          expect(state(s).rows).toEqual([`pi-task:${end}`]);
+          expect(row(s)).toMatchObject({ createdAt: at(300) });
+          expect(row(s)?.summary).toBeUndefined();
+          expect(row(s)?.usage).toBeUndefined();
+          clearAt(s, 400);
+          expect(state(s).rows).toEqual(end === 'running' ? ['pi-task:running'] : []);
+        }));
+
+      it.each(['before', 'after'])('ignores late reports of the previous run %s the clear', when => inSession(s => {
+        run(s, 'completed', -500, { summary: 'old result' });
+        run(s, 'running', 300);
+        if (when === 'after') clearAt(s, 0);
+        run(s, 'completed', -500, { summary: 'old result' });
+        run(s, 'running', -500);
+        if (when === 'before') clearAt(s, 0);
+        expect(state(s).rows).toEqual(['pi-task:running']);
+        expect(row(s)?.summary).toBeUndefined();
+        run(s, 'completed', 300, { summary: 'new result' });
+        run(s, 'failed', -500, { summary: 'old result' });
+        expect(row(s)).toMatchObject({ status: 'completed', summary: 'new result', createdAt: at(300) });
+      }));
+
+      it.each(['before', 'after'])('removes repeated reports of a finished run arriving %s the clear', when => inSession(s => {
+        run(s, 'completed', -500);
+        if (when === 'after') clearAt(s, 0);
+        run(s, 'completed', -500, { updatedAt: at(300) });
+        if (when === 'before') clearAt(s, 0);
+        expect(state(s)).toEqual(quiet);
+      }));
+
+      it.each(['before', 'after'])('uses the reported start over a restored activity time %s the clear', when => inSession(s => {
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(at(200)) });
+        try {
+          const restore = () => makerChatStore.seedBackgroundTaskSnapshots(s, [
+            { taskId: 'pi-task', taskType: 'pi_subagent', toolUseId: 'pi-task', title: 'pi-task', provider: 'pi' },
+          ]);
+          if (when === 'before') restore();
+          clearAt(s, 0);
+          if (when === 'after') restore();
+          expect(state(s).rows).toEqual(['pi-task:running']);
+          run(s, 'running', -500);
+          expect(state(s).rows).toEqual(['pi-task:running']);
+          run(s, 'completed', -500);
+          expect(state(s).rows).toEqual([]);
+          run(s, 'completed', 100);
+          expect(state(s).rows).toEqual(['pi-task:completed']);
+        } finally {
+          vi.useRealTimers();
+        }
+      }));
+
+      it.each<[string, Record<string, unknown>]>([
+        ['a repeated receipt without a start time', { createdAt: undefined, updatedAt: at(300) }],
+        ['a diagnostic', { taskType: 'pi_subagent_diagnostic' }],
+        ['another engine', { provider: 'codex', taskType: undefined }],
+      ])('does not treat %s as a new run', (_name, data) => inSession(s => {
+        run(s, 'completed', -500, data.provider ? data : {});
+        run(s, 'completed', 300, data);
+        expect(row(s)?.createdAt).toBe(at(-500));
+        clearAt(s, 0);
+        expect(state(s)).toEqual(quiet);
+      }));
+    });
+
     it.each(['another', 'this'])('shows only live or new Pi runs when old ones are reported after %s window cleared', async window => {
       const s = sid();
       await openSession(s);

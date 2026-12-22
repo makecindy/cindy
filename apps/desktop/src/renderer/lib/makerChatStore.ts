@@ -665,6 +665,7 @@ export interface AgentTaskUpdate {
   receiverThreadIds?: string[];
   workflowProgress?: WorkflowProgressEntry[];
   createdAt?: string;
+  runStartedAt?: string;
   updatedAt?: string;
 }
 
@@ -5873,8 +5874,11 @@ function normalizeAgentTaskUpdate(
   const workflowProgress = normalizeWorkflowProgressEntries(raw.workflowProgress);
   const lastToolSummary = normalizeSubagentLastToolSummary(raw.lastToolSummary);
   const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
+  const reportsRunStart = provider === 'pi' && raw.taskType === 'pi_subagent' &&
+    typeof raw.createdAt === 'string' && Number.isFinite(Date.parse(raw.createdAt));
   return {
     provider,
+    ...(reportsRunStart ? { runStartedAt: raw.createdAt as string } : {}),
     ...(provider === 'acp' ? { reportedActivity: reportedSubagentActivity(raw.reportedActivity) } : {}),
     taskId: taskId ?? parentToolUseId!,
     ...(parentToolUseId ? { parentToolUseId } : {}),
@@ -6487,6 +6491,8 @@ export function handleStreamEvent(
       const existing = [...keys]
         .map((key) => nextMap.get(key))
         .find((value): value is AgentTaskUpdate => Boolean(value));
+      const runStartDelta = Date.parse(update.runStartedAt ?? '') - Date.parse(existing?.runStartedAt ?? '');
+      if (runStartDelta < 0) return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
       const clear = currentLocalHistoryClear(event.sessionId);
       const clearBoundary = appliedClearBoundary(event.sessionId);
       if (!existing && update.status !== 'running' && (update.createdAt
@@ -6501,9 +6507,10 @@ export function handleStreamEvent(
       };
       let merged: AgentTaskUpdate | undefined;
       for (const key of keys) {
-        merged = mergeAgentTaskUpdate(nextMap.get(key), merged ?? timedUpdate);
+        merged = mergeAgentTaskUpdate(runStartDelta > 0 ? undefined : nextMap.get(key), merged ?? timedUpdate);
       }
       if (!merged) merged = timedUpdate;
+      if (update.runStartedAt) merged = { ...merged, createdAt: update.runStartedAt };
       if (clearBoundary !== undefined && Date.parse(merged.createdAt ?? '') <= clearBoundary &&
           Date.parse(update.createdAt ?? '') > clearBoundary)
         merged = { ...merged, createdAt: update.createdAt };
