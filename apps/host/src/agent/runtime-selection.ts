@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
@@ -162,7 +163,7 @@ import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../de
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
@@ -198,6 +199,7 @@ export interface HostRuntimeSelectionDeps {
   getMaker(): Maker;
   getMakerIfReady(): Maker | null;
   publish(event: Record<string, unknown>): void;
+  readOwnerStamp?(): HostIpcOwnerStamp | undefined;
   cancelWorktreeProvisioning?(sessionId: string): void;
   createDbMessage(
     sessionId: string,
@@ -411,7 +413,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!applyPiPendingSelection) throw new Error('Pi model selection is not ready');
       return applyPiPendingSelection(sessionId, target, resolved, isCurrent);
     },
-    broadcastToAllWindows: (channel, payload) => deps.publish({ type: 'plugin_push', channel, payload }),
+    broadcastToAllWindows: (channel, payload) => {
+      const ownerStamp = deps.readOwnerStamp ? deps.readOwnerStamp() : getActiveDataOwnerPushStamp();
+      deps.publish({
+        type: 'plugin_push',
+        channel,
+        payload,
+        ...(ownerStamp !== undefined ? { ownerStamp } : {}),
+      });
+    },
     inputCoordinator: {
       wakeSession(id, reason) {
         coordinatorWake.wakeSession(id, reason);
