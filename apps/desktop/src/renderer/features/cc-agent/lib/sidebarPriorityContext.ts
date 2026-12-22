@@ -39,9 +39,9 @@ function remoteRowRunning(session: Session, phase: RemoteSessionActivityPhase | 
   return Boolean(deviceId && remoteLeadHasRunningWorker(session.id, deviceId));
 }
 
-export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
-  const failedRuns = useRemoteFailedScheduleRows();
-  const pendingQuestions = useRemoteOrcaQuestionLeadRows();
+export function useRemoteSidebarWaitingRows(enabled = true): ReadonlySet<string> {
+  const failedRuns = useRemoteFailedScheduleRows(enabled);
+  const pendingQuestions = useRemoteOrcaQuestionLeadRows(enabled);
   return useMemo(() => new Set([...failedRuns, ...pendingQuestions]), [failedRuns, pendingQuestions]);
 }
 

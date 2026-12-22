@@ -39,7 +39,7 @@ import {
   scheduleClearSilencedRun,
 } from '@/lib/silencedSessionDoneStore';
 import { sessionRowKey } from '../sessionRowKey';
-import { getInboxWorkingRow } from '../inboxWorkingRegistry';
+import { clearInboxWorkingRows, getInboxWorkingRow, publishInboxWorkingRows } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox, useTaskInboxSettlement } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
@@ -1320,3 +1320,65 @@ it('keeps a filtered-out remote Lead working while a Worker only waits for permi
   }));
   expect(header.result.current).toBe(true);
 });
+
+function failedScheduleIndex(leadId: string): ReadonlyMap<string, AutomationScheduleSessionInfo> {
+  return new Map([[leadId, {
+    scheduleId: 'job', scheduleName: 'Job', hasUnreadRun: true, unreadRunIds: ['failed-run'],
+    unreadFailedRunIds: ['failed-run'], hasUnreadFailedRun: true,
+  }]]);
+}
+
+it('moves only the owning filtered-out remote Lead out of working until its failed automation and Worker question clear', () => {
+  const lead = { id: 'failed-lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+  const worker = (id: string) => ({
+    id, title: id, status: 'active', orcaRole: 'worker', orcaLeadSessionId: lead.id,
+  }) as Session;
+  const devices = ['studio', 'other'];
+  for (const device of devices) {
+    remoteProjectsStore.setDeviceSessions(device, device, [lead, worker('worker-a'), worker('worker-b')]);
+    applyRemoteSessionActivity(device, { sessionId: 'worker-a', phase: 'running', attention: false });
+  }
+  const headers = devices.map((deviceLinkDeviceId) => {
+    const session = { ...lead, deviceLinkDeviceId, deviceLinkConnectionStatus: 'connected' } as Session;
+    expect(getInboxWorkingRow(sessionRowKey(session))).toBeNull();
+    return renderHook(() => useInboxWorkingTask(session, true, false));
+  });
+  const working = () => headers.map((header) => header.result.current);
+  const ask = (pending: boolean) => act(() => {
+    remoteProjectsStore.applyPatch('studio', 'worker-b', { orcaHasPendingQuestion: pending });
+  });
+  expect(working()).toEqual([true, true]);
+  act(() => publishScheduleIndex('studio', failedScheduleIndex(lead.id)));
+  expect(working()).toEqual([false, true]);
+  ask(true);
+  expect(working()).toEqual([false, true]);
+  act(() => remoteProjectsStore.markScheduleRunsReadOptimistically('studio', ['failed-run']));
+  expect(working()).toEqual([false, true]);
+  ask(false);
+  expect(working()).toEqual([true, true]);
+});
+
+it.each(['outside inbox mode', 'with a registry row', 'for a local task'] as const)(
+  'does not follow remote automation failures %s',
+  (scenario) => {
+    const lead = { id: 'idle-lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+    const remoteLead = { ...lead, deviceLinkDeviceId: 'studio', deviceLinkConnectionStatus: 'connected' } as Session;
+    const session = scenario === 'for a local task' ? lead : remoteLead;
+    const owner = {};
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [lead]);
+    if (scenario === 'with a registry row') publishInboxWorkingRows(owner, new Map([[sessionRowKey(session), true]]));
+    try {
+      let renders = 0;
+      const header = renderHook(() => {
+        renders += 1;
+        return useInboxWorkingTask(session, scenario !== 'outside inbox mode', scenario === 'for a local task');
+      });
+      const before = { renders, working: header.result.current };
+      act(() => publishScheduleIndex('studio', failedScheduleIndex(lead.id)));
+      expect({ renders, working: header.result.current }).toEqual(before);
+      expect(before.working).toBe(scenario !== 'outside inbox mode');
+    } finally {
+      act(() => clearInboxWorkingRows(owner));
+    }
+  },
+);
