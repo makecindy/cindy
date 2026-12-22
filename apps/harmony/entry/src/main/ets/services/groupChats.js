@@ -90,6 +90,16 @@ export function topicReplies(messages, names) {
   return new Map([...latest].map(([root, list]) => [root, list.map(({ seq, ...reply }) => reply)]));
 }
 
+export function compareTopicRoots(group, messages) {
+  for (const message of messages) {
+    if (!message?.id || message.threadRootId) continue;
+    const { id, replyCount = 0, revision } = message, previous = group.topicRoots.get(id);
+    if (previous && (previous.replyCount !== replyCount ||
+      (previous.revision !== undefined && revision !== undefined && previous.revision !== revision))) group.topicReplies.delete(id);
+    group.topicRoots.set(id, { replyCount, revision });
+  }
+}
+
 export function unreadSequences(snapshot, self) {
   if (!Array.isArray(snapshot.reads)) return;
   const reads = new Map(snapshot.reads.map(read => [read.thread_key, read]));
@@ -223,6 +233,8 @@ export class ServerGroups {
               description: snapshot.room.description, writable: !snapshot.room.archived && !snapshot.room.dissolved_at, attachments: true, members: roster };
             row.memberNames = new Map(roster.map(member => [member.id, member.title]));
             row.topicReplies = snapshot.room.chat_mode === 'topic' ? topicReplies(snapshot.messages, row.memberNames) : undefined;
+            row.topicRoots = new Map();
+            if (row.topicReplies) compareTopicRoots(row, snapshot.messages.filter(m => m?.replyCount !== undefined));
             row.searchText = roster.map(member => member.title).join('\n');
             row.faces = roster.slice(0, 5);
             row.head = previewReady ? room.head : undefined;

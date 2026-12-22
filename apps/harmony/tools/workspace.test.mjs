@@ -2904,6 +2904,65 @@ test('topic group main list shows the latest two snapshot replies per topic with
   assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined], [rootD.id, 0, undefined]]);
 });
 
+test('topic reply previews drop only the topics changed elsewhere and recover from existing reads', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(60), bot = roomUuid(61);
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const reply = (n, root) => ({ ...roomMessage(n, bot, n, [{ type: 'text', text: 'r' + n }]), threadRootId: roomUuid(root) });
+  const neighbor = [2, ['r6', 'r7']];
+  for (const [tag, dropped, added, revision, expected] of [
+    ['deleted', 5, 0, 1, [2, ['r3', 'r4']]],
+    ['added', 0, 8, 1, [4, ['r5', 'r8']]],
+    ['swapped', 5, 8, 2, [3, ['r4', 'r8']]],
+    ['unchanged', 0, 0, 1, [3, ['r4', 'r5']]],
+    ['unversioned', 0, 0, undefined, [3, ['r4', 'r5']]],
+  ]) for (const recovery of ['snapshot', 'thread']) {
+    const room = { id: roomUuid(62), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+    const base = '/conversations/' + room.id, reads = [];
+    let replies = [reply(3, 1), reply(4, 1), reply(5, 1), reply(6, 2), reply(7, 2)], rootRevision = 1;
+    const roots = () => [2, 1].map(n => ({ ...roomMessage(n, bot, n), revision: n === 1 ? rootRevision : 1,
+      replyCount: replies.filter(r => r.threadRootId === roomUuid(n)).length }));
+    const app = await roomFixture('topic-resume-' + tag + '-' + recovery, async url => {
+      const path = url.split('/v1')[1];
+      reads.push(path);
+      if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+      if (path === '/actors') return [];
+      if (path === '/conversations?limit=100') return [room];
+      if (path === base + '/snapshot') return { room: { ...room, chat_mode: 'topic' }, members, messages: [...roots(), ...replies] };
+      if (path === base + '/messages?limit=100') return roots();
+      if (path === base + '/messages?limit=100&threadRootId=' + roomUuid(1)) return replies.filter(r => r.threadRootId === roomUuid(1)).reverse();
+      if (path.endsWith('/executions')) return [];
+      assert.fail('Unexpected path ' + path);
+    });
+    const settled = async () => { await new Promise(setImmediate); await until(() => !app.state.cloudLoading); };
+    const shown = () => app.state.cloudMessages.map(row => [row.replyCount, row.topicReplies.map(r => r.text)]);
+    await app.refreshCompanions();
+    await app.openCompanion(JSON.stringify(['group', '', room.id]));
+    assert.deepEqual(shown(), [[3, ['r4', 'r5']], neighbor], tag);
+    replies = replies.filter(r => r.id !== roomUuid(dropped));
+    if (added) replies.push(reply(added, 1));
+    rootRevision = revision;
+    reads.length = 0;
+    app.background();
+    app.foreground();
+    await settled();
+    const changed = dropped || added;
+    assert.deepEqual(shown(), [changed ? [expected[0], []] : expected, neighbor], tag);
+    assert.deepEqual(reads.toSorted(), [base + '/executions', base + '/messages?limit=100'], tag);
+    if (recovery === 'snapshot') {
+      if (changed) room.head = '8';
+      await app.refreshCompanions();
+    } else {
+      await app.openRoomThread(roomUuid(1));
+      assert.ok(app.closeRoomThread());
+      await settled();
+    }
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+    await app.cloudHistory(false);
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+  }
+});
+
 test('topic reply previews skip quote cards and keep the new reply body', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

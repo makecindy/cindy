@@ -7,7 +7,7 @@ import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
 import { RoomActions } from './roomActions';
-import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, lostRoom } from './groupChats';
+import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, compareTopicRoots, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const descriptor = locale => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-link', 'status'], locale });
@@ -73,7 +73,7 @@ export class Companions {
   rows() {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
-    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, topicReplies, ...row } of this.groups.rows.values()) {
+    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, topicReplies, topicRoots, ...row } of this.groups.rows.values()) {
       if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
     }
     const listedGroups = new Set(this.groups.known);
@@ -526,12 +526,14 @@ export class Companions {
         if (row) room.messages.set(row.id, row);
         else room.messages.delete(message.id);
       }
-      if (room.thread && !older) {
-        const group = this.groups.rows.get(room.id);
-        if (group?.topicReplies) {
+      const group = room.group ? this.groups.rows.get(room.id) : undefined;
+      if (group?.topicReplies) {
+        if (!room.thread) compareTopicRoots(group, page);
+        else if (!older) {
           const latest = topicReplies(page, group.memberNames).get(room.thread);
           if (latest) group.topicReplies.set(room.thread, latest);
           else group.topicReplies.delete(room.thread);
+          group.topicRoots.delete(room.thread);
         }
       }
       if (older) room.loadedOlder = true;
