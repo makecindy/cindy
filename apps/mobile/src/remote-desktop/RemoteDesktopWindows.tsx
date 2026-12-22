@@ -6,6 +6,7 @@ import type {
   RemoteDesktopWindow,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
+import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { lineHeight, radius, spacing, typeScale, useTheme } from "@/theme";
 import { RemoteDesktopPanel } from "./RemoteDesktopChrome";
 
@@ -113,13 +114,13 @@ export function RemoteDesktopWindows({
               onPress={() => {
                 void activate(window.id);
               }}
-              style={{
+              style={({ pressed }) => [{
                 minHeight: 56,
                 padding: spacing.md,
                 borderRadius: radius.control,
                 backgroundColor: colors.surfaceElevated,
                 gap: spacing.xs,
-              }}
+              }, pressed && mobileInteractionStyles.pressed]}
             >
               <Text
                 numberOfLines={2}

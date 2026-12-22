@@ -16,6 +16,7 @@ import { openBrowserAsync } from 'expo-web-browser';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { extractRemoteFileExt, isHtmlFilePreviewCandidate, remoteFilePreviewKind } from '@cindy/maker-shared/file-preview';
 import { Text } from '@/components/AppText';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import * as Sharing from "expo-sharing";
 import { File } from "expo-file-system";
 import type { ResolveRemoteMediaFn } from "./remoteMedia";
@@ -238,13 +239,13 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
             <View style={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
               <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{state.status === 'failed' && state.reason ? t(state.reason) : message}</Text>
               {state.status === 'failed' || state.status === 'too-large' ? (
-                <Pressable accessibilityRole="button" onPress={() => { void load(true); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
+                <Pressable accessibilityRole="button" onPress={() => { void load(true); }} style={({ pressed }) => [styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }, pressed && mobileInteractionStyles.pressed]} testID="groupChat.server.attachmentPreviewRetry">
                   <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t(state.status === 'failed' && state.reason ? attachmentRetryKey(state.reason) : 'groupChat.server.attachmentPreviewRetry')}</Text>
                 </Pressable>
               ) : null}
               {!resolveDeviceMedia &&
               kind !== 'html' && (state.status === 'too-large' || state.status === 'binary') ? (
-                <Pressable accessibilityRole="button" onPress={() => { void openOutside(); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewOpenOutside">
+                <Pressable accessibilityRole="button" onPress={() => { void openOutside(); }} style={({ pressed }) => [styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }, pressed && mobileInteractionStyles.pressed]} testID="groupChat.server.attachmentPreviewOpenOutside">
                   <ExternalLink color={colors.textPrimary} size={iconSize.md} />
                   <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t('groupChat.server.attachmentPreviewOpenOutside')}</Text>
                 </Pressable>

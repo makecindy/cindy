@@ -3,6 +3,7 @@ import { useGuardedPush } from "@/utils/useGuardedPush";
 import { useTranslation } from "react-i18next";
 import type { BotDelegationListResult } from "@cindy/maker-shared/botDelegation";
 import { Text } from "@/components/AppText";
+import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { MainWindowActionButton } from "@/components/MobilePrimitives";
 import { useRemoteCompanionQuery } from "./useRemoteCompanionQuery";
 import { companionArtifactRows } from "./companionProfileData";
@@ -51,7 +52,7 @@ export function CompanionProfileArtifacts({
               key={`${file}:${i}`}
               accessibilityRole="button"
               disabled={!online || !row.childSessionId}
-              style={{ minHeight: 48, justifyContent: "center" }}
+              style={({ pressed }) => [{ minHeight: 48, justifyContent: "center" }, pressed && mobileInteractionStyles.pressed]}
               onPress={() => {
                 if (row.childSessionId)
                   push({
