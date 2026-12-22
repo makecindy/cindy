@@ -840,6 +840,67 @@ describe('pi translator', () => {
     });
   });
 
+  it.each([
+    ['missing input/cache usage', undefined],
+    ['zero input/cache usage', { input: 0, cacheRead: 0, cacheWrite: 0 }],
+  ] as const)('does not reuse prior Responses context usage when the final request has %s', (_label, contextUsage) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 100_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 100_000, cacheRead: 0, cacheWrite: 0, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { ...contextUsage, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      isTerminal: true,
+      outputLimit: { outputTokens: 16, reasoningTokens: 16 },
+    });
+  });
+
+  it('uses only the final OpenAI Responses request context usage for overflow classification', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 100_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 100_000, cacheRead: 0, cacheWrite: 0, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 99_999, cacheRead: 0, cacheWrite: 0, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      isTerminal: true,
+      outputLimit: { outputTokens: 16, reasoningTokens: 16 },
+    });
+  });
+
   it.each(['DeepSeek-V4-Flash-0731', 'claude-sonnet-4-6'])('preserves length-limited text and usage for %s', (model) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

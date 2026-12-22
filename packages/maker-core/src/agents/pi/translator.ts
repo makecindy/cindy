@@ -127,6 +127,9 @@ export interface PiTranslateContext {
   logger: Logger;
   currentModel?: string;
   currentApi?: string;
+  activeMessageApi?: string;
+  finalAssistantRequestApi?: string;
+  finalAssistantRequestContextTokens?: number;
   getPriceVariant?: () => 'standard' | 'priority';
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
   contextWindow: number;
@@ -847,13 +850,15 @@ function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string;
 }
 
 function isPiResponsesContextOverflowOutputLimit(ctx: PiTranslateContext): boolean {
-  if (!ctx.currentApi || !OPENAI_RESPONSES_APIS.has(ctx.currentApi)) return false;
+  const api = ctx.finalAssistantRequestApi;
+  if (!api || !OPENAI_RESPONSES_APIS.has(api)) return false;
   const contextWindow = ctx.workingContextWindow && ctx.workingContextWindow > 0
     ? Math.min(ctx.workingContextWindow, ctx.contextWindow)
     : ctx.contextWindow;
   const outputTokens = ctx.finalAssistantUsage?.outputTokens;
   return contextWindow > 0
-    && ctx.contextTokens >= contextWindow
+    && ctx.finalAssistantRequestContextTokens !== undefined
+    && ctx.finalAssistantRequestContextTokens >= contextWindow
     && outputTokens !== undefined
     && outputTokens <= PI_RESPONSES_MIN_OUTPUT_TOKENS
     && ctx.finalAssistantUsage !== undefined
@@ -966,6 +971,9 @@ function translatePiEventInternal(
     case 'agent_start': {
       ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
+      ctx.activeMessageApi = undefined;
+      ctx.finalAssistantRequestApi = undefined;
+      ctx.finalAssistantRequestContextTokens = undefined;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
         ctx.pendingAssistantError = null;
@@ -1039,6 +1047,9 @@ function translatePiEventInternal(
       ctx.thinkingBlocks.clear();
       ctx.streamStopTokenByIndex.clear();
       const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string } | undefined;
+      ctx.activeMessageApi = typeof message?.api === 'string' && message.api.trim().length > 0
+        ? message.api.trim()
+        : undefined;
       if (
         (typeof message?.model === 'string' && message.model.trim().length > 0) ||
         (typeof message?.api === 'string' && message.api.trim().length > 0)
@@ -1074,9 +1085,17 @@ function translatePiEventInternal(
     case 'message_end': {
       const message = event.message as PiAssistantMessage | undefined;
       if (!message || message.role !== 'assistant') return;
-      if (typeof message.api === 'string' && message.api.trim().length > 0) {
-        ctx.currentApi = message.api.trim();
+      const requestApi = typeof message.api === 'string' && message.api.trim().length > 0
+        ? message.api.trim()
+        : ctx.activeMessageApi;
+      if (requestApi) {
+        ctx.currentApi = requestApi;
       }
+      ctx.finalAssistantRequestApi = requestApi;
+      ctx.finalAssistantRequestContextTokens = requestApi && OPENAI_RESPONSES_APIS.has(requestApi)
+        ? (message.usage?.input ?? 0) + (message.usage?.cacheRead ?? 0) + (message.usage?.cacheWrite ?? 0)
+        : undefined;
+      ctx.activeMessageApi = undefined;
       if (message.cindyCacheRecoveryHandled === true) ctx.cacheRecoveryHandled = true;
       const pendingPriceVariant = ctx.pendingPriceVariants.shift();
       const reportedPriceVariant = priceVariantFromServiceTier(message.usage?.service_tier);
