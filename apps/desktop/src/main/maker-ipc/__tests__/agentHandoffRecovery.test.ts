@@ -79,6 +79,26 @@ describe('context overflow recovery', () => {
     expect(replay(result.handoff)).toMatch(/test_limits[\s\S]*Updated cart\.ts[\s\S]*id=second; failed[\s\S]*Negative inventory rejected/);
   });
 
+  it.each([
+    'pnpm --filter desktop typecheck',
+    'pnpm --filter=@cindy/maker-core exec vitest run cart.test.ts',
+    'node --import tsx --test cart.test.ts',
+    'node --require=./setup.cjs --test cart.test.cjs',
+  ])('retains the newer failing check with runner options: %s', command => {
+    const latest = tool('latest', 'Bash', { command }, { isError: true, exitCode: 1, fullText: 'Quantity mismatch' });
+    const history = replay(recover([...edit, ...verify, ...latest]).handoff);
+    expect(history).toContain(command);
+    expect(history).toContain('Quantity mismatch');
+  });
+
+  it('does not treat a script argument or an option value as a test runner', () => {
+    const script = tool('other', 'Bash', { command: 'node app.js --test' }, 'printed usage');
+    const filters = tool('filters', 'Bash', { command: 'pnpm --filter test build' }, 'built');
+    const history = replay(recover([...edit, ...verify, ...script, ...filters]).handoff);
+    expect(history).toContain('pnpm test cart');
+    expect(history).toContain('3 passed');
+  });
+
   it('does not promote evidence with ambiguous IDs, missing results or an intervening user correction', () => {
     const correction = { role: 'user', content: 'Forget the cart. Work on delivery instead.', createdAt: 0 };
     const other = tool('check', 'Bash', { command: 'echo other' }, 'other');

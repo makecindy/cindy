@@ -1235,6 +1235,34 @@ function isOverflowRecovery(opts: BuildHandoffOptions): boolean {
     !opts.companion && opts.includeToolResults !== false;
 }
 
+function isRecoveryCheck(command: string): boolean {
+  const args = command.trim().split(/\s+/, 32);
+  const runner = args[0];
+  const node = runner === 'node';
+  const manager = runner === 'pnpm' || runner === 'npm' || runner === 'yarn' || runner === 'bun';
+  let i = 1;
+  if (node || manager) {
+    const option = node ? /^(?:--import|--require|--loader|-r)$/ : /^(?:--filter|-F|--workspace|-w|--dir|-C|--prefix)$/;
+    while (i < args.length) {
+      const arg = args[i]!;
+      const name = arg.split('=', 1)[0]!;
+      if (!option.test(name)) break;
+      i += arg === name ? 2 : 1;
+    }
+    if (node) return args[i] === '--test';
+    if (args[i] === 'run') return args[i + 1] === 'test' || args[i + 1] === 'typecheck';
+    if (args[i] === 'test' || args[i] === 'typecheck') return true;
+    if (runner !== 'pnpm' || args[i] !== 'exec') return false;
+    i++;
+  } else {
+    if (runner === 'cargo' || runner === 'go') return args[1] === 'test';
+    if (runner === 'python' || runner === 'python3') return args[1] === '-m' && (args[2] === 'pytest' || args[2] === 'unittest');
+    if (runner === 'pytest' || runner === 'unittest') return true;
+    if (runner !== 'npx') i = 0;
+  }
+  return args[i] === 'vitest' || args[i] === 'jest' || (args[i] === 'tsc' && args[i + 1] === '--noEmit');
+}
+
 function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
   const content = asRecord(parseJsonObjectString(value));
   const input = asRecord(content?.input);
@@ -1243,10 +1271,7 @@ function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
   if (tool === 'update_plan' && Array.isArray(input.plan)) return 'plan';
   if (FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return 'edit';
   if (!COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
-  const command = commandTextOf(input);
-  if (/^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|typecheck)|(?:python3? -m )?(?:pytest|unittest)|(?:cargo|go) test|node --test|(?:npx |pnpm exec )?(?:vitest|jest|tsc --noEmit))(?:\s|$)/.test(command)) {
-    return 'check';
-  }
+  if (isRecoveryCheck(commandTextOf(input))) return 'check';
 }
 
 function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {
