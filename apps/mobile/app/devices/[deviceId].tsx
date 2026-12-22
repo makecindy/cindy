@@ -47,7 +47,6 @@ import { useDeviceSessionListVersionSync } from '@/session/useDeviceSessionListV
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { resolveMobileProjectRouteTitle } from '@/session/projectAliasPresentation';
 import {
-  automationGroupKey,
   buildRemoteSessionSections,
   deviceSessionEmptyState,
   type RemoteAutomationSessionGroup,
@@ -66,7 +65,8 @@ import {
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import { selectVisibleDeviceSessions, sessionMatchesProjectDir } from '@/session/mobileHome';
-import { HomeListViewportContext, HomeSessionRow } from '@/session/HomeSurface';
+import { automationScopeItems, useHomeViewAllFilter } from '@/session/homeSearchScope';
+import { HomeListViewportContext, HomeSessionRow, useHomeFilterClock } from '@/session/HomeSurface';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { createDisclosureListCell, ListDisclosureScope, useListDisclosureTransition } from '@/session/listDisclosureTransition';
 import { RenameSessionModal } from '@/session/RenameSessionModal';
@@ -167,6 +167,9 @@ function DeviceDetailScreenContent() {
     automationWorkingDir?: string;
     automationSessionIds?: string;
     statusFilter?: string;
+    viewAllStatus?: string;
+    viewAllAgent?: string;
+    viewAllActivity?: string;
     search?: string;
   }>();
   const deviceId = readRouteString(params.deviceId) ?? '';
@@ -188,14 +191,20 @@ function DeviceDetailScreenContent() {
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
-  const allSessions = useRemoteSessions();
+  const sourceSessions = useRemoteSessions();
+  const viewAllTick = useHomeFilterClock(
+    !!params.viewAllActivity && params.viewAllActivity !== 'all' && screenFocused && appStateActive,
+  );
+  const viewAllFilter = useHomeViewAllFilter(params, viewAllTick);
+  const allSessions = useMemo(() => viewAllFilter ? sourceSessions.filter(viewAllFilter) : sourceSessions,
+    [sourceSessions, viewAllFilter]);
   const projectAliases = useRemoteProjectAliases();
   const homeStatusVersion = useRemoteHomeStatusVersion();
   const isOrcaLeadVisible = useCallback((row: RemoteSession) =>
     (row.canonicalDeviceId ?? row.deviceLinkDeviceId) === deviceId
     && (!projectWorkingDir || sessionMatchesProjectDir(row, projectWorkingDir)), [deviceId, projectWorkingDir]);
   const { pendingInteractionIndex, visibleWorkerIds, workerTargets } =
-    useOrcaQuestionRows(allSessions, homeStatusVersion, isOrcaLeadVisible);
+    useOrcaQuestionRows(sourceSessions, homeStatusVersion, isOrcaLeadVisible, viewAllFilter);
   const sessions = useMemo(
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
@@ -586,20 +595,9 @@ function DeviceDetailScreenContent() {
   );
 
   if (automationScopeKey) {
-    const scopeIdSet = new Set(automationScopeSessionIds);
-    const allItems = sections.flatMap((section) => section.data);
-    const scopeKeys = new Set<string>([automationScopeKey]);
-    for (const item of allItems) {
-      if (!scopeIdSet.has(item.session.id)) continue;
-      const key = automationGroupKey(item);
-      if (key) scopeKeys.add(key);
-    }
-    const runItems = allItems.filter((item) => {
-      if (scopeIdSet.has(item.session.id)) return true;
-      const key = automationGroupKey(item);
-      if (!key || !scopeKeys.has(key)) return false;
-      return !automationScopeDir || sessionMatchesProjectDir(item.session, automationScopeDir);
-    });
+    const runItems = automationScopeItems(
+      sections.flatMap((section) => section.data), automationScopeSessionIds, automationScopeKey, automationScopeDir,
+    );
     return (
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader

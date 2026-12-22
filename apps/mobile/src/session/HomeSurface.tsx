@@ -283,13 +283,11 @@ import {
   useRemoteScheduleMirrorInvalidations,
 } from '@/scheduler/remoteScheduleEvents';
 import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilterSheet';
+import { homeSearchScope, homeViewAllParams, useFilteredHomeQuestions } from '@/session/homeSearchScope';
 import {
-  cachedHomeSearchOrigins,
-  homeSearchDeviceIdentity,
   homeSearchProjectsReady,
   conversationSearchAllowsLocalWrites,
   conversationSearchOriginsFromDeviceModels,
-  createHomeSearchSessionFilter,
   listConversationSearchProjects,
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
@@ -484,7 +482,6 @@ const HOME_SEARCH_PULL_DISTANCE = 48;
 const LIST_LIMIT = 200;
 const HOME_DEVICE_HYDRATE_CONCURRENCY = 2;
 const EMPTY_DEVICES: DeviceView[] = [];
-const EMPTY_SESSIONS: readonly RemoteSession[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 export const PROJECT_PREVIEW_LIMIT = 5;
 const PROJECT_CHILD_WINDOW_THRESHOLD = 20;
@@ -641,7 +638,7 @@ export const HomeListViewportContext = createContext<{
 } | null>(null);
 
 const HOME_FILTER_CLOCK_MS = 5 * 60 * 1000;
-function useHomeFilterClock(enabled: boolean): number {
+export function useHomeFilterClock(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
@@ -2813,19 +2810,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     (a, b) => a.size === b.size && [...a].every((key) => b.has(key)),
   );
   orcaLeadFollowingKeysRef.current = orcaLeadFollowingKeys;
-  const displaySessions = useMemo(() => excludeOrcaWorkerSessions(sessions, displayQuestions.visibleWorkerIds),
-    [sessions, displayQuestions.visibleWorkerIds]);
-  const identity = useMemo(() => homeSearchDeviceIdentity(deviceModels, displaySessions), [deviceModels, displaySessions]);
-  const searchDeviceScope = useMemo(() => ({
-    selectedDeviceId, revokedDeviceIds: revokedDevices, identity,
-  }), [selectedDeviceId, revokedDevices, identity]);
-  const cachedSearchOrigins = useMemo(() => cachedHomeSearchOrigins(
-    excludeOrcaWorkerSessions(sessions), deviceModels, {
-      rosterState: deviceRosterState,
-      budgetExpired: directoryBudgetObservedExpired,
-      ...searchDeviceScope,
-    },
-  ), [sessions, deviceModels, deviceRosterState, directoryBudgetObservedExpired, searchDeviceScope]);
+  const searchScope = useMemo(() => homeSearchScope(
+    sessions, displayQuestions.visibleWorkerIds, deviceModels, selectedDeviceId, revokedDevices,
+    deviceRosterState, directoryBudgetObservedExpired,
+  ), [sessions, displayQuestions.visibleWorkerIds, deviceModels, selectedDeviceId, revokedDevices,
+    deviceRosterState, directoryBudgetObservedExpired]);
+  const { searchDeviceScope, cachedSearchOrigins } = searchScope;
   const homeSearchOrigins = useMemo(() => [...searchOrigins, ...cachedSearchOrigins], [searchOrigins, cachedSearchOrigins]);
   const searchProjects = useMemo(
     () => listConversationSearchProjects(
@@ -2863,25 +2853,22 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     filterWithoutQuery && indexedSearch.lastActivityFilter !== 'all' && screenFocused && active,
   );
   const sharedSearchOwners = ownedSharedTasks.length ? ownedSharedTasks : undefined;
-  const homeSearchSessionFilter = useMemo(() => filterWithoutQuery
-    ? createHomeSearchSessionFilter(homeSearchOrigins, {
+  const emptyQueryFilter = useMemo(() => filterWithoutQuery ? {
+    origins: homeSearchOrigins,
+    filters: {
       agentKind: indexedSearch.agentFilter,
       lastActivity: indexedSearch.lastActivityFilter,
       status: searchStatusFilter,
-    }, searchFilterTick || Date.now(), {
+    },
+    now: searchFilterTick || Date.now(),
+    sharing: {
       owned: sharedSearchOwners, projects: indexedSearch.physicalProjectSelection, projectOptions: searchProjects,
       deviceScope: searchDeviceScope,
-    })
-    : undefined,
-  [filterWithoutQuery, homeSearchOrigins, indexedSearch.agentFilter,
+    },
+  } : undefined, [filterWithoutQuery, homeSearchOrigins, indexedSearch.agentFilter,
     indexedSearch.lastActivityFilter, indexedSearch.physicalProjectSelection, sharedSearchOwners, searchProjects, searchDeviceScope, searchStatusFilter, searchFilterTick]);
-  const filteredQuestions = useOrcaQuestionRows(
-    homeSearchSessionFilter ? sessions : EMPTY_SESSIONS, homeStatusVersion, isOrcaLeadVisible, homeSearchSessionFilter,
-  );
-  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = homeSearchSessionFilter ? filteredQuestions : displayQuestions;
-  const homeSessions = useMemo(() => homeSearchSessionFilter
-    ? excludeOrcaWorkerSessions(sessions, visibleWorkerIds)
-    : displaySessions, [homeSearchSessionFilter, sessions, visibleWorkerIds, displaySessions]);
+  const { rows: { pendingInteractionIndex, workerTargets }, homeSessions, sessionFilter: homeSearchSessionFilter } =
+    useFilteredHomeQuestions(sessions, homeStatusVersion, isOrcaLeadVisible, displayQuestions, searchScope, emptyQueryFilter);
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const searchFilterA11y = t('devices.list.search.filterAria', {
     agent: t(`devices.list.search.filter.agent.${indexedSearch.agentFilter}`),
@@ -4337,6 +4324,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       current.includes(key) ? current.filter((item) => item !== key) : [...current, key]), { nested: true });
   }, [runDisclosure]);
 
+  const viewAllParams = useMemo(() => homeViewAllParams(
+    filterWithoutQuery, listStatus, indexedSearch.agentFilter, indexedSearch.lastActivityFilter,
+  ), [filterWithoutQuery, listStatus, indexedSearch.agentFilter, indexedSearch.lastActivityFilter]);
   const openAutomationGroup = useCallback((group: RemoteAutomationSessionGroup, options?: { allProjects?: boolean }) => {
     const session = group.items[0]?.session as RemoteSession | undefined;
     if (!session) return;
@@ -4351,13 +4341,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       params: {
         deviceId,
         name: deviceDisplayName(deviceId, session.deviceLinkDeviceName),
+        ...viewAllParams,
         automationGroupKey: group.baseKey,
         automationName: group.title,
         ...(workingDir ? { automationWorkingDir: workingDir } : {}),
         automationSessionIds: JSON.stringify(group.sessionIds),
       },
     });
-  }, [guardedPush, t]);
+  }, [guardedPush, t, viewAllParams]);
 
   const togglePinned = useCallback(() => {
     if (swipeRegistry.closeOpenRow()) return;
@@ -4373,12 +4364,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         deviceId: project.deviceId,
         name: project.deviceName,
         statusFilter: listStatus,
-        ...(search ? { search: '1' } : {}),
+        ...(search ? { search: '1' } : viewAllParams),
         workingDir: project.workingDir,
         projectName: project.title,
       },
     });
-  }, [guardedPush, listStatus, swipeRegistry]);
+  }, [guardedPush, listStatus, swipeRegistry, viewAllParams]);
 
   const renderHomeRow = useCallback(({ item, index, section }: {
     item: HomeRow;

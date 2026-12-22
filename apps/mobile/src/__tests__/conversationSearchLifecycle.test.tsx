@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observeDirectoryBudgetExpiry } from '@/device-link/devices';
-import { buildMobileHomePresentation, excludeOrcaWorkerSessions, mobileHomeSessionItems } from '@/session/mobileHome';
+import { buildMobileHomePresentation, excludeOrcaWorkerSessions, mobileHomeSessionItems, selectVisibleDeviceSessions } from '@/session/mobileHome';
+import { automationScopeItems, homeSearchScope, homeViewAllFilter, homeViewAllParams, useFilteredHomeQuestions, useHomeViewAllFilter } from '@/session/homeSearchScope';
+import { buildRemoteSessionSections } from '@/session/sessionList';
 import type { RemoteSession } from '@/session/types';
 import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { applyHomeContentFilters, createOrcaLeadHomeVisibilityPredicate } from '@/session/homeContentFilters';
-import { remoteSessionStore as store } from '@/session/remoteSessionStore';
+import { remoteSessionStore as store, useRemoteHomeStatusVersion } from '@/session/remoteSessionStore';
 import { HomeViewSession } from '@/session/homeViewSession';
 import { taskListSessionTarget } from '@/session/sessionDrawerNavigation';
 import { useConversationSearch } from '@/session/useConversationSearch';
@@ -124,6 +126,129 @@ async function start() {
     await vi.advanceTimersByTimeAsync(250);
   });
 }
+function scopedSession(id: string, age = 1): RemoteSession {
+  const updatedAt = new Date(Date.now() - age * 86_400_000).toISOString();
+  return {
+    id, title: 'Job', agentKind: 'codex', userId: 'u', model: 'x', permissionMode: 'default',
+    fastMode: false, effort: 'medium', workspaceKind: 'project', workingDir: '/repo',
+    status: 'active', userSendAt: null, createdAt: updatedAt, updatedAt,
+    deviceLinkDeviceId: 'pc', deviceLinkDeviceName: 'PC',
+  };
+}
+
+it('keeps a permission-only cached computer local to matching empty Home filters during a partial refresh', async () => {
+  const worker: RemoteSession = {
+    ...scopedSession('worker'), agentKind: 'cc',
+    orcaRemoteLead: { leadDeviceId: 'mac', leadDeviceName: 'Mac', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+  };
+  store.setDeviceSessions('pc', 'PC', [worker, { ...worker, id: 'idle' }]);
+  store.setDeviceSessions('hidden', 'Hidden', [{ ...worker, id: 'hidden', deviceLinkDeviceId: 'hidden', deviceLinkDeviceName: 'Hidden' }]);
+  store.setPendingInteractions(worker.id, [{ request: { kind: 'permission', requestId: 'permission' } }], { deviceId: 'pc' });
+  const sessions = store.getHomeSessions();
+  const devices = [{ deviceId: 'mac', name: 'Mac', canOpen: true, state: 'ready' }] as const;
+  const remote = conversationSearchOriginsFromDeviceModels(devices);
+  let shown: string[] = [];
+  let cached: ConversationSearchDeviceOrigin[] = [];
+  function Home({ expired = false, revoked = '', selected = null }: { expired?: boolean; revoked?: string; selected?: string | null }) {
+    const rows = useOrcaQuestionRows(sessions, 1, () => true);
+    const scope = homeSearchScope(sessions, rows.visibleWorkerIds, devices, selected, new Set([revoked]), 'partial', expired);
+    cached = scope.cachedSearchOrigins;
+    search = useConversationSearch({ enabled: true, origins: remote, projects: [] });
+    const filter = !search.query.trim() && search.activeFilterCount
+      ? createHomeSearchSessionFilter([...remote, ...cached], { agentKind: search.agentFilter }, Date.now(), {
+        projects: 'all', deviceScope: scope.searchDeviceScope,
+      }) : undefined;
+    const home = buildMobileHomePresentation({
+      sessions: scope.displaySessions, sessionFilter: filter, pendingInteractionIndex: rows.pendingInteractionIndex,
+    });
+    shown = mobileHomeSessionItems(home).map(item => item.session.id);
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Home />));
+    expect(shown).toEqual(['worker']);
+    act(() => search.setAgentFilter('cc'));
+    expect(shown).toEqual(['worker']);
+    expect(cached).toEqual([{ deviceId: 'pc', deviceName: 'PC', reachable: false }]);
+    expect(remote.map(row => row.deviceId)).toEqual(['mac']);
+    expect(searchConversationsAcrossDevices).not.toHaveBeenCalled();
+    act(() => search.setAgentFilter('codex'));
+    expect(shown).toEqual([]);
+    act(() => search.setAgentFilter('cc'));
+    for (const blocked of [<Home expired />, <Home revoked="pc" />, <Home selected="mac" />]) {
+      await act(async () => root.render(blocked));
+      expect(cached).toEqual([]);
+      expect(shown).toEqual([]);
+    }
+  } finally {
+    store.clear();
+  }
+});
+
+describe('Home View all destinations', () => {
+  const six = () => Array.from({ length: 6 }, (_, i) => scopedSession(String(i + 1), 2));
+  type Params = ReturnType<typeof homeViewAllParams>;
+  function rows(sessions: RemoteSession[], params: Params) {
+    const filter = homeViewAllFilter(params.viewAllStatus, params.viewAllAgent, params.viewAllActivity);
+    return selectVisibleDeviceSessions(filter ? sessions.filter(filter) : sessions, 'pc', '/repo');
+  }
+
+  it('carries effective status and engine into a project and drops them on route reuse without a filter', () => {
+    const sessions: RemoteSession[] = [...six(), { ...scopedSession('7'), agentKind: 'cc' }];
+    const route = homeViewAllParams(true, 'active', 'codex', 'all');
+    expect(rows(sessions, route).map(s => s.id)).toEqual(['1', '2', '3', '4', '5', '6']);
+    expect(rows(sessions, homeViewAllParams(false, 'active', 'codex', 'all'))).toHaveLength(7);
+    const mixed: RemoteSession[] = [...sessions, { ...scopedSession('8'), status: 'archived' }];
+    expect(rows(mixed, homeViewAllParams(true, 'archived', 'codex', 'all')).map(s => s.id)).toEqual(['8']);
+    expect(rows(mixed, {})).toHaveLength(8);
+    expect(homeViewAllFilter('active', 'unknown', '1d')).toBeUndefined();
+  });
+
+  it('updates a mounted destination when a scoped route replaces another or returns to normal navigation', async () => {
+    const sessions = [...six(), { ...scopedSession('7', 10), agentKind: 'cc' as const }];
+    let count = 0;
+    function Device({ params }: { params: Parameters<typeof useHomeViewAllFilter>[0] }) {
+      const filter = useHomeViewAllFilter(params, 0);
+      count = filter ? sessions.filter(filter).length : sessions.length;
+      return null;
+    }
+    const project = { workingDir: '/repo', ...homeViewAllParams(true, 'active', 'cc', 'all') };
+    const group = { automationGroupKey: 'schedule:job', ...homeViewAllParams(true, 'active', 'all', '3d') };
+    await act(async () => root.render(<Device params={project} />));
+    expect(count).toBe(1);
+    await act(async () => root.render(<Device params={group} />));
+    expect(count).toBe(6);
+    await act(async () => root.render(<Device params={{ ...project, search: '1' }} />));
+    expect(count).toBe(7);
+    await act(async () => root.render(<Device params={{ workingDir: '/repo' }} />));
+    expect(count).toBe(7);
+    await act(async () => root.render(<Device params={homeViewAllParams(true, 'active', 'cc', 'all')} />));
+    expect(count).toBe(7);
+  });
+
+  it('intersects snapshot and live automation group members with activity, status and engine', () => {
+    const sessions: RemoteSession[] = [...six(), scopedSession('7', 10)].map(s => ({ ...s, source: 'scheduler' }));
+    const group = (params: Params, ids: string[]) => {
+      const items = buildRemoteSessionSections(rows(sessions, params), Date.now(), {
+        statusFilter: 'all', groupAutomations: false,
+      }).flatMap(section => section.data);
+      return automationScopeItems(items, ids, 'fallback:project:/repo:Job', null).map(item => item.session.id).sort();
+    };
+    const route = homeViewAllParams(true, 'active', 'all', '3d');
+    const firstSix = six().map(s => s.id);
+    expect(group(route, firstSix)).toEqual(firstSix);
+    expect(group(route, ['1', '7'])).toEqual(firstSix);
+    expect(group(homeViewAllParams(false, 'active', 'all', 'all'), firstSix)).toHaveLength(7);
+    sessions[0] = { ...sessions[0], status: 'archived' };
+    sessions[1] = { ...sessions[1], agentKind: 'cc' };
+    expect(group(homeViewAllParams(true, 'active', 'codex', '3d'), firstSix)).toEqual(['3', '4', '5', '6']);
+    vi.advanceTimersByTime(2 * 86_400_000);
+    expect(group(route, firstSix)).toEqual([]);
+  });
+});
+
+
+
 it('keeps one reachable remote question when empty Home filters hide or restore the Lead', async () => {
   const lead: RemoteSession = {
     id: 'lead', orcaRole: 'lead', agentKind: 'codex', title: 'Lead', userId: 'u', model: 'x',
@@ -135,7 +260,8 @@ it('keeps one reachable remote question when empty Home filters hide or restore 
     ...lead, id: 'worker', orcaRole: null, agentKind: 'cc' as const, deviceLinkDeviceId: 'pc', deviceLinkDeviceName: 'PC',
     orcaRemoteLead: { leadDeviceId: 'mac', leadDeviceName: 'Mac', leadSessionId: lead.id, leadTitle: 'Lead', workerLabel: 'dev' },
   };
-  const origins = [{ deviceId: 'mac', deviceName: 'Mac', reachable: true }, { deviceId: 'pc', deviceName: 'PC', reachable: true }];
+  const devices = [{ deviceId: 'mac', name: 'Mac', canOpen: true, state: 'ready' }] as const;
+  const origins = conversationSearchOriginsFromDeviceModels(devices);
   const nowMs = Date.now();
   store.setDeviceSessions('mac', 'Mac', [lead]);
   store.setDeviceSessions('pc', 'PC', [worker]);
@@ -144,17 +270,29 @@ it('keeps one reachable remote question when empty Home filters hide or restore 
   let visible: [string, number | undefined][] = [];
   let target: ReturnType<typeof taskListSessionTarget> = null;
   let forwarded: string | undefined;
-  function Home({ ccOnly = false, revoked = '' }) {
-    const filters = { projects: 'all' as const, vendor: ccOnly ? ['cc' as const] : 'all' as const, lastActivity: 'all' as const };
-    search = useConversationSearch({ enabled: true, origins, projects: [] });
-    const sessionFilter = !search.query.trim() && search.activeFilterCount
-      ? createHomeSearchSessionFilter(origins, { agentKind: search.agentFilter }, nowMs, {
-        projects: 'all', deviceScope: { revokedDeviceIds: new Set([revoked]) },
-      }) : undefined;
-    const isVisible = createOrcaLeadHomeVisibilityPredicate({ selectedDeviceId: null, filters, nowMs });
-    const rows = useOrcaQuestionRows(sessions, 1, isVisible, sessionFilter);
+  function Home({ ccOnly = false, revoked = '', expired = false, otherProject = false }) {
+    const version = useRemoteHomeStatusVersion();
+    const filters = useMemo(() => ({
+      projects: 'all' as const, vendor: ccOnly ? ['cc' as const] : 'all' as const, lastActivity: 'all' as const,
+    }), [ccOnly]);
+    const isVisible = useMemo(() => createOrcaLeadHomeVisibilityPredicate({ selectedDeviceId: null, filters, nowMs }), [filters]);
+    const display = useOrcaQuestionRows(sessions, version, isVisible);
+    const scope = useMemo(() => homeSearchScope(
+      sessions, display.visibleWorkerIds, devices, null, new Set([revoked]), 'partial', expired,
+    ), [display.visibleWorkerIds, revoked, expired]);
+    const projects = useMemo(() => listConversationSearchProjects(
+      excludeOrcaWorkerSessions(sessions), new Set(['mac']), undefined, scope.searchDeviceScope,
+    ), [scope]);
+    search = useConversationSearch({ enabled: true, origins, projects });
+    const { query, activeFilterCount, agentFilter } = search;
+    const input = useMemo(() => !query.trim() && activeFilterCount ? {
+      origins: [...origins, ...scope.cachedSearchOrigins],
+      filters: { agentKind: agentFilter }, now: nowMs,
+      sharing: { projects: otherProject ? [projects[0].key] : 'all' as const, projectOptions: projects, deviceScope: scope.searchDeviceScope },
+    } : undefined, [query, activeFilterCount, agentFilter, scope, otherProject, projects]);
+    const { rows, homeSessions, sessionFilter } = useFilteredHomeQuestions(sessions, version, isVisible, display, scope, input);
     const home = buildMobileHomePresentation({
-      sessions: excludeOrcaWorkerSessions(sessions, rows.visibleWorkerIds),
+      sessions: homeSessions,
       sessionFilter, pendingInteractionIndex: rows.pendingInteractionIndex, now: nowMs,
     });
     const items = mobileHomeSessionItems(applyHomeContentFilters(home, filters, nowMs));
@@ -174,6 +312,25 @@ it('keeps one reachable remote question when empty Home filters hide or restore 
     check(lead.id);
     act(() => search.setAgentFilter('cc'));
     check(worker.id);
+    expect(origins.map(origin => origin.deviceId)).toEqual(['mac']);
+    expect(searchConversationsAcrossDevices).not.toHaveBeenCalled();
+    expect(store.getHomeSessions()).toBe(sessions);
+    const pending = store.getPendingInteractions(worker.id, 'pc');
+    act(() => store.setPendingInteractions(worker.id, [], { deviceId: 'pc' }));
+    expect(visible).toEqual([]);
+    expect(target).toBeNull();
+    act(() => store.setPendingInteractions(worker.id, pending, { deviceId: 'pc' }));
+    expect(store.getHomeSessions()).toBe(sessions);
+    check(worker.id);
+    for (const blocked of [<Home expired />, <Home revoked="pc" />, <Home otherProject />]) {
+      await act(async () => root.render(blocked));
+      expect(visible).toEqual([]);
+      expect(target).toBeNull();
+    }
+    await act(async () => root.render(<Home />));
+    act(() => search.setAgentFilter('all'));
+    check(lead.id);
+    act(() => search.setAgentFilter('cc'));
     act(() => search.setQuery('needle'));
     check(lead.id);
     act(() => search.setQuery('  '));
