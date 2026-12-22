@@ -1228,6 +1228,9 @@ export class DesktopViewerController {
         }
       }
       this.flushPendingDisplayIntent();
+      if (!this.displaySwitching && this.session.lease === lease) {
+        this.applySettings();
+      }
     }
   }
   private flushPendingDisplayIntent(): void {
@@ -1297,6 +1300,8 @@ export class DesktopViewerController {
       this.state.closing ||
       this.offers.size ||
       this.state.controlPending ||
+      this.displaySwitching ||
+      this.media.waitingForDisplay ||
       this.mediaChanging ||
       !['live', 'compatibility'].includes(this.state.status)
     )

@@ -599,6 +599,58 @@ it('retains sibling activateDisplaySeq received while connecting and applies it 
   expect(current.switchDisplay).toHaveBeenCalledTimes(1);
 });
 
+it('defers media settings and sibling audio-owner updates until display switching settles', async () => {
+  let pushActive!: Parameters<RemoteDesktopViewerApi['onActive']>[0];
+  const current = await fixture(undefined, false, {
+    caps: { ...multiDisplayCaps, multiDisplay: true as const, systemAudio: true },
+    api: {
+      onActive: (listener) => {
+        pushActive = listener;
+        return () => {};
+      },
+    },
+  });
+  const post = (type: string, attemptId?: string) => runtime.post?.({ type, epoch: 'lease', attemptId });
+  post('iceConfig', 'attempt-1');
+  post('streaming', 'attempt-1');
+  expect(snapshot).toMatchObject({ displayId: 'one', ready: true, controlling: true });
+
+  const pendingSwitch = deferred<{
+    lease: string;
+    display: { id: string; name: string; width: number; height: number };
+    controlling: boolean;
+    videoKept: boolean;
+  }>();
+  current.switchDisplay.mockReturnValueOnce(pendingSwitch.promise);
+
+  runtime.receive.mockClear();
+  controller.selectDisplay('two');
+  controller.settings({ audio: true });
+  pushActive({
+    active: true,
+    generation: 1,
+    target: { deviceId: 'mac', name: 'Mac' },
+    audioOwner: true,
+  });
+  await vi.advanceTimersByTimeAsync(500);
+
+  expect(
+    runtime.receive.mock.calls.some(([msg]) => (msg as { type?: string }).type === 'videoSettings'),
+  ).toBe(false);
+
+  pendingSwitch.resolve({
+    lease: 'lease',
+    display: multiDisplayCaps.displays[1],
+    controlling: true,
+    videoKept: true,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(runtime.receive).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'videoSettings', audio: true }),
+  );
+});
+
 it('waits for the new video attempt before accepting input on the switched display', async () => {
   const current = await fixture(undefined, false, { caps: multiDisplayCaps });
   const request = vi.spyOn(current.api, 'request');
