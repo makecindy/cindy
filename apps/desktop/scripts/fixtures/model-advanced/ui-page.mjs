@@ -148,7 +148,7 @@ export default {
     }
     if (ui.case.startsWith('pricing')) {
       const price = page.getByRole('region', { name: await ui.t('settings.providers.models.advanced.pricing'), exact: true });
-      const input = price.getByRole('spinbutton', { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true });
+      const input = price.getByRole('textbox', { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true });
       await input.waitFor();
       await page.waitForFunction(label => document.querySelector('input[aria-label="' + label + '"]')?.value === '1.2', await ui.t('settings.providers.models.priceOverride.input'));
       await price.scrollIntoViewIfNeeded();

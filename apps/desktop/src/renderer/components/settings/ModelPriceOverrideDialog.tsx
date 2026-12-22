@@ -68,21 +68,26 @@ function formFromView(view: ModelPriceOverrideView | null | undefined): FormStat
     : empty;
 }
 
-function parseRequiredPrice(value: string): number | null {
-  if (!value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
+const DECIMAL_PRICE = /^([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 function parseOptionalPrice(value: string): number | null | 'invalid' {
-  if (!value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 'invalid';
+  const text = value.trim().replace(/[０-９．]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0));
+  if (!text) return null;
+  const match = DECIMAL_PRICE.exec(text);
+  if (!match) return 'invalid';
+  if (!/[1-9]/.test(match[2])) return 0;
+  const parsed = match[1] === '-' ? Number.NaN : Number(text);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 'invalid';
+}
+
+function parseRequiredPrice(value: string): number | null {
+  const parsed = parseOptionalPrice(value);
+  return parsed === 'invalid' ? null : parsed;
 }
 
 export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, presentation = 'dialog', referenceDetails, subscriptionPricing, onPendingChange }: Props) {
   const inline = presentation === 'inline';
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const pricingSetting = useSettingDefinition(providersSettings.modelPricing, t);
   const [agent, setAgent] = useState<AgentKind>(row.avail[0]);
   const [loadedQuote, setLoadedQuote] = useState<{
@@ -198,7 +203,22 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
       cacheCreatePerMtok === 'invalid'
     ) {
       if (inline) setForm(formFromView(view));
-      toast.error(t('settings.providers.models.priceOverride.invalid'));
+      const invalidLabels = [
+        inputPerMtok === null && ['input', form.input],
+        outputPerMtok === null && ['output', form.output],
+        cacheReadPerMtok === 'invalid' && ['cacheRead', form.cacheRead],
+        cacheCreatePerMtok === 'invalid' && ['cacheWrite', form.cacheCreate],
+      ].filter((entry): entry is [string, string] => Boolean(entry));
+      const fields = (labels: string[]) => ({
+        fields: new Intl.ListFormat(i18n?.resolvedLanguage ?? i18n?.language, { style: 'short', type: 'conjunction' })
+          .format(labels.map(label => t('settings.providers.models.priceOverride.' + label))),
+      });
+      const commaLabels = invalidLabels.filter(([, text]) => /[,，]/.test(text)).map(([label]) => label);
+      const otherLabels = invalidLabels.filter(([, text]) => !/[,，]/.test(text)).map(([label]) => label);
+      if (commaLabels.length) toast.error(t('settings.providers.models.priceOverride.invalidSeparator', fields(commaLabels)));
+      if (otherLabels.length) toast.error(otherLabels.join() === 'input,output'
+        ? t('settings.providers.models.priceOverride.invalid')
+        : t('settings.providers.models.priceOverride.invalidFields', fields(otherLabels)));
       return false;
     }
     const desired: ModelPriceOverrideDesiredQuote = {
@@ -322,7 +342,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
             <span className="shrink-0 text-13 text-[var(--text-secondary)]">{t('settings.providers.models.priceOverride.' + label)}</span>
             <span className="ml-auto inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 text-13 text-[var(--text-primary)]">
               <span aria-hidden className="shrink-0">{form.currency === 'CNY' ? '¥' : '$'}</span>
-              <input ref={field === 'input' ? primaryInputRef : undefined} {...pricingSetting.controlProps} data-model-price-input type="number" min="0" step="any" inputMode="decimal"
+              <input ref={field === 'input' ? primaryInputRef : undefined} {...pricingSetting.controlProps} data-model-price-input type="text" inputMode="decimal"
                 value={form[field]} placeholder="—" disabled={unavailable} readOnly={saving || !canWriteCurrency}
                 aria-label={t('settings.providers.models.priceOverride.' + label)}
                 onChange={(event) => setForm(current => ({ ...current, [field]: event.target.value }))}
@@ -452,9 +472,8 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                   <input
                     {...pricingSetting.controlProps}
                     ref={field === 'input' ? primaryInputRef : undefined}
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     value={form[field]}
                     readOnly={!canWriteCurrency}
                     placeholder={field.startsWith('cache') ? '—' : '0'}
