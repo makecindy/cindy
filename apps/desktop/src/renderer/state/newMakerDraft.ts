@@ -1056,6 +1056,26 @@ export function resetProjectWorktreePreference(repoOrCwd: string): void {
   if (key) writeProjectWorktreePreference(key, null);
 }
 
+export function resolveLocalWorktreeDefaults(
+  draft: NewMakerDraft,
+  workingDir: string | null | undefined,
+  baseRepo: string | null,
+) {
+  const key = normalizeWorktreeProjectKey(workingDir);
+  if (!key || key !== normalizeWorktreeProjectKey(baseRepo)) return undefined;
+  const hasAmbiguousKey = [workingDir, baseRepo].some(path => {
+    const directory = normalizeWorkingDirForStorage(path);
+    return directory !== null && (directory !== directory.trim() || directory.includes('\\'));
+  });
+  if (hasAmbiguousKey) return undefined;
+  return {
+    mode: resolveProjectWorktreeMode(draft),
+    overridden: Object.hasOwn(draft.worktreeEnabledByProject ?? {}, key),
+    onChange: (mode: WorktreeMode) => setWorktreePreference(mode !== 'main', mode),
+    onReset: () => resetProjectWorktreePreference(key),
+  };
+}
+
 function writeProjectWorktreePreference(key: string, enabled: boolean | null, mode?: WorktreeMode): void {
   const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
   const mergedMap = stored
