@@ -80,7 +80,8 @@ describe("model registry", () => {
       ["claude-opus-5-6", "Opus 5.6"],
       ["claude-sonnet-5-6", "Sonnet 5.6"],
     ] as const) {
-      expect(findModelRegistryRoute(registry, "anthropic", modelId, "claude-code")?.entry).toMatchObject({
+      const resolved = findModelRegistryRoute(registry, "anthropic", modelId, "claude-code");
+      expect(resolved?.entry).toMatchObject({
         id: `anthropic/${modelId}`,
         name,
         contextWindow: 1_000_000,
@@ -90,6 +91,9 @@ describe("model registry", () => {
         supportsImageInput: true,
         nativeApi: "anthropic-messages",
       });
+      expect(resolved?.entry.supportsFastMode).toBeUndefined();
+      expect(resolved?.entry.perAgent?.["claude-code"]?.supportsFastMode).toBeUndefined();
+      expect(resolved?.route.defaults?.supportsFastMode).toBeUndefined();
     }
   });
 

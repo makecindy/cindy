@@ -478,7 +478,6 @@ describe("GPT-6.3 Astra official reference prices", () => {
 describe("Claude Opus 5.6 and Sonnet 5.6 official reference prices", () => {
   it.each([
     ["claude-opus-5-6", "standard", 4, 20, 0.2, 5, 8],
-    ["claude-opus-5-6", "fast", 8, 40, 0.4, 10, 16],
     ["claude-opus-5-6", "batch", 2, 10, undefined, undefined, undefined],
     ["claude-sonnet-5-6", "standard", 2, 10, 0.1, 2.5, 4],
     ["claude-sonnet-5-6", "batch", 1, 5, undefined, undefined, undefined],
@@ -507,12 +506,15 @@ describe("Claude Opus 5.6 and Sonnet 5.6 official reference prices", () => {
     },
   );
 
-  it("keeps unpublished Sonnet 5.6 Fast tariff unknown", () => {
-    expect(resolveModelReferencePrice(registry, "anthropic", "claude-sonnet-5-6", {
-      at: "2026-12-21", officialOnly: true, variant: "fast",
-    })).toBeUndefined();
-    expect(resolveBaseModelReferencePrice(registry, "claude-sonnet-5-6", {
-      at: "2026-12-21", variant: "fast",
-    })).toBeUndefined();
-  });
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"] as const)(
+    "keeps first-party %s Fast tariff unknown while native Claude Platform Fast mode is unavailable",
+    (model) => {
+      expect(resolveModelReferencePrice(registry, "anthropic", model, {
+        at: "2026-12-21", officialOnly: true, variant: "fast",
+      })).toBeUndefined();
+      expect(resolveBaseModelReferencePrice(registry, model, {
+        at: "2026-12-21", variant: "fast",
+      })).toBeUndefined();
+    },
+  );
 });

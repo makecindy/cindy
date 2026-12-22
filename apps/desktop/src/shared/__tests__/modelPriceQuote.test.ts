@@ -154,8 +154,8 @@ describe('registryPricingCatalog', () => {
     expect(opus('2026-12-21')).toMatchObject({
       currency: 'USD', inputPerMtok: 4, outputPerMtok: 20,
       cacheReadPerMtok: 0.2, cacheCreatePerMtok: 5, cacheCreate1hPerMtok: 8,
-      priority: { inputPerMtok: 8, outputPerMtok: 40, cacheReadPerMtok: 0.4, cacheCreatePerMtok: 10 },
     });
+    expect(opus('2026-12-21')?.priority).toBeUndefined();
     expect(opus('2026-12-21', 'batch')).toMatchObject({
       currency: 'USD', inputPerMtok: 2, outputPerMtok: 10,
     });
