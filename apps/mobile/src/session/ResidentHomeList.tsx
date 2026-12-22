@@ -120,6 +120,11 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     hasPreDragWidthRef.current = false;
     commitSidebarWidth(width);
   }, [commitSidebarWidth]);
+  const handleDividerCancel = useCallback(() => {
+    if (!hasPreDragWidthRef.current) return;
+    hasPreDragWidthRef.current = false;
+    setSidebarWidthState(preDragWidthRef.current);
+  }, []);
   const handleDividerCollapse = useCallback((restoreWidth: number) => {
     const restored = hasPreDragWidthRef.current ? preDragWidthRef.current : restoreWidth;
     hasPreDragWidthRef.current = false;
@@ -163,6 +168,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     onResize: handleDividerResize,
     onResizeStart: handleDividerStart,
     onResizeEnd: handleDividerEnd,
+    onResizeCancel: handleDividerCancel,
     onCollapse: canCollapseSidebar ? handleDividerCollapse : undefined,
     collapseThreshold: SIDEBAR_COLLAPSE_THRESHOLD,
   });

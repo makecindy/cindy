@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 import { runOnJS } from 'react-native-reanimated';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
@@ -26,6 +26,7 @@ type PaneResize = {
   onResize(width: number): void;
   onResizeStart?: () => void;
   onResizeEnd?: (width: number) => void;
+  onResizeCancel?: () => void;
   onCollapse?: (restoreWidth: number) => void;
   collapseThreshold?: number;
   elastic?: { onStretch(overflow: number): void; onSettle(): void };
@@ -42,14 +43,15 @@ export function useSessionPaneDivider({
   onResize,
   onResizeStart,
   onResizeEnd,
+  onResizeCancel,
   onCollapse,
   collapseThreshold,
   elastic,
 }: PaneResize) {
   const { t } = useTranslation();
   const [dragging, setDragging] = useState(false);
-  const latest = useRef({ width, bounds, onResize, onResizeStart, onResizeEnd, onCollapse, collapseThreshold, elastic });
-  latest.current = { width, bounds, onResize, onResizeStart, onResizeEnd, onCollapse, collapseThreshold, elastic };
+  const latest = useRef({ width, bounds, onResize, onResizeStart, onResizeEnd, onResizeCancel, onCollapse, collapseThreshold, elastic });
+  latest.current = { width, bounds, onResize, onResizeStart, onResizeEnd, onResizeCancel, onCollapse, collapseThreshold, elastic };
   const active = enabled && !!bounds;
   const anchor = useRef({ left, top, bottom });
   if (!dragging) anchor.current = { left, top, bottom };
@@ -72,6 +74,7 @@ export function useSessionPaneDivider({
     };
     return {
       start() {
+        if (!latest.current.bounds) return;
         initial = latest.current.width;
         running = true;
         setDragging(true);
@@ -80,8 +83,20 @@ export function useSessionPaneDivider({
       move(dx: number) { if (running) resize(initial + dx); },
       end(dx: number) {
         if (!running) return;
+        const {
+          bounds: range,
+          onCollapse: collapse,
+          collapseThreshold: threshold,
+          onResizeEnd: commit,
+          onResizeCancel: cancelResize,
+        } = latest.current;
+        if (!range) {
+          running = false;
+          cancelResize?.();
+          finish();
+          return;
+        }
         const raw = initial + dx;
-        const { onCollapse: collapse, collapseThreshold: threshold, onResizeEnd: commit } = latest.current;
         if (collapse && typeof threshold === 'number' && raw < threshold) {
           running = false;
           collapse(initial);
@@ -93,9 +108,18 @@ export function useSessionPaneDivider({
         if (settled !== null) commit?.(settled);
         finish();
       },
-      cancel() { if (!running) return; resize(initial); running = false; finish(); },
+      cancel() {
+        if (!running) return;
+        running = false;
+        if (latest.current.bounds) resize(initial);
+        latest.current.onResizeCancel?.();
+        finish();
+      },
     };
   }, []);
+  useEffect(() => {
+    if (!active) drag.cancel();
+  }, [active, drag]);
   const gesture = useMemo(() => Gesture.Pan().enabled(active)
     .hitSlop(getLeft ? { top: -band.top, bottom: -band.bottom }
       : { left: -Math.max(0, band.left - PANE_DIVIDER_BAND / 2), width: PANE_DIVIDER_BAND, top: -band.top, bottom: -band.bottom })
