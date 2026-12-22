@@ -397,7 +397,7 @@ describe('repoAccountResolver', () => {
     expect(await resolver.recover(PR, 'stale-token')).toEqual({ ok: false, reason: 'unknown' });
   });
 
-  it('活跃账号的凭证刚被拒时,按登录名跳过它,不再 spawn 读它的 token', async () => {
+  it('活跃账号的凭证刚被拒时,按实际 token 比对跳过它', async () => {
     const readTokenForLogin = vi.fn(async (login: string) =>
       login === 'me' ? 'active-token' : 'work-token');
     const resolver = createRepoAccountResolver(
@@ -408,7 +408,23 @@ describe('repoAccountResolver', () => {
     );
 
     expect(await resolver.recover(PR, 'active-token')).toEqual({ ok: true, token: 'work-token' });
-    expect(readTokenForLogin.mock.calls).toEqual([['work']]);
+    expect(readTokenForLogin.mock.calls).toEqual([['me'], ['work']]);
+  });
+
+  it('外部切换活跃账号后不按 activeLogin 跳过可读的账号', async () => {
+    const readTokenForLogin = vi.fn(async (login: string) =>
+      login === 'b' ? 'b-token' : 'failed-token');
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: async () => ({ ok: true as const, token: 'failed-token', source: 'gh-cli' as const }),
+        listLogins: async () => ({ logins: ['a', 'b'], complete: true, activeLogin: 'b' }),
+        readTokenForLogin,
+        repoAccess: async (token) => token === 'b-token',
+      }),
+    );
+
+    expect(await resolver.recover(PR, 'failed-token')).toEqual({ ok: true, token: 'b-token' });
+    expect(readTokenForLogin.mock.calls).toEqual([['a'], ['b']]);
   });
 
   it('在途的旧 404 不删掉同仓库更新的账号选择', async () => {

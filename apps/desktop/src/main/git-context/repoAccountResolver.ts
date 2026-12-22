@@ -85,12 +85,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     const listed = await deps.listLogins();
     signal?.throwIfAborted();
     if (!listed) return UNKNOWN_RECOVERY;
-    const rejectedActiveLogin = active.ok && failedToken !== undefined && active.token === failedToken
-      && (active.source === undefined || active.source === 'gh-cli')
-      ? listed.activeLogin
-      : undefined;
     for (const login of listed.logins) {
-      if (login === rejectedActiveLogin) continue;
       signal?.throwIfAborted();
       const token = await deps.readTokenForLogin(login);
       signal?.throwIfAborted();
