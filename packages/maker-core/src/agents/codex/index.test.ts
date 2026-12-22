@@ -36999,8 +36999,11 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
-  it.each(['response', 'notification', 'armed', 'expired', 'different'] as const)(
-    'keeps compaction retries only across activation of the same turn: %s', async phase => {
+  it.each([
+    ['response', 'none'], ['notification', 'none'], ['armed', 'none'], ['expired', 'none'], ['different', 'none'],
+    ['response', 'before'], ['notification', 'after'], ['armed', 'after'], ['expired', 'tagged'],
+  ] as const)(
+    'keeps compaction retries only across activation of the same turn: %s, %s', async (phase, capacity) => {
       vi.useFakeTimers();
       const start = deferred<{ turn: { id: string } }>();
       const entered = deferred<void>();
@@ -37019,7 +37022,13 @@ describe('CodexAgent reconnect-stall watchdog', () => {
         if (!handlers) throw new Error('expected thread handlers');
         const threadId = 'start-thread-id';
         handlers.itemStarted?.({ threadId, turnId: 'turn-1', item: { id: 'compact', type: 'contextCompaction' } } as never);
-        emitReconnect(handlers, 1);
+        const overload = (message = 'Selected model is at capacity.') => handlers.error?.({
+          threadId, turnId: 'turn-1', willRetry: true, error: { message, codexErrorInfo: 'serverOverloaded' },
+        } as never);
+        if (capacity === 'before') overload();
+        if (capacity === 'tagged') overload('Reconnecting... 1/5');
+        else emitReconnect(handlers, 1);
+        if (capacity === 'after') overload();
         if (phase === 'armed' || phase === 'expired' || phase === 'different') emitReconnect(handlers, 2);
         await vi.advanceTimersByTimeAsync(phase === 'expired' ? RECONNECT_STALL_MS + 1 : 10_000);
         if (phase === 'notification') handlers.turnStarted?.({ threadId, turn } as never);

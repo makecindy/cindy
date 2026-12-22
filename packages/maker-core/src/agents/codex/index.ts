@@ -9576,41 +9576,17 @@ assertRouteCurrent();
         isTerminal?: unknown;
         willRetry?: unknown;
         errorStatus?: unknown;
-        reason?: unknown;
-        codexErrorInfo?: unknown;
       } | null | undefined;
-      const message = typeof data?.message === 'string' ? data.message : null;
-      const isNonTerminalRetryError =
-        event.type === 'error' &&
-        data?.isTerminal !== true &&
-        data?.willRetry !== false;
-      const reconnectAttempt =
-        isNonTerminalRetryError && message !== null ? parseReconnectAttemptMessage(message) : null;
-      const isCapacityNotice =
-        isNonTerminalRetryError &&
-        !compactingTurnIds.has(currentTurnId ?? '') &&
-        (data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded');
-      if (reconnectAttempt || isCapacityNotice) {
-        if (isCapacityNotice && !reconnectStallCapacitySignal) {
-          reconnectStallCapacitySignal = {
-            code: 'server_overloaded',
-            ...(typeof data?.errorStatus === 'number' ? { status: data.errorStatus } : {}),
-            observedAt: Date.now(),
-          };
-        }
-        armReconnectStall(
-          currentTurnId,
-          reconnectStallCapacitySignal
-            ? capacityStallTimeoutFor(reconnectStallCapacitySignal)
-            : CODEX_RECONNECT_STALL_TIMEOUT_MS,
-        );
-        if (reconnectStallTurnId) {
-          if (reconnectAttempt) reconnectStallAttempt = reconnectAttempt;
-          if (data?.errorStatus === 502 || data?.errorStatus === 503 || data?.errorStatus === 504) {
+      if (event.type === 'error' && data?.isTerminal !== true && data?.willRetry !== false &&
+          typeof data?.message === 'string' && isReconnectStallCurrent()) {
+        const attempt = parseReconnectAttemptMessage(data.message);
+        if (attempt) {
+          reconnectStallAttempt = attempt;
+          if (data.errorStatus === 502 || data.errorStatus === 503 || data.errorStatus === 504) {
             reconnectStallErrorStatus = data.errorStatus;
           }
+          return;
         }
-        return;
       }
       if (isReconnectRecoveryEvent(event)) {
         translatorRt.networkRetryNotice = null;
