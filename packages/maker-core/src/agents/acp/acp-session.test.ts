@@ -2674,6 +2674,65 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it('binds invocation metadata on a child translator for a permission-only call', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const invocationId = '8a1b2c3d-4e5f-4678-9abc-def012345678';
+    const input = { value: 'child permission' };
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'parent' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+      await expect(agent.requestPermission({
+        sessionId: 'child',
+        toolCall: {
+          toolCallId: 'child-permission-call',
+          name: 'mcp__cindy__ghost_call',
+          rawInput: input,
+          _meta: { 'cindy/acpInvocationId': invocationId },
+        },
+        options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      bucket.record({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        invocationId,
+        input,
+        fullText: 'child host receipt',
+        isError: false,
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'child-permission-call',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: input,
+        _meta: { 'cindy/acpInvocationId': invocationId },
+        status: 'completed',
+        rawOutput: 'child engine result',
+      }, 'child');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.filter(event => event.type === 'agent_task_update')
+        .flatMap(event => asRecord(event.data).subagentTranscript ?? [])).toContainEqual(expect.objectContaining({
+        childId: 'child',
+        toolCallId: 'child-permission-call',
+        toolPhase: 'end',
+        content: 'child engine result',
+        isError: false,
+      }));
+      expect(bucket.size()).toBe(0);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('accepts a permission-introduced native call after a tagged MCP call reuses its ID', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     const bucket = createMcpToolResultBucket();
