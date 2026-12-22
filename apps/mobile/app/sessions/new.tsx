@@ -311,6 +311,7 @@ import { buildDraftWorkerInitialTask } from '@cindy/maker-shared/orca-team';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
+import { useRecentPhotosPrefetch } from '@/session/useRecentPhotosPrefetch';
 import { ContextSheetGoalCreateForm } from '@/session/ContextSheetGoalView';
 import type { MobileGoalLimitsInput } from '@cindy/maker-shared/device-link-contract';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
@@ -323,10 +324,7 @@ import {
 } from '@/session/useComposerImageAnnotations';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
-import {
-  prefetchContextSheetMediaAssets,
-  type ContextSheetMediaAsset,
-} from '@/session/useContextSheetMediaAssets';
+import type { ContextSheetMediaAsset } from '@/session/useContextSheetMediaAssets';
 import { canBrowsePhotoLibraryDirectly } from '@/session/photoLibraryPolicy';
 import {
   detectComposerTrigger,
@@ -5123,11 +5121,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   useEffect(() => {
     if (contextSheetOpen) mediaTapAcceptedRef.current = false;
   }, [contextSheetOpen]);
-  useEffect(() => {
-    if (contextSheetMediaLibraryEnabled) {
-      void prefetchContextSheetMediaAssets('recent');
-    }
-  }, [contextSheetMediaLibraryEnabled]);
+  useRecentPhotosPrefetch();
 
   const pluginPlanModeSupported = activePluginEngine?.engine.permissionModes.some((mode) => mode.id === 'plan') === true;
   const planModeCapability = activePluginEngine ? pluginPlanModeSupported : runtimeOptions.planModeSupported;

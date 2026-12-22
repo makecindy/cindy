@@ -4,6 +4,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../../../desktop
 import type { HostProviderGroupCommandSources } from '../../../assembly/provider-group-command.js';
 import { createHostGroupStorage, type HostGroupWriterPolicy } from '../../../assembly/provider-group-storage.js';
 import type { HostProviderGroupRuntimeDeps } from '../../provider-group-runtime.js';
+import type { ProviderGroupInputOwner, ProviderGroupOwnerInputs } from './hostInputsCore.ts';
 import {
   createProviderGroupHostRuntime, createProviderGroupWriterSlot, type ProviderGroupCutoverSources, type ProviderGroupHostRuntimeSources,
   type ProviderGroupReceivedShareAccess,
@@ -13,7 +14,8 @@ function harness(t: TestContext) {
   const client = {} as Parameters<typeof setCurrentDbClient>[0];
   setCurrentDbClient(client, 'owner-a');
   t.after(() => clearCurrentDbClient(client));
-  let holdGeneration = 0, link: unknown = null;
+  let holdGeneration = 0, link: unknown = null, inputGeneration = 1;
+  const opened: ProviderGroupInputOwner[] = [];
   const listeners = new Set<() => void>();
   const captured = { runtime: [] as HostProviderGroupRuntimeDeps[], command: [] as HostProviderGroupCommandSources[], warnings: [] as string[], poolViews: [] as string[] };
   const invalidated: string[] = [];
@@ -63,25 +65,34 @@ function harness(t: TestContext) {
     storage: createHostGroupStorage(writer.policy),
     writer,
     withAvailabilityPolicyMutation: async (_providerId, work) => work(),
-    runtime: {
-      pluginGroups: null, listLocalProviders: async () => [], localDeviceName: () => 'Here', localAppVersion: () => '1',
-      deviceLinkEndpoint: () => undefined, readSubscriptionPoolUsage: async () => undefined,
+    inputs: {
+      generation: () => [inputGeneration],
+      open(owner) {
+        opened.push(owner);
+        return {
+          runtime: {
+            pluginGroups: null, listLocalProviders: async () => [], localDeviceName: () => 'Here', localAppVersion: () => '1',
+            deviceLinkEndpoint: () => undefined, readSubscriptionPoolUsage: async () => undefined,
+          },
+          command: { reads: { localDeviceId: () => 'here' } } as unknown as ProviderGroupOwnerInputs['command'],
+          accounts: { credentials: () => null, readKey: () => null },
+          session: {
+            isTurnRunning: () => false, isEligible: async () => true, movesSessions: () => false,
+            captureSessionPatch: () => () => {},
+          },
+          quota: {
+            readCodexRateLimits: async () => ({}),
+            readPoolView: async providerId => { captured.poolViews.push(providerId); return { accounts: [{ id: 'default' }] }; },
+          },
+        };
+      },
     },
-    command: { reads: { localDeviceId: () => 'here' } } as unknown as ProviderGroupHostRuntimeSources['command'],
-    accounts: () => ({}) as HostProviderGroupCommandSources['accounts'],
+    createAccounts: () => ({}) as HostProviderGroupCommandSources['accounts'],
     share: {
       receivedShares: received,
       shareDirectory,
       onReceivedChanged(listener) { shareListeners.add(listener); return () => { shareListeners.delete(listener); }; },
       shareChanged: providerId => { shares.changed.push(providerId); },
-    },
-    session: {
-      isTurnRunning: () => false, isEligible: async () => true, movesSessions: () => false,
-      captureSessionPatch: () => () => {},
-    },
-    quota: {
-      readCodexRateLimits: async () => ({}),
-      readPoolView: async providerId => { captured.poolViews.push(providerId); return { accounts: [{ id: 'default' }] }; },
     },
     cutover: () => ({ remote: {} }) as unknown as ProviderGroupCutoverSources,
     createRuntime(deps) {
@@ -101,7 +112,10 @@ function harness(t: TestContext) {
   const lease = { profile: '/profile', assertCurrent() {} };
   const retire = () => { holdGeneration++; for (const listener of listeners) listener(); };
   const shareEvent = () => { for (const listener of [...shareListeners]) listener(); };
-  return { sources, captured, invalidated, guestAccess, writer, retire, shares, shareListeners, shareEvent, setLink: (next: unknown) => { link = next; } };
+  return {
+    sources, captured, invalidated, guestAccess, writer, retire, shares, shareListeners, shareEvent, opened,
+    setLink: (next: unknown) => { link = next; }, setInputGeneration: (next: number) => { inputGeneration = next; },
+  };
 }
 
 test('share members, catalog reads and remote members handed to an owner are refused once it retires', async t => {
@@ -310,4 +324,26 @@ test('an entry handed to the owner that finds the identity moved without any eve
   assert.equal(h.writer.policy(), null);
   assert.ok(runtime.providerGroupCommand());
   assert.equal(h.captured.runtime[1]!.deviceLink(), second);
+});
+
+test('each owner opens the Host inputs once with its own stamp and link, and a new Host service generation retires it on first use', async t => {
+  const h = harness(t);
+  const link = { name: 'link' };
+  h.setLink(link);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  assert.ok(runtime.providerGroupCommand());
+  assert.equal(h.opened.length, 1);
+  const first = h.opened[0]!, policy = h.writer.policy()!;
+  assert.deepEqual([first.stamp, first.link, first.live()], [{ dataOwnerId: 'owner-a', ownerGeneration: 1 }, link, true]);
+
+  h.setInputGeneration(2);
+  assert.equal(first.live(), false);
+  assert.throws(() => policy.check(), /PRECONDITION_FAILED\] Provider group owner retired/);
+  assert.equal(runtime.live(), false);
+  await runtime.drained();
+  assert.equal(h.writer.policy(), null);
+  assert.ok(runtime.providerGroupCommand());
+  assert.equal(h.opened.length, 2);
+  assert.equal(h.opened[1]!.live(), true);
+  assert.equal(first.live(), false);
 });

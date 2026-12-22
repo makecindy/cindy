@@ -329,7 +329,8 @@ export function ErrorBanner({
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
   const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
-    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+    && (error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth'
+      || error === 'REHYDRATE_FAILED: codex not authenticated: no_oauth');
   const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
     && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
     ? normalizedProviderId : null;

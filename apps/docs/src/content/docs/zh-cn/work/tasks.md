@@ -54,6 +54,8 @@ sources:
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
+  - "apps/host/src/agent/wave4/taskCopyCore.ts"
+  - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
@@ -65,7 +67,7 @@ sources:
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-22
-verifiedRevision: 04a425e7740b22a56efdff3c3a79898e9f61a82a
+verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -164,6 +166,7 @@ verifiedRevision: 04a425e7740b22a56efdff3c3a79898e9f61a82a
 - 默认到达后自动继续。不需要时，在弹窗里取消勾选 **到达后自动继续**，Cindy 会记住这个选择。
 - 如果 Pi 任务提示模型来源已断开，在新电脑上打开该任务，从模型选择器换到已连接的来源，再点 **重试**。队首保留着原来的续跑消息，无需重新输入。
 - 任务正在运行时，可以选择等这一轮结束再移，或立即停止并移走。等待期间发了新消息，任务会留在原电脑。
+- 如果这一轮结束或停止后，任务顶部提示移动中断，请按提示处理。另一台电脑离线或 Cindy 正在维护时，等它恢复后点 **重试**，也可以点 **留在这里** 取消移动。若提示控制权限已失效，任务仍在原电脑，重新授权后再发起移动。
 - 模型、推理强度和权限模式沿用原任务。那台电脑上没有同一模型时，会改用可用的模型，并在对话里的分隔线上注明。
 - 绑定在任务上的自动化和目标会跟着移过去，在新电脑上继续生效；原电脑上的这些自动化会删除，目标会停止。脚本自动化，以及配置了预运行命令、自定义 Webhook 或将结果发到指定 Cindy 群聊的自动化，会留在原电脑并暂停。伙伴的例行任务也留在原电脑，运行时会跳过已移走的任务。弹窗会分别列出跟着移走和留在原处的内容。
 - 其他任务发给原任务的消息会自动转发到新电脑上的任务，并告诉发送方新地址。通过 IM 对话、官方机器人或飞书卡片发给原任务的消息，会收到任务已移到哪台电脑的回复。分享链接在移走后关闭。

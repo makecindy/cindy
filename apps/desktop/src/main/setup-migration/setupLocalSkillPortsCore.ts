@@ -13,10 +13,14 @@ type Identity = { userId: string | null; dataOwnerId: string | null };
 export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope' | 'enabled'>;
 type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
+function isGlobalSetupSkill(skill: Skill): boolean {
+  return skill.scope === 'global' && skill.kind === 'skill' && !skill.builtIn && !skill.managedByPlugin;
+}
+
 export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: string): Skill[] {
   const byName = new Map<string, Skill>();
   for (const skill of skills) {
-    if (skill.scope !== 'global' || skill.kind !== 'skill' || skill.builtIn || skill.managedByPlugin) continue;
+    if (!isGlobalSetupSkill(skill)) continue;
     const name = skill.registrySkillName ?? skill.name;
     if (requireUnique === name && byName.has(name)) throw new Error('Ambiguous migration target');
     if (!byName.has(name)) byName.set(name, skill);
@@ -31,10 +35,14 @@ export function setupLocalSkillState(list: () => Promise<readonly Skill[]>) {
       skill.registrySkillName ?? skill.name,
       { enabled: skill.cindyEnabled !== false },
     ]));
-    for (const { name, catalogScope, enabled } of wanted) {
+    for (const { name, catalogScope } of wanted) {
       if (!catalogScope || !states.has(name)) continue;
-      const sameSource = skills.filter((skill) => skill.registrySkillName === name && skill.registryEntry?.catalogScope === catalogScope);
-      if (setupGlobalSkills(sameSource).some((skill) => (skill.cindyEnabled !== false) === enabled)) states.set(name, { enabled });
+      const sameSource = skills.filter((skill) =>
+        isGlobalSetupSkill(skill) &&
+        skill.registrySkillName === name &&
+        skill.registryEntry?.catalogScope === catalogScope);
+      if (!sameSource.length) continue;
+      states.set(name, { enabled: sameSource.some((skill) => skill.cindyEnabled !== false) });
     }
     return states;
   };

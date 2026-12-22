@@ -165,7 +165,7 @@ import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, type GroupMaskMention } from './groupMaskPresentation';
 import { locateGroupMessage } from './groupMessageLocate';
 import {
-  enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxClaims,
+  enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxBlockedIds, getBotGroupOutboxClaims,
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
   noteBotGroupTimeline, projectBotGroupOutbox, useBotGroupOutbox,
 } from './botGroupOutbox';
@@ -1000,6 +1000,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => projectBotGroupOutbox(outbox, realMessages, getBotGroupOutboxClaims(outboxGroupId), getBotGroupOutboxPreviews(outboxGroupId)),
     [outboxGroupId, realMessages, outbox],
   );
+  const blockedIds = useMemo(() => outbox.length > 1 ? getBotGroupOutboxBlockedIds(outboxGroupId) : NO_IDS, [outboxGroupId, outbox]);
   const adoptedKeysRef = useRef(new Map<string, string>());
   for (const [messageId, clientId] of replacements) adoptedKeysRef.current.set(messageId, pendingBotGroupMessageId(clientId));
   const activePendingShares = useMemo(() => pendingShares.filter(item => {
@@ -1022,14 +1023,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           clientId: entry.input.clientId, text: entry.input.text, mentions: entry.input.mentions,
           attachments: [...entry.attachments], quote: entry.quote ?? null,
           createdAt: entry.createdAt, afterSequence: entry.after,
-        }), outbox: entry };
+        }), outbox: entry, ...(blockedIds.has(entry.input.clientId) ? { outboxBlocked: true as const } : {}) };
       }
       const local = localAttachments.get(row.message.id);
       return local && row.message.isSelf !== false && !row.message.deleted
         ? { ...row.message, attachments: mergeBotGroupLocalAttachments(row.message.attachments, local) }
         : row.message;
     }), ...(separate ? [] : activePendingShares.map(item => item.row))],
-    [realMessages, pending, localAttachments, activePendingShares, separate],
+    [realMessages, pending, blockedIds, localAttachments, activePendingShares, separate],
   ));
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);

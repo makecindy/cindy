@@ -138,7 +138,7 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
         listDevices: unsupported, invokeRemote: unsupported,
         targetGhosts: () => transfer ? (check(), setupGhostFacts(transfer.plugins.roster())) : [],
         catalog: async items => transfer ? setupPluginCatalog(transfer.plugins, items, check) : new Map(),
-        marketNames: plugins ? () => plugins.marketNames() : async () => new Set(), localSkills: setupLocalSkillState(() => list()),
+        marketNames: plugins ? () => plugins.marketNames() : async () => new Set(), localSkills: setupLocalSkillState(() => sources.scanSkills()),
         mcpIds: ids(transfer?.secrets.mcpIds), providerIds: ids(transfer?.secrets.providerIds), builtinTools: async () => new Map(),
         access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: facts ? facts.builtinKeys : () => new Set(),
         ...(facts ? { pluginSecretsComplete: facts.pluginSecretsComplete } : {}),
