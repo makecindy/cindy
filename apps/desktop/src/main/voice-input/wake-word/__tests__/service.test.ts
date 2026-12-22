@@ -907,8 +907,12 @@ describe('WakeWordService', () => {
 
   it.each([
     'C:\\Client Alpha\\PrivateRepo\\sessions.db',
+    'C:\\Client  Alpha\\PrivateRepo\\sessions.db',
+    'C:\\Client\u00a0Alpha\\PrivateRepo\\sessions.db',
     '/data/客户甲/私有项目/sessions.db',
+    '/data/客户甲  私有项目/sessions.db',
     '\\\\fileserver\\share dir\\sessions.db',
+    '\\\\fileserver\\share  dir\\sessions.db',
   ])('masks the complete diagnostic path %s', async (location) => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);

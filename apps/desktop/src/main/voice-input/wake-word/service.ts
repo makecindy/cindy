@@ -44,10 +44,11 @@ const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
 const MAX_DIAGNOSTIC_CHARS = 200;
 const PATH_SEGMENT = '[^\\s/\\\\"\x60|<>:*?]+';
-const UNC_PATH_RE = new RegExp(`\\\\\\\\${PATH_SEGMENT}\\\\${PATH_SEGMENT}(?:[\\\\ ]${PATH_SEGMENT})*`, 'g');
-const WINDOWS_DRIVE_PATH_RE = new RegExp(`\\b[A-Za-z]:[\\\\/]${PATH_SEGMENT}(?:[\\\\/]${PATH_SEGMENT}| ${PATH_SEGMENT})*`, 'g');
+const PATH_GAP = `[\\\\/ \u00a0\s]+`;
+const UNC_PATH_RE = new RegExp(`\\\\\\\\${PATH_SEGMENT}(?:${PATH_GAP}${PATH_SEGMENT})+`, 'g');
+const WINDOWS_DRIVE_PATH_RE = new RegExp(`\\b[A-Za-z]:[\\\\/]${PATH_SEGMENT}(?:${PATH_GAP}${PATH_SEGMENT})*`, 'g');
 const POSIX_ABS_PATH_RE = new RegExp(
-  `(?<![A-Za-z0-9:])\\/${PATH_SEGMENT}(?:\\/${PATH_SEGMENT}| ${PATH_SEGMENT})*`,
+  `(?<![A-Za-z0-9:])\\/${PATH_SEGMENT}(?:${PATH_GAP}${PATH_SEGMENT})*`,
   'g',
 );
 
