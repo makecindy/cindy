@@ -16,7 +16,7 @@ export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope'
 export type TargetSkillFact = { enabled: boolean; conflict?: false } | { conflict: true };
 type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
-function isSetupGlobalSkill(skill: Skill): boolean {
+function isGlobalSetupSkill(skill: Skill): boolean {
   return skill.scope === 'global' && skill.kind === 'skill' && !skill.builtIn && !skill.managedByPlugin;
 }
 
@@ -38,7 +38,7 @@ function isSameSkillSource(skill: Skill, wanted: SetupPreviewSkill): boolean {
 export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: string): Skill[] {
   const byName = new Map<string, Skill>();
   for (const skill of skills) {
-    if (!isSetupGlobalSkill(skill)) continue;
+    if (!isGlobalSetupSkill(skill)) continue;
     const name = skill.registrySkillName ?? skill.name;
     if (requireUnique === name && byName.has(name)) throw new Error('Ambiguous migration target');
     if (!byName.has(name)) byName.set(name, skill);
@@ -55,17 +55,14 @@ export function setupLocalSkillState(list: () => Promise<readonly Skill[]>) {
         { enabled: skill.cindyEnabled !== false },
       ]));
     }
-    const eligible = skills.filter(isSetupGlobalSkill);
+    const eligible = skills.filter(isGlobalSetupSkill);
     const states = new Map<string, TargetSkillFact>();
     for (const item of wanted) {
       const sameName = eligible.filter((skill) => (skill.registrySkillName ?? skill.name) === item.name);
       if (sameName.length === 0) continue;
       const sameSource = sameName.filter((skill) => isSameSkillSource(skill, item));
       if (sameSource.length > 0) {
-        const enabled = sameSource.some((skill) => (skill.cindyEnabled !== false) === item.enabled)
-          ? item.enabled
-          : !item.enabled;
-        states.set(item.name, { enabled });
+        states.set(item.name, { enabled: sameSource.some((skill) => skill.cindyEnabled !== false) });
       } else {
         states.set(item.name, { conflict: true });
       }

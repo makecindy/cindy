@@ -67,6 +67,9 @@ vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment
 import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport';
 import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { createMobileMakerTransport, type MobileMakerTransport } from '../device-link/mobileMakerTransport';
+import { focusRecoverySession } from '../device-link/foregroundRecovery';
+import { mobileDebugLog } from '../debug/mobileDebugLog';
+import { mobileRuntimeIdentity } from '../debug/mobileRuntimeIdentity';
 import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceSend, unresponsiveDevicesStore } from '../device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { localNetworkStore, type NetworkState } from '../device-link/localNetworkStatus';
@@ -1877,6 +1880,40 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  it('holds automatic provider and capability refresh while serving a foreground cellular task', async () => {
+    vi.useFakeTimers();
+    const release = focusRecoverySession('host', 'visible');
+    const client = transport.clients[0]!;
+    const peer = 'cellular-catalog';
+    client.openLink.mockResolvedValue(accepted(supported));
+    client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+      options?.preSend?.();
+      return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+    });
+    try {
+      await act(async () => {
+        networkEvents.network({ type: 'NONE', isConnected: false });
+        networkEvents.network({ type: 'CELLULAR', isConnected: true, isInternetReachable: true });
+        client.frame({ v: 1, kind: 'push', src: peer, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      const reads = () => client.invoke.mock.calls.filter(([id]) => id === peer).map(([, p]) => p.channel);
+      expect(reads()).toEqual([]);
+      await act(async () => {
+        await context.invoke('host', 'maker:send', []);
+        await context.invoke('host', 'maker:get-capabilities', ['pi'], { background: false });
+        await context.invoke('host', historyChannel, ['visible', {}]);
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(reads().filter(c => c === 'maker:provider:list')).toHaveLength(1);
+      expect(reads().filter(c => c === 'maker:get-capabilities')).toHaveLength(3);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps catalog refresh off a recovering peer and resumes it once after control returns', async () => {
     vi.useFakeTimers();
     try {
@@ -2013,10 +2050,68 @@ describe('pending catalog recovery', () => {
 });
 
 describe('pending probe reply recovery', () => {
-  afterEach(() => {
-    resetDeviceResponsivenessTracking();
-    revokedDevicesStore.clearAll();
+  afterEach(async () => {
+    await act(async () => {
+      resetDeviceResponsivenessTracking();
+      revokedDevicesStore.clearAll();
+    });
   });
+  it('probes only the newly focused computer, joins an ongoing check and waits for a real response', async () => {
+    vi.useFakeTimers();
+    const client = transport.clients[0]!;
+    client.openLink.mockResolvedValue(accepted(supported));
+    let reply!: (value: { ok: true; result: string }) => void;
+    client.invoke.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    let release = () => {};
+    try {
+      await act(async () => {
+        for (const id of ['host', 'other']) {
+          for (let i = 0; i < 3; i++) settleDeviceSend(id, acquireDeviceSendSlot(id), 'timeout');
+        }
+      });
+      expect(client.invoke).not.toHaveBeenCalled();
+      await act(async () => { release = focusRecoverySession('host', 's'); });
+      expect(client.invoke).toHaveBeenCalledExactlyOnceWith('host', expect.objectContaining({
+        channel: 'local-db:sessions:list', args: [1, 'all', { includePinned: false }],
+      }), expect.any(Number), expect.anything());
+      expect(unresponsiveDevicesStore.has('host')).toBe(true);
+      await act(async () => { release(); release = focusRecoverySession('host', 's2'); });
+      expect(client.invoke).toHaveBeenCalledTimes(1);
+      await act(async () => { reply({ ok: true, result: 'verified' }); });
+      expect(unresponsiveDevicesStore.has('host')).toBe(false);
+      expect(unresponsiveDevicesStore.has('other')).toBe(true);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['closed', 'revoked', 'background', 'failed'] as const)('respects %s when focusing a stalled computer', async mode => {
+    vi.useFakeTimers();
+    const client = transport.clients[0]!;
+    client.openLink.mockResolvedValue(accepted(supported));
+    client.invoke.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timeout'));
+    let release = () => {};
+    try {
+      await act(async () => {
+        for (let i = 0; i < 3; i++) settleDeviceSend('host', acquireDeviceSendSlot('host'), 'timeout');
+        if (mode === 'closed') client.isOutboundExplicitlyClosed.mockReturnValue(true);
+        if (mode === 'revoked') revokedDevicesStore.markRevoked('host');
+        if (mode === 'background') {
+          networkEvents.state = 'background';
+          networkEvents.app('background');
+        }
+      });
+      await act(async () => { release = focusRecoverySession('host', 's'); });
+      await act(async () => { release(); release = focusRecoverySession('host', 's2'); });
+      expect(client.invoke).toHaveBeenCalledTimes(mode === 'failed' ? 1 : 0);
+      if (mode === 'failed') expect(unresponsiveDevicesStore.has('host')).toBe(true);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['relay reconnect', 'short background'] as const)('reopens the reply link after %s while the old business probe still owns its slot', async recovery => {
     vi.useFakeTimers();
     const client = transport.clients[0];
@@ -2314,7 +2409,151 @@ describe('Provider shared-task relay compatibility', () => {
 });
 
 describe('Provider network recovery priority', () => {
+  it('holds background reads until the focused screen commits, logging only summary fields and the app version', async () => {
+    vi.useFakeTimers();
+    const release = focusRecoverySession('host', 'visible');
+    const client = transport.clients[0]!;
+    const channel = 'git-context:pr-refs:list-all';
+    const requested = () => client.invoke.mock.calls.some(([, payload]) => payload.channel === channel);
+    client.openLink.mockResolvedValue(accepted(supported));
+    vi.mocked(mobileDebugLog).mockClear();
+    try {
+      expect(context.beginTaskSync?.('host', 'elsewhere')).toBeUndefined();
+      expect(context.beginTaskSync?.('other', 'visible')).toBeUndefined();
+      const finish = context.beginTaskSync!('host', 'visible')!;
+      let list!: Promise<unknown>;
+      await act(async () => {
+        list = context.invoke('other', channel);
+        await context.openLink('host');
+        await vi.advanceTimersByTimeAsync(8_000);
+        await context.invoke('host', historyChannel, ['visible', {}]);
+        await vi.advanceTimersByTimeAsync(1_200);
+      });
+      expect(requested()).toBe(false);
+      await act(async () => {
+        finish();
+        finish();
+        await vi.advanceTimersByTimeAsync(249);
+      });
+      expect(requested()).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); await list; });
+      expect(requested()).toBe(true);
+      const records = vi.mocked(mobileDebugLog).mock.calls.filter(call => call[2] === 'background read protection ended');
+      expect(records).toEqual([['debug', 'recovery', 'background read protection ended', {
+        trigger: 'task-sync', heldReads: 1, durationMs: 9_450, releasedBy: 'latest', appVersion: mobileRuntimeIdentity().version,
+      }]]);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores the previous screen on the same computer while its replacement waits for the subscription', async () => {
+    vi.useFakeTimers();
+    const leaveFirst = focusRecoverySession('host', 'first');
+    const first = context.beginTaskSync!('host', 'first')!;
+    const leaveSecond = focusRecoverySession('host', 'second');
+    leaveFirst();
+    const channel = 'git-context:pr-refs:list-all';
+    const requested = () => transport.clients[0]!.invoke.mock.calls.some(([, payload]) => payload.channel === channel);
+    try {
+      const list = context.invoke('other', channel);
+      first();
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(requested()).toBe(false);
+      const second = context.beginTaskSync!('host', 'second')!;
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(requested()).toBe(false);
+      second();
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); await list; });
+      expect(requested()).toBe(true);
+    } finally {
+      leaveSecond();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['early', 'late'] as const)('protects a %s task open through a pending handshake without a network event', async timing => {
+    vi.useFakeTimers();
+    let unfocus = () => {};
+    const client = transport.clients[0]!;
+    const key = 'git-context:pr-refs:list-all';
+    const channels = () => client.invoke.mock.calls.map(([, payload]) => payload.channel);
+    let finishOpen!: () => void;
+    client.openLink.mockImplementation(async id => {
+      if (id === 'host') await new Promise<void>(resolve => { finishOpen = resolve; });
+      return accepted(supported);
+    });
+    const work: Promise<unknown>[] = [];
+    try {
+      await act(async () => {
+        if (timing === 'early') unfocus = focusRecoverySession('host', 'visible');
+        work.push(context.invoke('other', key));
+        await vi.advanceTimersByTimeAsync(50);
+        work.push(context.invoke('third', 'maker:remote-resources:list', [{ collectionId: 'bot-groups' }]));
+        await vi.advanceTimersByTimeAsync(400);
+        if (timing === 'late') unfocus = focusRecoverySession('host', 'visible');
+        work.push(context.openLink('host'));
+        await vi.advanceTimersByTimeAsync(timing === 'early' ? 7_000 : 18_000);
+        await context.invoke('other', 'maker:send', ['once']);
+        await context.invoke('third', 'maker:get-capabilities', ['pi'], { background: false });
+      });
+      expect(channels()).toEqual(['maker:send', 'maker:get-capabilities']);
+      await act(async () => {
+        finishOpen();
+        await context.invoke('host', historyChannel, ['visible', {}]);
+        await vi.advanceTimersByTimeAsync(249);
+      });
+      expect(channels()).not.toContain(key);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.all(work);
+      });
+      expect(channels().filter(c => c === key)).toHaveLength(1);
+      expect(channels().filter(c => c === 'maker:remote-resources:list')).toHaveLength(1);
+      expect(channels().filter(c => c === 'maker:send')).toHaveLength(1);
+    } finally {
+      unfocus();
+      vi.useRealTimers();
+    }
+  });
+
   const wifi = { type: 'WIFI', isConnected: true, isInternetReachable: true };
+  it.each(['network', 'relay'] as const)('prioritizes the visible task over another computer after cellular %s recovery', async trigger => {
+    vi.useFakeTimers();
+    const unfocus = focusRecoverySession('host', 'session');
+    try {
+      const client = transport.clients[0]!;
+      client.openLink.mockResolvedValue(accepted(supported));
+      await act(async () => {
+        if (trigger === 'network') networkEvents.network({ type: 'NONE', isConnected: false });
+        networkEvents.network({ ...wifi, type: 'CELLULAR' });
+        if (trigger === 'relay') {
+          client.statusChanged('connecting');
+          client.statusChanged('online');
+        }
+      });
+      let list!: Promise<unknown>;
+      const requested = () => client.invoke.mock.calls.map(([, payload]) => payload.channel);
+      await act(async () => {
+        list = context.invoke('other', 'git-context:pr-refs:list-all');
+        await context.invoke('other', historyChannel, ['session', {}]);
+        await context.invoke('host', historyChannel, ['session', { before: 1 }]);
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(requested()).not.toContain('git-context:pr-refs:list-all');
+      await act(async () => {
+        await context.invoke('host', historyChannel, ['session', {}]);
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(requested()).toContain('git-context:pr-refs:list-all');
+      await list;
+    } finally {
+      unfocus();
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes native state on foreground and ignores snapshots older than a network event', async () => {
     networkEvents.read.mockResolvedValueOnce({ type: 'NONE', isConnected: false });
     await act(async () => networkEvents.app('active'));

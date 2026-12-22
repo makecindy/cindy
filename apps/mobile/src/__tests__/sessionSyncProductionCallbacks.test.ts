@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteSyncCoordinator, waitForCachedSubscription } from '@/device-link/remoteSyncTask';
+import { createLowPriorityReadGate, type LatestReadHandle } from '@/device-link/lowPriorityReadGate';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
@@ -131,6 +132,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
+    beginTaskSync: vi.fn((_device: string, _session: string): LatestReadHandle | undefined => undefined),
     reopenLink: async () => undefined, openLink: async () => undefined,
     subscribe: async () => undefined,
     sessionsSubscriptionCoordinatorRef: { current: createTransientTopicSubscriptionCoordinator() },
@@ -295,6 +297,61 @@ describe('production session recovery callbacks', () => {
     await refresh;
     expect(read).toHaveBeenCalledTimes(early && ack ? 2 : 1);
     expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
+  });
+
+  it.each([
+    { openMs: 8_000, ackMs: 1_200, replyMs: 1_250, cellular: false },
+    { openMs: 12_000, ackMs: 1_200, replyMs: 1_250, cellular: false },
+    { openMs: 14_000, ackMs: 1_200, replyMs: 1_250, cellular: true },
+    { openMs: 8_000, ackMs: 3_500, replyMs: 1_250, cellular: false },
+    { openMs: 0, ackMs: 12_000, replyMs: 10_000, cellular: false },
+  ])('keeps lists behind the committed page through a $openMs ms open and $ackMs ms ACK', async ({ openMs, ackMs, replyMs, cellular }) => {
+    vi.useFakeTimers();
+    const gate = createLowPriorityReadGate();
+    const f = fixture(true);
+    const start = vi.fn(async () => true);
+    const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+    let opening = false;
+    let ack = false;
+    f.bindings.openLink = async () => { opening = true; await sleep(openMs); opening = false; };
+    f.bindings.subscribe = async () => { await sleep(ackMs); ack = true; };
+    f.bindings.getSubscriptionIdentity = () => ack ? 1 : null;
+    f.bindings.waitForCachedSubscription = waitForCachedSubscription;
+    f.bindings.beginTaskSync.mockImplementation(device => gate.beginTaskSync(device, () => true));
+    f.maker.listMessages.mockImplementationOnce(async () => {
+      const response = gate.captureLatestRead();
+      response?.sending();
+      await sleep(replyMs);
+      response?.();
+      return page;
+    });
+    const pending = deferred<PendingInteraction[]>();
+    f.maker.getPendingInteractions.mockReturnValueOnce(pending.promise);
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:open');
+    if (cellular) gate.beginCellularRecovery(() => true);
+    gate.noteTaskFocus('d1', () => true, () => opening);
+    const list = gate.run('pr', start, { deviceId: 'other', channel: 'git-context:pr-refs:list-all' });
+    const sync = coordinator.request({ reason: 'passive-refresh' });
+    try {
+      await vi.advanceTimersByTimeAsync(openMs + Math.min(ackMs, 2_000) - 1);
+      expect(f.maker.listMessages).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.maker.listMessages).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(replyMs + 249);
+      expect(f.state.rows).toEqual(page.messages);
+      expect(start).not.toHaveBeenCalled();
+      expect(f.bindings.beginTaskSync).toHaveBeenCalledExactlyOnceWith('d1', 's1');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(start).toHaveBeenCalledOnce();
+      expect(f.state.synced).toBeNull();
+    } finally {
+      pending.resolve([]);
+      await vi.advanceTimersByTimeAsync(45_000);
+      await Promise.all([list, sync]);
+      gate.dispose();
+    }
   });
 
   it('waits for current detail ACK before the cached reconnect read', async () => {
