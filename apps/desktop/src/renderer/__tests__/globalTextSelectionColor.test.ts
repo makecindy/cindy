@@ -12,11 +12,6 @@ const editorThemeSource = readFileSync(
   'utf8',
 );
 
-/**
- * 宿主文字选中后把焦点移进插件 webview 时,Chromium 会把未样式化的原生选区
- * 改成很深的 inactive 色。这里锁住全局接线、编辑器一致性与双模式 token,
- * 防止选区仍在却再次看起来像被取消。
- */
 describe('global text selection color', () => {
   it('uses the dedicated selection token for native host selections', () => {
     expect(globalsSource).toMatch(

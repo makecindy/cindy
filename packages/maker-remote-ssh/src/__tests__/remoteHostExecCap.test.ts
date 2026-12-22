@@ -1,11 +1,3 @@
-/**
- * RemoteHost.exec maxOutputBytes 源头截断测试。
- *
- * 用 fake ssh2 Client（EventEmitter channel）注入私有字段驱动 exec：验证
- * 越界即停止缓冲、teardown 远端命令（signal+close 兜底）、resolve 带
- * truncated 标记，以及未设 cap 时保持旧行为。
- */
-
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 
@@ -24,7 +16,6 @@ class FakeChannel extends EventEmitter {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    // 模拟 sshd:close 之后 channel 触发 'close' 事件(exitCode null / SIGHUP 语义简化为 null)。
     queueMicrotask(() => this.emit('close', null, null));
   }
 
@@ -49,7 +40,6 @@ const noopLogger = {
   error: () => {},
 };
 
-/** 构造一个状态 ready、client 为 fake 的 RemoteHost，返回 host + 最近一次 exec 的 channel。 */
 function makeHostWithFakeExec(): { host: RemoteHost; channels: FakeChannel[] } {
   const host = new RemoteHost(HOST_CONFIG, { logger: noopLogger });
   const channels: FakeChannel[] = [];
@@ -64,7 +54,6 @@ function makeHostWithFakeExec(): { host: RemoteHost; channels: FakeChannel[] } {
       queueMicrotask(() => cb(undefined, ch));
     },
   };
-  // 测试注入:exec 只经 requireReady 读 status + client 两个私有字段。
   (host as unknown as { status: string }).status = 'ready';
   (host as unknown as { client: unknown }).client = fakeClient;
   return { host, channels };
@@ -74,6 +63,27 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
 }
 
+describe('RemoteHost.execStream setup admission', () => {
+  it('does not dispatch when the admission check fails', async () => {
+    const { host, channels } = makeHostWithFakeExec();
+    const retired = new Error('lease retired');
+    await expect(host.execStream('probe', { beforeDispatch() { throw retired; } })).rejects.toBe(retired);
+    expect(channels).toHaveLength(0);
+  });
+
+  it('rejects on abort before the channel opens and closes a late channel', async () => {
+    const { host, channels } = makeHostWithFakeExec();
+    const retirement = new AbortController();
+    const retired = new Error('lease retired');
+    const pending = host.execStream('probe', { signal: retirement.signal });
+    expect(channels).toHaveLength(1);
+    retirement.abort(retired);
+    await expect(pending).rejects.toBe(retired);
+    expect(channels[0]?.signals).toEqual(['TERM']);
+    expect(channels[0]?.closed).toBe(true);
+  });
+});
+
 describe('RemoteHost.exec maxOutputBytes', () => {
   it('caps stdout at the byte limit, tears down the command, resolves truncated', async () => {
     const { host, channels } = makeHostWithFakeExec();
@@ -81,11 +91,11 @@ describe('RemoteHost.exec maxOutputBytes', () => {
     await flushMicrotasks();
     const ch = channels[0];
 
-    ch.emit('data', Buffer.from('0123456789ABCDEF')); // 16 bytes > cap 10
+    ch.emit('data', Buffer.from('0123456789ABCDEF'));
     const result = await pending;
 
     expect(result.truncated).toBe(true);
-    expect(result.stdout).toBe('0123456789'); // 精确切到 cap
+    expect(result.stdout).toBe('0123456789');
     expect(ch.signals).toContain('TERM');
     expect(ch.closed).toBe(true);
   });
@@ -97,7 +107,7 @@ describe('RemoteHost.exec maxOutputBytes', () => {
     const ch = channels[0];
 
     ch.emit('data', Buffer.from('aaaa'));
-    ch.emit('data', Buffer.from('bbbb')); // cap 已满,该 chunk 触发 teardown 且不入缓冲
+    ch.emit('data', Buffer.from('bbbb'));
     const result = await pending;
 
     expect(result.truncated).toBe(true);
@@ -110,8 +120,8 @@ describe('RemoteHost.exec maxOutputBytes', () => {
     await flushMicrotasks();
     const ch = channels[0];
 
-    ch.emit('data', Buffer.from('out')); // 3 bytes,stdout 未越界
-    ch.stderr.emit('data', Buffer.from('0123456789')); // stderr 越界
+    ch.emit('data', Buffer.from('out'));
+    ch.stderr.emit('data', Buffer.from('0123456789'));
     const result = await pending;
 
     expect(result.truncated).toBe(true);
@@ -141,7 +151,7 @@ describe('RemoteHost.exec maxOutputBytes', () => {
     await flushMicrotasks();
     const ch = channels[0];
 
-    ch.emit('data', Buffer.from('abcd')); // == cap,不越界
+    ch.emit('data', Buffer.from('abcd'));
     ch.emit('close', 0, null);
     const result = await pending;
 

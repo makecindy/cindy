@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-/** Reproduce a reviewed OpenCodex port without executing any upstream code.
- * Usage: node scripts/sync-upstream.mjs --source /checkout [--update --commit <full-sha>]
- * Default verifies both the local port and pinned source. Updates apply the reviewed patch
- * in an isolated temporary directory before writing any tracked target.
- */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -100,7 +95,6 @@ try {
     for (const entry of files) if (hash(outputs.get(entry.target)) !== entry.portedSha256) throw new Error(`Port is not reproducible: ${entry.target}`);
     console.log(`Verified pinned source, patch, and ${files.length} reproduced files.`);
   } else {
-    // All patch applications and test dependency checks have passed before the first source write.
     for (const entry of files) {
       const bytes = outputs.get(entry.target);
       await fs.writeFile(path.join(root, entry.target), bytes);

@@ -7,13 +7,11 @@ import { z } from 'zod';
 const state = vi.hoisted(() => ({ forbidden: vi.fn(() => { throw new Error('forbidden runtime access'); }), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('electron', () => ({ app: { getPath: state.forbidden }, ipcMain: { on: state.forbidden, handle: state.forbidden }, BrowserWindow: { getAllWindows: state.forbidden }, safeStorage: { isEncryptionAvailable: state.forbidden, decryptString: state.forbidden }, systemPreferences: { getMediaAccessStatus: state.forbidden } }));
 vi.mock('electron-store', () => ({ default: state.forbidden }));
-// Model presentation collections are read only on a managed cloud instance.
 const instance = vi.hoisted(() => ({ value: {} as object | null }));
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => instance.value }));
 vi.mock('../../logger.js', () => ({ createLogger: () => state.log }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => state.log } }));
 vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: state.forbidden, ownerScopedUserDataPath: state.forbidden, activeOwnerScopeKey: state.forbidden, getActiveDataOwnerPushStamp: state.forbidden, isAppSessionBoundaryPending: state.forbidden, dataOwnerStorageKey: (v: string) => v }));
-// The app keeps the ambient owner and profile root behind injected modules; readers get both explicitly.
 vi.mock('../../ownerContext.js', () => ({ configureOwnerContext: () => {}, ownerScopedPath: state.forbidden, activeDataOwnerId: state.forbidden, hasCommittedOwner: state.forbidden, isOwnerBoundaryPending: state.forbidden, ownerGeneration: state.forbidden }));
 vi.mock('../../userDataPath.js', () => ({ configureUserDataDir: () => {}, getUserDataDir: state.forbidden, userDataPath: state.forbidden }));
 vi.mock('../../ownerNamespaceMigration.js', () => ({ hasExclusiveSharedLegacyUserDataAccess: state.forbidden, hasLegacyOwnerNamespaceClaim: state.forbidden, isLegacyOwnerNamespaceClaimOwnedBy: state.forbidden, isLegacyOwnerNamespaceClaimedByOtherOwner: state.forbidden }));
@@ -62,7 +60,11 @@ describe('actual interaction preference readers', () => {
     expect(value(result, 'computer.enabled')).toBe(false);
     expect(result.fields['im.wecom.notificationsEnabled']).toEqual({ status: 'private' });
     expect(value(result, 'im.official.slackEnabled')).toBe(false);
-    expect(Object.keys(result.fields).filter(k => k.startsWith('shortcuts.'))).toHaveLength(30);
+    expect(Object.keys(result.fields).filter(k => k.startsWith('shortcuts.')).sort())
+      .toEqual(SETTINGS_READ_SHORTCUT_IDS.map(id => `shortcuts.${id}`).sort());
+    expect(result.fields['shortcuts.copy-session-link']).toMatchObject({
+      status: 'value', source: 'default', value: [],
+    });
     for (const [key, item] of Object.entries(result.fields)) {
       expect(key in SETTINGS_READ_CATALOG, key).toBe(true);
       if (item.status === 'value' && !key.match(/^im\.(global|feishu|slack|discord|wechat|telegram|dingtalk|wecom|imessage)\.agents\..*\.(model|providerId)$/)) expect(z.safeParse(SETTINGS_READ_CATALOG[key as keyof typeof SETTINGS_READ_CATALOG].valueSchema, item.value).success, key).toBe(true);
@@ -78,11 +80,30 @@ describe('actual interaction preference readers', () => {
     expect(fs.readdirSync(root)).toEqual([]);
   });
   it('preserves explicit default-valued overrides and platform-specific shortcut definitions', () => {
-    write('app-shortcuts.v1.json', { version: 1, overrides: { 'toggle-sidebar': null, 'new-maker': { code: 'KeyQ', key: 'private display text', meta: true } } }, false);
+    const shortcutsFile = write('app-shortcuts.v1.json', { version: 1, overrides: {
+      'toggle-sidebar': null,
+      'new-maker': { code: 'KeyQ', key: 'private display text', meta: true },
+      'copy-session-link': { code: 'KeyL', ctrl: true, alt: true, shift: true },
+      'away-guard': { code: 'KeyK', ctrl: true, shift: true },
+    } }, false);
+    const shortcutsBefore = fs.readFileSync(shortcutsFile);
     write('browser-backend-settings.json', { kind: 'external', useRealProfile: true }, false);
     const result = noWrites(read);
+    expect(result.fields).not.toHaveProperty('shortcuts.away-guard');
+    expect(fs.readFileSync(shortcutsFile)).toEqual(shortcutsBefore);
     expect(value(result, 'shortcuts.toggle-sidebar')).toEqual([]);
     expect(result.fields['browser.backend']).toMatchObject({ source: 'override', value: 'external' });
+    write('browser-backend-settings.json', { kind: 'user-browser', useRealProfile: false }, false);
+    const userBrowserResult = noWrites(read);
+    expect(userBrowserResult.fields['browser.backend']).toMatchObject({ status: 'value', source: 'override', value: 'user-browser' });
+    expect(z.safeParse(SETTINGS_READ_CATALOG['browser.backend'].valueSchema, 'user-browser').success).toBe(true);
+    expect(projectSettingsSnapshotV2({
+      fields: {
+        ...Object.fromEntries(SETTINGS_READ_FIELD_IDS.map(id => [id, { status: 'unsupported' } as const])),
+        ...userBrowserResult.fields,
+      },
+      collections: Object.fromEntries(SETTINGS_READ_COLLECTION_IDS.map(id => [id, { status: 'unavailable' } as const])),
+    }).fields['browser.backend']).toEqual({ status: 'value', source: 'override', value: 'user-browser' });
     expect(value(result, 'shortcuts.new-maker')).toEqual([{ code: 'KeyQ', meta: true, ctrl: false, alt: false, shift: false }]);
     expect(result.fields['shortcuts.zoom-in']).toEqual({ status: 'unsupported' });
     const windows = inspectInteractionSettings({ ...context(), platform: 'win32' });
@@ -90,8 +111,27 @@ describe('actual interaction preference readers', () => {
     expect(value(windows, 'shortcuts.zoom-in')).toHaveLength(3);
     const linux = inspectInteractionSettings({ ...context(), platform: 'linux' });
     expect(value(linux, 'voice.shortcutConfigured')).toBe(false);
-    expect(SETTINGS_READ_SHORTCUT_IDS).toHaveLength(30);
+    expect(result.fields['shortcuts.copy-session-link']).toMatchObject({
+      status: 'value', source: 'override',
+      value: [{ code: 'KeyL', meta: false, ctrl: true, alt: true, shift: true }],
+    });
   });
+  it('does not let an unavailable local away override suppress a published shortcut snapshot', () => {
+    const file = write('app-shortcuts.v1.json', { version: 1, overrides: {
+      'away-guard': { code: 'KeyJ', meta: true },
+    } }, false);
+    const before = fs.readFileSync(file);
+    const older = { ...context(), osRelease: '22.6.0' };
+    const result = noWrites(() => inspectInteractionSettings(older));
+    expect(value(result, 'shortcuts.focus-composer')).toEqual([
+      { code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false },
+    ]);
+    expect(result.fields).not.toHaveProperty('shortcuts.away-guard');
+    expect(fs.readFileSync(file)).toEqual(before);
+    const newer = { ...context(), osRelease: '23.0.0' };
+    expect(value(noWrites(() => inspectInteractionSettings(newer)), 'shortcuts.focus-composer')).toEqual([]);
+  });
+
   it('reads saved owner preferences, not live model eligibility, and drops sensitive payloads', () => {
     write('voice-input-data.v1.json', { settings: { language: 'ja', microphoneDeviceId: 'private-mic', refinementInstructions: 'private-prompt', dictionaryEntries: [{ text: 'private-dictionary' }], dictionarySyncEnabledOverride: false }, history: [{ transcript: 'private-history' }] });
     write('voice-input-models.json', { serviceMode: 'byok', customAsr: { protocol: 'openai-realtime', websocketUrl: 'wss://example.test/private', model: 'private-asr-model' } });
@@ -228,7 +268,6 @@ describe('known persisted dynamic collections', () => {
     fs.mkdirSync(path.join(workspace, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(workspace, '.claude/settings.json'), JSON.stringify({ xdtMaker: { plugins: { ssh: { enabled: false } } }, arbitrary: { token: 'secret' } }));
     const result = noWrites(() => inspectDynamicSettingsCollections({ ...context(), knownWorkspaces: [workspace], knownWorkspacesComplete: true }).collections!);
-    // The three presentation axes live in the app window.
     for (const name of ['modelVisibility', 'modelEngines', 'modelFavorites'] as const) expect(result[name]).toEqual({ status: 'unavailable' });
     expect(result.builtinToolOverrides).toMatchObject({ total: 2, complete: true });
     expect(JSON.stringify(result.builtinToolOverrides)).not.toContain('arbitrary');

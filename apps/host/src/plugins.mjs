@@ -1,12 +1,3 @@
-/**
- * Installed plugin projection for the host.
- *
- * Reads the canonical owner namespace only. This machine still holds legacy
- * raw-owner-id namespaces that the Desktop migrates under an exclusive claim;
- * rather than guessing which root is authoritative, the host reports their
- * presence and leaves migration to the Desktop path that owns that decision.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -53,7 +44,6 @@ export function listInstalledPlugins(userDataDir, ownerId) {
   };
 }
 
-/** Legacy owners/<raw-id> directories are evidence, not a read target. */
 function hasLegacyNamespace(userDataDir, canonicalKey) {
   try {
     return fs.readdirSync(path.join(userDataDir, 'owners'), { withFileTypes: true })

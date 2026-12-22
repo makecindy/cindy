@@ -1,12 +1,20 @@
 import { screen, type BrowserWindow } from 'electron';
 import { createLogger } from './logger';
-import { createWindowsBadgeIcon, renderWindowsBadgePng } from './windowsBadgeIcon';
+import {
+  createWindowsBadgeIcon,
+  createWindowsBadgeRenderer,
+  WINDOWS_BADGE_SCALE_FACTORS,
+  type WindowsBadgeImages,
+  type WindowsBadgeRenderer,
+} from './windowsBadgeIcon';
+import { forkWindowsBadgeRenderProcess } from './windowsBadgeRenderHost';
+import { windowsBadgeLabel, WINDOWS_BADGE_MAX_SCALE_FACTOR } from './windowsBadgeRenderProtocol';
 import { loadWindowsTaskbarNative, type WindowsTaskbarNative } from './windowsTaskbarNative';
 
 const log = createLogger('windowsTaskbarBadge');
 const states = new WeakMap<BrowserWindow, BadgeState>();
+let renderer: WindowsBadgeRenderer | undefined;
 
-/** The latest projection survives addon loading and Shell/DPI changes, never an old count. */
 interface BadgeState {
   count: number;
   description: string;
@@ -14,6 +22,8 @@ interface BadgeState {
   loading: boolean;
   failed: boolean;
   warned: boolean;
+  rendering: boolean;
+  renderFailedLabel?: string;
 }
 
 export function setWindowsTaskbarBadge(
@@ -24,7 +34,14 @@ export function setWindowsTaskbarBadge(
   if (process.platform !== 'win32' || win.isDestroyed()) return;
   let state = states.get(win);
   if (!state) {
-    state = { count, description, loading: false, failed: false, warned: false };
+    state = {
+      count,
+      description,
+      loading: false,
+      failed: false,
+      warned: false,
+      rendering: false,
+    };
     states.set(win, state);
     const current = state;
     const redraw = () => {
@@ -41,9 +58,29 @@ export function setWindowsTaskbarBadge(
       states.delete(win);
     });
   }
+  if (windowsBadgeLabel(count) !== windowsBadgeLabel(state.count)) {
+    state.renderFailedLabel = undefined;
+  }
   state.count = count;
   state.description = description;
   paint(win, state);
+}
+
+function badgeRenderer(): WindowsBadgeRenderer {
+  return (renderer ??= createWindowsBadgeRenderer({ fork: forkWindowsBadgeRenderProcess }));
+}
+
+function shellScaleFactor(): number {
+  return Math.min(
+    WINDOWS_BADGE_MAX_SCALE_FACTOR,
+    Math.max(
+      1,
+      ...screen
+        .getAllDisplays()
+        .map((d) => d.scaleFactor)
+        .filter(Number.isFinite),
+    ),
+  );
 }
 
 function warnOnce(state: BadgeState, error: unknown): void {
@@ -53,29 +90,65 @@ function warnOnce(state: BadgeState, error: unknown): void {
 }
 
 function paint(win: BrowserWindow, state: BadgeState): void {
+  if (state.count <= 0) {
+    show(win, state, null, 1);
+    return;
+  }
+  const shellScale = shellScaleFactor();
+  const scaleFactors = [...WINDOWS_BADGE_SCALE_FACTORS, shellScale];
+  const label = windowsBadgeLabel(state.count);
+  const images = badgeRenderer().cached(state.count, scaleFactors);
+  if (images) {
+    show(win, state, images, shellScale);
+    return;
+  }
+  if (state.renderFailedLabel === label) {
+    show(win, state, null, shellScale);
+    return;
+  }
+  if (state.rendering) return;
+  state.rendering = true;
+  void badgeRenderer()
+    .render(state.count, scaleFactors)
+    .then(
+      () => {
+        state.renderFailedLabel = undefined;
+      },
+      (error: unknown) => {
+        state.renderFailedLabel = label;
+        log.warn('Taskbar badge image could not be drawn; clearing the overlay:', error);
+      },
+    )
+    .finally(() => {
+      state.rendering = false;
+      if (!win.isDestroyed()) paint(win, state);
+    });
+}
+
+function show(
+  win: BrowserWindow,
+  state: BadgeState,
+  images: WindowsBadgeImages | null,
+  shellScale: number,
+): void {
   if (state.native) {
     try {
-      // One HICON is shared by all taskbars. Render for the densest display so
-      // none has to upscale; the Shell can downsample on lower-DPI monitors.
-      const scale = Math.min(8, Math.max(1, ...screen.getAllDisplays().map((d) => d.scaleFactor)));
       state.native.setOverlayIcon(
         win.getNativeWindowHandle(),
-        state.count > 0 ? renderWindowsBadgePng(state.count, scale) : null,
+        images?.get(shellScale) ?? null,
         state.description,
       );
       return;
     } catch (error) {
       warnOnce(state, error);
-      // A Shell restart can temporarily reject COM calls. Keep the bridge for
-      // the next projection or TaskbarButtonCreated event, with no retry loop.
     }
   }
   try {
-    win.setOverlayIcon(createWindowsBadgeIcon(state.count), state.description);
+    win.setOverlayIcon(images ? createWindowsBadgeIcon(images) : null, state.description);
   } catch (error) {
     warnOnce(state, error);
   }
-  if (state.native || state.loading || state.failed || state.count <= 0) return;
+  if (state.native || state.loading || state.failed || !images) return;
   state.loading = true;
   void loadWindowsTaskbarNative()
     .then((native) => {
@@ -83,7 +156,6 @@ function paint(win: BrowserWindow, state: BadgeState): void {
       const message = native.taskbarButtonCreatedMessage();
       if (message) {
         win.hookWindowMessage(message, () => {
-          // Paint after Electron's own handling of the Shell message completes.
           setImmediate(() => {
             if (!win.isDestroyed()) paint(win, state);
           });

@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   probeRemoteGitDir,
+  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
   type RemoteGitHost,
 } from '../git-context/remoteSessionDirResolver';
+import { readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore';
 
 function makeHost(stdout: string, opts?: { status?: string; reject?: boolean }) {
   const exec = opts?.reject
@@ -79,6 +81,118 @@ describe('resolveReadyRemoteGitHost', () => {
         getHost: vi.fn().mockReturnValue(host),
       }),
     ).resolves.toBeNull();
+  });
+});
+
+describe('readSshDraftGitHead', () => {
+  const project = { remoteHostId: 'ssh-1', workingDir: '/srv/project' };
+
+  function setup(stdout = 'branch:feature/remote\n') {
+    const { host, exec } = makeHost(stdout);
+    const deps = {
+      findProjects: vi.fn().mockResolvedValue([project]),
+      isCurrentOwner: vi.fn().mockReturnValue(true),
+      getHost: vi.fn().mockReturnValue(host),
+    };
+    return { deps, exec };
+  }
+
+  it.each([
+    ['branch:feature/remote\n', { kind: 'branch', branch: 'feature/remote', shortSha: null }],
+    ['detached:deadbeef\n', { kind: 'detached', branch: null, shortSha: 'deadbeef' }],
+    ['', null],
+  ])('projects a fixed HEAD read for the exact saved directory (%j)', async (stdout, expected) => {
+    const { deps, exec } = setup(stdout);
+    await expect(readSshDraftGitHead(project, deps)).resolves.toEqual(expected);
+    expect(deps.findProjects).toHaveBeenCalledExactlyOnceWith('ssh-1', '/srv/project');
+    expect(exec).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("git -C '/srv/project' symbolic-ref --short HEAD"),
+      expect.objectContaining({ timeoutMs: 5_000, maxOutputBytes: 1_024 }),
+    );
+  });
+
+  it.each([
+    { ...project, remoteHostId: 'another-host' },
+    { ...project, workingDir: '/srv/project/other' },
+  ])('does not connect with an unbound host or directory (%j)', async (input) => {
+    const { deps, exec } = setup();
+    await expect(readSshDraftGitHead(input, deps)).resolves.toBeNull();
+    expect(deps.getHost).not.toHaveBeenCalled();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...project, workingDir: '/srv/project/.worktrees/topic' },
+    { ...project, workingDir: '/srv/sibling', projectDir: '/srv/project' },
+  ])('verifies the selected project against Git metadata from the saved worktree (%j)', async (saved) => {
+    const { deps, exec } = setup();
+    deps.findProjects.mockResolvedValue([saved]);
+    await expect(readSshDraftGitHead(project, deps)).resolves.toMatchObject({ branch: 'feature/remote' });
+    const command = exec.mock.calls[0][0];
+    expect(command).toContain(`'${saved.workingDir}'`);
+    expect(command).toContain('rev-parse --path-format=absolute --git-common-dir');
+    expect(command).toContain("-ef '/srv/project/.git'");
+    expect(command).toContain('git --git-dir=');
+  });
+
+  it('drops the in-flight result after an account switch', async () => {
+    const { deps, exec } = setup();
+    const running = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<{ stdout: string }>();
+    exec.mockImplementation(() => {
+      running.resolve();
+      return reply.promise;
+    });
+    const result = readSshDraftGitHead(project, deps);
+    await running.promise;
+    deps.isCurrentOwner.mockReturnValue(false);
+    reply.resolve({ stdout: 'branch:previous-account\n' });
+    await expect(result).resolves.toBeNull();
+  });
+
+  it('reads a restored saved project draft without prior browsing and survives host reconnection', async () => {
+    let epoch = 1;
+    let status = 'ready';
+    let docAlive = true;
+    const document = { source: 'local' as const, current: () => docAlive };
+    const exec = vi.fn().mockResolvedValue({ stdout: 'branch:restored\n' });
+    const host: RemoteGitHost = { getStatus: () => status, exec };
+    const ports = {
+      isCurrentOwner: () => true,
+      findProjects: vi.fn(async (_hostId: string, dir: string) =>
+        dir === '/srv/project' ? [project] : []),
+      getHost: (id: string) => (id === 'ssh-1' ? host : null),
+      captureReady: async () => {
+        const captured = epoch;
+        return () => {
+          if (epoch !== captured) throw new Error('reconnected');
+        };
+      },
+    };
+
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toEqual({
+      kind: 'branch',
+      branch: 'restored',
+      shortSha: null,
+    });
+    await expect(
+      readDocumentSshDraft(document, { remoteHostId: 'ssh-1', workingDir: '/srv/unsaved' }, () => true, ports),
+    ).resolves.toBeNull();
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    status = 'disconnected';
+    epoch = 2;
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toBeNull();
+    status = 'ready';
+    exec.mockResolvedValueOnce({ stdout: 'branch:reconnected\n' });
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toEqual({
+      kind: 'branch',
+      branch: 'reconnected',
+      shortSha: null,
+    });
+
+    docAlive = false;
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toBeNull();
   });
 });
 

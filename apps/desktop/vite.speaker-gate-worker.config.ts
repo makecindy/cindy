@@ -7,7 +7,6 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      // Native addon, loaded at runtime from the unpacked node_modules.
       external: ['sherpa-onnx-node'],
       output: {
         inlineDynamicImports: true,

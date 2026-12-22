@@ -7,15 +7,12 @@ export interface ProviderReadPorts {
   remote(device: string, request: ProviderManagementRequest, assertCurrent: () => void): Promise<unknown>;
 }
 
-// subscription-accounts/runtime names signed-in providers as brand · identity.
-// Keep the UI's original object; only the plugin projection loses that identity.
-function withoutAccountName<T extends { providerName?: string }>(member: T): T {
+export function withoutAccountName<T extends { providerName?: string }>(member: T): T {
   return typeof member.providerName === 'string'
     ? { ...member, providerName: member.providerName.replace(/^(Claude|OpenAI) · .+$/s, '$1') }
     : member;
 }
 
-/** Caller adapter only: original management commands own data and business rules. */
 export async function runProviderReadRequest(request: ProviderReadRequest, ports: ProviderReadPorts,
   assertCurrent: () => void, redactAccountNames = false): Promise<Record<string, unknown>> {
   const command: ProviderManagementRequest = request.action === 'usage-history'

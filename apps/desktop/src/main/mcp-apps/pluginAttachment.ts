@@ -8,7 +8,6 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { GhostHandoffStore } from '../cindy-brain/handoffStore.js';
 import type { GhostCardService } from '../cindy-brain/cardService.js';
 
-/** Track the native provider call through the existing card lifecycle. */
 export async function callPluginAttachmentTool(input: {
   instance: string; sessionId: string | null; tool: string;
 }, ports: {
@@ -16,14 +15,12 @@ export async function callPluginAttachmentTool(input: {
   call(callId: string): Promise<CallToolResult>;
 }): Promise<CallToolResult> {
   const callId = randomUUID();
-  // Retain task correlation without asserting an Agent-authorized local call.
   ports.cards.registerCall(callId, { ghostId: input.instance, sessionId: input.sessionId, tool: input.tool,
     toolUseId: null });
   try { return await ports.call(callId); }
   finally { ports.cards.finalizeCall(callId); }
 }
 
-/** Main-owned, user-added input. This is a transfer, not an Agent file grant. */
 export async function callPluginAttachmentProvider(input: {
   instance: string; bytes: Uint8Array; args: Record<string, unknown>; handoffDeclared: boolean;
 }, ports: {
@@ -47,7 +44,6 @@ export async function callPluginAttachmentProvider(input: {
   const bytes = Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength);
   const mimeType = sniffMediaMime(bytes, file.mimeType);
   if (!mimeType && ports.supportsMedia(file.mimeType)) throw new Error('MCP_APP_FILE_INVALID');
-  // Preserve the existing required-settings flow before making a plugin copy.
   await ports.ensureReady();
   await check();
   ports.assertReady();
@@ -56,7 +52,6 @@ export async function callPluginAttachmentProvider(input: {
   let delivered = false;
   try {
     const args = { ...input.args };
-    // Only Host supplies file references. Other declared arguments keep their original meaning.
     delete args.cindy_handoff_files;
     if (mimeType) {
       const media = await ports.deposit(bytes, mimeType);
@@ -83,7 +78,6 @@ export async function callPluginAttachmentProvider(input: {
   }
 }
 
-/** Import provider-owned resource links through the original file reader/cache. */
 export async function preparePluginAttachmentResult(instance: string, raw: unknown, ports: {
   access: PluginFileAccess;
   stage(name: string, buffer: Buffer, mimeType: string): Promise<{ path: string; url?: string }>;

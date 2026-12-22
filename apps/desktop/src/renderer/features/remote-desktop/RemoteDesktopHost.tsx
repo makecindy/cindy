@@ -1,24 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DesktopLocalState } from '../../../shared/remoteDesktop';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import * as Dialog from '@radix-ui/react-dialog';
+import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useHeldWhileBlockingPrompt } from '@/components/ui/blocking-prompt-hold';
+import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { RemoteDesktopPermissions } from '@/components/settings/RemoteDesktopPermissions';
 
-/** Main-window status and permission UI; it has no capture or media bridge. */
 export function RemoteDesktopHost() {
   const { t } = useTranslation();
   const [state, setState] = useState<DesktopLocalState | null>(null);
   const stateRevision = useRef(0);
-  const dismissing = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const api = window.electronAPI?.remoteDesktop;
     if (!api) return;
     let disposed = false;
     let readingState = false;
+    let rereadPending = false;
     const refresh = () => {
-      if (readingState || dismissing.current) return;
+      if (disposed) return;
+      if (readingState) {
+        rereadPending = true;
+        return;
+      }
       readingState = true;
+      rereadPending = false;
       const revision = stateRevision.current;
       void api
         .state()
@@ -28,58 +36,64 @@ export function RemoteDesktopHost() {
         .catch(() => {})
         .finally(() => {
           readingState = false;
+          if (rereadPending) refresh();
         });
     };
+    const unsubscribe = api.onPermissionGuideChanged(refresh);
     refresh();
-    const timer = setInterval(refresh, 1000);
     return () => {
       disposed = true;
-      clearInterval(timer);
+      unsubscribe();
     };
   }, []);
-  if (!state) return null;
+  const open = useHeldWhileBlockingPrompt(Boolean(state?.permissionGuide));
   return (
-    <>
-      <ConfirmDialog
-        open={Boolean(state.permissionGuide)}
-        onOpenChange={(open) => {
-          if (!open) {
-            stateRevision.current++;
-            dismissing.current = true;
-            setState((previous) => (previous ? { ...previous, permissionGuide: false } : previous));
-            void window.electronAPI.remoteDesktop
-              .dismissPermissionGuide()
-              .catch(() => {})
-              .finally(() => {
-                dismissing.current = false;
-              });
-          }
-        }}
-        title={t('remoteDesktop.permissionsTitle')}
-        describeContent
-        content={state.permissionGuide ? <RemoteDesktopPermissions /> : null}
-        confirmText={t('remoteDesktop.closePermissionGuide')}
-        showCancel={false}
-        maxWidth={460}
-      />
-      {/* The on-screen overlay, where supported, carries the same notice and Disconnect. */}
-      {state.active && !state.overlay && (
-        <div
-          role="status"
-          className="fixed bottom-4 left-1/2 z-float flex -translate-x-1/2 items-center gap-3 rounded-full border border-[var(--border-default)] bg-[var(--settings-theme-card-bg)] px-4 py-2 text-13 text-[var(--text-primary)]"
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return;
+        stateRevision.current++;
+        setState((previous) => (previous ? { ...previous, permissionGuide: false } : previous));
+        void window.electronAPI.remoteDesktop.dismissPermissionGuide().catch(() => {});
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE} />
+        <Dialog.Content
+          className="modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[90vh] w-[min(470px,calc(100vw-24px))] flex-col gap-3 p-4"
+          style={WINDOW_NO_DRAG_STYLE}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            heading.current?.focus();
+          }}
+          onPointerDownOutside={(event) => event.preventDefault()}
         >
-          <span>
-            {t(
-              state.active.controlling
-                ? 'remoteDesktop.beingControlled'
-                : 'remoteDesktop.beingViewed',
-            )}
-          </span>
-          <Button variant="secondary" onClick={() => void window.electronAPI.remoteDesktop.stop()}>
-            {t('remoteDesktop.disconnect')}
-          </Button>
-        </div>
-      )}
-    </>
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title
+              ref={heading}
+              tabIndex={-1}
+              className="text-lg font-medium text-[var(--confirm-title)] outline-none"
+            >
+              {t('remoteDesktop.permissionsTitle')}
+            </Dialog.Title>
+            <Dialog.Close asChild>
+              <Button
+                variant="secondary"
+                tone="quiet"
+                className="w-8 px-0"
+                aria-label={t('remoteDesktop.closePermissionGuide')}
+              >
+                <X size={16} aria-hidden />
+              </Button>
+            </Dialog.Close>
+          </div>
+          <Dialog.Description asChild>
+            <div className="min-h-0 overflow-y-auto overscroll-contain">
+              <RemoteDesktopPermissions />
+            </div>
+          </Dialog.Description>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

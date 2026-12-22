@@ -29,8 +29,8 @@ afterEach(() => {
 
 describe('saved Hinoki refresh batch', () => {
   const agents = ['claude-code', 'codex', 'pi'] as const;
-  function fixture() {
-    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'hinoki')!;
+  function fixture(id = 'hinoki') {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === id)!;
     const raw = { id: 'saved-hinoki', name: 'Hinoki', runtimes: structuredClone(preset.runtimes) };
     const provider = { ...buildUserProvider(raw, { presets: [preset] }), connected: true } as ProviderView;
     expect(provider.agents).toEqual(expect.arrayContaining([...agents]));
@@ -49,7 +49,6 @@ describe('saved Hinoki refresh batch', () => {
       if (key === customProviderSecretStorageKey(provider.id, 'pi')) await keyGate;
       return 'fake-hinoki-key';
     });
-    // Synthetic provenance-marker response, not a claimed Hinoki API payload.
     const transport = vi.fn(async () => new Response(JSON.stringify({ data: [{
       id: 'future-model', owned_by: 'fake-source', magpie_label: 'Model · fake-source',
     }] })));
@@ -74,10 +73,23 @@ describe('saved Hinoki refresh batch', () => {
     }
     expect(snapshots.size).toBe(3);
     expect(results[0].result.models).not.toBe(results[1].result.models);
-    // A later user refresh is a fresh read, not a completed response cache.
     await fetchCustomProviderModelsForRefresh(provider, config);
     expect(transport).toHaveBeenCalledTimes(2);
   });
+  it('shares the saved Command Code catalog read but applies each runtime protocol separately', async () => {
+    const { provider, config } = fixture('command-code');
+    const transport = vi.fn(async () => Response.json({ data: [
+      { id: 'claude', supported_endpoints: ['/messages'] },
+      { id: 'responses', supported_endpoints: ['/responses'] },
+      { id: 'chat', supported_endpoints: ['/chat/completions'] },
+    ] }));
+    bridge(async () => 'fixture-key', transport);
+    const results = await fetchCustomProviderModelsForRefresh(provider, config);
+    expect(transport).toHaveBeenCalledOnce();
+    expect(Object.fromEntries(results!.map(({ agent, result }) => [agent, result.models?.map(model => model.id)])))
+      .toEqual({ 'claude-code': ['claude'], codex: ['responses'], pi: ['chat'] });
+  });
+
   it('keeps distinct saved keys separate at the real Main discovery entry', async () => {
     const { provider, config } = fixture();
     const transport = vi.fn<typeof fetch>(async () => new Response('{"data":[{"id":"future-model"}]}'));
@@ -748,12 +760,9 @@ describe('providerViewToCustomProviderConfig', () => {
   });
 });
 
-// #11298: which saved models a complete refresh may offer for removal. The settings
-// flow test covers the dialog; these rows pin eligibility and the warning threshold.
 describe('findWithdrawnCustomProviderModels', () => {
   const listed = (id: string) => ({ id, name: id, discoveredMetadata: { name: id }, listedUpstream: true as const });
   it.each([
-    // Review P1: wizard/preset/speech-reference rows save `{}` metadata without the marker.
     ['unmarked rows (manual, wizard `{}`, renamed, routed) are never offered',
       [{ id: 'manual', name: 'Manual' }, { id: 'wizard', name: 'Wizard', discoveredMetadata: {} },
         { ...listed('renamed'), nameExplicit: true },
@@ -840,7 +849,6 @@ describe('appendDiscoveredCustomProviderModels', () => {
         listedUpstream: true,
       },
       { id: 'plain', name: 'Plain', discoveredMetadata: { name: 'Plain' }, listedUpstream: true },
-      // 非法值不落盘,回落保守默认
       { id: 'bogus', name: 'Bogus', discoveredMetadata: { name: 'Bogus' }, listedUpstream: true },
     ]);
   });

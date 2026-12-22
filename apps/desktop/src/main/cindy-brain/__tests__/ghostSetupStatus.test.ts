@@ -1,9 +1,3 @@
-/**
- * evaluateGhostSetup 判定纯函数 + ghosts:setup-status handler 主体测试
- * (使用前置检查,2026-07-21):启发式回落、setup 声明逐组判定、空 requires
- * opt-out、oauth 过期 reauth 分支、kv 存在性口径、IPC 参数与错误路径。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { validateGhostManifest, type GhostManifest } from '../../../shared/ghost';
@@ -16,7 +10,6 @@ import {
   type GhostSetupProbes,
 } from '../ghostSetupStatus';
 
-/** 全部探针缺省「什么都没配」,单测按需覆写。 */
 function probes(overrides: Partial<GhostSetupProbes> = {}): GhostSetupProbes {
   return {
     secretSaved: () => false,
@@ -27,7 +20,6 @@ function probes(overrides: Partial<GhostSetupProbes> = {}): GhostSetupProbes {
   };
 }
 
-/** 经真实校验器生成清单(避免手捏结构与归一化产物漂移)。 */
 function manifest(raw: Record<string, unknown>): GhostManifest {
   const result = validateGhostManifest({
     schemaVersion: 2,
@@ -43,9 +35,6 @@ function manifest(raw: Record<string, unknown>): GhostManifest {
 
 const INJECT = { header: 'Authorization', format: 'Bearer {value}' };
 
-// #7730：原有测试只覆盖纯 manifest 判定，漏掉运行期叠加的网关前置条件。
-// unit：通过真实 assessPluginSetup 验证仅声明快问快答、无官方网关时可用，
-// 插件自己的 Secret 缺失时仍应阻塞；不需要真实模型请求或持久化配置。
 describe('插件模型服务解耦', () => {
   it.each([false, true])('无官方网关，插件自己的 Secret 缺失=%s', (needsSecret) => {
     const input = {
@@ -63,7 +52,6 @@ describe('插件模型服务解耦', () => {
       probes: probes(),
       revision: 1,
       reauthSuggestion: () => undefined,
-      // 旧服务以此把缺官方网关当成所有 cindy 能力的前置条件；修复后不再消费它。
       translate: (key: string) => key,
       clientConfigReady: () => false,
     };
@@ -392,7 +380,6 @@ describe('evaluateGhostSetup · setup 显式声明', () => {
       },
       setup: { requires: [{ anyOf: ['secret:key_a'] }] },
     });
-    // optional_key 未配置,但声明只要求 key_a → 就绪。
     const status = evaluateGhostSetup(partial, probes({ secretSaved: (key) => key === 'key_a' }));
     expect(status.ready).toBe(true);
   });
@@ -410,7 +397,6 @@ describe('evaluateGhostSetup · requires: [] 显式 opt-out', () => {
       },
       setup: { requires: [] },
     });
-    // 同一份声明去掉 setup 时启发式会拦(对照组),opt-out 后放行。
     expect(evaluateGhostSetup(m, probes())).toEqual({ ready: true, missingGroups: [], reauth: [] });
   });
 });

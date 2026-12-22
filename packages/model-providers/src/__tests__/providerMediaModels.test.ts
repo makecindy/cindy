@@ -38,12 +38,7 @@ const shell: Provider = {
   models: {},
 };
 
-// Unit regression for PR #6592 / provider-sharing.md §12: the remote catalog must
-// omit denied media, which existing metadata projection tests do not exercise.
-// Minimal input: one allowed and one denied media model in a restricted ProviderView.
 describe('remote media authorization projection', () => {
-  // #9501 unit: old directories and malformed optional budgets must retain their
-  // original window. Existing authorization cases had no source-host override.
   it.each([undefined, 0, -1, NaN, Infinity, '1000000', 1_000_000])('handles optional source budget %s without changing defaults or grants', (limit) => {
     const model = { id: 'allowed', name: 'Model', contextWindow: 200_000, contextWindowOverride: limit as number,
       efforts: [], defaultEffort: null };
@@ -53,8 +48,6 @@ describe('remote media authorization projection', () => {
     expect(projected.models['claude-code']).toEqual([{ ...model, contextWindow: limit === 1_000_000 ? 1_000_000 : 200_000 }]);
     expect(model.contextWindow).toBe(200_000);
     expect(original.models['claude-code']).toHaveLength(2);
-    // A controlled computer's picker uses the same budget projection but keeps
-    // its full catalog, including models that cannot be invoked from elsewhere.
     const controlled = withEffectiveModelContextWindows(original);
     expect(controlled.models['claude-code']?.map((row) => [row.id, row.contextWindow])).toEqual([
       ['allowed', limit === 1_000_000 ? 1_000_000 : 200_000],
@@ -320,7 +313,6 @@ describe('V4 media model metadata', () => {
       const result = projectProviderMediaModels(provider, r);
       expect(result.imageModels).toEqual([]);
       expect(result.imageDefaults).toBeUndefined();
-      // A different provider's tombstone must never retire a user's same-named private model.
       r.models[0].routes[0].providerId = 'unrelated';
       expect(projectProviderMediaModels(provider, r).imageModels).toHaveLength(
         1,

@@ -1,4 +1,3 @@
-/** Local trusted form only. Never expose this IPC through the remote allowlist. */
 export const PLUGIN_CONNECTION_LOCAL_CHANNEL = "plugin-oauth:submit-connection";
 export interface PluginConnectionInput {
   host: string;
@@ -32,14 +31,12 @@ function exact(raw: unknown, keys: string): Record<string, unknown> {
     throw fail();
   return raw as Record<string, unknown>;
 }
-/** HTTPS default port and a single exact DNS host. Never a wildcard, path or IP. */
 export function normalizePluginConnectionHost(raw: unknown): string {
   if (typeof raw !== "string" || raw.length > 512) throw fail();
   const text = raw.trim();
   if (!text || /[\s\\]/u.test(text)) throw fail();
   let host = text.toLowerCase();
   if (text.includes("://")) {
-    // Validate before URL normalizes dot-segments or escaped host characters.
     if (!/^https:\/\/[a-z0-9.-]+(?::443)?\/?$/iu.test(text)) throw fail();
     let url: URL;
     try {

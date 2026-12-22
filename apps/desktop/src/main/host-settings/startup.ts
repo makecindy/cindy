@@ -1,8 +1,6 @@
 import type { CreateSessionOptions } from '@cindy/maker-core';
-import { isManagedCloudInstance, windowUserPrompt } from './personalization.js';
+import { assertSettingsOwner, currentSettingsOwner, isManagedCloudInstance, windowUserPrompt } from './personalization.js';
 
-/** 在生成项目上下文之前冻结启动偏好；后续拼接顺序和存活任务快照保持不变。
- * 托管云实例改用实例窗口里保存的正文，读不到时拒绝启动而不用控制端副本；普通桌面沿用 Renderer 随请求带来的正文。 */
 export async function captureHostPersonalization(opts: Pick<CreateSessionOptions,
   'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning'>): Promise<void> {
   const userPrompt = isManagedCloudInstance() ? await windowUserPrompt() : opts.userPrompt;
@@ -12,4 +10,20 @@ export async function captureHostPersonalization(opts: Pick<CreateSessionOptions
     makerMemoryEnabled: opts.makerMemoryEnabled,
     displayReasoning: opts.displayReasoning,
   };
+}
+
+export async function inheritDesktopOrdinaryUserPrompt(opts: Pick<CreateSessionOptions,
+  'agentKind' | 'userPrompt' | 'agentDeviceId' | 'remoteHostId' | 'deviceHosted' | 'reviewMode' | 'botRuntimeProfile'>,
+  assertCurrent?: () => void): Promise<void> {
+  if (isManagedCloudInstance() || opts.userPrompt !== undefined || opts.agentDeviceId || opts.remoteHostId
+    || opts.deviceHosted || opts.reviewMode || opts.botRuntimeProfile
+    || !['claude-code', 'codex', 'pi'].includes(opts.agentKind)) return;
+  assertCurrent?.();
+  const owner = currentSettingsOwner();
+  if (!owner) return;
+  let prompt: string | undefined;
+  try { prompt = await windowUserPrompt(1); } catch { }
+  assertSettingsOwner(owner);
+  assertCurrent?.();
+  if (prompt !== undefined) opts.userPrompt = prompt;
 }

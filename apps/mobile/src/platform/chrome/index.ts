@@ -24,4 +24,8 @@ export {
   usesNativeStackHeader,
 } from "@/platform/chrome/SimpleStackHeader";
 export { HomeNativeStackHeader } from "@/platform/chrome/HomeNativeStackHeader";
+export {
+  resolveIosSearchBarPlacement,
+  type IosSearchBarPlacementOptions,
+} from "@/platform/chrome/nativeSearchBarOptions";
 export { NativeSwitch } from "@/platform/chrome/NativeSwitch";

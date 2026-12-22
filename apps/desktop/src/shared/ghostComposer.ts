@@ -4,12 +4,9 @@ import { installedGhostStoragePart } from './pluginIdentity';
 
 export const GHOST_COMPOSER_LIST_CHANNEL = 'ghosts:composer-list';
 
-/** Icon content tag: 32 lowercase hex characters (a SHA-256 prefix computed by the host). */
 export const COMPOSER_ICON_REF_RE = /^[0-9a-f]{32}$/;
-/** Upper bound for the icon tags a controller may report in one catalog read. */
 export const MAX_COMPOSER_KNOWN_ICONS = 512;
 
-/** Only public command metadata crosses devices; never installation paths or credentials. */
 const ghostComposerEntrySchema = z.object({
   manifest: z.object({
     id: z.string().min(1),
@@ -26,42 +23,77 @@ const ghostComposerEntrySchema = z.object({
       .optional(),
   }),
   enabled: z.boolean(),
-  /** Absent on old peers. null is an explicit root instance. */
   namespace: z.string().min(1).nullable().optional(),
-  /**
-   * Physical instance key. Absent on old peers; never a filesystem path.
-   * In-place migrated installs keep their original key, which can differ from manifest.id.
-   */
   instanceKey: z.string().min(1).max(167).optional(),
   hasSkill: z.boolean().optional(),
   iconDataUrl: z.string().optional(),
-  /**
-   * Content tag of the icon, only for controllers that asked for icon references.
-   * The icon itself is omitted when the controller reported it already holds this tag.
-   */
   iconRef: z.string().regex(COMPOSER_ICON_REF_RE).optional(),
 });
 
-/** Optional second argument of the remote catalog read; old hosts ignore it. */
 export interface GhostComposerListOptions {
-  /** Ask for `iconRef` tags so icons the controller already holds can be omitted. */
   iconRefs: 1;
-  /** Icon tags the controller already holds for this host. */
   knownIcons?: string[];
+  omitIcons?: boolean;
 }
 
 export const ghostComposerListSchema = z.array(ghostComposerEntrySchema);
 export type GhostComposerEntry = z.infer<typeof ghostComposerEntrySchema>;
 
-/** Shared structural input for command placement, decoration and send-time expansion. */
 export type GhostCommandSource = Pick<GhostComposerEntry, 'manifest' | 'enabled' | 'iconDataUrl' | 'namespace' | 'instanceKey'>;
+
+export interface GhostComposerOrderHints {
+  recentIds?: readonly string[];
+  updatedAtById?: Readonly<Record<string, number>> | ReadonlyMap<string, number>;
+}
+
+function readTimestampHint(
+  updatedAtById: GhostComposerOrderHints['updatedAtById'],
+  id: string,
+): number {
+  if (!updatedAtById) return 0;
+  const raw = updatedAtById instanceof Map
+    ? updatedAtById.get(id)
+    : (updatedAtById as Readonly<Record<string, number>>)[id];
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+export function sortGhostComposerEntries<
+  T extends Pick<GhostComposerEntry, 'manifest' | 'namespace' | 'instanceKey'>,
+>(
+  entries: readonly T[],
+  order?: GhostComposerOrderHints,
+): T[] {
+  if (!order) return entries.slice();
+  const recentIndex = new Map((order.recentIds ?? []).map((id, index) => [id, index]));
+  return entries
+    .map((entry, index) => ({
+      entry,
+      index,
+      id: installedGhostStoragePart(entry),
+    }))
+    .sort((a, b) => {
+      const aRecent = recentIndex.get(a.id);
+      const bRecent = recentIndex.get(b.id);
+      if (aRecent !== undefined || bRecent !== undefined) {
+        if (aRecent === undefined) return 1;
+        if (bRecent === undefined) return -1;
+        if (aRecent !== bRecent) return aRecent - bRecent;
+      }
+      const aUpdated = readTimestampHint(order.updatedAtById, a.id);
+      const bUpdated = readTimestampHint(order.updatedAtById, b.id);
+      if (aUpdated !== bUpdated) return bUpdated - aUpdated;
+      return a.index - b.index;
+    })
+    .map(({ entry }) => entry);
+}
 
 export function projectGhostComposerEntries(
   ghosts: readonly InstalledGhost[],
   disabledIds: readonly string[] = [],
+  order?: GhostComposerOrderHints,
 ): GhostComposerEntry[] {
   const disabled = new Set(disabledIds);
-  return ghosts
+  const projected = ghosts
     .filter(
       (ghost) =>
         !ghost.retirement &&
@@ -70,7 +102,6 @@ export function projectGhostComposerEntries(
     )
     .map((ghost) => {
       const { manifest, enabled, iconDataUrl, namespace } = ghost;
-      // Directory disablement is stored by storage part, not the bare manifest id.
       const instanceKey = installedGhostStoragePart(ghost);
       return {
         manifest: {
@@ -94,4 +125,5 @@ export function projectGhostComposerEntries(
         ...(iconDataUrl ? { iconDataUrl } : {}),
       };
     });
+  return order ? sortGhostComposerEntries(projected, order) : projected;
 }

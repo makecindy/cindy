@@ -3,7 +3,6 @@ export interface OAuthCallbackPayload {
   state: string;
 }
 
-/** Matches only the configured scheme/authority/path; query parameters remain variable. */
 export function matchesOAuthCallbackUrl(
   rawUrl: string,
   expectedUrl: string,

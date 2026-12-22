@@ -1,7 +1,8 @@
 import type { NativeImage } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  handlers: new Map<string, (event: unknown) => unknown>(),
+  handlers: new Map<string, (event: unknown, payload?: unknown) => unknown>(),
+  start: vi.fn<(target: unknown) => boolean>(() => true),
   ingest: vi.fn(),
   scope: 'owner-a:1',
   boundary: false,
@@ -10,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('electron', () => ({
   ipcMain: {
-    handle: (channel: string, fn: (event: unknown) => unknown) => mocks.handlers.set(channel, fn),
+    handle: (channel: string, fn: (event: unknown, payload?: unknown) => unknown) => mocks.handlers.set(channel, fn),
   },
 }));
 vi.mock('../../cindy-media/chatAttachments', () => ({ ingestChatImageBuffer: mocks.ingest }));
@@ -29,9 +30,6 @@ vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn() }) }));
 import { handOffScreenshotToTask, registerScreenshotComposeIpc } from '../compose';
 import { REGION_SCREENSHOT_COMPOSE_CHANNEL as C } from '../../../shared/regionScreenshot';
 
-// 测试价值：真实 handOff/TAKE 入口不补发过期动作，不接受其他窗口，异步入库不颠倒动作顺序。
-// 原来只有 renderer bus 覆盖；最小失败为等待 30s 后 TAKE，以及两次入库逆序完成。
-// tier: unit，存储与窗口用内存 fake。
 describe('screenshot compose delivery', () => {
   const image = {
     toPNG: () => Buffer.alloc(16),
@@ -44,7 +42,8 @@ describe('screenshot compose delivery', () => {
     mocks.scope = 'owner-a:1';
     mocks.boundary = false;
     mocks.ingest.mockClear();
-    registerScreenshotComposeIpc();
+    mocks.start.mockClear();
+    registerScreenshotComposeIpc(mocks.start);
     mocks.ingest.mockResolvedValue({ url: 'media:a', filename: 'a.png' });
   });
   afterEach(() => {
@@ -62,7 +61,6 @@ describe('screenshot compose delivery', () => {
     expect(take()).toMatchObject({ action: 'ask', url: 'media:a' });
     expect(take()).toBeNull();
   });
-  // Unit: the selected target must survive async media ingestion and TAKE unchanged.
   it('delivers the translation target with the screenshot', async () => {
     await handOffScreenshotToTask(image, 'translate', mocks.scope, 'fr');
     expect(take()).toMatchObject({ action: 'translate', translationLanguage: 'fr', url: 'media:a' });
@@ -80,7 +78,6 @@ describe('screenshot compose delivery', () => {
     await first;
     expect(take()).toMatchObject({ action: 'explain', url: 'media:a' });
   });
-  // Unit: owner changes at ingestion or delivery must never export an old account's image.
   it.each(['ingest', 'take', 'boundary', 'capture'] as const)('rejects stale ownership at %s', async (phase) => {
     if (phase === 'capture') {
       await handOffScreenshotToTask(image, 'ask', 'older-owner');
@@ -98,5 +95,17 @@ describe('screenshot compose delivery', () => {
       else mocks.boundary = true;
     }
     expect(take()).toBeNull();
+  });
+  it('starts a composer screenshot only for the main frame and a valid input box', async () => {
+    const start = (sender: unknown, payload: unknown) => mocks.handlers.get(C.START)!(sender, payload);
+    expect(start({ ...event, senderFrame: {} }, { draftKey: 'task-a' })).toBe(false);
+    expect(start(event, { draftKey: 'x'.repeat(257) })).toBe(false);
+    expect(start(event, { draftKey: '' })).toBe(false);
+    expect(start(event, 'task-a')).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(start(event, { draftKey: 'task-a', extra: true })).toBe(true);
+    expect(mocks.start).toHaveBeenCalledWith({ draftKey: 'task-a' });
+    await handOffScreenshotToTask(image, 'attach', mocks.scope, undefined, { draftKey: 'task-a' });
+    expect(take()).toMatchObject({ action: 'attach', target: { draftKey: 'task-a' }, url: 'media:a' });
   });
 });

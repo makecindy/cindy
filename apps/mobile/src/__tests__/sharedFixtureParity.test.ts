@@ -55,10 +55,6 @@ describe('shared remote-control fixture parity', () => {
     const rawMessages = SHARED_REMOTE_CONTROL_FIXTURE.rawMessages as RemoteMessage[];
     const items = buildMobileMessageRenderItems(rawMessages);
 
-    // 桌面共享实现把 plan/todo 卡渲染成顶层独立项(work_group 之后),不再作为 work_group 的子项;
-    // tool 产出媒体(raw-edit 的 xdt_image/video/audio)提为独立 tool_media 项,同样不折进
-    // work_group —— 它把原先单个 work_group 从媒体处劈成两段(前段 thinking+tool_group,
-    // 后段中间正文 raw-mid),媒体本体留在折叠块外常驻可见。
     expect(items.map((item) => item.type)).toEqual([
       'message',
       'work_group',
@@ -80,7 +76,6 @@ describe('shared remote-control fixture parity', () => {
       'tool_group',
     ]);
 
-    // tool_media:key 派生自组首 tool(raw-bash),tools 只含产媒体的 raw-edit。
     const toolMedia = items[2];
     expect(toolMedia.type).toBe('tool_media');
     if (toolMedia.type !== 'tool_media') return;
@@ -92,7 +87,6 @@ describe('shared remote-control fixture parity', () => {
       ['audio', 'xdt-audio://session-primary/voice.m4a'],
     ]);
 
-    // 中间正文 raw-mid 被媒体项劈到第二段 work_group。
     const midGroup = items[3];
     expect(midGroup.type).toBe('work_group');
     if (midGroup.type !== 'work_group') return;
@@ -115,7 +109,6 @@ describe('shared remote-control fixture parity', () => {
       ['raw-orca-detail', 'read_lead', JSON.stringify({ ok: true, message: 'Lead replied: continue with UI parity.' })],
     ]);
 
-    // todo 卡现在是顶层独立项(items[4]),不再是 work_group 的子项。
     const todo = items[4];
     expect(todo?.type).toBe('todo');
     if (todo?.type !== 'todo') return;

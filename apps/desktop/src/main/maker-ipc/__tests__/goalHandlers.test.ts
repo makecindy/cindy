@@ -11,6 +11,15 @@ const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
   scope: 'owner-a:1',
   boundaryPending: false,
+  movedSessions: new Set<string>(),
+}));
+
+vi.mock('../../task-migration/moveFence.js', () => ({
+  assertTaskAcceptsInput: (sessionId: string) => {
+    if (mocks.movedSessions.has(sessionId)) {
+      throw Object.assign(new Error('TASK_MOVED: this task now continues on "Studio"'), { code: 'PRECONDITION_FAILED' });
+    }
+  },
 }));
 
 vi.mock('../../appSessionState.js', () => ({
@@ -71,8 +80,20 @@ describe('goal update IPC errors', () => {
     mocks.controllerAvailable = true;
     mocks.scope = 'owner-a:1';
     mocks.boundaryPending = false;
+    mocks.movedSessions.clear();
     mocks.awaitReady.mockResolvedValue(undefined);
     registerGoalHandlers();
+  });
+
+  it('refuses to drive the goal of a task that moved to another computer', async () => {
+    mocks.movedSessions.add('moved');
+    const moved = { message: expect.stringContaining('TASK_MOVED') };
+    await expect(handlerFor(MAKER_INVOKE.GOAL_SET)({}, { sessionId: 'moved', objective: 'go' })).rejects.toMatchObject(moved);
+    await expect(handlerFor(MAKER_INVOKE.GOAL_RESUME)({}, 'moved')).rejects.toMatchObject(moved);
+    await expect(updateHandler()({}, { sessionId: 'moved', patch: { maxTurns: 3 } })).rejects.toMatchObject(moved);
+    expect(mocks.setGoal).not.toHaveBeenCalled();
+    expect(mocks.resumeGoal).not.toHaveBeenCalled();
+    expect(mocks.updateGoal).not.toHaveBeenCalled();
   });
 
   it('returns INTERNAL when the Goal controller is not ready', async () => {
@@ -86,8 +107,6 @@ describe('goal update IPC errors', () => {
     });
   });
 
-  // 2026-11-10: eager IPC preceded account-host startup. Existing tests only
-  // covered an already available/missing controller. Unit, controlled startup promise.
   it('keeps a cold-start status read pending and returns the persisted goal after startup', async () => {
     mocks.controllerAvailable = false;
     let release!: () => void;

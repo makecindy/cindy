@@ -61,7 +61,6 @@ async function readScript(wd: string, name: string): Promise<Script | undefined>
 type Adapted = { handler: Fields & { command: string }; script?: Script };
 
 function comparableCommand(command: string): string {
-  // Removing quotes is equivalent only for a plain relative path without spaces.
   return command.replace(/^(python3?|sh|bash) "(\.codex\/hooks\/[\p{L}\p{N}_.-]+)"$/u, '$1 $2');
 }
 
@@ -102,8 +101,6 @@ async function adaptHandler(
   const anchored = claudeRoot.test(filePath);
   const name = scriptPath.exec(filePath.replace(claudeRoot, ''))?.[1];
   if (!name) return;
-  // A git-root expression is relocatable between worktrees and resolves from subdirectories.
-  // Do not substitute the enclosing repository root for a nested project's own root.
   if (anchored && !gitRoot) return;
   const script = await scriptFor(name);
   if (!script) return;
@@ -133,7 +130,6 @@ export async function planCodexHooks(wd: string) {
   const source = await readHookJson(settings);
   if (!isPlainObject(source.hooks) || !Object.keys(source.hooks).length) return;
 
-  // Never publish a configuration or a copied script through a linked project directory.
   const directories = await Promise.all([codex, path.join(claude, 'hooks'), path.join(codex, 'hooks')].map(statOrMissing));
   if (directories.some(st => st && !st.isDirectory())) return;
   const [targetStat, tomlStat] = await Promise.all([target, path.join(codex, 'config.toml')].map(statOrMissing));
@@ -182,8 +178,6 @@ export async function planCodexHooks(wd: string) {
           && referencesScript(nativeGroups, group.matcher, action.handler.command)) {
           missingReferences.push(action);
         }
-        // Earlier versions left this Claude-only variable in an otherwise rewritten command.
-        // Only repair an exact old event with the matching script already present.
         const previousHandler = replacements?.[i].hooks[j];
         if (replacements && action.script && !action.script.missing && isPlainObject(previousHandler)
           && typeof previousHandler.command === 'string' && previousHandler.command.includes('CLAUDE_PROJECT_DIR')) {

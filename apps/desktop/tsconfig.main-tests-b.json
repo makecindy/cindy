@@ -1,0 +1,12 @@
+// desktop typecheck 分片之四：主进程测试的后两组（maker-host / cindy-brain）。
+// 2026-11-30 加 id 语种后 typecheck.main 越过 12 GiB 上限，按 tsconfig.main.json 头注释
+// 的既定扩展路径把测试再劈一刀。与其余分片的并集覆盖由 scripts/check-typecheck-shards.mjs 校验。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/main/maker-host/**/__tests__/**/*",
+    "src/main/cindy-brain/**/__tests__/**/*",
+    "src/renderer/vite-env.d.ts",
+    "*.d.ts"
+  ]
+}

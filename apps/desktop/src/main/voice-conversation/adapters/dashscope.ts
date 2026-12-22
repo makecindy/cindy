@@ -2,11 +2,6 @@ import type { SpeechAdapter } from './types.js';
 import { SpeechError } from '../speechError.js';
 import { ssePcmStream } from './sse.js';
 
-// Qwen3-TTS HTTP and Qwen-Audio/CosyVoice HTTP use distinct request contracts.
-// Both return Base64 24 kHz mono PCM through SSE, not the final downloadable URL.
-// https://www.alibabacloud.com/help/en/model-studio/qwen-tts-api
-// https://www.alibabacloud.com/help/en/model-studio/qwen-audio-tts-http-api
-// https://www.alibabacloud.com/help/en/model-studio/cosyvoice-tts-http-api
 export const qwenSpeechAdapter: SpeechAdapter = {
   contentTypes: ['text/event-stream'],
   request(prefix, input) {
@@ -63,8 +58,6 @@ function dashscopePcmStream(body: ReadableStream<Uint8Array>): ReadableStream<Ui
         throw new SpeechError('request');
       const output = event.output;
       if (!output || typeof output !== 'object' || finished) throw new SpeechError('format');
-      // Live Qwen/CosyVoice SSE can encode the in-progress sentinel as "null".
-      // Only "stop" completes the stream; sentence boundaries do not.
       if (
         output.finish_reason !== undefined &&
         output.finish_reason !== null &&
@@ -74,8 +67,6 @@ function dashscopePcmStream(body: ReadableStream<Uint8Array>): ReadableStream<Ui
         throw new SpeechError('format');
       finished = output.finish_reason === 'stop';
       const data = output.audio?.data;
-      // Sentence boundary events and the final URL do not contain PCM. Never fetch
-      // that URL: it is the aggregate and must not be replayed or receive our key.
       if (data === undefined || data === '') return;
       if (
         typeof data !== 'string' ||
@@ -85,7 +76,6 @@ function dashscopePcmStream(body: ReadableStream<Uint8Array>): ReadableStream<Ui
       )
         throw new SpeechError('format');
       const bytes = Buffer.from(data, 'base64');
-      // Buffer accepts malformed padding/non-canonical encodings; reject them.
       if (bytes.toString('base64') !== data) throw new SpeechError('format');
       return Uint8Array.from(bytes);
     },

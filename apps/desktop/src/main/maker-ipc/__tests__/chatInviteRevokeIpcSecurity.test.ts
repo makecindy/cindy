@@ -3,8 +3,6 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { MAKER_INVOKE } from '../channels';
 
-// Execute the production registration with fake Electron dependencies, without
-// starting Desktop or duplicating the handler's security checks in the test.
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
 const start = source.indexOf('ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REVOKEINVITE,');
 const end = source.indexOf('ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_ACCEPTINVITE,', start);
@@ -28,15 +26,21 @@ function bridge(ready = true) {
   });
   const revokeInvite = vi.fn().mockResolvedValue({ ok: true, revoked: true });
   const readService = vi.fn(() => ({ revokeInvite }));
+  const botGroupChatServiceHolder = ready ? { get chatServer() { return readService(); } } : null;
+  const room = vi.fn(async (event: { sender: object }, _groupId: unknown, execute: (chat: { revokeInvite: typeof revokeInvite } | undefined) => Promise<unknown>) => {
+    guard(event);
+    return execute(botGroupChatServiceHolder?.chatServer);
+  });
   const deps = {
     ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
     MAKER_INVOKE,
     assertTrustedAppRendererEvent: guard,
-    botGroupChatServiceHolder: ready ? { get chatServer() { return readService(); } } : null,
+    botGroupChatServiceHolder,
+    documents: { room },
   };
   new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   expect([...handlers.keys()]).toEqual([MAKER_INVOKE.CHAT_SERVER_REVOKEINVITE]);
-  return { guard, revokeInvite, readService, invoke: handlers.get(MAKER_INVOKE.CHAT_SERVER_REVOKEINVITE)! };
+  return { guard, room, revokeInvite, readService, invoke: handlers.get(MAKER_INVOKE.CHAT_SERVER_REVOKEINVITE)! };
 }
 
 describe('invitation revoke IPC sender boundary', () => {
@@ -54,6 +58,7 @@ describe('invitation revoke IPC sender boundary', () => {
     const event = { sender: trustedSender };
     await expect(api.invoke(event, input)).resolves.toEqual({ ok: true, revoked: true });
     expect(api.guard).toHaveBeenCalledWith(event);
+    expect(api.room).toHaveBeenCalledWith(event, input.groupId, expect.any(Function));
     expect(api.guard.mock.invocationCallOrder[0]).toBeLessThan(api.readService.mock.invocationCallOrder[0]);
     expect(api.revokeInvite).toHaveBeenCalledExactlyOnceWith(input);
   });

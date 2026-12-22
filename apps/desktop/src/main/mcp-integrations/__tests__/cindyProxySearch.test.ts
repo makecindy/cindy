@@ -286,9 +286,7 @@ describe('cindyProxySearch', () => {
   it('已有结果时，后续搜索的工具级错误不使整次搜索失败', async () => {
     const result = { type: 'web_search_result', title: 'Kept', url: 'https://example.test/kept' };
     for (const errorBlock of [
-      // Anthropic 标准形态:错误对象直接作为 content。
       { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' },
-      // 实测 Cindy 网关形态:错误项装在数组里。
       [{ type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' }],
     ]) {
       const service = createCindyProxySearchService({
@@ -406,14 +404,12 @@ describe('cindyProxySearch', () => {
       { status: 401, body: { error: 'insufficient scope' }, code: 'AUTH_REJECTED' },
       { status: 403, body: { error: 'insufficient permissions' }, code: 'AUTH_REJECTED' },
       { status: 402, body: { error: 'insufficient balance' }, code: 'QUOTA_EXHAUSTED' },
-      // 网关预算闸的真实形态:HTTP 429 + ExceededBudget(#4024)—— 是余额耗尽,不是限流。
       {
         status: 429,
         body: { error: 'ExceededBudget', principal: 'aigw:user-1', spend: 12.34, budget: 10 },
         code: 'QUOTA_EXHAUSTED',
       },
       { status: 429, body: { error: 'budget_exceeded' }, code: 'QUOTA_EXHAUSTED' },
-      // 瞬时限流照旧,即便正文带 credit 之类宽松措辞也不得升级成「去充值」。
       { status: 429, body: { error: 'rate limit' }, code: 'RATE_LIMITED' },
       { status: 429, body: { error: 'Too Many Requests' }, code: 'RATE_LIMITED' },
       {
@@ -622,7 +618,6 @@ describe('cindyProxySearch', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     const [, meta] = warn.mock.calls[0] as [string, Record<string, unknown>];
     expect(meta.errorCode).toBe('QUOTA_EXHAUSTED');
-    // 摘要是允许名单式的结构化字段,不是任意正文:principal / 凭证 / 回显字段一律不进日志。
     expect(meta.bodyDigest).toEqual({
       json: true,
       length: expect.any(Number),

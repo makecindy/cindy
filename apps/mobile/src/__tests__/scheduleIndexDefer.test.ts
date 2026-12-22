@@ -64,14 +64,11 @@ describe('createScheduleIndexDeferRegistry', () => {
     expect(runB).toHaveBeenCalledTimes(1);
   });
 
-  // 并发覆盖回归:同一设备在延后窗口内被多次 hydrate 时,只有最后一次的回调能执行,
-  // 较早的回调(捕获旧 nextSessions)必须被取消,否则旧快照会覆盖新状态。
   it('cancels the prior pending task when the same key is scheduled again', () => {
     const registry = createScheduleIndexDeferRegistry();
     const stale = vi.fn();
     const fresh = vi.fn();
     registry.schedule('device-a', stale);
-    // 在延后窗口内再次 hydrate 同一设备(presence / 重连自愈 / 手动刷新)。
     vi.advanceTimersByTime(SCHEDULE_INDEX_HYDRATION_DEFER_MS - 1);
     registry.schedule('device-a', fresh);
     vi.advanceTimersByTime(SCHEDULE_INDEX_HYDRATION_DEFER_MS);

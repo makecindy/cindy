@@ -1,51 +1,74 @@
-/**
- * 单消费者 async queue —— 多生产者 push + 单次 end()。
- *
- * 同一个算法在 vendor/codex/sessionWrapper.ts 和 maker-host/agents/async-queue.ts
- * 都用过，搬到 maker-core/agents/shared/ 让 Claude / Codex agent 共用。
- */
-
 export interface AsyncQueue<T> extends AsyncIterable<T> {
   push(item: T): boolean;
   end(): void;
-  /** 丢弃尚未被消费者取走的排队项,不结束队列。用于用户主动 Stop 时取消 queued turn。 */
   clear(): void;
-  /** 未被消费者取走的排队项数量。0 = 空; >0 = 消费者拿完当前 item 后立即有下一个。 */
   readonly pending: number;
 }
 
+const QUEUE_COMPACT_THRESHOLD = 64;
+
 export function createAsyncQueue<T>(): AsyncQueue<T> {
-  const items: T[] = [];
-  const waiters: Array<(done: boolean) => void> = [];
+  let items: Array<T | undefined> = [];
+  let itemHead = 0;
+  let waiters: Array<((done: boolean) => void) | undefined> = [];
+  let waiterHead = 0;
   let ended = false;
+
+  function shiftWaiter(): ((done: boolean) => void) | undefined {
+    if (waiterHead >= waiters.length) return undefined;
+    const waiter = waiters[waiterHead];
+    waiters[waiterHead] = undefined;
+    waiterHead += 1;
+    if (waiterHead >= waiters.length) {
+      waiters.length = 0;
+      waiterHead = 0;
+    } else if (waiterHead >= QUEUE_COMPACT_THRESHOLD && waiterHead * 2 >= waiters.length) {
+      waiters = waiters.slice(waiterHead);
+      waiterHead = 0;
+    }
+    return waiter;
+  }
+
+  function shiftItem(): T {
+    const item = items[itemHead] as T;
+    items[itemHead] = undefined;
+    itemHead += 1;
+    if (itemHead >= items.length) {
+      items.length = 0;
+      itemHead = 0;
+    } else if (itemHead >= QUEUE_COMPACT_THRESHOLD && itemHead * 2 >= items.length) {
+      items = items.slice(itemHead);
+      itemHead = 0;
+    }
+    return item;
+  }
 
   function push(item: T): boolean {
     if (ended) return false;
-    if (waiters.length > 0) {
-      items.push(item);
-      waiters.shift()!(false);
-    } else {
-      items.push(item);
-    }
+    items.push(item);
+    const waiter = shiftWaiter();
+    if (waiter) waiter(false);
     return true;
   }
 
   function end(): void {
     if (ended) return;
     ended = true;
-    while (waiters.length > 0) {
-      waiters.shift()!(true);
+    while (waiterHead < waiters.length) {
+      const waiter = shiftWaiter();
+      if (waiter) waiter(true);
     }
   }
 
   function clear(): void {
     items.length = 0;
+    itemHead = 0;
   }
 
   async function* iterate(): AsyncGenerator<T> {
     while (true) {
-      if (items.length > 0) {
-        yield items.shift() as T;
+      if (itemHead < items.length) {
+        yield shiftItem();
       } else if (ended) {
         return;
       } else {
@@ -61,7 +84,7 @@ export function createAsyncQueue<T>(): AsyncQueue<T> {
     end,
     clear,
     get pending() {
-      return items.length;
+      return items.length - itemHead;
     },
     [Symbol.asyncIterator]: () => iterate(),
   };

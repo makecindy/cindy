@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
-/** Cached/unknown connectivity must never be presented as offline. */
 export function isBotKnownOffline(online?: boolean | null, connectionKnown?: boolean): boolean {
   return online === false && connectionKnown !== false;
 }
@@ -16,10 +15,6 @@ export function BotConnectionStatus({
 }: {
   online?: boolean | null;
   connectionKnown?: boolean;
-  /**
-   * A cloud companion (docs/product-rules/cloud-companions.md §3.1): like IM, its main computer
-   * being unreachable is not announced; only a message that cannot be delivered says so.
-   */
   quiet?: boolean;
   deviceName?: string;
   inline?: boolean;

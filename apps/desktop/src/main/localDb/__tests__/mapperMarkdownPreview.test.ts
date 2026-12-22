@@ -10,10 +10,6 @@ import { extractMessagePreview, finalizePlainPreview, sessionToCamel } from '../
 import type { SessionRowWithCount } from '../mapper';
 
 describe('sidebar Markdown preview', () => {
-  // Unit regression: repeated task-list reads must reuse the same pure preview
-  // without retaining stale text or mixing assistant citation handling with user text.
-  // Existing format tests do not cover repeat reads; two identical rows reproduce
-  // the redundant parse found by the Windows 569-task CPU profile.
   it('reuses an unchanged preview and recomputes changes and role-specific output', () => {
     const marker = '\uE200cite\uE202turn99search0\uE201';
     const text = `**Cache regression** ${marker}`;
@@ -36,6 +32,20 @@ describe('sidebar Markdown preview', () => {
     expect(finalizePlainPreview(markdown, 'assistant')).toBe(plain);
     expect(extractMessagePreview(JSON.stringify(markdown), 'assistant')).toBe(plain);
     expect(extractMessagePreview(JSON.stringify({ text: markdown }), 'user')).toBe(plain);
+  });
+
+  it.each(['code', 'markdown'])('keeps a cindy-ui example literal inside a rich %s block', kind => {
+    const example = JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'inner', kind: 'text', props: { text: '示例文字' },
+    });
+    const text = kind === 'code' ? example : ['```cindy-ui', example, '```'].join('\n');
+    const source = ['```cindy-ui', JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'outer', kind, props: { language: 'cindy-ui', text },
+    }), '```'].join('\n');
+    expect(extractMessagePreview(JSON.stringify(source), 'assistant')).toBe(example);
+    expect(sessionToCamel({
+      createdAt: 1, updatedAt: 1, totalCostUsd: 0, listPreview: source, listPreviewRole: 'assistant',
+    } as SessionRowWithCount).preview).toBe(example);
   });
 
   it('handles bracketed code spans that made the old link lexer backtrack', () => {
@@ -105,4 +115,12 @@ it('uses component prose instead of internal operation JSON in answer previews',
   expect(result).not.toContain('"seq"');
   expect(result).toContain('☐ 附加服务');
   expect(result).not.toContain('false');
+});
+
+it('extracts a 140-character preview from an oversized single-paragraph log without stalling', () => {
+  const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+  const oversized = Array.from({ length: 6_000 }, (_, index) => `${line}_${index}`).join('\n');
+  const expected = `${line}_0 ${line}_1`.slice(0, 140);
+  expect(finalizePlainPreview(oversized, 'user')).toBe(expected);
+  expect(extractMessagePreview(JSON.stringify({ text: oversized }), 'user')).toBe(expected);
 });

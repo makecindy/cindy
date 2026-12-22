@@ -1,11 +1,14 @@
+import { isTaskListSession, type TaskListSessionIdentity } from '@cindy/maker-shared/session-identity';
 import type { FilterStatus } from '../hooks/useSidebarFilter';
+import type { OrcaRole } from '@/lib/ccAgent.types';
 
 export type ProjectBulkArchiveAction = 'archive' | 'unarchive';
 
-export interface ProjectBulkArchiveSession {
+export interface ProjectBulkArchiveSession extends TaskListSessionIdentity {
   id: string;
   status: 'active' | 'archived' | 'deleted';
   pinnedAt: string | null;
+  orcaRole?: OrcaRole | null;
 }
 
 export interface ProjectBulkArchiveCandidates<T extends ProjectBulkArchiveSession> {
@@ -14,22 +17,10 @@ export interface ProjectBulkArchiveCandidates<T extends ProjectBulkArchiveSessio
   skippedRunning: number;
 }
 
-/**
- * The archived bucket is the only view whose project-level action restores
- * sessions. The active and all buckets keep the existing archive-active-only
- * behavior so the all view never toggles already archived sessions.
- */
 export function projectBulkArchiveActionForStatus(status: FilterStatus): ProjectBulkArchiveAction {
   return status === 'archived' ? 'unarchive' : 'archive';
 }
 
-/**
- * Select the sessions affected by a project-level archive action.
- *
- * Archiving preserves the existing safety rules for running and pinned
- * sessions. Restoring only targets archived sessions; archived sessions have
- * no running query to stop and restoring them does not clear pin metadata.
- */
 export function selectProjectBulkArchiveCandidates<T extends ProjectBulkArchiveSession>(
   sessions: readonly T[],
   action: ProjectBulkArchiveAction,
@@ -38,7 +29,7 @@ export function selectProjectBulkArchiveCandidates<T extends ProjectBulkArchiveS
 ): ProjectBulkArchiveCandidates<T> {
   const sourceStatus = action === 'archive' ? 'active' : 'archived';
   const inProject = sessions.filter(
-    (session) => belongsToProject(session) && session.status === sourceStatus,
+    (session) => isTaskListSession(session) && belongsToProject(session) && session.status === sourceStatus,
   );
 
   if (action === 'unarchive') {

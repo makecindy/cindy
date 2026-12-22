@@ -1,17 +1,5 @@
-/**
- * OpenSSH config discovery plus Cindy's narrowly-owned config writer.
- *
- * Discovery intentionally implements only the subset Cindy consumes. Include
- * is expanded at root scope and inside a pure `Host *` block. Other Host
- * scopes are conditional, so expanding them without evaluating OpenSSH's full
- * matcher would invent aliases that `ssh <alias>` cannot actually see. If a
- * skipped conditional Include or an unevaluated Match may affect a discovered
- * alias, that host remains visible but is marked unsupported instead of using
- * default fields.
- */
-
 import { createHash, randomBytes } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import SSHConfig from 'ssh-config';
@@ -28,7 +16,6 @@ const MAX_INCLUDE_DEPTH = 16;
 const MAX_INCLUDE_FILES = 64;
 const MAX_INCLUDE_BYTES = 1024 * 1024;
 const AUTH_MARKER_PREFIX = '# xdt-maker:auth=';
-/** File-level marker proving that Cindy created/owns the managed config. */
 export const MANAGED_CONFIG_MARKER = '# xdt-maker:managed=v1';
 export const MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE = 'SSH_CONFIG_OWNERSHIP_REQUIRED';
 export const MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE = 'SSH_CONFIG_CONCURRENT_MODIFICATION';
@@ -59,21 +46,17 @@ export interface SshConfigDiagnostic {
 }
 
 export interface ReadSshConfigOptions {
-  /** Cindy-owned config file. Omit it to make every discovered host read-only. */
   managedConfigPath?: string;
+  observePath?: (value: string) => void;
+  observeIncludeMatches?: (
+    searchRoot: string, pattern: string, matches: readonly string[], reread: () => string[],
+  ) => void;
 }
 
 export interface ReadSshConfigResult {
   hosts: HostConfig[];
   diagnostic: SshConfigDiagnostic | null;
   warnings: string[];
-  /**
-   * Opaque SHA-256 token for the exact Cindy-owned managed config bytes read
-   * during this discovery pass. Trusted hosts may pass it to managed writers;
-   * it must never be projected over IPC or stored on a host snapshot.
-   * Undefined when no managed path was requested, the file was not reached,
-   * or its Cindy ownership marker was absent.
-   */
   managedConfigWriteToken?: ManagedConfigWriteToken;
 }
 
@@ -82,10 +65,6 @@ export type ManagedConfigWriteToken = string & {
   readonly [managedConfigWriteTokenBrand]: true;
 };
 
-/**
- * Conditional rollback for a host that was successfully published to the
- * managed SSH file. The rollback refuses to overwrite later external edits.
- */
 export interface ManagedHostAddReceipt {
   rollback(): Promise<boolean>;
 }
@@ -106,13 +85,11 @@ interface HostDeclaration {
 
 interface MatchDeclaration {
   expression: string;
-  /** True once the block contains a directive Cindy would otherwise ignore. */
   hasDirectives: boolean;
   order: number;
 }
 
 interface SkippedConditionalInclude {
-  /** Host scope whose effective directives may come from the skipped Include. */
   scope: Extract<Scope, { kind: 'host' }>;
 }
 
@@ -125,6 +102,8 @@ interface DirectiveRecord {
 
 interface WalkState {
   rootDir: string;
+  observePath?: ReadSshConfigOptions['observePath'];
+  observeIncludeMatches?: ReadSshConfigOptions['observeIncludeMatches'];
   managedComparable: string | null;
   visited: Set<string>;
   files: string[];
@@ -157,12 +136,12 @@ interface SshConfigValueToken { val?: unknown }
 const SSH_CONFIG_DIRECTIVE_TYPE = 1;
 const SSH_CONFIG_COMMENT_TYPE = 2;
 
-export function defaultSshConfigPath(): string {
-  return path.join(os.homedir(), '.ssh', 'config');
+export function defaultSshConfigPath(homeDir = os.homedir()): string {
+  return path.join(homeDir, '.ssh', 'config');
 }
 
-export function defaultManagedSshConfigPath(): string {
-  return path.join(os.homedir(), '.ssh', 'cindy.conf');
+export function defaultManagedSshConfigPath(homeDir = os.homedir()): string {
+  return path.join(homeDir, '.ssh', 'cindy.conf');
 }
 
 export function expandHome(value: string): string {
@@ -178,7 +157,6 @@ type IncludePathExpansionResult =
   | { pattern: string; warning?: never }
   | { pattern?: never; warning: string };
 
-/** Expand the environment and home-directory forms accepted by OpenSSH Include. */
 function expandIncludePath(value: string): IncludePathExpansionResult {
   let pattern = '';
   let cursor = 0;
@@ -230,7 +208,6 @@ type HostNameExpansionResult =
   | { hostname: string; unsupportedToken?: never }
   | { hostname?: never; unsupportedToken: string };
 
-/** HostName accepts only %% and %h; expand once so alias contents are not re-read as tokens. */
 function expandHostNameTokens(value: string, alias: string): HostNameExpansionResult {
   let hostname = '';
   for (let index = 0; index < value.length; index += 1) {
@@ -263,11 +240,14 @@ export async function readSshConfigDetailed(
   options: ReadSshConfigOptions = {},
 ): Promise<ReadSshConfigResult> {
   const absoluteMainPath = path.resolve(filePath);
+  if (options.managedConfigPath && !options.observeIncludeMatches) options.observePath?.(options.managedConfigPath);
   const managedComparable = options.managedConfigPath
     ? await comparablePath(options.managedConfigPath)
     : null;
   const state: WalkState = {
     rootDir: path.dirname(absoluteMainPath),
+    observePath: options.observePath,
+    observeIncludeMatches: options.observeIncludeMatches,
     managedComparable,
     visited: new Set(),
     files: [],
@@ -331,6 +311,7 @@ async function walkFile(
 
   let physicalPath: string;
   try {
+    state.observePath?.(filePath);
     physicalPath = await comparablePath(filePath);
   } catch (error) {
     if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -340,6 +321,7 @@ async function walkFile(
 
   let rawBytes: Buffer;
   try {
+    state.observePath?.(physicalPath);
     rawBytes = await fs.readFile(physicalPath);
   } catch (error) {
     if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -441,14 +423,15 @@ async function walkFile(
         const absolutePattern = path.isAbsolute(expanded)
           ? expanded
           : path.resolve(state.rootDir, expanded);
-        for (const includedPath of await globPaths(absolutePattern)) {
+        const observeMatches = state.observeIncludeMatches;
+        const includedPaths = await globPaths(absolutePattern, observeMatches ? undefined : state.observePath);
+        observeMatches?.(state.rootDir, path.normalize(absolutePattern), includedPaths, () => globPathsSync(absolutePattern));
+        for (const includedPath of includedPaths) {
           const includedComparable = await comparablePath(includedPath);
           const repeatedManagedGlob = hasGlob(expanded)
             && state.managedComparable !== null
             && state.visited.has(includedComparable)
             && pathsEqual(includedComparable, state.managedComparable);
-          // The child starts in the parent's active scope. This local scope is
-          // deliberately restored when the recursive call returns.
           await walkFile(includedPath, scope, state, depth + 1, true);
           if (repeatedManagedGlob) {
             state.warnings.push(
@@ -482,6 +465,8 @@ async function walkFile(
       || name === 'identitiesonly'
       || name === 'identityagent'
       || name === 'hostkeyalias'
+      || name === 'userknownhostsfile'
+      || name === 'stricthostkeychecking'
       || name === 'proxyjump'
       || name === 'proxycommand'
       || name === 'certificatefile'
@@ -513,9 +498,6 @@ async function buildHosts(
   }
 
   const hosts: HostConfig[] = [];
-  // Keep public-key inspection sequential. A config may contain many aliases
-  // pointing at the same identities; unbounded Promise.all would turn a small
-  // config into a burst of file descriptors during startup.
   for (const alias of aliases) {
     const introducing = state.declarations.filter((declaration) =>
       declaration.patterns.some((pattern) => pattern === alias));
@@ -532,13 +514,6 @@ async function buildHosts(
     const conditionalIncludeMayAffectHost = state.skippedConditionalIncludes.some(
       ({ scope }) => scopeMatches(scope, alias),
     );
-    // Strategy B: ordinary OpenSSH hosts are Agent-first, independently of
-    // whether the concrete IdentityFile lives in the main file or an Include.
-    // Only Cindy's marker opts into direct private-key reads or an explicit
-    // agent pin. Compatibility trade-off: a legacy no-marker host that relied
-    // on Cindy reading an unencrypted private key must load it with ssh-add or
-    // migrate to a marked Cindy-managed key host. managedByCindy remains
-    // ownership-only.
     const authMethod = marker ?? 'agent';
     const identityRaw = marker === 'key'
       ? introducingIdentity
@@ -556,8 +531,6 @@ async function buildHosts(
         + `${JSON.stringify(hostnameExpansion.unsupportedToken)}.`,
       );
     }
-    // The alias is display-only on this path. unsupportedReason below prevents
-    // it from reaching TCP, TOFU, or endpoint fingerprinting.
     const hostname = hostnameExpansion.hostname ?? alias;
     const user = firstMatchingDirective(state.directives, alias, 'user')
       ?? os.userInfo().username;
@@ -571,6 +544,16 @@ async function buildHosts(
     const managedAliasConflict = state.managedConfigOwned && managedComparable !== null
       && introducing.some((declaration) => pathsEqual(declaration.physicalPath, managedComparable))
       && introducing.some((declaration) => !pathsEqual(declaration.physicalPath, managedComparable));
+    const ownManagedBlock = (scope: Scope): boolean =>
+      managedOwnership && scope.kind === 'host' && scope.declaration === firstIntroducing;
+    const userKnownHostsFile = firstMatchingDirective(state.directives, alias, 'userknownhostsfile', ownManagedBlock);
+    const pinnedHostKeyAlias = firstMatchingDirective(state.directives, alias, 'hostkeyalias', ownManagedBlock);
+    const strictHostKeyChecking = firstMatchingDirective(
+      state.directives,
+      alias,
+      'stricthostkeychecking',
+      ownManagedBlock,
+    )?.toLowerCase() === 'yes';
 
     const identityFileDirectiveSeen = identityDirectives.length > 0;
     const identityFileNoneSeen = identityDirectives.some(
@@ -671,6 +654,7 @@ async function buildHosts(
         configuredIdentityFiles,
         !identityFileDirectiveSeen,
         fingerprintCache,
+        state.observePath,
       );
       allowedAgentFingerprints = resolved.fingerprints;
       unsupportedReason = resolved.unsupportedReason;
@@ -698,6 +682,9 @@ async function buildHosts(
       source: 'ssh-config' as const,
       managedByCindy: managedOwnership,
       ...(managedAliasConflict ? { managedAliasConflict: true } : {}),
+      ...(userKnownHostsFile ? { userKnownHostsFile } : {}),
+      ...(pinnedHostKeyAlias ? { hostKeyAlias: pinnedHostKeyAlias } : {}),
+      ...(strictHostKeyChecking ? { strictHostKeyChecking: true } : {}),
     });
   }
   return hosts;
@@ -707,11 +694,14 @@ async function resolveCompleteFingerprintSet(
   identityFiles: string[],
   usingDefaults: boolean,
   cache: Map<string, Promise<IdentityFingerprintResolution>>,
+  observePath?: ReadSshConfigOptions['observePath'],
 ): Promise<{ fingerprints?: string[]; unsupportedReason?: string }> {
   const fingerprints: string[] = [];
   for (const identityFile of identityFiles) {
     let pending = cache.get(identityFile);
     if (!pending) {
+      observePath?.(identityFile);
+      if (!identityFile.toLowerCase().endsWith('.pub')) observePath?.(`${identityFile}.pub`);
       pending = resolveIdentityFingerprints(identityFile);
       cache.set(identityFile, pending);
     }
@@ -766,11 +756,6 @@ function scopeMatches(scope: Scope, alias: string): boolean {
   }
 }
 
-/**
- * OpenSSH host patterns support only `*`, `?`, and a leading `!` negation.
- * The ssh-config package's glob helper treats `?` as optional (`.?`), which
- * can apply a wildcard block to the wrong alias (for example `foo?` → `foo`).
- */
 function matchesHostPattern(patterns: readonly string[], alias: string): boolean {
   let matched = false;
   for (const rawPattern of patterns) {
@@ -783,8 +768,6 @@ function matchesHostPattern(patterns: readonly string[], alias: string): boolean
       else source += char.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
     }
     source += '$';
-    // OpenSSH host patterns are case-sensitive. Do not pass the `i` flag:
-    // `Host F*` must not match the distinct alias `foo`.
     if (!new RegExp(source).test(alias)) continue;
     if (negated) return false;
     matched = true;
@@ -792,13 +775,6 @@ function matchesHostPattern(patterns: readonly string[], alias: string): boolean
   return matched;
 }
 
-/**
- * Cindy deliberately does not execute OpenSSH Match expressions. We only
- * prove a block cannot affect an alias when an `originalhost` criterion
- * excludes it; every other condition remains conservatively possible.
- * Match criteria are ANDed, so one definitely-false originalhost condition
- * is enough to make the whole expression irrelevant to this alias.
- */
 function matchExpressionMayApplyToAlias(expression: string, alias: string): boolean {
   const words = splitWords(expression);
   if (words.length === 0) return true;
@@ -818,7 +794,6 @@ function matchExpressionMayApplyToAlias(expression: string, alias: string): bool
   return true;
 }
 
-/** Match pattern-lists are comma-separated and may contain negated entries. */
 function matchesMatchPatternList(value: string, alias: string): boolean {
   const patterns = value.split(',').filter(Boolean);
   if (patterns.length === 0) return true;
@@ -939,7 +914,6 @@ type IdentityFileExpansionResult =
   | { filePath: string }
   | { unsupportedToken: string };
 
-/** Expand IdentityFile tokens once using the effective host connection context. */
 function expandIdentityFile(
   value: string,
   context: IdentityFileTokenContext,
@@ -980,65 +954,90 @@ function expandIdentityFile(
     index += 1;
   }
   expanded = expandHome(expanded);
-  // Unlike Include, OpenSSH does not resolve a relative IdentityFile against
-  // the config file directory. It remains relative to the ssh process cwd.
   return {
     filePath: path.isAbsolute(expanded) ? expanded : path.resolve(process.cwd(), expanded),
   };
 }
 
-async function globPaths(pattern: string): Promise<string[]> {
+type GlobProbe = { file: string; kind: 'file' | 'directory' };
+type GlobProbeResult = boolean | string[];
+
+function* walkGlob(pattern: string): Generator<GlobProbe, string[], GlobProbeResult> {
   const normalized = path.normalize(pattern);
   const root = path.parse(normalized).root;
   const segments = normalized.slice(root.length).split(path.sep).filter(Boolean);
-  const start = root || '.';
+  const matches: string[] = [];
 
-  const walk = async (directory: string, index: number): Promise<string[]> => {
+  function* walk(directory: string, index: number): Generator<GlobProbe, void, GlobProbeResult> {
     if (index >= segments.length) {
-      try {
-        const stat = await fs.stat(directory);
-        return stat.isFile() ? [directory] : [];
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR') return [];
-        throw error;
-      }
+      if ((yield { file: directory, kind: 'file' }) === true) matches.push(directory);
+      return;
     }
-
     const segment = segments[index]!;
-    if (!hasGlob(segment)) return walk(path.join(directory, segment), index + 1);
-
-    let entries: string[];
-    try {
-      entries = (await fs.readdir(directory)).sort((a, b) =>
-        Buffer.compare(Buffer.from(a), Buffer.from(b)));
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return [];
-      throw error;
+    if (!hasGlob(segment)) {
+      yield* walk(path.join(directory, segment), index + 1);
+      return;
     }
-
-    const matches: string[] = [];
+    const entries = yield { file: directory, kind: 'directory' };
+    if (!Array.isArray(entries)) return;
+    entries.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
     for (const entry of entries) {
       if (entry.startsWith('.') && !segment.startsWith('.')) continue;
-      if (path.matchesGlob(entry, segment)) {
-        matches.push(...await walk(path.join(directory, entry), index + 1));
-      }
+      if (path.matchesGlob(entry, segment)) yield* walk(path.join(directory, entry), index + 1);
     }
-    return matches;
-  };
+  }
 
-  return walk(start, 0);
+  yield* walk(root || '.', 0);
+  return matches;
+}
+
+function absentGlobProbe(error: unknown): false {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+  throw error;
+}
+
+async function globPaths(pattern: string, observePath?: ReadSshConfigOptions['observePath']): Promise<string[]> {
+  const scan = walkGlob(pattern);
+  let step = scan.next();
+  while (!step.done) {
+    const { file, kind } = step.value;
+    let result: GlobProbeResult;
+    try {
+      observePath?.(file);
+      result = kind === 'file' ? (await fs.stat(file)).isFile() : await fs.readdir(file);
+    } catch (error) {
+      result = absentGlobProbe(error);
+    }
+    step = scan.next(result);
+  }
+  return step.value;
+}
+
+function globPathsSync(pattern: string): string[] {
+  const scan = walkGlob(pattern);
+  let step = scan.next();
+  while (!step.done) {
+    const { file, kind } = step.value;
+    let result: GlobProbeResult;
+    try {
+      result = kind === 'file' ? statSync(file).isFile() : readdirSync(file);
+    } catch (error) {
+      result = absentGlobProbe(error);
+    }
+    step = scan.next(result);
+  }
+  return step.value;
 }
 
 function hasGlob(value: string): boolean {
   return /[*?\[]/.test(value);
 }
 
-/** Ensure the main config has one supported, canonical exact Include. */
 export async function ensureManagedConfigInclude(
   mainConfigPath: string,
   managedConfigPath: string,
+  assertCurrent?: () => void,
 ): Promise<void> {
   const managedExisting = await readRawConfig(managedConfigPath);
   if (managedExisting) assertManagedConfigOwnership(managedExisting);
@@ -1091,41 +1090,33 @@ export async function ensureManagedConfigInclude(
   }
   const next = kept.join('');
   if (next !== existing) {
-    await writeAtomicPreservingTarget(mainConfigPath, next, existing);
+    await writeAtomicPreservingTarget(mainConfigPath, next, existing, assertCurrent);
   }
 }
 
-/** Append a new, single-alias Host block to Cindy's managed file. */
 export async function addManagedHost(host: HostConfig, managedConfigPath: string): Promise<void> {
   const existing = await readRawConfig(managedConfigPath);
   const next = prepareManagedHostAdd(host, existing);
   await writeAtomicPreservingTarget(managedConfigPath, next, existing);
 }
 
-/**
- * Publish a new managed host without ever making a known-bad managed file
- * reachable from the user's main SSH config.
- */
 export async function addManagedHostWithInclude(
   host: HostConfig,
   mainConfigPath: string,
   managedConfigPath: string,
+  assertCurrent?: () => void,
+  assertRollbackCurrent: (() => void) | undefined = assertCurrent,
+  preparePublication?: (staged: string, content: string) => () => void,
 ): Promise<ManagedHostAddReceipt> {
   const existing = await readRawConfig(managedConfigPath);
   assertManagedConfigOwnership(existing);
-  // Parse and serialize the complete next file before publishing either disk
-  // mutation. A malformed pre-existing cindy.conf therefore cannot be exposed
-  // by a newly inserted Include.
   const next = prepareManagedHostAdd(host, existing);
-  await writeAtomicPreservingTarget(managedConfigPath, next, existing);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent, preparePublication);
   try {
-    await ensureManagedConfigInclude(mainConfigPath, managedConfigPath);
+    await ensureManagedConfigInclude(mainConfigPath, managedConfigPath, assertCurrent);
   } catch (includeError) {
-    // Roll back only if nobody changed the managed file after our atomic write.
-    // If it did change, preserving that external edit is safer; both versions
-    // are syntactically valid, so the main SSH graph is not poisoned.
     try {
-      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing);
+      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertRollbackCurrent);
     } catch (rollbackError) {
       throw new AggregateError(
         [includeError, rollbackError],
@@ -1135,15 +1126,15 @@ export async function addManagedHostWithInclude(
     throw includeError;
   }
   return {
-    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing),
+    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertRollbackCurrent),
   };
 }
 
-/** Update only Cindy-owned connection fields and preserve all other directives. */
 export async function updateManagedHostFields(
   host: HostConfig,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   const existingBytes = await readRawConfigBytes(managedConfigPath);
@@ -1159,13 +1150,44 @@ export async function updateManagedHostFields(
     managedConfigPath,
     (parsed as unknown as { toString(): string }).toString(),
     existing,
+    assertCurrent,
   );
+}
+
+export async function renameManagedHost(
+  fromAlias: string,
+  host: HostConfig,
+  managedConfigPath: string,
+  expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
+): Promise<void> {
+  assertManagedWriteToken(expectedToken);
+  assertManagedAlias(host.id);
+  const existingBytes = await readRawConfigBytes(managedConfigPath);
+  assertManagedConfigUnchanged(existingBytes, expectedToken);
+  const existing = existingBytes.toString('utf8');
+  assertManagedConfigOwnership(existing);
+  if (!existing) throw new Error(`managed SSH host not found: ${fromAlias}`);
+  const parsed = SSHConfig.parse(existing) as SshConfigSection[];
+  const section = findSingleHostSection(parsed, fromAlias);
+  if (!section?.config) throw new Error(`managed SSH host not found or ambiguous: ${fromAlias}`);
+  if (findAnyHostSection(parsed, host.id)) throw new Error(`host already exists in managed SSH config: ${host.id}`);
+  section.value = host.id;
+  section.quoted = false;
+  projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
+  const next = (parsed as unknown as { toString(): string }).toString();
+  const reparsed = SSHConfig.parse(next) as SshConfigSection[];
+  if (!findSingleHostSection(reparsed, host.id) || findAnyHostSection(reparsed, fromAlias)) {
+    throw new Error(`managed SSH host rename did not round-trip: ${fromAlias}`);
+  }
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
 }
 
 export async function removeManagedHost(
   alias: string,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   const existingBytes = await readRawConfigBytes(managedConfigPath);
@@ -1181,10 +1203,10 @@ export async function removeManagedHost(
     managedConfigPath,
     (parsed as unknown as { toString(): string }).toString(),
     existing,
+    assertCurrent,
   );
 }
 
-/** Legacy helpers retained for package callers/tests. Every path is required. */
 export async function upsertHost(host: HostConfig, filePath: string): Promise<void> {
   const existing = await readRawConfig(filePath);
   const parsed = SSHConfig.parse(existing) as SshConfigSection[];
@@ -1226,17 +1248,24 @@ export async function removeHost(alias: string, filePath: string): Promise<void>
 
 function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: string): void {
   const hasIdentity = !!host.identityFile;
+  const pinned = host.hostKeyAlias !== undefined;
   const desired: Array<[string, string | null]> = [
     ['HostName', host.hostname],
     ['User', host.user],
-    ['Port', host.port && host.port !== DEFAULT_PORT ? String(host.port) : null],
+    ['Port', host.port && (pinned || host.port !== DEFAULT_PORT) ? String(host.port) : null],
     ['IdentityFile', hasIdentity ? host.identityFile! : null],
     ['IdentitiesOnly', hasIdentity ? 'yes' : null],
   ];
+  if (pinned) {
+    assertManagedAlias(host.hostKeyAlias!);
+    desired.push(
+      ['HostKeyAlias', host.hostKeyAlias!],
+      ['UserKnownHostsFile', host.userKnownHostsFile ?? null],
+      ['StrictHostKeyChecking', host.strictHostKeyChecking ? 'yes' : null],
+      ['CheckHostIP', host.strictHostKeyChecking ? 'no' : null],
+    );
+  }
   for (const [name, value] of desired) applyDirective(section, name, value, eol);
-  // Always persist Cindy's auth choice. Without an agent marker, a managed
-  // host with no local IdentityFile would silently become key auth if it
-  // inherits an IdentityFile from an earlier Host * block.
   applyAuthMarker(section, host.authMethod, eol);
 }
 
@@ -1358,9 +1387,6 @@ function prepareManagedHostAdd(host: HostConfig, existing: string): string {
   const eol = existing.includes('\r\n') ? '\r\n' : '\n';
   const separator = existing && !existing.endsWith('\n') && !existing.endsWith('\r') ? eol : '';
   const next = `${ownedExisting}${separator}${formatHostBlock(host, eol)}`;
-  // The package parser is also the syntax gate used by discovery. Reparse the
-  // exact bytes that will be written so escaping changes cannot publish an
-  // unreadable managed file.
   SSHConfig.parse(next);
   return next;
 }
@@ -1441,7 +1467,6 @@ function stripLineEnding(value: string): string {
   return value.replace(/[\r\n]+$/, '');
 }
 
-/** Return an OpenSSH inline comment; token-internal `#` is ordinary text. */
 function extractInlineComment(line: string): string | null {
   let quote: '"' | "'" | null = null;
   for (let index = 0; index < line.length; index += 1) {
@@ -1509,10 +1534,45 @@ function assertManagedConfigUnchanged(
   throw conflict;
 }
 
+const WINDOWS_TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
+
+function preparedUpdateConflict(): Error {
+  const conflict = new Error(
+    'SSH config changed while Cindy was preparing an update; retry the operation.',
+  ) as Error & { code?: string };
+  conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
+  return conflict;
+}
+
+async function renameOverConfig(
+  tempPath: string,
+  target: string,
+  expectedContent: string,
+  assertCurrent?: () => void,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(tempPath, target);
+      return;
+    } catch (error) {
+      const delay = WINDOWS_RENAME_RETRY_DELAYS_MS[attempt];
+      if (process.platform !== 'win32' || delay === undefined
+        || !WINDOWS_TRANSIENT_RENAME_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      assertCurrent?.();
+      if (await readRawConfig(target) !== expectedContent) throw preparedUpdateConflict();
+      assertCurrent?.();
+    }
+  }
+}
+
 async function writeAtomicPreservingTarget(
   filePath: string,
   content: string,
   expectedContent: string,
+  assertCurrent?: () => void,
+  preparePublication?: (staged: string, content: string) => () => void,
 ): Promise<void> {
   const requested = path.resolve(filePath);
   let target = requested;
@@ -1534,24 +1594,29 @@ async function writeAtomicPreservingTarget(
     if (requestedIsSymlink) throw error;
   }
 
+  assertCurrent?.();
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
   const tempPath = path.join(
     path.dirname(target),
     `.${path.basename(target)}.cindy-${process.pid}-${randomBytes(6).toString('hex')}`,
   );
+  let created = false;
   try {
+    assertCurrent?.();
     await fs.writeFile(tempPath, content, { flag: 'wx', mode: existingMode ?? 0o600 });
-    if (existingMode !== undefined) await fs.chmod(tempPath, existingMode);
-    if (await readRawConfig(target) !== expectedContent) {
-      const conflict = new Error(
-        'SSH config changed while Cindy was preparing an update; retry the operation.',
-      ) as Error & { code?: string };
-      conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
-      throw conflict;
+    created = true;
+    if (existingMode !== undefined) {
+      assertCurrent?.();
+      await fs.chmod(tempPath, existingMode);
     }
-    await fs.rename(tempPath, target);
+    if (await readRawConfig(target) !== expectedContent) throw preparedUpdateConflict();
+    const acceptPublication = preparePublication?.(tempPath, content);
+    assertCurrent?.();
+    await renameOverConfig(tempPath, target, expectedContent, assertCurrent);
+    created = false;
+    acceptPublication?.();
   } catch (error) {
-    await fs.unlink(tempPath).catch(() => undefined);
+    if (created) await fs.unlink(tempPath).catch(() => undefined);
     throw error;
   }
 }
@@ -1560,10 +1625,11 @@ async function restoreManagedConfigIfUnchanged(
   managedConfigPath: string,
   publishedContent: string,
   previousContent: string,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
   if (await readRawConfig(managedConfigPath) !== publishedContent) return false;
   try {
-    await writeAtomicPreservingTarget(managedConfigPath, previousContent, publishedContent);
+    await writeAtomicPreservingTarget(managedConfigPath, previousContent, publishedContent, assertCurrent);
     return true;
   } catch (error) {
     if ((error as { code?: string }).code === MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE) return false;

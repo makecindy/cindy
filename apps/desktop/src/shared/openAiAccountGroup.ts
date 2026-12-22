@@ -26,6 +26,13 @@ export interface OpenAiGroupProbeResult {
   billingCode?: ProviderBillingCode;
 }
 
+export interface OpenAiGroupMergeResult {
+  ok: boolean;
+  code?: OpenAiGroupProbeResult['code'];
+  billingCode?: ProviderBillingCode;
+  probe?: OpenAiGroupProbeResult;
+}
+
 export type OpenAiGroupApiAgent = 'codex' | 'pi';
 
 export interface OpenAiGroupAccount {
@@ -40,10 +47,7 @@ export interface OpenAiGroupAccount {
 }
 
 export interface OpenAiGroupAccountDetail {
-  /** Candidates scoped to the connection from which the user opened settings. */
   accounts: OpenAiGroupAccount[];
-  /** The allocation target and its rows come from the same local snapshot. */
   group?: { providerId: string; config: ProviderGroupConfig; members: OpenAiGroupAccount[] };
-  /** No implicit choice when a member belongs to several target groups. */
   targets?: { id: string; name: string }[];
 }

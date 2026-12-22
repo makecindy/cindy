@@ -57,7 +57,6 @@ export function findInstalledSidecarBinary(userDataDir: string): string | null {
     };
     if (typeof raw.binary === 'string' && existsSync(raw.binary)) return raw.binary;
   } catch {
-    /* missing or invalid */
   }
   return null;
 }
@@ -77,9 +76,6 @@ export function spawnManagedSidecar(
   binary: string,
   spawnImpl: typeof spawn = spawn,
 ): ChildProcess {
-  // All callers use the same loopback service. A delayed failed probe must not
-  // replace a child another session has already started. Each caller still owns
-  // its readiness timeout/cancellation; only an explicit stop or exit allows a restart.
   if (
     sidecarChild
     && !sidecarChild.killed

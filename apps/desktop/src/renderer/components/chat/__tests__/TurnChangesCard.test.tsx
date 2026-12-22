@@ -107,6 +107,9 @@ describe('TurnChangesCard file actions', () => {
 
     expect(mocks.onContextMenu).toHaveBeenCalledTimes(1);
     expect(mocks.useFileChipContextMenu).toHaveBeenCalledTimes(1);
+    expect(mocks.useFileChipContextMenu).toHaveBeenCalledWith(
+      expect.objectContaining({ location: { absPath: 'C:\\repo\\src\\test.ts' } }),
+    );
     const [{ getAbsPath, canOpenInBrowser, sidebarOpenSessionId, onViewSource }] =
       mocks.useFileChipContextMenu.mock.calls[0] as [{
       getAbsPath: () => string;
@@ -164,8 +167,6 @@ describe('TurnChangesCard file actions', () => {
   });
 
   it('routes review to the sidebar host bucket when embedded in the collab panel', () => {
-    // 协同面板里 worker 流内嵌于 lead 的 RSB tab:review tab 必须开到 lead 的
-    // 可见桶(hostSessionId),否则落进 worker 自己的桶,点了没有任何反应。
     render(
       <SidebarHostSessionProvider sessionId="lead-1">
         <TurnChangesCard sessionId="session-1" changeSet={CHANGE_SET} />
@@ -198,6 +199,20 @@ describe('TurnChangesCard file actions', () => {
     ));
     expect(await screen.findByRole('button', { name: 'chat.turnChanges.reapplyAria' })).toBeTruthy();
     expect(mocks.toastSuccess).toHaveBeenCalledWith('chat.turnChanges.undoSuccess');
+  });
+
+  it('labels a partial turn count as recorded files', () => {
+    const view = render(<TurnChangesCard sessionId="session-1" changeSet={CHANGE_SET} />);
+    expect(screen.getByText('chat.turnChanges.title:1')).toBeTruthy();
+
+    view.rerender(<TurnChangesCard sessionId="session-1" changeSet={{
+      ...CHANGE_SET,
+      state: 'partial',
+      incompleteReasons: ['opaque-tool'],
+    }} />);
+
+    expect(screen.getByText('chat.turnChanges.recordedTitle:1')).toBeTruthy();
+    expect(screen.queryByText('chat.turnChanges.title:1')).toBeNull();
   });
 
   it('offers partial undo for the exactly captured subset and explains the boundary', async () => {
@@ -237,8 +252,6 @@ describe('TurnChangesCard file actions', () => {
   });
 
   it('renders a zero-file evidence card as a pure warning without +0 -0 or dead-end actions', () => {
-    // 零文件但带变更证据(如 sensitive-file / diff-too-large)的卡:内容没录下,
-    // +0 -0 会被误读成「没有变化」,「审查」必然打开空面板。只保留警示文案。
     render(
       <TurnChangesCard
         sessionId="session-1"
@@ -260,6 +273,95 @@ describe('TurnChangesCard file actions', () => {
     expect(screen.queryByText(/\+0/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'chat.turnChanges.review' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'chat.turnChanges.undoAria' })).toBeNull();
+  });
+
+  it('renders routine partial notes calmly and reserves warning styling for capture failures', () => {
+    const view = render(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['outside-workspace'],
+        }}
+      />,
+    );
+
+    const routineNote = screen.getByText('chat.turnChanges.outsideWorkingDirectory').parentElement!;
+    expect(routineNote.className).toContain('text-[var(--text-secondary)]');
+    expect(routineNote.className).not.toContain('text-[var(--warning-fg)]');
+    expect(routineNote.querySelector('svg')).toBeNull();
+
+    view.rerender(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: true,
+          incompleteReasons: ['outside-workspace'],
+        }}
+      />,
+    );
+
+    const undoNote = screen.getByText('chat.turnChanges.partialReversible').parentElement!;
+    expect(undoNote.className).toContain('text-[var(--text-secondary)]');
+    expect(undoNote.querySelector('svg')).toBeNull();
+
+    view.rerender(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['turn-failed'],
+        }}
+      />,
+    );
+
+    const failureNote = screen.getByText('chat.turnChanges.partial').parentElement!;
+    expect(failureNote.className).toContain('text-[var(--warning-fg)]');
+    expect(failureNote.querySelector('svg')).toBeTruthy();
+  });
+
+  it('explains outside-workspace changes for both zero-file and partial recorded cards', () => {
+    const view = render(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['outside-workspace'],
+          files: [],
+          fileCount: 0,
+          additions: 0,
+          deletions: 0,
+        }}
+      />,
+    );
+
+    expect(screen.getByText('chat.turnChanges.partialTitle')).toBeTruthy();
+    expect(screen.getByText('chat.turnChanges.outsideWorkingDirectory')).toBeTruthy();
+    expect(screen.queryByText(/\+0/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.turnChanges.review' })).toBeNull();
+
+    view.rerender(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['outside-workspace'],
+        }}
+      />,
+    );
+
+    expect(screen.getByText('chat.turnChanges.recordedTitle:1')).toBeTruthy();
+    expect(screen.getByText('chat.turnChanges.outsideWorkingDirectory')).toBeTruthy();
   });
 
   it('reconciles a lost remote undo response without replaying the write or touching local files', async () => {

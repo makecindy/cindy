@@ -13,7 +13,6 @@ import {
 } from './identityStore.js';
 import type { PluginOauthPeerIdentity } from '@cindy/device-link';
 
-/** The normal authenticated Desktop owner, independent of distribution or instance configuration. */
 export function currentOauthIdentityScope(): OauthIdentityScope | null {
   const session = getActiveAppSession();
   const membershipId = getCurrentUserId();
@@ -59,7 +58,6 @@ export function loadOauthSigningKey(scope: OauthIdentityScope, assertCurrent: ()
   return store.load(scope, scopedCheck(scope, assertCurrent));
 }
 
-/** Called after signed proof of possession, before any browser/secret operation. */
 export async function trustOauthPeer(
   identity: PluginOauthPeerIdentity,
   assertCurrent: () => void,

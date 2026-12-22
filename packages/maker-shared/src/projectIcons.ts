@@ -1,6 +1,8 @@
+import { isStrictBase64Chars, parseBase64DataUrl } from "./dataUrl.js";
 import { TASK_TAG_COLORS } from "./taskTags.js";
-/** Project artwork is content; controls remain on the application's semantic palette. */
 export const PROJECT_SYMBOLS = [
+  { name: "CindyMark", keywords: "品牌 头像" },
+  { name: "BrandArrow", keywords: "品牌 箭头 cindy" },
   { name: "Folder", keywords: "文件夹 目录" },
   { name: "FolderOpen", keywords: "" },
   { name: "Code", keywords: "代码 编程" },
@@ -79,9 +81,26 @@ export const PROJECT_SYMBOLS = [
   { name: "MapPin", keywords: "" },
   { name: "Coffee", keywords: "咖啡" },
 ] as const;
-/** Stable user-selected identity colors, not task status. Default inherits the theme. */
-export const PROJECT_ICON_COLORS = ["default", ...TASK_TAG_COLORS] as const;
+export const PROJECT_ICON_SOFT_COLORS = [
+  "peach", "apricot", "butter", "lime", "mint", "aqua",
+  "sky", "periwinkle", "lilac", "orchid", "sakura", "rosy",
+] as const;
+export const PROJECT_ICON_GRADIENT_COLORS = [
+  "gradient-sunset", "gradient-glow", "gradient-grape", "gradient-ocean",
+  "gradient-forest", "gradient-lime", "gradient-rainbow", "gradient-holo",
+  "gradient-polar", "gradient-tropic",
+] as const;
+export const PROJECT_ICON_GRADIENT_STOP_COUNTS = [2, 3, 2, 2, 2, 2, 4, 4, 4, 3] as const;
+export function projectIconGradientStopCount(color: ProjectIconColor): number {
+  const index = PROJECT_ICON_GRADIENT_COLORS.findIndex((item) => item === color);
+  return index < 0 ? 0 : PROJECT_ICON_GRADIENT_STOP_COUNTS[index];
+}
+export const PROJECT_ICON_COLORS = ["default", ...PROJECT_ICON_SOFT_COLORS, ...TASK_TAG_COLORS, ...PROJECT_ICON_GRADIENT_COLORS] as const;
 export type ProjectIconColor = (typeof PROJECT_ICON_COLORS)[number];
+export type ProjectIconGradientColor = (typeof PROJECT_ICON_GRADIENT_COLORS)[number];
+export function isProjectIconGradient(color: ProjectIconColor): color is ProjectIconGradientColor {
+  return (PROJECT_ICON_GRADIENT_COLORS as readonly string[]).includes(color);
+}
 export function parseProjectSymbol(value: string | null | undefined): {
   name: (typeof PROJECT_SYMBOLS)[number]["name"];
   color: ProjectIconColor;
@@ -105,7 +124,6 @@ export function projectSymbolValue(
   return color === "default" ? `symbol:${name}` : `symbol:${name}:${color}`;
 }
 
-/** Optional color extends the legacy text:<letters> representation. */
 export function parseProjectLetters(value: string | null | undefined): {
   text: string;
   color: ProjectIconColor;
@@ -117,7 +135,8 @@ export function parseProjectLetters(value: string | null | undefined): {
   if (
     parts.length > 3 ||
     !/^[\p{L}\p{N}]{1,2}$/u.test(text) ||
-    !PROJECT_ICON_COLORS.some((item) => item === color)
+    !PROJECT_ICON_COLORS.some((item) => item === color) ||
+    (PROJECT_ICON_GRADIENT_COLORS as readonly string[]).includes(color)
   )
     return null;
   return { text, color: color as ProjectIconColor };
@@ -138,6 +157,32 @@ export const PROJECT_ICON_OPTIONS = PROJECT_EMOJIS;
 export const PROJECT_ICON_IMAGE_CHANNEL =
   "sidebar-settings:get-project-icon-image";
 export const PROJECT_ICON_UPLOAD_LIMIT = 300_000;
+export const PROJECT_ICON_MIN_SIZE = 32;
+export const PROJECT_ICON_MAX_SIZE = 256;
+export type ProjectIconImageFormat = "png" | "webp";
+export interface ProjectIconImageOptions {
+  format?: ProjectIconImageFormat;
+  maxSize?: number;
+}
+
+export function parseProjectIconReadOptions(
+  body: Record<string, unknown>,
+): ProjectIconImageOptions | undefined {
+  const format: ProjectIconImageFormat | undefined =
+    body.format === "webp" || body.format === "png" ? body.format : undefined;
+  const maxSize =
+    typeof body.maxSize === "number" && Number.isFinite(body.maxSize)
+      ? Math.min(
+          PROJECT_ICON_MAX_SIZE,
+          Math.max(PROJECT_ICON_MIN_SIZE, Math.round(body.maxSize)),
+        )
+      : undefined;
+  if (!format && maxSize === undefined) return undefined;
+  return {
+    ...(format ? { format } : {}),
+    ...(maxSize !== undefined ? { maxSize } : {}),
+  };
+}
 export function isProjectImage(
   value: unknown,
 ): value is `cindy-media://blobs/${string}.png` {
@@ -149,19 +194,15 @@ export function isProjectImage(
 export function isProjectImageDraft(
   value: unknown,
 ): value is `data:image/${string}` {
-  return (
-    typeof value === "string" &&
-    value.length <= PROJECT_ICON_UPLOAD_LIMIT &&
-    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
-  );
+  if (typeof value !== "string" || value.length > PROJECT_ICON_UPLOAD_LIMIT) return false;
+  const parsed = parseBase64DataUrl(value, /^data:image\/(png|jpeg|webp);base64$/);
+  return parsed !== null && isStrictBase64Chars(parsed.payload);
 }
 export function validProjectIcon(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 160) return false;
   if (isProjectImage(value)) return true;
   if (value.startsWith("symbol:")) return parseProjectSymbol(value) !== null;
   if (value.startsWith("text:")) return parseProjectLetters(value) !== null;
-  // Hermes has no Intl.Segmenter. Accept one emoji sequence, including flags,
-  // keycaps, skin tones and ZWJ families, rather than arbitrary display text.
   return (
     value.length <= 32 &&
     /^(?:\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?)*(?:[\u{E0020}-\u{E007E}]+\u{E007F})?)$/u.test(
@@ -206,7 +247,6 @@ export function parseAutomaticProjectIcon(
     : null;
 }
 
-/** Shared by desktop and mobile; generated initials are an editable picker draft. */
 export function defaultProjectLetters(name: string): string {
   const words =
     name
@@ -231,9 +271,6 @@ export function defaultProjectLetters(name: string): string {
   return Array.from(initials.toUpperCase()).slice(0, 2).join("");
 }
 
-/** Stable project identity; keep the palette order fixed across clients and releases.
- * White is an explicit choice only: it cannot distinguish automatic project identities.
- */
 const AUTOMATIC_PROJECT_COLORS = ["red", "orange", "yellow", "green", "blue", "purple", "gray", "pink", "coral", "teal", "indigo"] as const;
 export function defaultProjectColor(name: string): ProjectIconColor {
   const seed = name.normalize("NFKC").trim().toLocaleLowerCase("en-US") || "project";
@@ -242,7 +279,6 @@ export function defaultProjectColor(name: string): ProjectIconColor {
   return AUTOMATIC_PROJECT_COLORS[index]!;
 }
 
-/** Native equivalent of the CSS 80% identity-color / 20% black-or-white mix. */
 export function projectIconInk(hex: string, dark: boolean): string {
   if (!/^#[0-9a-f]{6}$/i.test(hex)) return hex;
   const target = dark ? 255 : 0;

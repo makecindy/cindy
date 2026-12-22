@@ -4,7 +4,10 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../../appSessionState.js';
+import { configureUserDataDir, getUserDataDir } from '../../../userDataPath.js';
 import {
+  captureWechatSettings,
   readWechatChannelSettings,
   resetWechatWorkingDir,
   resolveWechatWorkingDir,
@@ -22,9 +25,73 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+describe('WeChat settings in a linked profile', () => {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  let profile: string;
+  let target: string;
+  let owner: string;
+
+  beforeEach(() => {
+    const previous = getUserDataDir();
+    profile = path.join(root, 'profile');
+    target = path.join(root, 'data');
+    owner = path.join(profile, 'owners', 'A');
+    fs.mkdirSync(path.join(target, 'owners', 'A'), { recursive: true });
+    fs.symlinkSync(target, profile, linkType);
+    configureUserDataDir(profile);
+    return () => configureUserDataDir(previous);
+  });
+
+  it('uses the active owner when no root is supplied and rejects a stale snapshot', () => {
+    const previous = getActiveAppSession();
+    try {
+      commitVolatileAppSession('local');
+      writeWechatCompanionBinding('first');
+      const stale = captureWechatSettings();
+      writeWechatWorkingDir(root);
+      expect(() => writeWechatCompanionBinding('second', undefined, undefined, stale)).toThrow('WECHAT_SETTINGS_CHANGED');
+      const physical = fs.realpathSync.native(ownerScopedUserDataPath());
+      expect(readWechatChannelSettings(physical)).toMatchObject({
+        companionBotId: 'first', workingDir: fs.realpathSync.native(root).replace(/\\/g, '/'),
+      });
+    } finally { commitVolatileAppSession(previous.mode, previous.dataOwnerId); }
+  });
+
+  it('rejects an unregistered alias, a linked child and a multiply linked settings file', () => {
+    const alias = path.join(root, 'alias');
+    const child = path.join(profile, 'owners', 'B');
+    fs.symlinkSync(target, alias, linkType);
+    fs.symlinkSync(owner, child, linkType);
+    for (const dir of [path.join(alias, 'owners', 'A'), child]) {
+      expect(() => writeWechatCompanionBinding('blocked', dir)).toThrow('WECHAT_SETTINGS_CHANGED');
+    }
+    expect(fs.readdirSync(owner)).toEqual([]);
+    writeWechatCompanionBinding('first', owner);
+    fs.linkSync(path.join(owner, 'wechat-channel.json'), path.join(root, 'copy'));
+    expect(() => writeWechatCompanionBinding('blocked', owner)).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(readWechatChannelSettings(owner).companionBotId).toBe('first');
+  });
+
+  it('aborts a staged write after retargeting and only cleans its own files', () => {
+    const original = path.join(target, 'owners', 'A');
+    const replacement = path.join(root, 'replacement');
+    const successor = path.join(replacement, 'owners', 'A');
+    fs.mkdirSync(successor, { recursive: true });
+    fs.writeFileSync(path.join(successor, 'wechat-channel.json.lock'), 'successor');
+    writeWechatCompanionBinding('first', owner);
+    expect(() => writeWechatCompanionBinding('blocked', owner, () => {
+      if (!fs.readdirSync(original).some(name => name.endsWith('.tmp'))) return;
+      fs.renameSync(profile, path.join(root, 'retired'));
+      fs.symlinkSync(replacement, profile, linkType);
+    })).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(fs.readdirSync(original)).toEqual(['wechat-channel.json']);
+    expect(readWechatChannelSettings(original).companionBotId).toBe('first');
+    expect(fs.readdirSync(successor)).toEqual(['wechat-channel.json.lock']);
+    expect(fs.readFileSync(path.join(owner, 'wechat-channel.json.lock'), 'utf8')).toBe('successor');
+  });
+});
+
 describe('personal WeChat channel settings', () => {
-  // Teammate routing must survive changing/resetting the independent channel's directory.
-  // Existing directory-only cases did not cover this new persisted override (unit tier).
   it('preserves teammate binding across directory changes and removes only the requested override', () => {
     const selected = path.join(root, 'project');
     fs.mkdirSync(selected);
