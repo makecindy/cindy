@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import vm from "node:vm";
-import { parseRemoteDesktopRequest } from "@cindy/device-link";
-import { REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
+import { parseRemoteDesktopRequest, REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
 import { DESKTOP_TRANSFORM_SCRIPT } from "../geometry";
 import { remoteDesktopViewerHtml } from "../viewerHtml";
 
@@ -2830,6 +2829,68 @@ describe("remote desktop network status layer", () => {
   });
 });
 
+describe("remote desktop input recovery", () => {
+  it.each([undefined, 1])("resumes input on a fresh screenshot before first video (revision %s)", (displayRevision) => {
+    const client = viewer(true);
+    client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+    client.send({ type: "control", enabled: true });
+    client.playVideo();
+    const image = client.elements.image as unknown as { onload: () => void };
+    const screenshot = () => client.send({ type: "frame", jpeg: "bmV3", displayRevision });
+    const typeText = () => client.send({ type: "events", events: [{ kind: "text", text: "fresh" }] });
+    screenshot();
+    const stale = image.onload;
+    client.connection("disconnected");
+    const release = client.messages.findLast((message) => message.type === "input");
+    client.send({ type: "ack", epoch: "video", sequence: release?.sequence });
+    client.connection("connected");
+    stale();
+    client.frame();
+    client.frame();
+    typeText();
+    expect(client.dataChannel.send).not.toHaveBeenCalled();
+    screenshot();
+    image.onload();
+    if (displayRevision !== undefined) {
+      client.frame();
+      typeText();
+      expect(client.dataChannel.send).not.toHaveBeenCalled();
+      client.frame();
+    }
+    expect(client.messages.filter((message) => message.type === "framePresented")).toHaveLength(1);
+    typeText();
+    expect(client.dataChannel.send).toHaveBeenCalledOnce();
+    expect(JSON.parse(client.dataChannel.send.mock.calls[0][0]).events).toEqual([{ kind: "text", text: "fresh" }]);
+  });
+  it.each([true, false])("waits for fresh media after transport reconnects (frame callbacks: %s)", (callback) => {
+    const client = viewer(true, callback);
+    client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+    client.send({ type: "control", enabled: true });
+    client.playVideo();
+    client.videoFrame();
+    client.frame();
+    client.frame();
+    const streams = () => client.messages.filter((message) => message.type === "streaming");
+    expect(streams()).toHaveLength(1);
+    client.connection("disconnected");
+    const release = client.messages.findLast((message) => message.type === "input");
+    client.send({ type: "ack", epoch: "video", sequence: release?.sequence });
+    client.connection("connected");
+    client.send({ type: "frame", jpeg: "bmV3" });
+    (client.elements.image as unknown as { onload: () => void }).onload();
+    client.send({ type: "events", events: [{ kind: "text", text: "stale" }] });
+    expect.soft(client.dataChannel.send).not.toHaveBeenCalled();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(1);
+    if (callback) client.videoFrame();
+    else client.timeupdate();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(2);
+  });
+});
+
 describe("remote desktop frame recovery deadlines", () => {
   it.each(["disconnect", "hidden before reconnect", "hidden after reconnect", "document hidden"])(
     "gives the current recovery its own deadline after %s",
@@ -2910,31 +2971,6 @@ describe("remote desktop three-segment backdrop", () => {
     }
   });
 
-  it.each([true, false])("waits for fresh media after transport reconnects (frame callbacks: %s)", (callback) => {
-    const client = viewer(true, callback);
-    client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
-    client.send({ type: "control", enabled: true });
-    client.playVideo();
-    client.videoFrame();
-    client.frame();
-    client.frame();
-    const streams = () => client.messages.filter((message) => message.type === "streaming");
-    expect(streams()).toHaveLength(1);
-    client.connection("disconnected");
-    const release = client.messages.findLast((message) => message.type === "input");
-    client.send({ type: "ack", epoch: "video", sequence: release?.sequence });
-    client.connection("connected");
-    client.send({ type: "events", events: [{ kind: "text", text: "stale" }] });
-    expect.soft(client.dataChannel.send).not.toHaveBeenCalled();
-    client.frame();
-    client.frame();
-    expect(streams()).toHaveLength(1);
-    if (callback) client.videoFrame();
-    else client.timeupdate();
-    client.frame();
-    client.frame();
-    expect(streams()).toHaveLength(2);
-  });
   it.each([true, false])(
     "only repaints live video on media progress (frame callbacks: %s)",
     (callback) => {

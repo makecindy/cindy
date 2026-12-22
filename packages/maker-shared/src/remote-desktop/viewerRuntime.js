@@ -1464,8 +1464,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearTimeout(dcFlushTimer);
     dcFlushTimer = null;
   });
-  function release(disconnected = false) {
-    if (disconnected) pending = [];
+  function release() {
     deviceContacts.clear();
     nativeTouchpad = null;
     stopEdgePan();
@@ -2608,10 +2607,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       videoPaintCallback = requestAnimationFrame(() => {
         if (g !== generation) return;
         videoPaintCallback = null;
-        if (recoveringVideo) {
-          recoveringVideo = false;
-          syncRecoveryDeadline();
-        }
+        finishRecovery();
         videoPresented = true;
         updateFirstFrameDeadline();
         armStableTimer(g);
@@ -2704,6 +2700,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     stableTimer = setTimeout(() => {
       if (g === generation) retries = 0;
     }, net.stableMs);
+  }
+  function finishRecovery() {
+    if (!recoveringVideo) return;
+    recoveringVideo = false;
+    syncRecoveryDeadline();
   }
   function syncRecoveryDeadline() {
     if (!recoveringVideo || disconnectTimer !== null || statsHidden || document.hidden) {
@@ -3248,7 +3249,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (!disconnectTimer) {
             recoveringVideo = true;
             cancelVideoHandoff();
-            release(true);
+            image.onload = null;
+            pending = [];
+            release();
             post({ type: "reconnecting", attemptId });
             disconnectTimer = setTimeout(() => {
               if (g === generation) failRtc("disconnected");
@@ -3824,12 +3827,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           scheduleBackgroundDraw();
           const displayRevision = message.displayRevision;
           if (displayRevision === undefined) {
+            if (!videoPresented && !nativeVideoActive) finishRecovery();
             post({ type: "framePresented" });
             return;
           }
           requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (epoch === frameEpoch && image.onload === loaded && !nativeVideoActive)
+            if (epoch === frameEpoch && image.onload === loaded && !nativeVideoActive) {
+              if (!videoPresented) finishRecovery();
               post({ type: "framePresented", displayRevision });
+            }
           }));
         };
         image.onload = loaded;

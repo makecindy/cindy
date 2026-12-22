@@ -418,30 +418,30 @@ struct ReceiverTests {
     busy.onFrame = { frame in attempts.append(frame); busy.stop(); return false }
     busySink.renderFrame(newer); drain(0.09)
     assert(attempts.count == 4 && track.sink == nil)
-    let resumed = RemoteDesktopReceiver(epoch: "video", audio: false, trickle: true, net: [:])
-    resumed.receive(message(resumed, "iceConfig"))
-    let resumedPeer = RTCPeerConnectionFactory.latest!
+    let reconnecting = RemoteDesktopReceiver(epoch: "video", audio: false, trickle: true, net: [:])
+    reconnecting.receive(message(reconnecting, "iceConfig"))
+    let reconnectingPeer = RTCPeerConnectionFactory.latest!
     var streams = 0
-    resumed.emit = { if $0["type"] as? String == "streaming" { streams += 1 } }
-    resumed.onFrame = { _ in true }
-    resumed.peerConnection(resumedPeer, didStartReceivingOn: transceiver); drain()
-    let resumedSink = track.sink!
-    resumedSink.renderFrame(RTCVideoFrame()); drain()
+    reconnecting.emit = { if $0["type"] as? String == "streaming" { streams += 1 } }
+    reconnecting.onFrame = { _ in true }
+    reconnecting.peerConnection(reconnectingPeer, didStartReceivingOn: transceiver); drain()
+    let reconnectingSink = track.sink!
+    reconnectingSink.renderFrame(RTCVideoFrame()); drain()
     assert(streams == 1)
-    resumed.peerConnection(resumedPeer, didChange: RTCPeerConnectionState.disconnected)
-    resumedSink.renderFrame(RTCVideoFrame()); drain()
-    resumed.peerConnection(resumedPeer, didChange: RTCPeerConnectionState.connected); drain()
-    resumedPeer.connectionState = .connected
+    reconnecting.peerConnection(reconnectingPeer, didChange: RTCPeerConnectionState.disconnected)
+    reconnectingSink.renderFrame(RTCVideoFrame()); drain()
+    reconnecting.peerConnection(reconnectingPeer, didChange: RTCPeerConnectionState.connected); drain()
+    reconnectingPeer.connectionState = .connected
     let textEvents = [["kind": "text", "text": "synthetic"]]
-    let forwarded = resumed.sendInput(["sequence": 1, "events": textEvents])
+    let forwarded = reconnecting.sendInput(["sequence": 1, "events": textEvents])
     guard streams == 1, !forwarded else {
       print("Before fresh frame: streams=\(streams), forwarded=\(forwarded)")
       exit(1)
     }
-    assert(resumed.sendInput(["sequence": 2, "events": [["kind": "release"]]]))
-    resumedSink.renderFrame(RTCVideoFrame()); drain()
-    assert(streams == 2 && resumed.sendInput(["sequence": 3, "events": textEvents]))
-    resumed.stop()
+    assert(reconnecting.sendInput(["sequence": 2, "events": [["kind": "release"]]]))
+    reconnectingSink.renderFrame(RTCVideoFrame()); drain()
+    assert(streams == 2 && reconnecting.sendInput(["sequence": 3, "events": textEvents]))
+    reconnecting.stop()
 
     let (view, viewPeer) = start()
     var presenting = false; var authorized = false
