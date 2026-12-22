@@ -24,7 +24,8 @@ function share(shareId: string): ProviderShareReceived {
 
 function fixture(options: { joinerLive?: boolean } = {}) {
   const file = { cipher: null as string | null };
-  const state = { scope: 'owner-1:gen-1', user: 'user-1' as string | null, eligible: true, seeds: 0, write: true };
+  const state = { scope: 'owner-1:gen-1', user: 'user-1' as string | null, eligible: true, seeds: 0, write: true, now: 1_000_000,
+    answer: null as InvokeResultPayload | null };
   const clients: Array<{ options: DeviceLinkClientOptions; stopped: number }> = [];
   const leases: Array<{ acquires: Array<{ resolve(d: Delegation): void; reject(e: unknown): void }>; closed: boolean;
     input: { scope: { guestSubject: string; resourceId: string } } }> = [];
@@ -37,7 +38,7 @@ function fixture(options: { joinerLive?: boolean } = {}) {
     authority: { capture: () => { if (!state.write) throw new Error('AGENT_NET_OWNER_CHANGED'); return { check() {} }; } }, executors: { invalidate() {} },
     business: () => { throw new Error('unused'); },
     log: { info() {}, warn() {} },
-    now: () => 1_000_000,
+    now: () => state.now,
     joiner: {
       eligible: () => state.eligible, seed: () => seedOf(++state.seeds), random: () => 0,
       ...(options.joinerLive ? { live: { install: link => { foreign.push(link.shareId); }, stop() {} } } : {}),
@@ -68,7 +69,7 @@ function fixture(options: { joinerLive?: boolean } = {}) {
   };
   const host = createProviderShareLinkedHost(sources);
   const poll = (received: ProviderShareReceived[]) => ({ received, confirmedShareIds: null, isAgentNetShare: () => false,
-    invoke: async () => ok({ route: { server: official, networkId: 'account:owner-1', rootPublicKey: root.signingKey, hostDeviceId: 'host-1', region: 'global' } }) });
+    invoke: async () => state.answer ?? ok({ route: { server: official, networkId: 'account:owner-1', rootPublicKey: root.signingKey, hostDeviceId: 'host-1', region: 'global' } }) });
   const saved = () => JSON.parse(codec.decrypt(file.cipher!)) as LinkedSharesVault;
   return { host, state, clients, leases, businesses, foreign, poll, saved, file };
 }
@@ -177,4 +178,26 @@ test('a lease refused after the owner changed leaves the next owner\'s link alon
   f.host.joiner.leave('s1', current);
   assert.equal(f.host.joiner.isGuest('s1'), false);
   assert.deepEqual(f.saved().joined, []);
+});
+
+test('a rate-limited relink holds the connection back and the next relink waits for the server retry time', async () => {
+  const f = fixture();
+  await f.host.joiner.linkReceived(f.poll([share('s1')]));
+  const current = f.host.joiner.joined()[0]!;
+  const retryAt = f.state.now + 20 * 60_000;
+  f.state.answer = ok({ unavailable: 'rate-limited', retryAfterMs: 20 * 60_000 });
+  assert.deepEqual(await f.host.joiner.relink('s1', current), { outcome: 'rate-limited', retryAt });
+  assert.equal(f.host.live!.live('s1')!.serverRetryUntil, retryAt);
+  await assert.rejects((f.clients[0]!.options.createWebSocket as () => Promise<unknown>)(), /AGENT_NET_SHARING_RATE_LIMITED/);
+  assert.equal(f.leases[0]!.acquires.length, 0);
+  f.state.answer = null;
+  f.state.now += 10 * 60_000;
+  assert.deepEqual(await f.host.joiner.relink('s1', current), { outcome: 'skipped' });
+  f.state.now += 11 * 60_000;
+  assert.deepEqual(await f.host.joiner.relink('s1', current), { outcome: 'kept' });
+  const opening = (f.clients[0]!.options.createWebSocket as () => Promise<unknown>)();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.leases[0]!.acquires.length, 1);
+  f.leases[0]!.acquires.shift()!.reject(new AgentNetSharingError(500, 'X'));
+  await assert.rejects(opening);
 });

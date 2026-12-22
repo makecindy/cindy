@@ -13,7 +13,7 @@ export const PROVIDER_SHARE_LINKED_JOIN_NOTES = {
   eligible: 'eligible() 对应桌面 guestEligible（Agent-Net 开启且在线、不是自建中继、有官方服务、不要求加密专用、安全存储可用）；缺省视为不满足，什么都不做。',
   authority: '登记前捕获统一写权并核对，属主答复后写入前再核对；拿不到写权就不发登记，按暂时失败退避。退出加入在拿不到写权或落盘失败时只改内存并记墓碑，重开存储后仍保持退出。',
   superseded: '属主答复回来时，最新一轮已收列表里该分享已不再有效（不在列表、不是 active、成员或宿主设备变了），就丢弃答复，不写入；同一时间只登记一个分享。属主换了由写入时的核对拒绝。',
-  relink: '同一种子重新登记由 L3 在宿主连续不可用时调用；按分享限频 5 分钟、同时只发一次，宿主须在线。属主收到登记会替换来宾双钥并让旧授权失效，所以发登记前先捕获并核对统一写权，拿不到就返回 failed、不发；属主答复后先复核同一份写权，失效就不改存储、不唤醒，退出或换路由都用这一份写权落盘。L3 调用时带上它那条连接的链接，存储里同一分享的种子、成员或路由已变就跳过。',
+  relink: '同一种子重新登记由 L3 在宿主连续不可用时调用；按分享限频 5 分钟、同时只发一次，宿主须在线。属主收到登记会替换来宾双钥并让旧授权失效，所以发登记前先捕获并核对统一写权，拿不到就返回 failed、不发；属主答复后先复核同一份写权，失效就不改存储、不唤醒，退出或换路由都用这一份写权落盘。属主答复限流时记下服务器给的重试时间，到点前不再重新登记，并把这个时间交给 live 端口的 holdOff，让该连接按它退避（Codex 评审）。L3 调用时带上它那条连接的链接，存储里同一分享的种子、成员或路由已变就跳过。',
   leave: 'L3 的租约被拒后调 leave 退出加入，并带上那条连接的链接；只有存储里同一分享的种子、成员和路由都相同才退出，换过属主或重新登记过的链接不受旧答复影响。',
 } as const;
 
@@ -24,6 +24,7 @@ export interface LinkedJoinedLive {
   stop(shareId: string): void;
   wake?(shareId: string): void;
   deviceRemoved?(shareId: string): boolean;
+  holdOff?(shareId: string, link: JoinedLink, retryAt: number): void;
 }
 
 export interface ProviderShareLinkedJoinSources {
@@ -66,6 +67,7 @@ interface JoinState {
   hostOnline: Map<string, boolean>;
   noted: Map<string, number>;
   lastRelinkAt: Map<string, number>;
+  relinkRetryAt: Map<string, number>;
   relinking: Set<string>;
   poll: LinkedReceivedPoll | null;
   linking: string | null;
@@ -86,7 +88,7 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
     let js = memory.get(s);
     if (!js) {
       js = { cooldown: new Map(), attemptAt: new Map(), hostOnline: new Map(), noted: new Map(), lastRelinkAt: new Map(),
-        relinking: new Set(), poll: null, linking: null };
+        relinkRetryAt: new Map(), relinking: new Set(), poll: null, linking: null };
       memory.set(s, js);
     }
     return js;
@@ -220,7 +222,8 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
     const invoke = js.poll?.invoke;
     const at = ctx.now();
     if (!link || !invoke || !eligible() || js.hostOnline.get(shareId) !== true || js.relinking.has(shareId)
-      || at - (js.lastRelinkAt.get(shareId) ?? -Infinity) < LINKED_JOIN_LIMITS.relinkMinIntervalMs) return { outcome: 'skipped' };
+      || at - (js.lastRelinkAt.get(shareId) ?? -Infinity) < LINKED_JOIN_LIMITS.relinkMinIntervalMs
+      || at < (js.relinkRetryAt.get(shareId) ?? 0)) return { outcome: 'skipped' };
     const device = ctx.device();
     if (!device) return { outcome: 'skipped' };
     const grant = ctx.capture();
@@ -242,7 +245,10 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
       if (!('route' in answer)) {
         if (answer.kind === 'rate-limited') {
           const wait = Math.min(LINKED_JOIN_LIMITS.maxServerRetryAfterMs, answer.retryAfterMs || LINKED_JOIN_LIMITS.defaultRateLimitCooldownMs);
-          return { outcome: 'rate-limited', retryAt: ctx.now() + wait };
+          const retryAt = ctx.now() + wait;
+          js.relinkRetryAt.set(shareId, retryAt);
+          ctx.sources?.live?.holdOff?.(shareId, current, retryAt);
+          return { outcome: 'rate-limited', retryAt };
         }
         if (answer.kind === 'transient') return { outcome: 'failed' };
         ctx.log.info(`share ${short(shareId)} returns to Device Link after relink check (${answer.reason})`);
