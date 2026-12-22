@@ -919,6 +919,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     handleSessionSheetAction,
     handleSessionSheetClosed,
     renameSessionDraft,
+    renameSessionSaving,
     renameSessionTarget,
     sessionSwipeControls,
     setActionSheetSession,
@@ -5550,7 +5551,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onCancel={closeRenameSession}
         onChangeDraft={setRenameSessionDraft}
         onConfirm={confirmRenameSession}
-        saving={false}
+        saving={renameSessionSaving}
         visible={renameSessionTarget !== null}
       />}</MountOnFirstOpen>
     </View>

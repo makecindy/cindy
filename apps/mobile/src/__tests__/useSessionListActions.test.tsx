@@ -364,6 +364,100 @@ describe('home AI rename', () => {
   });
 });
 
+describe('home manual session rename', () => {
+  const row = { ...task, title: 'Old title', status: 'active' as const };
+  const entered = 'Keep this title after a failed save';
+  function edit(session = row) {
+    act(() => actions.showSessionOptions(session));
+    act(() => actions.handleSessionSheetAction('rename'));
+    act(() => actions.handleSessionSheetClosed());
+  }
+  function currentTitle() {
+    return remoteSessionStore.getSessions().find(item => item.id === row.id)?.title;
+  }
+  function patchCalls() {
+    return mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta');
+  }
+
+  beforeEach(() => {
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mount();
+  });
+
+  it('keeps the entered text and retries after an ordinary rename save failure', async () => {
+    mocks.invoke.mockRejectedValueOnce(new Error('Host rejected the title change'));
+    edit();
+    act(() => actions.setRenameSessionDraft(entered));
+
+    await act(async () => actions.confirmRenameSession());
+    expect(currentTitle()).toBe(row.title);
+    expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.renameFailed', 'Host rejected the title change');
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    expect(actions.renameSessionDraft).toBe(entered);
+    expect(actions.renameSessionSaving).toBe(false);
+
+    mocks.invoke.mockResolvedValueOnce({ ...row, title: entered });
+    await act(async () => actions.confirmRenameSession());
+    expect(patchCalls().map(call => call.slice(0, 3))).toEqual([
+      ['host', 'local-db:sessions:patch-meta', [row.id, { title: entered }]],
+      ['host', 'local-db:sessions:patch-meta', [row.id, { title: entered }]],
+    ]);
+    expect(currentTitle()).toBe(entered);
+    expect(actions.renameSessionTarget).toBeNull();
+  });
+
+  it('keeps one editor and one save until rapid confirm callbacks settle', async () => {
+    let finish!: (reply: RemoteSession) => void;
+    mocks.invoke.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    edit();
+    act(() => actions.setRenameSessionDraft(entered));
+    await act(async () => {
+      actions.confirmRenameSession();
+      actions.confirmRenameSession();
+    });
+
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    const during = {
+      target: actions.renameSessionTarget?.id,
+      draft: actions.renameSessionDraft,
+      saving: actions.renameSessionSaving,
+    };
+    await act(async () => finish({ ...row, title: entered }));
+    expect(during).toEqual({ target: row.id, draft: entered, saving: true });
+    expect(withNewSessionCreationRemoval).toHaveBeenCalledOnce();
+    expect(patchCalls()).toHaveLength(1);
+    expect(currentTitle()).toBe(entered);
+    expect(actions.renameSessionTarget).toBeNull();
+  });
+
+  it('does not surface a retired save failure over a different editor', async () => {
+    let fail!: (error: Error) => void;
+    mocks.invoke.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    edit();
+    act(() => actions.setRenameSessionDraft(entered));
+    await act(async () => { actions.confirmRenameSession(); });
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
+
+    const other = { ...row, id: 'second-task', title: 'Another task' };
+    edit(other);
+    act(() => actions.setRenameSessionDraft('New text for the other task'));
+    await act(async () => fail(new Error('Old save failed')));
+
+    expect(actions.renameSessionTarget?.id).toBe(other.id);
+    expect(actions.renameSessionDraft).toBe('New text for the other task');
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(actions.renameSessionSaving).toBe(false);
+  });
+
+  it('dismisses an unchanged title without sending a save', async () => {
+    edit();
+    await act(async () => actions.confirmRenameSession());
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(patchCalls()).toHaveLength(0);
+  });
+});
+
 describe('task list mark-read', () => {
   it.each(['unchanged', 'error', 'completed', 'restart-and-complete'])('checks queued attention against the swipe snapshot (%s)', async (change) => {
     remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'completed', attention: true, compactDetail: 'original' });
