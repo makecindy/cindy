@@ -212,7 +212,14 @@ export function CollaborationSection() {
             if (request !== revision.current) return;
             toast.success(t('settings.defaults.restored'));
           })
-          .catch(() => void recover(request, owner, 'settings.defaults.restoreFailed'));
+          .catch(() => {
+            if (!mounted.current || !isDataOwnerGenerationCurrent(owner) || request !== lastResetRequest.current) return;
+            if (request !== revision.current) {
+              toast.error(translate.current('settings.defaults.restoreFailed'));
+              return;
+            }
+            void recover(request, owner, 'settings.defaults.restoreFailed');
+          });
       }}
     />
   );

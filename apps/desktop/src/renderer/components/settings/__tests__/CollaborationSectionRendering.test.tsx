@@ -330,6 +330,56 @@ describe('CollaborationSection', () => {
     }
   });
 
+  it.each([
+    ['number', 'before'],
+    ['number', 'after'],
+    ['model', 'before'],
+    ['model', 'after'],
+  ])('reports a reset failure during a %s edit when reset settles %s the edit without replacing it', async (field, order) => {
+    const initial = { ...DEFAULT_WIRE, workerHardLimit: 12, isCustomized: true };
+    const api = installElectronApi(initial);
+    const reset = Promise.withResolvers<Wire>();
+    const edit = Promise.withResolvers<Wire>();
+    api.resetCollaborationSettings.mockReturnValueOnce(reset.promise);
+    api.setCollaborationSetting.mockReturnValueOnce(edit.promise);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.defaults.restore' }));
+    const [soft, hard] = limitInputs();
+    if (field === 'number') fireEvent.change(soft!, { target: { value: '6' } });
+    else fireEvent.click(screen.getByText('choose'));
+    expect(api.setCollaborationSetting).toHaveBeenCalledTimes(1);
+    const saved = field === 'number'
+      ? { ...initial, workerSoftLimit: 6 }
+      : { ...initial, remoteWorkerModel: { agent: 'codex', model: 'gpt-5.5', effort: 'high' } };
+    if (order === 'after') await act(async () => edit.resolve(saved));
+    await act(async () => reset.reject(new Error('reset failed')));
+    if (order === 'before') await act(async () => edit.resolve(saved));
+
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('settings.defaults.restoreFailed');
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(api.getCollaborationSettings).toHaveBeenCalledTimes(1);
+    expect(hard!.value).toBe('12');
+    if (field === 'number') expect(soft!.value).toBe('6');
+    else expect(screen.getByText('gpt-5.5/high')).toBeTruthy();
+  });
+
+  it('does not report a reset failure superseded by a second successful reset', async () => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, workerHardLimit: 12, isCustomized: true });
+    const first = Promise.withResolvers<Wire>();
+    api.resetCollaborationSettings.mockReturnValueOnce(first.promise);
+    render(<CollaborationSection />);
+    const reset = await screen.findByRole('button', { name: 'settings.defaults.restore' });
+    fireEvent.click(reset);
+    await act(async () => { fireEvent.click(reset); });
+    await act(async () => first.reject(new Error('earlier reset failed')));
+
+    expect(api.resetCollaborationSettings).toHaveBeenCalledTimes(2);
+    expect(api.getCollaborationSettings).toHaveBeenCalledTimes(1);
+    expect(limitInputs()[1]!.value).toBe('8');
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith('settings.defaults.restored');
+  });
+
   it('recovers saved limits when a numeric edit and a following remote-model change both fail', async () => {
     const api = installElectronApi(DEFAULT_WIRE);
     const softWrite = Promise.withResolvers<Wire>();
