@@ -394,6 +394,7 @@ export type PluginSettingsAction =
 export type PluginAutomationHostAction = { action: 'read' } | { action: 'select'; revision: number };
 
 export interface CindyGhostsMcpDeps {
+  readonly progressiveDisclosure?: boolean;
   searchMarket?(query: string, device?: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
   installMarket?(request: { pluginId: string; releaseId: string; source?: PluginAgentSource }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   updateMarket?(request: {
