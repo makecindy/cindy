@@ -5,12 +5,6 @@ import { isCindyMakeWorktreePath } from '../../cindy-make/taskWorkspace.js';
 import { normalizeRemoteHostId } from '../mapper.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 
-/**
- * Renderer may only request the Cindy Make purpose, and only for a task
- * worktree Cindy created under its managed source root: the marker later
- * exposes the `cindy_make` tool and commits the worktree on completion. Bot
- * tasks keep going through the Bot lifecycle service.
- */
 export function assertRendererSessionSourceAllowed(input: {
   source: unknown;
   workingDir: string | undefined;

@@ -6,6 +6,7 @@ import {
   TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX,
   capImportedToolResultContent,
   capToolResultTextForPersist,
+  compactToolCardResult,
 } from '../toolResultPersistCap';
 
 describe('capToolResultTextForPersist', () => {
@@ -23,7 +24,14 @@ describe('capToolResultTextForPersist', () => {
     expect(capped.startsWith('aaa')).toBe(true);
   });
 
-  // CU-008: flags can appear after the discarded body; inspect the original structured result.
+  it('preserves the exact UTF-16 prefix of large tool output', () => {
+    const prefix = '日志😀\u0000\ud800终'.repeat(1500);
+    const limit = TOOL_RESULT_PERSIST_CONTENT_LIMIT;
+    const cut = limit - TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length;
+    const text = prefix + 'x'.repeat(512 * 1024);
+    expect(capToolResultTextForPersist(text)).toBe(prefix.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+  });
+
   it('retains only bounded diagnostic fields before truncation', () => {
     const text = JSON.stringify({ body: 'x'.repeat(9000), ok: false, errorCode: 'STALE_SNAPSHOT', message: 'PRIVATE' });
     const capped = capToolResultTextForPersist(text);
@@ -56,18 +64,67 @@ describe('capToolResultTextForPersist', () => {
     expect(capped.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)).toBe(true);
   });
 
-  // Long HTML draft read-backs used to lose their trailing card ID at 8KB.
-  // Check the actual persistence entry point, including phone byte budgets.
-  it('preserves card references as valid bounded JSON when the body is oversized', () => {
-    const input = JSON.stringify({ ok: true, result: { bodyHtml: '你好\\"😀'.repeat(4000) },
-      xdt_card_id: 'draft-card', xdt_anchor_card_id: 'original-card',
-      afterSnapshot: { ok: false, errorCode: 'ACT_INVALID_REQUEST', message: 'PRIVATE' } });
+  it('preserves card, turn-end, control flags, and media references as valid bounded JSON when the body is oversized', () => {
+    const blob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const input = JSON.stringify({
+      ok: true,
+      result: { bodyHtml: '你好\\"😀'.repeat(4000), _xdt_render_image: false },
+      xdt_card_id: 'draft-card',
+      xdt_anchor_card_id: 'original-card',
+      xdt_card_turn_end: true,
+      xdt_images_in_card: true,
+      xdt_media_produced: [blob],
+      afterSnapshot: { ok: false, errorCode: 'ACT_INVALID_REQUEST', message: 'PRIVATE' },
+    });
     const stored = capToolResultTextForPersist(input);
-    expect(JSON.parse(stored)).toMatchObject({ ok: true, xdt_card_id: 'draft-card', xdt_anchor_card_id: 'original-card' });
+    expect(JSON.parse(stored)).toMatchObject({
+      ok: true,
+      xdt_card_id: 'draft-card',
+      xdt_anchor_card_id: 'original-card',
+      xdt_card_turn_end: true,
+      xdt_images_in_card: true,
+      _xdt_render_image: false,
+      xdt_media_produced: [blob],
+    });
     expect(stored).not.toContain('PRIVATE');
     expect(extractToolResultDiagnostics(stored)).toEqual({ ok: true, afterSnapshotOk: false, afterSnapshotErrorCode: 'ACT_INVALID_REQUEST' });
     expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(8192);
     expect(capToolResultTextForPersist(stored)).toBe(stored);
+
+    const mediaOnly = JSON.stringify({
+      ok: true,
+      result: { detail: 'x'.repeat(12000), xdt_media_produced: [blob] },
+    });
+    const storedMedia = capToolResultTextForPersist(mediaOnly);
+    expect(JSON.parse(storedMedia)).toMatchObject({ ok: true, truncated: true, xdt_media_produced: [blob] });
+    expect(extractToolResultDiagnostics(storedMedia)).toEqual({ ok: true });
+    expect(new TextEncoder().encode(storedMedia).length).toBeLessThanOrEqual(8192);
+  });
+
+  it('does not promote nested inline image or video links when persisting a large result', () => {
+    const image = 'xdt-image://inline.png';
+    const video = 'xdt-video://inline.mp4';
+    const result = { xdt_media_inline: true, xdt_image_url: image, xdt_video_url: video, body: 'x'.repeat(9000) };
+    const stored = JSON.parse(capToolResultTextForPersist(JSON.stringify({
+      ok: true, result, xdt_media_produced: [image, video], xdt_card_id: 'read-card',
+    })));
+    expect(stored).toMatchObject({ truncated: true, xdt_media_produced: [image, video], xdt_card_id: 'read-card' });
+    expect(stored).not.toHaveProperty('xdt_image_url');
+    expect(stored).not.toHaveProperty('xdt_video_url');
+  });
+
+  it('keeps a complete media action object within the persistence budget', () => {
+    const actions = { provider: 'mivo', jobId: 'image-job', buttons: [{ customId: 'upscale', label: 'Upscale' }] };
+    const input = JSON.stringify({ ok: true, result: { _xdt_actions: actions, body: 'x'.repeat(9000) } });
+    expect(JSON.parse(capToolResultTextForPersist(input))).toMatchObject({ ok: true, truncated: true, _xdt_actions: actions });
+    const oversized = JSON.stringify({
+      xdt_card_id: 'image-card',
+      _xdt_actions: { ...actions, buttons: [{ customId: 'upscale', label: '图'.repeat(9000) }] },
+    });
+    const stored = capToolResultTextForPersist(oversized);
+    expect(JSON.parse(stored)).toMatchObject({ xdt_card_id: 'image-card', truncated: true });
+    expect(JSON.parse(stored)).not.toHaveProperty('_xdt_actions');
+    expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(8192);
   });
 });
 
@@ -79,5 +136,21 @@ describe('capImportedToolResultContent', () => {
     expect((capped as string).length).toBeLessThanOrEqual(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
     expect(capImportedToolResultContent('assistant', huge)).toBe(huge);
     expect(capImportedToolResultContent('tool_result', { text: huge })).toEqual({ text: huge });
+  });
+
+  it('refuses lossless projection when process media or file links would be dropped', () => {
+    const withProcessMedia = JSON.stringify({
+      ok: true,
+      xdt_card_id: 'card-1',
+      cindy_process_media: [{ kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' }],
+      body: 'x'.repeat(10_000),
+    });
+    const withFileLink = JSON.stringify({
+      ok: true,
+      xdt_card_id: 'card-2',
+      text: `xdt-file:///tmp/deliverable.pdf ${'x'.repeat(10_000)}`,
+    });
+    expect(compactToolCardResult(withProcessMedia, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
+    expect(compactToolCardResult(withFileLink, TOOL_RESULT_PERSIST_CONTENT_LIMIT, undefined, true)).toBeNull();
   });
 });

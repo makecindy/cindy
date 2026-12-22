@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   cachedOwnerGeneration: 1,
   cachedProviders: [] as ProviderView[],
   cachedProviderOrder: [] as string[],
+  providerChangedListener: null as null | (() => void),
+  onProvidersChanged: vi.fn(),
   latestListener: null as null | ((snapshot: {
     dataOwnerId: string | null;
     ownerGeneration: number;
@@ -47,6 +49,13 @@ describe('useProviders', () => {
     mocks.cachedOwnerGeneration = 1;
     mocks.cachedProviders = [];
     mocks.cachedProviderOrder = [];
+    mocks.providerChangedListener = null;
+    mocks.onProvidersChanged.mockImplementation((listener: () => void) => {
+      mocks.providerChangedListener = listener;
+      return () => {
+        if (mocks.providerChangedListener === listener) mocks.providerChangedListener = null;
+      };
+    });
     mocks.latestListener = null;
     mocks.getCachedProvidersSnapshot.mockImplementation(() =>
       mocks.cachedOwnerId === mocks.authState.dataOwnerId
@@ -66,6 +75,7 @@ describe('useProviders', () => {
         };
       },
     );
+    Object.assign(window, { electronAPI: { maker: { onProvidersChanged: mocks.onProvidersChanged } } });
   });
 
   it('awaits the atomic providers and capabilities snapshot refresh', async () => {
@@ -73,6 +83,19 @@ describe('useProviders', () => {
 
     await act(async () => {
       expect(await result.current.refetch()).toBe(true);
+    });
+
+    expect(mocks.refreshLocalCatalogSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes the local catalog when the main process reports provider changes', async () => {
+    renderHook(() => useProviders());
+
+    expect(mocks.onProvidersChanged).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      mocks.providerChangedListener?.();
+      await Promise.resolve();
     });
 
     expect(mocks.refreshLocalCatalogSnapshot).toHaveBeenCalledOnce();
@@ -125,7 +148,6 @@ describe('useProviders', () => {
       mocks.latestListener?.(null);
     });
     expect(result.current.loadFailed).toBe(true);
-    // Keep existing readiness guards closed until a usable snapshot arrives.
     expect(result.current.loading).toBe(true);
 
     act(() => {

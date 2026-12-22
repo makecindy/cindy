@@ -13,7 +13,6 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import type { useSessionResourceCards } from './useSessionResourceCards';
 
-/** Native presentation of bounded host resource primitives; action ids stay opaque. */
 export function SessionResourceCards({
   state,
 }: {
@@ -26,7 +25,6 @@ export function SessionResourceCards({
   const cards = state.resources.filter(
     (resource) => resource.blocks?.length || resource.actions?.length,
   );
-  // Failed reads keep polling, so they present as syncing instead of a manual retry.
   if (!cards.length && !state.blocked) return null;
   return (
     <ScrollView

@@ -99,7 +99,6 @@ describe('GhostMainViewNavEntries', () => {
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=ghosts&ghost=alpha');
   });
 
-  // 右键菜单:在页面 / 侧边栏 / 独立窗口中打开;有放置记忆时多一项「恢复默认位置」。
   it('offers page / sidebar / window from the context menu and resets placement when remembered', () => {
     placementMock.hasMemory = true;
     render(
@@ -122,13 +121,6 @@ describe('GhostMainViewNavEntries', () => {
     placementMock.hasMemory = false;
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:左侧栏入口点击;可观察的是按放置记忆 / 插件声明解析出的目标
-  //   分流到页面路由、侧边栏或独立窗口,已有页签时只聚焦不重开。
-  // - Bug / 规则依据:插件可声明默认打开方式,用户放置记忆优先(页签组模型第三阶段)。
-  // - 现有覆盖缺口:此前点击只会导航到页面。
-  // - 最小失败输入:resolvePluginOpenTarget 返回 'window'。
-  // - tier:unit(jsdom + MemoryRouter)。
   it('routes a click by the resolved open target and focuses an existing tab instead of reopening', () => {
     const view = render(
       <MemoryRouter initialEntries={['/apps/alpha']}>

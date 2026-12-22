@@ -32,7 +32,6 @@ export function requestWechatAuthCode(
   return nativeModule.requestWechatAuthCode(options);
 }
 
-/** Releases a native request whose JavaScript-side foreground timeout already fired. */
 export function cancelWechatAuthRequest(): Promise<void> {
   return nativeModule.cancelWechatAuthRequest();
 }

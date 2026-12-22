@@ -13,6 +13,8 @@ import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
 import { HtmlPreviewLoading } from '@/session/HtmlPreviewLoading';
 
 const state = vi.hoisted(() => ({
+  retainsPreview: false,
+  lost: new Set<(event: { token: string }) => void>(),
   props: {} as Record<string, (...args: any[]) => void>,
   app: 'active',
   mounts: 0,
@@ -26,6 +28,13 @@ const state = vi.hoisted(() => ({
   inject: vi.fn(),
   appStateListeners: new Set<(value: string) => void>(),
 }));
+vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: {
+  get retainsPreviewOnBackground() { return state.retainsPreview; },
+  addListener: (_event: 'previewLost', listener: (event: { token: string }) => void) => {
+    state.lost.add(listener);
+    return { remove: () => state.lost.delete(listener) };
+  },
+} }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   View: ({ children }: { children: unknown }) => children,
@@ -70,6 +79,7 @@ let root: Root | undefined;
 afterEach(() => {
   act(() => root?.unmount()); root = undefined;
   state.app = 'active';
+  state.retainsPreview = false;
   state.mounts = 0; state.install.mockClear(); state.unregister.mockClear();
   state.unregisterInvoke.mockClear(); state.unregisterUpload.mockClear(); state.unregisterReset.mockClear();
   state.goBack.mockClear(); state.goForward.mockClear();
@@ -116,8 +126,6 @@ it.each(['onContentProcessDidTerminate', 'onRenderProcessGone'])('recreates peer
   expect(state.install).toHaveBeenCalledTimes(2);
 });
 
-// Production bridge lifecycle, separate from file transfers: a backgrounded/crashed
-// data-only WebView must immediately release paths and reject old document callbacks.
 it.each(['onContentProcessDidTerminate', 'onRenderProcessGone'])('releases the LAN path after %s with bounded restarts', async event => {
   const bridge = createDirectRuntimeBridge(), closed = vi.fn();
   root = createRoot(document.createElement('div'));
@@ -139,8 +147,6 @@ it.each(['onContentProcessDidTerminate', 'onRenderProcessGone'])('releases the L
   expect(() => bridge.runtime.create('three', { closed, open() {}, message() {}, drained() {} })).toThrow('UNAVAILABLE');
 });
 
-// #12456, unit tier: drive the production V1 bridge through the controlled
-// WebView port. Existing lifecycle cases cover disposal, but not iOS interruptions.
 it('keeps the same open LAN path through inactive and still handles network loss', () => {
   const bridge = createDirectRuntimeBridge();
   const events = { closed: vi.fn(), open() {}, message: vi.fn(), drained() {} };
@@ -182,16 +188,11 @@ it('does not accept LAN bridge callbacks across backgrounding, owner changes or 
   act(() => state.props.onMessage(ready));
   bridge.runtime.create('one', events);
   const old = state.props;
-  act(() => { for (const fn of state.appStateListeners) fn('background'); });
-  act(() => vi.advanceTimersByTime(2499));
-  expect(closed).not.toHaveBeenCalled();
-  act(() => { for (const fn of state.appStateListeners) fn('active'); });
   act(() => { for (const fn of state.appStateListeners) fn('inactive'); });
   act(() => vi.advanceTimersByTime(3000));
   expect(closed).not.toHaveBeenCalled();
   act(() => { for (const fn of state.appStateListeners) fn('background'); });
-  act(() => vi.advanceTimersByTime(2500));
-  expect(closed).toHaveBeenCalledOnce();
+  expect(closed).toHaveBeenCalledExactlyOnceWith('runtime-unavailable');
   act(() => { for (const fn of state.appStateListeners) fn('active'); });
   act(() => old.onMessage(ready));
   expect(() => bridge.runtime.create('two', events)).toThrow('UNAVAILABLE');
@@ -209,8 +210,6 @@ it('does not accept LAN bridge callbacks across backgrounding, owner changes or 
   expect(() => bridge.runtime.create('three', events)).toThrow('UNAVAILABLE');
 });
 
-// Unit regression: native suspension skips JS timers; eviction during grace must
-// release the live transport without spending a foreground restart attempt.
 it.each(['data', 'file'])('recovers the %s transport from suspension and background eviction', kind => {
   vi.useFakeTimers();
   const bridge = createDirectRuntimeBridge();
@@ -317,8 +316,6 @@ it('starts a new native history for a refreshed snapshot and ignores navigation 
 });
 
 const hidden = () => [(state.props as Record<string, unknown>).style].flat(Infinity).some((style: any) => style?.opacity === 0);
-// Unit regression: cached preparation and WebView loading used to mount two separate
-// loading views. Keep one delayed indicator across both phases, with no flash on a fast open.
 it('keeps one loading lifetime from preparation through the first document paint', () => {
   vi.useFakeTimers();
   const container = document.createElement('div');
@@ -339,17 +336,28 @@ it('keeps one loading lifetime from preparation through the first document paint
   expect(hidden()).toBe(false);
 });
 
-// Unit regression: a duplicate foreground event must not discard a readable page.
-// Actual background/foreground transitions must still release and recreate the native server.
-it('keeps the page on duplicate active events and rebuilds only after suspension', async () => {
+it('keeps the mounted browser through inactive and duplicate active events, but rebuilds after background', async () => {
   root = createRoot(document.createElement('div'));
   const close = vi.fn().mockResolvedValue(undefined);
   const preview: MobileHtmlPreview = { url: 'http://127.0.0.1:1234/a/', documents: [], close };
   const prepare = vi.fn().mockImplementation(async () => ({ ...preview }));
   let snapshot!: ReturnType<typeof useHtmlSnapshot>;
-  function Harness() { snapshot = useHtmlSnapshot('/a.html', true, prepare); return null; }
+  function Harness() {
+    snapshot = useHtmlSnapshot('/a.html', true, prepare);
+    return createElement(HtmlSnapshotReader, { preview: snapshot.preview, onError() {} });
+  }
+  const change = (value: string) => act(async () => {
+    state.app = value;
+    state.appStateListeners.forEach(listener => listener(value));
+  });
   await act(async () => root!.render(createElement(Harness)));
-  await act(async () => state.appStateListeners.forEach(listener => listener('active')));
+  const initial = snapshot.preview;
+  await change('inactive');
+  expect(snapshot.preview).toBe(initial);
+  expect(prepare.mock.lastCall?.[1].aborted).toBe(false);
+  await change('active');
+  await change('active');
+  expect(state.mounts).toBe(1);
   expect(snapshot.preview).toEqual(preview);
   expect(prepare).toHaveBeenCalledOnce();
   expect(close).not.toHaveBeenCalled();
@@ -357,13 +365,51 @@ it('keeps the page on duplicate active events and rebuilds only after suspension
   await act(async () => snapshot.retry());
   expect(snapshot.preview).toEqual(preview);
   expect(prepare.mock.lastCall?.[3]).toBe(false);
-  await act(async () => state.appStateListeners.forEach(listener => listener('background')));
+  await change('inactive');
+  await change('background');
   expect(snapshot.preview).toBeUndefined();
   expect(close).toHaveBeenCalledTimes(2);
-  await act(async () => state.appStateListeners.forEach(listener => listener('active')));
+  await change('inactive');
+  expect(snapshot.preview).toBeUndefined();
+  expect(prepare).toHaveBeenCalledTimes(2);
+  await change('active');
   expect(snapshot.preview).toEqual(preview);
   expect(prepare).toHaveBeenCalledTimes(3);
   expect(prepare.mock.lastCall?.[3]).toBe(true);
+});
+
+it('keeps an iOS document across a full notification shade and rebuilds only a lost server', async () => {
+  state.retainsPreview = true;
+  root = createRoot(document.createElement('div'));
+  const close = vi.fn(async () => {});
+  const prepare = vi.fn(async () => ({ url: 'http://127.0.0.1:1234/a/', serverToken: 'a', documents: [], close }));
+  function Harness() {
+    const { preview, onReady } = useHtmlSnapshot('/a.html', true, prepare);
+    return createElement(HtmlSnapshotReader, { preview, onReady, onError() {} });
+  }
+  await act(async () => root!.render(createElement(Harness)));
+  act(() => state.props.onLoadEnd());
+  for (const value of ['inactive', 'background', 'inactive', 'active']) {
+    await act(async () => {
+      state.app = value;
+      state.appStateListeners.forEach(listener => listener(value));
+    });
+  }
+  await act(async () => state.lost.forEach(listener => listener({ token: 'other' })));
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  expect(state.mounts).toBe(1);
+  await act(async () => state.lost.forEach(listener => listener({ token: 'a' })));
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => state.appStateListeners.forEach(listener => listener('background')));
+  expect(close).toHaveBeenCalledTimes(2);
+  await act(async () => state.appStateListeners.forEach(listener => listener('active')));
+  expect(prepare).toHaveBeenCalledTimes(3);
+  await act(async () => root!.unmount());
+  root = undefined;
+  expect(state.lost.size).toBe(0);
+  expect(close).toHaveBeenCalledTimes(3);
 });
 
 it('hides each snapshot until its first document loads, then reveals it', () => {
@@ -383,8 +429,6 @@ it('hides each snapshot until its first document loads, then reveals it', () => 
   expect(hidden()).toBe(false);
 });
 
-// Unit: real hook + loading component, covering the formerly invisible transfer
-// and late progress/error callbacks after switching files. No native network needed.
 it('shows known bytes and speed, hides unknown percentages, and ignores retired progress', async () => {
   const container = document.createElement('div');
   root = createRoot(container);
@@ -425,9 +469,6 @@ it('ignores late failure events from a replaced preview', () => {
   expect(onError).toHaveBeenCalledOnce();
 });
 
-// Unit regression for PR #6323: real hook + reader navigation followed by a delayed
-// update must preserve the current inner page. Existing update cases had no navigation.
-// Minimal input: cached entry -> sibling document -> background update resolves.
 it.each(['sibling', 'entry', 'returned'] as const)('applies background updates only at the entry document (%s)', async (destination) => {
   root = createRoot(document.createElement('div'));
   let finishCheck!: (preview: MobileHtmlPreview) => void;
@@ -458,8 +499,6 @@ it.each(['sibling', 'entry', 'returned'] as const)('applies background updates o
   expect(initial.close).toHaveBeenCalledOnce();
 });
 
-// Unit: the real hook must retain usable content during automatic replacement and
-// ignore late work after leaving. These timings were absent from manual-retry coverage.
 it.each(['changed', 'same', 'failed', 'left'] as const)('replaces a stale snapshot at most once and preserves its owner (%s)', async (outcome) => {
   root = createRoot(document.createElement('div'));
   let finishCheck!: (preview: MobileHtmlPreview | null) => void;

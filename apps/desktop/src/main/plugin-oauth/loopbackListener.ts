@@ -14,7 +14,6 @@ import {
 } from '../oauthResultPage.js';
 const fail = () => new Error('OAUTH_BRIDGE_UNAVAILABLE');
 
-/** Fixed listener, no arbitrary URL fetch/port tunnelling or port-owner termination. */
 export async function listenForOauthCallback(
   offer: PluginOauthOffer,
   deliver: (value: PluginOauthCallback) => Promise<void>,
@@ -26,8 +25,6 @@ export async function listenForOauthCallback(
   let closed = false;
   let ready = false;
   const servers: http.Server[] = [];
-  // localhost can resolve to either family. Both listeners share one transaction;
-  // literal addresses continue to bind only the requested loopback interface.
   const hosts =
     endpoint.hostname === 'localhost'
       ? ['127.0.0.1', '::1']
@@ -39,7 +36,6 @@ export async function listenForOauthCallback(
     const reply = (status: number) => {
       if (res.destroyed || res.writableEnded) return;
       res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
-      // No provider text, URL or code in the browser result.
       const lang = pickOAuthResultPageLang(req.headers['accept-language']);
       const copy = getRemoteOAuthCallbackCopy(lang);
       const errors = getGhostOAuthResultCopy(lang);
@@ -135,12 +131,7 @@ export async function listenForOauthCallback(
   const stop = (drain: boolean): Promise<void> => {
     if (closing) return closing;
     closed = true;
-    // Stop accepting callbacks immediately, but let callers wait until both
-    // families have released their sockets before reusing the callback port.
     closing = Promise.all(servers.map((server) => new Promise<void>((resolve) => {
-      // A completed cloud exchange may retire the listener before its HTTP
-      // result page has flushed. Drain that one response; cancellation stays
-      // immediate. The grace period is bounded even for a stalled peer.
       const timer = drain ? setTimeout(() => server.closeAllConnections(), 2000) : undefined;
       timer?.unref();
       server.close(() => {
@@ -174,8 +165,6 @@ export async function listenForOauthCallback(
         });
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        // An OS may disable a family. An occupied/forbidden port is not that case:
-        // fail the entire setup so another process cannot intercept localhost.
         if (
           endpoint.hostname !== 'localhost' ||
           (code !== 'EAFNOSUPPORT' && code !== 'EADDRNOTAVAIL')

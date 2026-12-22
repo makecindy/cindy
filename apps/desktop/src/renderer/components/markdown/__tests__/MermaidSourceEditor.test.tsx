@@ -63,8 +63,6 @@ it('lets Presence finish the closing animation before committing and unmounting'
   vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
     const style = getStyle(element);
     if (element.classList.contains('modal-panel') || element.classList.contains('modal-scrim')) {
-      // JSDOM has no CSS animations. Supply the real data-state contract and
-      // dispatch its completion rather than mocking Radix or advancing a timer.
       Object.defineProperty(style, 'animationName', { configurable: true, get: () =>
         element.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-panel-in' });
     }

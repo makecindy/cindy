@@ -223,4 +223,33 @@ describe('remotePrecreatedWorktreeLedger Main store', () => {
       storageReadable: true,
     });
   });
+
+  it('persists diagnostic metadata, prefers newer failure timestamps, and fails closed on invalid diagnostic fields', () => {
+    const withOffline: PendingRemotePrecreatedWorktree = {
+      ...first,
+      deviceName: 'Studio Mac',
+      lastFailureKind: 'offline',
+      lastFailureAt: createdAt + 100,
+    };
+    const withDirty: PendingRemotePrecreatedWorktree = {
+      ...withOffline,
+      lastFailureKind: 'preserved',
+      lastFailureReason: 'dirty',
+      lastFailureAt: createdAt + 200,
+    };
+
+    expect(registerRemotePrecreatedWorktreeLedgerRecord(withOffline)).toBe(true);
+    expect(registerRemotePrecreatedWorktreeLedgerRecord(withDirty)).toBe(true);
+    expect(listRemotePrecreatedWorktreeLedger()).toEqual({
+      records: [withDirty],
+      storageReadable: true,
+    });
+
+    store.records = [{ ...first, lastFailureReason: 'unknown-future-reason' }];
+    __testing.resetMemory();
+    expect(listRemotePrecreatedWorktreeLedger()).toEqual({
+      records: [],
+      storageReadable: false,
+    });
+  });
 });

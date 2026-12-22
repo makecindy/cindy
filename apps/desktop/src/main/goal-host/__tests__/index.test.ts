@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Maker } from '@cindy/maker-core';
 import { buildUserProvider } from '@cindy/model-providers';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
-import type { readOpenCodeGoAccountUsage } from '../../maker-host/provider-account-usage';
+import type { readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../../maker-host/provider-account-usage';
 import type { CodexAccountUsagePayload } from '../../usageBroadcaster';
 import type { GoalState, SessionLike } from '../types';
 import { getActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog';
@@ -13,9 +13,10 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../maker-ipc
 
 const host = vi.hoisted(() => ({
   goals: new Map<string, GoalState>(),
-  row: { providerId: 'openai', model: 'gpt-6-astra', agentDeviceId: null as string | null },
+  row: { providerId: 'openai', model: 'gpt-6-astra', agentDeviceId: null as string | null, remoteHostId: null as string | null },
   codex: vi.fn<() => Promise<CodexAccountUsagePayload | null>>(),
   go: vi.fn<typeof readOpenCodeGoAccountUsage>(),
+  glm: vi.fn<typeof readZhipuCodingPlanAccountUsage>(),
   goalHandlers: new Map<string, (event: unknown, input: unknown) => Promise<unknown>>(),
   acquireGoalRoute: vi.fn<(sessionId: string) => Promise<() => void>>(),
   goalInputBlocked: vi.fn<(sessionId: string) => boolean>(),
@@ -31,18 +32,28 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
 }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({ tapWindowBroadcast: vi.fn() }));
+vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'current-device' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));
 vi.mock('../../maker-ipc/register.js', () => ({
+  probeWaitingHostConnectivity: vi.fn(async () => true),
   hasRestoredCodexQuota: vi.fn(),
+  readLocalSubscriptionTaskUsageLimit: async () => undefined,
   acquirePendingAgentSwitchForDirectSend: host.acquireGoalRoute,
   isSessionInTurn: () => false,
   ensureGoalInputReady: async (id: string) => !host.goalInputBlocked(id),
   isGoalInputBlocked: host.goalInputBlocked,
   stopActiveGoalTurnForClear: async () => {},
   resolveSessionRuntimeRoute: () => ({ providerId: host.row.providerId, modelId: host.row.model }),
+  tryGoalModelGroupRecovery: vi.fn(async () => false),
 }));
 vi.mock('../../device-link/sharedTaskDispatch.js', () => ({ isSessionSharedTaskActive: () => false }));
-vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: async () => {} }));
+vi.mock('../../localDb/ipc/messages.js', () => ({
+  commitDesktopGoalEdit: async ({ expected, normalized }: {
+    expected: GoalState;
+    normalized: Partial<GoalState>;
+  }) => ({ state: { ...expected, ...normalized }, retireTurn: false, resume: null }),
+  createMessage: async () => {},
+}));
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: async () => host.row,
   touchSessionActivityInDb: async () => {},
@@ -57,7 +68,9 @@ vi.mock('../../usageBroadcaster.js', () => ({
   readXaiSubscriptionUsageSnapshot: async () => null,
 }));
 vi.mock('../../usage/subscriptionAccountUsage.js', () => ({ readSubscriptionAccountUsage: async () => null }));
-vi.mock('../../maker-host/provider-account-usage.js', () => ({ readOpenCodeGoAccountUsage: host.go }));
+vi.mock('../../maker-host/provider-account-usage.js', () => ({
+  readOpenCodeGoAccountUsage: host.go, readZhipuCodingPlanAccountUsage: host.glm,
+}));
 vi.mock('../../usage/claudeAccountUsage.js', () => ({ readClaudeAccountUsageSnapshot: () => null }));
 vi.mock('../../maker-ipc/usage.js', () => ({ onCodexAutoResetRestored: () => () => {} }));
 vi.mock('../sessionRestore.js', () => ({
@@ -142,10 +155,11 @@ beforeEach(() => {
   host.goalHandlers.clear();
   host.acquireGoalRoute.mockReset().mockImplementation(async () => () => {});
   host.goalInputBlocked.mockReset().mockReturnValue(false);
-  host.row = { providerId: 'openai', model: 'gpt-6-astra', agentDeviceId: null };
+  host.row = { providerId: 'openai', model: 'gpt-6-astra', agentDeviceId: null, remoteHostId: null };
   const openai = getActiveCatalog().providers.find(p => p.id === 'openai')!;
   setCustomProviders([{ ...openai, id: 'work-account', auth: { ...openai.auth, native: 'codex' } }]);
   host.codex.mockReset();
+  host.glm.mockReset();
   const snapshot = {
     primary: { usedPercent: 100, resetsAt: RESET / 1000 },
     credits: { hasCredits: true, unlimited: false, balance: '100' },
@@ -153,9 +167,6 @@ beforeEach(() => {
   host.codex.mockResolvedValue({ ...snapshot, webSnapshot: snapshot });
 });
 
-// #11431, unit: run the Desktop Goal Set handler, live controller and queue
-// together. The controller-only queue tests release after dispatch preparation
-// has already returned, missing an ordinary terminal while it still owns firing.
 describe('Goal continuation after ordinary input', () => {
   it.each(['overlap', 'ordinary-finishes-later', 'paused', 'stopped', 'occupied'] as const)('%s', async scenario => {
     const dispatches: string[] = [];
@@ -164,13 +175,12 @@ describe('Goal continuation after ordinary input', () => {
     const userDispatchStarted = Promise.withResolvers<void>();
     const settleUserSend = Promise.withResolvers<void>();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: (id, _message, _create, options) => withSendToSessionLock(id, async () => {
         await options.persistUserMessage?.onPersisted?.();
         dispatches.push('user');
         userRunning = true;
         userDispatchStarted.resolve();
-        // The send transaction can still be settling accepted input under the
-        // route lock when the coordinator receives the ordinary turn's done.
         await settleUserSend.promise;
         return { kind: 'session-dispatch', source: 'test', dispatched: true };
       }),
@@ -199,7 +209,6 @@ describe('Goal continuation after ordinary input', () => {
     const continuationAcquiredRoute = vi.fn();
     host.acquireGoalRoute.mockImplementation(acquireSendToSessionLock).mockImplementationOnce(async id => {
       continuationPreparing();
-      // Place the ordinary send ahead of Goal at the async pre-lock boundary.
       await userDispatchStarted.promise;
       const release = await acquireSendToSessionLock(id);
       continuationAcquiredRoute();
@@ -293,10 +302,6 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-// Regression: the real host wiring used exhausted subscription snapshots as admission
-// decisions after success. Controller-only tests inject a different quota reader.
-// This unit exercises startGoalController -> real controller -> persisted state/send;
-// memory storage/session boundaries prevent live model requests or owner-data access.
 describe('ChatGPT goal admission', () => {
   it.each([
     { agent: 'codex', provider: 'openai' },
@@ -339,8 +344,48 @@ describe('ChatGPT goal admission', () => {
   });
 });
 
-// Unit regression: Go quota cards had a deadline, but the real Goal host never
-// scheduled a continuation. Controller-only tests supply the deadline themselves.
+describe('Zhipu Coding Plan goal recovery', () => {
+  const provider = buildUserProvider({ id: 'my-plan', name: 'My Plan', runtimes: { 'claude-code': {
+    baseUrl: 'https://open.bigmodel.cn/api/anthropic', wireProtocol: 'anthropic-messages',
+    models: [{ id: 'glm-5.3-flash', name: 'GLM' }],
+  } } });
+  const weeklyResetAt = NOW + 120_000;
+  const quotaError = { message: '[1308][已达到 5 小时的使用上限。]', errorStatus: 429 };
+
+  beforeEach(() => {
+    setCustomProviders([provider]);
+    host.row.providerId = provider.id;
+    host.row.model = 'glm-5.3-flash';
+    host.glm.mockResolvedValue({ status: 'ready', stale: false, snapshot: {
+      kind: 'zhipu-coding-plan-quota', noPlan: false, level: null, fetchedAt: NOW,
+      fiveHour: { usedPercent: 100, resetsAt: NOW + 60_000 },
+      weekly: { usedPercent: 100, resetsAt: weeklyResetAt },
+    } });
+  });
+
+  it('waits for the latest exhausted plan window after a 1308 error', async () => {
+    const h = await start('claude-code');
+    h.finish(quotaError);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host.glm).toHaveBeenCalledWith({ providerId: provider.id, agent: 'claude-code', forceRefresh: true }, 'after-limit');
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: weeklyResetAt });
+    await vi.advanceTimersByTimeAsync(weeklyResetAt - Date.now() - 1);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['agentDeviceId', 'remoteHostId'] as const)('does not read local plan usage for a goal with %s', async field => {
+    host.row[field] = 'other-computer';
+    const h = await start('claude-code');
+    h.finish(quotaError);
+    await vi.advanceTimersByTimeAsync(weeklyResetAt - Date.now());
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: null });
+    expect(host.glm).not.toHaveBeenCalled();
+    expect(h.send).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('OpenCode Go goal recovery', () => {
   const fiveHours = 5 * 60 * 60 * 1000;
   const month = 30 * 24 * 60 * 60 * 1000;
@@ -429,8 +474,6 @@ describe('OpenCode Go goal recovery', () => {
   });
 });
 
-// 2026-11-10 startup regression, unit: real host readiness must release pending
-// reads only for its own controller lifetime. Prior tests always started first.
 describe('Goal startup readiness', () => {
   it('releases a queued query when Goal starts, independently of Scheduler readiness', async () => {
     let finished = false;

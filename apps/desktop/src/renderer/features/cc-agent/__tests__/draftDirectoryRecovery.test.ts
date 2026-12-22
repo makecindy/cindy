@@ -2,10 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 
-// #7395: actual recovery entry, picker results and owner/selection races.
-// No existing recovery controller covered cancellation or stale native dialogs.
-// Minimal input: one expired grant and two virtual directory identifiers.
-// Tier: unit; these identifiers never enter the host filesystem.
 function fixture() {
   let context: DraftDirectoryRecoveryContext = {
     scopeId: 'draft', ownerId: 'owner', ownerGeneration: 1,

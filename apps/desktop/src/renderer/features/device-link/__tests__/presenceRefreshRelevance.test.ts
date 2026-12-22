@@ -1,12 +1,3 @@
-/**
- * presenceRefreshRelevance —— presence 触发目录重拉的相关性判据(issue #1726)。
- *
- * 背景:relay 把 presence-changed 广播给同账号所有连接**含本机**(刻意保留的僵尸订阅回收
- * 信号),而本机每开始 / 跑完一轮任务都翻转 busy。修复前 `onPresenceChanged(() => refresh())`
- * 不做任何过滤,自己的 busy 绕一圈回来就触发一次全量 listDevices。
- *
- * 这里只测纯判据函数;订阅接线本身由 useDeviceLinkReconnectEpoch.test.ts 那类用例覆盖。
- */
 import { describe, it, expect } from 'vitest';
 
 import { shouldRefreshForPresence } from '../useDeviceLinkDeviceList';
@@ -42,8 +33,6 @@ function presence(over: Partial<DeviceLinkPresenceSnapshot> = {}): DeviceLinkPre
 }
 
 describe('shouldRefreshForPresence · 必须重拉', () => {
-  // App routing: late metadata must remove Friend from computer targets. Unit:
-  // prior platform/busy cases did not distinguish otherwise identical App rows.
   it('refreshes changed App identity while treating missing app as legacy Cindy', () => {
     expect(shouldRefreshForPresence([view()], presence({ app: 'cindy-friend' }), 'ready')).toBe(true);
     expect(shouldRefreshForPresence([view()], presence({ app: 'cindy' }), 'ready')).toBe(false);
@@ -68,6 +57,37 @@ describe('shouldRefreshForPresence · 必须重拉', () => {
         'ready',
       ),
     ).toBe(true);
+  });
+
+  it('对端可选 remoteDesktopEnabled 翻转时重拉，缺省或未变时跳过', () => {
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence({ remoteDesktopEnabled: true }),
+        'ready',
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshForPresence(
+        [view()],
+        presence({ remoteDesktopEnabled: false }),
+        'ready',
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence({ remoteDesktopEnabled: false }),
+        'ready',
+      ),
+    ).toBe(false);
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence(),
+        'ready',
+      ),
+    ).toBe(false);
   });
 
   it('对端 platform 由 null 变成具体值 —— 决定移动端过滤,漏了会让手机留在切换栏', () => {
@@ -101,15 +121,13 @@ describe('shouldRefreshForPresence · 必须跳过', () => {
     ).toBe(false);
   });
 
-  it('对端只有 busy / lastSeenAt / appVersion / deviceInfo 变化(心跳噪音)', () => {
+  it('对端在线时只有 busy 和 lastSeenAt 变化，不为心跳重读目录', () => {
     expect(
       shouldRefreshForPresence(
         [view()],
         presence({
           busy: true,
           lastSeenAt: 999_999,
-          appVersion: '0.1.28',
-          deviceInfo: { note: 'whatever' } as never,
         }),
         'ready',
       ),
@@ -146,7 +164,6 @@ describe('shouldRefreshForPresence · 多设备目录只看命中的那一行', 
     expect(shouldRefreshForPresence(list, presence({ deviceId: 'peer-a', deviceName: 'A', busy: true }), 'ready')).toBe(
       false,
     );
-    // B 自己上线 → 命中 B 那一行,online 有差异,重拉。
     expect(
       shouldRefreshForPresence(
         list,
@@ -157,11 +174,6 @@ describe('shouldRefreshForPresence · 多设备目录只看命中的那一行', 
   });
 });
 
-/**
- * 上一次 listDevices 失败(此前已有快照 → devices 非空、requestState 停在 'error')。
- * push 驱动 + 无轮询兜底,若此时仍按「字段没变」滤掉 presence,侧栏会被钉在错误/陈旧目录上
- * 直到 status / control-target 事件或手动重试(review: codex P1 on PR #1799)。
- */
 describe('shouldRefreshForPresence · 上一次请求失败时一律放行', () => {
   it("requestStatus='error':本机 busy 自回声也当作重试机会", () => {
     const self = [view({ deviceId: 'self-1', isSelf: true })];

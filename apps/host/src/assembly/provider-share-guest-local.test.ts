@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { buildProviderShareLink, type ProviderShareReceived } from '@cindy/device-link';
+import type { ProviderShareGuestSession } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
+import {
+  configureProviderShareGuestPrefs,
+  flushProviderShareGuestPrefs,
+  isProviderShareCredentialConsentSkipped,
+  resetProviderShareGuestPrefsForTests,
+} from '../../../desktop/src/main/device-link/providerShareGuestPrefs.js';
+import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { HostReceivedShareAccess } from '../agent/wave4/providerShareAccessCore.js';
+import { createHostProviderShareGuestLocal, createHostProviderShareGuestPrefs } from './provider-share-guest-local.js';
+import type { DocumentRegistration, RequestDocumentScope } from './request-document.js';
+
+const endpoint = 'https://device-link.fixture.invalid';
+const auth = 'https://auth.fixture.invalid';
+const invitation = 'C'.repeat(43);
+const share = { shareId: 'share-1', memberId: 'member-1', owner: { region: 'global' } } as unknown as ProviderShareReceived;
+const registration: DocumentRegistration = {
+  connection: Symbol('connection'), document: 'doc-a', owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+  signal: new AbortController().signal,
+};
+const scope: RequestDocumentScope = { registration, signal: registration.signal, assertCurrent() {} };
+
+function code(expected: string) {
+  return (error: { code?: string }) => error.code === expected;
+}
+
+function fixture(t: TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-guest-local-'));
+  const file = path.join(root, 'provider-share-guest-prefs.json');
+  configureProviderShareGuestPrefs({ resolvePath: () => file });
+  t.after(async () => {
+    await flushProviderShareGuestPrefs();
+    resetProviderShareGuestPrefsForTests();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const state = { held: false, generation: 1, calls: [] as Array<{ path: string; baseUrl: unknown; body: unknown; logLabel: unknown }> };
+  const session = {
+    pending: new Map(), current: () => true, active: () => false, refreshMembership: async () => {}, settled: () => {},
+    shareOfMember: () => share.shareId, noteLeft: () => {}, dropMember: () => {},
+  } as ProviderShareGuestSession;
+  const requests: ReturnType<HostReceivedShareAccess['requests']> = {
+    notifies: () => true, session: () => session, refresh: async () => {}, refreshAfterCurrent: async () => {},
+    find: shareId => shareId === share.shareId ? share : null, directoryRegion: () => 'global',
+  };
+  const writable = () => { if (state.held) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+  const serverApi = (async (requestPath: string, init: { baseUrl?: unknown; body?: unknown; logLabel?: unknown; beforeDispatch?: () => void }) => {
+    try { init.beforeDispatch?.(); }
+    catch (cause) { throw Object.assign(new Error('Request was rejected before dispatch'), { code: 'REQUEST_NOT_SENT', cause }); }
+    state.calls.push({ path: requestPath, baseUrl: init.baseUrl, body: init.body, logLabel: init.logLabel });
+    if (requestPath === '/api/me/identity-card') return { card: 'card' };
+    return { requestId: 'request-1', status: 'pending', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' };
+  }) as never;
+  const local = createHostProviderShareGuestLocal({
+    receivedShares: () => ({ requests: () => requests }) as unknown as HostReceivedShareAccess,
+    serverApi,
+    endpoint: () => endpoint,
+    authApiBaseUrl: () => auth,
+    encryptedSharing: () => false,
+    holdGeneration: () => state.generation,
+    writable,
+    assertCurrent() {},
+  });
+  const prepare = (raw: Record<string, unknown>) => local(registration, String(raw.action))!.prepare(raw, scope);
+  return { state, file, writable, prepare };
+}
+
+async function commit(prepared: { result: unknown } | { commit(check: () => void): Promise<unknown> }) {
+  assert.ok('commit' in prepared);
+  return prepared.commit(() => {});
+}
+
+test('requests go to the device-link service and the identity card is bound to the invitation', async t => {
+  const f = fixture(t);
+  const state = await commit(await f.prepare({ action: 'send-request', link: buildProviderShareLink(invitation, endpoint) }));
+  assert.equal((state as { status: string }).status, 'pending');
+  const nonce = createHash('sha256').update(invitation).digest('hex');
+  assert.deepEqual(f.state.calls.map(call => [call.path, call.baseUrl]), [
+    ['/api/device-link/provider-shares/preview', endpoint],
+    ['/api/me/identity-card', auth],
+    ['/api/device-link/provider-shares/requests', endpoint],
+  ]);
+  assert.deepEqual(f.state.calls[1].body, { audience: 'cindy-provider-share', purpose: 'share-request', nonce });
+  assert.deepEqual(f.state.calls[2].body, { invitation, identityCard: 'card' });
+});
+
+test('a profile hold or a new hold generation stops the next dispatch', async t => {
+  const f = fixture(t);
+  const held = await f.prepare({ action: 'withdraw', requestId: 'request-1' });
+  f.state.held = true;
+  await assert.rejects(commit(held), code('PRECONDITION_FAILED'));
+  f.state.held = false;
+  const moved = await f.prepare({ action: 'withdraw', requestId: 'request-1' });
+  f.state.generation++;
+  await assert.rejects(commit(moved), code('PRECONDITION_FAILED'));
+  assert.deepEqual(f.state.calls, []);
+});
+
+test('credential consent is saved to the owner preferences only while the profile is writable', async t => {
+  const f = fixture(t);
+  f.state.held = true;
+  await assert.rejects(commit(await f.prepare({ action: 'set-credential-consent', shareId: 'share-1', skip: true })), code('PRECONDITION_FAILED'));
+  assert.equal(fs.existsSync(f.file), false);
+  f.state.held = false;
+  assert.deepEqual(await commit(await f.prepare({ action: 'set-credential-consent', shareId: 'share-1', skip: true })), { skip: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')).shares, { 'share-1': { region: 'global', skipCredentialConsent: true } });
+  const prefs = createHostProviderShareGuestPrefs(f.writable);
+  assert.equal(prefs.isCredentialConsentSkipped('share-1'), true);
+  f.state.held = true;
+  assert.equal(prefs.retryRemovals(), undefined);
+  f.state.held = false;
+  await commit(await f.prepare({ action: 'leave', memberId: 'member-1' }));
+  assert.equal(isProviderShareCredentialConsentSkipped('share-1'), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')).shares, {});
+});

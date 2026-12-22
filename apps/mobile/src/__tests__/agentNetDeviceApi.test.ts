@@ -1,11 +1,3 @@
-/**
- * Production entry: mobileAgentNetDeviceRequest, the AuthContext device API adapter.
- * Agent-Net compatibility rule: enabling V2 without encrypted-only must retain
- * legacy devices and their management route. Earlier join/media tests never
- * requested a mixed-version device directory. Minimal failures: a V1-only row,
- * the same device online only on V1, an old-device mutation, or a late account switch.
- * Unit tier: in-memory signed-directory/auth/cache boundaries, no real account or I/O.
- */
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 
@@ -24,7 +16,7 @@ vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getSelfHostedRelayRoute
   getActiveSelfHostedRelay: () => fake.relayMode === 'official' ? null : { agentNetOnly: fake.relayMode === 'v2-only' },
   isAgentNetOnlyRoute: (route: { agentNetOnly?: boolean } | null) => route?.agentNetOnly === true }));
 vi.mock('@/device-link/agentNetDirectoryCache', () => ({ writeMobileAgentNetDirectory: fake.cache }));
-import { mobileAgentNetDeviceRequest } from '@/device-link/agentNetDeviceApi';
+import { __resetMobileAgentNetNameBackfillForTests, mobileAgentNetDeviceRequest } from '@/device-link/agentNetDeviceApi';
 
 const options = { baseUrl: 'https://devices.example.test' };
 const enrollment = { deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null };
@@ -35,12 +27,12 @@ const encryptedDevice = (deviceId: string, online = true) => ({ certificate: { d
 const request = (path = '/api/device-link/devices', extra = {}) => mobileAgentNetDeviceRequest<{ devices: DeviceView[] }>(path, { ...options, ...extra }, enrollment, fake.legacy);
 beforeEach(() => {
   vi.clearAllMocks(); fake.owner = 'owner-a'; fake.encryptedOnly = false; fake.relayMode = 'official';
+  __resetMobileAgentNetNameBackfillForTests();
   fake.directory.mockResolvedValue([encryptedDevice('new'), encryptedDevice('shared', false)]);
   fake.legacy.mockResolvedValue({ devices: [legacyDevice('old'), legacyDevice('shared')] });
   fake.cache.mockResolvedValue(undefined); fake.mutation.mockResolvedValue({ name: 'Renamed' });
 });
 
-// The displayed V2-only row cannot act as official membership after deletion in V1.
 it('merges V1-only devices with V2 presence and reads membership from the unmerged official list', async () => {
   expect(await request()).toMatchObject({ handled: true, value: { devices: [
     { deviceId: 'old', online: true }, { deviceId: 'shared', name: 'shared', online: true },
@@ -50,8 +42,6 @@ it('merges V1-only devices with V2 presence and reads membership from the unmerg
   expect(fake.noteList).toHaveBeenCalledExactlyOnceWith(['old', 'shared'], expect.any(Number));
 });
 
-// App metadata must reach the shared mobile controllable-device predicate.
-// Unit: real directory adapter; the old fixtures never contained a non-Cindy App.
 it('projects App identity from the encrypted directory, including offline rows', async () => {
   fake.directory.mockResolvedValue([{ ...encryptedDevice('friend', false), app: 'cindy-friend' },
     { ...encryptedDevice('shared', false), app: 'cindy-friend' }]);
@@ -77,14 +67,14 @@ it('does not turn certificate or membership denial into a legacy fallback', asyn
   await expect(request()).rejects.toMatchObject({ status: 403, code: 'CERTIFICATE_INVALID' });
 });
 
-it('keeps a live V2 directory during a transient legacy outage', async () => {
+it('marks the live V2 directory as partial during a transient legacy outage', async () => {
   fake.legacy.mockRejectedValue(Object.assign(new Error('offline'), { status: 0, code: 'NETWORK_ERROR' }));
-  expect(await request()).toMatchObject({ handled: true, value: { devices: [{ deviceId: 'new' }, { deviceId: 'shared' }] } });
+  expect(await request()).toMatchObject({ handled: true, value: { partial: true, devices: [{ deviceId: 'new' }, { deviceId: 'shared' }] } });
 });
 
 it.each(['AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_TIMEOUT'])('keeps live legacy devices during a V2 %s', async code => {
   fake.directory.mockRejectedValue(Object.assign(new Error(code), { status: 0, code }));
-  expect(await request()).toMatchObject({ handled: true, value: { devices: [{ deviceId: 'old' }, { deviceId: 'shared' }] } });
+  expect(await request()).toMatchObject({ handled: true, value: { partial: true, devices: [{ deviceId: 'old' }, { deviceId: 'shared' }] } });
   fake.encryptedOnly = true;
   await expect(request()).rejects.toMatchObject({ status: 0, code });
 });
@@ -98,8 +88,6 @@ it('rejects a mixed directory that finishes after the account changes', async ()
   await expect(result).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
 });
 
-// Unit: independent V1/V2 membership stores, as in the self-hosted kernels.
-// Earlier directory tests never renamed/deleted a device present in both stores.
 it.each((['PATCH', 'DELETE'] as const).flatMap(method => [false, true].map(encryptedOnly => ({ method, encryptedOnly }))))
   ('synchronizes private $method membership before success (encryptedOnly=$encryptedOnly)', async ({ method, encryptedOnly }) => {
     fake.relayMode = 'mixed'; fake.encryptedOnly = encryptedOnly;
@@ -116,7 +104,6 @@ it.each((['PATCH', 'DELETE'] as const).flatMap(method => [false, true].map(encry
       return { deviceId: 'shared', name: 'Renamed', deleted: operation === 'DELETE' };
     });
     await request('/api/device-link/devices/shared', { method, body: method === 'PATCH' ? { name: 'Renamed' } : undefined });
-    // Turning V2 off must not resurrect the old alias or a deleted pairing.
     operation = 'GET'; fake.encryptedOnly = false; fake.directory.mockResolvedValue([]);
     expect(await request()).toMatchObject({ handled: true, value: { devices: method === 'DELETE' ? [] : [{ deviceId: 'shared', name: 'Renamed' }] } });
   });
@@ -145,4 +132,104 @@ it('allows a V2-only device absent from the legacy store but preserves legacy de
   await expect(request('/api/device-link/devices/new', { method: 'PATCH', body: { name: 'Renamed' } })).rejects.toMatchObject({ status: 403 });
   fake.legacy.mockImplementation(async () => { fake.owner = 'owner-b'; return {}; });
   await expect(request('/api/device-link/devices/new', { method: 'DELETE' })).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
+});
+
+it('preserves V1 custom names over uncustomized V2 hostnames and backfills V2 once', async () => {
+  fake.legacy.mockResolvedValue({
+    devices: [
+      { ...legacyDevice('work-pc'), name: '办公机', selfName: 'WORK-HOST' },
+      { ...legacyDevice('v2-custom'), name: '旧名', selfName: 'V2-HOST' },
+    ],
+  });
+  fake.directory.mockResolvedValue([
+    { ...encryptedDevice('work-pc', true), name: 'WORK-HOST', selfName: 'WORK-HOST' },
+    { ...encryptedDevice('v2-custom', true), name: 'V2新名', selfName: 'V2-HOST' },
+  ]);
+
+  const result = await request();
+  expect(result).toMatchObject({
+    handled: true,
+    value: {
+      devices: [
+        { deviceId: 'work-pc', name: '办公机', selfName: 'WORK-HOST' },
+        { deviceId: 'v2-custom', name: 'V2新名', selfName: 'V2-HOST' },
+      ],
+    },
+  });
+  await vi.waitFor(() => expect(fake.mutation).toHaveBeenCalledTimes(1));
+  expect(fake.mutation).toHaveBeenCalledWith('PATCH', '/devices/work-pc', { name: '办公机' });
+
+  await request();
+  await Promise.resolve();
+  expect(fake.mutation).toHaveBeenCalledTimes(1);
+});
+
+it('drains in-flight backfill and synchronizes official V1 on mobile PATCH', async () => {
+  const events: string[] = [];
+  let finishBackfill!: () => void;
+  fake.legacy
+    .mockResolvedValueOnce({ devices: [{ ...legacyDevice('work-pc'), name: '办公机', selfName: 'WORK-HOST' }] })
+    .mockImplementationOnce(async () => {
+      events.push('legacy-patch');
+      return { deviceId: 'work-pc', name: 'WORK-HOST' };
+    });
+  fake.directory.mockResolvedValue([{ ...encryptedDevice('work-pc', true), name: 'WORK-HOST', selfName: 'WORK-HOST' }]);
+  fake.mutation
+    .mockImplementationOnce((_method, _path, body) => new Promise((resolve) => {
+      events.push(`start:${JSON.stringify(body)}`);
+      finishBackfill = () => {
+        events.push(`end:${JSON.stringify(body)}`);
+        resolve({ name: '办公机' });
+      };
+    }))
+    .mockImplementationOnce(async (_method, _path, body) => {
+      events.push(`start:${JSON.stringify(body)}`);
+      return { name: 'WORK-HOST' };
+    });
+
+  await request();
+  await vi.waitFor(() => expect(events).toEqual(['start:{"name":"办公机"}']));
+
+  const explicitClear = request('/api/device-link/devices/work-pc', { method: 'PATCH', body: { name: null } });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(events).toEqual(['start:{"name":"办公机"}']);
+
+  finishBackfill();
+  await explicitClear;
+  expect(events).toEqual([
+    'start:{"name":"办公机"}',
+    'end:{"name":"办公机"}',
+    'start:{"name":null}',
+    'legacy-patch',
+  ]);
+});
+
+it('does not backfill a torn snapshot from a read started during an in-flight PATCH', async () => {
+  let finishLegacyPatch!: () => void;
+  let finishReadLegacy!: (value: { devices: DeviceView[] }) => void;
+  fake.directory.mockResolvedValue([{ ...encryptedDevice('work-pc', true), name: 'WORK-HOST', selfName: 'WORK-HOST' }]);
+  fake.mutation.mockResolvedValue({ name: 'WORK-HOST' });
+  fake.legacy
+    .mockImplementationOnce(() => new Promise(resolve => {
+      finishLegacyPatch = () => resolve({ deviceId: 'work-pc', name: 'WORK-HOST' });
+    }))
+    .mockImplementationOnce(() => new Promise<{ devices: DeviceView[] }>(resolve => {
+      finishReadLegacy = resolve;
+    }));
+
+  const patchPromise = request('/api/device-link/devices/work-pc', { method: 'PATCH', body: { name: null } });
+  await vi.waitFor(() => expect(finishLegacyPatch).toBeTypeOf('function'));
+
+  const readDuringPatch = request();
+  await vi.waitFor(() => expect(finishReadLegacy).toBeTypeOf('function'));
+
+  finishLegacyPatch();
+  await patchPromise;
+  expect(fake.mutation).toHaveBeenCalledTimes(1);
+
+  finishReadLegacy({ devices: [{ ...legacyDevice('work-pc'), name: '旧自定义名', selfName: 'WORK-HOST' }] });
+  await readDuringPatch;
+  await Promise.resolve();
+  expect(fake.mutation).toHaveBeenCalledTimes(1);
 });

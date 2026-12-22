@@ -173,7 +173,6 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
       action: 'reject',
       reason: 'not-focused',
     });
-    // 失焦拒绝不占限速窗口:随后用户真点击立即可放行。
     t += 1;
     expect(gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused }).action).toBe(
       'direct-open',
@@ -186,19 +185,16 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
     expect(gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused }).action).toBe(
       'direct-open',
     );
-    // 999ms 后重试:拒,且这次尝试本身顺延了窗口。
     t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS - 1;
     expect(gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused })).toEqual({
       action: 'reject',
       reason: 'rate-limited',
     });
-    // 距首次放行已 1s,但距上次「尝试」只差 1ms:仍拒(spam 关死语义)。
     t += 1;
     expect(gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused })).toEqual({
       action: 'reject',
       reason: 'rate-limited',
     });
-    // 距上次尝试满 1s:恢复。
     t += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
     expect(gate.request({ ghostId: 'art', url: DECLARED, isPanelFocused: focused }).action).toBe(
       'direct-open',
@@ -220,7 +216,6 @@ describe('GhostExternalLinkGate(设置区/面板「前往控制台」外链闸)'
         .action,
     ).toBe('confirm');
     expect(lookups).toBe(1);
-    // 窗口内连环垃圾导航:rate-limited 提前拦下,白名单查询一次都不该发生。
     for (let i = 0; i < 10; i += 1) {
       t += 10;
       expect(
@@ -492,7 +487,6 @@ describe('resolveGhostPanelMedia(换发闸:attach / menu 两用途)', () => {
     )).resolves.toEqual({ url: 'cindy-media://blobs/' + HASH + '.png', kind: 'image' });
     expect(ghostCanRead).toHaveBeenCalledExactlyOnceWith(HASH, 'art');
   });
-  /** HASH = 'a'×64 的视频换发预期(路径引用元数据齐全)。 */
   const VIDEO_RESOLVED = {
     url: `cindy-media://blobs/${HASH}.mp4`,
     kind: 'video',

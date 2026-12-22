@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * ConnectProviderCard — 零可用模型首屏引导卡关键不变量:
- *   1. 零已连接来源 → 渲染:Cindy AI 推荐行置顶 + 内置 OAuth 行(目录序);
- *      任一来源已连接 / loading 中 → 渲染 null,且连接后自动清 dismiss key。
- *   2. local(跳过登录)模式 → 推荐行变「登录 Cindy」,点击落 /login。
- *   3. 点 OAuth 行落 /settings?tab=providers&connect=<id>;「我有 API key」落 wizard=1;
- *      「其他供应商」展开后点预设行落 connect=<presetId>。
- *   4. dismiss → 卡片消失且 localStorage key 写入(与 banner 共享)。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -27,7 +17,6 @@ const { providersState, authState, regionState, detectState, exitLocalModeMock }
   }),
 );
 
-// 与 hook 内 `../../shared/brandRegion` 解析到同一模块(都落 src/shared/)。
 vi.mock('../../shared/brandRegion', () => ({
   get CURRENT_CINDY_REGION() {
     return regionState.value;
@@ -108,7 +97,6 @@ function renderCard(dismissible = true) {
 
 async function renderCardSettled() {
   const view = renderCard();
-  // 等 presets 懒加载落定(othersToggle 出现),避免异步 setState 泄出 act()。
   await screen.findByText('onboarding.connectProvider.othersToggle');
   return view;
 }
@@ -149,7 +137,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  // 同时清 localStorage 与内存兜底态,防 dismiss 跨用例残留。
   resetProviderOnboardingDismissal();
   vi.clearAllMocks();
 });
@@ -174,22 +161,18 @@ describe('ConnectProviderCard', () => {
   it('检测到本机 CLI 已登录 → 该渠道置顶带徽标;只安装未登录不置顶,回落普通行', async () => {
     detectState.detections = [
       { cli: 'claude-cli', providerId: 'anthropic', installed: true, loggedIn: true },
-      // 只安装未登录:装了 ≠ 有账号,不给「已检测到」待遇。
       { cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: false },
     ];
     await renderCardSettled();
 
-    // 检测行:仅 Anthropic(已登录)置顶带徽标,副标题「已登录可直接授权」。
     expect(screen.getAllByText('onboarding.connectProvider.detectedLabel')).toHaveLength(1);
     expect(screen.getByText('settings.providers.detect.hintLoggedIn')).not.toBeNull();
-    // 去重:Anthropic 只出现一次(检测行);OpenAI 留在普通 OAuth 主列(无徽标)。
     expect(screen.getAllByText('Anthropic')).toHaveLength(1);
     expect(screen.getAllByText('OpenAI')).toHaveLength(1);
     expect(screen.getByText('OpenAI').closest('button')!.textContent).not.toContain(
       'onboarding.connectProvider.detectedLabel',
     );
 
-    // 检测行在推荐行(Cindy AI)之前。
     const card = screen.getByTestId('connect-provider-card');
     const labels = Array.from(card.querySelectorAll('button')).map((b) => b.textContent ?? '');
     expect(labels.findIndex((x) => x.includes('Anthropic'))).toBeLessThan(
@@ -206,7 +189,6 @@ describe('ConnectProviderCard', () => {
     regionState.value = 'cn';
     await renderCardSettled();
 
-    // 主列:cn 预设;Anthropic 不在主列(折叠区未展开时不可见)。
     expect(screen.getByText('智谱 GLM')).not.toBeNull();
     expect(screen.getByText('Kimi')).not.toBeNull();
     expect(screen.queryByText('Anthropic')).toBeNull();
@@ -219,7 +201,6 @@ describe('ConnectProviderCard', () => {
     cleanup();
     resetProviderOnboardingDismissal();
     await renderCardSettled();
-    // 展开折叠区:OAuth 三家 + 非 cn 预设都在。
     fireEvent.click(screen.getByText('onboarding.connectProvider.othersToggle').closest('button')!);
     expect(screen.getByText('Anthropic')).not.toBeNull();
     expect(screen.getByText('OpenAI')).not.toBeNull();
@@ -245,7 +226,6 @@ describe('ConnectProviderCard', () => {
 
     const loginRow = screen.getByText('onboarding.connectProvider.cindy.loginTitle');
     fireEvent.click(loginRow.closest('button')!);
-    // local 模式登录必须先 exitLocalMode(GuestRoute 对 local 一律弹回首页)再进 /login。
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/login'));
     expect(exitLocalModeMock).toHaveBeenCalledTimes(1);
   });

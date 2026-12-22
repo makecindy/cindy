@@ -1,22 +1,16 @@
 import type { ViewInstance } from 'react-native';
-/**
- * Android 的「贴着触发控件弹出」菜单:与 iOS UIMenu 同一交互(点触发器在旁边弹出、点外面
- * 收起、选中项打勾、内联分组带标题、子菜单逐层进入、keepPresented 的项点完不收起),
- * 外观用 Cindy 自己的浮层卡片(与 token 速度浮层同款:surfaceElevated 实底 + 1px 边框、
- * 零阴影)和首页菜单的行样式,跟随浅色 / 深色主题。系统 PopupMenu 画不出分组标题、会给每个可勾选项画空复选框,也不支持保持打开。
- *
- * 触发器整块作为一个无障碍按钮:子控件不再单独接收触摸或读屏焦点,读屏双击即打开菜单。
- */
 import {
   isValidElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import {
   Animated,
+  Dimensions,
   Easing,
   Modal,
   Pressable,
@@ -32,6 +26,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, ChevronLeft, ChevronRight, Minus } from "lucide-react-native";
 import { Text } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
 import {
@@ -57,10 +52,16 @@ const MENU_MIN_WIDTH = 220;
 const MENU_MAX_WIDTH = 300;
 const MENU_GAP = 4;
 const EDGE_MARGIN = spacing.sm;
-/** 下方剩余空间不足这个高度且上方更宽裕时,改为向上弹出。 */
 const PREFERRED_MIN_HEIGHT = 240;
 
-type Anchor = { x: number; y: number; width: number; height: number };
+type Anchor = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  windowWidth: number;
+  windowHeight: number;
+};
 
 type ChildAccessibility = Pick<
   AccessibilityProps,
@@ -70,10 +71,6 @@ type ChildAccessibility = Pick<
   | "accessibilityValue"
 >;
 
-/**
- * 外层按钮替子控件成为唯一的读屏节点,要带上子控件原有的读屏信息(如筛选按钮的
- * selected),只在状态上叠加菜单的 expanded。
- */
 function childAccessibility(children: ReactNode): ChildAccessibility {
   if (!isValidElement(children)) return {};
   const props = children.props as ChildAccessibility;
@@ -95,29 +92,27 @@ export function AnchoredPullDownMenu({
   accessibilityLabel,
   actions,
   children,
+  disabled = false,
   longPress = false,
   onAction,
   onPress,
   style,
   testID,
   open: controlledOpen,
+  trackPresentation = false,
   onOpenChange,
 }: {
   accessibilityLabel?: string;
   actions: readonly NativePullDownAction[];
   children: ReactNode;
+  disabled?: boolean;
   longPress?: boolean;
   onAction(id: string): void;
-  /** longPress 时的短按动作：触发器接管整块触摸，子元素自己的点按收不到，由这里转发。 */
   onPress?(): void;
-  /** 触发器在父布局里的样式(如 flex: 1);外层替子元素占据父布局里的位置。 */
   style?: StyleProp<ViewStyle>;
   testID?: string;
-  /**
-   * 由调用方控制打开（例如它自己识别长按）。传入后不再接管触摸：子元素里的链接、
-   * 横向滚动照常可用，菜单仍贴着这块内容弹出；关闭时回调 onOpenChange(false)。
-   */
   open?: boolean;
+  trackPresentation?: boolean;
   onOpenChange?(open: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -125,16 +120,19 @@ export function AnchoredPullDownMenu({
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [path, setPath] = useState<string[]>([]);
   const open = anchor !== null;
+  useNativeSheetPresentation({ kind: "action-menu", name: "anchored-pull-down", visible: trackPresentation && open });
   const controlled = controlledOpen !== undefined;
 
   const show = useCallback(() => {
+    if (disabled) return;
     const node = anchorRef.current;
     if (!node) return;
+    const { width: windowWidth, height: windowHeight } = Dimensions.get("window");
     node.measureInWindow((x, y, width, height) => {
       setPath([]);
-      setAnchor({ x, y, width, height });
+      setAnchor({ x, y, width, height, windowWidth, windowHeight });
     });
-  }, []);
+  }, [disabled]);
   const close = useCallback(() => {
     setAnchor(null);
     onOpenChange?.(false);
@@ -156,15 +154,15 @@ export function AnchoredPullDownMenu({
         accessibilityHint={child.accessibilityHint}
         accessibilityLabel={accessibilityLabel ?? child.accessibilityLabel}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
         accessibilityValue={child.accessibilityValue}
         collapsable={false}
+        disabled={disabled}
         onLongPress={longPress ? show : undefined}
         onPress={longPress ? onPress : show}
         style={({ pressed }) => [style, pressed && styles.triggerPressed]}
         testID={testID}
       >
-        {/* 触发器外观仍是调用方的按钮;它不再单独响应触摸或读屏,整块由外层 Pressable 接管。 */}
         <View
           importantForAccessibility="no-hide-descendants"
           pointerEvents="none"
@@ -178,6 +176,7 @@ export function AnchoredPullDownMenu({
         <AnchoredMenuOverlay
           actions={actions}
           anchor={anchor}
+          disabled={disabled}
           onAction={onAction}
           onBack={() => setPath((current) => current.slice(0, -1))}
           onClose={close}
@@ -193,6 +192,7 @@ export function AnchoredPullDownMenu({
 function AnchoredMenuOverlay({
   actions,
   anchor,
+  disabled = false,
   onAction,
   onBack,
   onClose,
@@ -202,6 +202,7 @@ function AnchoredMenuOverlay({
 }: {
   actions: readonly NativePullDownAction[];
   anchor: Anchor;
+  disabled?: boolean;
   onAction(id: string): void;
   onBack(): void;
   onClose(): void;
@@ -212,6 +213,10 @@ function AnchoredMenuOverlay({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const window = useWindowDimensions();
+  const anchorExpired = window.width !== anchor.windowWidth || window.height !== anchor.windowHeight;
+  useLayoutEffect(() => {
+    if (anchorExpired) onClose();
+  }, [anchorExpired, onClose]);
   const insets = useSafeAreaInsets();
   const reduceMotion = useReduceMotionEnabled();
   const progress = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
@@ -229,7 +234,6 @@ function AnchoredMenuOverlay({
     }).start();
   }, [progress, reduceMotion]);
 
-  // 子菜单路径失效(actions 已变化)时回到根页,而不是停在一个已不存在的层级。
   const submenu = path.length ? resolvePullDownSubmenu(actions, path) : null;
   const pageActions = submenu?.subactions ?? actions;
   const sections = buildPullDownMenuSections(pageActions);
@@ -242,7 +246,6 @@ function AnchoredMenuOverlay({
   const anchorCenter = anchor.x + anchor.width / 2;
   const clampLeft = (value: number) =>
     Math.min(Math.max(EDGE_MARGIN, value), window.width - EDGE_MARGIN - width);
-  // 与 UIMenu 一致:居中的触发器(如首页标题)菜单居中展开,靠边的触发器沿同侧边缘对齐。
   const left =
     Math.abs(anchorCenter - window.width / 2) <= window.width * 0.1
       ? clampLeft(anchorCenter - width / 2)
@@ -265,7 +268,7 @@ function AnchoredMenuOverlay({
     : { bottom: window.height - anchor.y + MENU_GAP };
 
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       onEnter(action.id);
       return;
@@ -273,6 +276,8 @@ function AnchoredMenuOverlay({
     onAction(action.id);
     if (!action.keepPresented) onClose();
   };
+
+  if (anchorExpired) return null;
 
   return (
     <Modal
@@ -402,7 +407,6 @@ function MenuRow({
       ]}
       testID={`pullDownMenu.item.${action.id}`}
     >
-      {/* 固定对位列:选中打勾(与 iOS UIMenu 一样放在行首),未选中留空,文字列对齐。 */}
       <View style={styles.leading}>
         {action.state === "on" ? (
           <Check

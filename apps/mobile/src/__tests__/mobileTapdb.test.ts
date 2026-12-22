@@ -30,7 +30,6 @@ beforeEach(() => {
   initializeTapdb.mockResolvedValue(true);
   setTapdbUserId.mockResolvedValue(undefined);
   clearNativeTapdbUser.mockResolvedValue(undefined);
-  // 默认置为「已同意 + 开关开启」,让既有的配置解析用例保持原本的关注点。
   asyncStore.set(CONSENT_KEY, JSON.stringify({ consent: true, enabled: true }));
 });
 
@@ -94,49 +93,47 @@ describe('mobile TapDB analytics', () => {
     expect(tapdb.resolveTapdbChannel(' AndroidBeta ', 'android')).toBe('AndroidBeta');
   });
 
-  it('binds and clears TapDB user id after initialization', async () => {
+  it('binds only the retention alias and clears it on logout', async () => {
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_ID', 'client-id');
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
     const tapdb = await importMobileTapdb();
+    const usage = 'use1_' + '2'.repeat(48);
 
-    await tapdb.setTapdbUser('pay1_' + '1'.repeat(48), 'use1_' + '2'.repeat(48));
+    await tapdb.setTapdbUser(usage);
+    await tapdb.setTapdbUser('pay1_' + '1'.repeat(48));
     await tapdb.clearTapdbUser();
 
-    expect(setTapdbUserId.mock.calls).toEqual([['pay1_' + '1'.repeat(48)], ['use1_' + '2'.repeat(48)]]);
-    expect(clearNativeTapdbUser).toHaveBeenCalled();
-  });
-
-  // Standard tier: a delayed native write can overlap an account switch.
-  // A login tested in isolation cannot detect binding the old retention alias after the switch.
-  it('only binds the current retention alias when switching accounts during payment registration', async () => {
-    vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_ID', 'client-id');
-    vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
-    const tapdb = await importMobileTapdb();
-    const oldCharge = 'pay1_' + '1'.repeat(48);
-    const oldUsage = 'use1_' + '2'.repeat(48);
-    const newUsage = 'use1_' + '3'.repeat(48);
-    let started!: () => void;
-    let finish!: () => void;
-    const charging = new Promise<void>(resolve => { started = resolve; });
-    setTapdbUserId.mockImplementationOnce(() => new Promise<void>(resolve => {
-      finish = resolve;
-      started();
-    }));
-
-    const first = tapdb.setTapdbUser(oldCharge, oldUsage);
-    await charging;
-    const second = tapdb.setTapdbUser(undefined, newUsage);
-    finish();
-    await Promise.all([first, second]);
-    expect(setTapdbUserId.mock.calls).toEqual([[oldCharge], [newUsage]]);
-
-    await tapdb.setTapdbUser('legacy-account-id', 'legacy-account-id');
-    expect(setTapdbUserId.mock.calls).toEqual([[oldCharge], [newUsage]]);
+    expect(setTapdbUserId.mock.calls).toEqual([[usage]]);
     expect(clearNativeTapdbUser.mock.invocationCallOrder.at(-1))
       .toBeGreaterThan(setTapdbUserId.mock.invocationCallOrder.at(-1)!);
   });
 
-  // ── 同意闸(2026-07-25) ──────────────────────────────────────────────────
+  it('only binds the current retention alias when switching accounts during a pending bind', async () => {
+    vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_ID', 'client-id');
+    vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
+    const tapdb = await importMobileTapdb();
+    const oldUsage = 'use1_' + '2'.repeat(48);
+    const newUsage = 'use1_' + '3'.repeat(48);
+    let started!: () => void;
+    let finish!: () => void;
+    const clearing = new Promise<void>(resolve => { started = resolve; });
+    clearNativeTapdbUser.mockResolvedValueOnce(undefined).mockImplementationOnce(() => new Promise<void>(resolve => {
+      finish = resolve;
+      started();
+    }));
+
+    const first = tapdb.setTapdbUser(oldUsage);
+    await clearing;
+    const second = tapdb.setTapdbUser(newUsage);
+    finish();
+    await Promise.all([first, second]);
+    expect(setTapdbUserId.mock.calls).toEqual([[newUsage]]);
+
+    await tapdb.setTapdbUser('legacy-account-id');
+    expect(setTapdbUserId.mock.calls).toEqual([[newUsage]]);
+    expect(clearNativeTapdbUser.mock.invocationCallOrder.at(-1))
+      .toBeGreaterThan(setTapdbUserId.mock.invocationCallOrder.at(-1)!);
+  });
 
   it('does not touch the native SDK before the user consents', async () => {
     asyncStore.clear();
@@ -157,7 +154,7 @@ describe('mobile TapDB analytics', () => {
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
     const tapdb = await importMobileTapdb();
 
-    await tapdb.setTapdbUser('pay1_' + '1'.repeat(48));
+    await tapdb.setTapdbUser('use1_' + '1'.repeat(48));
     await tapdb.clearTapdbUser();
 
     expect(initializeTapdb).not.toHaveBeenCalled();
@@ -179,21 +176,18 @@ describe('mobile TapDB analytics', () => {
   });
 
   it('refuses to bind a user once consent has been revoked, even after a successful init', async () => {
-    // 账号 A 同意 → SDK 已 init(initPromise 永久 resolved)→ 登出撤销同意 →
-    // 账号 B 走企业 SSO 登录(SSO 被协议门豁免,B 从没同意过)。直接复用缓存的
-    // { ok: true } 会给一个从未同意的用户绑定账号标识。
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_ID', 'client-id');
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
     const tapdb = await importMobileTapdb();
     const consentStore = await import('@/analytics/analyticsConsentStore');
 
-    await tapdb.setTapdbUser('pay1_' + '2'.repeat(48));
-    expect(setTapdbUserId).toHaveBeenCalledWith('pay1_' + '2'.repeat(48));
+    await tapdb.setTapdbUser('use1_' + '2'.repeat(48));
+    expect(setTapdbUserId).toHaveBeenCalledWith('use1_' + '2'.repeat(48));
 
     await consentStore.clearAnalyticsConsent();
     setTapdbUserId.mockClear();
 
-    await tapdb.setTapdbUser('pay1_' + '3'.repeat(48));
+    await tapdb.setTapdbUser('use1_' + '3'.repeat(48));
 
     expect(setTapdbUserId).not.toHaveBeenCalled();
   });
@@ -204,11 +198,11 @@ describe('mobile TapDB analytics', () => {
     const tapdb = await importMobileTapdb();
     const consentStore = await import('@/analytics/analyticsConsentStore');
 
-    await tapdb.setTapdbUser('pay1_' + '1'.repeat(48));
+    await tapdb.setTapdbUser('use1_' + '1'.repeat(48));
     await consentStore.setAnalyticsEnabled(false);
     setTapdbUserId.mockClear();
 
-    await tapdb.setTapdbUser('pay1_' + '1'.repeat(48));
+    await tapdb.setTapdbUser('use1_' + '1'.repeat(48));
 
     expect(setTapdbUserId).not.toHaveBeenCalled();
   });
@@ -220,13 +214,11 @@ describe('mobile TapDB analytics', () => {
     const tapdb = await importMobileTapdb();
     const consentStore = await import('@/analytics/analyticsConsentStore');
 
-    // 冷启动那次被同意闸挡住
     await expect(tapdb.initMobileTapdb()).resolves.toEqual({
       ok: false,
       reason: 'not_consented',
     });
 
-    // 用户在登录页点了「同意」
     await consentStore.acceptPrivacyConsent();
 
     await expect(tapdb.initMobileTapdb()).resolves.toEqual({ ok: true });

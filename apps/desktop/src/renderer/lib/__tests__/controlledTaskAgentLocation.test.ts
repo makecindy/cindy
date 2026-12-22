@@ -1,7 +1,3 @@
-/**
- * 远程控制的被控电脑上的任务换 Agent 所在电脑的纯判定(场景:同账号 A 远控 B 的任务,C 开了
- * 「允许被远程调用」)。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -187,11 +183,6 @@ describe('controlledTaskReadableShareIds', () => {
   });
 });
 
-/**
- * 端到端串起会话视图与输入框的判定,算出模型目录所在的电脑(同 CCAgentSessionView 与 ChatInput 的
- * catalogDeviceId:Agent 位置可读时取 Agent 所在,否则取被控电脑)。2026-10-10 用户反馈:A 远控 B
- * 上 Agent 在分享上的任务,模型按钮显示「模型信息暂不可用」(读的是 B 的目录)。
- */
 describe('被控电脑上的任务 Agent 在分享上:模型目录来源', () => {
   function catalogDeviceIdFor(isReceived: (id: string) => boolean): string {
     const agentDeviceId = 'share:abc';

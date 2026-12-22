@@ -32,3 +32,25 @@ it('reserves native refresh space only for a pull and releases it when the curre
     await act(async () => root.unmount());
   }
 });
+
+it('opens search without starting a refresh, then refreshes when search is already visible', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const open = vi.fn();
+  const refresh = vi.fn(async () => {});
+  try {
+    await act(async () => root.render(<HomePullRefreshControl onOpenSearch={open} onRefresh={refresh} />));
+    const button = host.querySelector('button')!;
+    await act(async () => button.click());
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(button.getAttribute('aria-busy')).toBe('false');
+    await act(async () => root.render(<HomePullRefreshControl onRefresh={refresh} />));
+    await act(async () => button.click());
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

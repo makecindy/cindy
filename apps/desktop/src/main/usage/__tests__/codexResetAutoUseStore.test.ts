@@ -87,4 +87,20 @@ describe('reset preferences persistence', () => {
     await expect(store.write('openai', key, { lowQuota: false, expiring: false })).rejects.toThrow();
     expect(store.read('openai', key).settings.lowQuota).toBe(true);
   });
+  it('remove drops one provider entirely, leaves siblings intact and disappears from providers()', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-reset-remove-')); dirs.push(dir);
+    const filename = path.join(dir, 'settings.json');
+    const store = createCodexResetAutoUseStore(() => filename, () => 'owner');
+    const key = codexResetAccountKey('gone@example.com', 'workspace');
+    await Promise.all([store.write('openai-account:gone', key, { enabled: true }), store.write('openai', key, { enabled: true })]);
+    expect(store.providers().sort()).toEqual(['openai', 'openai-account:gone']);
+
+    await store.remove('openai-account:gone');
+
+    expect(store.providers()).toEqual(['openai']);
+    expect(store.read('openai-account:gone', key).customized).toBe(false);
+    expect(JSON.parse(readFileSync(filename, 'utf8'))).toEqual({ openai: expect.anything() });
+    await store.remove('openai-account:gone');
+    expect(store.providers()).toEqual(['openai']);
+  });
 });

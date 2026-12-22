@@ -137,8 +137,6 @@ describe('installed ghost manifest compatibility', () => {
     expect(parsed.manifest).not.toHaveProperty('manual');
   });
 
-  // Background discovery must retain the exact-byte update identity contract;
-  // run the existing minimal fixture through both production readers (unit).
   it.each([readInstalledGhostManifestSnapshot, readInstalledGhostManifestSnapshotAsync])('hashes the exact bytes read instead of a normalized serialization (%#)', async (read) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-installed-manifest-sha-'));
     roots.push(root);
@@ -157,10 +155,6 @@ describe('installed ghost manifest compatibility', () => {
     );
   });
 
-  // Review regression: background receipt/manifest readers lost the sync path's
-  // non-blocking open, so an unwritten POSIX FIFO stalled market refresh forever.
-  // Unit: model that open at the fs boundary (also on Windows); existing regular
-  // file tests cannot expose it. Both public readers must finish and reject it.
   it.each(['manifest', 'receipt'] as const)('rejects a FIFO %s without waiting for a writer', async (kind) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-installed-fifo-'));
     roots.push(root);

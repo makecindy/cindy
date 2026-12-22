@@ -1,0 +1,88 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { activeOwnerScopeKey, ownerScopedUserDataPath } from './appSessionState.js';
+import { checkDialogueDirectoryWritable } from './dialogue-workspace-ipc.js';
+import { BUDDY_WORKSPACE_SETTINGS_FILE, createWorkspaceDirectoryStore, writeWorkspaceDirectory } from './ownerDirectorySettingsCore.js';
+import { createLogger } from './logger.js';
+import { readBoundedFileNoFollow } from './utils/readBoundedFile.js';
+import { throwIpcError } from './utils/ipcValidate.js';
+import { inside } from './workspace-migration/tree.js';
+import type { BuddyWorkspaceSettingsState } from '../shared/buddyWorkspaceSettings.js';
+
+export const BUDDY_WORKSPACE_SETTINGS_FILENAME = BUDDY_WORKSPACE_SETTINGS_FILE;
+
+interface Settings {
+  directory: string | null;
+  previousDirectories: string[];
+}
+
+function validDirectory(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 4096 &&
+    !value.includes('\0') &&
+    path.isAbsolute(value)
+  );
+}
+
+const store = createWorkspaceDirectoryStore({
+  filePath: () => ownerScopedUserDataPath(BUDDY_WORKSPACE_SETTINGS_FILENAME),
+  scopeKey: () => activeOwnerScopeKey(),
+  log: createLogger('buddy-workspace'),
+}, 'buddy');
+
+export function customBuddyWorkspaceRoot(
+  selected: string,
+  ownerKey: string,
+  paths: Pick<typeof path, 'join'> = path,
+): string {
+  return paths.join(selected, 'buddy-workspaces', ownerKey);
+}
+
+export async function readBuddyWorkspaceRootForOwner(ownerRoot: string): Promise<string | null> {
+  const filePath = path.join(ownerRoot, BUDDY_WORKSPACE_SETTINGS_FILENAME);
+  const bytes = await readBoundedFileNoFollow(filePath, 1024 * 1024).catch(() => null);
+  if (!bytes) return null;
+  try {
+    const parsed = JSON.parse(bytes.toString('utf8')) as Partial<Settings>;
+    return validDirectory(parsed.directory) ? path.normalize(parsed.directory) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readBuddyWorkspaceSettings(): BuddyWorkspaceSettingsState {
+  store.invalidateIfChanged();
+  const { directory } = store.read();
+  return {
+    directory: directory ?? ownerScopedUserDataPath('bots'),
+    isCustomized: directory !== null,
+  };
+}
+
+export async function checkBuddyWorkspaceDirectoryWritable(
+  ownerRoot: string,
+  directory: string,
+): Promise<void> {
+  if (!validDirectory(directory)) {
+    throwIpcError('INVALID_PARAMS', 'ABSOLUTE_TARGET_REQUIRED');
+  }
+  if (process.platform === 'win32' && (directory.startsWith('\\\\') || directory.includes(':', 2))) {
+    throwIpcError('PRECONDITION_FAILED', 'LOCAL_DISK_REQUIRED');
+  }
+  const physicalOwner = await fs.realpath(ownerRoot).catch(() => path.resolve(ownerRoot));
+  const resolvedTarget = path.resolve(directory);
+  if (inside(physicalOwner, resolvedTarget) || inside(resolvedTarget, physicalOwner)) {
+    throwIpcError('PRECONDITION_FAILED', 'TARGET_OVERLAPS_CINDY_DATA');
+  }
+  await checkDialogueDirectoryWritable(directory);
+  const physicalTarget = await fs.realpath(directory);
+  if (inside(physicalOwner, physicalTarget) || inside(physicalTarget, physicalOwner)) {
+    throwIpcError('PRECONDITION_FAILED', 'TARGET_OVERLAPS_CINDY_DATA');
+  }
+}
+
+export async function writeBuddyWorkspaceDirectory(directory: string | null): Promise<void> {
+  await writeWorkspaceDirectory(store, 'buddy', directory);
+}

@@ -11,36 +11,20 @@ export interface RemoteBot {
   preview: string;
   activityAt: number;
   sessionId: string | null;
+  status?: 'active' | 'paused' | 'archived' | 'deleting' | 'error';
   online: boolean;
   connectionKnown?: boolean;
   teammateActivity?: { phase: string };
+  hasPendingChoice?: boolean;
   needsAttention?: boolean;
   generation?: { phase: WorkingPhase; startedAt: number | null };
   lastReplyAt?: number;
   readAt?: number;
-  /** Read position the home computer keeps (any device's reading). Absent: older host, no `read` action. */
   hostReadAt?: number;
+  pinned?: boolean;
+  pinnedAt?: number | null;
   followingSessionIds?: string[];
   delegatedSessionIds?: string[];
-  /** Inbox snooze of the main conversation. Absent: older host, or no conversation; no snooze offered. */
-  inboxSnooze?: TeammateInboxSnooze;
-}
-
-/** The Session snooze fields a host mirrors on a teammate row (ISO, null = unset). */
-export interface TeammateInboxSnooze {
-  snoozedUntil: string | null;
-  snoozedAt: string | null;
-  userSendAt: string | null;
-}
-
-/** A malformed snooze is no snooze: the row then offers none rather than hiding on a bad date. */
-export function parseTeammateInboxSnooze(value: unknown): TeammateInboxSnooze | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const item = value as Record<string, unknown>;
-  const time = (field: unknown) => field === null || (typeof field === 'string' && Number.isFinite(Date.parse(field)));
-  if (!time(item.snoozedUntil) || !time(item.snoozedAt) || !time(item.userSendAt)) return undefined;
-  return { snoozedUntil: item.snoozedUntil as string | null, snoozedAt: item.snoozedAt as string | null,
-    userSendAt: item.userSendAt as string | null };
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -56,7 +40,6 @@ function text(value: unknown): string {
       : '';
 }
 
-/** Unknown relations and malformed targets never establish task ownership. */
 export function remoteBotTaskIds(links: unknown, rel: string): string[] {
   if (!Array.isArray(links)) return [];
   return [...new Set(links.flatMap((value: unknown) => {
@@ -68,7 +51,6 @@ export function remoteBotTaskIds(links: unknown, rel: string): string[] {
   }))];
 }
 
-/** Existing task-card API: only the requesting teammate owns a created child. */
 export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[] | null {
   const response = record(value);
   if (response.ok !== true || !Array.isArray(response.delegations)) return null;
@@ -79,7 +61,24 @@ export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[]
   }))];
 }
 
-/** Only consume the advertised Bot collection, never infer identity from task titles. */
+const REMOTE_BOT_STATUS_BY_LABEL: Readonly<Record<string, NonNullable<RemoteBot['status']>>> = {
+  Available: 'active',
+  active: 'active',
+  Paused: 'paused',
+  paused: 'paused',
+  Archived: 'archived',
+  archived: 'archived',
+  Deleting: 'deleting',
+  deleting: 'deleting',
+  'Needs attention': 'error',
+  error: 'error',
+};
+
+function parseRemoteBotStatus(status: Record<string, unknown>): RemoteBot['status'] {
+  const label = text(status.label);
+  return label ? REMOTE_BOT_STATUS_BY_LABEL[label] : undefined;
+}
+
 export function parseRemoteBots(value: unknown, deviceId: string, deviceName: string): RemoteBot[] {
   const response = record(value);
   if (response.collectionId !== 'teammates' || !Array.isArray(response.items)) {
@@ -106,6 +105,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
         })
       : undefined;
     const sessionId = record(record(link).target).sessionId;
+    const status = parseRemoteBotStatus(record(display.status));
     return {
       id: ref.id,
       deviceId,
@@ -117,13 +117,17 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       preview: text(display.preview),
       activityAt: typeof display.timestamp === 'number' ? display.timestamp : 0,
       sessionId: typeof sessionId === 'string' && sessionId ? sessionId : null,
+      ...(status ? { status } : {}),
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
       hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
+      ...(typeof display.pinned === 'boolean' ? { pinned: display.pinned } : {}),
+      ...(display.pinned === true && typeof display.pinnedAt === 'number' && Number.isFinite(display.pinnedAt) && display.pinnedAt > 0
+        ? { pinnedAt: display.pinnedAt } : {}),
       followingSessionIds: remoteBotTaskIds(item.links, 'following'),
+      hasPendingChoice: record(display.teammateActivity).hasPendingChoice === true,
       teammateActivity: typeof record(display.teammateActivity).phase === 'string'
         ? { phase: record(display.teammateActivity).phase as string } : undefined,
       needsAttention: ['warning', 'critical'].includes(String(record(display.status).tone)),
-      ...(parseTeammateInboxSnooze(display.inboxSnooze) ? { inboxSnooze: parseTeammateInboxSnooze(display.inboxSnooze) } : {}),
       online: true,
       connectionKnown: true,
       ...(typeof record(display.generation).phase === 'string' ? { generation: {
@@ -142,7 +146,6 @@ export function isRemoteBotUnread(bot: RemoteBot): boolean {
   return bot.lastReplyAt !== undefined && bot.readAt !== undefined && bot.lastReplyAt > bot.readAt;
 }
 
-/** Computer + Bot ID; names and same-ID Bots on other computers never alias. */
 export function taskBotKey(bot: { id: string; deviceId?: string }): string {
   return JSON.stringify([bot.deviceId ?? null, bot.id]);
 }

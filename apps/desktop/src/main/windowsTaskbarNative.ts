@@ -12,30 +12,65 @@ const exec = promisify(execFile);
 const requireFromMain = createRequire(__filename);
 const binaryName = 'cindy-windows-taskbar.node';
 
-/** Main-owned Windows shell bridge; no native handles or methods reach renderer. */
 export interface WindowsTaskbarNative extends WindowsDeepLinkNative {
+  isServiceSession(): boolean;
   readBrowserManifest(key: string): string | null;
   setOverlayIcon(handle: Buffer, png: Buffer | null, description: string): void;
   taskbarButtonCreatedMessage(): number;
+  startWindowDrag(handle: Buffer): boolean;
+  setRemoteCaptionDrag(handle: Buffer, enabled: boolean, finalPoint?: { x: number; y: number }): boolean;
   windowDragOffset(handle: Buffer): { x: number; y: number };
   moveWindowAtCursor(handle: Buffer, offsetX: number, offsetY: number): boolean;
   excludePrivacyMaskFromCapture(handle: Buffer): boolean;
   setWindowDarkMode(handle: Buffer, dark: boolean): boolean;
+  getSystemOutputMuted(): boolean;
+  setSystemOutputMuted(muted: boolean): void;
+  muteSystemOutputAndReadPrevious(): boolean;
 }
 
 let loading: Promise<WindowsTaskbarNative> | undefined;
 
-/** Synchronous only for the packaged second-instance handoff, before app.quit(). */
 export function loadPackagedWindowsShellNative(): WindowsTaskbarNative | null {
   if (process.platform !== 'win32' || !app.isPackaged) return null;
   return requireFromMain(path.join(process.resourcesPath, 'tools', 'windows-taskbar', binaryName)) as WindowsTaskbarNative;
 }
 
 export function loadWindowsTaskbarNative(): Promise<WindowsTaskbarNative> {
-  // A missing compiler/addon must not trigger another build on every count change.
   return (loading ??= resolveBinary().then(
     (binary) => requireFromMain(binary) as WindowsTaskbarNative,
   ));
+}
+
+async function loadWindowsSystemAudioNative(): Promise<WindowsTaskbarNative> {
+  let native: WindowsTaskbarNative;
+  try {
+    native = await loadWindowsTaskbarNative();
+  } catch (error) {
+    throw new Error('SYSTEM_AUDIO_UNAVAILABLE', { cause: error });
+  }
+  if (
+    typeof native.getSystemOutputMuted !== 'function' ||
+    typeof native.setSystemOutputMuted !== 'function' ||
+    typeof native.muteSystemOutputAndReadPrevious !== 'function'
+  ) {
+    throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
+  }
+  return native;
+}
+
+export async function getSystemOutputMuted(): Promise<boolean> {
+  const native = await loadWindowsSystemAudioNative();
+  return native.getSystemOutputMuted();
+}
+
+export async function setSystemOutputMuted(muted: boolean): Promise<void> {
+  const native = await loadWindowsSystemAudioNative();
+  native.setSystemOutputMuted(muted);
+}
+
+export async function muteSystemOutputAndReadPrevious(): Promise<boolean> {
+  const native = await loadWindowsSystemAudioNative();
+  return native.muteSystemOutputAndReadPrevious();
 }
 
 async function resolveBinary(): Promise<string> {
@@ -51,7 +86,14 @@ async function resolveBinary(): Promise<string> {
   if (!target) throw new Error('Unsupported Windows taskbar architecture');
   const source = path.join(app.getAppPath(), 'native', 'windows-taskbar');
   const digest = createHash('sha256').update(target);
-  for (const file of ['Cargo.toml', 'Cargo.lock', 'build.rs', path.join('src', 'lib.rs'), path.join('src', 'deep_link.rs')]) {
+  for (const file of [
+    'Cargo.toml',
+    'Cargo.lock',
+    'build.rs',
+    path.join('src', 'lib.rs'),
+    path.join('src', 'audio_mute.rs'),
+    path.join('src', 'deep_link.rs'),
+  ]) {
     digest.update(await fs.readFile(path.join(source, file)));
   }
   const directory = path.join(app.getPath('userData'), 'windows-taskbar', digest.digest('hex'));
@@ -60,7 +102,6 @@ async function resolveBinary(): Promise<string> {
     await fs.access(binary);
     return binary;
   } catch {
-    // Development only: compile this exact source version outside the checkout.
   }
   const buildDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-taskbar-build-'));
   try {
@@ -85,7 +126,6 @@ async function resolveBinary(): Promise<string> {
       { timeout: 180_000, windowsHide: true },
     );
     await fs.mkdir(directory, { recursive: true });
-    // Rename a complete copy; another dev instance may already have loaded its copy.
     const temporary = path.join(directory, `${binaryName}.${process.pid}.tmp`);
     try {
       await fs.copyFile(

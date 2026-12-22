@@ -1,10 +1,11 @@
 import { prNumberLabel } from '@cindy/maker-shared';
 import { prStatusQuery } from '@cindy/maker-shared';
 import { formatLocalizedSeconds } from './sessionDurationFormat';
+import { nextDurationTickDelayMs } from './companionTaskDuration';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
-import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-import { Animated, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, AppState, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
 import {
   CircleAlert,
   CircleCheck,
@@ -23,6 +24,7 @@ import {
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import type { BotDelegationListResult, BotDelegationStatus } from '@cindy/maker-shared/botDelegation';
 import type { BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import type { BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
@@ -31,7 +33,7 @@ import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkOnline } from '@/device-link/deviceLinkStateStore';
 import {
   cachedBotItem,
   readRemoteResourceSnapshot,
@@ -72,7 +74,6 @@ class CompanionRenderBoundary extends Component<
 export function CompanionMessageCard({ message, deviceId, renderMarkdown }: {
   message: NormalizedRemoteMessage;
   deviceId: string;
-  /** The conversation's Markdown renderer for frozen task results. */
   renderMarkdown?: (text: string) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -121,12 +122,11 @@ function CompanionMessageCardContent({ message, deviceId, renderMarkdown }: {
   return <CompanionPrivateTrace deviceId={deviceId} meta={card.meta} />;
 }
 
-/** Desktop BotDirectMessageCard: a separator pill with the peer's portrait, opening the read-only thread. */
 function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: BotDirectMessageMeta }) {
   const { t, i18n } = useTranslation();
   const push = useGuardedPush();
   const { user } = useAuth();
-  const { status, getPresenceAvailability } = useDeviceLink();
+  const online = useDeviceLinkOnline(deviceId);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const userId = user?.id ?? '';
@@ -155,7 +155,7 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
         {({ pressed }) => (
           <View style={[styles.traceAction, pressed && mobileInteractionStyles.pressed]}>
             {peer ? <RemoteCompanionAvatar avatar={peer.display.avatar} deviceId={deviceId} name={peerName}
-              online={status === 'online' && getPresenceAvailability(deviceId) !== false} size={TRACE_AVATAR_SIZE} framed /> : null}
+              online={online} size={TRACE_AVATAR_SIZE} framed /> : null}
             <Text numberOfLines={1} style={[styles.note, styles.traceLabel]}>
               {t(meta.direction === 'sent' ? 'devices.companions.sentTo' : 'devices.companions.receivedFrom', { name: peerName })}
             </Text>
@@ -167,13 +167,8 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
   );
 }
 
-/** Stored rows that ended; an unfinished stored row is never shown as live (nothing updates it now). */
 const TERMINAL_STATUSES: ReadonlySet<BotDelegationStatus> = new Set(['completed', 'failed', 'cancelled', 'timed-out']);
 
-/**
- * Read-only card of a V1 background task a teammate started (also from a group, BotGroupTaskCard).
- * Live state comes from the original task; the stored row only supplies its ended status and facts.
- */
 export function CompanionTaskCard({
   deviceId,
   parentSessionId,
@@ -187,7 +182,7 @@ export function CompanionTaskCard({
   const push = useGuardedPush();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const { value, online, error, refresh } = useRemoteCompanionQuery<BotDelegationListResult>(
+  const { value, online, hostOffline, error, refresh } = useRemoteCompanionQuery<BotDelegationListResult>(
     deviceId,
     'maker:bot-delegations:list',
     [parentSessionId],
@@ -198,7 +193,6 @@ export function CompanionTaskCard({
       : null;
   const childSessionId = row?.childSessionId || meta.childSessionId;
   const task = useCompanionTaskSession(deviceId, childSessionId);
-  // Like Desktop, the original task can still be running after the stored task ended.
   const rowEnded = Boolean(row && TERMINAL_STATUSES.has(row.status));
   const status =
     task.activity?.phase === 'error' ? 'failed'
@@ -210,34 +204,14 @@ export function CompanionTaskCard({
   const title = task.session?.title || row?.title || meta.objective.trim().split('\n')[0] || t('devices.companions.backgroundTask');
   const [actionFailed, setActionFailed] = useState(false);
   const [showPrs, setShowPrs] = useState(false);
-  const [now, setNow] = useState(Date.now);
   const ticking = Boolean(row) && !rowEnded && status === 'running';
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking]);
-  const seconds = row && (ticking || rowEnded)
-    ? Math.max(
-        0,
-        Math.floor(((ticking ? now : (row.completedAt ?? row.updatedAt)) - row.createdAt) / 1000),
-      )
+  const seconds = row && rowEnded
+    ? Math.max(0, Math.floor(((row.completedAt ?? row.updatedAt) - row.createdAt) / 1000))
     : null;
-  const duration =
-    seconds === null || !Number.isFinite(seconds)
-      ? null
-      : seconds < 60
-        ? t('devices.companions.duration.seconds', { n: seconds })
-        : seconds < 3600
-          ? t('devices.companions.duration.minutes', {
-              n: Math.floor(seconds / 60),
-            })
-          : seconds >= 86_400
-            ? formatLocalizedSeconds(seconds)
-            : t('devices.companions.duration.hoursMinutes', {
-                h: Math.floor(seconds / 3600),
-                m: Math.floor(seconds / 60) % 60,
-              });
+  const duration = seconds === null || !Number.isFinite(seconds) ? null : taskDurationText(t, seconds);
+  const runningDuration = ticking && row
+    ? <RunningDuration key={row.createdAt} createdAt={row.createdAt} />
+    : null;
   const associated = useRemoteCompanionQuery<SessionPrRef[]>(
     deviceId,
     'git-context:pr-refs:list',
@@ -305,7 +279,6 @@ export function CompanionTaskCard({
   ].filter((part): part is string => !!part);
   return (
     <View style={styles.card} testID="companion.taskCard">
-      {/* K6: the whole card opens the task; secondary actions sit below as small buttons. */}
       <Pressable accessibilityRole="button" disabled={!openTask} onPress={openTask}
         accessibilityLabel={`${t('devices.companions.backgroundTask')}, ${title}, ${t(`devices.companions.status.${status}`)}`}
         accessibilityHint={openTask ? t('devices.companions.openTask') : undefined}
@@ -319,6 +292,7 @@ export function CompanionTaskCard({
         <View style={styles.metadata}>
           <TaskStatusMark status={status} />
           <Text style={styles.note}>{t(`devices.companions.status.${status}`)}</Text>
+          {runningDuration}
           {facts.map((part) => <Text key={part} numberOfLines={1} style={styles.note}>{`· ${part}`}</Text>)}
         </View>
       </Pressable>
@@ -327,7 +301,7 @@ export function CompanionTaskCard({
           <TriangleAlert size={iconSize.xs} color={colors.textTertiary} style={styles.traceIcon} />
           <Text style={[styles.note, styles.tertiary, styles.traceLabel]}>{t('devices.companions.stale')}</Text>
         </View>
-      ) : !online ? (
+      ) : hostOffline ? (
         <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text>
       ) : null}
       {row?.lastError && (row.status === 'failed' || row.status === 'timed-out') ? (
@@ -404,7 +378,54 @@ export function CompanionTaskCard({
   );
 }
 
-/** K7: running breathes in Heart Orange, done is a check, failure a red alert; nothing else gets a color. */
+function taskDurationText(t: TFunction, seconds: number): string {
+  return seconds < 60
+    ? t('devices.companions.duration.seconds', { n: seconds })
+    : seconds < 3600
+      ? t('devices.companions.duration.minutes', { n: Math.floor(seconds / 60) })
+      : seconds >= 86_400
+        ? formatLocalizedSeconds(seconds)
+        : t('devices.companions.duration.hoursMinutes', {
+            h: Math.floor(seconds / 3600),
+            m: Math.floor(seconds / 60) % 60,
+          });
+}
+
+const RunningDuration = memo(function RunningDuration({ createdAt }: { createdAt: number }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      const elapsedMs = Date.now() - createdAt;
+      if (!Number.isFinite(elapsedMs) || AppState.currentState !== 'active') return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        setNow(Date.now());
+        schedule();
+      }, nextDurationTickDelayMs(Math.max(0, elapsedMs)));
+    };
+    schedule();
+    const subscription = AppState.addEventListener('change', () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (AppState.currentState === 'active') setNow(Date.now());
+      schedule();
+    });
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      subscription.remove();
+    };
+  }, [createdAt]);
+  const seconds = Math.max(0, Math.floor((now - createdAt) / 1000));
+  return Number.isFinite(seconds)
+    ? <Text numberOfLines={1} style={styles.note}>{`· ${taskDurationText(t, seconds)}`}</Text>
+    : null;
+});
+
 function TaskStatusMark({ status }: { status: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -426,19 +447,16 @@ function TaskStatusMark({ status }: { status: string }) {
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
-    // K10: a small pill under the reply text, left aligned with it.
     privateTrace: { flexDirection: 'row', alignItems: 'center' },
     traceTouchTarget: { maxWidth: '100%', flexShrink: 1 },
     traceAction: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, minHeight: 32, borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border, borderRadius: radius.pill, backgroundColor: colors.surfaceElevated,
       paddingLeft: spacing.xs + 2, paddingRight: spacing.sm + 2 },
     traceLabel: { flexShrink: 1 },
-    // Quiet persisted traces (Desktop BotSessionTaskMessageTrace): tertiary, icon aligned to the first line.
     messageTrace: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, marginVertical: spacing.xs },
     traceIcon: { marginTop: 3, flexShrink: 0 },
     tertiary: { color: colors.textTertiary },
     runningDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.statusAccent },
-    // K1 card shell.
     card: {
       marginVertical: spacing.sm,
       padding: spacing.lg,
@@ -454,11 +472,9 @@ const makeStyles = (colors: ThemeColors) =>
     title: { marginTop: 2, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
     note: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     actionLabel: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-    // Paragraph errors follow errorText; red is reserved for the status dot.
     error: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     metadata: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs + 2 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs },
-    // K6 auxiliary actions: 32 visible (hitSlop to 44), chip fill, no border.
     action: {
       minHeight: 32,
       paddingHorizontal: spacing.md,

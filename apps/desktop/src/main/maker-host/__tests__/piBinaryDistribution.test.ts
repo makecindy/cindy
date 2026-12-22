@@ -1,5 +1,3 @@
-/** Pi 正式版二进制必须与 Claude Code / Codex 一样只走 CDN，不能重新塞回安装包。 */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -28,9 +26,6 @@ describe('Pi binary distribution contract', () => {
     expect(host).not.toContain('安装包自带');
   });
 
-  // Offline preparation is now covered behaviorally by factory-startup-update
-  // and startup-policy; startup no longer downloads Pi under a 60-second timer.
-
   it('preserves a locally self-updated Pi when its real version is not below the manifest', () => {
     const binaries = fs.readFileSync(
       path.join(desktopRoot, 'src/main/agent-binaries/index.ts'),
@@ -50,14 +45,12 @@ describe('Pi binary distribution contract', () => {
     expect(binaryVersion).toContain("if (kind === 'pi') return null;");
   });
 
-  it('schedules Pi recovery after a failed optional prepare', () => {
+  it('wires the desktop startup controller to Pi recovery and registration', () => {
     const bootstrap = fs.readFileSync(
       path.join(desktopRoot, 'src/main/bootstrap-electron.ts'),
       'utf8',
     );
-
-    expect(bootstrap).toContain('createPiRuntimeRecovery');
-    expect(bootstrap).toContain('piRuntimeRecovery.markUnavailable');
+    expect(bootstrap).toContain('createPiRecovery: () => createPiRuntimeRecovery(');
     expect(bootstrap).toContain('registerPiAgentIfAvailable');
   });
 

@@ -4,10 +4,10 @@ import { accessSync, constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { RemoteDesktopDisplayMode } from '@cindy/device-link';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
+import { resolveLinuxGraphicalSession } from './linuxSessionLock';
 
 const exec = promisify(execFile);
 const executable = '/usr/bin/hyprctl';
-/** Only compositor-enumerated identifiers ever reach a subprocess argument. */
 export interface LinuxMonitor {
   name: string;
   width: number;
@@ -85,7 +85,6 @@ export function linuxDisplay(m: LinuxMonitor) {
     height: Math.round((m.transform % 2 ? m.width : m.height) / m.scale),
   };
 }
-/** Map a selected output into Hyprland's full logical layout, including negative origins. */
 export function linuxInputMapping(monitors: LinuxMonitor[], displayId: string) {
   const selected = monitors.find((m) => linuxDisplay(m).id === displayId);
   if (!selected) throw new Error('DESKTOP_DISPLAY_MISSING');
@@ -115,9 +114,6 @@ export function linuxModeEntries(m: LinuxMonitor): (RemoteDesktopDisplayMode & {
 export async function readLinuxDisplayModes(
   displayId: string,
 ): Promise<RemoteDesktopDisplayMode[]> {
-  // Phone-fit mirrors the source onto a temporary output. Hyprland omits that
-  // physical source from the active layout, but its native modes still exist.
-  // Include it only for mode reads; capture and input must use the active layout.
   return linuxModeEntries(await linuxMonitor(displayId, true)).map(
     ({ id, width, height, current }) => ({ id, width, height, current }),
   );
@@ -158,10 +154,8 @@ export async function setLinuxDisplayMode(
     });
     lua = probe.stdout.trim() === 'ok';
   } catch {
-    /* Older Hyprland uses the keyword interface. */
   }
   beforeChange();
-  // Probe before the lease guard, then perform exactly one authorized write.
   const code = `hl.monitor({output=${JSON.stringify(monitor.name)},mode=${JSON.stringify(selected.mode)},position="${monitor.x}x${monitor.y}",scale=${monitor.scale},transform=${monitor.transform}})`;
   const args = lua
     ? ['eval', code]
@@ -177,7 +171,7 @@ export async function setLinuxDisplayMode(
 export function supportsLinuxLock(): boolean {
   if (
     process.platform !== 'linux' ||
-    !/^[a-zA-Z0-9_-]{1,64}$/.test(process.env.XDG_SESSION_ID ?? '')
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(process.env.XDG_SESSION_ID ?? '')
   )
     return false;
   try {
@@ -188,12 +182,15 @@ export function supportsLinuxLock(): boolean {
   }
 }
 export async function lockLinuxDesktop(current: () => boolean, signal: AbortSignal): Promise<void> {
-  if (!supportsLinuxLock()) throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+  if (process.platform !== 'linux') throw new Error('DESKTOP_LOCK_UNAVAILABLE');
   const check = () => {
     if (!current() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
   };
   check();
-  const session = process.env.XDG_SESSION_ID!;
+  const result = await resolveLinuxGraphicalSession();
+  check();
+  if (result.kind !== 'session') throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+  const session = result.id;
   const shell = '/usr/bin/omarchy-shell';
   const status = async (): Promise<{ secure: boolean; passwordPam: boolean }> => {
     check();
@@ -208,15 +205,12 @@ export async function lockLinuxDesktop(current: () => boolean, signal: AbortSign
       throw new Error('DESKTOP_LOCK_UNAVAILABLE');
     return value;
   };
-  // Quickshell owns Omarchy's session lock. A logind request alone does not
-  // invoke it, and LockedHint is not its compositor-lock acknowledgement.
   let omarchy: Awaited<ReturnType<typeof status>> | undefined;
   if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
     try {
       omarchy = await status();
     } catch {
       check();
-      // Other Linux desktops continue using their logind listener.
     }
   }
   check();
@@ -232,7 +226,6 @@ export async function lockLinuxDesktop(current: () => boolean, signal: AbortSign
     if (stdout.trim() !== 'ok') throw new Error('DESKTOP_LOCK_FAILED');
     const deadline = Date.now() + 2000;
     do {
-      // "requested" / "locked" can precede the compositor acknowledgement.
       if ((await status()).secure) return;
       await new Promise((resolve) => setTimeout(resolve, 100));
     } while (Date.now() < deadline);
@@ -244,7 +237,6 @@ export async function lockLinuxDesktop(current: () => boolean, signal: AbortSign
     signal,
     maxBuffer: 1024,
   });
-  // logind only delivers a request; do not claim success unless the locker acts.
   for (let attempt = 0; attempt < 10; attempt++) {
     check();
     const { stdout } = await exec(

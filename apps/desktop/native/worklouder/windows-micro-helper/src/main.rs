@@ -12,14 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// File RPCs move the whole keymap through 64-byte reports.
 const FS_TIMEOUT: Duration = Duration::from_secs(5);
-/// Restore runs after the off frame, still inside the main client's 1s teardown budget.
 const RESTORE_TIMEOUT: Duration = Duration::from_millis(450);
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// Preserve remote rejection details for narrow optional-method compatibility decisions.
 #[derive(Debug)]
 struct RpcFailure(Value);
 impl std::fmt::Display for RpcFailure {
@@ -92,7 +89,6 @@ fn optional_status(outcome: Result<Value>) -> Result<Value> {
         {
             Ok(json!({}))
         }
-        // Timeouts, HID errors and other remote rejections still recycle the handle.
         other => other,
     }
 }
@@ -116,7 +112,7 @@ mod status_tests {
             json!({"code":"ERR_NOT_IMPLEMENTED","message":"status unavailable"}),
         ] {
             let response = json!({"id":1,"error":error});
-            assert!(rpc_response(&response).is_err()); // Non-status RPCs remain fatal.
+            assert!(rpc_response(&response).is_err());
             assert_eq!(optional_status(rpc_response(&response)).unwrap(), json!({}));
         }
     }
@@ -146,7 +142,6 @@ fn emit(message: Value) -> Result<()> {
     Ok(())
 }
 
-/// Only owns the primary Micro TLC; enumeration never opens the input stream.
 struct Micro {
     api: HidApi,
     device: Option<HidDevice>,
@@ -155,12 +150,10 @@ struct Micro {
     rpc_timeout: Duration,
     serial: Option<String>,
     backup_dir: Option<PathBuf>,
-    /// Agent layer from main; every task key carries its own AG code.
     keymap: Option<Value>,
     keymap_bound: bool,
     keymap_written: bool,
     keymap_ready_at: Option<Instant>,
-    /// Firmware without file RPCs keeps its factory keymap; main routes HID by it.
     factory_keymap: bool,
 }
 
@@ -202,7 +195,6 @@ impl Micro {
         if len == 0 {
             return Ok(Vec::new());
         }
-        // Malformed device data is discarded, never forwarded to main as commands.
         let messages = self.decoder.feed(&report[..len]).unwrap_or_default();
         for message in &messages {
             if let Some(input) = wire::input(message) {
@@ -247,8 +239,6 @@ impl Micro {
         }}))?;
         emit(json!({"kind":"state","status":"connected"}))
     }
-    /// Rewrites the active layer once per connection and after each rebind, like the
-    /// utility host. Returns true after a write, so lighting is sent again.
     fn bind_keymap(&mut self) -> Result<bool> {
         if self.keymap_bound || self.device.is_none() {
             return Ok(false);
@@ -263,8 +253,6 @@ impl Micro {
                     .downcast_ref::<RpcFailure>()
                     .is_some_and(RpcFailure::unsupported_method) =>
             {
-                // Firmware without file RPCs keeps its factory keymap; tell main so it
-                // routes keys and lights by the factory codes, not the rewritten ones.
                 self.keymap_bound = true;
                 self.factory_keymap = true;
                 emit(json!({"kind":"log","level":"warn",
@@ -282,8 +270,6 @@ impl Micro {
         let next = match keymap::bind(&document, profile, layer, &desired) {
             keymap::Bind::AlreadyBound => {
                 self.keymap_bound = true;
-                // Nothing was changed, so nothing to hand back, unless an earlier
-                // occupancy was never released and its snapshot is still waiting.
                 self.keymap_written = self.session_path().is_some_and(|path| path.exists());
                 return Ok(false);
             }
@@ -301,8 +287,6 @@ impl Micro {
         self.keymap_ready_at = Some(Instant::now() + Duration::from_millis(keymap::RELOAD_MS));
         Ok(true)
     }
-    /// The first snapshot is the factory fallback; the session snapshot is the layout
-    /// in use before this occupancy, unless the board already carries Cindy's layer.
     fn backup_keymap(&self, live: &str, profile: usize, layer: usize) -> Result<()> {
         let dir = self
             .backup_dir
@@ -344,11 +328,9 @@ impl Micro {
         self.rpc_within(write, RESTORE_TIMEOUT)?;
         self.keymap_bound = false;
         self.keymap_written = false;
-        // A snapshot that outlives its restore would overwrite the next, unrelated layout.
         let _ = fs::remove_file(dir.join(session));
         Ok(())
     }
-    /// Lighting waits for the firmware to reload a freshly written keymap.
     fn keymap_ready(&mut self) -> bool {
         if self
             .keymap_ready_at
@@ -368,21 +350,17 @@ impl Micro {
     fn failed(&mut self) -> Result<()> {
         self.device = None;
         self.decoder = wire::Decoder::default();
-        // The next connection reads the board again before it rewrites or restores.
         self.keymap_bound = false;
         self.keymap_written = false;
         self.keymap_ready_at = None;
         self.factory_keymap = false;
-        // Do not pretend a transport failure proves physical absence.
         emit(json!({"kind":"state","status":"error","reason":"connection-failed"}))
     }
     fn stop(&mut self, had_lighting: bool) {
         if had_lighting && self.device.is_some() {
-            // Leave time inside the main client's 1s teardown budget to close the handle.
             self.rpc_timeout = Duration::from_millis(150);
             let _ = self.apply(&wire::off_frame());
         }
-        // Hand the board back with the layout the user had before Cindy.
         let _ = self.restore_keymap();
         self.device = None;
     }

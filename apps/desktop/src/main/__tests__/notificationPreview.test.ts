@@ -14,8 +14,6 @@ describe('notification plain text', () => {
     ['&amp; &#x1f600; &lt;tag&gt;', '& 😀 <tag>'],
     ['**日本語** / _한국어_ / [繁體中文](url)', '日本語 / 한국어 / 繁體中文'],
   ])('converts %s', (markdown, expected) => expect(notificationPreview(markdown)).toBe(expected));
-  // Reported notification bug: a rich reply leaked renderer operations instead of visible text.
-  // Existing plain Markdown cases did not exercise the real cindy-ui stream (unit tier).
   it('projects the final rich reply instead of component JSON', () => {
     expect(notificationPreview('```cindy-ui\n' + [
       { version: 1, seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: '会议' } },
@@ -34,6 +32,12 @@ describe('notification plain text', () => {
     expect(notificationPreview('abc😀', 4)).toBe('abc');
     expect(notificationPreview('😀', 1)).toBe('');
     expect(notificationPreview('😀'.repeat(240))).toBe('😀'.repeat(120));
+  });
+  it('bounds parsing work on oversized raw log replies', () => {
+    const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+    const oversized = Array.from({ length: 6_000 }, (_, index) => `${line}_${index}`).join('\n');
+    const expected = `${line}_0 ${line}_1 ${line}_2 ${line}_3`.slice(0, 240);
+    expect(notificationPreview(oversized)).toBe(expected);
   });
 });
 

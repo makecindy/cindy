@@ -1,19 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * MorphPopover(脱身上浮容器形变原语)交互契约。
- *
- * 2026-07-22 用户定稿:脱身上浮取代 origin/main 的「原位取代 + ghost 幽灵层」方案。
- * 故本文件按新语义重写(取代旧 ghost/left-定位/focus-first-action/scroll-close 契约):
- *   - 打开聚焦 [data-morph-autofocus] → 首个 input → 面板容器(不抢焦到首个按钮,§14.2)
- *   - 关闭仅键盘(Esc)归还 trigger 焦点;鼠标关闭(选项/outside)不回焦(防误弹 trigger tooltip)
- *   - 传了 restoreFocusTarget 时,指针关闭立刻回该目标(选完模型能接着打字);
- *     Esc 仍回 trigger(§14.2);其它控件已接走则不抢
- *   - outside pointerdown 关闭,但嵌套 Radix portal(data-radix-popper-content-wrapper)内不算 outside
- *   - trigger chip 全程可见(不隐藏),再点即关(toggle)
- *   - 无 ghost 幽灵层
- * jsdom 无布局引擎(rect 全 0),几何/丝滑度靠 DESIGN.md §14.4 实测兜底,不在此测。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,7 +64,6 @@ function captureFrames() {
 }
 
 beforeEach(() => {
-  // reduced-motion 直切:开场 focus 与收合卸载都无动画延时,断言稳定
   setReducedMotion(true);
 });
 
@@ -89,9 +74,6 @@ afterEach(() => {
 });
 
 describe('MorphPopover interaction contract', () => {
-  // #9403: the existing focus tests did not cover invisible frames before opening.
-  // Production MorphPopover must reveal on the first frame (immediately for reduced
-  // motion). Minimal input: open one panel; old code needed a second rAF. Tier: unit.
   it.each([false, true])('reveals without an extra invisible frame (reduced motion: %s)', (reduced) => {
     setReducedMotion(reduced);
     const flushFrame = captureFrames();
@@ -105,8 +87,6 @@ describe('MorphPopover interaction contract', () => {
     expect(panel.style.opacity).toBe('1');
   });
 
-  // The earlier focus/toggle cases use reduced motion; they cannot catch a queued
-  // opening frame revealing an already closed panel. Tier: unit, no real waits.
   it('cancels the pending reveal when closed before its first frame', () => {
     setReducedMotion(false);
     const flushFrame = captureFrames();
@@ -136,12 +116,10 @@ describe('MorphPopover interaction contract', () => {
 
     fireEvent.click(trigger);
     const firstAction = await screen.findByRole('button', { name: 'First action' });
-    // 无 autofocus/input 时落到首个可交互项(键盘可直接操作),不停在 role=group 容器
     await waitFor(() => expect(document.activeElement).toBe(firstAction));
 
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Morph panel' })).toBeNull());
-    // 键盘关闭:焦点归还 trigger(§14.2 无障碍)
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -150,7 +128,6 @@ describe('MorphPopover interaction contract', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
     await screen.findByRole('group', { name: 'Morph panel' });
 
-    // 焦点移到面板/trigger 之外的控件 → 关闭
     act(() => screen.getByRole('button', { name: 'Outside' }).focus());
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Morph panel' })).toBeNull());
   });
@@ -190,7 +167,6 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() => expect(document.activeElement).toBe(composer));
     expect(panel).toBeTruthy();
 
-    // autoFocusTarget 属于当前交互层:点击编辑器调整光标时不能被 outside pointerdown 收起。
     fireEvent.pointerDown(composer);
     expect(screen.getByRole('group', { name: 'External focus panel' })).toBeTruthy();
 
@@ -218,7 +194,6 @@ describe('MorphPopover interaction contract', () => {
             <button
               type="button"
               onClick={() => {
-                // 真实交接:动作显式把焦点移到目标面,再关闭
                 destinationRef.current?.focus();
                 setOpen(false);
               }}
@@ -241,7 +216,6 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Continue elsewhere' })).toBeNull(),
     );
-    // 焦点已被动作交接到 Destination(面板外)→ 收合不抢回 trigger,焦点留在目标面
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Destination' }));
   });
 
@@ -451,7 +425,6 @@ describe('MorphPopover interaction contract', () => {
               type="button"
               onClick={() => {
                 setOpen(false);
-                // Radix Dialog 会在菜单开始收合后才 autofocus 新弹层。
                 window.setTimeout(() => destinationRef.current?.focus(), 10);
               }}
             >
@@ -503,7 +476,6 @@ describe('MorphPopover interaction contract', () => {
               <button
                 type="button"
                 aria-expanded={agentOpen}
-                // AgentSelect 为保持 composer focus-within 视觉会阻止鼠标默认聚焦。
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setAgentOpen(true)}
               >
@@ -525,8 +497,6 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() => expect(document.activeElement).toBe(search));
 
     const agentTrigger = screen.getByRole('button', { name: 'Agent' });
-    // 真实点击从 pointerdown 到 click 有按压时长。旧层从 pointerdown 起计 240ms 收合，
-    // 新层到 click 才开始 220ms autofocus；按压超过 20ms 时旧层会先走到回焦终点。
     fireEvent.pointerDown(agentTrigger);
     fireEvent.mouseDown(agentTrigger);
     await act(async () => {
@@ -548,11 +518,9 @@ describe('MorphPopover interaction contract', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
     await screen.findByRole('group', { name: 'Morph panel' });
 
-    // 嵌套 portal(如模型行 effort 子面板)内点击:面板保持打开
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Nested portal action' }));
     expect(screen.getByRole('group', { name: 'Morph panel' })).toBeTruthy();
 
-    // 面板外点击:关闭
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Outside' }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Morph panel' })).toBeNull());
   });
@@ -565,7 +533,6 @@ describe('MorphPopover interaction contract', () => {
 
     fireEvent.click(trigger);
     await screen.findByRole('group', { name: 'Morph panel' });
-    // chip 不隐藏(区别于已废弃的原位取代方案)
     expect(wrap.style.visibility).not.toBe('hidden');
 
     fireEvent.click(trigger);
@@ -590,8 +557,6 @@ describe('MorphPopover interaction contract', () => {
     });
   });
 
-  // #9536: 「+」添加目录页自己滚列表。外壳 settle 后再 auto，会和内层并排两条竖向滚动条。
-  // 最小输入：子树带 data-morph-scroll="inner"。没有该标记的菜单仍由外壳滚动。Tier: unit。
   it('子面板声明内滚时，外壳 settle 后仍保持 overflow hidden', async () => {
     render(
       <Harness>
@@ -616,10 +581,6 @@ describe('MorphPopover interaction contract', () => {
     });
   });
 
-  // #9536 复审：滚动归属只在打开后的 settle 里判一次。往返切页（「+」→添加目录→返回）
-  // 不会再跑那次判定，返回主面板后外壳停在 hidden，列表再也滚不动。
-  // 最小输入：打开后先是内滚页；切页时在新内容提交前派发重量事件（与面板的 useLayoutEffect 同序）。
-  // Tier: unit。
   it('往返切页后按当前内容重新判定外壳是否滚动', async () => {
     function Page({
       kind,
@@ -684,11 +645,6 @@ describe('MorphPopover interaction contract', () => {
     expect(content.style.overflowY).toBe('hidden');
   });
 
-  // #9536 / #9573：外壳被锁成 hidden 后，内层必须接过外壳量到的确定高度。
-  // 只有 max-h-full 时父层高度仍是 auto，长列表按全部条目撑高，底部被外壳裁掉。
-  // 生产入口：MorphPopover 打开内滚页。现有用例只断言 overflowY，不看内层高度。
-  // 最小输入：外壳 scrollHeight 400，上限 240。切回无标记页后外壳恢复可滚，内层高度被清掉。
-  // Tier: unit。
   it('内滚页接过外壳的确定高度，返回主面板后外壳恢复滚动', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
@@ -764,11 +720,6 @@ describe('MorphPopover interaction contract', () => {
     expect(content.style.overflowY).toBe('auto');
   });
 
-  // #9573 复审：内容包装若是 h-full，ResizeObserver 量到的高度恒等于外壳，搜索过滤后列表变短
-  // 不会触发 syncPanelToContent，弹层保留打开时的高度留下大块空白。
-  // 生产入口：MorphPopover 打开后内容变矮，外壳高度必须跟着收缩，且不超过 maxContentHeight。
-  // 现有用例只断言 overflow，没有覆盖高度跟随。最小输入：打开时内容高 400，随后缩到 80，上限 240。
-  // Tier: unit。
   it('搜索后结果变少时外壳高度跟着收缩，且不超过内容高度上限', async () => {
     const contentHeight = { current: 400 };
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
@@ -823,18 +774,12 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() => {
       expect(screen.getAllByText(/^row /)).toHaveLength(1);
     });
-    // 搜索后列表变矮。内容包装不再用 h-full，自然高度能被量到；面板显式请求重测，外壳跟着收缩。
     contentHeight.current = 80;
     const content = panel.firstElementChild as HTMLElement;
     content.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT, { bubbles: true }));
     expect(panel.style.height).toBe('80px');
   });
 
-  // #9573 复审（codex P2）：内滚层的定高会算进外壳 scrollHeight。旧实现在量自然高度前
-  // 不松这层定高，于是「上一轮的整段高度 + 边框」被当成新内容高度写回去，短列表在内容
-  // 没变、也没搜索的情况下也会一路长到上限。jsdom 没有排版，这里按浏览器的口径模拟：
-  // 内层带定高时外壳 scrollHeight = 定高 + 2px 边框。
-  // 最小输入：短列表内容 200、上限 240，连续三次内容重测。Tier: unit。
   it('内滚层的定高不会被当成内容高度叠回外壳', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
@@ -889,16 +834,11 @@ describe('MorphPopover interaction contract', () => {
     expect(inner.style.height).toBe('200px');
   });
 
-  // #9573 复审（codex P2）：量自然高度要先松掉内层定高,列表在那一刻会展开到完整内容高度,
-  // 浏览器随即把 scrollTop 夹回 0。jsdom 没有排版,这里在 scrollHeight 读取时模拟这次夹取:
-  // 内层处于「无定高」状态就把 scrollTop 置 0。没有保存/恢复的实现会停在上一步的 0。
-  // 生产入口:删除引用目录 / 扫描结果更新都会重新量高。Tier: unit。
   it('重新量高时保留内滚列表的滚动位置', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
       if (this.getAttribute('role') !== 'group') return 0;
       const inner = this.querySelector('[data-morph-scroll="inner"]') as HTMLElement | null;
-      // 浏览器口径:定高被清掉的那一刻列表撑满,滚动位置被夹到 0。
       if (inner && inner.style.height === '') inner.scrollTop = 0;
       return 400;
     });
@@ -946,11 +886,6 @@ describe('MorphPopover interaction contract', () => {
     expect(inner.scrollTop).toBe(120);
   });
 
-  // #9573 复审：普通动效下，扫描结果 / 模型列表会在 220ms 开场动画内派发重测。
-  // 旧监听当场改宽高，会把正在过渡的面板拽到终态。生产入口：MorphPopover 打开后、settle 前派发重测。
-  // 现有收缩用例走 reduced-motion，settle 已完成，盖不住这条时序。
-  // 最小输入：开场量到 120，动画中途内容变成 400 并派发重测；flush 开场帧后高度仍是 120，
-  // 推进 220ms 后补跑并写成 400。Tier: unit。
   it('开场期间派发重测不改变面板高度，settle 后补跑一次并应用新高度', () => {
     setReducedMotion(false);
     vi.useFakeTimers();
@@ -990,11 +925,6 @@ describe('MorphPopover interaction contract', () => {
     vi.useRealTimers();
   });
 
-  // #9573 复审：scrollHeight 不含上下边框，写入的 height 是 border-box。少这 2px 时
-  // max-h-full 的内容区被压短，没有内滚标记的面板（权限 / Agent）会多出一条竖向滚动条。
-  // 生产入口：MorphPopover 打开后按内容量高。现有收缩用例的 scrollHeight 是 mock，边框为 0，
-  // 看不出差额。最小输入：内容高 100，外壳上下边框各 1px，视口放得下。写入高度必须是 102，
-  // 外壳 settle 后仍是 auto（内容放得下，不需要滚）。Tier: unit。
   it('内容能完整放下时，写入的高度包含上下边框，外壳不自滚', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
@@ -1018,7 +948,6 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() => {
       expect(panel.style.height).toBe('100px');
     });
-    // jsdom 不计算样式表边框。写到元素上之后重测一次，getComputedStyle 才能读到 1px。
     panel.style.borderTopWidth = '1px';
     panel.style.borderBottomWidth = '1px';
     panel.style.borderStyle = 'solid';

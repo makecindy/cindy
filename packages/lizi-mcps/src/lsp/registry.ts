@@ -13,11 +13,6 @@ export interface LspToolResult {
   [k: string]: unknown;
 }
 
-/**
- * Thin wrapper around McpServer.tool. Handlers return Anthropic-style plain
- * text; errors are wrapped as `Error [CODE]: message` so the LLM can branch on
- * the code without us giving up the text-only output shape on the happy path.
- */
 export class LspToolRegistry {
   constructor(
     private readonly server: McpServer,

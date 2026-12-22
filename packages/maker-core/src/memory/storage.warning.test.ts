@@ -1,9 +1,4 @@
-/**
- * MemoryStorage size 软警告的数值明细 (#891):
- * warning 枚举保持不变, warningDetail 附当前字节 / 软上限 / (分片) 硬上限,
- * 让调用方判断超了多少, 而不是盲目瘦身。
- */
-
+import { existsSync } from 'node:fs';
 import { access, copyFile, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { MemoryStorage } from './storage.js';
-import { DEFAULT_MEMORY_CONFIG, type WriteOptions } from './types.js';
+import { DEFAULT_MEMORY_CONFIG, MemoryError, type WriteOptions } from './types.js';
 
 let dir: string;
 
@@ -52,10 +47,14 @@ describe('MemoryStorage · size 软警告数值明细', () => {
     });
   });
 
-  it('索引超软上限: warningDetail 是索引字节数, 不带 hardLimitBytes', async () => {
+  it.each([
+    ['默认配置: 带索引硬上限', DEFAULT_MEMORY_CONFIG.hardIndexBytes, DEFAULT_MEMORY_CONFIG.hardIndexBytes],
+    ['硬上限关闭 (0): 不带 hardLimitBytes', 0, undefined],
+  ])('索引超软上限: warningDetail 是索引字节数 — %s', async (_label, hardIndexBytes, expectedHard) => {
     const storage = new MemoryStorage(dir, {
       ...DEFAULT_MEMORY_CONFIG,
       maxIndexBytes: 8,
+      hardIndexBytes,
     });
     await storage.init(dir);
     const result = await storage.write(writeOpts('短内容'));
@@ -64,7 +63,7 @@ describe('MemoryStorage · size 软警告数值明细', () => {
     expect(result.warningDetail?.kind).toBe('index-size-exceeded');
     expect(result.warningDetail?.softLimitBytes).toBe(8);
     expect(result.warningDetail?.sizeBytes).toBeGreaterThan(8);
-    expect(result.warningDetail?.hardLimitBytes).toBeUndefined();
+    expect(result.warningDetail?.hardLimitBytes).toBe(expectedHard);
   });
 
   it('分片与索引同时超限: 分片警告优先(与既有优先级一致)', async () => {
@@ -88,7 +87,6 @@ describe('MemoryStorage · size 软警告数值明细', () => {
   });
 
   it('assessWarning: 删源后索引回落则不再报警(consolidate 删源前的写入警告失真场景)', async () => {
-    // 探针: 默认配置下量出 1 条 / 2 条时的真实索引字节
     const probe = new MemoryStorage(dir, DEFAULT_MEMORY_CONFIG);
     await probe.init(dir);
     await probe.write(writeOpts('内容 a', 'src-a'));
@@ -97,7 +95,6 @@ describe('MemoryStorage · size 软警告数值明细', () => {
     const size2 = await probe.getIndexSize();
     expect(size2).toBeGreaterThan(size1);
 
-    // 正式: 索引软上限落在两者之间 → 第二条写入报索引警告, 删掉一条后回落
     const dir2 = await mkdtemp(path.join(tmpdir(), 'memory-warning-'));
     try {
       const storage = new MemoryStorage(dir2, {
@@ -116,6 +113,44 @@ describe('MemoryStorage · size 软警告数值明细', () => {
     }
   });
 
+  it('索引行以该条 updatedAt 的日期结尾', async () => {
+    const storage = new MemoryStorage(dir, DEFAULT_MEMORY_CONFIG);
+    await storage.init(dir);
+    await storage.write(writeOpts('内容'));
+    const { updatedAt } = (await storage.read('project_warn-case.md')).frontmatter;
+    expect(await storage.getIndex()).toContain(
+      `- [project_warn-case.md] 测试分片 — 软警告数值明细测试用 (${updatedAt.slice(0, 10)})\n`,
+    );
+  });
+
+  it('索引已超硬上限: 新增被拒 (index-too-large) 且不落盘, 只改正文的更新仍成功', async () => {
+    const legacy = new MemoryStorage(dir, { ...DEFAULT_MEMORY_CONFIG, hardIndexBytes: 0 });
+    await legacy.init(dir);
+    await legacy.write(writeOpts('内容 a', 'src-a'));
+    const size1 = await legacy.getIndexSize();
+    await legacy.write(writeOpts('内容 b', 'src-b'));
+    const size2 = await legacy.getIndexSize();
+
+    const storage = new MemoryStorage(dir, {
+      ...DEFAULT_MEMORY_CONFIG,
+      hardIndexBytes: Math.floor((size1 + size2) / 2),
+    });
+    await storage.init(dir);
+
+    const rejected = await storage.write(writeOpts('内容 c', 'src-c')).catch((e: unknown) => e);
+    expect(rejected).toBeInstanceOf(MemoryError);
+    expect((rejected as MemoryError).code).toBe('index-too-large');
+    expect(existsSync(path.join(dir, 'project_src-c.md'))).toBe(false);
+    expect((await storage.list()).map((r) => r.filename)).toEqual([
+      'project_src-a.md', 'project_src-b.md',
+    ]);
+
+    const updated = await storage.write({ ...writeOpts('改过的正文', 'src-a'), mode: 'update' });
+    expect(updated.ok).toBe(true);
+    expect((await storage.read('project_src-a.md')).body.trim()).toBe('改过的正文');
+    expect(await storage.getIndexSize()).toBe(size2);
+  });
+
   it('assessWarning: 分片本身仍超软上限时保持分片警告明细', async () => {
     const storage = new MemoryStorage(dir, {
       ...DEFAULT_MEMORY_CONFIG,
@@ -129,12 +164,6 @@ describe('MemoryStorage · size 软警告数值明细', () => {
   });
 });
 
-/**
- * 分片地址解析 (memory_write 的 name):
- * MEMORY.md 索引里的文件名 / 带 type 前缀的 slug / 纯 slug 必须命中同一个分片。
- * 回归场景: `project_project-x.md` 这种存量双前缀分片, 只传 `project_x` 会被
- * 前缀校验拒绝, 只传 `x` 又 not-found — 模型只能在三种写法里盲试。
- */
 describe('MemoryStorage · 分片地址解析', () => {
   let storage: MemoryStorage;
 
@@ -149,7 +178,6 @@ describe('MemoryStorage · 分片地址解析', () => {
 
   const legacy = 'project_project-widget-cache.md';
 
-  /** 存量双前缀分片: 先把正常文件写出来, 再改成历史上写坏的名字 */
   async function seedLegacyShard(): Promise<void> {
     await storage.write(opts('widget-cache'));
     await rename(path.join(dir, 'project_widget-cache.md'), path.join(dir, legacy));
@@ -161,7 +189,6 @@ describe('MemoryStorage · 分片地址解析', () => {
       () => true,
     );
 
-  /** 建议值必须能直接重发, 否则提示是死链 (#10274 review P1) */
   async function suggestionOf(name: string): Promise<string> {
     const err = await storage.write(opts(name)).catch((e: unknown) => e);
     expect(String(err)).toMatch(/invalid-slug/);
@@ -181,7 +208,6 @@ describe('MemoryStorage · 分片地址解析', () => {
 
     expect((await storage.read(legacy)).body).toContain('v2');
     expect((await storage.read(legacy)).body).toContain('v3');
-    // 没有顺手造出第二个分片
     expect(await missing('project_widget-cache.md')).toBe(true);
   });
 
@@ -200,7 +226,6 @@ describe('MemoryStorage · 分片地址解析', () => {
   });
 
   it('工具描述里给出的示例 project_foo.md 能直接写入', async () => {
-    // 描述里的示例值就是模型照着发的值: 示例本身不可用等于又把调用方骗一次 (#10274 review)
     await expect(storage.write(opts('project_foo.md'))).resolves.toMatchObject({ filename: 'project_foo.md' });
   });
 
@@ -252,7 +277,6 @@ describe('MemoryStorage · 分片地址解析', () => {
     expect(restored.filename).toBe('project_project-note.md');
     expect((await storage.read('project_project-note.md')).body).toBe('restored');
     expect((await storage.read('project_note.md')).body).toBe('v1');
-    // 两份同 key 分片共存后, 裸 slug 不再自动选址
     await expect(storage.write(opts('note', 'v2', 'update'))).rejects.toThrow(/ambiguous-address/);
   });
 
@@ -275,5 +299,38 @@ describe('MemoryStorage · 分片地址解析', () => {
   it('索引文件名内嵌的 type 与传入 type 不符时拒绝, 不新建', async () => {
     await expect(storage.write(opts('feedback_foo.md'))).rejects.toThrow(/invalid-type/);
     expect(await missing('project_feedback_foo.md')).toBe(true);
+  });
+
+  it('read 开启分隔符容错时无歧义解析 _/- 差异, 多候选时拒绝猜测, 默认仍精确匹配', async () => {
+    await storage.write({
+      type: 'feedback',
+      name: 'pr-approve-rule',
+      title: 'PR 审批规则',
+      description: 'desc',
+      body: 'exact body',
+    });
+
+    await expect(storage.read('feedback_pr_approve_rule.md')).rejects.toThrow(/not-found/);
+
+    const fallback = await storage.read('feedback_pr_approve_rule.md', { allowSeparatorFallback: true });
+    expect(fallback.filename).toBe('feedback_pr-approve-rule.md');
+    expect(fallback.body).toBe('exact body');
+
+    await storage.write({
+      type: 'feedback',
+      name: 'feedback_a_b.md',
+      title: 'A underscore B',
+      description: 'desc',
+      body: 'underscore',
+    });
+    await storage.write({
+      type: 'feedback',
+      name: 'feedback_a-b.md',
+      title: 'A dash B',
+      description: 'desc',
+      body: 'dash',
+    });
+    expect((await storage.read('feedback_a_b.md', { allowSeparatorFallback: true })).body).toBe('underscore');
+    await expect(storage.read('feedback_a__b.md', { allowSeparatorFallback: true })).rejects.toThrow(/not-found/);
   });
 });
