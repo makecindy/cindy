@@ -1,7 +1,12 @@
 import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
 import { buildMobileHomeFilterIndex, buildMobileHomePresentation, canBrowseMobileHomeDevice } from '@/session/mobileHome';
-import { resolveMobileProjectOrderScope } from '@cindy/maker-shared/project-order-sync';
+import {
+  resolveDeviceSectionProjectOrder,
+  resolveDeviceSectionWriteScope,
+  resolveMobileProjectOrderScope,
+} from '@cindy/maker-shared/project-order-sync';
+import { controllerKeysFromHost } from '@/session/remoteProjectOrder';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -606,6 +611,70 @@ describe('task info and retained Home behavior', () => {
       projectOrderDeviceIds: ['online-mac'],
     });
     expect(onlineOnlyScope).toEqual({ kind: 'host', deviceId: 'online-mac' });
+  });
+
+  it('requires live reachability before using cached host authority for grouped display or drag writeback', () => {
+    const hostProjectOrders = new Map([
+      [
+        'online-mac',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom' as const,
+          manualProjectOrder: ['local:/b', 'local:/a'],
+        },
+      ],
+      [
+        'offline-win',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom' as const,
+          manualProjectOrder: ['local:/y', 'local:/x'],
+        },
+      ],
+    ]);
+    const reachableProjectOrderDeviceIds = surfaceValue('reachableProjectOrderDeviceIds', {
+      useMemo,
+      projectOrderDeviceIds: ['online-mac', sharedTaskHostPeer('share-1', 'host-dev-1')],
+      isSharedTaskPeer,
+    });
+    const deviceOrders = surfaceValue('deviceProjectOrders', {
+      useMemo,
+      browsableProjectOrderDeviceIds: ['offline-win', 'online-mac'],
+      hostProjectOrders,
+      manualProjectOrder: ['device:offline-win:/x', 'device:offline-win:/y'],
+      projectOrder: 'custom',
+      projectOrderScope: { kind: 'viewer' },
+      reachableProjectOrderDeviceIds,
+      resolveDeviceSectionProjectOrder,
+      controllerKeysFromHost,
+    });
+    expect(deviceOrders.get('online-mac')).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:online-mac:/b', 'device:online-mac:/a'],
+    });
+    expect(deviceOrders.get('offline-win')).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:offline-win:/x', 'device:offline-win:/y'],
+    });
+
+    const onlineDragScope = surfaceValue('projectDragWriteScope', {
+      resolveDeviceSectionWriteScope,
+      baseScope: { kind: 'viewer' },
+      targetDeviceId: 'online-mac',
+      targetSnapshot: hostProjectOrders.get('online-mac'),
+      reachableProjectOrderDeviceIds,
+    });
+    const offlineDragScope = surfaceValue('projectDragWriteScope', {
+      resolveDeviceSectionWriteScope,
+      baseScope: { kind: 'viewer' },
+      targetDeviceId: 'offline-win',
+      targetSnapshot: hostProjectOrders.get('offline-win'),
+      reachableProjectOrderDeviceIds,
+    });
+    expect(onlineDragScope).toEqual({ kind: 'host', deviceId: 'online-mac' });
+    expect(offlineDragScope).toEqual({ kind: 'viewer' });
   });
 
   it('keeps real project candidates available despite nonmatching search and status', () => {

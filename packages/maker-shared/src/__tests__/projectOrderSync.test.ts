@@ -14,6 +14,7 @@ import {
   remapHostOrderToController,
   remapHostProjectKeyToController,
   resolveDeviceSectionProjectOrder,
+  resolveDeviceSectionWriteScope,
   resolveDisplayedProjectOrder,
   resolveEffectiveProjectOrderScope,
   resolveMobileProjectOrderScope,
@@ -394,6 +395,64 @@ describe('project order write routing', () => {
     expect(resolveDeviceSectionProjectOrder('dev-a', nonAuthoritative, viewer, [], 'host')).toEqual({
       projectOrder: 'activity',
       manualProjectOrder: [],
+    });
+    expect(
+      resolveDeviceSectionProjectOrder(
+        'dev-a',
+        hostCustom,
+        viewer,
+        ['device:dev-a:/second', 'device:dev-a:/first'],
+        'viewer',
+        false,
+      ),
+    ).toEqual(viewer);
+    expect(
+      resolveDeviceSectionProjectOrder(
+        'dev-a',
+        hostCustom,
+        viewer,
+        ['device:dev-a:/second', 'device:dev-a:/first'],
+        'host',
+        false,
+      ),
+    ).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:dev-a:/second', 'device:dev-a:/first'],
+    });
+  });
+
+  it('requires live reachability and authority before promoting grouped writes to host scope', () => {
+    const authoritative = {
+      authoritative: true,
+      available: true,
+      manualProjectOrder: ['local:/a'],
+      projectOrder: 'custom' as const,
+    };
+    const nonAuthoritative = {
+      authoritative: false,
+      available: true,
+      manualProjectOrder: [],
+      projectOrder: 'activity' as const,
+    };
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, 'dev-a', authoritative, true)).toEqual({
+      kind: 'host',
+      deviceId: 'dev-a',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, 'dev-a', authoritative, false)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, 'dev-a', nonAuthoritative, true)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, undefined, authoritative, true)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'host', deviceId: 'dev-a' }, 'dev-a', authoritative, false)).toEqual({
+      kind: 'host',
+      deviceId: 'dev-a',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'host', deviceId: null }, 'shared-peer', authoritative, true)).toEqual({
+      kind: 'viewer',
     });
   });
 });

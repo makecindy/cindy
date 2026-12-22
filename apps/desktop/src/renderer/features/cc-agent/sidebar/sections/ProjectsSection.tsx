@@ -57,8 +57,8 @@ import { ProjectImportRow } from './ProjectImportRow';
 import {
   projectOrderWriteLedger,
   resolveDeviceSectionProjectOrder,
+  resolveDeviceSectionWriteScope,
   resolveDisplayedProjectOrder,
-  type ProjectOrderWriteScope,
 } from '@cindy/maker-shared/project-order-sync';
 import {
   controllerManualOrderForDevice,
@@ -339,6 +339,20 @@ export function ProjectsSection({
     }
     return [...new Set(remoteDevices.map((device) => device.deviceId).filter((id) => !isSharedTaskPeer(id)))].sort();
   }, [remoteDeviceIndex, remoteDevices]);
+  const reachableRemoteDeviceIds = useMemo(() => {
+    if (remoteDeviceIndex !== null) {
+      return new Set(
+        [...remoteDeviceIndex.entries()]
+          .filter(([id, info]) => !isSharedTaskPeer(id) && info.online)
+          .map(([id]) => id),
+      );
+    }
+    return new Set(
+      remoteDevices
+        .filter((device) => !isSharedTaskPeer(device.deviceId) && device.connected)
+        .map((device) => device.deviceId),
+    );
+  }, [remoteDeviceIndex, remoteDevices]);
   const localHostProjectOrder = useLocalHostProjectOrder();
   const remoteHostProjectOrders = useRemoteHostProjectOrders(
     selectedMachineForOrder,
@@ -394,6 +408,7 @@ export function ProjectsSection({
         viewer,
         localHostProjectOrder.snapshot.manualProjectOrder,
         projectOrderScope.kind,
+        true,
       ),
     );
     const remoteIds = new Set<string>([
@@ -410,6 +425,7 @@ export function ProjectsSection({
           viewer,
           snapshot ? (controllerManualOrderForDevice(deviceId, snapshot) ?? []) : [],
           projectOrderScope.kind,
+          reachableRemoteDeviceIds.has(deviceId),
         ),
       );
     }
@@ -420,6 +436,7 @@ export function ProjectsSection({
     localHostProjectOrder.snapshot,
     knownRemoteDeviceIds,
     projectOrderScope.kind,
+    reachableRemoteDeviceIds,
     remoteHostProjectOrders.orders,
   ]);
   const customProjectOrder =
@@ -451,10 +468,18 @@ export function ProjectsSection({
           : context.deviceId === null
             ? localHostProjectOrder.snapshot
             : remoteHostProjectOrders.orders.get(context.deviceId);
-      const scope: ProjectOrderWriteScope =
-        context.deviceId !== undefined && (baseScope.kind === 'host' || sectionSnapshot?.authoritative)
-          ? { kind: 'host', deviceId: context.deviceId }
-          : baseScope;
+      const sectionReachable =
+        context.deviceId === null
+          ? true
+          : context.deviceId !== undefined
+            ? reachableRemoteDeviceIds.has(context.deviceId)
+            : false;
+      const scope = resolveDeviceSectionWriteScope(
+        baseScope,
+        context.deviceId,
+        sectionSnapshot,
+        sectionReachable,
+      );
       const hostSnapshot =
         scope.kind === 'host' && scope.deviceId === null
           ? localHostProjectOrder.snapshot
@@ -539,6 +564,7 @@ export function ProjectsSection({
       remoteHostProjectOrders,
       selectedMachineForOrder,
       knownRemoteDeviceIds,
+      reachableRemoteDeviceIds,
       localPlatform,
       projectComparisonKey,
     ],

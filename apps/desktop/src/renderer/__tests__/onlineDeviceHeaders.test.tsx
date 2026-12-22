@@ -859,4 +859,57 @@ describe('Manual project order under device grouping and collapsed overflow', ()
       expect(p.filter.setManualProjectOrder).not.toHaveBeenCalled();
     },
   );
+
+  it('falls back to viewer display and writeback when a previously authoritative remote host goes offline in grouped All machines view', () => {
+    mockOrderState.selectedMachine = 'all';
+    mockOrderState.remoteOrders = new Map([
+      [
+        'remote',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/first', 'local:/second'],
+        },
+      ],
+    ]);
+
+    const localProject = makeProject('local:/home', 'LocalProject', '2026-10-03T00:00:00Z', null, 's-local');
+    const first = makeProject('device:remote:/first', 'FirstRemote', '2026-10-01T00:00:00Z', 'remote', 's-first');
+    const second = makeProject('device:remote:/second', 'SecondRemote', '2026-10-05T00:00:00Z', 'remote', 's-second');
+
+    const p = props(true);
+    p.projects = [localProject, first, second];
+    p.allKnownProjects = [localProject, first, second];
+    p.allProjectKeysForOrder = [localProject.projectKey, second.projectKey, first.projectKey];
+    p.filter.projectOrder = 'custom';
+    p.filter.manualProjectOrder = [localProject.projectKey, second.projectKey, first.projectKey];
+    p.remoteDeviceIndex = new Map([['remote', { name: 'Remote Mac', online: false }]]);
+
+    render(<ProjectsSection {...p} />);
+
+    expect(
+      screen.getByText('SecondRemote').compareDocumentPosition(screen.getByText('FirstRemote'))
+        & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const remoteSortable = mockOrderState.sortableProps.find((entry) =>
+      entry.items.some((item) => item.projectKey === first.projectKey),
+    );
+    expect(remoteSortable?.disabled).toBe(false);
+    expect(remoteSortable?.items.map((item) => item.projectKey)).toEqual([
+      second.projectKey,
+      first.projectKey,
+    ]);
+
+    act(() => {
+      remoteSortable?.onReorder?.([first.projectKey, second.projectKey]);
+    });
+
+    expect(mockOrderState.remoteApply).not.toHaveBeenCalled();
+    expect(p.filter.setManualProjectOrder).toHaveBeenCalledWith(
+      [localProject.projectKey, first.projectKey, second.projectKey],
+      [localProject.projectKey, second.projectKey, first.projectKey],
+    );
+  });
 });

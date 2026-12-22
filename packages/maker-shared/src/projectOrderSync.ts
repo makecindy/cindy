@@ -318,8 +318,9 @@ export function resolveDeviceSectionProjectOrder(
   viewer: { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] },
   hostManualProjectOrder: readonly string[],
   scopeKind: ProjectOrderWriteScope['kind'] = 'viewer',
+  isHostReachable = true,
 ): { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] } {
-  if (scopeKind === 'viewer' && !hostSnapshot?.authoritative) {
+  if (scopeKind === 'viewer' && (!isHostReachable || !hostSnapshot?.authoritative)) {
     return {
       projectOrder: viewer.projectOrder,
       manualProjectOrder: [...viewer.manualProjectOrder],
@@ -331,6 +332,22 @@ export function resolveDeviceSectionProjectOrder(
     viewer,
     hostManualProjectOrder,
   );
+}
+
+export function resolveDeviceSectionWriteScope(
+  baseScope: ProjectOrderWriteScope,
+  sectionDeviceId: string | null | undefined,
+  hostSnapshot: SyncedProjectOrderSnapshot | undefined,
+  isHostReachable = true,
+): ProjectOrderWriteScope {
+  if (sectionDeviceId === undefined) return baseScope;
+  if (baseScope.kind === 'host') {
+    return baseScope.deviceId === sectionDeviceId ? baseScope : { kind: 'viewer' };
+  }
+  if (isHostReachable && hostSnapshot?.authoritative) {
+    return { kind: 'host', deviceId: sectionDeviceId };
+  }
+  return baseScope;
 }
 
 export type ProjectOrderLedger = 'viewer' | 'host';
