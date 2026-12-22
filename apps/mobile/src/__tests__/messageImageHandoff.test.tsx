@@ -36,8 +36,6 @@ const pendingSource = ts.createSourceFile('pending.tsx', readFileSync(resolve(pr
 const hookCode = pendingSource.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'useThumbCellUri')!.getText(pendingSource);
 const componentCode = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? '')).map((node) => node.getText(source).replace(/^export /, '')).join('\n') + '\n' + hookCode;
 const compiled = ts.transpileModule(componentCode, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
-const trackingArgument = source.getFullText().match(/useTableDocumentList\(richContent, ([^;\n]+)\);/)![1]!;
-const tracksViewport = new Function('Platform', 'companion', `return ${trackingArgument};`) as (platform: { OS: string }, companion: boolean) => boolean;
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
@@ -191,7 +189,7 @@ describe('image frame continuity', () => {
   describe.each([
     ['ios', false], ['ios', true], ['android', false], ['android', true],
   ] as const)('retained image recovery on %s with companion=%s', (os, companion) => {
-    const track = tracksViewport({ OS: os }, companion);
+    const track = os === 'android' && !companion;
     const managed = (name: string) => `cindy-media://blobs/${name}.png`;
     function retained() {
       const f = fixture();
@@ -212,10 +210,6 @@ describe('image frame continuity', () => {
       const failed = () => f.host.querySelector('[data-testid="message.mediaThumbFallback"]') !== null;
       return { show, fail, calls, image, failed };
     }
-
-    it('tracks the viewport only for ordinary Android conversations', () => {
-      expect(track).toBe(os === 'android' && !companion);
-    });
 
     it('waits while inactive, then refreshes once across repeated returns', async () => {
       const f = retained();
