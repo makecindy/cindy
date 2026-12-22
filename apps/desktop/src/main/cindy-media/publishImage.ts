@@ -13,8 +13,6 @@ import { getDbClient } from '../localDb/client/current.js';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 const MAX_IMAGE_BYTES = 48 * 1024 * 1024;
-// Serialize only the check-and-pin for one owner/task/blob; do not share results
-// because each caller must retain its own permission and cancellation checks.
 const referenceLocks = new Map<string, Promise<void>>();
 
 async function withReferenceLock<T>(key: string, perform: () => Promise<T>): Promise<T> {
@@ -31,7 +29,6 @@ async function withReferenceLock<T>(key: string, perform: () => Promise<T>): Pro
   }
 }
 
-/** Import into this Host's store; never manufacture a reference to another profile's blob. */
 export async function publishImage(
   sourcePath: string,
   context: { sessionId: string; workingDir: string; remoteHostId?: string },
@@ -65,7 +62,6 @@ export async function publishImage(
     try {
       const stat = await file.stat();
       if (!stat.isFile() || stat.size > MAX_IMAGE_BYTES) return { ok: false, errorCode: 'MEDIA_TOO_LARGE', message: '图片文件类型或大小已变化，请重新选择。' };
-      // Read at most the observed size plus one byte: a growing file cannot cause an unbounded allocation.
       const bytes = Buffer.alloc(stat.size + 1);
       let length = 0;
       while (length < bytes.length) {

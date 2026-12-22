@@ -1,7 +1,5 @@
 export type MailReadingPalette = { surface: string; text: string };
 
-/** Keep the sender's hue instead of mixing almost all of it into the app
- * surface. This pure function also runs in the native mail WebView. */
 export function mailReadingColor(color: string, role: 'background' | 'text', palette: MailReadingPalette): string {
   const parts = color.match(/^rgba?\(([^)]+)\)/)?.[1].split(/[, /]+/).map(Number);
   if (!parts || parts.length < 3 || parts[3] === 0) return color;
@@ -28,8 +26,6 @@ export function mailReadingColor(color: string, role: 'background' | 'text', pal
   return `rgba(${rgb.join(', ')}, ${parts[3] ?? 1})`;
 }
 
-/** Trusted native injection only: no mail-authored scripts or bridges are enabled.
- * Restore before repainting so theme switches never accumulate dimming. */
 export function mailReadingThemeScript(dark: boolean, palette: MailReadingPalette): string {
   return `(function(){
     var marker='data-cindy-mail-reading-style';

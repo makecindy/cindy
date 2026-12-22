@@ -4,7 +4,6 @@ import {
   type SettingsSearchModule,
 } from './settingsSearchTypes';
 
-/** Small settings rows share these definitions with the static search catalog. */
 export const additionalSettings = defineSettings({
   lsp: {
     id: 'general.lsp',
@@ -20,6 +19,12 @@ export const additionalSettings = defineSettings({
     targetId: 'settings-beta-channel',
     titleKey: 'settings.betaChannel.title',
     descriptionKey: 'settings.betaChannel.description',
+    keywordKeys: [
+      'settings.betaChannel.recovery.switchTitle',
+      'settings.betaChannel.recovery.switchDescription',
+      'settings.betaChannel.recovery.preview',
+      'settings.betaChannel.recovery.recover',
+    ],
     sectionKey: 'settings.sections.experimental',
     aliases: ['测试版', '体验版', 'beta channel'],
     isVisible: ({
@@ -108,6 +113,16 @@ export const additionalSettings = defineSettings({
     descriptionKey: 'settings.about.storage.dialogueDirectoryDescription',
     sectionKey: 'settings.tabs.storage',
     aliases: ['工作目录', 'working directory'],
+  },
+  buddyWorkspaceDirectory: {
+    id: 'storage.buddyWorkspaceDirectory',
+    tab: 'storage',
+    targetId: 'settings-buddy-workspace-directory',
+    fallbackTargetId: 'settings-panel-storage',
+    titleKey: 'settings.about.storage.buddyWorkspaceDirectoryTitle',
+    descriptionKey: 'settings.about.storage.buddyWorkspaceDirectoryDescription',
+    sectionKey: 'settings.tabs.storage',
+    aliases: ['伙伴工作区', '伙伴目录', 'buddy workspace', 'bot workspace'],
   },
   botReplyTarget: {
     id: 'general.botReplyTarget',

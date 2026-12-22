@@ -42,7 +42,6 @@ export function CheckoutSessions({
             {t(`newChat.checkout.runningTitle${vars.count === 1 ? '_one' : ''}`, vars)}
           </span>
         </div>
-        {/* ml-[22px] = 14px Spinner + gap-2，正文对齐标题文字（DESIGN.md §5 悬挂缩进）。 */}
         <div className="ml-[22px] mt-1 space-y-2 text-12 text-[var(--text-secondary)]">
           <p>
             {t(
@@ -80,7 +79,6 @@ export function CheckoutSessions({
   );
 }
 
-/** The same conflict detail appears in feedback, the dialog and the branch menu. */
 export function CheckoutError({
   code,
   status,
@@ -94,7 +92,6 @@ export function CheckoutError({
   return <span className="break-words">{formatCheckoutError(t, code, status, branch)}</span>;
 }
 
-/** Persistent recovery lives in the popover, never in the controls row. */
 export function CheckoutStashes({ checkout }: { checkout: ReturnType<typeof useCheckout> }) {
   const { t } = useTranslation();
   return checkout.status?.stashes.length ? (

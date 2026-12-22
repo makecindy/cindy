@@ -5,11 +5,87 @@ import { useTranslation } from 'react-i18next';
 import { type SessionPrRef, type SessionPrRefAction, sessionPrUrl } from '@cindy/maker-shared';
 import { Text, TextInput } from '@/components/AppText';
 import { ActionPill } from '@/components/MobilePrimitives';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useAuth } from '@/auth/AuthContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useTheme } from '@/theme';
 import { radius, spacing, typeScale } from '@/theme/tokens';
+import { homeSessionPrCacheKey, readHomeSessionPr } from './homeSessionPrStore';
+import { coldStartRelayKey } from './mobileColdStartCache';
+import { notifySessionPrStripEdit } from './sessionPrStripModel';
 
-/** Uses the existing same-account association manager; historical links stay recoverable on phones. */
+const MAX_PR_LINKS_CACHE_ENTRIES = 64;
+const sessionPrLinksCache = new Map<string, SessionPrRef[]>();
+
+export function clearSessionPrLinksCache(): void {
+  sessionPrLinksCache.clear();
+}
+
+function buildPrLinksCacheKey(
+  accountGeneration: number,
+  deviceId: string,
+  sessionId: string,
+): string {
+  const owner = getMobileAuthOwner();
+  return JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    coldStartRelayKey(getActiveSelfHostedRelay()),
+    getSelfHostedRelayRouteGeneration(),
+    accountGeneration,
+    deviceId,
+    sessionId,
+  ]);
+}
+
+function putCachedPrLinks(key: string, rows: SessionPrRef[]): void {
+  sessionPrLinksCache.delete(key);
+  sessionPrLinksCache.set(key, [...rows]);
+  while (sessionPrLinksCache.size > MAX_PR_LINKS_CACHE_ENTRIES) {
+    const oldest = sessionPrLinksCache.keys().next().value;
+    if (oldest === undefined) return;
+    sessionPrLinksCache.delete(oldest);
+  }
+}
+
+function seedPrLinksRows(
+  accountGeneration: number,
+  deviceId: string,
+  sessionId: string,
+): SessionPrRef[] {
+  const key = buildPrLinksCacheKey(accountGeneration, deviceId, sessionId);
+  const cached = sessionPrLinksCache.get(key);
+  if (cached) {
+    sessionPrLinksCache.delete(key);
+    sessionPrLinksCache.set(key, cached);
+    return [...cached];
+  }
+  const scope = String(accountGeneration);
+  const baseKey = homeSessionPrCacheKey(scope, deviceId, sessionId, false);
+  const info = readHomeSessionPr(`${baseKey}:strip`)
+    ?? readHomeSessionPr(homeSessionPrCacheKey(scope, deviceId, sessionId, true))
+    ?? readHomeSessionPr(baseKey);
+  if (!info) return [];
+  return [info.ref, ...(info.additional ?? []).map((item) => item.ref)];
+}
+
+subscribeMobileAuthOwner(() => {
+  clearSessionPrLinksCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearSessionPrLinksCache();
+});
+
 export function SessionPrLinks({
   sessionId,
   deviceId,
@@ -21,11 +97,14 @@ export function SessionPrLinks({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const link = useDeviceLink();
+  const link = useDeviceLinkActions();
+  const { accountGeneration } = useAuth();
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [removed, setRemoved] = useState(false);
-  const [rows, setRows] = useState<SessionPrRef[]>([]);
+  const [rows, setRows] = useState<SessionPrRef[]>(() =>
+    seedPrLinksRows(accountGeneration, deviceId, sessionId),
+  );
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -34,18 +113,22 @@ export function SessionPrLinks({
   useEffect(() => {
     locked.current = false;
     setBusy(false);
-    setRows([]);
+    setRows(seedPrLinksRows(accountGeneration, deviceId, sessionId));
     setOpen(false);
     setError("");
     return () => {
       generation.current++;
     };
-  }, [sessionId, deviceId]);
+  }, [accountGeneration, sessionId, deviceId]);
   const label = (key: string, options?: Record<string, unknown>) =>
     t(`session.githubPrs.${key}`, options);
   async function run(action: SessionPrRefAction | { action: "list" }) {
     if (locked.current) return;
     const gen = generation.current;
+    const ownerAtStart = getMobileAuthOwner();
+    const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtStart = getSelfHostedRelayRouteGeneration();
+    const cacheKey = buildPrLinksCacheKey(accountGeneration, deviceId, sessionId);
     locked.current = true;
     setBusy(true);
     setError("");
@@ -55,6 +138,13 @@ export function SessionPrLinks({
         "git-context:pr-refs:manage",
         [{ sessionId, ...action }],
       );
+      const scopeCurrent = isMobileAuthOwnerCurrent(ownerAtStart)
+        && !ownerAtStart.switching
+        && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+        && getSelfHostedRelayRouteGeneration() === relayGenAtStart;
+      if (!scopeCurrent) return;
+      putCachedPrLinks(cacheKey, result);
+      if (action.action !== "list") notifySessionPrStripEdit(String(accountGeneration), deviceId, sessionId);
       if (gen !== generation.current) return;
       setRows(result);
       if (action.action === "add") setUrl("");

@@ -2,7 +2,6 @@ import { useSyncExternalStore } from 'react';
 import { useTaskListMode, type TaskListMode } from './useTaskListMode';
 import { sidebarModeKey } from './sidebarModeKey';
 
-/** The menu and all visible rows share one snapshot per mode and one storage listener. */
 export function createSidebarModePreference<T>(
   key: string,
   load: (mode: TaskListMode) => T,
@@ -18,7 +17,6 @@ export function createSidebarModePreference<T>(
     const subscribe = (listener: () => void) => {
       if (!listening) {
         listening = true;
-        // Keep the cache current even while this mode has no mounted rows.
         window.addEventListener('storage', event => {
           if (event.key !== null && event.key !== storageKey) return;
           cached = undefined;
@@ -36,9 +34,9 @@ export function createSidebarModePreference<T>(
     return { get, set, subscribe };
   }
   const stores = { tasks: createStore('tasks'), inbox: createStore('inbox') };
-  return function usePreference() {
+  return function usePreference(forMode?: TaskListMode) {
     const { mode } = useTaskListMode();
-    const store = stores[mode];
+    const store = stores[forMode ?? mode];
     const value = useSyncExternalStore(store.subscribe, store.get, store.get);
     return { value, store };
   };

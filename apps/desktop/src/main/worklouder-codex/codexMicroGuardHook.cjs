@@ -219,7 +219,6 @@ if (bundleRoot !== null) {
         return serviceStub;
       }
     } catch {
-      // Fail open: preserve Node's original loading behavior on any guard error.
     }
     return originalLoad.apply(this, arguments);
   };

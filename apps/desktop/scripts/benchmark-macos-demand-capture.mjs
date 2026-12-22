@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Explicit native integration benchmark; no display access or user image files.
-// The baseline JPEG body is taken verbatim from the selected pre-change helper.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -32,12 +30,11 @@ try {
   await writeFile(source, `#define main captureHelperMain\n#include ${JSON.stringify(path.join(root, relative))}\n#undef main\n` +
     `static NSData *baselineEncode(CIContext *context, CGColorSpaceRef color, IOSurfaceRef surface, double quality, long frameLimit, BOOL overlay) {\n${codec}\n}\n${fixture}`);
   await exec('xcrun', ['clang', source, '-fobjc-arc', '-fblocks', '-O2',
-    ...['Foundation','AppKit','CoreGraphics','CoreImage','IOSurface','ImageIO','IOKit','ScreenCaptureKit','CoreMedia','CoreVideo'].flatMap(name=>['-framework',name]),
+    ...['Foundation','AppKit','CoreGraphics','CoreImage','IOSurface','ImageIO','IOKit','ScreenCaptureKit','CoreAudio','CoreMedia','CoreVideo'].flatMap(name=>['-framework',name]),
     '-o', binary], { timeout:120000 });
   const rows = [];
   child = spawn(binary, [String(samples)], { stdio:['ignore','pipe','inherit'] });
   const completed = new Promise((resolve,reject)=>{ child.once('error',reject); child.once('exit',code=>code===0 ? resolve() : reject(new Error(`Native checks exited ${code}`))); });
-  // Attach immediately so a native assertion failure cannot become unhandled.
   void completed.catch(()=>{});
   const timeout = setTimeout(()=>child.kill('SIGKILL'), 180000);
   try {

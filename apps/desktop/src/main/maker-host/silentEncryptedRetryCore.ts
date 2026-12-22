@@ -47,10 +47,13 @@ const store = createOverrideSettingsFile<SilentEncryptedRetrySettings>({
   log,
   label: 'silent encrypted retry',
 }); function readSilentEncryptedRetrySettings(): SilentEncryptedRetrySettings {
+  store.invalidateIfChanged();
   return store.read();
 } function readSilentEncryptedRetrySettingsState(): OverrideSettingsState<SilentEncryptedRetrySettings> {
+  store.invalidateIfChanged();
   return store.readState();
 } function writeSilentEncryptedRetryEnabled(enabled: boolean): void {
+  store.invalidateIfChanged();
   store.writePatch({ enabled });
   log.info('silent encrypted retry setting written', { enabled });
 } function resetSilentEncryptedRetrySettings(): SilentEncryptedRetrySettings {
@@ -61,7 +64,6 @@ function inspectSilentEncryptedRetrySettings() {
     validate: (raw) => validateOptionalSettingsFields(raw, { enabled: isSettingBoolean }),
   });
 }
-/** Internal Host settings adapter; no new IPC or persistence location. */
 function getSilentEncryptedRetrySettingsStore() { return store; }
 return { readSilentEncryptedRetrySettings, readSilentEncryptedRetrySettingsState, writeSilentEncryptedRetryEnabled, resetSilentEncryptedRetrySettings, silentEncryptedRetryPortableSettings, inspectSilentEncryptedRetrySettings, getSilentEncryptedRetrySettingsStore };
 }

@@ -26,7 +26,10 @@ vi.mock('@/components/AppText', async () => {
   const { createElement } = await import('react');
   return { Text: (props: any) => createElement('span', {}, props.children) };
 });
-vi.mock('lucide-react-native', () => ({ Sparkles: () => null }));
+vi.mock('lucide-react-native', () => ({
+  Sparkles: () => createElement('i', { 'data-icon': 'sparkles' }),
+  ArrowDownRight: () => createElement('i', { 'data-icon': 'arrow-down-right' }),
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('expo-glass-effect', async () => {
   const { createElement } = await import('react');
@@ -95,8 +98,23 @@ function swipe(dx: number, velocityX: number, cancelled = false) {
   mocks.handlers.onFinalize();
 }
 
+it.each([
+  ['继续跟进 PR #4670', '#4670', '继续跟进'],
+  ['继续跟进 PR #4670', '#4671', '继续跟进 PR #4670'],
+  ['跟进 MR !57', '!57', '跟进'],
+  ['跟进 PR #4670 并通知我', '#4670', '跟进 PR #4670 并通知我'],
+])('only shortens the visible suggestion for a matching adjacent reference (%s, %s)', async (prompt, relatedNumber, preview) => {
+  await act(async () => root.render(createElement(PromptRecommendation, { prompt, inline: true, relatedNumber, onAccept, onDismiss })));
+  expect(container.querySelector('button [data-icon="arrow-down-right"]')).not.toBeNull();
+  expect(container.querySelector('button')?.textContent).toBe(preview);
+  expect(mocks.button.accessibilityLabel).toBe(prompt);
+  await act(async () => container.querySelector('button')!.click());
+  expect(onAccept).toHaveBeenCalledOnce();
+});
+
 it('tap accepts without dismissing, with a separate accessible dismiss action', async () => {
   await render();
+  expect(container.querySelector('button [data-icon="sparkles"]')).not.toBeNull();
   await act(async () => container.querySelector('button')!.click());
   expect(onAccept).toHaveBeenCalledOnce(); expect(onDismiss).not.toHaveBeenCalled();
   mocks.button.onAccessibilityAction({ nativeEvent: { actionName: 'dismiss' } });

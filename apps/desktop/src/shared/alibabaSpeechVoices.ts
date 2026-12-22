@@ -1,13 +1,5 @@
 import type { SpeechProtocol, SpeechVoice } from './voiceConversation.js';
 
-/** Public system voice IDs/names only, checked 2026-10-21. Keep exact model IDs and
- * case-sensitive voice IDs; do not copy descriptions, sample URLs or account voices.
- * Sources: https://help.aliyun.com/zh/model-studio/qwen-tts-voice-list
- * https://help.aliyun.com/zh/model-studio/cosyvoice-voice-list
- * https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list
- * The separate downloadable basic-voice packs are not system voice catalogs.
- * CosyVoice 3.5 has no system voices; its account voices are discovered in Main.
- */
 type SystemVoice = readonly [id: string, name: string, region?: 'beijing'];
 const SYSTEM_VOICES: Readonly<Record<string, readonly SystemVoice[]>> = {
   'qwen3-tts-flash': [
@@ -432,9 +424,6 @@ function regionForEndpoint(baseUrl?: string): 'beijing' | 'singapore' | undefine
   return workspace ? (workspace[1] === 'cn-beijing' ? 'beijing' : 'singapore') : undefined;
 }
 
-/** Unknown proxy locations retain the model's reference set, without guessing a
- * region or changing the selected connection. A reference never proves execution.
- */
 export function alibabaSystemVoices(
   modelId: string,
   protocol: SpeechProtocol,

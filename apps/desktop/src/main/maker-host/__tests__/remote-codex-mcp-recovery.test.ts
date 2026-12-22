@@ -1,8 +1,3 @@
-/**
- * remote-codex-mcp-recovery 测试:bridge 重建后的恢复遍历 — host 过滤、
- * checker 未装配不触发、ensure 参数、失败记 warn。
- */
-
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
 
@@ -54,9 +49,7 @@ describe('refreshRemoteCodexMcpAfterBridgeRecreate', () => {
       expect(['host-a', 'host-b']).toContain(callHost.id);
       expect(callDeps.ensureBridgeStarted).toBe(deps.ensureBridgeStarted);
       expect(callDeps.hasLiveTurnOnHost).toBe(checker);
-      // R21 P1: 恢复路径必须透传 Collab 闸门 — 禁用时 ensure 走清理而非重注入。
       expect(callDeps.isCollabEnabled).toBe(deps.isCollabEnabled);
-      // Maker Memory 同源闸门:缺省 false 会让补刀把已注入的 cindy_memory 剥掉。
       expect(callDeps.isMakerMemoryEnabled).toBe(deps.isMakerMemoryEnabled);
     }
   });
@@ -77,9 +70,6 @@ describe('refreshRemoteCodexMcpAfterBridgeRecreate', () => {
   });
 
   it('detaches active codex sessions on the host after a successful rebootstrap (R26 P1)', async () => {
-    // ensure 成功且非 live-turn defer ⇒ daemon 已重启 ⇒ 旧 transport 死 —
-    // 必须 detach 让下次 send 走 lazy-resume, 否则 idle-live send 看到
-    // drift 已清会把消息送进死 channel。
     const { deps, checker } = makeDeps();
     const detachMock = deps.detachRemoteCodexSessionsOnHost as ReturnType<typeof vi.fn>;
     refreshRemoteCodexMcpAfterBridgeRecreate(deps);

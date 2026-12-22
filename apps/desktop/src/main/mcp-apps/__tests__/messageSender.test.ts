@@ -66,8 +66,6 @@ function fixture(queue: boolean) {
 }
 
 describe('MCP App message input and dispatch', () => {
-  // C06: only plugin cards used an opaque server hash as the visible sender.
-  // Unit, production sender: one Host-stamped card, direct and queued delivery.
   it.each([false, true])('uses the card plugin name without changing external provenance (queue=%s)', async (queue) => {
     const f = fixture(queue);
     const pluginRecord = { ...record, serverId: 'plugin-ui_opaque', tool: {
@@ -209,8 +207,6 @@ describe('MCP App message input and dispatch', () => {
   });
 });
 
-// B8: one Host-authorized image must follow the existing attachment projection in
-// both send paths, without turning the external app into owner-authored input. Tier: unit.
 it.each([false, true])('sends an authorized image as an attachment (queued=%s)', async queue => {
   const f = fixture(queue);
   const files = [{ id: 'picked', name: 'image.png', path: 'cindy-media://blobs/picked.png', url: 'cindy-media://blobs/picked.png', ext: '.png', size: 8, category: 'image' as const, mimeType: 'image/png' }];

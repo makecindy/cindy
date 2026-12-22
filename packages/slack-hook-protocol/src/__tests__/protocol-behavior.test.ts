@@ -1,17 +1,3 @@
-/**
- * slack-hook-protocol 阶段 19(Telegram 行为配置)测试:
- *   1. provider.behavior.get/set/state 构造 -> 序列化 -> 解析 round-trip
- *   2. 选择器校验: provider 只认 telegram、bindingId 非空必填(不接受 scopeId 替代)
- *   3. set: 三个全局字段的 `enum | null` patch 三态(不动 / 显式 override / 显式
- *      清除), 各自取值校验, 以及"至少一个实际 patch"的空 set 拒收(null 也算
- *      一次真实改动)
- *   4. state: 三个全局字段收敛为必填非空枚举(从不是 patch、从不是 null)、
- *      groupActivation 的形状/取值校验与累积可表达性, 以及 bound=false -> 默认值 + 空
- *      groupActivation 的字段联动(parse 强制)
- *   5. 能力标识常量 provider-behavior-v1
- *   6. DEFAULT_TELEGRAM_BEHAVIOR 与个人版桌面客户端出厂默认对齐
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -90,8 +76,6 @@ const SET_COMBINED: ProviderBehaviorSetPayload = {
   groupActivation: { chatId: CHAT_ID, value: TELEGRAM_GROUP_ACTIVATION_ALWAYS },
 };
 
-// 三个全局字段的 null = 显式清除 override(回落版本默认), 与 undefined(不动)
-// 是不同的三态第三态。
 const SET_GLOBAL_ALL_NULL: ProviderBehaviorSetPayload = {
   requestId: 'behavior-req-6',
   provider: 'telegram',
@@ -182,9 +166,7 @@ describe('provider.behavior(阶段 19)', () => {
 
   it('round-trip: set 全局字段的显式 null(清除 override, 与 undefined 不同)', () => {
     roundTrip(makeProviderBehaviorSet(SET_GLOBAL_ALL_NULL));
-    // 只 clear 一个字段、其余不动, 仍算一次实际 patch, 不会被当空 set 拒收。
     roundTrip(makeProviderBehaviorSet(SET_SINGLE_NULL_ONLY));
-    // null 清除与 groupActivation patch 可同帧组合。
     roundTrip(makeProviderBehaviorSet(SET_NULL_PLUS_GROUP_ACTIVATION));
   });
 
@@ -200,7 +182,6 @@ describe('provider.behavior(阶段 19)', () => {
     const missingBindingId: Record<string, unknown> = { ...GET };
     delete missingBindingId.bindingId;
     expectReject({ ...get, payload: missingBindingId }, 'provider.behavior.get.bindingId');
-    // scopeId 不是这个 selector 认识的字段: 加了也不能替代 bindingId。
     expectReject(
       {
         ...get,
@@ -242,7 +223,6 @@ describe('provider.behavior(阶段 19)', () => {
       { ...set, payload: { ...SET_GLOBAL_ONLY, replyQuoteGroup: 'some' } },
       'provider.behavior.set.replyQuoteGroup',
     );
-    // 非字符串、非 null 的其它类型同样拒收(不能借道混入任意值)。
     expectReject(
       { ...set, payload: { ...SET_GLOBAL_ONLY, emojiReactions: 0 } },
       'provider.behavior.set.emojiReactions',
@@ -336,8 +316,6 @@ describe('provider.behavior(阶段 19)', () => {
       { ...state, payload: { ...STATE_BOUND_DEFAULT, emojiReactions: undefined } },
       'provider.behavior.state.emojiReactions',
     );
-    // 与 set 不同: state 是已解析的有效值快照, null(patch 语义里的"清除")在这里
-    // 没有意义 —— 必须已经解析成某个具体的默认或 override 枚举值。
     expectReject(
       { ...state, payload: { ...STATE_BOUND_DEFAULT, emojiReactions: null } },
       'provider.behavior.state.emojiReactions',
@@ -413,7 +391,5 @@ describe('provider.behavior(阶段 19)', () => {
       'groupActivation must be empty when bound is false',
     );
 
-    // 反过来: bound=false 且已是默认值 + 空 map 的合法快照必须放行(已在上面的
-    // round-trip 用例覆盖 STATE_UNBOUND, 这里不重复)。
   });
 });

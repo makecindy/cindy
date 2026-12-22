@@ -44,7 +44,6 @@ const reply = (queue: AnnotationBurnInQueue, key: number, id: unknown, extra: Re
     id, ok: true, base64: 'b3V0', mimeType: 'image/png', width: 10, height: 20, ...extra,
   }));
 
-/** 让 promise 的落定回调跑完。 */
 async function settled<T>(promise: Promise<T>): Promise<{ value?: T; error?: Error }> {
   let outcome: { value?: T; error?: Error } | null = null;
   promise.then((value) => { outcome = { value }; }, (error: Error) => { outcome = { error }; });
@@ -69,7 +68,7 @@ describe('annotation burn-in queue', () => {
     const { queue, host } = setup();
     const job = queue.burnIn({ ...input, strokeSpace: { width: 4032, height: 3024 } });
     expect(host.mounts).toEqual([1]);
-    expect(host.injected).toHaveLength(0); // 未 ready 不注入
+    expect(host.injected).toHaveLength(0);
     ready(queue, 1);
     expect(host.injected).toHaveLength(1);
     expect(host.injected[0].request).toMatchObject({
@@ -91,11 +90,10 @@ describe('annotation burn-in queue', () => {
     ready(queue, 1);
     reply(queue, 1, 'burn-1');
     await settled(first);
-    // 卸载后立刻再来一张:宿主可能把 unmount + mount 批处理合并,新 key 保证真实重挂载。
     const second = queue.burnIn(input);
     expect(host.mounts).toEqual([1, 2]);
-    expect(host.injected).toHaveLength(1); // 旧 ready 不复用
-    ready(queue, 1); // 旧实例的迟到 ready 被丢弃
+    expect(host.injected).toHaveLength(1);
+    ready(queue, 1);
     expect(host.injected).toHaveLength(1);
     ready(queue, 2);
     expect(host.injected.at(-1)?.key).toBe(2);
@@ -126,13 +124,12 @@ describe('annotation burn-in queue', () => {
     const b = queue.burnIn(input);
     ready(queue, 1);
     expect(host.injected.map((i) => i.request.id)).toEqual(['burn-1']);
-    // 排队任务不计时:第一张跑满预算前 b 仍在等。
     vi.advanceTimersByTime(BURN_IN_TIMEOUT_MS - 1);
     expect(await isPending(b)).toBe(true);
     vi.advanceTimersByTime(1);
     expect((await settled(a)).error?.message).toMatch(/timed out/);
-    expect(host.mounts).toEqual([1, 2]); // 卡住的实例被换掉
-    reply(queue, 1, 'burn-1'); // 超时后到达的旧回包丢弃
+    expect(host.mounts).toEqual([1, 2]);
+    reply(queue, 1, 'burn-1');
     expect(await isPending(b)).toBe(true);
     ready(queue, 2);
     expect(host.injected.at(-1)).toMatchObject({ key: 2, request: { id: 'burn-2' } });
@@ -149,14 +146,12 @@ describe('annotation burn-in queue', () => {
     expect((await settled(a)).error?.message).toMatch(/terminated: render process gone/);
     expect(await isPending(b)).toBe(true);
     expect(host.mounts).toEqual([1, 2]);
-    queue.handleProcessGone(1, 'late event from old instance'); // 旧 key 忽略
+    queue.handleProcessGone(1, 'late event from old instance');
     expect(await isPending(b)).toBe(true);
     ready(queue, 2);
     reply(queue, 2, 'burn-2');
     expect((await settled(b)).value).toBeDefined();
-    // 没有剩余任务时不再保持挂载。
     expect(host.mounted).toBeNull();
-    // 崩溃后仍未派发前的任务也会被消耗,反复崩溃不会无限重挂载。
     const c = queue.burnIn(input);
     queue.handleProcessGone(3, 'crash before ready');
     expect((await settled(c)).error).toBeDefined();
@@ -191,7 +186,7 @@ describe('annotation burn-in queue', () => {
     queue.dispose();
     expect((await settled(a)).error?.message).toMatch(/host unmounted/);
     expect((await settled(b)).error?.message).toMatch(/host unmounted/);
-    vi.advanceTimersByTime(BURN_IN_TIMEOUT_MS * 2); // 计时器已清理,不会二次落定
+    vi.advanceTimersByTime(BURN_IN_TIMEOUT_MS * 2);
     const c = queue.burnIn(input);
     expect(host.mounts.at(-1)).toBe(2);
     ready(queue, 2);
@@ -203,17 +198,16 @@ describe('annotation burn-in queue', () => {
     const { queue, host } = setup();
     const release = queue.acquireWarm();
     expect(host.mounts).toEqual([1]);
-    // 预热期间不计 ready 超时。
     vi.advanceTimersByTime(WEBVIEW_READY_TIMEOUT_MS * 3);
     expect(host.mounted).toBe(1);
     ready(queue, 1);
     const a = queue.burnIn(input);
-    expect(host.injected).toHaveLength(1); // 已 ready,立即派发
+    expect(host.injected).toHaveLength(1);
     reply(queue, 1, 'burn-1');
     await settled(a);
-    expect(host.mounted).toBe(1); // 仍在标注模式:不卸载
+    expect(host.mounted).toBe(1);
     release();
-    release(); // 幂等
+    release();
     expect(host.mounted).toBeNull();
     expect(host.unmounts).toBe(1);
   });
@@ -235,11 +229,10 @@ describe('annotation burn-in queue', () => {
     const release = queue.acquireWarm();
     expect(host.mounts).toEqual([1]);
     queue.handleProcessGone(1, 'render process gone');
-    expect(host.mounted).toBeNull(); // 仅预热持有:崩溃后卸载,不重挂
+    expect(host.mounted).toBeNull();
     queue.handleProcessGone(1, 'duplicate event');
-    const again = queue.acquireWarm(); // 同一标注会话里再次预热也不重挂
+    const again = queue.acquireWarm();
     expect(host.mounts).toEqual([1]);
-    // 用户真正提交时才重新挂载。
     const job = queue.burnIn(input);
     expect(host.mounts).toEqual([1, 2]);
     ready(queue, 2);
@@ -248,7 +241,6 @@ describe('annotation burn-in queue', () => {
     again();
     release();
     expect(host.mounted).toBeNull();
-    // 预热全部释放后,下一次标注会话可以重新预热。
     queue.acquireWarm();
     expect(host.mounts).toEqual([1, 2, 3]);
   });
@@ -268,7 +260,6 @@ describe('annotation burn-in queue', () => {
 
   it('does not count idle (prewarm-only) crashes toward the remount cap', async () => {
     const { queue, host } = setup();
-    // 切后台被系统回收之类的空闲崩溃,多次也不累计。
     for (let i = 0; i <= MAX_CONSECUTIVE_CRASH_REMOUNTS + 1; i++) {
       const release = queue.acquireWarm();
       queue.handleProcessGone(host.mounted!, 'render process gone');
@@ -276,7 +267,6 @@ describe('annotation burn-in queue', () => {
     }
     const first = queue.burnIn(input);
     const second = queue.burnIn(input);
-    // 一次打断任务的崩溃:队首失败,但仍换新 WebView 继续处理后续任务。
     queue.handleProcessGone(host.mounted!, 'render process gone');
     expect((await settled(first)).error?.message).toContain('terminated');
     const key = host.mounted!;

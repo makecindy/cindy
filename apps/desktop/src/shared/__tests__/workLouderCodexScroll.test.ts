@@ -9,8 +9,6 @@ import {
 
 describe('normalizeJoystickIntensity', () => {
   it('starts from zero at the activation point, not half speed', () => {
-    // The stick only registers past the activation distance; without remapping,
-    // the lightest usable push would already be halfway up the curve.
     expect(normalizeJoystickIntensity(WORKLOUDER_JOYSTICK_ACTIVATION_DISTANCE)).toBe(0);
     expect(normalizeJoystickIntensity(1)).toBe(1);
   });
@@ -30,7 +28,6 @@ describe('joystickScrollSpeed', () => {
   });
 
   it('keeps most of the travel slow so a light push can place a message', () => {
-    // Squared, not linear: half deflection is well under half speed.
     const half = joystickScrollSpeed(0.5);
     const full = joystickScrollSpeed(1);
     expect(half).toBeLessThan(full * 0.4);

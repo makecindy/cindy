@@ -1,8 +1,3 @@
-/** Manual benchmark, outside the unit-test/CI gate.
- * node apps/desktop/scripts/benchmark-task-switch-stalls.mjs [baseline-ref] [output.json]
- * Bundles the actual baseline/current implementations; no checkout or real profile changes.
- * Synthetic filesystem fixtures isolate the two main-process hot paths from model/network IO.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -235,7 +230,6 @@ try {
   const skills = async (label) => {
     const m = modules[label];
     let descriptors;
-    // Mirrors the Host request: Maker filters first, then built-in identity projection.
     const read = async () => {
       descriptors = await m.builtInSkillDescriptorsAsync(
         skillOptions.userDataDir,

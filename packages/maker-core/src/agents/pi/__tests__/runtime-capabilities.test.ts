@@ -35,6 +35,46 @@ describe('Pi runtime capability parsing', () => {
     expect(parsePiRuntimeCommands({ commands: [] })).toEqual({ ok: true, commands: [] });
   });
 
+  it('accepts Pi package changelog provenance without retaining it', async () => {
+    const packageCommand = {
+      ...command,
+      name: 'websearch',
+      source: 'extension',
+      sourceInfo: {
+        ...command.sourceInfo,
+        source: '/private/cindy/pi-packages/pi-web-access',
+        scope: 'user',
+        origin: 'package',
+        changelogPath: '/private/cindy/pi-packages/pi-web-access/CHANGELOG.md',
+      },
+    };
+    const stableSourceInfo = {
+      ...command.sourceInfo,
+      source: '/private/cindy/pi-packages/pi-web-access',
+      scope: 'user',
+      origin: 'package',
+    };
+
+    expect(parsePiRuntimeCommands({ commands: [packageCommand, command] })).toEqual({
+      ok: true,
+      commands: [{ ...packageCommand, sourceInfo: stableSourceInfo }, command],
+    });
+
+    const manifest = await capturePiRuntimeCapabilityManifest(
+      { request: async () => ({
+        type: 'response', command: 'get_commands', success: true,
+        data: { commands: [packageCommand, command] },
+      }) },
+      { sessionId: 'package-changelog' },
+      1,
+      'ready',
+    );
+    expect(manifest).toMatchObject({
+      status: 'loaded',
+      commands: [{ ...packageCommand, sourceInfo: stableSourceInfo }, command],
+    });
+  });
+
   it('accepts duplicate names because Pi can expose an Extension command and Prompt together', () => {
     const extension = { ...command, name: 'hello', source: 'extension' };
     const prompt = { ...command, name: 'hello', source: 'prompt' };
@@ -44,8 +84,6 @@ describe('Pi runtime capability parsing', () => {
     });
   });
 
-  // #7381/#8549 (unit): exercise actual provider dispatch. The previous
-  // /learn and /skill:learn cases missed /cindy:learn before normalization.
   it.each([
     { input: '/learn release flow', expected: '/skill:learn release flow' },
     { input: '/skill:learn release flow', expected: '/skill:learn release flow' },
@@ -254,6 +292,7 @@ describe('Pi runtime capability parsing', () => {
     ['missing commands', {}],
     ['missing sourceInfo', { commands: [{ ...command, sourceInfo: undefined }] }],
     ['invalid known sourceInfo field', { commands: [{ ...command, sourceInfo: { source: 'auto', scope: 1 } }] }],
+    ['invalid changelogPath field', { commands: [{ ...command, sourceInfo: { ...command.sourceInfo, changelogPath: 1 } }] }],
     ['unknown command field', { commands: [{ ...command, extra: 'secret' }] }],
     ['unknown sourceInfo field', { commands: [{ ...command, sourceInfo: { ...command.sourceInfo, extra: 'secret' } }] }],
     ['unknown response field', { commands: [command], extra: 'secret' }],
@@ -296,9 +335,6 @@ describe('Pi runtime capability parsing', () => {
     expect(JSON.stringify(timedOut)).not.toContain('token=secret');
   });
 
-  // Pi's missing-command response is exactly `Unknown command: get_commands`.
-  // Parameter and theme "unsupported" errors must stay failed, or slash input
-  // is escaped into ordinary model text with no sign the command did not run.
   it.each([
     ['Unknown command: get_commands', 'unknown', 'unsupported'],
     ['UNKNOWN COMMAND: GET_COMMANDS', 'unknown', 'unsupported'],
@@ -416,9 +452,6 @@ describe('Pi runtime capability parsing', () => {
 });
 
 describe('capturePiRuntimeCapabilitiesWithRetry', () => {
-  // 2026-11-09 实报:bridge MCP 初始化在扩展加载期占用 ready 窗口(每 server
-  // startup 预算默认 10s),单次采集的 5s 请求预算必超 —— 一次性采集产出
-  // status='unknown' 后无重试、无日志,新任务预热的项目 Skill 永远灰。
   const command = {
     name: 'skill:fixture',
     description: 'fixture skill',
@@ -495,7 +528,6 @@ describe('capturePiRuntimeCapabilitiesWithRetry', () => {
     expect(manifest.status).toBe('unknown');
     expect(manifest.error?.code).toBe('timeout');
     expect(requests).toBe(3);
-    // 每次(含末次)失败都上报;只有末次(不会再有下一采)标 final。
     expect(failures).toEqual([
       { attempt: 1, isFinal: false },
       { attempt: 2, isFinal: false },
@@ -514,7 +546,6 @@ describe('capturePiRuntimeCapabilitiesWithRetry', () => {
       {
         sleep: instantSleep,
         isCurrent: () => current,
-        // 首次失败即关闭会话/被新代接替:重试必须立刻中止。
         onAttemptFailed: () => { current = false; },
       },
     );

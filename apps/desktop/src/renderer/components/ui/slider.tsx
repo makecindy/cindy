@@ -1,4 +1,3 @@
-/** Shared numeric Slider. Media and effort variants live alongside this primitive. */
 import * as React from 'react';
 import * as SliderPrimitives from '@radix-ui/react-slider';
 
@@ -7,7 +6,9 @@ import './slider.css';
 
 const Slider = React.forwardRef<
   React.ComponentRef<typeof SliderPrimitives.Root>,
-  React.ComponentPropsWithoutRef<typeof SliderPrimitives.Root>
+  React.ComponentPropsWithoutRef<typeof SliderPrimitives.Root> & {
+    onValueCancel?: (restored: number[]) => void;
+  }
 >(
   (
     {
@@ -21,6 +22,7 @@ const Slider = React.forwardRef<
       onPointerCancel,
       onLostPointerCapture,
       onValueChange,
+      onValueCancel,
       value,
       defaultValue = [0],
       ...props
@@ -40,6 +42,7 @@ const Slider = React.forwardRef<
       if (!current) return;
       gesture.current = null;
       setPressed(false);
+      onValueCancel?.(current.before);
       change(current.before);
       if (current.target.hasPointerCapture(current.id))
         current.target.releasePointerCapture(current.id);

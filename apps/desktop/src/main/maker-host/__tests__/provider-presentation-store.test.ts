@@ -16,7 +16,11 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (name: string) => path.join(tmpDir, owner, name),
 }));
 const {
+  inspectProviderPresentations,
+  onProviderPresentationChanged,
   readProviderPresentation,
+  readProviderConnectionIcons,
+  setProviderConnectionIcon,
   setProviderPresentation,
   readLocalCodexPresentation,
   renameLocalCodexProvider,
@@ -92,6 +96,20 @@ it('rejects empty or oversized names without changing the saved name', async () 
   expect(readLocalCodexPresentation()).toEqual({ name: 'My OpenAI', removed: false });
 });
 
+it('keeps icons scoped to each connection and owner when resetting one of two identical brands', async () => {
+  owner = 'icon-owner';
+  try {
+    await setProviderConnectionIcon('glm-home', 'personal');
+    await setProviderConnectionIcon('glm-team', 'work');
+    expect(readProviderConnectionIcons()).toEqual({ 'glm-home': 'personal', 'glm-team': 'work' });
+    owner = 'another-icon-owner';
+    expect(readProviderConnectionIcons()).toEqual({});
+    owner = 'icon-owner';
+    await setProviderConnectionIcon('glm-team', null);
+    expect(readProviderConnectionIcons()).toEqual({ 'glm-home': 'personal' });
+  } finally { owner = 'first'; }
+});
+
 it('keeps each native connection and local service name separate', async () => {
   await setProviderPresentation('anthropic', { name: 'Work Claude', removed: false });
   await setProviderPresentation('xai', { name: 'Grok', removed: true });
@@ -152,4 +170,29 @@ it('rejects an old owner generation even if the owner returns before lock acquis
   generation += 2;
   await expect(pending).rejects.toThrow('scope changed');
   expect(readProviderPresentation('openai')).toEqual({});
+});
+
+it('clears custom provider names back to default and notifies presentation listeners', async () => {
+  owner = 'reset-name-owner';
+  let notifications = 0;
+  const unsubscribe = onProviderPresentationChanged(() => { notifications += 1; });
+  try {
+    await setProviderPresentation('openai', { name: 'My Codex', removed: false });
+    await setProviderPresentation('anthropic', { name: 'My Claude' });
+    expect(readProviderPresentation('openai')).toEqual({ name: 'My Codex', removed: false });
+    expect(readProviderPresentation('anthropic')).toEqual({ name: 'My Claude' });
+
+    await setProviderPresentation('openai', { name: null });
+    await setProviderPresentation('anthropic', { name: null });
+    expect(readProviderPresentation('openai')).toEqual({ removed: false });
+    expect(readProviderPresentation('anthropic')).toEqual({});
+    expect(inspectProviderPresentations(path.join(tmpDir, owner))).toMatchObject({
+      status: 'ready',
+      value: { removed: false, providers: {} },
+    });
+    expect(notifications).toBe(4);
+  } finally {
+    unsubscribe();
+    owner = 'first';
+  }
 });

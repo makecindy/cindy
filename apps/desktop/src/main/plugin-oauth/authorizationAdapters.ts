@@ -12,7 +12,6 @@ import type {
 } from '../../shared/pluginOauthDeviceCode.js';
 import { listenForOauthCallback } from './loopbackListener.js';
 
-/** Transport-independent UI adapters. Only a validated Host transaction supplies an offer. */
 export interface AuthorizationAdapterDeps {
   openExternal(url: string): Promise<void>;
   copyDeviceCode?(code: string): () => void;
@@ -87,8 +86,6 @@ async function openLoopback(
 ): Promise<AuthorizationAdapterHandle> {
   const request = offer.request;
   if (request.kind !== 'loopback') throw fail();
-  // The provider state can use the CLI's own encoding. The private wire callback
-  // uses the independently generated bridge state; neither is rendered or logged.
   const listener = await listenForOauthCallback(
     {
       authorizeUrl: request.url,
@@ -135,10 +132,6 @@ async function openLoopback(
   }
 }
 
-/**
- * Adding a transport mode means adding one parser/adapter and negotiated support,
- * never another provider branch in card, IPC, broker or Agent dispatch.
- */
 const adapters: Readonly<Record<PluginAuthorizationRequest['kind'], Adapter>> = Object.freeze({
   device: openBrowser,
   browser: openBrowser,

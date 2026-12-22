@@ -1,4 +1,3 @@
-/** Typed renderer/main boundary for the auth-server login and account lifecycle flows. */
 import type {
   AccountDeletionAvailability,
   AccountDeletionStatus,
@@ -26,19 +25,34 @@ export type DesktopLoginAction =
   | { type: 'request-sso-verification-code' }
   | { type: 'verify-sso-verification'; code: string }
   | { type: 'request-binding-code'; contact: string }
-  | { type: 'verify-binding'; contact: string; code: string };
+  | { type: 'verify-binding'; contact: string; code: string }
+  | { type: 'confirm-signup' };
 
-/** In-memory presentation metadata; never a persisted cooldown or retry budget. */
-export type DesktopLoginState = (AuthFlowState | { step: 'entry' }) & { retryAt?: number; httpStatus?: number };
+export type DesktopQrHandoffResult =
+  | { success: true; handoffId: string; payload: string; expiresAt: string }
+  | { success: false; code: string };
+
+export type DesktopQrHandoffStateResult =
+  | {
+      success: true;
+      status: 'pending' | 'claimed' | 'approved' | 'denied' | 'expired';
+      expiresAt?: string;
+      requester?: { clientType: 'desktop' | 'mobile' | 'web'; deviceName?: string; platform?: string };
+    }
+  | { success: false; code: string; retryAt?: number };
+
+export type DesktopQrHandoffDecisionResult = { success: true } | { success: false; code: string };
+
+export type DesktopLoginState = (AuthFlowState | { step: 'entry' }) & {
+  retryAt?: number;
+  httpStatus?: number;
+  canRetrySavedLogin?: boolean;
+};
 
 export type DesktopLoginActionResult =
   | { success: true; state: DesktopLoginState }
   | { success: false; code: string; state: DesktopLoginState | null; retryAt?: number };
 
-/**
- * 登录准备态(「正在连接登录服务」)最多转圈的时长。
- * main 的 getProviders 闸与 renderer `loadLoginState` 共用,超时后落到既有 error 步。
- */
 export const LOGIN_PREPARING_UNLOCK_TIMEOUT_MS = 30_000;
 
 export type SettledDesktopLoginActionResult =
@@ -60,7 +74,6 @@ export function loginPreparingErrorState(
   };
 }
 
-/** IPC 失败且 `state == null` 时不得让 renderer 停在 preparing。 */
 export function settleDesktopLoginResult(
   result: DesktopLoginActionResult,
 ): SettledDesktopLoginActionResult {
@@ -73,10 +86,6 @@ export function settleDesktopLoginResult(
   return { ...result, success: false, code, state: loginPreparingErrorState(code) };
 }
 
-/**
- * 限时等待 getLoginState。超时或 throw 都落到可重试 error 步,不 abort 在途请求。
- * 迟到 settle 忽略(与 main 准备态闸一致:只解锁 UI)。
- */
 export async function awaitDesktopLoginStateLoad(
   getLoginState: () => Promise<DesktopLoginActionResult>,
   timeoutMs: number = LOGIN_PREPARING_UNLOCK_TIMEOUT_MS,
@@ -106,7 +115,6 @@ export async function awaitDesktopLoginStateLoad(
 }
 
 export interface DesktopSavedAccount {
-  /** Opaque main-owned identifier. Renderer must not derive realm or membership ids from it. */
   accountKey: string;
   displayName: string;
   email: string | null;
@@ -122,7 +130,6 @@ export interface DesktopAccountSwitcherSnapshot {
   mutationAllowed: boolean;
 }
 
-/** The receipt token stays in Electron main; renderer only receives display-safe fields. */
 export interface DesktopAccountDeletionChallenge {
   challengeId: string;
   channel: 'email' | 'sms';
@@ -135,7 +142,6 @@ export interface DesktopAccountDeletionConfirmInput {
   code: string;
 }
 
-/** Account-deletion IPC keeps auth-server error codes as structured UI metadata. */
 export type DesktopAccountDeletionResult<T> =
   { success: true; value: T } | { success: false; code: string };
 
@@ -148,12 +154,53 @@ export type DesktopAccountDeletionConfirmResult =
 export type DesktopAccountDeletionStatusResult =
   DesktopAccountDeletionResult<AccountDeletionStatus | null>;
 
+export type DesktopContactChangeType = 'phone' | 'email';
+
+export interface DesktopContactChangeAvailability {
+  available: boolean;
+  type: DesktopContactChangeType | null;
+}
+
+export interface DesktopContactChangeCodeSent {
+  channel: 'email' | 'sms';
+  maskedTarget: string;
+}
+
+export interface DesktopContactChangeVerified {
+  type: DesktopContactChangeType;
+}
+
+export interface DesktopContactChangeCompleted {
+  type: DesktopContactChangeType;
+  maskedValue: string;
+}
+
+export type DesktopContactChangeResult<T> =
+  | { success: true; value: T }
+  | { success: false; code: string; retryAt?: number };
+
+const MAX_CONTACT_VALUE_LENGTH = 254;
+
+export function parseDesktopContactChangeCode(value: unknown): string | null {
+  return typeof value === 'string' && /^\d{6}$/.test(value) ? value : null;
+}
+
+export function parseDesktopContactChangeValue(
+  type: DesktopContactChangeType,
+  value: unknown,
+): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_CONTACT_VALUE_LENGTH) return null;
+  if (type === 'email') return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : null;
+  const compact = trimmed.replace(/[\s-]/g, '');
+  return /^\+?\d{6,15}$/.test(compact) ? compact : null;
+}
+
 const MAX_IDENTIFIER_LENGTH = 320;
 const MAX_OPAQUE_ID_LENGTH = 256;
 const MAX_CODE_LENGTH = 32;
-// Turnstile token 官方上限 2048 字符(服务端 schema 同值)。
 const MAX_CAPTCHA_TOKEN_LENGTH = 2048;
-// 与 auth-server 的企业 ID / slug / 已验证域名统一上限对齐。
 const MAX_ORG_IDENTIFIER_LENGTH = 253;
 const MAX_ACCOUNT_KEY_LENGTH = 512;
 
@@ -169,10 +216,6 @@ function isVerificationKind(value: unknown): value is VerificationKind {
   return value === 'email' || value === 'phone';
 }
 
-/**
- * Runtime validation for the untrusted renderer-to-main IPC boundary. The
- * returned object only contains fields recognized by the selected action.
- */
 export function parseDesktopLoginAction(value: unknown): DesktopLoginAction | null {
   if (!isRecord(value) || typeof value.type !== 'string') return null;
 
@@ -202,8 +245,6 @@ export function parseDesktopLoginAction(value: unknown): DesktopLoginAction | nu
       ) {
         return null;
       }
-      // captchaToken 缺省合法(cn 构建 / captcha 未启用);一旦携带必须过界校验,
-      // 非法则整条 action 拒绝,不做静默剥离。
       if (value.captchaToken === undefined) {
         return { type: 'request-code', kind: value.kind, identifier: value.identifier };
       }
@@ -257,16 +298,21 @@ export function parseDesktopLoginAction(value: unknown): DesktopLoginAction | nu
         isBoundedString(value.code, MAX_CODE_LENGTH)
         ? { type: 'verify-binding', contact: value.contact, code: value.code }
         : null;
+    case 'confirm-signup':
+      return { type: value.type };
     default:
       return null;
   }
+}
+
+export function parseDesktopQrHandoffId(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(value) ? value : null;
 }
 
 export function parseDesktopAccountKey(value: unknown): string | null {
   return isBoundedString(value, MAX_ACCOUNT_KEY_LENGTH) ? value : null;
 }
 
-/** Runtime validation for the irreversible account-deletion confirmation boundary. */
 export function parseDesktopAccountDeletionConfirmInput(
   value: unknown,
 ): DesktopAccountDeletionConfirmInput | null {

@@ -1,10 +1,3 @@
-/**
- * Checkout state is ephemeral: the idempotency key and the current server
- * response live only in hook memory for the open dialog. Nothing is persisted
- * across restarts anymore — closing the dialog abandons the session and the
- * server replaces any stale payment action on the next create call.
- */
-
 const LEGACY_STORAGE_KEYS = [
   'cindy.billing.checkout-intent.v1',
 ] as const;
@@ -14,11 +7,6 @@ const LEGACY_STORAGE_KEY_PREFIXES = [
   'cindy.billing.plan-change-intent.v1',
 ] as const;
 
-/**
- * Old app versions persisted checkout / plan-change intents in localStorage
- * and replayed them on startup. Remove them without replaying: the server no
- * longer exposes recoverable payment tasks.
- */
 export function clearLegacyBillingIntentStorage(accountId: string | null): void {
   try {
     for (const key of LEGACY_STORAGE_KEYS) localStorage.removeItem(key);
@@ -28,7 +16,6 @@ export function clearLegacyBillingIntentStorage(accountId: string | null): void 
       }
     }
   } catch {
-    // Storage unavailable; nothing to clean.
   }
 }
 

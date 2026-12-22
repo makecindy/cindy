@@ -4,17 +4,23 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  translate: (key: string, options?: { name?: string }) =>
+    key === 'chat.media.openWithPlugin' ? 'Open with ' + options?.name : key,
   writeText: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
   getAbsPath: vi.fn(),
+  listFileOpeners: vi.fn<() => Promise<{ instanceId: string; name: string }[]>>(async () => []),
+  openWithPlugin: vi.fn(async () => true),
   openPath: vi.fn(async () => ({ success: true })),
   openFileInBrowser: vi.fn(async () => undefined),
   openDefault: vi.fn(),
   openRemoteChatFile: vi.fn(),
+  openCindyPackageFile: vi.fn(async () => true),
   reveal: vi.fn(async () => ({ success: true })),
   download: vi.fn(async () => undefined),
   saveAttachment: vi.fn(async () => undefined),
+  shouldOpenTextLightbox: vi.fn(),
   context: {
     sessionId: undefined as string | undefined,
     workingDir: '/repo',
@@ -22,13 +28,18 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: mocks.translate }),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.success, error: mocks.error } }));
-vi.mock('@/lib/chatAttachmentSave', () => ({
-  isSafetyDowngradedAttachment: () => true,
+vi.mock('@/lib/chatAttachmentSave', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/chatAttachmentSave')>()),
   saveChatAttachmentWithToasts: mocks.saveAttachment,
 }));
-vi.mock('@/lib/filePreview', () => ({ shouldOpenTextLightboxForOrigin: vi.fn() }));
+vi.mock('@/lib/filePreview', () => ({
+  shouldOpenTextLightboxForOrigin: mocks.shouldOpenTextLightbox,
+}));
 vi.mock('@/components/chat/ChatSessionFileContext', () => ({
   useChatSessionFile: () => mocks.context,
 }));
@@ -43,6 +54,9 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarFileBrowser', () => ({
   openDirInSidebarFileBrowser: vi.fn(),
   openExternalFileInSidebarFileBrowser: vi.fn(),
   openFileInSidebarFileBrowser: vi.fn(),
+}));
+vi.mock('@/cindy-brain/importCindyFile', () => ({
+  openCindyPackageFile: mocks.openCindyPackageFile,
 }));
 vi.mock('@/lib/remoteFileOpen', () => ({
   copyRemoteChatFile: vi.fn(),
@@ -119,6 +133,8 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      listFileOpeners: mocks.listFileOpeners,
+      openWithPlugin: mocks.openWithPlugin,
       openPath: mocks.openPath,
       openFileInBrowser: mocks.openFileInBrowser,
       showItemInFolder: mocks.reveal,
@@ -130,6 +146,40 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+describe('file link plugin actions', () => {
+  it('queries on demand and opens the resolved file in the selected plugin only', async () => {
+    mocks.listFileOpeners.mockResolvedValueOnce([
+      { instanceId: 'one', name: 'Editor' }, { instanceId: 'two', name: 'Notes' },
+    ]);
+    const absPath = '/repo/intro.md';
+    render(<FileReference location={{ absPath, line: 7 }} />);
+    expect(mocks.listFileOpeners).not.toHaveBeenCalled();
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'file reference' }));
+    const action = await screen.findByRole('menuitem', { name: 'Open with Notes' });
+    expect(mocks.listFileOpeners).toHaveBeenCalledExactlyOnceWith(absPath);
+    expect(screen.getByRole('menuitem', { name: 'Open with Editor' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'chat.media.openWithApp' })).toBeTruthy();
+    fireEvent.click(action);
+    expect(mocks.openWithPlugin).toHaveBeenCalledExactlyOnceWith(absPath, 'two');
+    expect(mocks.openPath).not.toHaveBeenCalled();
+  });
+
+  it('reports a declined selection without opening the default app', async () => {
+    mocks.listFileOpeners.mockResolvedValueOnce([{ instanceId: 'writer', name: 'Writer' }]);
+    mocks.openWithPlugin.mockResolvedValueOnce(false);
+    await openMenu({ absPath: '/repo/report.docx' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open with Writer' }));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('chat.markdownRenderer.openWithAppFailed'));
+    expect(mocks.openPath).not.toHaveBeenCalled();
+  });
+
+  it('does not query local plugins for another device', async () => {
+    mocks.context.origin = { kind: 'device', deviceId: 'remote' };
+    await openMenu({ absPath: '/repo/note.md' });
+    expect(mocks.listFileOpeners).not.toHaveBeenCalled();
+  });
+});
 
 describe('file chip Copy Location action', () => {
   it.each([
@@ -158,6 +208,28 @@ describe('file chip Copy Location action', () => {
     fireEvent.keyDown(row, { key, shiftKey: key === 'F10' });
     fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' });
     await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
+  it('saves a clicked safety-downgraded attachment at its current path without opening it', async () => {
+    const file = { name: 'installer.exe', path: '/repo/evicted.bin' };
+    const resolvePath = vi.fn(async () => '/repo/restaged.bin');
+    const onOpenTextPreview = vi.fn();
+    render(<UserAttachmentChip file={file} resolvePath={resolvePath} onOpenTextPreview={onOpenTextPreview} />);
+    const attachment = screen.getByRole('button', { name: 'chat.userMessage.saveAttachmentAs' });
+    expect(attachment.querySelector('svg.lucide-download')).not.toBeNull();
+    expect(resolvePath).not.toHaveBeenCalled();
+
+    fireEvent.click(attachment);
+
+    await waitFor(() => expect(mocks.saveAttachment).toHaveBeenCalledWith(mocks.context, {
+      ...file,
+      path: '/repo/restaged.bin',
+    }));
+    expect(resolvePath).toHaveBeenCalledTimes(1);
+    expect(mocks.saveAttachment).toHaveBeenCalledTimes(1);
+    expect(mocks.shouldOpenTextLightbox).not.toHaveBeenCalled();
+    expect(onOpenTextPreview).not.toHaveBeenCalled();
+    expect(mocks.openPath).not.toHaveBeenCalled();
   });
 
   it.each(['escape', 'save'])('restores attachment focus when the save-only menu closes via %s', async (action) => {
@@ -227,6 +299,37 @@ describe('file chip Copy Location action', () => {
     await openMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'chat.media.openWithApp' }));
     await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/repo/src/example.ts'));
+  });
+
+  it('offers in-app installation for .cindy packages instead of opening with an external app', async () => {
+    mocks.getAbsPath.mockResolvedValue('/repo/eval-lab-1.0.0.cindy');
+    render(<FileReference fileName="eval-lab-1.0.0.cindy" />);
+    const button = screen.getByRole('button', { name: 'file reference' });
+    fireEvent.contextMenu(button);
+    const installItem = await screen.findByRole('menuitem', { name: 'cindyFiles.installInCindy' });
+    expect(screen.queryByRole('menuitem', { name: /chat.media.openWithApp/ })).toBeNull();
+    fireEvent.click(installItem);
+    await waitFor(() =>
+      expect(mocks.openCindyPackageFile).toHaveBeenCalledWith(
+        '/repo/eval-lab-1.0.0.cindy',
+        mocks.context,
+        expect.anything(),
+      ),
+    );
+    expect(mocks.openPath).not.toHaveBeenCalled();
+
+    fireEvent.click(button, { shiftKey: true });
+    await waitFor(() => expect(mocks.openCindyPackageFile).toHaveBeenCalledTimes(2));
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    expect(mocks.openRemoteChatFile).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a directory ending with .cindy as an installable package', async () => {
+    mocks.getAbsPath.mockResolvedValue('/repo/folder.cindy');
+    render(<FileReference fileName="folder.cindy" directory />);
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'file reference' }));
+    await screen.findByRole('menuitem', { name: 'chat.markdownRenderer.copyFilePath' });
+    expect(screen.queryByRole('menuitem', { name: 'cindyFiles.installInCindy' })).toBeNull();
   });
 
   it('keeps normal clicks in the preview and sends modifier clicks to the default application', async () => {

@@ -1,13 +1,11 @@
-/**
- * sessionRightStatus.test.ts
- * ---------------------------------------------------------------------------
- * 回归覆盖:会话行右侧状态槽五档优先级与桌面 sidebarRightStatus 对齐 ——
- * error 红 > awaiting TapTap 蓝 > running spinner > 完成未读绿 > 时间。
- */
-
 import { describe, expect, it } from 'vitest';
 
-import { resolveMobileCollapsedGroupStatus, resolveMobileSessionRightStatus } from '../session/sessionRightStatus';
+import {
+  resolveMobileCollapsedGroupStatus,
+  resolveMobileSessionRightStatus,
+  resolveMobileSessionRowRightSlots,
+  type MobileSessionRightStatus,
+} from '../session/sessionRightStatus';
 
 const base = {
   liveAttention: false,
@@ -161,5 +159,27 @@ describe('resolveMobileCollapsedGroupStatus(收起项目 / 对话组组头,对�
     const group = { ...latest, automationGroup: { key: 'g', items: [failedRun, latest] } } as unknown as Row;
     expect(resolveMobileCollapsedGroupStatus([group], notRunning).dot).toBe('error');
     expect(resolveMobileCollapsedGroupStatus([group], (id) => id === 'run-1').running).toBe(true);
+  });
+});
+
+describe('resolveMobileSessionRowRightSlots(对齐桌面双行列表与单行文字模式)', () => {
+  const allStatuses: readonly MobileSessionRightStatus[] = ['error', 'awaiting', 'running', 'done', 'time'];
+
+  it('双行列表 / 置顶卡片(有预览行):第一行常显任务信息,状态槽固定落在第二行右下角', () => {
+    for (const status of allStatuses) {
+      expect(resolveMobileSessionRowRightSlots(status, true)).toEqual({
+        showTitleMeta: true,
+        statusRow: 'preview',
+      });
+    }
+  });
+
+  it('单行文字模式 / 无预览空行:无第二行,状态指示器留在标题行尾并替代任务信息', () => {
+    for (const status of allStatuses) {
+      expect(resolveMobileSessionRowRightSlots(status, false)).toEqual({
+        showTitleMeta: status === 'time',
+        statusRow: 'title',
+      });
+    }
   });
 });

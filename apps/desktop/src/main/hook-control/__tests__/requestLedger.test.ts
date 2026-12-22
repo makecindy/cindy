@@ -47,7 +47,6 @@ afterEach(() => {
 });
 
 describe('hook request ledger', () => {
-  // #6447: disk contains bounded references; raw wire media must fail closed.
   it('stores managed video references and drops them after receipt or expiry', () => {
     const saved = record('x-video');
     saved.delivery = 'pending';
@@ -133,8 +132,6 @@ describe('hook request ledger', () => {
   });
 
   it('pending outbox 按完成时间列出, markSent 后不再补发', () => {
-    // completedAt 现在既是排序键也是投递时效的年龄基准, 所以本例的 10 / 20 需要
-    // 配一个同尺度的时钟; 用真实 Date.now() 会把它们判成上古条目。
     const ledger = createHookRequestLedger({ filePath: filePath(), log, now: () => 100 });
     const later = record('later');
     later.delivery = 'pending';
@@ -171,16 +168,15 @@ describe('hook request ledger', () => {
     expect(ledger.set(stale)).toBe(true);
     expect(ledger.set(fresh)).toBe(true);
 
-    clock = ttl; // 边界: 恰好等于时效仍算值得发
+    clock = ttl;
     expect(ledger.listPending('conn-1').map((entry) => entry.requestId)).toEqual([
       'stale',
       'fresh',
     ]);
 
-    clock = ttl + 1; // stale 越线, fresh 还在窗口内
+    clock = ttl + 1;
     expect(ledger.listPending('conn-1').map((entry) => entry.requestId)).toEqual(['fresh']);
 
-    // 越线只取消「补发」这一个角色: 去重墓碑还在, 重放不会再叫一次 Agent。
     expect(ledger.get('conn-1', 'stale')?.turnEnd?.finalText).toBe('answer-stale');
   });
 
@@ -197,7 +193,7 @@ describe('hook request ledger', () => {
     entry.completedAt = 10_000;
     expect(ledger.set(entry)).toBe(true);
 
-    clock = 0; // 系统时钟被回拨: 年龄为负, 必须仍视为值得发
+    clock = 0;
     expect(ledger.listPending('conn-1').map((item) => item.requestId)).toEqual(['req-1']);
   });
 
@@ -211,10 +207,6 @@ describe('hook request ledger', () => {
       pendingTtlMs: ttl,
       now: () => clock,
     });
-    // 刻意让**写入顺序与年龄顺序相反**: 先写新的、后写老的。淘汰必须按 completedAt
-    // 选最老的一条, 而不是按数组下标 —— 更新过的记录会被重新追加到末尾(见
-    // writeRecord 的 filter + push 与 markSent), 所以数组顺序反映的是最后一次写入,
-    // 不是年龄。
     const newer = record('zombie-newer');
     newer.delivery = 'pending';
     newer.completedAt = 500;
@@ -224,12 +216,11 @@ describe('hook request ledger', () => {
     expect(ledger.set(newer)).toBe(true);
     expect(ledger.set(older)).toBe(true);
 
-    // 两条永不结算的 pending 已占满上限。越线后它们只剩去重价值, 可被回收。
     clock = ttl + 501;
     expect(ledger.set(record('req-new'))).toBe(true);
     expect(warnings).not.toContain('write hook request ledger skipped (pending-outbox-limit)');
     expect(ledger.get('conn-1', 'req-new')).not.toBeNull();
-    expect(ledger.get('conn-1', 'zombie-older')).toBeNull(); // 按年龄最老的先被回收
+    expect(ledger.get('conn-1', 'zombie-older')).toBeNull();
     expect(ledger.get('conn-1', 'zombie-newer')).not.toBeNull();
   });
 

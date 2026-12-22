@@ -2,8 +2,6 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type InputMode = "touch" | "pointer";
-// Phone-local preference shared across remote computers. Only explicit choices
-// are persisted; absent or invalid values follow the default touch mode.
 const STORAGE_KEY = "cindy.mobile.remote-desktop.input-mode.v1";
 let writes: Promise<void> = Promise.resolve();
 
@@ -29,7 +27,6 @@ export function useInputModePreference() {
   const update = useCallback((value: InputMode) => {
     edited.current = true;
     setMode(value);
-    // Serialize rapid changes and let a newly mounted screen await pending saves.
     writes = writes
       .then(() => AsyncStorage.setItem(STORAGE_KEY, value))
       .catch(() => undefined);

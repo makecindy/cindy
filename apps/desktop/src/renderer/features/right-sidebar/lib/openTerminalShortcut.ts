@@ -30,10 +30,6 @@ function waitForRetry(delayMs: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
-/**
- * 终端快捷键专属的有限重试。main 的 stale-context 表示命令没有落到任一 host，
- * 因而可以安全重试；其它结果均表示 ownership 已确定，必须立即停止以免重复开 tab。
- */
 export async function openTerminalFromShortcut(
   opts: OpenTerminalShortcutOptions,
 ): Promise<OpenTerminalShortcutResult> {

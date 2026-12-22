@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 统一模型面板改深度 / Fast 的即时反馈:写入在途时行上先显示目标值(松手不回弹),
- * 在途时仍可继续调(每一维只保留最新一笔,落定后提交);失败后回到真实值。
- */
-
 import { act, renderHook } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -171,7 +166,6 @@ describe('useUnifiedRowActions 深度 / Fast 即时反馈', () => {
     const onEffortChangeLive = vi.fn(() => first.promise);
     const { result } = renderActions({
       onEffortChangeLive,
-      // 选中的是一条收藏、改的是同模型的普通行:成功后才清锚点的那条路径。
       selectedFavoriteUid: 'fav-1',
       onSelectedFavoriteAnchorClear: vi.fn(),
     });
@@ -286,7 +280,6 @@ describe('useUnifiedRowActions 深度 / Fast 即时反馈', () => {
         onSelect: vi.fn(),
         onFavoriteFlash: vi.fn(),
         onBeforeRemoveFavorite: vi.fn(),
-        // 与 ChatInput 一致:写入成功时先更新调用方状态(新闭包要到下一次渲染才生效),再返回。
         onEffortChangeLive: () =>
           Promise.resolve().then(() => {
             setFastHandler(() => freshFast);
@@ -352,8 +345,6 @@ describe('withOptimisticConfig', () => {
   });
 });
 
-// #8485: the storage namespace must survive favorites/recents while requests
-// still carry the full opaque model ID. Older exact-first favorites are unsafe.
 it.each(['foo', 'chatgpt/foo'])('stores an exact gateway shortcut but selects wire ID %s', async modelId => {
   const { resolveUnifiedRowConfig, resolveFavoriteRowConfig, buildUnifiedListSections } = await import('../components/new-chat/unifiedModelSelection');
   const { parseRemoteModelFavorite } = await import('@cindy/device-link');
@@ -383,4 +374,50 @@ it.each(['foo', 'chatgpt/foo'])('stores an exact gateway shortcut but selects wi
     expect(recent.listRecentModels().some(item => item.modelId === gateway.enginePreferenceId)).toBe(true);
     hook.unmount();
   } finally { recent.setRecentModelsOwner(previousOwner); }
+});
+
+it('persists resolved real member identity instead of virtual sroute: prefix on favorite and recent', async () => {
+  const recent = await import('../state/recentModels');
+  const previousOwner = recent.getRecentModelsOwner();
+  recent.setRecentModelsOwner('sroute-storage-regression');
+  try {
+    const mergedEntry: UnifiedModelEntry = {
+      ...entry,
+      providerId: 'sroute:auto:openai',
+      modelId: 'gpt-6-luna',
+      candidates: ['codex'],
+      recommended: 'codex',
+      nativeAgent: 'codex',
+      capabilities: {
+        codex: {
+          ...config.capability!,
+          agent: 'codex',
+          wireModelId: 'gpt-6-luna',
+          efforts: ['medium', 'high'],
+          supportsFastMode: false,
+          contextWindow: 200000,
+          contextWindowVerified: false,
+        },
+      },
+    };
+    const mergedAnchor: UnifiedAnchor = { kind: 'model', providerId: 'sroute:auto:openai', modelId: 'gpt-6-luna' };
+    const mergedConfig: UnifiedRowConfig = { ...config, agent: 'codex', engine: 'codex', wireModelId: 'gpt-6-luna', effort: 'high' };
+    const add = vi.fn();
+    const onSelect = vi.fn(() => true);
+    const hook = renderActions({
+      recordRecentUsage: true,
+      onSelect,
+      resolveStoredIdentity: (providerId, modelId) =>
+        providerId === 'sroute:auto:openai' ? { providerId: 'openai', modelId } : null,
+      favoriteStore: { get: vi.fn(), add, update: vi.fn(), remove: vi.fn() },
+    });
+    act(() => { hook.result.current.addFavorite(mergedAnchor, mergedConfig); });
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai', modelId: 'gpt-6-luna' }));
+    act(() => { hook.result.current.selectRow(mergedAnchor, mergedConfig, undefined, mergedEntry); });
+    expect(recent.listRecentModels().some((item) => item.providerId === 'openai' && item.modelId === 'gpt-6-luna')).toBe(true);
+    expect(recent.listRecentModels().some((item) => item.providerId.startsWith('sroute:'))).toBe(false);
+    hook.unmount();
+  } finally {
+    recent.setRecentModelsOwner(previousOwner);
+  }
 });

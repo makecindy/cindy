@@ -11,7 +11,6 @@ import type { CindyMakeInvocation } from './cindyMakeCommand';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import i18n from '@/i18n';
 
-// Only coalesce concurrent clicks. The created task id lives in the persisted card.
 const codeSessionStarts = new Map<string, Promise<string | null>>();
 
 export function startMakeCodeSession(sessionId: string, runId: string): Promise<string | null> {
@@ -71,14 +70,12 @@ export function startMakeCodeSession(sessionId: string, runId: string): Promise<
   return result;
 }
 
-/** Cindy Make tasks run on built-in engines only; plugin engines ('acp') are not offered here. */
 type MakeTaskCreateOptions =
   | (Omit<NonNullable<Parameters<typeof sessionService.create>[0]>, 'agentKind'> & {
       agentKind?: 'cc' | 'codex' | 'pi';
     })
   | undefined;
 
-/** Reuse an existing task, or create only the home-page command's chat container, without an Agent turn. */
 export async function ensureMakeTask(input: {
   sessionId?: string;
   createOptions: MakeTaskCreateOptions;
@@ -94,7 +91,6 @@ export async function ensureMakeTask(input: {
     try {
       session = await sessionService.update(session.id, { title: input.title });
     } catch {
-      // The task still exists if the best-effort title write loses a race.
     }
   }
   if (!isDataOwnerGenerationCurrent(owner)) return null;
@@ -102,7 +98,6 @@ export async function ensureMakeTask(input: {
   return input.isCurrent() ? session.id : null;
 }
 
-/** One message per invocation; progress and retries update that message, even after switching views. */
 export function startMakeDoctorInStream(
   sessionId: string,
   input: CindyMakeInvocation | { retryRunId: string; request?: string } = {
@@ -125,7 +120,6 @@ export function startMakeDoctorInStream(
             (message.systemCardData?.report as MakeDoctorReport | undefined)?.runId === retryRunId,
         )
     : undefined;
-  // The card may have been removed, or another click may already have started its retry.
   if (retryRunId && !retryMessage) return null;
   if ((retryMessage?.systemCardData?.report as MakeDoctorReport | undefined)?.status === 'running')
     return null;

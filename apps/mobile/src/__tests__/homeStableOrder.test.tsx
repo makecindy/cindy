@@ -10,7 +10,6 @@ import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/m
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
-// Minimal presentation fields consumed by the production section builder.
 function projects(...ids: string[]): HomeSection[] {
   return buildHomeSections({ pinned: [], chats: [], projects: ids.map((id, index) => ({
     key: id, title: id, sessions: [], latestActivityAt: `2026-11-${20 - index}T00:00:00Z`,
@@ -47,7 +46,7 @@ describe('Home display order during incremental loading', () => {
     expect(app.keys()).toEqual(keys('b', 'a', 'c'));
     expect(app.result()[0].data[0]).toBe(latest[0].data[2]);
     app.render({ sections: projects('c', 'b') });
-    expect(app.keys()).toEqual(keys('b', 'c')); // confirmed removal is not resurrected
+    expect(app.keys()).toEqual(keys('b', 'c'));
   });
 
   it('waits for startup preferences and cache before committing the first order', () => {
@@ -103,18 +102,25 @@ describe('Home display order during incremental loading', () => {
     app.render({ sections: [] });
     app.remount();
     app.render({ sections: projects('a', 'b') });
-    expect(app.keys()).toEqual(keys('a', 'b')); // an empty warm mount must not revive the disk seed
+    expect(app.keys()).toEqual(keys('a', 'b'));
   });
 
   it('preserves settled device order while folded even when activity reorders the candidates', () => {
     const app = setup();
-    const device = (...ids: string[]) => ({ ...projects(...ids)[0], key: 'device:mac' });
-    const other = { ...projects('c')[0], key: 'device:pc' };
+    const device = (...ids: string[]) => ({ ...projects(...ids)[0], key: 'device:mac', title: 'Mac' });
+    const other = { ...projects('c')[0], key: 'device:pc', title: 'PC' };
     app.render({ sections: [device('a', 'b'), other], settled: true });
     app.render({ sections: [device('b', 'a'), other], collapsedGroups: ['device:mac'] });
     expect(app.result().map(section => section.data.length)).toEqual([0, 1]);
     app.render({ collapsedGroups: [] });
     expect(app.result()[0].data.map(row => row.key)).toEqual(keys('a', 'b'));
+  });
+
+  it('keeps a hidden single-device section expanded after a previous collapse', () => {
+    const app = setup();
+    const hidden = { ...projects('a', 'b')[0], key: 'device:mac', title: null };
+    app.render({ sections: [hidden], settled: true, collapsedGroups: ['device:mac'] });
+    expect(app.result()[0].data).toHaveLength(2);
   });
 
   it('keeps device sections in place across presence changes until an explicit refresh', () => {
@@ -124,7 +130,6 @@ describe('Home display order during incremental loading', () => {
     const pinned = { key: 'pinned', title: 'Pinned', data: [] };
     const displayed = () => app.result().map(section => section.key);
     app.render({ sections: [pinned, mac, pc], settled: true });
-    // The device picker puts available computers first when Mac goes offline.
     const offlineMac = { ...mac, title: 'Offline Mac' };
     app.render({ sections: [pinned, laptop, pc, offlineMac], collapsedGroups: [mac.key] });
     expect(displayed()).toEqual([pinned.key, mac.key, pc.key, laptop.key]);

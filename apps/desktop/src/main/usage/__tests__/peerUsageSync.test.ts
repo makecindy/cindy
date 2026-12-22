@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
@@ -10,10 +14,14 @@ import {
   createPeerUsageSync,
   mayServeBackgroundRead,
   mergeIncrementalRows,
+  peerUsageCacheFilePath,
+  readPeerUsageCacheFile,
   withPeerUsageAccessGate,
+  writePeerUsageCacheFile,
   type PeerUsageSyncDeps,
 } from '../peerUsageSync';
 import {
+  createUsageTaskDeltaCache,
   decodeUsageDeviceRowsResponse,
   isUnixMs,
   parseUsageDeviceRowsRequest,
@@ -87,6 +95,7 @@ function harness(over: Partial<PeerUsageSyncDeps> = {}) {
     readCache: async (id) => written.get(id) ?? null,
     writeCache: async (id, contents) => {
       written.set(id, contents);
+      return true;
     },
     now: () => now,
     ...over,
@@ -129,6 +138,32 @@ describe('usage device rows wire format', () => {
     });
     expect(parseUsageDeviceRowsRequest({ sinceDay: 'yesterday' })).toBeNull();
     expect(parseUsageDeviceRowsRequest('2026-09-25')).toBeNull();
+  });
+
+  it('can request all model days without reading tasks or sending account and billing fields', async () => {
+    const req = parseUsageDeviceRowsRequest({ modelsOnly: true });
+    expect(req).toEqual({ sinceDay: null, modelsOnly: true });
+    const unexpected = async (): Promise<never> => { throw new Error('unexpected read'); };
+    const reply = await readUsageDeviceRows({
+      getProviderYears: () => ({ 2026: ['a'.repeat(24)] }),
+      getModelUsageSince: async since => {
+        expect(since).toBe('0000-01-01');
+        return [{ ...rowsFor(['2026-01-01']).modelRows[0], providerId: 'private' }];
+      },
+      getSessionUsageSince: unexpected,
+      getAllSpendDays: unexpected,
+      remoteVisibleTaskIds: unexpected,
+      todayKey: () => '2026-12-19',
+    }, req!);
+    if (!('rowsGz' in reply)) throw new Error('no rows');
+    const rows = JSON.parse(gunzipSync(Buffer.from(reply.rowsGz, 'base64')).toString());
+    expect(rows.modelRows[0].day).toBe('2026-01-01');
+    expect(rows.providerYears[2026]).toContain('a'.repeat(24));
+    expect(JSON.stringify(rows)).not.toContain('private');
+    expect(rows.modelRows[0]).not.toHaveProperty('money');
+    expect(rows.modelRows[0]).not.toHaveProperty('providerId');
+    expect(rows.tasks).toEqual([]);
+    expect(rows.sessionRows).toEqual([]);
   });
 
   it('rejects malformed responses and drops malformed rows', async () => {
@@ -312,13 +347,20 @@ describe('usage device rows wire format', () => {
       ],
       tasks: [task('renamed', 'Old'), task('deleted', 'Gone')],
     };
-    // 两个任务在增量区间内都没有新用量;被控端返回的是全部任务的当前元数据。
     const merged = mergeIncrementalRows(cached, '2026-09-25', {
       ...rowsFor(['2026-09-25']),
       tasks: [task('renamed', 'New')],
     });
     expect(merged.tasks.map((row) => [row.sessionId, row.title])).toEqual([['renamed', 'New']]);
     expect(merged.sessionRows.map((row) => row.sessionId)).toEqual(['renamed']);
+  });
+
+  it('replaces the full provider summary on incremental reads and drops stale data from legacy peers', () => {
+    const cached = { ...rowsFor(['2026-09-24']), providerYears: { 2026: ['a'.repeat(24)] } };
+    const delta = rowsFor(['2026-09-25']);
+    const providerYears = { 2026: ['b'.repeat(24)] };
+    expect(mergeIncrementalRows(cached, '2026-09-25', { ...delta, providerYears }).providerYears).toEqual(providerYears);
+    expect(mergeIncrementalRows(cached, '2026-09-25', delta).providerYears).toBeUndefined();
   });
 
   it('replaces only the incremental window when merging', () => {
@@ -401,7 +443,6 @@ describe('createPeerUsageSync', () => {
     const sync = createPeerUsageSync(h.deps);
 
     await sync.sync();
-    // 旧正式版 / 版本未知:连都不连(建链就会让对方显示受控);只尝试更新的版本。
     expect(invoke.mock.calls.map((call) => call[0])).toEqual(['candidate']);
     expect((await sync.snapshot()).devices.map((d) => [d.deviceId, d.status])).toEqual([
       ['self', 'ok'],
@@ -411,7 +452,6 @@ describe('createPeerUsageSync', () => {
       ['candidate', 'unsupported'],
     ]);
 
-    // 同一版本不再重试;对方更新后再试一次。
     h.advance(61_000);
     await sync.sync();
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -488,7 +528,6 @@ describe('createPeerUsageSync', () => {
     });
     expect(snapshot.peerRows.has('laptop')).toBe(true);
 
-    // 新进程从磁盘缓存恢复, 目录读到之前照常参与合并。
     const restored = createPeerUsageSync({
       ...h.deps,
       listDevices: async () => Promise.reject(new Error('offline')),
@@ -530,7 +569,6 @@ describe('createPeerUsageSync', () => {
       syncedAt: 1_000_000,
     });
     expect(snapshot.peerRows.has('laptop')).toBe(true);
-    // 用量行没变:聚合版本不动,读取失败的状态作为展示元数据在读取时附上。
     expect(sync.version()).toBe(before);
   });
 
@@ -637,13 +675,142 @@ describe('createPeerUsageSync', () => {
       readCache: (id) => (id === 'user-a' ? cacheGate : Promise.resolve(null)),
     });
     const pending = sync.snapshot();
-    // 读缓存期间切换账号,且在缓存返回前没有其它调用触发 reset。
     h.setUser('user-b');
     releaseCache(oldCache);
     const snapshot = await pending;
     expect(snapshot.peerRows.size).toBe(0);
     expect(snapshot.devices).toEqual([]);
     expect((await sync.snapshot()).peerRows.size).toBe(0);
+  });
+
+  it('skips rewriting the disk cache when a sync leaves persisted peer data unchanged and retries after write failures', async () => {
+    let tokens = 10;
+    let peerName = 'Laptop';
+    let online = true;
+    let listed = true;
+    let failNextWrite = false;
+    const writeCache = vi.fn(async (id: string, contents: string) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('disk busy');
+      }
+      h.written.set(id, contents);
+      return true;
+    });
+    const h = harness({
+      writeCache,
+      invoke: async (_id, _channel, args) => {
+        const sinceDay = (args[0] as { sinceDay?: string }).sinceDay ?? null;
+        return {
+          ok: true as const,
+          result: await hostResponse(rowsFor(['2026-09-26'], tokens), '2026-09-26', sinceDay),
+        };
+      },
+      listDevices: async () => ({
+        devices: listed
+          ? [device({ deviceId: 'self', isSelf: true }), device({ deviceId: 'laptop', name: peerName, online })]
+          : [device({ deviceId: 'self', isSelf: true })],
+      }),
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(1);
+
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(1);
+    expect((await sync.snapshot()).devices.find((d) => d.deviceId === 'laptop')?.syncedAt).toBe(1_061_000);
+
+    online = false;
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(1);
+
+    online = true;
+    tokens = 25;
+    failNextWrite = true;
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(2);
+
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(h.written.get('user-a') ?? '{}').peers.laptop.rows.modelRows[0].inputTokens).toBe(25);
+
+    peerName = 'Renamed Laptop';
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(h.written.get('user-a') ?? '{}').peers.laptop.name).toBe('Renamed Laptop');
+
+    listed = false;
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(5);
+    expect(JSON.parse(h.written.get('user-a') ?? '{}').peers).toEqual({});
+  });
+
+  it('persists deferred peer updates and removals after the profile hold ends with the peer offline', async ({ onTestFinished }) => {
+    const profileDir = await mkdtemp(join(tmpdir(), 'peer-usage-sync-'));
+    onTestFinished(() => rm(profileDir, { recursive: true, force: true }));
+    let held = false;
+    let online = true;
+    let removed = false;
+    let tokens = 10;
+    const writeCache = vi.fn<PeerUsageSyncDeps['writeCache']>(async (id, contents) => {
+      if (held) return false;
+      return writePeerUsageCacheFile(peerUsageCacheFilePath(profileDir, id), contents);
+    });
+    const h = harness({
+      readCache: (id) => readPeerUsageCacheFile(peerUsageCacheFilePath(profileDir, id)),
+      writeCache,
+      invoke: async () => ({
+        ok: true as const,
+        result: await hostResponse(rowsFor(['2026-09-26'], tokens), '2026-09-26', null),
+      }),
+      listDevices: async () => ({
+        devices: [
+          device({ deviceId: 'laptop', online }),
+          ...(removed ? [] : [device({ deviceId: 'old-laptop' })]),
+        ],
+      }),
+    });
+    const sync = createPeerUsageSync(h.deps);
+    await sync.sync();
+    const initialCache = await h.deps.readCache('user-a');
+    expect(initialCache).not.toBeNull();
+
+    held = true;
+    removed = true;
+    tokens = 25;
+    h.advance(61_000);
+    await sync.sync();
+    expect(await h.deps.readCache('user-a')).toBe(initialCache);
+
+    held = false;
+    online = false;
+    h.advance(61_000);
+    await sync.sync();
+    const restored = await createPeerUsageSync(h.deps).snapshot();
+    expect([...restored.peerRows.keys()]).toEqual(['laptop']);
+    expect(restored.peerRows.get('laptop')?.modelRows[0]?.inputTokens).toBe(25);
+
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not write an empty cache file when there are no other computers', async () => {
+    const writeCache = vi.fn(async () => true);
+    const h = harness({
+      writeCache,
+      listDevices: async () => ({ devices: [device({ deviceId: 'self', isSelf: true })] }),
+    });
+    const sync = createPeerUsageSync(h.deps);
+    await sync.sync();
+    expect(writeCache).not.toHaveBeenCalled();
   });
 });
 
@@ -655,4 +822,131 @@ it('preserves auxiliary receipts and the task token split through the cross-devi
     sessionRows: [{ day: '2026-11-17', sessionId: 'task', tokens: 20, auxiliaryTokens: 15 }] });
   expect(parsed?.modelRows).toEqual([row]);
   expect(parsed?.sessionRows[0]).toMatchObject({ tokens: 20, auxiliaryTokens: 15 });
+});
+
+describe('incremental task metadata delta sync', () => {
+  it('sends only changed and removed tasks on incremental sync, isolates account scopes, and stays compatible with older peers', async () => {
+    const taskDeltaCache = createUsageTaskDeltaCache();
+    let hostScope = 'user-a';
+    const historicalTasks = Array.from({ length: 200 }, (_, index) => ({
+      sessionId: `task-${index}`,
+      title: `Historical task title number ${index} with realistic summary text`,
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      source: 'cindy',
+      contextTokens: 40_000 + index,
+      contextWindow: 200_000,
+      lastActiveAt: 1_790_000_000_000 + index,
+    }));
+    let liveTasks = [...historicalTasks];
+    let liveSessionRows = historicalTasks.map((task, index) => ({
+      day: index === 0 ? '2026-11-24' : '2026-10-01',
+      sessionId: task.sessionId,
+      tokens: 1_000 + index,
+    }));
+    const wireSizes: number[] = [];
+    const seenRequests: unknown[] = [];
+
+    const readFromHost = async (rawRequest: unknown) => {
+      const parsed = parseUsageDeviceRowsRequest(rawRequest);
+      if (!parsed) throw new Error('invalid request');
+      const response = await readUsageDeviceRows(
+        {
+          getAllSpendDays: async () => [{ day: '2026-11-24', monies: [usd(2)] }],
+          getModelUsageSince: async (since) =>
+            rowsFor(['2026-10-01', '2026-11-24']).modelRows.filter((row) => row.day >= since),
+          getSessionUsageSince: async (since) => ({
+            rows: liveSessionRows.filter((row) => row.day >= since),
+            tasks: liveTasks,
+          }),
+          remoteVisibleTaskIds: async (ids) => new Set(ids),
+          todayKey: () => '2026-11-24',
+          taskDeltaCache,
+          scopeKey: () => hostScope,
+        },
+        parsed,
+      );
+      if ('rowsGz' in response) wireSizes.push(Buffer.byteLength(response.rowsGz, 'utf8'));
+      return response;
+    };
+
+    const h = harness({
+      listDevices: async () => ({ devices: [device({ deviceId: 'studio', name: 'Studio' })] }),
+      invoke: async (_id, _channel, args) => {
+        seenRequests.push(args[0]);
+        return { ok: true as const, result: await readFromHost(args[0]) };
+      },
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    await sync.sync();
+    expect(seenRequests[0]).toEqual({});
+    const initialSize = wireSizes[0];
+    expect((await sync.snapshot()).peerRows.get('studio')?.tasks).toHaveLength(200);
+
+    liveTasks = [
+      { ...historicalTasks[0], title: 'Renamed active task', contextTokens: 95_000 },
+      ...historicalTasks.slice(2),
+      {
+        sessionId: 'task-new',
+        title: 'Fresh task',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        source: 'cindy',
+        contextTokens: 1_200,
+        contextWindow: 200_000,
+        lastActiveAt: 1_790_000_999_000,
+      },
+    ];
+    liveSessionRows = [
+      { day: '2026-11-24', sessionId: 'task-0', tokens: 2_500 },
+      ...liveSessionRows.slice(1),
+      { day: '2026-11-24', sessionId: 'task-new', tokens: 800 },
+    ];
+    h.advance(61_000);
+    await sync.sync();
+
+    expect(seenRequests[1]).toMatchObject({
+      sinceDay: '2026-11-23',
+      tasksBase: expect.any(String),
+    });
+    expect(wireSizes[1]).toBeLessThan(initialSize / 4);
+    const merged = (await sync.snapshot()).peerRows.get('studio')!;
+    expect(merged.tasks).toHaveLength(200);
+    expect(merged.tasks.find((t) => t.sessionId === 'task-0')?.title).toBe('Renamed active task');
+    expect(merged.tasks.find((t) => t.sessionId === 'task-1')).toBeUndefined();
+    expect(merged.sessionRows.find((r) => r.sessionId === 'task-1')).toBeUndefined();
+    expect(merged.sessionRows.find((r) => r.sessionId === 'task-199')?.tokens).toBe(1_199);
+    expect(merged.tasks.find((t) => t.sessionId === 'task-new')?.title).toBe('Fresh task');
+
+    const legacyDecoded = await decodeUsageDeviceRowsResponse(await readFromHost({ sinceDay: '2026-11-23' }));
+    expect(legacyDecoded).toMatchObject({ kind: 'rows' });
+    if (legacyDecoded?.kind !== 'rows') throw new Error('expected rows');
+    expect(legacyDecoded.tasksDelta).toBeUndefined();
+    expect(legacyDecoded.rows.tasks).toHaveLength(200);
+
+    const userAToken = (seenRequests[1] as { tasksBase: string }).tasksBase;
+    hostScope = 'user-b';
+    liveTasks = [historicalTasks[5]];
+    const crossAccountDecoded = await decodeUsageDeviceRowsResponse(
+      await readFromHost({ sinceDay: '2026-11-23', tasksBase: userAToken }),
+    );
+    if (crossAccountDecoded?.kind !== 'rows') throw new Error('expected rows');
+    expect(crossAccountDecoded.tasksDelta).toBeUndefined();
+    expect(crossAccountDecoded.rows.tasks.map((t) => t.sessionId)).toEqual(['task-5']);
+
+    const boundedCache = createUsageTaskDeltaCache(3);
+    const scopeTokens: string[] = [];
+    for (let gen = 0; gen < 5; gen += 1) {
+      const encoded = boundedCache.encode(`user-a#gen-${gen}`, null, [historicalTasks[gen]]);
+      scopeTokens.push(encoded.tasksToken);
+    }
+    const evictedGen0 = boundedCache.encode('user-a#gen-0', scopeTokens[0], [historicalTasks[0]]);
+    expect(evictedGen0.tasksDelta).toBeUndefined();
+    expect(evictedGen0.tasksToken).not.toBe(scopeTokens[0]);
+    const retainedGen4 = boundedCache.encode('user-a#gen-4', scopeTokens[4], [historicalTasks[4]]);
+    expect(retainedGen4.tasksToken).toBe(scopeTokens[4]);
+    expect(retainedGen4.tasks).toEqual([]);
+    expect(retainedGen4.tasksDelta).toEqual({ removedTaskIds: [] });
+  });
 });

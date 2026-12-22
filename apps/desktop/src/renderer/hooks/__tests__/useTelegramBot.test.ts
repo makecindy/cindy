@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Personal Telegram settings card hook.
- *
- * Maintainer review on #11994: when a new binding's handshake only timed out, the card keeps
- * both typed values (the transport rolled the saved owner back, which used to blank the owner
- * field), says "connection timed out, try again", and the next connect retries the same input
- * to connected without re-entering anything.
- */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -78,5 +70,28 @@ describe('useTelegramBot', () => {
     ]);
     expect(result.current.saveTimedOut).toBe(false);
     expect(result.current.status).toEqual({ kind: 'connected', appId: '123456' });
+  });
+
+  it('keeps the Telegram binding when disconnect did not clear its credentials', async () => {
+    toast.error.mockClear();
+    toast.success.mockClear();
+    const refused = { kind: 'error', reason: 'fixture storage error', code: 'secret-unavailable' } as TelegramBotTransportStatus;
+    Object.assign(window, {
+      electronAPI: {
+        telegramBot: {
+          getStatus: vi.fn().mockResolvedValue({
+            status: { kind: 'connected' }, ownerUserId: '123456', botUsername: 'fixturebot',
+          }),
+          onStatusChange: () => () => {},
+          disconnect: vi.fn().mockResolvedValue({ status: refused }),
+        },
+      },
+    });
+    const { result } = renderHook(() => useTelegramBot());
+    await waitFor(() => expect(result.current.ownerUserId).toBe('123456'));
+    await act(() => result.current.disconnect());
+    expect(result.current).toMatchObject({ ownerUserId: '123456', botUsername: 'fixturebot', status: refused });
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('logic.toasts.telegramBotDisconnectFailed');
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

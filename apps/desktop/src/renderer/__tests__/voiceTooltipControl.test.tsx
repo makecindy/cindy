@@ -7,7 +7,6 @@ const bridge = vi.hoisted(() => ({
   open: undefined as boolean | undefined,
   change: (_open: boolean) => {},
 }));
-// Exercise Tip's controlled/hover bridge; Radix's pointer timing is external.
 vi.mock('@radix-ui/react-tooltip', () => ({
   Provider: ({ children }: { children: React.ReactNode }) => children,
   Root: ({
@@ -43,11 +42,11 @@ it.each([false, true])(
     act(() => bridge.change(true));
     expect(bridge.open).toBe(true);
     h.rerender(view(forced, 'Confirming'));
-    act(() => bridge.change(true)); // pointer remains on the disabled trigger
+    act(() => bridge.change(true));
     expect(bridge.open).toBe(forced);
     h.rerender(view(undefined, 'Start'));
     expect(bridge.open).toBe(false);
-    act(() => bridge.change(true)); // a new hover still works
+    act(() => bridge.change(true));
     expect(bridge.open).toBe(true);
   },
 );

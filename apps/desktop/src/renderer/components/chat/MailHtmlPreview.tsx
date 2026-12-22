@@ -30,8 +30,6 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
   current.current = { disabled, onChange, images, reading, sidebarTargetSessionId, t };
   const revision = model.current.revision;
   const previewDocument = onChange ? mailInlineDocument : mailReadingDocument;
-  // Keep the browsing context alive in both views. Other-view autosaves update
-  // its sanitized DOM before paint rather than navigating through a blank page.
   const [html] = useState(() => previewDocument(value, images, allowExternalImages));
   const ready = useRef(false);
   const serialize = useRef<ReturnType<typeof mailBodySerializer> | undefined>(undefined);
@@ -95,7 +93,6 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
     }); observer.observe(frame.current);
     return () => observer.disconnect();
   }, [enlarged, reading]);
-  // Hide only the initial load. Synchronized content never hides/remounts it.
   return <iframe ref={frame} title={t('chat.ghostCall.mailPreview')} sandbox="allow-same-origin"
     className="block w-full border-0" aria-busy="true"
     style={{ height: enlarged ? '100%' : 120, visibility: 'hidden', backgroundColor: 'transparent' }} srcDoc={html}
@@ -135,8 +132,6 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
       });
       doc.addEventListener('load', fit, true);
       refresh(); fit();
-      // The authored document can paint before iframe load. Reveal only after
-      // preview colors are adapted; autosave echoes keep this revision visible.
       frame.current!.style.visibility = 'visible';
       frame.current!.setAttribute('aria-busy', 'false');
     }} />;
@@ -153,13 +148,12 @@ export function MailHtmlPreview(props: PreviewProps) {
     {hasExternalImages && !allowExternalImages && <div className="mb-3">
       <Button variant="secondary" size="sm" onClick={() => setExternalImages({ source: props.value, allowed: true })}>{t('mailReader.showExternalImages')}</Button>
     </div>}
-    {/* A fresh document is required: removing a CSP meta cannot relax its policy. */}
     <PreviewFrame key={String(allowExternalImages)} {...props} allowExternalImages={allowExternalImages} />
   </>;
   return <div className="w-full min-w-0 py-2">
     <div className="mb-1 flex justify-end gap-2">
       <button type="button" title={t('chat.ghostCall.mailEnlarge')} aria-label={t('chat.ghostCall.mailEnlarge')}
-        className="rounded p-1 text-muted-foreground hover:bg-[var(--surface-hover)]" onClick={props.onEnlarge ?? (() => setOpen(true))}><Maximize2 className="h-3.5 w-3.5" /></button>
+        className="rounded-lg p-1 text-muted-foreground hover:bg-[var(--surface-hover)]" onClick={props.onEnlarge ?? (() => setOpen(true))}><Maximize2 className="h-3.5 w-3.5" /></button>
     </div>
     <PreviewFrame {...props} />
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -168,7 +162,7 @@ export function MailHtmlPreview(props: PreviewProps) {
         <Dialog.Content aria-describedby={undefined} onPointerDownOutside={event => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex h-[85vh] w-[min(960px,94vw)] -translate-x-1/2 -translate-y-1/2 flex-col p-4">
           <div className="mb-3 flex items-center justify-between">
             <Dialog.Title className="text-sm font-medium">{t('chat.ghostCall.mailPreview')}</Dialog.Title>
-            <Dialog.Close aria-label={t('chat.lightbox.close')} className="rounded p-1 text-muted-foreground hover:bg-[var(--surface-hover)]"><X className="h-4 w-4" /></Dialog.Close>
+            <Dialog.Close aria-label={t('chat.lightbox.close')} className="rounded-lg p-1 text-muted-foreground hover:bg-[var(--surface-hover)]"><X className="h-4 w-4" /></Dialog.Close>
           </div>
           <div className="min-h-0 flex-1"><PreviewFrame {...props} enlarged /></div>
         </Dialog.Content>

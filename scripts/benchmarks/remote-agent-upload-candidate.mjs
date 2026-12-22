@@ -1,4 +1,3 @@
-// Experiment only: reconstruct the measured candidate without changing production source.
 import assert from "node:assert/strict";
 
 const SERIAL_LOOP = `    for (let index = 0; index < chunks; index += 1) {

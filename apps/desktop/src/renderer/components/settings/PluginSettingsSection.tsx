@@ -11,7 +11,6 @@ import { toast } from '@/lib/toast';
 
 interface SettingsState { value: Record<string, unknown>; customizedKeys: string[] }
 
-/** Mount only when this plugin's native settings page is selected. */
 export function PluginSettingsFields({ instanceId, title, fields }: {
   instanceId: string; title: string; fields: readonly GhostHostUiSetting[];
 }) {
@@ -76,7 +75,6 @@ export function PluginSettingsFields({ instanceId, title, fields }: {
             options={field.options.map((option, index) => ({ label: option.label, value: String(index) }))}
             disabled={busy} onValueChange={index => setDraft(value => ({ ...value, [field.id]: field.options![Number(index)].value }))} />
           : field.type === 'boolean'
-            // Draft field applied by Save: Checkbox, not Switch (DESIGN.md §4 Desktop settings controls).
             ? <Checkbox data-settings-search-action="Edit a plugin switch indexed from the approved manifest" data-setting-id={`${root}-${field.id}`} checked={draft[field.id] === true} disabled={busy} aria-label={field.title}
               onChange={event => { const checked = event.currentTarget.checked; setDraft(value => ({ ...value, [field.id]: checked })); }} />
             : <Input data-settings-search-action="Edit a plugin value indexed from the approved manifest" data-setting-id={`${root}-${field.id}`} ariaLabel={field.title} type={field.type === 'number' ? 'number' : 'text'}

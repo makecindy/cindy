@@ -1,13 +1,8 @@
-/**
- * Pi grep 的本机后端：用 Cindy 自带的 ripgrep 在本机项目里搜索，输出格式与 Pi 自带 grep 一致
- * (`路径:行号: 内容`，上下文行用 `-`)，命中上限、长行截断、总量截断的提示也一致。
- */
 import { spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
 
-/** 与 Pi 自带 grep 相同的默认值。 */
 const DEFAULT_LIMIT = 100;
 const MAX_LINE_CHARS = 500;
 const MAX_OUTPUT_BYTES = 50 * 1024;
@@ -50,10 +45,6 @@ interface RgEvent {
   };
 }
 
-/**
- * `skipFile`：不输出其中内容的文件(供应商分享的受邀者任务里的凭证类文件：搜索结果会经过分享者的
- * 电脑，要看内容须单独读取并经本机确认)。
- */
 export async function piGrep(
   rgPath: string,
   root: string,
@@ -106,7 +97,6 @@ export async function piGrep(
         }
         if (skip) return;
       }
-      // rg 的路径在 Windows 上是 `.` 开头的反斜杠形式(`.\src\a.ts`)，统一剥掉前缀并转正斜杠。
       const display = rootIsDirectory ? file.replace(/^\.[\\/]/, '').split(/[\\/]/).join('/') : path.basename(root);
       if (lastPath !== undefined && (display !== lastPath || lineNumber > lastLine + 1) && context > 0) {
         outputLines.push('--');
@@ -149,7 +139,6 @@ export async function piGrep(
     ? `matches in ${skippedFiles} credential file(s) left out; reading such a file directly asks the user for confirmation`
     : null;
   if (matches === 0) return { text: skippedNotice ? `No matches found\n\n[${skippedNotice}]` : 'No matches found' };
-  // 上下文模式下最后一条可能是命中后的上下文，按出现顺序保留。
   let output = outputLines.join('\n');
   let truncated = false;
   if (Buffer.byteLength(output) > MAX_OUTPUT_BYTES) {

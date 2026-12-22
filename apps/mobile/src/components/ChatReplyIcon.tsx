@@ -1,6 +1,5 @@
 import { createLucideIcon } from "lucide-react-native";
 
-/** Same wide bubble and lower tail as Desktop's chat/ChatReplyIcon. */
 export const ChatReplyIcon = createLucideIcon("ChatReply", [
   [
     "path",

@@ -49,7 +49,6 @@ describe('dev device-link traffic meter', () => {
     const list = snapshot.channels['local-db:sessions:list'];
     expect(list.invokes).toBe(2);
     expect(list.requestBytes).toBe(2 * JSON.stringify({ channel: 'local-db:sessions:list', args: [200] }).length);
-    // UTF-8 length: "任务" is 6 bytes, not 2 UTF-16 units.
     expect(list.resultBytes).toBe(2 * (JSON.stringify({ ok: true, result: [{ title: '' }] }).length + 6));
     expect(snapshot.channels.boom).toMatchObject({ invokes: 1, resultBytes: 0 });
     expect(snapshot.channels['local-db:sessions:patched']).toMatchObject({ pushes: 1 });

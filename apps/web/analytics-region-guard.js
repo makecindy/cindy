@@ -1,20 +1,3 @@
-/**
- * Host web: usage statistics stay in the signed-in account's region (release table, 甲-1).
- *
- * The renderer this page runs is a prebuilt Desktop renderer, so its TapDB project and collector
- * were fixed when that renderer was built. The Host serves one account, whose region may differ;
- * the page must not add a cross-region upload. The renderer is reused unchanged, so the guard sits
- * on the egress itself: a request to a TapDB collector leaves only when that collector is the
- * signed-in account's own (`eventUrlByRegion[realm]`). An unknown realm (not signed in, or a value
- * outside the table) blocks every TapDB collector. Other requests are untouched.
- *
- * Covered: the vendored SDK's three transports (XMLHttpRequest, navigator.sendBeacon, an image
- * pixel through the `src` property) and fetch. Other ways to load a URL (`setAttribute('src')`,
- * iframes, scripts) are not covered; an SDK update that adopts one must extend this guard, and the
- * web-shim test drives the real SDK so a new transport shows up there. A blocked XHR send is a
- * silent no-op: firing an error would only make the SDK retry against the same collector.
- */
-
 function originOf(url, base) {
   try { return new URL(String(url), base).origin; } catch { return null; }
 }

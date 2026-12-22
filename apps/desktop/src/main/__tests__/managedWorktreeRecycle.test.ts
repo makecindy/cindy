@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import type { WorktreeMeta } from '../worktree/types';
+import { formatDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 
 const state = vi.hoisted(() => ({ root: '', userData: '', refs: [] as LocalWorktreeReference[], runtimes: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
@@ -12,7 +13,25 @@ const snapshot = vi.hoisted(() => vi.fn());
 const baselineMatches = vi.hoisted(() => vi.fn());
 const query = vi.hoisted(() => vi.fn());
 const git = vi.hoisted(() => vi.fn());
+const physicalRm = vi.hoisted(() => vi.fn());
+const logWarn = vi.hoisted(() => vi.fn());
 
+vi.mock('../logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: logWarn, error: vi.fn() }),
+}));
+
+vi.mock('original-fs', async () => {
+  const actual = await vi.importActual<typeof import('node:fs') & { default?: typeof import('node:fs') }>('node:fs');
+  const base = actual.default ?? actual;
+  const promises = {
+    ...base.promises,
+    rm: (...args: Parameters<typeof actual.promises.rm>) => {
+      physicalRm(...args);
+      return fs.rm(...args);
+    },
+  };
+  return { ...base, promises, default: { ...base, promises } };
+});
 vi.mock('electron', () => ({ app: { getPath: (name: string) => name === 'appData' ? path.join(state.root, 'app-data') : (state.userData || state.root) } }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.userData || state.root, getAppDataDir: () => path.join(state.root, 'app-data') }));
 vi.mock('../worktree/worktreeStore', () => ({
@@ -26,16 +45,37 @@ vi.mock('../worktree/runtimeLeases', async (original) => ({
   ...await original<typeof import('../worktree/runtimeLeases')>(),
   readWorktreeRuntimePaths: vi.fn(async () => state.runtimes),
 }));
+const unmergedDiscardCapture = vi.hoisted(() => vi.fn());
+const unmergedDiscardMatches = vi.hoisted(() => vi.fn());
+const unmergedHeadIndexMatches = vi.hoisted(() => vi.fn());
+const releaseSnapshot = vi.hoisted(() => vi.fn(async () => true));
+const discardablePaths = vi.hoisted(() => vi.fn(async (): Promise<string[] | null> => null));
+const savedTreePaths = vi.hoisted(() => vi.fn(async (): Promise<Set<string>> => new Set()));
 vi.mock('../worktree/contentSnapshot', () => ({
+  SNAPSHOT_REF_PREFIX: 'refs/cindy/worktree-recovery/',
+  WorktreeUnmergedIndexError: class WorktreeUnmergedIndexError extends Error {
+    readonly code = 'WORKTREE_UNMERGED_INDEX';
+    constructor() { super('worktree index contains unmerged conflict entries'); this.name = 'WorktreeUnmergedIndexError'; }
+  },
+  listSnapshotRefs: vi.fn(async () => new Map()),
   captureWorktreeContent: snapshot, worktreeContentMatches: baselineMatches,
-  worktreeStagedContentMatches: vi.fn(async () => true), releaseSnapshotRef: vi.fn(async () => true),
-  // Path lists are covered with real Git; here a resumed removal checks timestamps only.
-  discardableWorktreePaths: vi.fn(async () => null), snapshotTreePaths: vi.fn(async () => new Set()),
+  captureUnmergedDiscardBaseline: unmergedDiscardCapture,
+  unmergedDiscardBaselineMatches: unmergedDiscardMatches,
+  unmergedDiscardHeadAndIndexMatches: unmergedHeadIndexMatches,
+  worktreeStagedContentMatches: vi.fn(async () => true), releaseSnapshotRef: releaseSnapshot,
+  discardableWorktreePaths: discardablePaths, snapshotTreePaths: savedTreePaths,
 }));
 vi.mock('../worktree/gitExec', () => ({ gitExec: git }));
 
 import { checkpointWorktreeForReuse, recycleManagedWorktree, requestWorktreeRecycle } from '../worktree/managedRecycle';
-import { pruneUnreferencedRecoveryArchives, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
+import {
+  listPresentRecoveryArchives,
+  pruneUnreferencedRecoveryArchives,
+  readRecycleRecord,
+  removeObsoleteRecoveryArchive,
+  writeRecycleRecord,
+} from '../worktree/recycleJournal';
+import { releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import * as resourceLock from '../worktree/resourceLock';
 import { readWorktreeRuntimePaths } from '../worktree/runtimeLeases';
 import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
@@ -60,8 +100,16 @@ describe('shared worktree recycling', () => {
     state.refs = [{ id: meta.sessionId, status: 'archived', source: 'desktop', workingDir: meta.path, worktreePath: meta.path, currentDatabase: true }];
     removable = true;
     query.mockReset().mockImplementation(async () => state.refs);
+    physicalRm.mockReset();
+    logWarn.mockReset();
     snapshot.mockReset().mockResolvedValue({ head: 'actual-head', tree: 'file-tree', indexTree: 'index-tree', commit: 'saved-commit', ref: 'saved-ref', untracked: true });
     baselineMatches.mockReset().mockResolvedValue(true);
+    unmergedDiscardCapture.mockReset().mockResolvedValue({ head: 'actual-head', headRef: 'refs/heads/cindy/one', indexHash: 'idx-hash', tree: 'unmerged-tree' });
+    unmergedDiscardMatches.mockReset().mockResolvedValue(true);
+    unmergedHeadIndexMatches.mockReset().mockResolvedValue(true);
+    releaseSnapshot.mockReset().mockResolvedValue(true);
+    discardablePaths.mockReset().mockResolvedValue(null);
+    savedTreePaths.mockReset().mockResolvedValue(new Set());
     git.mockReset().mockImplementation(async (args: string[]) => {
       if (args.includes('--show-toplevel')) return { stdout: meta.path };
       if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
@@ -98,9 +146,6 @@ describe('shared worktree recycling', () => {
   });
 
   it('limits simultaneous recycling of distinct resources to one', async () => {
-    // #9872 / unit: exercise the real recycle entry and its global queue, holding
-    // work at the first resource-lock boundary. Journal/lock I/O is covered by
-    // the other cases; repeating it here couples the queue assertion to disk load.
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     let markEntered!: () => void;
@@ -119,13 +164,9 @@ describe('shared worktree recycling', () => {
       ...meta, sessionId: `batch-${index}`, path: path.join(path.dirname(meta.path), `batch-${index}`),
     }));
     const jobs = candidates.map(candidate => recycleManagedWorktree(candidate, { canRemove: async () => false }));
-    // Observe every job immediately and drain them before fixture cleanup,
-    // including when an assertion or filesystem operation fails.
     const settled = Promise.allSettled(jobs);
     try {
       await Promise.race([entered, settled]);
-      // Let other scheduled jobs try to enter while the first is still held.
-      // Observing only the first arrival can miss a queue that admits two jobs.
       await setImmediate();
       expect(active).toBe(1);
       expect(checked).toBe(1);
@@ -140,7 +181,7 @@ describe('shared worktree recycling', () => {
 
   it('saves new files in the Git snapshot, writes no archive, and drops registration after deletion', async () => {
     expect(await recycle()).toBe(true);
-    expect(snapshot).toHaveBeenCalledWith(meta.path, expect.any(String), { includeUntracked: true });
+    expect(snapshot).toHaveBeenCalledWith(meta.path, expect.any(String), { includeUntracked: true, captureConflictState: true });
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(state.registry.has(meta.sessionId)).toBe(false);
     const record = await readRecycleRecord(meta.path);
@@ -156,6 +197,72 @@ describe('shared worktree recycling', () => {
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
     expect(state.registry.has(meta.sessionId)).toBe(false);
     expect(git).toHaveBeenCalledWith(['worktree', 'prune'], meta.baseRepo);
+  });
+  const emptyWorktreeContents = async (): Promise<void> => {
+    await requestWorktreeRecycle(meta.sessionId);
+    for (const entry of await fs.readdir(meta.path)) await fs.rm(path.join(meta.path, entry), { recursive: true });
+    await fs.mkdir(path.join(meta.path, 'src', 'nested'), { recursive: true });
+    await fs.mkdir(path.join(meta.path, 'docs'));
+  };
+  it('ends the recycle alert for a worktree emptied down to bare folders without deleting or unregistering it', async () => {
+    await emptyWorktreeContents();
+    expect(await recycle()).toBe(false);
+    expect(await fs.readdir(path.join(meta.path, 'src', 'nested'))).toEqual([]);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(physicalRm).not.toHaveBeenCalled();
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      phase: 'pending', reason: 'git-metadata-missing', retryPolicy: { state: 'kept' },
+    });
+    expect(state.registry.has(meta.sessionId)).toBe(true);
+  });
+  it('leaves an emptied worktree waiting if the owner no longer allows recycling after inspection', async () => {
+    await emptyWorktreeContents();
+    const canRemove = vi.fn(async () => false).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    const onRemoved = vi.fn();
+    expect(await recycleManagedWorktree(meta, { canRemove, onRemoved })).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      reason: 'referenced-before-removal', retryPolicy: { state: 'waiting' },
+    });
+    expect(await fs.readdir(path.join(meta.path, 'src', 'nested'))).toEqual([]);
+    expect(state.registry.has(meta.sessionId)).toBe(true);
+    expect(onRemoved).not.toHaveBeenCalled();
+  });
+  it('pauses for missing Git data if a draft appears while rechecking the owner of an emptied worktree', async () => {
+    await emptyWorktreeContents();
+    const record = (await readRecycleRecord(meta.path))!;
+    await writeRecycleRecord({ ...record, attempts: 2,
+      retryPolicy: { state: 'retrying', failures: 2, failedWorkMs: 0 },
+    });
+    const draft = path.join(meta.path, 'src', 'nested', 'notes.txt');
+    const canRemove = vi.fn(async () => {
+      await fs.writeFile(draft, 'new draft');
+      return true;
+    }).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    expect(await recycleManagedWorktree(meta, { canRemove })).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      phase: 'pending', reason: 'git-metadata-missing', retryPolicy: { state: 'paused' },
+    });
+    expect(await fs.readFile(draft, 'utf8')).toBe('new draft');
+    expect(physicalRm).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['a file', (folder: string) => fs.writeFile(path.join(folder, 'notes.txt'), 'still here')],
+    ['a link to a folder', async (folder: string) => {
+      const outside = path.join(state.root, 'outside');
+      await fs.mkdir(outside);
+      await fs.symlink(outside, path.join(folder, 'link'), 'junction');
+    }],
+  ])('keeps a worktree without Git data that still holds %s and names the missing Git data', async (_label, add) => {
+    await emptyWorktreeContents();
+    await add(path.join(meta.path, 'src', 'nested'));
+    const before = await fs.readdir(path.join(meta.path, 'src', 'nested'));
+    for (let attempt = 0; attempt < 3; attempt++) expect(await recycle()).toBe(false);
+    const record = await readRecycleRecord(meta.path);
+    expect(record?.retryPolicy?.state).toBe('paused');
+    expect(record?.reason).toBe('git-metadata-missing');
+    expect(await fs.readdir(path.join(meta.path, 'src', 'nested'))).toEqual(before);
+    expect((await fs.stat(path.join(meta.path, 'docs'))).isDirectory()).toBe(true);
+    expect(state.registry.has(meta.sessionId)).toBe(true);
   });
   it('deletes only old recovery archives that no record references, and none when a record is unreadable', async () => {
     await requestWorktreeRecycle(meta.sessionId);
@@ -177,6 +284,83 @@ describe('shared worktree recycling', () => {
     expect(await pruneUnreferencedRecoveryArchives()).toBe(1);
     expect((await fs.readdir(journal)).filter((entry) => entry.endsWith('.enc')).sort())
       .toEqual([name('referenced'), name('young')].sort());
+    expect([...(await listPresentRecoveryArchives())].sort())
+      .toEqual([name('referenced'), name('young')].sort());
+    expect(await removeObsoleteRecoveryArchive('../outside.tar.gz.enc')).toBe(false);
+    expect(await removeObsoleteRecoveryArchive(name('referenced'))).toBe(true);
+    expect(await removeObsoleteRecoveryArchive(name('referenced'))).toBe(false);
+  });
+
+  it('reconciles real on-disk journal and history files under resource locks without deleting shared or multi-DB non-deleted archives', async () => {
+    await requestWorktreeRecycle(meta.sessionId);
+    const baseRecord = (await readRecycleRecord(meta.path))!;
+    const journal = path.join(state.root, 'worktree-recycle');
+    const sharedEnc = `${baseRecord.id}-a111.tar.gz.enc`;
+    const soloDeletedEnc = `${baseRecord.id}-b222.tar.gz.enc`;
+    await fs.writeFile(path.join(journal, sharedEnc), 'shared encrypted bytes');
+    await fs.writeFile(path.join(journal, soloDeletedEnc), 'deleted encrypted bytes');
+
+    const secondPath = path.join(meta.baseRepo, '.cindy-worktrees', 'two');
+    await fs.mkdir(secondPath, { recursive: true });
+    await requestWorktreeRecycle(meta.sessionId, [secondPath]);
+    const secondMeta = { ...meta, sessionId: 'second-owner', name: 'two', path: secondPath };
+    const secondRecord = {
+      ...baseRecord,
+      id: (await import('../worktree/resourceLock')).worktreeResourceId(await physicalWorktreeKey(secondPath)),
+      generation: 'second-owner:2026-09-08T00:00:00Z',
+      meta: secondMeta,
+    };
+
+    await writeRecycleRecord({
+      ...baseRecord,
+      phase: 'removed',
+      snapshot: { head: 'a'.repeat(40), tree: 'b'.repeat(40), indexTree: 'c'.repeat(40), commit: 'd'.repeat(40), ref: 'refs/cindy/worktree-recovery/one', indexHash: 'e'.repeat(64) },
+      archive: { file: sharedEnc, encryptedKey: '', iv: '', tag: '', files: {} },
+    });
+    await writeRecycleRecord({
+      ...baseRecord,
+      phase: 'restored',
+      archive: { file: sharedEnc, encryptedKey: '', iv: '', tag: '', files: {} },
+    });
+    await writeRecycleRecord({
+      ...secondRecord,
+      phase: 'removed',
+      snapshot: { head: 'a'.repeat(40), tree: 'b'.repeat(40), indexTree: 'c'.repeat(40), commit: 'f'.repeat(40), ref: 'refs/cindy/worktree-recovery/two', indexHash: 'e'.repeat(64) },
+      archive: { file: sharedEnc, encryptedKey: '', iv: '', tag: '', files: {} },
+    });
+
+    const thirdPath = path.join(meta.baseRepo, '.cindy-worktrees', 'three');
+    await fs.mkdir(thirdPath, { recursive: true });
+    const thirdRecord = {
+      ...baseRecord,
+      id: (await import('../worktree/resourceLock')).worktreeResourceId(await physicalWorktreeKey(thirdPath)),
+      generation: 'third-owner:2026-09-08T00:00:00Z',
+      meta: { ...meta, sessionId: 'third-owner', name: 'three', path: thirdPath },
+      phase: 'removed' as const,
+      snapshot: { head: 'a'.repeat(40), tree: 'b'.repeat(40), indexTree: 'c'.repeat(40), commit: '1'.repeat(40), ref: 'refs/cindy/worktree-recovery/three', indexHash: 'e'.repeat(64) },
+      archive: { file: soloDeletedEnc, encryptedKey: '', iv: '', tag: '', files: {} },
+    };
+    await writeRecycleRecord(thirdRecord);
+
+    expect(
+      await releaseObsoleteRecoverySnapshots(async () => [
+        { id: meta.sessionId, status: 'deleted', source: 'desktop', currentDatabase: true, workingDir: null, worktreePath: null },
+        { id: 'second-owner', status: 'archived', source: 'desktop', currentDatabase: true, workingDir: null, worktreePath: null },
+        { id: 'third-owner', status: 'deleted', source: 'desktop', currentDatabase: true, workingDir: null, worktreePath: null },
+        { id: 'third-owner', status: 'archived', source: 'desktop', currentDatabase: false, workingDir: null, worktreePath: null },
+      ]),
+    ).toBe(0);
+    expect([...(await listPresentRecoveryArchives())].sort()).toEqual([sharedEnc, soloDeletedEnc].sort());
+
+    expect(
+      await releaseObsoleteRecoverySnapshots(async () => [
+        { id: meta.sessionId, status: 'deleted', source: 'desktop', currentDatabase: true, workingDir: null, worktreePath: null },
+        { id: 'second-owner', status: 'archived', source: 'desktop', currentDatabase: true, workingDir: null, worktreePath: null },
+        { id: 'third-owner', status: 'deleted', source: 'desktop', currentDatabase: true, workingDir: null, worktreePath: null },
+        { id: 'third-owner', status: 'deleted', source: 'desktop', currentDatabase: false, workingDir: null, worktreePath: null },
+      ]),
+    ).toBe(1);
+    expect([...(await listPresentRecoveryArchives())]).toEqual([sharedEnc]);
   });
   it('keeps a request waiting when the owner task is no longer archived, even if the directory is gone', async () => {
     removable = false;
@@ -216,7 +400,6 @@ describe('shared worktree recycling', () => {
     const release = lease ? () => releaseWorktreeRuntimeLease(lease) : null;
     expect(release).not.toBeNull();
     try {
-      // The recycler has a different userData and no active database reference.
       state.userData = ownerProfile;
       expect(await recycle()).toBe(false);
       expect(snapshot).not.toHaveBeenCalled();
@@ -234,7 +417,6 @@ describe('shared worktree recycling', () => {
   it('protects borrowed source when the owner still reads only profile-local leases', async () => {
     const borrowerProfile = path.join(state.root, 'profile-a');
     const ownerProfile = path.join(state.root, 'legacy-profile');
-    // Match the pre-change reader: the owner never scans the shared registry.
     vi.mocked(readWorktreeRuntimePaths).mockImplementation(async () => {
       const directory = path.join(state.userData, 'worktree-runtime-leases');
       const names = await fs.readdir(directory).catch(() => [] as string[]);
@@ -313,7 +495,17 @@ describe('shared worktree recycling', () => {
     expect(await recycle()).toBe(false);
     expect((await readRecycleRecord(meta.path))?.reason).toBe('directory-replaced');
   });
-  it('partial EBUSY deletion retries unchanged surviving bytes', async () => {
+  it('pauses and preserves a directory when the old inode was rounded', async () => {
+    await requestWorktreeRecycle(meta.sessionId);
+    const record = (await readRecycleRecord(meta.path))!;
+    await writeRecycleRecord({ ...record, directoryIdentity: '1:19140298416496220:1700000000000' });
+    expect(await recycle()).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      reason: 'legacy-identity-unprovable', retryPolicy: { state: 'paused' },
+    });
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
+  });
+  it.each(['saved file', 'empty folders'])('resumes a partial EBUSY deletion with %s remaining', async (residue) => {
     const actual = await vi.importActual<typeof import('../worktree/runtimeLeases')>('../worktree/runtimeLeases');
     vi.mocked(readWorktreeRuntimePaths).mockImplementation(actual.readWorktreeRuntimePaths);
     const borrowerProfile = path.join(state.root, 'borrower-profile');
@@ -321,6 +513,9 @@ describe('shared worktree recycling', () => {
       await fs.mkdir(path.join(profile, '.dev-instances'), { recursive: true });
     }
     const rm = fs.rm;
+    const draft = path.join(meta.path, 'draft.txt');
+    const nestedFolder = path.join(meta.path, 'src', 'nested');
+    await fs.mkdir(nestedFolder, { recursive: true });
     const fail = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
       if (String(target) === meta.path) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
       return rm(target, options);
@@ -329,7 +524,11 @@ describe('shared worktree recycling', () => {
       if (args.includes('--show-toplevel')) return { stdout: meta.path };
       if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
       if (args.includes('--git-dir')) return { stdout: path.join(meta.baseRepo, '.git', 'worktrees', 'one') };
-      if (args.includes('remove')) { await rm(path.join(meta.path, '.git'), { force: true }); throw new Error('EBUSY'); }
+      if (args.includes('remove')) {
+        await rm(path.join(meta.path, '.git'), { force: true });
+        if (residue === 'empty folders') await rm(draft, { force: true });
+        throw new Error('EBUSY');
+      }
       return { stdout: '' };
     });
     expect(await recycle()).toBe(false);
@@ -337,11 +536,14 @@ describe('shared worktree recycling', () => {
     expect(state.registry.has(meta.sessionId)).toBe(true);
     await expect(fs.stat(path.join(meta.path, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
     state.userData = borrowerProfile;
-    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
+    if (residue === 'saved file') expect(await fs.readFile(draft, 'utf8')).toBe('uncommitted contents');
+    else expect(await fs.readdir(meta.path)).toEqual(['src']);
     state.userData = '';
     fail.mockRestore();
     expect(await recycle()).toBe(true);
     expect(snapshot).toHaveBeenCalledTimes(1);
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+    expect(state.registry.has(meta.sessionId)).toBe(false);
   });
   it('does not report success when Git returns success but the directory remains', async () => {
     const originalGit = git.getMockImplementation()!;
@@ -362,7 +564,6 @@ describe('shared worktree recycling', () => {
       return true;
     }).mockResolvedValueOnce(false);
     expect(await recycle()).toBe(false);
-    // Nothing was deleted, so the next attempt verifies (and if needed re-snapshots) the full tree.
     expect((await readRecycleRecord(meta.path))?.phase).toBe('snapshotted');
     expect((await readRecycleRecord(meta.path))?.reason).toBe('git-baseline-changed-before-removal');
     expect(git.mock.calls.some(([args]) => args.includes('remove'))).toBe(false);
@@ -385,19 +586,49 @@ describe('shared worktree recycling', () => {
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
   });
-  it('preserves indexed submodules before creating incomplete recovery evidence', async () => {
+  it('pauses immediately as submodule-unsupported when an indexed submodule directory is non-empty', async () => {
     const originalGit = git.getMockImplementation()!;
     git.mockImplementation(async (args: string[]) => args.includes('--stage')
       ? { stdout: `160000 ${'a'.repeat(40)} 0\tchild\0` } : originalGit(args));
+    await fs.mkdir(path.join(meta.path, 'child'), { recursive: true });
+    await fs.writeFile(path.join(meta.path, 'child', '.git'), 'gitdir: ../modules/child\n');
+    expect(await recycle()).toBe(false);
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
     expect(state.registry.has(meta.sessionId)).toBe(true);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.retryPolicy?.state).toBe('paused');
+    expect(paused.attempts).toBe(1);
+  });
+  it('recycles worktrees whose indexed submodule placeholder directory is uninitialized and empty', async () => {
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => args.includes('--stage')
+      ? { stdout: `160000 ${'a'.repeat(40)} 0\tchild\0` } : originalGit(args));
+    await fs.mkdir(path.join(meta.path, 'child'), { recursive: true });
+    expect(await recycle()).toBe(true);
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+  });
+  it('pauses as submodule-unsupported when an indexed submodule path is a regular file or symlink', async () => {
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => args.includes('--stage')
+      ? { stdout: `160000 ${'a'.repeat(40)} 0\tchild\0` } : originalGit(args));
+    await fs.writeFile(path.join(meta.path, 'child'), 'not a directory');
+    expect(await recycle()).toBe(false);
+    expect(snapshot).not.toHaveBeenCalled();
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.retryPolicy?.state).toBe('paused');
   });
   it('preserves submodule metadata even after its gitlink was removed from the index', async () => {
     await fs.mkdir(path.join(meta.baseRepo, '.git', 'worktrees', 'one', 'modules', 'child'), { recursive: true });
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
     expect(state.registry.has(meta.sessionId)).toBe(true);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.retryPolicy?.state).toBe('paused');
   });
   it('rejects a Git link pointing at another repository', async () => {
     const originalGit = git.getMockImplementation()!;
@@ -405,5 +636,290 @@ describe('shared worktree recycling', () => {
       ? { stdout: path.join(state.root, 'different-repo', '.git') } : originalGit(args, cwd));
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
+  });
+
+  it('tolerates cross-reboot stat.dev drift on the same volume when inode and birthtime match', async () => {
+    await requestWorktreeRecycle(meta.sessionId);
+    const stat = await fs.lstat(meta.path, { bigint: true });
+    const record = (await readRecycleRecord(meta.path))!;
+    await writeRecycleRecord({ ...record, directoryIdentity: formatDirectoryIdentity({ ...stat, dev: stat.dev + 77n }) });
+    expect(await recycle()).toBe(true);
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+  });
+
+  it('pauses immediately as unmerged-conflict without retrying or modifying conflicted files', async () => {
+    const { WorktreeUnmergedIndexError } = await import('../worktree/contentSnapshot');
+    snapshot.mockRejectedValue(new WorktreeUnmergedIndexError());
+    expect(await recycle()).toBe(false);
+    expect(await recycle()).toBe(false);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.reason).toBe('unmerged-conflict');
+    expect(record.retryPolicy?.state).toBe('paused');
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
+  });
+
+  it('allows explicit discard on an unmerged worktree when unchanged, and aborts safely if edited', async () => {
+    const { WorktreeUnmergedIndexError } = await import('../worktree/contentSnapshot');
+    snapshot.mockRejectedValue(new WorktreeUnmergedIndexError());
+    await requestWorktreeRecycle(meta.sessionId);
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], true);
+    const frozen = (await readRecycleRecord(meta.path))!;
+    expect(frozen.discardRecovery).toBe(true);
+    expect(frozen.discardUnmerged).toMatchObject({ head: 'actual-head', tree: 'unmerged-tree' });
+
+    unmergedDiscardMatches.mockResolvedValueOnce(false);
+    expect(await recycle()).toBe(false);
+    const edited = (await readRecycleRecord(meta.path))!;
+    expect(edited.discardRecovery).toBeUndefined();
+    expect(edited.discardUnmerged).toBeUndefined();
+    expect(edited.reason).toBe('unmerged-conflict');
+    expect(edited.retryPolicy?.state).toBe('paused');
+
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], true);
+    const resumed = (await readRecycleRecord(meta.path))!;
+    expect(resumed.retryPolicy?.state).toBe('retrying');
+    expect(resumed.reason).toBeUndefined();
+    unmergedDiscardMatches.mockResolvedValue(true);
+    expect(await recycle()).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    const done = (await readRecycleRecord(meta.path))!;
+    expect(done.phase).toBe('removed');
+    expect(done.discardUnmerged).toBeUndefined();
+    expect(done.snapshot).toBeUndefined();
+  });
+
+  it('CAS-deletes a zero-commit managed branch and pins HEAD after releasing the synthetic commit', async () => {
+    const headSha = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
+    const commitSha = 'c'.repeat(40);
+    const recoveryRef = 'refs/cindy/worktree-recovery/test/clean';
+    snapshot.mockResolvedValue({
+      head: headSha, headRef: 'refs/heads/cindy/one', tree: treeSha, indexTree: treeSha,
+      commit: commitSha, ref: recoveryRef, indexHash: 'd'.repeat(64), untracked: true,
+    });
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes(`${headSha}^{tree}`)) return { stdout: `${treeSha}\n` };
+      if (args[0] === 'for-each-ref' && args.includes('--contains')) {
+        return { stdout: 'refs/heads/cindy/one\nrefs/heads/main\n' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: `worktree ${meta.baseRepo}\nbranch refs/heads/main\n` };
+      return originalGit(args);
+    });
+
+    expect(await recycle()).toBe(true);
+    expect(git).toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(git).toHaveBeenCalledWith(['update-ref', `${recoveryRef}-head`, headSha, '0'.repeat(40)], meta.baseRepo);
+    expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.snapshot).toMatchObject({ head: headSha, commit: headSha, ref: `${recoveryRef}-head` });
+    expect(record.discardedSnapshot).toEqual({ ref: recoveryRef, commit: commitSha });
+  });
+
+  it('preserves a clean managed branch that still has unique commits not contained in any other ref', async () => {
+    const headSha = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
+    const commitSha = 'c'.repeat(40);
+    const recoveryRef = 'refs/cindy/worktree-recovery/test/unique';
+    snapshot.mockResolvedValue({
+      head: headSha, headRef: 'refs/heads/cindy/one', tree: treeSha, indexTree: treeSha,
+      commit: commitSha, ref: recoveryRef, indexHash: 'd'.repeat(64), untracked: true,
+    });
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes(`${headSha}^{tree}`)) return { stdout: `${treeSha}\n` };
+      if (args[0] === 'for-each-ref' && args.includes('--contains')) {
+        return { stdout: 'refs/heads/cindy/one\n' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: `worktree ${meta.baseRepo}\nbranch refs/heads/main\n` };
+      return originalGit(args);
+    });
+
+    expect(await recycle()).toBe(true);
+    expect(git).not.toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
+  });
+
+  it('removes fallback residual directories including .asar archives via physical original-fs', async () => {
+    const asarDir = path.join(meta.path, 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'Resources');
+    await fs.mkdir(asarDir, { recursive: true });
+    await fs.writeFile(path.join(asarDir, 'default_app.asar'), 'physical-asar-bytes');
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args.includes('remove')) {
+        await fs.rm(path.join(meta.path, '.git'), { force: true });
+        throw new Error('git worktree remove failed');
+      }
+      return originalGit(args);
+    });
+    expect(await recycle()).toBe(true);
+    expect(physicalRm).toHaveBeenCalledWith(meta.path, { recursive: true, force: true });
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+    expect(state.registry.has(meta.sessionId)).toBe(false);
+  });
+
+  it('bounds fallback physical rm retries on EBUSY without nested maxRetries and defers promptly', async () => {
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args.includes('remove')) {
+        await fs.rm(path.join(meta.path, '.git'), { force: true });
+        throw new Error('git worktree remove failed');
+      }
+      return originalGit(args);
+    });
+    const busyErr = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    physicalRm.mockImplementation(() => {
+      throw busyErr;
+    });
+    try {
+      expect(await recycle()).toBe(false);
+      expect(physicalRm).toHaveBeenCalledTimes(3);
+      for (const call of physicalRm.mock.calls) {
+        expect(call[1]).toEqual({ recursive: true, force: true });
+      }
+      const record = await readRecycleRecord(meta.path);
+      expect(record?.phase).toBe('removing');
+      expect(record?.reason).toBe('EBUSY');
+    } finally {
+      physicalRm.mockReset();
+    }
+  });
+
+  it('never treats a snapshot with conflictTree as clean even when tree matches HEAD', async () => {
+    const headSha = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
+    const conflictTreeSha = 'e'.repeat(40);
+    const commitSha = 'c'.repeat(40);
+    const recoveryRef = 'refs/cindy/worktree-recovery/test/conflict-op';
+    snapshot.mockResolvedValue({
+      head: headSha, headRef: 'refs/heads/cindy/one', tree: treeSha, indexTree: treeSha,
+      conflictTree: conflictTreeSha, commit: commitSha, ref: recoveryRef, indexHash: 'd'.repeat(64), untracked: true,
+    });
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes(`${headSha}^{tree}`)) return { stdout: `${treeSha}\n` };
+      if (args[0] === 'for-each-ref' && args.includes('--contains')) return { stdout: 'refs/heads/cindy/one\nrefs/heads/main\n' };
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: `worktree ${meta.baseRepo}\nbranch refs/heads/main\n` };
+      return originalGit(args);
+    });
+
+    expect(await recycle()).toBe(true);
+    expect(git).not.toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(releaseSnapshot).not.toHaveBeenCalled();
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.snapshot).toMatchObject({ commit: commitSha, ref: recoveryRef, conflictTree: conflictTreeSha });
+  });
+
+  it('accepts in-worktree snapshotted directory links during fallback removal but still rejects external links', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const realSkillDir = path.join(meta.path, '.agents', 'skills', 'demo');
+    const claudeSkillsDir = path.join(meta.path, '.claude', 'skills');
+    await fs.mkdir(realSkillDir, { recursive: true });
+    await fs.mkdir(claudeSkillsDir, { recursive: true });
+    await fs.writeFile(path.join(realSkillDir, 'SKILL.md'), '# skill');
+    await fs.symlink(realSkillDir, path.join(claudeSkillsDir, 'demo'), linkType);
+
+    discardablePaths.mockResolvedValueOnce(['unity/Library/']);
+    savedTreePaths.mockResolvedValueOnce(
+      new Set(['draft.txt', '.agents/skills/demo/SKILL.md', '.claude/skills/demo/SKILL.md']),
+    );
+
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args.includes('remove')) {
+        throw new Error('git worktree remove failed');
+      }
+      return originalGit(args);
+    });
+
+    expect(await recycle()).toBe(true);
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+
+    const secondPath = path.join(meta.baseRepo, '.cindy-worktrees', 'two');
+    const outsideDir = path.join(state.root, 'outside-skill');
+    await fs.mkdir(secondPath, { recursive: true });
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'SKILL.md'), '# external');
+    await createLinkedWorktreeMetadata(secondPath);
+    await fs.mkdir(path.join(secondPath, '.claude', 'skills'), { recursive: true });
+    await fs.symlink(outsideDir, path.join(secondPath, '.claude', 'skills', 'ext'), linkType);
+
+    const meta2: WorktreeMeta = { ...meta, sessionId: 's2', name: 'two', path: secondPath, generation: 'g2' };
+    state.registry.set('s2', meta2);
+    git.mockImplementation(async (args: string[]) => {
+      if (args.includes('--show-toplevel')) return { stdout: secondPath };
+      if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
+      if (args.includes('--git-dir')) return { stdout: path.join(meta.baseRepo, '.git', 'worktrees', 'two') };
+      if (args.includes('remove')) throw new Error('git worktree remove failed');
+      return { stdout: '' };
+    });
+    discardablePaths.mockResolvedValueOnce(['unity/Library/']);
+    savedTreePaths.mockResolvedValueOnce(new Set(['.claude/skills/ext/SKILL.md']));
+
+    expect(
+      await recycleManagedWorktree(meta2, { canRemove: async () => true, isSessionRuntimeAlive: () => false }),
+    ).toBe(false);
+    expect((await readRecycleRecord(secondPath))?.reason).toBe('residual-files-changed');
+  });
+
+  it('classifies stale Git lock files as git-locked with structured logs, recovers once cleared, and pauses if persistent', async () => {
+    const gitDir = path.join(meta.baseRepo, '.git', 'worktrees', 'one');
+    const indexLock = path.join(gitDir, 'index.lock');
+    await fs.writeFile(indexLock, '');
+
+    expect(await recycle()).toBe(false);
+    const afterFirst = await readRecycleRecord(meta.path);
+    expect(afterFirst).toMatchObject({
+      phase: 'pending',
+      reason: 'git-locked',
+      retryPolicy: { state: 'retrying', failures: 1 },
+    });
+    expect(logWarn).toHaveBeenCalledWith('worktree recycle attempt failed', expect.objectContaining({
+      resourceId: afterFirst!.id,
+      phase: 'pending',
+      reason: 'git-locked',
+      state: 'retrying',
+      failures: 1,
+      lockName: 'index.lock',
+      errorCode: 'WORKTREE_GIT_LOCKED',
+    }));
+
+    expect(await recycle()).toBe(false);
+    expect(await recycle()).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      phase: 'pending',
+      reason: 'git-locked',
+      retryPolicy: { state: 'paused', failures: 3 },
+    });
+    expect(snapshot).not.toHaveBeenCalled();
+
+    const transientPath = path.join(meta.baseRepo, '.cindy-worktrees', 'transient-lock');
+    await fs.mkdir(transientPath, { recursive: true });
+    await createLinkedWorktreeMetadata(transientPath);
+    const transientGitDir = path.join(meta.baseRepo, '.git', 'worktrees', 'transient-lock');
+    const transientLock = path.join(transientGitDir, 'HEAD.lock');
+    await fs.writeFile(transientLock, '');
+    const transientMeta: WorktreeMeta = { ...meta, sessionId: 's-transient', name: 'transient-lock', path: transientPath, generation: 'g-transient' };
+    state.registry.set('s-transient', transientMeta);
+    state.refs.push({ id: 's-transient', status: 'archived', source: 'desktop', workingDir: transientPath, worktreePath: transientPath, currentDatabase: true });
+    git.mockImplementation(async (args: string[]) => {
+      if (args.includes('--show-toplevel')) return { stdout: transientPath };
+      if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
+      if (args.includes('--git-dir')) return { stdout: transientGitDir };
+      if (args.includes('remove')) await fs.rm(transientPath, { recursive: true });
+      return { stdout: '' };
+    });
+
+    expect(await recycleManagedWorktree(transientMeta, { canRemove: async () => true })).toBe(false);
+    expect(await readRecycleRecord(transientPath)).toMatchObject({
+      reason: 'git-locked',
+      retryPolicy: { state: 'retrying', failures: 1 },
+    });
+    await fs.rm(transientLock);
+    expect(await recycleManagedWorktree(transientMeta, { canRemove: async () => true })).toBe(true);
+    expect((await readRecycleRecord(transientPath))?.phase).toBe('removed');
   });
 });

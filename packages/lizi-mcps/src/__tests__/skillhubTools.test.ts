@@ -50,7 +50,6 @@ describe('SkillHub helper tools', () => {
     expect(execute).not.toHaveBeenCalled();
   });
   it('unwraps the XML-style {item:[...]} folded slug arrays on publish', async () => {
-    // glm 兼容层把数组参数序列化成 <item> 重复标签(images/queued_message_ids 同病)。
     const { registry, execute } = fixture();
     const result = await registry.call('publish_skill', {
       ...publication,

@@ -1,4 +1,3 @@
-/** The quota reveal keeps its anchor and trigger semantics, using the shared small burst. */
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ConfettiBurst } from '../ui/ConfettiBurst';
 

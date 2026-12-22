@@ -69,7 +69,6 @@ mountPage({
             imageSvg: `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080"><text x="80" y="160" font-size="50">${snapshot.name} · v1.0.0</text></svg>` };
       },
       localShareDetail: ctx.case === 'login' ? () => { throw new Error('Package read before login'); } : async () => snapshot,
-      // The check supplies the original host dialog request via the harness event.
       installLocalShare: async () => new Promise(() => {}),
     },
     ...(ctx.case === 'interactive' ? interactiveHost : {}),

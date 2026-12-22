@@ -1,40 +1,24 @@
-/**
- * Claude subscription state for the host.
- *
- * All three inputs are shared with the Desktop:
- *   - CLI login status, read with `readClaudeCliLoginStatusBySpawn` and cached by
- *     the same `claude-native-cli-status` module;
- *   - Cindy's usage permission (`nativeProviderAuthBinding`);
- *   - the combined verdict (`claude-native-auth`).
- *
- * Nothing here reads or copies Claude credentials: the CLI owns them.
- */
-
 import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-login-status';
 import { publishClaudeCliLoginStatus } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
 import { hasClaudeNativeLogin } from '../../../desktop/src/main/maker-host/claude-native-auth.ts';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.ts';
 import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { commitVolatileAppSession, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 
-/**
- * Install the host's owner facts once, so owner-scoped stores resolve to the
- * same profile the CLI and the Desktop use.
- */
 export function configureHostOwner(options) {
+  const mode = options.mode ?? (options.ownerId ? 'cloud' : 'signed-out');
+  if (!(mode === 'local' && options.ownerId === LOCAL_PROFILE_DATA_OWNER_ID ||
+    mode === 'cloud' && options.ownerId && options.ownerId !== LOCAL_PROFILE_DATA_OWNER_ID ||
+    mode === 'signed-out' && options.ownerId === null)) throw new Error('Invalid Host owner for mode');
   configureUserDataDir(options.userDataDir);
-  // Caller has verified the membership before publishing its runtime owner.
-  // The canonical generation invalidates the same caches and request scopes on
-  // both launchers; a constant Host-only generation would retain stale work.
-  commitVolatileAppSession(options.ownerId ? 'cloud' : 'signed-out', options.ownerId, true);
+  commitVolatileAppSession(mode, options.ownerId, true);
   configureOwnerContext({
     read: () => ({
       dataOwnerId: getActiveAppSession().dataOwnerId,
       generation: getActiveAppSession().generation,
       boundaryPending: isAppSessionBoundaryPending(),
     }),
-    // The host has no signed-out temp namespace: an unresolved owner must fail
-    // closed instead of writing into a shared directory.
     fallbackBaseDir: () => {
       throw new Error('cindy-host has no active owner yet; run `cindy-host login`');
     },

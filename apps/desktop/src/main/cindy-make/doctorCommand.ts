@@ -71,8 +71,6 @@ export function createMakeDoctorCommand<T extends MakeDoctorEnvironment>(deps: {
         throwIpcError('INVALID_PARAMS', 'Invalid Make action');
       if (ctx.makeAction && name !== 'cindy-make')
         throwIpcError('INVALID_PARAMS', 'Source preparation requires cindy-make');
-      // Source preparation can be started from Settings without a chat request.
-      // The request is only required for the initial chat workflow that searches upstream.
       if (ctx.forceManagedTools && !deps.allowInstallTest?.())
         throwIpcError(
           'UNSUPPORTED_CAPABILITY',
@@ -96,7 +94,6 @@ export function createMakeDoctorCommand<T extends MakeDoctorEnvironment>(deps: {
       const startedAt = Date.now();
       const owner = captureDataOwnerBroadcastScope();
       const timeoutMs = name === 'cindy-make' ? 20 * 60_000 : 60_000;
-      // Presence (including empty text) distinguishes the chat workflow from Settings preparation.
       const workflow = name === 'cindy-make' && ctx.makeRequest !== undefined && !ctx.makeAction;
       const operationKey: CindyMakeOperationKey = ctx.makeAction
         ? {
@@ -150,7 +147,6 @@ export function createMakeDoctorCommand<T extends MakeDoctorEnvironment>(deps: {
         throw error;
       }
       let controller = managerOperation.controller;
-      // Includes executable discovery/filesystem reads, not just child processes.
       let timeout = managerOperation.attached
         ? undefined
         : setTimeout(() => managerOperation.controller.abort('timeout'), timeoutMs);
@@ -219,8 +215,6 @@ export function createMakeDoctorCommand<T extends MakeDoctorEnvironment>(deps: {
             });
             if (!deps.prepareSource)
               throwIpcError('UNSUPPORTED_CAPABILITY', 'Source preparation is unavailable');
-            // Source-only reports have no environment checks. Preserve stage 1
-            // throughout stage 2 and never expose a terminal success before stage 3.
             const withEnvironment = (report: MakeDoctorReport): MakeDoctorReport => ({
               ...doctorReport,
               ...report,

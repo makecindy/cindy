@@ -1,0 +1,48 @@
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: true
+- waitForAnimationToEnd
+- runFlow:
+    when:
+      visible:
+        id: session.backButton
+    commands:
+      - tapOn:
+          id: session.backButton
+- extendedWaitUntil:
+    visible:
+      id: home.newChatButton
+    timeout: 90000
+- tapOn:
+    id: home.newChatButton
+- extendedWaitUntil:
+    visible:
+      id: newSession.firstMessageInput
+    timeout: 15000
+- tapOn:
+    id: newSession.firstMessageInput
+- extendedWaitUntil:
+    visible:
+      id: newSession.modelIndicator
+    timeout: 20000
+- tapOn:
+    id: newSession.modelIndicator
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible: '.*Fixture Plugin Only.*'
+    timeout: 20000
+- assertVisible: '.*Fixture Mixed.*'
+- takeScreenshot:
+    path: picker
+- tapOn:
+    id: 'newSession\.modelSheet\.pluginEngine\..*#fixture-plugin-only$'
+- tapOn:
+    id: newSession.firstMessageInput
+- eraseText: 30
+- inputText: Fixture plugin only create
+- tapOn:
+    id: newSession.createButton
+- extendedWaitUntil:
+    visible: '.*Mock desktop received: Fixture plugin only create.*'
+    timeout: 25000

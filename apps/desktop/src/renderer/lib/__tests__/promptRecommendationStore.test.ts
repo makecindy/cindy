@@ -87,9 +87,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Regression: A's clock and push arrival order must not decide B's completion.
-// Existing cases inject ordered local edges only. Unit: drive the production bridge
-// subscription with B revision 200, skewed A start, and reordered/duplicate frames.
 describe('remote completion ingress', () => {
   function setup(startedAt: number) {
     h.remote.set('remote', 'host-b');
@@ -146,9 +143,6 @@ describe('remote completion ingress', () => {
     expect(__testing.getSessionSnapshot('remote')?.revision).toBe(200);
   });
 
-  // Unit regression: an existing ready/consumed recommendation used to drop the
-  // next B completion before its running stream arrived. Exercise both ingress
-  // subscriptions; a higher revision alone must still not trigger generation.
   it.each(['ready', 'consumed'])('buffers the next B completion after %s until its delayed running arrives', (previous) => {
     const ingress = setup(50_000);
     ingress.running(true);
@@ -161,12 +155,11 @@ describe('remote completion ingress', () => {
 
     ingress.ended(300);
     expect(__testing.getSessionSnapshot('remote')).toBeUndefined();
-    // A stale UI event for the old visible recommendation cannot consume 300.
     dismissPromptRecommendation('remote', 200);
     vi.advanceTimersByTime(500);
     expect(beginPromptRecommendationPrediction('remote', 300)).toBeNull();
     ingress.running(true);
-    ingress.ended(200); // An old duplicate must not replace the buffered turn.
+    ingress.ended(200);
     ingress.running(false);
     vi.advanceTimersByTime(500);
     const second = beginPromptRecommendationPrediction('remote', 300);
@@ -226,7 +219,6 @@ describe('promptRecommendationStore', () => {
     const early = __testing.getSessionSnapshot('session-a');
     if (early) {
       const seq = beginPromptRecommendationPrediction('session-a', early.revision)!;
-      // Main 的 dispatch boundary 尚未释放，本次没有调用模型。
       resolvePromptRecommendationPrediction('session-a', early.revision, seq, null);
     }
     __testing.noteTurnEnded('session-a', 200 + delay);
@@ -332,7 +324,6 @@ describe('promptRecommendationStore', () => {
     __testing.applyRunningSnapshot(new Map([['session-a', { isRunning: true }]]));
     __testing.applyRunningSnapshot(new Map());
 
-    // 下一轮与上一轮 ended 落在同一毫秒，旧 revision 也必须被拒绝。
     h.startedAtBySession.set('session-a', 100);
     __testing.applyRunningSnapshot(new Map([['session-a', { isRunning: true }]]));
     __testing.noteTurnEnded('session-a', 100);
@@ -352,7 +343,6 @@ describe('promptRecommendationStore', () => {
     __testing.applyRunningSnapshot(running);
     __testing.noteTurnEnded('session-a', 100);
 
-    // 聚合 running 没有熄灭，但 wake turn 已经用新的 startedAt 启动。
     h.startedAtBySession.set('session-a', 150);
     __testing.applyRunningSnapshot(running);
     __testing.applyRunningSnapshot(new Map());

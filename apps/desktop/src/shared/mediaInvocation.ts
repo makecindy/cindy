@@ -5,6 +5,7 @@ import {
   type ModelAccessParseResult,
   type ProviderVideoApi,
 } from '@cindy/model-providers';
+import { providerShareIdOfAgentDeviceId } from './providerShare.js';
 
 export const MODEL_ACCESS_INVOCATION_GUIDE_SCHEMA_VERSION = 1 as const;
 export const MODEL_ACCESS_INVOCATION_GUIDE_PATH = '/api/model-access/invocation-guide' as const;
@@ -25,9 +26,7 @@ export interface MediaHttpRequestGuide {
   method: 'POST';
   path: string;
   headers?: Record<string, string>;
-  /** Defaults to JSON for persisted/older schemaVersion 1 Guides. */
   bodyEncoding?: MediaRequestBodyEncoding;
-  /** Omit when the upstream model is in the URL or the endpoint has no model field. */
   bodyModelPath?: string[];
   multipartFiles?: MediaMultipartFileGuide[];
   timeoutMs: number;
@@ -50,7 +49,6 @@ export interface MediaSyncResponseGuide {
 export interface MediaAsyncPollGuide {
   method: 'GET' | 'POST';
   path: string;
-  /** Original task's authenticated download endpoint when no media URL is returned. */
   contentPath?: string;
   headers?: Record<string, string>;
   bodyTaskIdPath?: string[];
@@ -91,14 +89,13 @@ export interface ResolvedMediaInvocationGuide {
   guide: MediaInvocationGuide;
 }
 
-/** Local execution state, never supplied by the protocol Guide. */
 export type MediaInvocationBinding =
   | { providerId: string; executor: 'gateway' }
   | { providerId: string; executor: 'provider-image'; guideSource?: 'custom' | 'official' }
+  | { providerId: string; executor: 'provider-image'; connectionRevision: string; sourceAgent: 'claude-code' | 'codex' | 'pi'; guideSource: 'official' }
   | { providerId: string; executor: 'provider-http'; connectionRevision: string; sourceAgent: 'claude-code' | 'codex' | 'pi'; guideSource: 'custom' | 'official' }
   | { providerId: string; executor: 'provider-video'; connectionRevision: string; videoProtocol?: ProviderVideoApi; sourceAgent?: 'claude-code' | 'codex' | 'pi'; guideSource?: 'custom' | 'official' };
 
-/** Persisted operation snapshot plus the independently selected local binding. */
 export type PreparedMediaInvocationGuide = Omit<MediaInvocationGuide, 'operations'> &
   Pick<ResolvedMediaInvocationGuide, 'modelId'> &
   MediaInvocationOperationGuide & { binding: MediaInvocationBinding };
@@ -512,8 +509,6 @@ function guideBaseError(value: PlainObject, fields: readonly string[]): string |
   for (const [field, max] of [['revision', 128]] as const) {
     if (!boundedString(value[field], max)) return `guide.${field} must be a bounded string`;
   }
-  // Read old Server responses and persisted snapshots, without treating the
-  // connection as part of the current protocol contract.
   if (value.connection !== undefined) {
     if (!isPlainObject(value.connection)) return 'guide.connection must be an object';
     error = unknownField(value.connection, ['providerId'], 'guide.connection');
@@ -581,8 +576,6 @@ export function parsePreparedMediaInvocationGuide(
   if (error) return fail(error);
   let binding = value.binding;
   if (binding === undefined && isPlainObject(value.connection)) {
-    // Only old stored tasks need these identifiers. New executor selection is
-    // made from the local connection, independently of the Server's Guide ID.
     const executor = value.guideId === 'cindy-provider-image-v1' ? 'provider-image'
       : value.guideId === 'cindy-provider-xai-video-v1' ? 'provider-video' : 'gateway';
     binding = {
@@ -596,10 +589,15 @@ export function parsePreparedMediaInvocationGuide(
   const bindingFields = binding.executor === 'provider-http'
     ? ['providerId', 'executor', 'connectionRevision', 'sourceAgent', 'guideSource'] : binding.executor === 'provider-video'
     ? ['providerId', 'executor', 'connectionRevision', 'videoProtocol', 'sourceAgent', 'guideSource']
-    : binding.executor === 'provider-image' ? ['providerId', 'executor', 'guideSource'] : ['providerId', 'executor'];
+    : binding.executor === 'provider-image' ? ['providerId', 'executor', 'guideSource', 'sourceAgent', 'connectionRevision'] : ['providerId', 'executor'];
   const bindingError = unknownField(binding, bindingFields, 'guide.binding');
   if (bindingError) return fail(bindingError);
-  if (!boundedString(binding.providerId, 128) || !/^[a-zA-Z0-9_-]+$/.test(binding.providerId)) {
+  const providerId = binding.providerId;
+  const sharedId =
+    binding.executor === 'provider-image' && value.capability === 'image.generate' && typeof providerId === 'string'
+      ? providerShareIdOfAgentDeviceId(providerId)
+      : null;
+  if (!boundedString(providerId, 128) || !/^[a-zA-Z0-9_-]+$/.test(sharedId ?? providerId)) {
     return fail('guide.binding.providerId must be a bounded identifier');
   }
   if (!['gateway', 'provider-image', 'provider-video', 'provider-http'].includes(binding.executor as string)) {
@@ -616,6 +614,11 @@ export function parsePreparedMediaInvocationGuide(
   if (binding.executor === 'provider-http' &&
       (binding.sourceAgent === undefined || !['custom', 'official'].includes(binding.guideSource as string)))
     return fail('guide.binding must identify the selected runtime and Guide source');
+  if (binding.executor === 'provider-image' &&
+      (binding.sourceAgent !== undefined || binding.connectionRevision !== undefined) &&
+      (binding.sourceAgent === undefined || !boundedString(binding.connectionRevision, 128) || binding.guideSource !== 'official')) {
+    return fail('guide.binding must identify the selected image connection and official Guide');
+  }
   if (binding.guideSource !== undefined && !['custom', 'official'].includes(binding.guideSource as string))
     return fail('guide.binding.guideSource must be supported');
   const { connection: _legacyConnection, ...snapshot } = value;
