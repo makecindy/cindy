@@ -21,7 +21,6 @@ vi.mock('react-native', () => ({
   Platform: { get OS() { return native.platform; } },
   StyleSheet: { hairlineWidth: 1 },
   View: ({ children }: { children: ReactNode }) => createElement('div', null, children),
-  // MobileComposerInputRow 经 useReduceMotionEnabled 读系统「减弱动态效果」偏好。
   AccessibilityInfo: {
     isReduceMotionEnabled: () => Promise.resolve(false),
     addEventListener: () => ({ remove: () => {} }),
@@ -57,10 +56,6 @@ vi.mock('@/theme', () => ({
   useThemedStyles: (make: (colors: typeof palettes.light) => unknown) => make(palettes[native.mode]),
 }));
 
-// Unit: production voice/form functions and the real input row protect delayed
-// selection echoes, typing during stop, and Android's native-text regression.
-// Deferred stop plus a user edit is the minimum timing input. Native drawing and
-// hit testing still require the Android emulator regression.
 type Selection = { start: number; end: number };
 
 function pendingVoiceStop(initialDraft = '前后') {
@@ -116,7 +111,7 @@ describe('new-session selection during dictation stop', () => {
       voice.complete();
       await stop;
     }
-    voice.move(5); // the first controlled update arrives after the second JS update
+    voice.move(5);
     expect(voice.selection()).toEqual({ start: 3, end: 3 });
     if (!completed) {
       voice.publish('前最终润色后', { start: 5, end: 5 });
@@ -136,7 +131,7 @@ describe('new-session selection during dictation stop', () => {
     voice.move(4);
     voice.publish('前原始转写后缀', { start: 5, end: 5 }, { start: 1, end: 3, text: '原始转写' });
     voice.publish('前词后缀', { start: 2, end: 2 }, { start: 1, end: 5, text: '词' });
-    voice.move(6); // echo of the first rebase, not another user move
+    voice.move(6);
     expect(voice.selection()).toEqual({ start: 3, end: 3 });
     voice.complete();
     await stop;
@@ -148,8 +143,8 @@ describe('new-session selection during dictation stop', () => {
     const stop = voice.stop();
     voice.publish('前原始转写后', { start: 5, end: 5 });
     voice.publish('前润色后', { start: 3, end: 3 });
-    voice.move(3); // native coalesced the first event
-    voice.move(5); // now a genuine movement back to an old controlled value
+    voice.move(3);
+    voice.move(5);
     voice.publish('前润色后', { start: 3, end: 3 });
     voice.complete();
     await stop;
@@ -212,10 +207,10 @@ describe('new-session selection during dictation stop', () => {
     const voice = pendingVoiceStop();
     voice.publish('前识别后', { start: 3, end: 3 });
     const stop = voice.press();
-    voice.move(5); // native selection change caused by the same stop press
+    voice.move(5);
     voice.publish('前原始转写后', { start: 5, end: 5 });
     expect(voice.selection()).toEqual({ start: 5, end: 5 });
-    voice.move(0); // a real user move during stop owns the selection
+    voice.move(0);
     voice.publish('前润色后', { start: 3, end: 3 });
     voice.complete();
     expect(await stop).toBe('前润色后');
@@ -226,10 +221,10 @@ describe('new-session selection during dictation stop', () => {
     const voice = pendingVoiceStop();
     if (partial) voice.publish('前识别后', { start: 3, end: 3 });
     const stop = voice.stop();
-    voice.move(partial ? 3 : 1); // unchanged native echo must not claim the caret
+    voice.move(partial ? 3 : 1);
     voice.publish('前原始转写后', { start: 5, end: 5 });
     expect(voice.selection()).toEqual({ start: 5, end: 5 });
-    voice.move(5); // echo of the controlled final ASR selection
+    voice.move(5);
     voice.publish('前润色后', { start: 3, end: 3 });
     expect(voice.selection()).toEqual({ start: 3, end: 3 });
     voice.complete();

@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "Conexión con el ordenador",
+    "connecting": "Conectando",
+    "waiting": "Esperando un ordenador disponible",
+    "connected": "Conectado a un ordenador",
+    "offline": "Sin conexión"
+  },
   "cachedHistory": {
     "title": "Computadora no conectada",
     "hint": "El contenido guardado está disponible. Conecta tu computadora para cargar más."
@@ -95,6 +102,7 @@
     "linkNotOpen": "El enlace de control a la computadora se desconectó y se está reconectando.",
     "accountChanged": "La cuenta o el espacio de trabajo Codex cambió. Actualiza la cuota y confirma nuevamente.",
     "offerExpired": "La oferta de reinicio de Codex expiró. Actualiza la cuota y confirma nuevamente.",
+    "taskBusyArchiveBlocked": "Esta tarea aún está en ejecución o tiene trabajo en segundo plano. Detenla antes de archivarla.",
     "preconditionFailed": "Las condiciones de operación cambiaron. Actualiza y confirma nuevamente.",
     "transient": "La red o la computadora remota no está disponible temporalmente. Sincroniza nuevamente más tarde.",
     "callFailed": "La llamada remota no finalizó. Inténtalo de nuevo en un momento.",

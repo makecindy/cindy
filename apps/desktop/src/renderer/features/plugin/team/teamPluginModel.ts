@@ -1,11 +1,34 @@
-/**
- * Projections of organization ("团队共享") plugins for the 「发布插件」 page (#1541). Wording and
- * columns follow the public-market rows; rules follow the enterprise console (#1504).
- */
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { MyPluginFilter } from '../../../../shared/pluginContributions';
 import type { PersonalPluginSummary } from '../../../../shared/pluginAuthor';
 
-/** Same keys as the public rows: `contribution.market.*`. */
+const TEAM_ICON_URL_TTL_MS = 4 * 60_000;
+const TEAM_ICON_URL_LIMIT = 256;
+let teamIconOwnerKey = '';
+const teamIconUrlCache = new Map<string, { url: string; cachedAt: number }>();
+
+function scopedTeamIconUrlCache(): Map<string, { url: string; cachedAt: number }> {
+  const owner = getDataOwnerGeneration();
+  const key = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
+  if (key !== teamIconOwnerKey) {
+    teamIconOwnerKey = key;
+    teamIconUrlCache.clear();
+  }
+  return teamIconUrlCache;
+}
+
+function teamPluginIconRelease(plugin: PersonalPluginSummary) {
+  if (plugin.currentRelease?.icon?.url) return plugin.currentRelease;
+  if (plugin.pendingRelease?.icon?.url) return plugin.pendingRelease;
+  return null;
+}
+
+function teamPluginIconCacheKey(plugin: PersonalPluginSummary): string | null {
+  const release = teamPluginIconRelease(plugin);
+  if (!release?.icon?.url) return null;
+  return JSON.stringify([plugin.id, release.id, release.version, release.sha256 ?? null]);
+}
+
 export type TeamMarketState =
   | { state: 'available'; version: string }
   | { state: 'not_listed' | 'disabled' | 'archived' };
@@ -17,7 +40,6 @@ export function teamMarketState(plugin: PersonalPluginSummary): TeamMarketState 
   return { state: 'available', version: plugin.currentRelease.version };
 }
 
-/** A version waiting for review, if any. */
 export function teamPendingRelease(plugin: Pick<PersonalPluginSummary, 'pendingRelease' | 'latestRelease'>) {
   if (plugin.pendingRelease) return plugin.pendingRelease;
   return plugin.latestRelease?.reviewStatus === 'pending' ? plugin.latestRelease : null;
@@ -42,10 +64,6 @@ export function matchesTeamQuery(plugin: PersonalPluginSummary, query: string): 
   return plugin.name.toLocaleLowerCase().includes(needle) || plugin.ghostId.toLocaleLowerCase().includes(needle);
 }
 
-/**
- * Label key (under `contribution.`) for the latest submission, matching the public rows: the listed
- * version reads 「已上架」, or 「已下架」 once delisted by anyone (product prototype: 「0.8.0 · 已下架」).
- */
 export function teamLatestStateKey(plugin: PersonalPluginSummary): string | null {
   const latest = plugin.latestRelease;
   if (!latest?.reviewStatus) return null;
@@ -56,10 +74,6 @@ export function teamLatestStateKey(plugin: PersonalPluginSummary): string | null
   return `review.${latest.reviewStatus}`;
 }
 
-/**
- * Authors may delist; they may list again only after their own delisting and with an approved
- * current version. An administrator's delisting can only be undone by an administrator.
- */
 export function teamListingActions(plugin: PersonalPluginSummary): {
   canDelist: boolean;
   canList: boolean;
@@ -74,17 +88,33 @@ export function teamListingActions(plugin: PersonalPluginSummary): {
   };
 }
 
-/** Listed version icon; a never-listed plugin may show its pending version's icon. */
 export function teamPluginIconUrl(plugin: PersonalPluginSummary): string | undefined {
-  return plugin.currentRelease?.icon?.url ?? plugin.pendingRelease?.icon?.url ?? undefined;
+  const release = teamPluginIconRelease(plugin);
+  const url = release?.icon?.url;
+  const key = teamPluginIconCacheKey(plugin);
+  if (!url || !key) return undefined;
+  const cache = scopedTeamIconUrlCache();
+  const now = Date.now();
+  const cached = cache.get(key);
+  if (cached && now - cached.cachedAt < TEAM_ICON_URL_TTL_MS) {
+    return cached.url;
+  }
+  cache.delete(key);
+  cache.set(key, { url, cachedAt: now });
+  while (cache.size > TEAM_ICON_URL_LIMIT) cache.delete(cache.keys().next().value!);
+  return url;
 }
 
-/**
- * Why the installed version cannot be shared again, in the words of the publish dialog's rows
- * (product prototype): 「这个版本正在审核」 / 「0.3.0 正在审核」 while a version is under review, or
- * 「该版本已经提审…」 when the version was already submitted (approved, returned or cancelled) or is
- * the listed one. The key is under `contribution.`; the plugin detail and the dialog share it.
- */
+export function forgetTeamPluginIconUrl(plugin: PersonalPluginSummary): void {
+  const key = teamPluginIconCacheKey(plugin);
+  if (key) scopedTeamIconUrlCache().delete(key);
+}
+
+export function __resetTeamPluginIconUrlCacheForTest(): void {
+  teamIconOwnerKey = '';
+  teamIconUrlCache.clear();
+}
+
 export function teamLocalBlocker(
   plugin: Pick<PersonalPluginSummary, 'pendingRelease' | 'latestRelease' | 'currentRelease'>,
   localVersion: string,

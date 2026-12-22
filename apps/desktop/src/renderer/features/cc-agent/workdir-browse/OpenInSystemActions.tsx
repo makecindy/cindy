@@ -1,19 +1,22 @@
 import { Button } from '@/components/ui/button';
+import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
+import { isCindyPackageFilePath } from '../../../../shared/cindyFile';
 import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
-import { Eye, ExternalLink, FolderOpen } from 'lucide-react';
+import { Eye, ExternalLink, FolderOpen, Package } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import type { MouseEvent } from 'react';
 
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface OpenInSystemActionsProps {
-  /** Absolute filesystem path of the file to open or reveal. */
   absPath: string;
-  /** Extra classes applied to the outer button row. */
+  fileName?: string;
   className?: string;
   systemPreview?: boolean;
   primaryOnly?: boolean;
+  onOpened?: () => void;
 }
 
 export function canOpenSystemPreview() {
@@ -25,7 +28,6 @@ export async function openSystemPreview(absPath: string, errorMessage: string) {
   if (!(await window.electronAPI.openSystemPreview(absPath).catch(() => false))) toast.error(errorMessage);
 }
 
-// 在访达 / 资源管理器里选中这个文件。
 export async function revealFileInFolder(absPath: string, t: TFunction) {
   try {
     const result = await window.electronAPI.showItemInFolder({ filePath: absPath });
@@ -41,16 +43,26 @@ export async function revealFileInFolder(absPath: string, t: TFunction) {
 
 export function OpenInSystemActions({
   absPath,
+  fileName,
   className,
   systemPreview = true,
   primaryOnly = false,
+  onOpened,
 }: OpenInSystemActionsProps) {
   const { t } = useTranslation();
+  const isCindyPackage = isCindyPackageFilePath(fileName ?? absPath);
 
-  const onOpenFile = async () => {
+  const onOpenFile = async (event: MouseEvent<HTMLButtonElement>) => {
+    const button = event.currentTarget;
+    if (isCindyPackage) {
+      if (button.isConnected) onOpened?.();
+      await openCindyPackageFile(absPath, undefined, { t });
+      return;
+    }
     try {
       const r = await window.electronAPI.openPath(absPath);
       if (shouldShowOpenPathError(r)) toast.error(r.error || t('ccAgent.common.openFailed'));
+      if (r.success && button.isConnected) onOpened?.();
     } catch (err) {
       toast.error(
         t('ccAgent.common.openFailedWith', {
@@ -62,15 +74,15 @@ export function OpenInSystemActions({
 
   return (
     <div className={cn('flex flex-wrap items-center justify-center gap-2', className)}>
-      {!primaryOnly && systemPreview && canOpenSystemPreview() && (
+      {!primaryOnly && !isCindyPackage && systemPreview && canOpenSystemPreview() && (
         <Button variant="secondary" size="md" compact type="button"
           onClick={() => void openSystemPreview(absPath, t('ccAgent.common.openFailed'))}>
           <Eye size={14} />{t('ccAgent.workdirBrowse.systemPreview')}
         </Button>
       )}
       <Button variant="cta" size="md" compact type="button" onClick={onOpenFile}>
-        <ExternalLink size={14} />
-        {t('ccAgent.workdirBrowse.unrenderable.openInSystem')}
+        {isCindyPackage ? <Package size={14} /> : <ExternalLink size={14} />}
+        {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem')}
       </Button>
       {!primaryOnly && (
         <Button variant="secondary" size="md" compact type="button" onClick={() => void revealFileInFolder(absPath, t)}>

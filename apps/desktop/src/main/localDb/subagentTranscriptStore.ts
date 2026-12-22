@@ -7,8 +7,6 @@ import { redactToolInputForUntrustedBoundary } from '../toolInputRedaction.js';
 import { getDbClient } from './client/current.js';
 import { subagentTranscriptEntries as entries } from './schema.js';
 
-/** Idempotent snapshots. Sequence retains reading order; revision lets an open
- * conversation pick up changes to a previous message at the tail cursor. */
 export async function persistSubagentTranscript(runId: string, raw: unknown, allowedChildren: string[]) {
   if (!Array.isArray(raw)) return;
   const db = getDbClient();
@@ -34,7 +32,6 @@ export async function persistSubagentTranscript(runId: string, raw: unknown, all
         );
         toolInputJson = JSON.stringify(input)?.slice(0, 32768);
       } catch {
-        /* Never persist unparseable raw arguments across a trust boundary. */
       }
     }
     const entry: Omit<SubagentTranscriptEntry, 'sequence'> = {
@@ -50,8 +47,6 @@ export async function persistSubagentTranscript(runId: string, raw: unknown, all
       ...(value.isError === true ? { isError: true } : {}),
     };
     const payload = JSON.stringify(entry);
-    // A delete can commit between a multi-entry update's writes. Test the run
-    // in the INSERT itself so a late entry cannot repopulate a deleted turn.
     await db.exec(
       `INSERT INTO subagent_transcript_entries (run_id, event_id, entry, revision)
        SELECT id, ?, ?, (SELECT coalesce(max(revision), 0) + 1 FROM subagent_transcript_entries WHERE run_id = ?)

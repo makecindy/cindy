@@ -2,13 +2,6 @@ import type { VoiceTimelineEvent } from './types';
 
 export type VoiceTimelineSink = (event: VoiceTimelineEvent) => void;
 
-/**
- * VoiceTimelineLogger records every user-visible voice-input transition.
- *
- * The core package keeps only an in-memory copy and calls the injected sink.
- * Hosts decide where logs go; desktop injects its unified logger instead of
- * letting package code write to console.
- */
 export class VoiceTimelineLogger {
   private events: VoiceTimelineEvent[] = [];
   private readonly sink?: VoiceTimelineSink;

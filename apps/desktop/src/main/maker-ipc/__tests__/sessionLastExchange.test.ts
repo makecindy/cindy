@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:lastExchange 给任务摘要(get_task_digest)的最近要求与回复。
- * - 规则依据:内部协调不是用户要求;最新助手回复保留重点,由工具层按预算截短。
- * - 现有覆盖缺口:内部回报覆盖了用户要求;多行回复只保留最后一行而丢失结论。
- * - 最小失败输入:用户要求之后出现隐藏协调输入;助手先说结论再说下一步。
- * - tier:unit(纯函数,数据库模块 mock 掉,不加载)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => { throw new Error('not used'); } }));

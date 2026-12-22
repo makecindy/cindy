@@ -9,7 +9,9 @@ import path from 'node:path';
 
 import { createRequire } from 'node:module';
 
-import { readMemorySettings, createHostMemoryManager, attachAgentsToMakerMemory } from './memory.mjs';
+import { createHostMemoryManager, attachAgentsToMakerMemory } from './memory.ts';
+import { readHostMemorySettings } from './memory-settings.ts';
+import { commitHostMemorySettings } from './memory-settings.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
@@ -29,33 +31,20 @@ const require = createRequire(new URL('../../../desktop/package.json', import.me
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 
-/**
- * The toggle decides whether cindy_memory is registered at all, so a corrupt or
- * partial file must fall back to the defaults instead of disabling memory.
- */
-test('reads the owner memory settings, defaulting missing or corrupt fields', () => {
+test('runtime reads fail closed without a cloud migration receipt or with corrupt settings', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-settings-'));
   try {
     const file = path.join(root, 'memory-settings.json');
-    assert.deepEqual(readMemorySettings(root), { maker: true, claudeCode: true, codex: true, pi: true });
-
-    fs.writeFileSync(file, JSON.stringify({ maker: false }));
-    assert.deepEqual(readMemorySettings(root), { maker: false, claudeCode: true, codex: true, pi: true });
-
+    assert.equal(readHostMemorySettings(root, 'local-v1').maker, true);
+    assert.equal(readHostMemorySettings(root, 'cloud-fixture').maker, false);
     fs.writeFileSync(file, '{ not json');
-    assert.equal(readMemorySettings(root).maker, true);
-
-    fs.writeFileSync(file, JSON.stringify({ maker: 'yes' }));
-    assert.equal(readMemorySettings(root).maker, true, 'a non-boolean is ignored');
+    assert.equal(readHostMemorySettings(root, 'local-v1'), null);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{ not json');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-// The old Host wired a constant owner/generation: a retained MCP call could
-// still open the outgoing owner's memory during sign-out or after switching.
-// Unit: call the real factory's getStore under a boundary, then another owner;
-// rejection must precede creating either owner's SQLite or storage directory.
 test('memory retained by an old task cannot reopen storage across an account boundary', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-boundary-'));
   let manager, release;
@@ -75,23 +64,12 @@ test('memory retained by an old task cannot reopen storage across an account bou
   }
 });
 
-/**
- * cindy_memory on the Host, called the way an Agent calls it: the provider main.ts registers
- * (createHostMemoryMcpProviders), over MCP, with the review agent attached as main.ts attaches the
- * agent graph. The attached agent counts its one-shot calls: in runReview it is the only way to a
- * model once no auxiliary chain is injected. The owner database is open and current, as in main.ts,
- * with the calling task 'task-memory' in it: every memory call checks its caller against it.
- */
 async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldReason: () => null }) {
-  // The database lives in the fixture's profile: close it before the profile is removed.
   t = lifoCleanup(t);
-  // Real path: a teammate project is recognised from its absolute path, which macOS tmp links hide.
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-review-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: root, ownerId });
   t.after(() => configureHostOwner({ userDataDir: root, ownerId: null }));
-  // The development build refuses to migrate what it takes for the official shared profile
-  // (XDT_OFFICIAL_SHARED_PROFILE=1 inside a Cindy task); this is a fixture profile.
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
   t.after(() => { if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile; });
@@ -104,13 +82,17 @@ async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldRe
   t.after(async () => { clearCurrentDbClient(); await database.dispose(); });
   opened.db.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task-memory','desktop','active',1,1);`);
 
+  await commitHostMemorySettings({
+    ownerRoot: ownerScopedUserDataPath(), ownerId, change: { kind: 'migrate', legacyValue: null },
+    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
+  });
   const memory = bindHostProfileServices(queue).memory({ userDataDir: root, ownerId, review: makeReview?.(root) });
   const { manager } = memory;
   t.after(() => manager.dispose());
   const oneShots = [];
   attachAgentsToMakerMemory(manager, { 'claude-code': { oneShot: async prompt => { oneShots.push(prompt); return 'merge nothing'; } } });
   const helperDecisions = [];
-  // Runs inside session_search, between its first checks and the search (memory-mcp-ports.ts).
   const hooks = { duringHistoryDecision: () => {} };
   const provider = memory.providers({
     readsAccountHistory: async sessionId => { helperDecisions.push(sessionId); hooks.duringHistoryDecision(); return false; },
@@ -131,9 +113,6 @@ async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldRe
 
 const NOTE = { type: 'project', name: 'release-notes', title: 'Release notes', description: 'Where the release notes live', body: 'docs/release.md' };
 
-// §3.2 integration: a live MCP caller can still reach memory after Host input
-// is paused. All store calls must be refused before opening even a cold scope.
-// Use the real owner files and FTS and both MCP entry points.
 test('profile hold refuses memory store tools and preserves the existing files', async t => {
   const message = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   const fixture = profileReleaseFixture(t);
@@ -180,8 +159,6 @@ test('profile hold refuses memory store tools and preserves the existing files',
   }
 });
 
-// §3.2 integration: engines open memory for prompt injection and Pi compaction
-// writes a digest straight through the manager, outside MCP.
 test('profile hold fences engine store initialization and Pi digest writes', async t => {
   let held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   const f = await hostMemoryFixture(t, 'memory-engine-hold-owner', undefined, { profileHoldReason: () => held });
@@ -195,9 +172,6 @@ test('profile hold fences engine store initialization and Pi digest writes', asy
   assert.equal((await (await f.manager.getStore(workdir)).read(written.filename)).body, NOTE.body);
 });
 
-// §3.2 integration: real MCP, manager, dispatch and temporary SQLite. A stored
-// memory under a chosen auxiliary chain produces the selected request and one
-// receipt. The baseline always refused review; its default fallback must remain unused.
 test('memory_review respects the auxiliary chain, holds and the request owner', async t => {
   let held = null, defaultDisabled = false;
   let onRequest = () => {};
@@ -280,10 +254,6 @@ test('memory_review respects the auxiliary chain, holds and the request owner', 
   assert.deepEqual(f.oneShots, []);
 });
 
-// The desktop maps a scope that is one of this owner's teammate projects to the project's own
-// memory folder (maker-memory-host.ts projectMemoryDir); the Host did not bind it, so a Host task
-// in that folder stored the memory at the historical place the desktop no longer reads.
-// Minimal failing input: a memory_write from a task whose working directory is a teammate project.
 test('a memory written from a teammate project lands in the project folder, as on the desktop', async t => {
   const ownerId = 'memory-project-owner';
   const f = await hostMemoryFixture(t, ownerId);
@@ -295,10 +265,6 @@ test('a memory written from a teammate project lands in the project folder, as o
   assert.deepEqual(fs.readdirSync(path.join(workspace, '.cindy', 'memory')).filter(name => name.endsWith('.md') && name.includes('release-notes')).length, 1);
 });
 
-// The desktop binds session_search to the messages_fts search (mcp-providers.ts searchSessions); the
-// Host did not, so the tool was not registered and a Host task could not search its task history.
-// Minimal failing input: one stored message, then session_search from a task of the same account.
-// Tier: unit, real migrated owner database in a temp profile, in-process MCP.
 test('session_search on the Host finds task history, with the desktop checks on the caller', async t => {
   const f = await hostMemoryFixture(t, 'memory-search-owner');
   f.db.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task-earlier','desktop','active',1,1);
@@ -314,18 +280,11 @@ test('session_search on the Host finds task history, with the desktop checks on 
     [['task-earlier', 'm-earlier', 'cindy://session/task-earlier?device=host-device']]);
   assert.deepEqual(f.helperDecisions, ['task-memory']);
 
-  // A caller that is not a task of this account (the desktop's restricted surface) is refused.
   const stranger = await (await f.connect(workdir, 'task-elsewhere'))('session_search', { query: 'checklist' });
   assert.equal(stranger.isError, true);
   assert.match(stranger.content[0].text, /unavailable for this task/);
 });
 
-// The desktop wraps every cindy_memory call in withAccountDataAccess (mcp-providers.ts): the calling
-// task must be in the current database. The Host bound nothing there, so after an account change a
-// task of the previous account still read and wrote memories, now the new account's: only
-// session_search checked its caller. Gap: the tests above call from a task of the current database.
-// Minimal failing input: memory_write from a task id the current database does not have, and from a
-// task whose database is no longer current. Tier: unit, real migrated owner database, in-process MCP.
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {
   const f = await hostMemoryFixture(t, 'memory-access-owner');
   const workdir = path.join(f.root, 'project');
@@ -337,7 +296,6 @@ test('a memory call from a task outside the current account is refused, as on th
   assert.deepEqual(await previousAccountTask('memory_write', NOTE), refused);
   assert.deepEqual(await previousAccountTask('memory_search', { query: 'release' }), refused);
 
-  // The account's database is closed for an account change while its task is still running.
   const task = await f.connect(workdir);
   clearCurrentDbClient();
   assert.deepEqual(await task('memory_write', NOTE), refused);
@@ -346,11 +304,6 @@ test('a memory call from a task outside the current account is refused, as on th
   assert.deepEqual(stored, []);
 });
 
-// The checks run again before a result leaves (the desktop closures re-check the database after the
-// operation): an account change during the call must not hand back what was read for the old one.
-// Gap: the test above changes the account between calls. Minimal failing input: another database
-// becomes current while session_search runs, after its history decision; the search itself still
-// finds the hit (the same file under a new client), so only the re-check stops it. Tier: unit, as above.
 test('session_search refuses its result when the account changes during the call', async t => {
   const f = await hostMemoryFixture(t, 'memory-midcall-owner');
   f.db.exec(`INSERT INTO messages(id,client_id,session_id,role,content,created_at)

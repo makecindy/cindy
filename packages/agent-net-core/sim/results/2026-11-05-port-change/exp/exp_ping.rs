@@ -1,6 +1,3 @@
-//! 临时实验，不进测试：安静探测的间隔对“不知道换了网络、只在下载”的客户端恢复时间的影响。
-//! 放进 `sim/tests/` 后 `cargo test --profile sim -p agent-net-sim --test exp_ping -- --nocapture`。
-//! Wi-Fi 下载 30 MB，第 1.5 秒断网 0–10 秒（每 0.25 秒一档）后换到蜂窝，新网络两个方向丢包 0 / 10% / 30%，每档 10 个种子。
 use agent_net_core::Config;
 use agent_net_sim::LinkProfile;
 use agent_net_sim::migration::{Attack, Move, Scenario, run_moves};

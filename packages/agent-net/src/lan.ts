@@ -8,7 +8,6 @@ const GROUP = '239.255.97.2', PORT = 45479;
 const PREFIX = 'cindy-agent-net-lan/2';
 interface Beacon { v: 2; network: string; device: string; key: string; port: number; at: number; nonce: string; signature: string }
 const payload = (b: Omit<Beacon, 'signature'>) => JSON.stringify([PREFIX, b.network, b.device, b.key, b.port, b.at, b.nonce]);
-/** Discovery carries public addressing only; a certified Noise handshake still admits every connection. */
 export class LanDiscovery {
   private socket: Socket | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -20,14 +19,12 @@ export class LanDiscovery {
   private port: number;
   constructor(private readonly options: {
     identity: Identity; networkId: string; port: number;
-    /** Match an explicitly bound transport, including loopback-only integration runs. */
     interfaceAddress?: string;
     certificateFor(device: string): DeviceCertificate | undefined;
     onCandidate(device: string, address: { address: string; port: number }): void;
   }) {
     this.port = options.port;
   }
-  /** 底层 UDP 套接字重建换端口后同步更新公告端口并立即广播。 */
   updatePort(port: number): void {
     if (this.closed || !Number.isInteger(port) || port < 1 || port > 65535 || this.port === port) return;
     this.port = port;
@@ -49,7 +46,7 @@ export class LanDiscovery {
         : Object.values(os.networkInterfaces()).flatMap(entries => (entries ?? [])
           .filter(entry => entry.family === 'IPv4' && !entry.internal).map(entry => entry.address));
       for (const address of new Set(addresses)) {
-        try { socket.addMembership(GROUP, address); this.interfaces.push(address); joined = true; } catch { /* A disappearing interface is optional. */ }
+        try { socket.addMembership(GROUP, address); this.interfaces.push(address); joined = true; } catch { }
       }
       if (!joined) { try { socket.addMembership(GROUP); } catch { this.close(); return; } }
       this.announce();
@@ -66,16 +63,13 @@ export class LanDiscovery {
     if (this.closed || !this.socket) return;
     const bytes = Buffer.from(this.beacon());
     if (!this.interfaces.length) { this.socket.send(bytes, PORT, GROUP, () => undefined); return; }
-    // Joining a group does not select the outgoing interface. A VPN/default
-    // route can otherwise send every beacon away from the joined local LAN.
     for (const address of this.interfaces) {
       try {
         this.socket.setMulticastInterface(address);
         this.socket.send(bytes, PORT, GROUP, () => undefined);
-      } catch { /* An interface may disappear after membership was established. */ }
+      } catch { }
     }
   }
-  /** Bounded, signed and replay-limited; source addresses are observed, never supplied by a peer. */
   receive(bytes: Uint8Array, source: string): void {
     if (this.closed || bytes.length > 1024 || !/^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(source)) return;
     try {
@@ -94,14 +88,13 @@ export class LanDiscovery {
       if (this.seen.size >= 512) return;
       this.seen.set(seenKey, Date.now());
       this.options.onCandidate(b.device, { address: source, port: b.port });
-      // Help a newly started peer find us immediately, without two responders echoing forever.
       if (!this.answered.has(b.device) && this.answered.size < 256) { this.answered.add(b.device); this.announce(); }
-    } catch { /* A multicast packet cannot change trust or close another device's connection. */ }
+    } catch { }
   }
   close(): void {
     if (this.closed) return; this.closed = true;
     if (this.timer) clearInterval(this.timer); this.timer = null;
-    try { this.socket?.close(); } catch { /* It may have failed before binding. */ }
+    try { this.socket?.close(); } catch { }
     this.socket = null; this.seen.clear(); this.answered.clear();
   }
 }

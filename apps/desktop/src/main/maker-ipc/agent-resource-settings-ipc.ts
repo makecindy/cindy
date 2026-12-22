@@ -1,18 +1,14 @@
-/**
- * agent-resource-settings IPC 业务体 —— 与 ipcMain adapter 分离,依赖可注入,
- * 免 Electron 直测三类路径:sender 可信校验、逐 key 运行时校验、存储失败转
- * INTERNAL(engineering-conventions §3:main 侧业务逻辑默认带测试)。
- *
- * register.ts 只做 adapter:ipcMain.handle(channel, (e, body) => ipc.xxx(e, body))。
- */
-
 import {
   MAX_CONCURRENT_COMMANDS_CAP,
   type AgentResourceSettings,
 } from '../maker-host/agent-resource-settings-store.js';
 import type { OverrideSettingsState } from '../maker-host/override-settings-file.js';
+import { createLogger, maskPath } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
 
+const log = createLogger('maker-ipc:agent-resource-settings');
 const AGENT_RESOURCE_SETTING_KEYS = [
   'maxConcurrentCommands',
   'processPriority',
@@ -22,7 +18,6 @@ export type AgentResourceSettingKey = (typeof AGENT_RESOURCE_SETTING_KEYS)[numbe
 const AGENT_RESOURCE_PRIORITIES = ['normal', 'low', 'lowest'] as const;
 
 export interface AgentResourceSettingsIpcDeps {
-  /** 校验事件来自可信应用 renderer;不可信时抛错。写路径会持久改变 agent 行为,属特权 IPC。 */
   assertTrustedSender: (event: unknown) => void;
   readState: () => OverrideSettingsState<AgentResourceSettings>;
   write: (
@@ -37,7 +32,6 @@ function isAgentResourceSettingKey(key: unknown): key is AgentResourceSettingKey
     && (AGENT_RESOURCE_SETTING_KEYS as readonly string[]).includes(key);
 }
 
-/** store 层 clamp 容错读盘;IPC 写路径按惯例硬拒非法值(INVALID_PARAMS)。 */
 function validateAgentResourceSettingValue(
   key: AgentResourceSettingKey,
   value: unknown,
@@ -92,9 +86,20 @@ export function createAgentResourceSettingsIpc(deps: AgentResourceSettingsIpcDep
       const value = validateAgentResourceSettingValue(b.key, b.value);
       try {
         deps.write(b.key, value);
-      } catch {
-        // 落盘失败(只读目录/磁盘满等):按 IPC 错误协议包装,不把原始 fs 异常
-        // (含内部绝对路径)透给 renderer。
+      } catch (error) {
+        const fsError = error instanceof Error
+          ? error as NodeJS.ErrnoException & { path?: unknown; dest?: unknown }
+          : undefined;
+        if (fsError?.name !== 'AbortError' && fsError?.syscall !== 'unlink') {
+          const code = workdirDiagnosticErrorCode(error);
+          const paths = code === 'UNKNOWN' ? [] : [fsError?.path, fsError?.dest].flatMap(
+            (file) => typeof file === 'string' ? [maskPath(file)] : [],
+          );
+          const detail = describeErrorChain(error instanceof SyntaxError
+            ? error
+            : [code, ...paths].join(' '));
+          log.warn('agent resource settings write failed', detail);
+        }
         throwIpcError('INTERNAL', 'agent resource settings write failed');
       }
       return wire();

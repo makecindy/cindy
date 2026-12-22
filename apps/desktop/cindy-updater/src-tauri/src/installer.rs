@@ -17,11 +17,6 @@ mod retry_tests;
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Waiting,
-    /// Probe found app_dir is not user-writable; we're calling
-    /// ShellExecuteExW(runas) and waiting for the user to confirm the UAC
-    /// prompt. Original (unelevated) updater stays in this phase until either
-    /// the elevated child takes over (then we exit silently) or the user
-    /// cancels (then we transition to Failed).
     RequestingElevation,
     BackingUp,
     Extracting,
@@ -45,16 +40,9 @@ pub enum InstallerEvent {
 
 const PID_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 const FS_SETTLE_DELAY: Duration = Duration::from_secs(2);
-/// Grace window for processes still running from app_dir after the main
-/// process exited: how long we poll for a voluntary exit before killing.
 const APPDIR_PROCESS_GRACE: Duration = Duration::from_secs(5);
-/// After killing, how long we wait for the killed processes to disappear
-/// (Windows needs a beat to release image locks post-TerminateProcess).
 const APPDIR_PROCESS_KILL_WAIT: Duration = Duration::from_secs(3);
 const APPDIR_PROCESS_POLL: Duration = Duration::from_millis(500);
-/// How long we'll WAIT for the new process to register in sysinfo before
-/// declaring the launch failed. Polled — happy path exits in 100-300ms
-/// instead of always sleeping the full duration.
 const LAUNCH_VERIFY_TIMEOUT: Duration = Duration::from_secs(3);
 const LAUNCH_VERIFY_POLL: Duration = Duration::from_millis(100);
 
@@ -77,8 +65,6 @@ pub fn run<F: FnMut(InstallerEvent)>(args: CliArgs, mut emit: F) {
     }
 }
 
-/// Facts needed after failure: only a failed rollback makes the install unsafe
-/// to retry or restart. The ordinary install/elevation path stays unchanged.
 #[derive(Default)]
 struct AttemptState {
     app_stopped: bool,
@@ -98,8 +84,6 @@ pub(crate) fn retry_available(zip: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Keep retry inputs in Rust. The original PID may have been reused while the
-/// failure window was open, so a manual retry checks install-dir processes.
 pub(crate) fn retry_args(args: &CliArgs) -> CliArgs {
     CliArgs {
         zip: retry_archive(args),
@@ -119,9 +103,6 @@ pub(crate) fn ensure_retry_processes_closed(args: &CliArgs) -> Result<(), String
     }
 }
 
-/// A second updater runs from TEMP, so the install-directory scan misses it.
-/// Check its executable identity even while it is waiting for PID exit or UAC.
-/// Do not read another process's command line or change its permissions.
 fn ensure_no_other_updater(args: &CliArgs, sys: &System) -> Result<(), String> {
     let current_exe = std::env::current_exe().ok();
     let another_updater = sys.processes().iter().any(|(pid, process)| {
@@ -140,7 +121,6 @@ fn ensure_no_other_updater(args: &CliArgs, sys: &System) -> Result<(), String> {
 }
 
 fn is_other_updater(name: &str, exe: Option<&Path>, current_exe: Option<&Path>) -> bool {
-    // The UAC parent and child briefly coexist at the same executable path.
     if let (Some(exe), Some(current)) = (exe, current_exe) {
         if path_is_within(exe, current) {
             return false;
@@ -166,8 +146,6 @@ fn staging_dirs(args: &CliArgs) -> (std::path::PathBuf, std::path::PathBuf) {
     )
 }
 
-/// Isolate the failed package from Electron's automatic apply location.
-/// Use create_new for the cross-volume copy so an existing retry is not replaced.
 fn prepare_retry_archive(args: &CliArgs) -> io::Result<()> {
     let target = retry_archive(args);
     if args.zip == target {
@@ -213,14 +191,11 @@ fn finish_failed_attempt(args: &CliArgs, attempt: &AttemptState) -> bool {
             Err(error) => logger::warn(format!("[retry] could not retain archive: {error}")),
         }
     }
-    // A bad archive or an inconsistent install must not be auto-applied again.
     let _ = fs::remove_file(&args.zip);
     let _ = fs::remove_file(retry_archive(args));
     false
 }
 
-/// Called once when the user leaves the failure window. A running Cindy is
-/// left alone; otherwise use the same detached launch as the original updater.
 pub(crate) fn abandon_retry(args: &CliArgs, relaunch: bool) {
     if let Err(error) = abandon_retry_with(args, relaunch, launch_detached) {
         logger::warn(format!("[installer] relaunch of old exe failed: {error}"));
@@ -263,7 +238,6 @@ fn run_inner<F: FnMut(InstallerEvent)>(
         args.pid
     ));
 
-    // 1. Wait for the main process to exit.
     emit(InstallerEvent::Phase(
         Phase::Waiting,
         format!("等待 PID {} 退出…", args.pid),
@@ -276,18 +250,8 @@ fn run_inner<F: FnMut(InstallerEvent)>(
     attempt.app_stopped = true;
     std::thread::sleep(FS_SETTLE_DELAY);
 
-    // 1.2. Terminate lingering processes that run FROM app_dir. pid_wait only
-    //      covers the one main-process PID, but executables living inside the
-    //      install dir can outlive it and keep image locks on files we're
-    //      about to replace. Real-world case: the bundled Android adb.exe —
-    //      any adb invocation self-forks a persistent `adb server` daemon
-    //      that survives app exit and made both the replace AND the rollback
-    //      fail with os error 32 (sharing violation). Windows never allows
-    //      overwriting a running executable, so these must be gone first.
     if is_retry {
         if let Err(error) = ensure_retry_processes_closed(args) {
-            // This attempt never took over; Close must not restart Cindy while
-            // another updater may be replacing it. Leave that updater's lock alone.
             attempt.app_stopped = false;
             return Err(anyhow::Error::msg(error));
         }
@@ -295,13 +259,6 @@ fn run_inner<F: FnMut(InstallerEvent)>(
         terminate_appdir_processes(&args.app_dir, emit)?;
     }
 
-    // 1.5. Permission probe → optional self-elevation. Run BEFORE the lock
-    //      write so cancelling UAC leaves zero on-disk state. If app_dir is
-    //      not user-writable (e.g. installed under D:\ or C:\Program Files\
-    //      with admin-only ACL), relaunch ourselves via ShellExecuteExW(runas)
-    //      so the elevated child can replace the files. Default install path
-    //      (%LOCALAPPDATA%\xdt-maker) probes successfully → no UAC, no change
-    //      from prior behavior.
     match needs_elevation(&args.app_dir) {
         Ok(true) if !args.elevated => {
             logger::info(format!(
@@ -315,10 +272,6 @@ fn run_inner<F: FnMut(InstallerEvent)>(
             match self_elevate(args) {
                 Ok(()) => {
                     logger::info("[elevate] elevated child spawned, exiting original updater");
-                    // Hard-exit: the elevated child has its own UI and event
-                    // loop. Returning Ok() here would emit Done → flash
-                    // "更新完成" briefly in this (now-stale) window. No lock
-                    // was created, no app_dir state was touched — clean exit.
                     std::process::exit(0);
                 }
                 Err(ElevateError::UserCancelled) => {
@@ -330,21 +283,14 @@ fn run_inner<F: FnMut(InstallerEvent)>(
             }
         }
         Ok(true) => {
-            // Already elevated and STILL can't write — not a permission
-            // problem. Most likely an antivirus / EDR holds a file open.
-            // Bail with a directive error rather than looping UAC.
             anyhow::bail!(
                 "无法写入安装目录 {} (已使用管理员权限)。可能被杀软或其他进程锁定，请将该目录加入杀软白名单后重试",
                 args.app_dir.display()
             );
         }
         Ok(false) => {
-            // Writable; continue normal flow.
         }
         Err(e) => {
-            // Probe itself errored unexpectedly. Don't block the update —
-            // fall through to the existing copy_with_retry which has its own
-            // diagnostics. Logged in needs_elevation already.
             logger::warn(format!(
                 "[elevate] probe inconclusive ({}); proceeding without elevation",
                 e
@@ -352,18 +298,13 @@ fn run_inner<F: FnMut(InstallerEvent)>(
         }
     }
 
-    // 2. Mark lock so a racing main-process restart waits.
     if let Some(parent) = args.lock.parent() {
         let _ = fs::create_dir_all(parent);
     }
     fs::write(&args.lock, b"updating")?;
     attempt.lock_written = true;
 
-    // 3. Extract zip into a subdir of workdir. Child dirs preserve the
-    //    parent's `{ts}` suffix so a copy-out for support still carries the
-    //    attempt timestamp regardless of whether the parent context survives.
     let (extract_dir, backup_dir) = staging_dirs(args);
-    // A retry rebuilds both snapshots; never reuse partially extracted files.
     remove_staging_dir(&extract_dir)?;
     remove_staging_dir(&backup_dir)?;
     fs::create_dir_all(&extract_dir)?;
@@ -391,11 +332,6 @@ fn run_inner<F: FnMut(InstallerEvent)>(
         error
     })?;
 
-    // 3.5. Selective backup: copy *only* the files in app_dir that the new
-    //      release is about to overwrite. Files that exist in the old version
-    //      but not in the new release are left untouched (we never delete),
-    //      so there's nothing to restore for them. Failure here aborts BEFORE
-    //      app_dir is modified — install is safe to abort with no rollback.
     emit(InstallerEvent::Phase(
         Phase::BackingUp,
         "备份当前版本…".into(),
@@ -428,9 +364,6 @@ fn run_inner<F: FnMut(InstallerEvent)>(
     })
 }
 
-/// File replacement and rollback share the original transaction. Inject only
-/// the launch/verification step so tests can exercise real files without
-/// starting or stopping the developer's installed Cindy.
 fn replace_and_launch<F, L>(
     args: &CliArgs,
     extract_dir: &Path,
@@ -443,10 +376,7 @@ where
     F: FnMut(InstallerEvent),
     L: FnOnce(&Path) -> anyhow::Result<()>,
 {
-    // 4–6. The risky window: replace files, drop lock, launch, verify.
-    //      Wrapped so any failure triggers rollback before bubbling out.
     let install_result: anyhow::Result<()> = (|| {
-        // 4. Copy new files over app_dir.
         copy_tree(&extract_dir, &args.app_dir, |done, total| {
             let pct = if total == 0 {
                 -1
@@ -460,10 +390,8 @@ where
             ));
         })?;
 
-        // 5. Drop lock so the new process won't busy-wait on it at startup.
         let _ = fs::remove_file(&args.lock);
 
-        // 6. Verify exe exists, launch detached, verify it actually came up.
         let exe_path = args.app_dir.join(&args.exe_name);
         if !exe_path.exists() {
             anyhow::bail!("新版本主程序缺失：{} 在替换后不存在", exe_path.display());
@@ -482,8 +410,6 @@ where
                 "[installer] LAUNCH VERIFIED: {} is running",
                 args.exe_name
             ));
-            // Best-effort metadata only, outside the file replacement/rollback
-            // transaction. Reuse existing elevation for HKLM, never request it.
             if let Some(key) = installation_version_key(args) {
                 crate::installation_version::sync(&args.app_dir.join(&args.exe_name), &key);
             }
@@ -512,8 +438,6 @@ where
             }) {
                 Ok(()) => {
                     logger::info("[installer] rollback succeeded");
-                    // Keep Cindy closed while Retry is available. The user can
-                    // retry immediately, or Close to launch the restored app.
                     anyhow::bail!("{} (已回滚到旧版本)", install_err)
                 }
                 Err(rb_err) => {
@@ -521,8 +445,6 @@ where
                         "[installer] ROLLBACK ALSO FAILED: {rb_err} — appDir is now in an inconsistent state, see {}",
                         backup_dir.display()
                     ));
-                    // This backup is the only recovery copy. Do not offer Retry
-                    // or restart the app from a partially restored directory.
                     attempt.rollback_failed = true;
                     anyhow::bail!(
                         "{} (回滚也失败：{}；备份保留在 {} 供手动恢复)",
@@ -543,19 +465,8 @@ fn remove_staging_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Sweep stale `xdt-update-*` dirs/files from %TEMP% that are older than
-/// `MAX_AGE_DAYS`. Last-resort cleanup for backups left behind by failed
-/// rollbacks (which we intentionally do NOT auto-delete at end-of-run).
-/// Best-effort: any IO failure is ignored — sweeping is purely housekeeping.
 pub fn sweep_stale_temp_dirs() {
-    // 7 days.
     const MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
-    // Broad prefixes catch:
-    //   - cindy-update-{ts}/           current workdir layout (2026-07 rebrand)
-    //   - xdt-update-{ts}/             legacy workdir layout
-    //   - xdt-update-extract-{ts}/     legacy (pre-workdir refactor)
-    //   - xdt-update-rollback-{ts}/    legacy
-    //   - xdt-updater-{ts}.exe         legacy standalone updater binary
     let prefixes = ["cindy-update", "xdt-update"];
     let now = std::time::SystemTime::now();
     let temp = std::env::temp_dir();
@@ -605,10 +516,6 @@ pub fn sweep_stale_temp_dirs() {
     }
 }
 
-/// Pull the `{ts}` slice out of a `xdt-update-{ts}` workdir basename so
-/// child names can echo the same timestamp. Falls back to a fresh chrono
-/// timestamp if the basename doesn't match the convention — the dir still
-/// works either way, the suffix is just for human-readable forensics.
 fn workdir_ts(workdir: &Path) -> String {
     workdir
         .file_name()
@@ -651,10 +558,6 @@ fn extract_zip<F: FnMut(u64, u64)>(
     Ok(())
 }
 
-/// Walk `extract_dir` and copy every file that ALREADY exists at the
-/// equivalent relative path under `app_dir` into `backup_dir`, mirroring
-/// the directory structure. Files in app_dir that the new release does
-/// NOT overwrite stay where they are — they're still intact post-rollback.
 fn snapshot_overwritten_files<F: FnMut(u64, u64)>(
     extract_dir: &Path,
     app_dir: &Path,
@@ -684,11 +587,6 @@ fn snapshot_overwritten_files<F: FnMut(u64, u64)>(
     Ok(())
 }
 
-/// Reverse of `snapshot_overwritten_files`: copy every file in `backup_dir`
-/// back over `app_dir`. Any new files added by the failed install remain as
-/// orphans in app_dir — harmless, the next clean install would remove them
-/// — but the originals are restored so the old version still works. Backup
-/// walk errors fail this function so callers keep the backup and disable retry.
 fn rollback<F: FnMut(u64, u64)>(
     backup_dir: &Path,
     app_dir: &Path,
@@ -733,8 +631,6 @@ fn copy_tree<F: FnMut(u64, u64)>(src: &Path, dst: &Path, mut on_progress: F) -> 
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            // overwrite is the whole point — file may be in use only if it was
-            // never closed by the previous main process; we already pid-waited.
             copy_with_retry(entry.path(), &target)?;
         }
         on_progress((idx as u64) + 1, total);
@@ -742,9 +638,6 @@ fn copy_tree<F: FnMut(u64, u64)>(src: &Path, dst: &Path, mut on_progress: F) -> 
     Ok(())
 }
 
-/// Copy with a small retry loop. AV scanners or stale handles can briefly
-/// hold a file open immediately after the main process exits, and a single
-/// `fs::copy` will fail with PermissionDenied if it loses the race.
 fn copy_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     const ATTEMPTS: u32 = 5;
     let mut last_err: Option<io::Error> = None;
@@ -766,15 +659,11 @@ fn copy_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     Err(last_err.unwrap_or_else(|| io::Error::other("copy_with_retry exhausted")))
 }
 
-// io::Error::other has been stable since Rust 1.74; we require >= 1.74 in CI.
-
 fn launch_detached(exe: &Path) -> io::Result<()> {
     use std::process::Command;
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP — orphan the child so
-        // updater can exit immediately without taking the new app down with it.
         const FLAGS: u32 = 0x00000008 | 0x00000200;
         Command::new(exe).creation_flags(FLAGS).spawn()?;
     }
@@ -794,10 +683,6 @@ fn is_process_running_by_name(name: &str) -> bool {
         .any(|p| p.name().to_string_lossy().to_lowercase().contains(&target))
 }
 
-/// Poll sysinfo every `LAUNCH_VERIFY_POLL` until the process appears or
-/// `timeout` elapses. Lets the happy path exit in ~100-300ms (typical
-/// CreateProcess → tasklist register latency on Windows) instead of
-/// sleeping a fixed long delay on every successful launch.
 fn poll_until_process_running(name: &str, timeout: Duration) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < timeout {
@@ -813,12 +698,6 @@ fn poll_until_process_running(name: &str, timeout: Duration) -> bool {
     false
 }
 
-// ─────────────────── Lingering install-dir process sweep ──────────────────
-
-/// Refresh `sys` and return `(pid, name)` of every process whose executable
-/// path lives under `app_dir`, excluding ourselves. The updater runs from
-/// %TEMP% (updateService copies it out of resources/ precisely so it never
-/// locks the install dir), so the self-pid exclusion is just belt-and-braces.
 fn collect_appdir_processes(sys: &mut System, app_dir: &Path, self_pid: u32) -> Vec<(u32, String)> {
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     sys.processes()
@@ -838,12 +717,6 @@ fn collect_appdir_processes(sys: &mut System, app_dir: &Path, self_pid: u32) -> 
         .collect()
 }
 
-/// Sweep processes still running from `app_dir` after the main process exited:
-/// poll for voluntary exit up to APPDIR_PROCESS_GRACE, kill survivors, then
-/// wait up to APPDIR_PROCESS_KILL_WAIT for their image locks to drop. If any
-/// process survives the full grace+kill cycle, we bail (clean abort — no lock
-/// was written, no files were touched yet). The user gets an error message
-/// naming the culprit processes and can retry after manually ending them.
 fn terminate_appdir_processes<F: FnMut(InstallerEvent)>(
     app_dir: &Path,
     emit: &mut F,
@@ -912,11 +785,6 @@ fn terminate_appdir_processes<F: FnMut(InstallerEvent)>(
     );
 }
 
-/// Component-wise "is `child` inside `parent`" check. On Windows both sides
-/// are lowercased first: NTFS paths are case-insensitive and the two inputs
-/// come from different sources (CLI arg vs. sysinfo) that can disagree on
-/// casing (e.g. drive letter). Component-wise comparison (Path::starts_with)
-/// keeps the boundary safe — `C:\a\xdt-maker2` is NOT within `C:\a\xdt-maker`.
 fn path_is_within(child: &Path, parent: &Path) -> bool {
     if parent.as_os_str().is_empty() {
         return false;
@@ -984,17 +852,7 @@ mod tests {
     }
 }
 
-// ─────────────────── Permission probe + self-elevation ───────────────────
-
-/// Try to write a small probe file in `app_dir`. If creation is denied with
-/// PermissionDenied, the current user can't update in place — caller should
-/// elevate. Other errors (read-only FS, missing dir) are surfaced as Err so
-/// the caller can decide whether to fall through or bail; for ambiguous
-/// failures we currently fall through and let copy_with_retry produce the
-/// real error message.
 fn needs_elevation(app_dir: &Path) -> io::Result<bool> {
-    // Unique per-process so concurrent updaters (defensive — shouldn't happen)
-    // never collide on the same probe path.
     let probe = app_dir.join(format!(".cindy-update-write-probe-{}", std::process::id()));
     match fs::OpenOptions::new()
         .write(true)
@@ -1003,8 +861,6 @@ fn needs_elevation(app_dir: &Path) -> io::Result<bool> {
         .open(&probe)
     {
         Ok(_) => {
-            // Best-effort cleanup; if removal fails the file is empty + named
-            // clearly as a probe, harmless leftover.
             let _ = fs::remove_file(&probe);
             Ok(false)
         }
@@ -1022,7 +878,6 @@ fn needs_elevation(app_dir: &Path) -> io::Result<bool> {
 
 #[derive(Debug)]
 enum ElevateError {
-    /// User clicked "No" on the UAC prompt (GetLastError == ERROR_CANCELLED).
     UserCancelled,
     Other(String),
 }
@@ -1036,11 +891,6 @@ impl std::fmt::Display for ElevateError {
     }
 }
 
-/// Relaunch THIS updater binary with the same args plus `--elevated`, via
-/// ShellExecuteExW(verb="runas"). Triggers the Windows UAC prompt. On
-/// success the elevated child is spawned and the caller should exit; on
-/// user cancel we surface UserCancelled so the original UI can show a
-/// human-readable "已取消" message.
 #[cfg(target_os = "windows")]
 fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
     use std::ffi::OsStr;
@@ -1087,7 +937,6 @@ fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
 
     let ok = unsafe { ShellExecuteExW(&mut info) };
     if ok != 0 {
-        // Don't leak the child handle — we're not waiting on it.
         if !info.hProcess.is_null() {
             unsafe { CloseHandle(info.hProcess) };
         }
@@ -1112,10 +961,6 @@ fn self_elevate(_args: &CliArgs) -> Result<(), ElevateError> {
     ))
 }
 
-/// Build a Windows command-line string that re-creates the original CliArgs
-/// for the elevated child, plus the `--elevated` re-entry marker. Each value
-/// is quoted using CommandLineToArgvW rules so paths with spaces survive the
-/// round-trip through ShellExecuteExW's single string parameter.
 fn build_elevation_arg_string(args: &CliArgs) -> String {
     let theme_str = match args.theme {
         ThemeArg::Light => "light",
@@ -1141,8 +986,6 @@ fn build_elevation_arg_string(args: &CliArgs) -> String {
         out.push(' ');
         out.push_str(&quote_cmdline_arg(v));
     }
-    // ShellExecute(runas) need not preserve the caller's environment. This is
-    // self-reentry into the same binary, so the optional flag is supported.
     if let Some(key) = installation_version_key(args) {
         out.push_str(" --install-key ");
         out.push_str(&quote_cmdline_arg(&key));
@@ -1189,10 +1032,6 @@ mod version_metadata_args_tests {
     }
 }
 
-/// CommandLineToArgvW-compatible quoting. Required because ShellExecuteExW
-/// takes a single string for parameters; if a path contains spaces we have
-/// to quote it ourselves, and embedded quotes/backslashes have to follow the
-/// MSDN doubling rules so clap on the other side parses identical tokens.
 fn quote_cmdline_arg(s: &str) -> String {
     if !s.is_empty()
         && !s.contains(' ')
@@ -1224,8 +1063,6 @@ fn quote_cmdline_arg(s: &str) -> String {
             }
         }
     }
-    // Trailing backslashes before the closing quote also need doubling, else
-    // they'd escape the closing quote on parse.
     for _ in 0..(backslashes * 2) {
         out.push('\\');
     }

@@ -3,12 +3,6 @@ export type RangeParseResult =
   | { kind: 'unsatisfiable' }
   | null;
 
-/** Parse `Range: bytes=START-END` (single range only). Tagged union so the
- *  handler can split 206 / 416 / 200 cleanly:
- *    - null              → header absent or malformed → caller serves 200
- *    - {kind:'range'}    → caller serves 206 with the slice
- *    - {kind:'unsatisfiable'} → caller serves 416
- *  Shared by the desktop media protocols and the background HTTP service. */
 export function parseRangeHeader(
   headerValue: string | null,
   totalSize: number,
@@ -21,7 +15,6 @@ export function parseRangeHeader(
   let start: number;
   let end: number;
   if (startStr === '' && endStr !== '') {
-    // Suffix range: last N bytes.
     const suffix = parseInt(endStr, 10);
     if (!Number.isFinite(suffix) || suffix <= 0) return null;
     if (totalSize === 0) return { kind: 'unsatisfiable' };
@@ -30,8 +23,6 @@ export function parseRangeHeader(
   } else if (startStr !== '') {
     start = parseInt(startStr, 10);
     const requestedEnd = endStr === '' ? totalSize - 1 : parseInt(endStr, 10);
-    // A satisfiable byte-range remains valid when its requested end extends
-    // past the representation; serve through the final available byte.
     end = Math.min(requestedEnd, totalSize - 1);
     if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
   } else {

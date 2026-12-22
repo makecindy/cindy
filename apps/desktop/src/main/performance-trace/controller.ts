@@ -8,6 +8,7 @@ import { projectTraceEvent, type TraceReport, type TraceSample } from './report'
 import { setTraceOperationObserver } from './measure';
 
 export interface TraceCapture {
+  startup?: TraceReport['startup'];
   stop(options?: {
     discard: boolean;
   }): Promise<{ profiles: TraceReport['profiles']; partial: boolean }>;
@@ -97,6 +98,7 @@ export class PerformanceTraceController {
         () => !signal.aborted && owner === this.deps.owner(),
       );
       this.assertOwner();
+      if (this.capture.startup) this.report.startup = this.capture.startup;
       this.emit({ phase: 'recording' });
       setTraceOperationObserver((event) => this.events([event]));
       this.timer = setTimeout(
@@ -135,10 +137,12 @@ export class PerformanceTraceController {
     }
   }
   sample(sample: TraceSample): void {
-    if (this.state.phase === 'recording' && this.report && this.report.samples.length < 65)
+    if (
+      (this.state.phase === 'starting' || this.state.phase === 'recording') &&
+      this.isCurrent() && this.report && this.report.samples.length < 65
+    )
       this.report.samples.push(sample);
   }
-  /** Owner invalidation discards potentially mixed-account evidence. Window loss still saves. */
   stop(): Promise<PerformanceTraceState> {
     if (this.stopping) return this.stopping;
     if (this.state.phase === 'ready') return Promise.resolve(this.snapshot());
@@ -173,7 +177,6 @@ export class PerformanceTraceController {
           this.emit(idle());
           return this.snapshot();
         }
-        // Preserve the in-memory result so reveal/upload can retry saving it.
         report.partial = true;
         this.emit({ phase: 'ready', partial: true, durationMs: report.durationMs });
         throw error;
@@ -230,7 +233,6 @@ export class PerformanceTraceController {
     this.cancellation.abort();
     return this.close();
   }
-  /** Retention must not delete an active capture/upload or resurrect an expired in-memory report. */
   releaseExpiredReport(id: string): boolean {
     if (this.state.reportId !== id) return true;
     if (this.revealing || this.state.phase !== 'ready') return false;

@@ -26,7 +26,6 @@ import { refreshBotProfiles, type BotProfile } from '../../../src/renderer/featu
 import { useRegisterContentHeader } from '../../../src/renderer/features/feature-context';
 import { cn } from '../../../src/renderer/lib/utils';
 
-// Full-resolution official wallpapers so screenshots render crisp originals, not low-res thumbnails.
 import cindyNeonFull from '../../../src/renderer/assets/wallpapers/cindy-neon.webp';
 import cindyWhisperFull from '../../../src/renderer/assets/wallpapers/cindy-whisper.webp';
 import cindyNightGlanceFull from '../../../src/renderer/assets/wallpapers/cindy-night-glance.webp';
@@ -261,7 +260,6 @@ function OrdinaryTaskHeader() {
 
 function WorkspaceShell() {
   const location = useLocation();
-  // Mirror MainLayout's route -> companion wallpaper binding verbatim.
   const companionKey = companionWallpaperKeyFromLocation(location);
   useSetRouteCompanionWallpaper(companionKey);
 

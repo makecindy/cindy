@@ -7,7 +7,7 @@ export default {
     'src/renderer/contexts/LoginHandoffContext': 'export const useLoginHandoff = () => ({ brandStageMounted: false });',
     'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ dataOwnerId: "fixture-owner" });',
     'src/renderer/lib/makerChatStore': 'export const makerChatStore = { sendUiTrigger: async () => {} };',
-    'src/renderer/lib/errorDiagnosisPrompt': 'export const prefillErrorDiagnosisDraft = () => {}; export const buildErrorDiagnosisPrompt = () => "";',
+    'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const prefillErrorDiagnosisDraft = () => {}; export const buildErrorDiagnosisPrompt = () => "";' },
   },
   cases: {
     default: { about: 'Unexpected exit notice with no interrupted tasks' },

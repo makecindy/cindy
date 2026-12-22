@@ -1,3 +1,4 @@
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -7,6 +8,8 @@ import {
   type ChatAttachmentStageOpenedSource,
   type ChatAttachmentStageSourceStat,
 } from '../chatAttachmentStage';
+
+const stagedHandle = { fd: 7 } as FileHandle;
 
 function fileStat(dev = 1n, ino = 1n, size = 64n): ChatAttachmentStageSourceStat {
   return { dev, ino, size, isFile: () => true };
@@ -31,7 +34,7 @@ function makeDeps(overrides: Partial<ChatAttachmentStageDeps> = {}): ChatAttachm
     openSource: vi.fn(async () => openedSource()),
     stageCopy: vi.fn(async ({ copyTo }) => {
       const target = path.resolve('cache', 'staged-setup.exe.bin');
-      await copyTo(`${target}.part`);
+      await copyTo(stagedHandle);
       return target;
     }),
     ...overrides,
@@ -50,9 +53,7 @@ describe('createChatAttachmentStageHandler', () => {
 
     expect(deps.stat).toHaveBeenCalledWith(sourcePath);
     expect(deps.openSource).toHaveBeenCalledWith(sourcePath);
-    expect(source.copyTo).toHaveBeenCalledWith(
-      `${path.resolve('cache', 'staged-setup.exe.bin')}.part`,
-    );
+    expect(source.copyTo).toHaveBeenCalledWith(stagedHandle);
     expect(source.close).toHaveBeenCalledOnce();
   });
 

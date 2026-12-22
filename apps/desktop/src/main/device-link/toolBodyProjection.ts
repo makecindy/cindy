@@ -3,11 +3,6 @@ import {
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
 
-/**
- * Per-controller wire projection of tool bodies (see packages/device-link toolBodyStub.ts).
- * Pure: never changes the Host row, the local renderer broadcast or the agent transcript.
- * Each rule applies only when the controller declared its capability.
- */
 export interface ToolBodyRules {
   resultText: boolean;
   useInput: boolean;
@@ -40,11 +35,6 @@ function projectToolEvent(push: Record<string, unknown>, rules: ToolBodyRules): 
   return { ...push, event: { ...event, data: next } };
 }
 
-/**
- * One push fans out to several controllers. Project each distinct rule set once, like the
- * Mobile projection, instead of once per controller. Only tool events can change; text
- * deltas and every other push skip all rule lookups.
- */
 export function createToolBodyPushProjector(channel: string, payload: unknown) {
   const push = record(payload);
   const type = channel === 'maker:event' ? record(push?.event)?.type : undefined;

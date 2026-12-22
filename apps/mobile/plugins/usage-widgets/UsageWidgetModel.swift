@@ -1,15 +1,20 @@
 import Foundation
 
-// Mirrors `UsageWidgetState` / `MobileUsageWidgetSnapshot` in the app (TypeScript). The app
-// writes it into the shared App Group; this extension only reads and renders.
-
-/// Recognize the existing provider ID without changing the saved account key.
 func widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: String? = nil) -> String? {
   let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
-  let knownId = id.range(of: #"(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?$"#, options: options) != nil
-  let legacy = [name, detailTitle].contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity" } &&
-    id.range(of: #"(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?$"#, options: options) != nil
-  return knownId || legacy ? "antigravity" : logo
+  let knownId = id.range(of: #"(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$"#, options: options) != nil
+  let legacyName = [name, detailTitle].contains { raw -> Bool in
+    guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !normalized.isEmpty else {
+      return false
+    }
+    return normalized == "antigravity"
+      || normalized.hasPrefix("antigravity · ")
+      || normalized == "google gemini"
+      || normalized.hasPrefix("google gemini · ")
+  }
+  let legacy = legacyName &&
+    id.range(of: #"(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?(?::account:[^:]+)?$"#, options: options) != nil
+  return knownId || legacy ? "google" : logo
 }
 
 struct WidgetSource: Decodable, Identifiable {
@@ -24,16 +29,46 @@ struct WidgetSource: Decodable, Identifiable {
   let label: String?
   let level: String
   let fill: Double
+  var cycleFill: Double? = nil
   let reserve: Bool
   let emphasized: Bool
   let when: String
   let resetsAtMs: Double?
-  /// Last reading of a computer that is offline now; drawn faded, `when` says its age.
   var stale: Bool? = nil
-  /// Will reset with quota unused at the current pace; the reset time colors as it nears.
   var unusedAtReset: Bool? = nil
-  /// The panel's detail ring; drawn when the widget shows a single source.
   var detail: WidgetDetail? = nil
+  var accountCount: Int? = nil
+  var sourceId: String? = nil
+  var children: [WidgetSource]? = nil
+  var countLabel: String? {
+    guard let count = accountCount, count > 1 else { return nil }
+    return "×\(count)"
+  }
+  var expandable: Bool { !(children ?? []).isEmpty }
+  var pickerSubtitle: String? {
+    let names = (children ?? []).map(\.name).filter { !$0.isEmpty }
+    return names.isEmpty ? countLabel : names.joined(separator: " · ")
+  }
+}
+
+extension WidgetSource {
+  func nodes(where matches: (WidgetSource) -> Bool) -> [WidgetSource] {
+    (matches(self) ? [self] : []) + (children ?? []).flatMap { $0.nodes(where: matches) }
+  }
+
+  var hasStableIdentity: Bool {
+    !(children ?? []).isEmpty || (sourceId ?? id).hasPrefix("share:")
+  }
+
+  func pruned(hiding hidden: Set<String>) -> WidgetSource? {
+    guard !hidden.contains(id) else { return nil }
+    guard let children, !children.isEmpty else { return self }
+    let kept = children.compactMap { $0.pruned(hiding: hidden) }
+    guard !kept.isEmpty else { return nil }
+    var copy = self
+    copy.children = kept
+    return copy
+  }
 }
 
 struct WidgetRing: Decodable {
@@ -62,9 +97,7 @@ struct WidgetDay: Decodable {
   let money: [Double]
   let paid: Double
   let tokens: [Double]
-  /// Value per `WidgetUsage.models` entry, then everything else.
   var models: [Double]? = nil
-  /// Tokens per `WidgetUsage.models` entry, then everything else.
   var modelTokens: [Double]? = nil
 
   var acpEstimate: Double? = nil
@@ -83,10 +116,8 @@ struct WidgetUsage: Decodable {
   let scope: String
   let days: [String]
   let daily: [WidgetDay]
-  /// Busiest models of the window, in color order; absent from older computers.
   var models: [WidgetModel]? = nil
 
-  /// Keep dates paired with their readings; missing dates are not invented zero-use days.
   var recentDays: [(date: String, tokens: Double)] {
     Array(zip(days, daily).map { date, day in
       (date: date, tokens: day.totalTokens.isFinite ? max(0, day.totalTokens) : 0)
@@ -94,7 +125,6 @@ struct WidgetUsage: Decodable {
   }
 }
 
-/// Compare subscription fractions, never currency balances; retain source order on ties.
 func inlineQuotaSources(_ sources: [WidgetSource]) -> [WidgetSource] {
   let subscriptions = sources.filter { $0.kind == "subscription" }
   let comparable = subscriptions.enumerated().filter { $0.element.fill.isFinite && ($0.element.unit == "%" || $0.element.reserve) }
@@ -110,6 +140,16 @@ func lowestQuotaSource(_ sources: [WidgetSource]) -> WidgetSource? {
   inlineQuotaSources(sources).first
 }
 
+struct WidgetRouting: Decodable {
+  struct Scope: Decodable {
+    let id: String
+    let sources: [WidgetSource]
+  }
+
+  let defaultScope: String
+  let scopes: [Scope]
+}
+
 struct WidgetSnapshot: Decodable {
   let version: Int
   let generatedAtMs: Double
@@ -117,8 +157,34 @@ struct WidgetSnapshot: Decodable {
   let locale: String
   let moneySymbol: String
   var sources: [WidgetSource]
+  var routing: WidgetRouting? = nil
   let usage: WidgetUsage
   let strings: [String: String]
+
+  var overviewSources: [WidgetSource]? {
+    guard let routing, let scope = routing.scopes.first(where: { $0.id == routing.defaultScope }),
+          !scope.sources.isEmpty else { return nil }
+    return scope.sources
+  }
+
+  var groupedSources: [WidgetSource]? {
+    guard let overview = overviewSources else { return nil }
+    let accounts = Set(sources.map(\.id))
+    let opaque = overview.contains { $0.sourceId == nil && ($0.children ?? []).isEmpty && !accounts.contains($0.id) }
+    return opaque ? nil : overview
+  }
+
+  func detailed(_ row: WidgetSource) -> WidgetSource {
+    guard row.detail == nil, (row.children ?? []).isEmpty, let id = row.sourceId,
+          let account = sources.first(where: { $0.id == id }), account.detail != nil else { return row }
+    return account
+  }
+
+  func key(for row: WidgetSource) -> AccountKey {
+    guard (row.children ?? []).isEmpty, let id = row.sourceId,
+          let account = sources.first(where: { $0.id == id }) else { return AccountKey(source: row) }
+    return AccountKey(source: account)
+  }
 }
 
 enum WidgetState: Decodable {
@@ -144,7 +210,6 @@ enum WidgetState: Decodable {
     }
   }
 
-  /// The state of the computer a widget is set to; nil or "auto" follows the app's choice.
   static func load(computer: String?) -> WidgetState {
     guard let store = WidgetStore.load() else { return .empty }
     let id = computer == nil || computer == ComputerEntity.autoID ? store.autoDeviceId : computer
@@ -156,49 +221,49 @@ enum WidgetState: Decodable {
     return nil
   }
 
-  /// The edit sheet's arrangement: pinned accounts first in their order, hidden ones left out,
-  /// the rest (accounts added later included) after them in the computer's order. Nil when it
-  /// changes nothing. Hiding every account shows them all, still in the pinned order, as the Mac
-  /// panel does.
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
-    let sources = snapshot.sources
-    var hiddenIDs = Set(Self.matching(hidden ?? [], in: sources).map(\.id))
-    var first = Self.matching(pinned ?? [], in: sources).filter { !hiddenIDs.contains($0.id) }
-    func ordered() -> [WidgetSource] {
-      let firstIDs = Set(first.map(\.id))
-      return first + sources.filter { !hiddenIDs.contains($0.id) && !firstIDs.contains($0.id) }
-    }
-    var shown = ordered()
+    let overview = snapshot.overviewSources
+    let pinnedKeys = (pinned ?? []).map(AccountKey.init(encoded:))
+    let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
+    let accounts = snapshot.sources
+    let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? accounts
+    var hiddenIDs = Set(hiddenKeys.flatMap { $0.matches(in: sources, accounts: accounts).map(\.node.id) })
+    var shown = sources.compactMap { $0.pruned(hiding: hiddenIDs) }
     if shown.isEmpty {
-      // Never an empty widget: show everything, keeping the pinned order.
       hiddenIDs = []
-      first = Self.matching(pinned ?? [], in: sources)
-      shown = ordered()
+      shown = sources
     }
-    if first.isEmpty && hiddenIDs.isEmpty { return nil }
-    snapshot.sources = shown
+    var pinnedIDs: [String] = []
+    for key in pinnedKeys {
+      if let top = key.locate(in: sources, accounts: accounts)?.top, !pinnedIDs.contains(top.id) { pinnedIDs.append(top.id) }
+    }
+    let first = pinnedIDs.compactMap { id in shown.first(where: { $0.id == id }) }
+    guard !first.isEmpty || !hiddenIDs.isEmpty else {
+      guard let overview else { return nil }
+      snapshot.sources = overview
+      return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), 0)
+    }
+    let rows = first + shown.filter { !pinnedIDs.contains($0.id) }
+    snapshot.sources = rows.count == 1 ? rows.map { snapshot.detailed($0) } : rows
     return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), first.count)
   }
 
-  /// The sources the keys name, in key order and each once (the edit sheet lets one account fill
-  /// two places). A connection's id only means something on its own computer (every computer's
-  /// built-in OpenAI connection can be a different login), so an account is the same one on
-  /// another computer when its logo and name match; the id only confirms it. Every key is looked
-  /// up among all sources and duplicates dropped afterwards, so a repeated choice never falls
-  /// through to a different account that happens to share its logo and name.
-  private static func matching(_ keys: [String], in sources: [WidgetSource]) -> [WidgetSource] {
-    var found: [WidgetSource] = []
-    for key in keys.map(AccountKey.init(encoded:)) {
-      let source = key.match(in: sources)
-      if let source, !found.contains(where: { $0.id == source.id }) { found.append(source) }
+  func expanded(path: [String]) -> (state: WidgetState, parent: WidgetSource)? {
+    guard !path.isEmpty, case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
+    var rows = snapshot.sources
+    var parent: WidgetSource?
+    for id in path {
+      guard let node = rows.first(where: { $0.id == id }), let children = node.children, !children.isEmpty else { return nil }
+      parent = node
+      rows = children
     }
-    return found
+    guard let parent else { return nil }
+    snapshot.sources = rows
+    return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), parent)
   }
 }
 
-/// A chosen account as the widget configuration stores it: the source id, logo and name in one
-/// string (the configuration keeps only entity ids).
 struct AccountKey {
   let id: String
   let logo: String?
@@ -221,13 +286,67 @@ struct AccountKey {
 
   var encoded: String { [id, logo ?? "", name].joined(separator: String(Self.separator)) }
 
-  func match(in sources: [WidgetSource]) -> WidgetSource? {
-    sources.first(where: { $0.id == id && $0.logo == logo && $0.name == name })
-      ?? sources.first(where: { $0.logo == logo && $0.name == name })
+  func locate(in sources: [WidgetSource], accounts: [WidgetSource]) -> (top: WidgetSource, node: WidgetSource)? {
+    matches(in: sources, accounts: accounts).first
+  }
+
+  func matches(in sources: [WidgetSource], accounts: [WidgetSource]) -> [(top: WidgetSource, node: WidgetSource)] {
+    func occurrences(_ matches: (WidgetSource) -> Bool) -> [(top: WidgetSource, node: WidgetSource)] {
+      let found = sources.flatMap { top in top.nodes(where: matches).map { (top: top, node: $0) } }
+      return found.filter { $0.top.id == $0.node.id } + found.filter { $0.top.id != $0.node.id }
+    }
+    let direct = occurrences(identifies)
+    if !direct.isEmpty { return direct }
+    if let account = accounts.first(where: identifies) ?? accounts.first(where: resembles) {
+      let routed = occurrences { ($0.sourceId ?? $0.id) == account.id }
+      if !routed.isEmpty { return routed }
+    }
+    let backed = Set(accounts.map(\.id))
+    return occurrences { ($0.children ?? []).isEmpty && !backed.contains($0.sourceId ?? $0.id) && resembles($0) }
+  }
+
+  private func identifies(_ source: WidgetSource) -> Bool {
+    source.id == id && (source.hasStableIdentity || resembles(source))
+  }
+
+  private func resembles(_ source: WidgetSource) -> Bool {
+    source.logo == logo && source.name == name
   }
 }
 
-/// `UsageWidgetStore` in the app: every computer's latest state and the automatic choice.
+struct WidgetExpansion {
+  static let lifetime: TimeInterval = 10 * 60
+  private static let key = "usageWidgetExpansion"
+
+  let path: [String]
+  let until: Date
+
+  static func scope(computer: String, family: String, pinned: [String]?, hidden: [String]?) -> String {
+    ([computer, family] + (pinned ?? []) + ["|"] + (hidden ?? [])).joined(separator: "\n")
+  }
+
+  static func current(scope: String, now: Date) -> WidgetExpansion? {
+    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return nil }
+    return live(defaults.dictionary(forKey: key) ?? [:], now: now)[scope]
+  }
+
+  static func set(_ path: [String], scope: String, now: Date = Date()) {
+    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return }
+    var stored = (defaults.dictionary(forKey: key) ?? [:]).filter { live([$0.key: $0.value], now: now)[$0.key] != nil }
+    stored[scope] = path.isEmpty ? nil : ["path": path, "at": now.timeIntervalSince1970]
+    if stored.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(stored, forKey: key) }
+  }
+
+  static func live(_ stored: [String: Any], now: Date) -> [String: WidgetExpansion] {
+    stored.compactMapValues { value in
+      guard let entry = value as? [String: Any], let path = entry["path"] as? [String], !path.isEmpty,
+            let at = entry["at"] as? Double else { return nil }
+      let until = Date(timeIntervalSince1970: at + lifetime)
+      return until > now ? WidgetExpansion(path: path, until: until) : nil
+    }
+  }
+}
+
 struct WidgetStore: Decodable {
   struct Computer: Decodable {
     let id: String
@@ -243,7 +362,6 @@ struct WidgetStore: Decodable {
   }
 
   #if os(iOS)
-  /// Same file name as `CindyUsageWidgetsModule` in the app.
   static var fileURL: URL? {
     guard let group, let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
     else { return nil }
@@ -251,14 +369,11 @@ struct WidgetStore: Decodable {
   }
   #endif
 
-  /// On the Mac, `fileURL` is where the desktop app writes it (`MacWidgetSupport.swift`).
   static func load() -> WidgetStore? {
     guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(WidgetStore.self, from: data)
   }
 
-  /// Tells the app this computer has a widget, so it asks it on each refresh
-  /// (`readPinnedDeviceIds` in `CindyUsageWidgetsModule`).
   static func recordPin(_ id: String) {
     guard let group, let defaults = UserDefaults(suiteName: group) else { return }
     let now = Date().timeIntervalSince1970
@@ -269,8 +384,6 @@ struct WidgetStore: Decodable {
   }
 }
 
-/// Formatting shared by both widgets. Templates come from the computer's menu bar strings;
-/// the few widget-only sentences live in `WidgetText`.
 struct WidgetFormat {
   let snapshot: WidgetSnapshot?
   let now: Date
@@ -311,8 +424,6 @@ struct WidgetFormat {
     return "\(Int(max(0, value).rounded()))"
   }
 
-  /// "5天9时" from the reset time, so the countdown stays right between refreshes.
-  /// `coarse` keeps only the largest unit for the narrow small widget.
   func when(_ source: WidgetSource, coarse: Bool = false) -> String {
     guard let resetsAtMs = source.resetsAtMs else { return source.when }
     let ms = resetsAtMs - now.timeIntervalSince1970 * 1000
@@ -324,9 +435,6 @@ struct WidgetFormat {
     return s("durationShort.minutes", ["m": "\(m)"])
   }
 
-  /// Reset-time color (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only for quota that
-  /// will go unused, a day or less to go is yellow, six hours or less red. Counted from now, so a
-  /// widget that has not been refreshed still turns red on time.
   func resetLevel(_ source: WidgetSource) -> String {
     guard source.unusedAtReset == true, let resetsAtMs = source.resetsAtMs else { return "normal" }
     let leftHours = (resetsAtMs - now.timeIntervalSince1970 * 1000) / 3_600_000
@@ -336,7 +444,6 @@ struct WidgetFormat {
     return "normal"
   }
 
-  /// Age of the quota readings; nil when fresh enough not to mention.
   func staleLabel(minimumHours: Double) -> String? {
     guard let updated = snapshot?.updatedAtMs ?? snapshot?.generatedAtMs else { return nil }
     let seconds = max(0, now.timeIntervalSince1970 - updated / 1000)
@@ -389,7 +496,6 @@ struct WidgetFormat {
   }
 }
 
-/// Sentences the computer does not send: empty states and the widget gallery.
 enum WidgetText {
   private static let table: [String: [String: String]] = [
     "zh-Hans": [
@@ -666,6 +772,18 @@ enum WidgetText {
       "durationShort.daysHours": "{{d}}d {{h}}h", "durationShort.days": "{{d}}d", "durationShort.hoursMinutes": "{{h}}h {{m}}m",
       "durationShort.hours": "{{h}}h", "durationShort.minutes": "{{m}}m",
     ],
+    "id": [
+      "quotaName": "Kuota langganan", "quotaDescription": "Sisa kuota tiap langganan dan waktu pengisian ulangnya.", "usageName": "Penggunaan harian", "usageDescription": "Penggunaan hari ini dan tren beberapa hari terakhir.",
+      "emptyTitle": "Belum ada kuota", "emptyBody": "Buka Cindy dan hubungkan komputer untuk melihat sisa kuota tiap langganan.", "emptyUsageTitle": "Belum ada penggunaan", "emptyUsageBody": "Buka Cindy dan hubungkan komputer untuk melihat penggunaan harian Anda.",
+      "updateTitle": "Perbarui Cindy di komputer Anda", "updateBody": "Kuota dan penggunaan harian akan muncul di sini setelah pembaruan.", "noSources": "Belum ada akun dengan kuota", "valueBasis": "Nilai langganan",
+      "valueBasisLong": "Perkiraan nilai langganan", "reset": "Reset", "todayNone": "Belum ada penggunaan hari ini", "resetsIn": "Direset dalam {{duration}}",
+      "other": "Lainnya", "today": "Hari ini", "dailyAverage": "Rerata harian", "paid": "Dibayar",
+      "tokenUnit": "token", "monthScopeAll": "30 hari terakhir · Semua perangkat", "monthScopeLocal": "30 hari terakhir · Komputer ini", "scopeAll": "Semua perangkat",
+      "scopeLocal": "Komputer ini", "harness.claude-code": "Claude Code", "harness.codex": "Codex", "harness.pi": "Pi",
+      "updatedJustNow": "Baru saja diperbarui", "updatedMinutes": "Diperbarui {{n}} mnt lalu", "updatedHours": "Diperbarui {{n}} jam lalu", "updatedDays": "Diperbarui {{n}} hari lalu",
+      "durationShort.daysHours": "{{d}} hr {{h}} jam", "durationShort.days": "{{d}} hr", "durationShort.hoursMinutes": "{{h}} jam {{m}} mnt", "durationShort.hours": "{{h}} jam",
+      "durationShort.minutes": "{{m}} mnt",
+    ],
   ]
 
   static func language(_ locale: Locale) -> String {
@@ -677,18 +795,17 @@ enum WidgetText {
     if id.hasPrefix("es") { return "es" }
     if id.hasPrefix("fr") { return "fr" }
     if id.hasPrefix("pt") { return id.contains("PT") ? "pt-PT" : "pt-BR" }
+    if id.hasPrefix("id") { return "id" }
     return "en"
   }
 
   static func text(_ key: String, locale: Locale = Locale(identifier: Locale.preferredLanguages.first ?? "en")) -> String {
     #if os(macOS)
-    // The Mac widgets read this computer, not one the phone connects to (`MacWidgetText`).
     if let mac = MacWidgetText.text(key, language: language(locale)) { return mac }
     #endif
     return table[language(locale)]?[key] ?? table["en"]?[key] ?? key
   }
 
-  /// Strings normally sent by the computer, for snapshots that lack them and for placeholders.
   static func fallback(_ key: String, locale: Locale) -> String {
     if let value = table[language(locale)]?[key] { return value }
     return table["en"]?[key] ?? key

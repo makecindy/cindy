@@ -50,8 +50,6 @@ export async function readSourceRevisions(
     '--verify',
     'refs/cindy-make/personal-upstream^{commit}',
   ]);
-  // The recorded base must be the personal tip's ancestor: an interrupted move can
-  // leave "old tip + new base", and no later step may trust that wrong base.
   const recordedIsBase =
     recordedUpstream !== undefined &&
     personalCommit !== '' &&

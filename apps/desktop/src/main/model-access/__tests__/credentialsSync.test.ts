@@ -1,8 +1,3 @@
-/**
- * credentialsSync 单测:网关凭据自动下发状态机(依赖全注入,不起 Electron)。
- * 覆盖:成功落盘、值未变不写 key、503 disabled、403 unsupported 终态、
- * 失败重试后 failed、登出复位作废在途重试、rotate 语义、手填标记。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -79,9 +74,6 @@ function makeHarness(overrides: Partial<CredentialsSyncDeps> = {}): Harness {
 }
 
 describe('credentialsSync', () => {
-  // Regression: a suspended Cindy provider must not provision/replace a key on
-  // login or 401 recovery. Existing tests only cover server-disabled access.
-  // Unit tier; the smallest input is a signed-in owner with the provider off.
   it('does not fetch credentials while the provider is disabled and resumes after enabling', async () => {
     let enabled = false;
     const h = makeHarness({ isProviderEnabled: () => enabled });
@@ -172,7 +164,7 @@ describe('credentialsSync', () => {
     const result = await h.sync.sync();
     expect(result.state).toBe('ok');
     expect(result.source).toBe('server');
-    expect(result.endpoint).toBe('https://laxa.test.invalid'); // 尾斜杠归一
+    expect(result.endpoint).toBe('https://laxa.test.invalid');
     expect(h.written).toEqual(['sk-u1']);
     expect(h.statuses.map((s) => s.state)).toEqual(['syncing', 'ok']);
   });
@@ -184,7 +176,7 @@ describe('credentialsSync', () => {
 
     const result = await h.sync.sync();
     expect(result.state).toBe('ok');
-    expect(h.written).toEqual([]); // 未写
+    expect(h.written).toEqual([]);
     expect(h.store.getServerEndpoint()).toBe('https://laxa.test.invalid');
   });
 
@@ -198,10 +190,9 @@ describe('credentialsSync', () => {
     expect(h.written).toEqual([]);
     expect(h.store.getSource()).toBeNull();
 
-    await h.sync.sync(); // 终态,不再请求
+    await h.sync.sync();
     expect(h.fetchMock).toHaveBeenCalledTimes(1);
 
-    // 灰度打开后手动重试恢复
     h.fetchMock.mockResolvedValue({ endpoint: 'https://laxa.test.invalid', apiKey: 'sk-u1' });
     const retried = await h.sync.retry();
     expect(retried.state).toBe('ok');
@@ -213,7 +204,7 @@ describe('credentialsSync', () => {
 
     const result = await h.sync.sync();
     expect(result.state).toBe('unsupported');
-    expect(h.fetchMock).toHaveBeenCalledTimes(1); // 无自动重试
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
 
     await h.sync.sync();
     expect(h.fetchMock).toHaveBeenCalledTimes(1);
@@ -227,8 +218,8 @@ describe('credentialsSync', () => {
     const result = await h.sync.sync();
     expect(result.state).toBe('failed');
     expect(result.errorCode).toBe('SYNC_FAILED');
-    expect(h.fetchMock).toHaveBeenCalledTimes(3); // 首次 + 2 次重试
-    expect(h.written).toEqual([]); // 绝不清/写本地 key
+    expect(h.fetchMock).toHaveBeenCalledTimes(3);
+    expect(h.written).toEqual([]);
   });
 
   it('写 key 失败(safeStorage 不可用)→ failed(SAFE_STORAGE_UNAVAILABLE)', async () => {
@@ -238,7 +229,7 @@ describe('credentialsSync', () => {
     const result = await h.sync.sync();
     expect(result.state).toBe('failed');
     expect(result.errorCode).toBe('SAFE_STORAGE_UNAVAILABLE');
-    expect(h.store.getSource()).toBeNull(); // endpoint 不落(与 key 同源不变量)
+    expect(h.store.getSource()).toBeNull();
   });
 
   it('并发 sync single-flight:请求只发一次', async () => {
@@ -265,15 +256,14 @@ describe('credentialsSync', () => {
     h.fetchMock.mockImplementation(() => {
       failCount++;
       if (failCount === 1) {
-        // 首次失败后、退避期间触发登出
         h.sync.handleAuthChange({ isAuthenticated: false });
       }
       return Promise.reject(serverError('GATEWAY_ERROR', 502));
     });
 
     const result = await h.sync.sync();
-    expect(result.state).toBe('idle'); // 登出复位,放弃本轮
-    expect(h.fetchMock).toHaveBeenCalledTimes(1); // 无第二次尝试
+    expect(result.state).toBe('idle');
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('rotate:调 rotate 接口并覆盖本地;等待在途 sync 完成后执行', async () => {
@@ -310,8 +300,8 @@ describe('credentialsSync', () => {
 
     const result = await h.sync.sync();
     expect(result.state).toBe('failed');
-    expect(h.written).toEqual([]); // 本地 key 原样保留
-    expect(h.store.getSource()).toBeNull(); // endpoint 不落盘
+    expect(h.written).toEqual([]);
+    expect(h.store.getSource()).toBeNull();
   });
 
   it('换号(A→B,不经过登出)作废 A 的在途响应:不写盘,并为 B 发起新请求', async () => {
@@ -325,18 +315,15 @@ describe('credentialsSync', () => {
     await Promise.resolve();
     expect(h.fetchMock).toHaveBeenCalledTimes(1);
 
-    // A 的请求在途时切到 B —— 必须作废旧请求并新发一轮
     h.sync.handleAuthChange({ isAuthenticated: true, userId: 'user-b' });
     await Promise.resolve();
     expect(h.fetchMock).toHaveBeenCalledTimes(2);
 
-    // A 的响应迟到:绝不写盘
     resolvers[0]({ endpoint: 'https://tenant-a.test.invalid', apiKey: 'sk-a' });
     await Promise.resolve();
     await Promise.resolve();
     expect(h.written).toEqual([]);
 
-    // B 的响应正常落盘
     resolvers[1]({ endpoint: 'https://tenant-b.test.invalid', apiKey: 'sk-b' });
     await vi.waitFor(() => {
       expect(h.sync.getStatus().state).toBe('ok');
@@ -403,7 +390,7 @@ describe('credentialsSync', () => {
       h.fetchMock.mockImplementation(failure as () => Promise<CredentialsPayload>);
 
       const result = await h.sync.resyncAfterKeyRejection();
-      expect(h.fetchMock).toHaveBeenCalledTimes(3); // 首次 + retryDelaysMs 两次
+      expect(h.fetchMock).toHaveBeenCalledTimes(3);
       expect(result.state).toBe('ok');
       expect(h.sync.getStatus().state).toBe('ok');
       expect(h.statuses).toEqual([]);
@@ -442,7 +429,6 @@ describe('credentialsSync', () => {
       const result = await h.sync.resyncAfterKeyRejection();
       expect(result.state).toBe(state);
       expect(h.statuses.map((s) => s.state)).toEqual([state]);
-      // 终态后与 sync() 一样不再打服务端。
       await h.sync.resyncAfterKeyRejection();
       expect(h.fetchMock).toHaveBeenCalledTimes(1);
     });

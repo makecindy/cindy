@@ -1,40 +1,38 @@
+// @vitest-environment jsdom
 vi.mock('@/session/SessionProjectMoveSheet', () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
 }));
-import { createElement } from 'react';
+vi.mock('@/session/SessionContextHeader', () => ({
+  SessionContextHeader: () => null,
+}));
+import { createElement, type ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-vi.mock('@/session/TaskTags', () => ({ TaskTagsPanel: () => null }));
+vi.mock('@/session/TaskTags', () => ({ TaskMenuHeading: () => null, TaskTagsPanel: () => null }));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
 vi.mock('@/session/ComposerNativeRow', () => import('@/session/ComposerNativeRow.ios'));
 vi.mock('@/session/ComposerNativeSection', () => import('@/session/ComposerNativeSection.ios'));
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-/**
- * iOS 左滑「选项」Sheet 的关闭时序(回归锚点)。
- *
- * 删除 / 重命名的后续弹窗都挂在 onClosed 上等 Sheet 真正卸载后再 present
- * (useSessionListActions 的 pendingSheetActionRef)。通用 `@expo/ui` BottomSheet 的
- * onDismiss 只由原生 onIsPresentedChange 派生,而原生只在**用户**下拉 / 点背板时派发它
- * (BottomSheetView.swift 的防回环 guard:props.isPresented == newIsPresented 就 return);
- * 点菜单项后由 JS 把 isPresented 置 false 属于程序化关闭,不会回调,存好的删除确认
- * 永远不弹 —— 用户看到「删除按钮没反应」。
- *
- * 因此 iOS 必须用 swift-ui BottomSheet,它把两个信号分开暴露:
- *   - onIsPresentedChange(false) = 用户主动关闭   → onClose
- *   - onDismiss(SwiftUI .sheet(onDismiss:)) = 已完全消失(两种关闭都触发) → onClosed
- *
- * 在 React server renderer 内展开组件，断言真实 BottomSheet props 与关闭回调。
- * 原生视图被替换为标记；标签面板独立测试，不加载设备连接原生模块。
- */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const platform = vi.hoisted(() => ({ os: 'ios' }));
+const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async () => true) }));
 
-// 原生视图在 node 下 requireNativeView 会抛,全部替换成可识别的标记。
-// 通用封装与 swift-ui 用不同标记,才能断言「没退回通用 BottomSheet」。
+vi.mock('expo-clipboard', () => clipboard);
 vi.mock('react-native', () => ({
   useWindowDimensions: () => ({ width: 390, height: 844 }),
-  View: 'View',
+  View: ({ children }: { children: ReactNode }) => createElement('div', null, children),
+  Pressable: ({ children, accessibilityLabel, onPress, testID }: {
+    children: ReactNode;
+    accessibilityLabel?: string;
+    onPress(): void;
+    testID: string;
+  }) => createElement('button', {
+    'aria-label': accessibilityLabel,
+    'data-testid': testID,
+    onClick: onPress,
+  }, children),
+  StyleSheet: { create: (styles: unknown) => styles },
   ScrollView: 'ScrollView',
   Platform: {
     get OS() {
@@ -83,6 +81,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
       'presentationDetents',
       'interactiveDismissDisabled',
       'scrollContentBackground',
+      'scrollDismissesKeyboard',
     ].map((name) => [name, (params: unknown) => ({ modifier: name, params })]),
   ),
   shapes: { rectangle: () => ({ shape: 'rectangle' }) },
@@ -93,14 +92,24 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
     visibility,
   }),
 }));
-vi.mock('@/session/SessionActionSheet', () => ({
-  SessionActionSheet: 'SessionActionSheet',
+vi.mock('@/session/SessionActionSheetFrame', () => ({
+  SessionActionSheetFrame: ({ children }: { children: ReactNode }) => createElement('session-action-sheet-frame', null, children),
 }));
+vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => createElement('span', null, children) }));
+vi.mock('@/session/BlurBackdrop', () => ({ BlurBackdrop: () => null }));
+vi.mock('lucide-react-native', () => Object.fromEntries(
+  ['Archive', 'ArchiveRestore', 'Clock', 'Folder', 'GitFork', 'Link2', 'Mail', 'Pencil', 'Pin', 'PinOff', 'Sparkles', 'Trash2']
+    .map(name => [name, () => null]),
+));
 vi.mock('@/theme', () => ({
   iconSize: { lg: 24 },
+  iconStroke: { regular: 2 },
+  useThemedStyles: () => ({}),
   useTheme: () => ({ colors: { destructive: '#ff0000' } }),
 }));
 
+import { i18n } from '@/i18n';
+import type { RemoteSession } from '@/session/types';
 import { SessionOptionsPresenter } from '@/session/SessionOptionsExpoSheet';
 import type { SessionSwipeAction } from '@/session/swipeRowRegistry';
 
@@ -109,12 +118,10 @@ interface Element {
   props: Record<string, unknown> & { children?: unknown };
 }
 
-/** 用 React 执行函数组件，保留 hooks，再遍历宿主元素树。 */
 function renderTree(element: unknown): unknown {
   let current = element;
   while (isElement(current) && typeof current.type === 'function') {
     const element = current;
-    // Render inside React so stateful sheets retain real hook semantics.
     renderToStaticMarkup(
       createElement(function Capture() {
         current = (element.type as (p: unknown) => unknown)(element.props);
@@ -129,7 +136,6 @@ function isElement(value: unknown): value is Element {
   return typeof value === 'object' && value !== null && 'type' in value && 'props' in value;
 }
 
-/** 深度优先找第一个 type 命中的元素(children 可能是数组 / 嵌套数组)。 */
 function findByType(node: unknown, type: string): Element | null {
   const expanded = renderTree(node);
   if (Array.isArray(expanded)) {
@@ -156,6 +162,14 @@ function collectByType(node: unknown, type: string, out: Element[] = []): Elemen
   return out;
 }
 
+function menuRowId(row: Element) {
+  return row.props.testID ?? row.props['data-testid'];
+}
+
+function menuRowPress(row: Element) {
+  return (row.props.onPress ?? row.props.onClick) as () => void;
+}
+
 function makeProps(overrides: Record<string, unknown> = {}) {
   return {
     onAction: vi.fn(),
@@ -170,12 +184,13 @@ function makeProps(overrides: Record<string, unknown> = {}) {
 
 function renderSheet(overrides: Record<string, unknown> = {}) {
   const props = makeProps(overrides);
-  const tree = SessionOptionsPresenter(props as never);
+  const tree = createElement(SessionOptionsPresenter, props);
   return { props, tree };
 }
 
 beforeEach(() => {
   platform.os = 'ios';
+  clipboard.setStringAsync.mockClear();
 });
 
 describe('SessionOptionsExpoSheet 关闭生命周期', () => {
@@ -217,7 +232,6 @@ describe('SessionOptionsExpoSheet 关闭生命周期', () => {
   });
 
   it('程序化关闭(visible=false)后 onDismiss 仍然触发 onClosed', () => {
-    // 点菜单项的真实序列:调用方先置 visible=false,再由原生报告已消失。
     const { props, tree } = renderSheet({ visible: false });
     const sheet = findByType(tree, 'SwiftUIBottomSheet');
     expect(sheet!.props.isPresented).toBe(false);
@@ -235,6 +249,43 @@ describe('SessionOptionsExpoSheet 关闭生命周期', () => {
 });
 
 describe('SessionOptionsExpoSheet 菜单接线', () => {
+  it.each([
+    { os: 'ios', type: 'Button', pinnedAt: null, pinAction: 'pin' },
+    { os: 'ios', type: 'Button', pinnedAt: '2026-12-14T00:00:00Z', pinAction: 'unpin' },
+    { os: 'android', type: 'button', pinnedAt: null, pinAction: 'pin' },
+    { os: 'android', type: 'button', pinnedAt: '2026-12-14T00:00:00Z', pinAction: 'unpin' },
+  ])('$os copies the selected task link from the row before $pinAction', async ({ os, type, pinnedAt, pinAction }) => {
+    platform.os = os;
+    const { props, tree } = renderSheet({
+      pinnedAt,
+      session: { id: 'task-1', canonicalDeviceId: 'task-computer', deviceLinkDeviceId: 'current-route' },
+    });
+    const rows = collectByType(tree, type);
+    const actionRows = rows.filter((row) => String(menuRowId(row)).startsWith('home.sessionActions.'));
+    expect(actionRows.slice(0, 3).map(menuRowId)).toEqual([
+      'home.sessionActions.rename',
+      'home.sessionActions.copyLink',
+      `home.sessionActions.${pinAction}`,
+    ]);
+    const copyLink = actionRows[1];
+
+    await (menuRowPress(copyLink) as () => Promise<void>)();
+
+    expect(clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith('cindy://session/task-1?device=task-computer');
+    expect(props.onAction).not.toHaveBeenCalled();
+  });
+
+  it.each([['ios', 'Button'], ['android', 'button']])('%s renders and dispatches the fork row only when available', (os, type) => {
+    platform.os = os;
+    const button = (tree: unknown) => collectByType(tree, type!).find(row => menuRowId(row) === 'home.sessionActions.fork');
+    const enabled = renderSheet({ allowFork: true });
+    const fork = button(enabled.tree);
+    expect(fork).toBeDefined();
+    menuRowPress(fork!)();
+    expect(enabled.props.onAction).toHaveBeenCalledExactlyOnceWith('fork');
+    expect(button(renderSheet({ allowFork: false }).tree)).toBeUndefined();
+    expect(button(renderSheet({ allowFork: true, sharingOnly: true }).tree)).toBeUndefined();
+  });
   it('每个菜单项把自己的 action 透传给 onAction(含删除)', () => {
     const { props, tree } = renderSheet();
     const items = collectByType(tree, 'Button').filter((item) =>
@@ -253,11 +304,56 @@ describe('SessionOptionsExpoSheet 菜单接线', () => {
   });
 });
 
+describe('SessionOptionsPresenter copy feedback', () => {
+  beforeEach(() => {
+    platform.os = 'android';
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  const copyLabel = () => i18n.t('session.menu.copyLinkAction');
+  const renderCopyMenu = () => {
+    const session = { id: 'task-1', deviceLinkDeviceId: 'task-computer' } as RemoteSession;
+    const props = { ...makeProps(), session };
+    const view = render(createElement(SessionOptionsPresenter, props));
+    return {
+      setVisible: (visible: boolean) => view.rerender(createElement(SessionOptionsPresenter, { ...props, visible })),
+    };
+  };
+
+  it('shows success until the feedback timer expires', async () => {
+    renderCopyMenu();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: copyLabel() })); });
+
+    act(() => { vi.advanceTimersByTime(1499); });
+    expect(screen.getByRole('button', { name: i18n.t('session.menu.linkCopied') })).toBeDefined();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.getByRole('button', { name: copyLabel() })).toBeDefined();
+  });
+
+  it('shows clipboard failure and resets the label when reopened', async () => {
+    clipboard.setStringAsync.mockRejectedValueOnce(new Error('clipboard unavailable'));
+    const { setVisible } = renderCopyMenu();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: copyLabel() })); });
+
+    expect(screen.getByRole('button', { name: i18n.t('session.menu.copyFailed') })).toBeDefined();
+    setVisible(false);
+    setVisible(true);
+    expect(screen.getByRole('button', { name: copyLabel() })).toBeDefined();
+  });
+});
+
 describe('SessionOptionsPresenter 平台分流', () => {
   it('非 iOS 走 Android 自绘 SessionActionSheet', () => {
     platform.os = 'android';
     const { tree } = renderSheet();
-    expect(findByType(tree, 'SessionActionSheet')).not.toBeNull();
+    expect(findByType(tree, 'session-action-sheet-frame')).not.toBeNull();
     expect(findByType(tree, 'SwiftUIBottomSheet')).toBeNull();
   });
 });

@@ -9,12 +9,9 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
-/**
- * Minimal synchronous key-value storage contract matching UserDefaults.synchronize()
- * semantics so slot logic stays fully testable on the JVM without Android instrumentation.
- */
 interface SlotPreferences {
   fun getString(key: String): String?
   fun putString(key: String, value: String): Boolean
@@ -31,10 +28,6 @@ class AndroidSlotPreferences(private val prefs: SharedPreferences) : SlotPrefere
     prefs.edit().remove(key).commit()
 }
 
-/**
- * Atomic, versioned incoming-share slot with cross-thread and cross-process locking
- * plus durable account-boundary rejection tombstones. Mirrors IncomingShareSlot.swift.
- */
 class IncomingShareSlot(
   val containerDir: File,
   private val slotPrefs: SlotPreferences,
@@ -48,9 +41,8 @@ class IncomingShareSlot(
     private const val REJECTION_PREFS_NAME = "cindy_incoming_share_rejections"
     private const val LOCK_FILE_NAME = ".cindy-incoming-share.lock"
 
-    // Java FileChannel.lock() throws OverlappingFileLockException if two threads in the
-    // same JVM lock the same file simultaneously. Coordinate intra-process threads first.
     private val inProcessLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private val rejectionLocks = ConcurrentHashMap<String, ReentrantLock>()
 
     fun forContext(context: Context): IncomingShareSlot {
       val appContext = context.applicationContext
@@ -64,10 +56,6 @@ class IncomingShareSlot(
       return IncomingShareSlot(container, slot, rejections)
     }
 
-    /**
-     * Wraps a serialized payload array into a version-1 snapshot with a per-share UUID.
-     * Matches IncomingShareSlot.makeSnapshot(_:) on iOS.
-     */
     fun makeSnapshot(payloadsJson: String): String {
       val payloads = try {
         JSONArray(payloadsJson)
@@ -77,6 +65,7 @@ class IncomingShareSlot(
       return JSONObject()
         .put("version", 1)
         .put("id", UUID.randomUUID().toString())
+        .put("createdAt", System.currentTimeMillis())
         .put("payloads", payloads)
         .toString()
     }
@@ -85,33 +74,68 @@ class IncomingShareSlot(
   private val lockFile: File
     get() = File(containerDir, LOCK_FILE_NAME)
 
-  private fun threadLock(): ReentrantLock {
-    val key = try {
-      lockFile.canonicalPath
-    } catch (_: IOException) {
-      lockFile.absolutePath
-    }
-    return inProcessLocks.computeIfAbsent(key) { ReentrantLock() }
+  private fun lockKey(): String = try {
+    lockFile.canonicalPath
+  } catch (_: IOException) {
+    lockFile.absolutePath
   }
 
-  private fun <T> withLock(wait: Boolean, operation: () -> T): T {
+  private fun threadLock(): ReentrantLock =
+    inProcessLocks.computeIfAbsent(lockKey()) { ReentrantLock() }
+
+  private fun <T> withRejectionLock(operation: () -> T): T {
+    val lock = rejectionLocks.computeIfAbsent(lockKey()) { ReentrantLock() }
+    lock.lock()
+    return try {
+      operation()
+    } finally {
+      lock.unlock()
+    }
+  }
+
+  private fun <T> withLock(wait: Boolean, retryTimeoutMs: Long = 0L, operation: () -> T): T {
     if (!containerDir.exists() && !containerDir.mkdirs() && !containerDir.exists()) {
       throw IOException("Could not create incoming share directory")
+    }
+    val hasDeadline = !wait && retryTimeoutMs > 0L
+    val deadlineNanos = if (hasDeadline) {
+      System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryTimeoutMs)
+    } else {
+      0L
     }
     val jvmLock = threadLock()
     if (wait) {
       jvmLock.lock()
+    } else if (retryTimeoutMs > 0L) {
+      val acquired = try {
+        jvmLock.tryLock(retryTimeoutMs, TimeUnit.MILLISECONDS)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
+      }
+      if (!acquired) throw IOException("Incoming share slot is busy")
     } else if (!jvmLock.tryLock()) {
       throw IOException("Incoming share slot is busy")
     }
     try {
-      // Never unlink the lock file: every caller must lock the same inode.
       RandomAccessFile(lockFile, "rw").use { raf ->
         val channel = raf.channel
         val fileLock = if (wait) {
           channel.lock()
         } else {
-          channel.tryLock() ?: throw IOException("Incoming share slot is locked")
+          var acquiredLock = channel.tryLock()
+          while (acquiredLock == null && hasDeadline) {
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) break
+            try {
+              Thread.sleep(minOf(5L, maxOf(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos))))
+            } catch (_: InterruptedException) {
+              Thread.currentThread().interrupt()
+              break
+            }
+            acquiredLock = channel.tryLock()
+          }
+          acquiredLock ?: throw IOException("Incoming share slot is locked")
         }
         try {
           return operation()
@@ -119,7 +143,6 @@ class IncomingShareSlot(
           try {
             fileLock.release()
           } catch (_: IOException) {
-            // Best effort on close.
           }
         }
       }
@@ -128,17 +151,37 @@ class IncomingShareSlot(
     }
   }
 
+  private fun currentRejection(): String? = withRejectionLock {
+    rejectionPrefs.getString(REJECTED_KEY)
+  }
+
+  private fun isRejected(expected: String): Boolean =
+    currentRejection() == expected
+
   private fun persistRejection(expected: String) {
-    if (!rejectionPrefs.putString(REJECTED_KEY, expected)) {
-      throw IOException("Failed to persist incoming share rejection")
+    withRejectionLock {
+      if (!rejectionPrefs.putString(REJECTED_KEY, expected)) {
+        throw IOException("Failed to persist incoming share rejection")
+      }
     }
   }
 
-  private fun removeRejection(rejected: String) {
+  private fun replaceRejection(current: String, next: String): Boolean = withRejectionLock {
+    if (rejectionPrefs.getString(REJECTED_KEY) != current) return@withRejectionLock false
+    if (!rejectionPrefs.putString(REJECTED_KEY, next)) {
+      throw IOException("Failed to persist incoming share rejection")
+    }
+    true
+  }
+
+  private fun removeRejection(rejected: String): Boolean = withRejectionLock {
+    val current = rejectionPrefs.getString(REJECTED_KEY) ?: return@withRejectionLock true
+    if (current != rejected) return@withRejectionLock false
     if (!rejectionPrefs.remove(REJECTED_KEY)) {
       rejectionPrefs.putString(REJECTED_KEY, rejected)
       throw IOException("Failed to clear incoming share rejection")
     }
+    true
   }
 
   private fun clearLocked(expected: String): Boolean {
@@ -161,47 +204,54 @@ class IncomingShareSlot(
 
   fun read(wait: Boolean): String? = withLock(wait = wait) {
     val snapshot = slotPrefs.getString(KEY)
-    var rejected = rejectionPrefs.getString(REJECTED_KEY) ?: return@withLock snapshot
+    var rejected = currentRejection() ?: return@withLock snapshot
     if (rejected.isEmpty() && snapshot != null) {
-      // Pin the recovered bytes before cleanup so later, different shares remain eligible.
-      try {
-        persistRejection(snapshot)
+      val pinned = try {
+        replaceRejection("", snapshot)
       } catch (_: IOException) {
         return@withLock null
       }
+      if (!pinned) return@withLock null
       rejected = snapshot
     }
     if (snapshot != null && snapshot == rejected) {
-      // Retry clearing, but never expose rejected bytes even if clearing still fails.
       try {
         clearLocked(snapshot)
       } catch (_: IOException) {
         return@withLock null
       }
     }
-    try {
-      removeRejection(rejected)
+    val keptNewerFence = try {
+      !removeRejection(rejected)
     } catch (_: IOException) {
-      // Leave marker in place so subsequent reads retry durable removal.
+      false
     }
+    if (keptNewerFence) return@withLock null
     if (snapshot == rejected) null else snapshot
   }
 
-  fun clear(expected: String, wait: Boolean = false): Boolean = withLock(wait = wait) {
-    clearLocked(expected)
+  fun clear(expected: String, wait: Boolean = false, retryTimeoutMs: Long = 0L): Boolean =
+    withLock(wait = wait, retryTimeoutMs = retryTimeoutMs) {
+      clearLocked(expected)
+    }
+
+  fun discard(expected: String, wait: Boolean = false, retryTimeoutMs: Long = 0L): Boolean {
+    persistRejection(expected)
+    val cleared = clear(expected, wait = wait, retryTimeoutMs = retryTimeoutMs)
+    removeRejection(expected)
+    return cleared
   }
 
-  fun discard(expected: String): Boolean {
-    // Persist the exact tombstone before touching the locked slot store.
-    persistRejection(expected)
-    val cleared = clear(expected, wait = false)
-    // A false comparison means the old bytes are already absent or replaced; finish rejection.
+  fun completeDiscard(expected: String, wait: Boolean = true, retryTimeoutMs: Long = 0L): Boolean {
+    if (!isRejected(expected)) return false
+    val cleared = withLock(wait = wait, retryTimeoutMs = retryTimeoutMs) {
+      if (!isRejected(expected)) false else clearLocked(expected)
+    }
     removeRejection(expected)
     return cleared
   }
 
   fun rejectUnreadable() {
-    // Empty sentinel rejects the first readable slot after an unreadable account transition.
     persistRejection("")
   }
 }

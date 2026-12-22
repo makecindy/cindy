@@ -1,7 +1,5 @@
 import { dataPropsEqual } from '@/utils/valueEquality';
 
-/** Resident rows can move between home controllers without unmounting. Data
- * equality must not retain callbacks or mutable state from the previous owner. */
 export function homeRowPropsEqual(
   previous: Readonly<Record<string, unknown>>,
   next: Readonly<Record<string, unknown>>,

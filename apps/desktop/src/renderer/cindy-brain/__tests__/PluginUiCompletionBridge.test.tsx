@@ -5,9 +5,6 @@ import { PluginUiCompletionBridge } from '../PluginUiCompletionBridge';
 import type { PluginUiEntry } from '../PluginUiContributions';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-// Unit: real bridge, fake time and IPC only. The pure parser tests do not cover
-// input scheduling/lifetime. Minimal input: ordinary text, two queries before
-// debounce, then a delayed reply after the trigger disappears. No real waits.
 it('debounces triggered input, cancels stale work and ignores its late result', async () => {
   vi.useFakeTimers();
   let finish!: (value: unknown) => void;

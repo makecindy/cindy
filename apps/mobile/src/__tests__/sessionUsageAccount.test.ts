@@ -1,7 +1,3 @@
-/**
- * 任务菜单的账号余量读哪台电脑(2026-10-09 用户反馈:远程供应商的任务看不到余量 —— 读的是被控
- * 电脑的同名账号,Agent 实际在另一台电脑)。
- */
 import { describe, expect, it } from 'vitest';
 
 import {

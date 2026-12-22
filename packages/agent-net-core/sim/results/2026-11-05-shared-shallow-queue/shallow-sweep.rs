@@ -1,8 +1,3 @@
-//! 浅队列扫描，结果见 `shallow-sweep.txt`。不在测试集里：放进一个依赖 `agent-net-core`、`agent-net-sim` 的临时 crate 当作二进制，
-//! `--release` 运行。`THREADS` 指定线程数（默认 8），`ALL=1` 逐行输出，`TCP=cubic` 把每条连接换成 TCP CUBIC，
-//! `one 条数 Mbit/s 往返毫秒 队列倍数 定时器微秒 启动间隔微秒` 只跑一种组合并打印各条连接的统计，配合 `SHARE_TRACE_US` 看时间线。
-//! 本机 8 个线程约 15–25 秒，随机器负载变。
-
 use agent_net_core::{Config, RecoveryPolicy};
 use agent_net_sim::LinkProfile;
 use agent_net_sim::share::{Flow, FlowKind, jain_index, run_shared_with_timer};

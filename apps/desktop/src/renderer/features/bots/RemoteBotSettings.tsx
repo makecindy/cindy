@@ -33,7 +33,6 @@ import type { RemoteBot } from './remoteBotRoster';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
-import { CindyMergeSetting } from './CindyMergeSetting';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import {
   readRemoteBotSettings,
@@ -54,7 +53,6 @@ interface Props {
   onDeleted(): void;
   wallpaperEntry?: ReactNode;
 }
-/** Same drawer and controls as local settings, with every read/write bound to the selected host. */
 export function RemoteBotSettings(props: Props) {
   const owner = getDataOwnerGeneration();
   return (
@@ -66,9 +64,8 @@ export function RemoteBotSettings(props: Props) {
 }
 function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage = 'home', wallpaperEntry }: Props) {
   const { t, i18n } = useTranslation();
-  // The main computer can be changed from here too (it is asked to hand the companion over).
   const homeActor = cloudCompanionAt(useCompanionCloud(), bot.deviceId, bot.id);
-  const { confirm } = useConfirmDialog();
+  const { confirm, confirmWithCheckbox } = useConfirmDialog();
   const [data, setData] = useState<RemoteBotSettingsData | null>(null);
   const [resourceId, setResourceId] = useState(initialPage === 'memory' ? `settings:${bot.id}/memory` : initialPage === 'capabilities' ? `settings:${bot.id}/connections` : bot.id);
   const [page, setPage] = useState<string | null>(null);
@@ -179,8 +176,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const queue = () => {
       if (disposed || !pending || reading || timer !== undefined || document.hidden) return;
-      // Fixed window: sustained changes still update the open drawer. An in-flight
-      // read collects at most one follow-up, scheduled after that read settles.
       timer = setTimeout(() => {
         timer = undefined;
         if (document.hidden) return;
@@ -243,29 +238,48 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     setReceipt(null);
     try {
       const confirmation = target.action.confirmation;
-      if (
-        confirmation &&
-        !(await confirm(
-          {
-            title: label(confirmation.title),
-            description: confirmation.body ? label(confirmation.body) : undefined,
-            confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : undefined,
-            confirmVariant: target.action.tone === 'destructive' ? 'destructive' : 'default',
-            ...(target.id === 'delete'
-              ? {
-                  requireTypedConfirmation: {
-                    expected: label(data.resource.display.title),
-                    label: t('bots.creationName'),
-                  },
-                }
-              : {}),
-          },
-          abort.current?.signal,
-        ))
-      )
-        return false;
+      const supportsKeepLocalProject = target.id === 'delete'
+        && Boolean(target.action.fields?.some((field) => field.id === 'keepLocalProject'));
+      let keepLocalProject = false;
+      if (confirmation) {
+        if (supportsKeepLocalProject) {
+          const companionName = label(data.resource.display.title);
+          const result = await confirmWithCheckbox({
+            title: t('bots.lifecycle.deleteNamedTitle', { name: companionName }),
+            description: t('bots.lifecycle.deleteDescription', { name: companionName }),
+            confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : t('bots.lifecycle.delete'),
+            confirmVariant: 'destructive',
+            checkboxLabel: t('bots.lifecycle.keepLocalProject'),
+            checkboxDefaultChecked: false,
+            checkedOverrides: {
+              description: t('bots.lifecycle.deleteDescriptionKeepProject', { name: companionName }),
+              confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : t('bots.lifecycle.delete'),
+              confirmVariant: 'destructive',
+            },
+          });
+          if (!result.ok) return false;
+          keepLocalProject = result.checked;
+        } else if (
+          !(await confirm(
+            {
+              title: target.id === 'delete'
+                ? t('bots.lifecycle.deleteNamedTitle', { name: label(data.resource.display.title) })
+                : label(confirmation.title),
+              description: target.id === 'delete'
+                ? t('bots.lifecycle.deleteDescription', { name: label(data.resource.display.title) })
+                : confirmation.body
+                  ? label(confirmation.body)
+                  : undefined,
+              confirmText: confirmation.confirmLabel ? label(confirmation.confirmLabel) : undefined,
+              confirmVariant: target.action.tone === 'destructive' ? 'destructive' : 'default',
+            },
+            abort.current?.signal,
+          ))
+        ) {
+          return false;
+        }
+      }
       if (!current() || !online.current) return false;
-      // Renew expiring opaque actions only against the draft's unchanged revision.
       const fresh = await read(resourceId);
       if (!current() || !online.current) return false;
       if (fresh.resource.revision !== data.resource.revision) {
@@ -280,6 +294,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       const cleanWallpaper = target.id === 'delete' && mutation
         ? prepareRemoteCompanionWallpaperCleanup(bot.deviceId, bot.id)
         : undefined;
+      const freshSupportsKeepProject = Boolean(action.fields?.some((field) => field.id === 'keepLocalProject'));
       const response = (await window.electronAPI.deviceLink.invoke(
         bot.deviceId,
         REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -291,14 +306,15 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
             actionId: action.id,
             input:
               target.id === 'delete'
-                ? { confirmName: label(fresh.resource.display.title) }
+                ? freshSupportsKeepProject
+                  ? { keepLocalProject }
+                  : { confirmName: label(fresh.resource.display.title) }
                 : values,
           },
         ],
       )) as RemoteActionInvokeResponse;
       if (cleanWallpaper) await cleanWallpaper();
       if (!current()) return false;
-      // A successful receipt remains success if the subsequent refresh fails.
       setError(null);
       setDraft({ ...target.values, ...values });
       const updated = {
@@ -326,8 +342,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
         setResourceId(resourceId.slice(0, resourceId.lastIndexOf('/')));
         return true;
       }
-      // The receipt acknowledges the draft, but does not provide its new revision.
-      // Keep edits locked until a successful read establishes that save baseline.
       setRevisionPending(true);
       try {
         const next = await read(resourceId);
@@ -354,14 +368,11 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     }
   };
   const save = () => {
-    // The ref closes the gap before React renders the conversion's busy state.
     if (portraitPending.current || portraitPreparing.current) return Promise.resolve(false);
     return panel?.action && dirty
       ? submit(panel, changes, false)
       : Promise.resolve(!inFlight.current);
   };
-  // Only Save applies a draft. Leaving with unsaved edits asks first instead of
-  // submitting them behind the user's back.
   const leave = async () => {
     if (inFlight.current || portraitPending.current || portraitPreparing.current) return false;
     if (!latest.current.dirty) return true;
@@ -396,7 +407,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       setDraft({});
     } else setDraft(data?.panels.find((item) => item.id === id)?.values ?? {});
     setPage(id);
-    // This panel may have changed while another settings editor was open.
     if (id === 'project-automations' && resource === resourceId) void load(true);
   };
   const reload = async () => {
@@ -426,7 +436,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     error === 'conflict' ||
     !!panel?.action?.disabled;
   const disabled = unavailable || convertingPortrait || preparingPortrait;
-  // Irreversible actions (delete, remove) take the danger treatment (DESIGN.md §4 destructive actions).
   const row = (id: string, title: string, action: () => void, danger = false) => (
     <button
       key={id}
@@ -447,8 +456,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
   const fields = (item: SettingsPanel) =>
     item.action?.fields?.map((field) => {
       const id = `remote-bot-${field.id}`;
-      // An older host still lists the retired task model fields; they are not shown and go back unchanged.
-      if (['modelChain', 'taskModel', 'taskFollowsPrimary', 'confirmName'].includes(field.id)) return null;
+      if (['modelChain', 'taskModel', 'taskFollowsPrimary', 'confirmName', 'keepLocalProject'].includes(field.id)) return null;
       const change = (value: string | boolean) => {
         if (!disabled && !revisionPendingRef.current)
           setDraft((valueBefore) => ({ ...valueBefore, [field.id]: value }));
@@ -459,7 +467,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
           htmlFor={id}
           className={cn(
             'flex gap-2 text-13 text-[var(--text-secondary)]',
-            // A Save-gated option is a Checkbox, its label to the right (DESIGN.md §4 Switch or Checkbox).
             field.kind === 'toggle' ? 'flex-row-reverse items-center justify-end' : 'flex-col',
           )}
         >
@@ -622,10 +629,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-5 text-[var(--text-primary)]">
       {homeActor ? (
-        <>
-          <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} className="mb-4" />
-          <CindyMergeSetting bot={{ id: bot.id, name: bot.name }} className="mb-4" />
-        </>
+        <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} className="mb-4" />
       ) : (
         <p className="mb-4 truncate text-12 text-[var(--text-tertiary)]">{bot.deviceName}</p>
       )}

@@ -10,8 +10,6 @@ import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
 import { useTranslation } from 'react-i18next';
 import { cindyAiAccountName } from '../../../src/shared/cindyAiPresentation';
 
-// 与 unifiedModelPanelRendering.test.tsx 同一套供应商夹具:归一化行 gpt-5.6 在 codex 上
-// 是 root 条目、在 cc 上是 `chatgpt/` bridge 壳;Opus 5 在 anthropic 上只有 cc。
 const providers = [
   {
     id: 'anthropic',
@@ -53,8 +51,6 @@ const providers = [
           contextWindow: 400000,
           efforts: ['low', 'medium', 'high'],
           defaultEffort: 'medium',
-          // 承载「最近」里 fast:'ultrafast' 的条目:Fast 与 Ultrafast 都要显式声明,
-          // 否则解析(unifiedModelSelection)会把速度折成 false,后缀消失。
           supportsFastMode: true,
           supportsUltrafastMode: true,
         },
@@ -68,7 +64,6 @@ const providers = [
           contextWindow: 400000,
           efforts: ['low', 'medium', 'high'],
           defaultEffort: 'medium',
-          // 承载「最近」里 fast:true 的条目。
           supportsFastMode: true,
         },
       ],
@@ -87,8 +82,6 @@ const customProviders = [{
   ].map(model => ({ ...model, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' })) },
 }] as ProviderView[];
 
-// Cindy AI 一家里有十几家厂商的模型：这份清单是 2026-11-30 从一台正在运行的 Cindy 读到的可用模型(id 与显示名)，
-// 用来看列表顶上按厂商分的那一层(PickerSubTabs)在真实数量下的样子。
 const CINDY_AI_MODELS: [string, string][] = [
   ["auto", "Auto"],
   ["claude-haiku-4-5", "Haiku 4.5"],
@@ -168,8 +161,6 @@ const CINDY_AI_MODELS: [string, string][] = [
   ["stepfun/step-5-preview", "Step 5 Preview"],
 ];
 
-// 「最近」与 ★ 在组件挂载前落库:这些正是 PR 语义所在的三态 Fast 载体
-// (`true` / `'ultrafast'` 必须原样保留,不能都折成 true)。
 recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex', effort: 'high', fast: 'ultrafast' }, Date.now() - 60_000);
 recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'cc', effort: 'medium', fast: true }, Date.now() - 30_000);
 recordRecentModel({ providerId: 'anthropic', modelId: 'claude-opus-5', agent: 'cc', effort: 'high' }, Date.now() - 10_000);
@@ -191,6 +182,28 @@ function SharedFavoritesFixture() {
     selected={{ providerId: 'anthropic', modelId: 'claude-opus-5' }}
     liveAgentKind="claude-code" agentFastModeCapable={() => false} priceOf={() => null}
     providerLabel={() => 'Anthropic'} effortLabelOf={(_agent, effort) => effort}
+    onSelect={() => {}}
+  /></main>;
+}
+
+const bailianProvider: ProviderView = {
+  id: 'fixture-bailian', name: '阿里云百炼 Token Plan', source: 'user',
+  agents: ['codex'], auth: { method: 'apiKey' }, access: { kind: 'api' }, connected: true,
+  routing: { codex: {
+    upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    authStrategy: 'api-key-header',
+    catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+  } },
+  models: { codex: [{ id: 'qwen4-max', name: 'Qwen4 Max', contextWindow: 200000, efforts: [] }] },
+};
+
+function BailianQuotaFixture() {
+  return <main className="p-4"><UnifiedModelPanel
+    providers={[bailianProvider]} scope="draft" providerUsage={{ deviceId: null }}
+    query="" sourceVersion="fixture" isVisible={() => true}
+    selected={{ providerId: bailianProvider.id, modelId: 'qwen4-max' }}
+    liveAgentKind="codex" agentFastModeCapable={() => false} priceOf={() => null}
+    providerLabel={() => bailianProvider.name} effortLabelOf={(_agent, effort) => effort}
     onSelect={() => {}}
   /></main>;
 }
@@ -251,8 +264,15 @@ void mountPage({
     return { maker: {
     getModelContextLimit: async () => ({ limit: 272000, isCustomized: false }),
     onProvidersChanged: subscription('providersChanged'),
-    // agent 级 Fast 能力:useAgentCapabilities → electronAPI.maker.getCapabilities;
-    // 缺了它 unifiedAgentFastCapable 恒 false,行速度同样会被折掉。
+    ...(ctx.case === 'bailian-personal' ? {
+      fetchProviderAccountUsage: async () => ({
+        status: 'ready', stale: false,
+        snapshot: {
+          kind: 'bailian-personal-quota', usedPercent: 23,
+          resetsAt: Date.now() + (12 * 24 + 3) * 3_600_000, fetchedAt: Date.now(),
+        },
+      }),
+    } : {}),
     getCapabilities: async () => ({
       hasFastMode: true,
       availableModels: [],
@@ -274,5 +294,6 @@ void mountPage({
       },
     } } : {}) };
   },
-  render: ctx => ctx.case === 'share-favorite-recovery' ? <SharedFavoritesFixture /> : <Fixture scenario={ctx.case} />,
+  render: ctx => ctx.case === 'share-favorite-recovery' ? <SharedFavoritesFixture />
+    : ctx.case === 'bailian-personal' ? <BailianQuotaFixture /> : <Fixture scenario={ctx.case} />,
 });

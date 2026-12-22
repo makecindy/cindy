@@ -1,7 +1,3 @@
-/** Run: pnpm --filter desktop exec vite-node --config vitest.config.ts scripts/benchmark-sidebar-grouping.ts
- * Pure computation benchmark, not click-to-paint latency. No user data/IPC writes.
- * Expanded sidebar has five variants; with no activity filter two are identical.
- */
 import { performance } from 'node:perf_hooks';
 import { deepStrictEqual } from 'node:assert';
 import type { Session } from '@/lib/ccAgent.types';
@@ -66,7 +62,6 @@ const summary = (values: number[]) => {
     totalMs: +sorted.reduce((a, b) => a + b, 0).toFixed(1),
   };
 };
-// Warm JIT for both algorithms; alternate order across rounds.
 run(false, false);
 run(true, false);
 const result: Record<string, unknown> = {

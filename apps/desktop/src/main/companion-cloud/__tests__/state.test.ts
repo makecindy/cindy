@@ -23,13 +23,10 @@ describe('companion sync state file', () => {
     expect(reread.bot('a')).toEqual({ actorId: 'actor-a', roomId: 'room', prefs: { k: { hash: 'h', revision: 2 } } });
     expect(reread.botForRoom('room')).toBe('a');
     expect(JSON.parse(readFileSync(filePath, 'utf8')).version).toBe(1);
-    // A different cloud actor for the same local id starts from scratch.
     reread.update('a', 'actor-b', () => undefined);
     expect(reread.bot('a')).toEqual({ actorId: 'actor-b', prefs: {} });
   });
 
-  // A downgraded reader must keep demotion and restore guards even if the new reason is unknown.
-  // The adjacent corrupt-file case does not cover valid state written by a newer build (unit).
   it('retains demotion and protected restore keys when a newer build writes a new reason', () => {
     const restoreBlockedKeys = ['automation:known', 'automation:future'];
     const automationRestoreIssues = {

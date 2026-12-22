@@ -69,8 +69,6 @@ describe('opened worktree refresh', () => {
     expect(result.current).toBeNull();
   });
 
-  // #8454 review, unit tier: a failed focus probe is not evidence that the
-  // currently displayed worktree disappeared, and a later probe can update it.
   it('keeps a live worktree on a failed focus probe and retries on the next focus', async () => {
     const { result } = renderHook(() =>
       useTaskInfoWorktree(session, true, { observeTelemetry: true }),

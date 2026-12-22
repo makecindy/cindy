@@ -3,10 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { findRenderItemElement, rememberedItemIntrinsicSize } from '../components/chat/messageViewportCompensation';
+import { rememberedItemIntrinsicSize } from '../components/chat/messageViewportCompensation';
 
-// Run the production capture callback and restore layout effect, including their
-// stable-key DOM matching. A missing card must never borrow its neighbour's height.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -45,21 +43,22 @@ function setup(keys: string[], mountedKeys: string[], cached = { before: 100, ca
     useCallback: (callback: unknown) => callback,
     useLayoutEffect: (callback: () => void) => { restore = callback; },
     itemsRef: { current: items },
+    scrollRef: { current: null },
+    windowCoversEndRef: { current: false },
+    readingTailRef: { current: { clientId: 'latest' } },
+    bookmarkInvalidatedRef: { current: false },
     restoringRef: { current: true },
     restoreSnapshotRef: { current: { itemHeights: { width: 720, byKey: cached } } },
     visibleRenderItems: keys.map((key) => ({ key })),
     visibleRenderItemsRef: { current: keys.map((key) => ({ key })) },
-    // saveScrollSnapshot 现在也从窗口首 item 取 store 裁剪地板;本 fixture 的 item
-    // 没有 message/toolCalls,取不到锚 → windowFloorClientId 省略,不影响高度缓存断言。
     collectDeleteAnchorClientIds: () => [],
     renderWindowFloorClientId: () => undefined,
     rememberedItemIntrinsicSize,
-    findRenderItemElement,
     restoreLoadRef: { current: 'settled' },
     restoreClientIdForItem: () => undefined,
     refreshViewportAnchor: () => ({ viewportTopKey: 'after', offset: 12 }),
     saveSessionScroll: save,
-    sessionId: 'height-cache-fixture',
+    scrollKey: 'height-cache-fixture',
     firstVisibleItemKeyRef: { current: null },
     isNearBottomRef: { current: false },
     anchoredForwardItemsRef: { current: 80 },
@@ -68,7 +67,11 @@ function setup(keys: string[], mountedKeys: string[], cached = { before: 100, ca
   };
   const capture = new Function(...Object.keys(bindings), code)(...Object.values(bindings)) as
     (includeHeights?: boolean) => void;
-  return { capture, restore, save, elements, items, restoringRef: bindings.restoringRef };
+  return {
+    capture, restore, save, elements, items,
+    isNearBottomRef: bindings.isNearBottomRef,
+    restoringRef: bindings.restoringRef,
+  };
 }
 
 afterEach(() => document.body.replaceChildren());
@@ -79,7 +82,6 @@ describe('message item height cache DOM alignment', () => {
     view.restore();
     expect(view.elements.get('after')!.style.containIntrinsicBlockSize).toBe('auto 600px');
     view.restoringRef.current = false;
-    // A newer measurement must survive subsequent streaming render effects.
     view.elements.get('after')!.style.containIntrinsicBlockSize = 'auto 800px';
     const measure = vi.spyOn(view.items, 'getBoundingClientRect');
     for (let batch = 0; batch < 3; batch++) view.restore();
@@ -114,6 +116,42 @@ describe('message item height cache DOM alignment', () => {
     const remounted = setup(['before', 'card', 'after'], ['before', 'card', 'after'], cached.byKey);
     remounted.restore();
     expect(remounted.elements.get('after')!.style.containIntrinsicBlockSize).toBe('auto 500px');
+  });
+
+  it('keeps visible order and the first direct match when rows are missing, repeated or reordered', () => {
+    const view = setup(['after', 'nested', '', 'before', 'missing'], ['before', '', 'after', 'before']);
+    const first = view.items.firstElementChild!;
+    first.setAttribute('data-message-placeholder', '');
+    first.appendChild(document.createElement('div')).dataset.renderItemKey = 'nested';
+    view.capture(true);
+    const snapshot = view.save.mock.calls[0][1];
+    expect(snapshot).toMatchObject({ viewportTopKey: 'after', offset: 12 });
+    expect(Object.entries(snapshot.itemHeights.byKey)).toEqual([['after', 500], ['before', 100]]);
+    first.remove();
+    view.capture(true);
+    expect(view.save.mock.calls[1][1].itemHeights.byKey.before).toBe(700);
+  });
+
+  it('reads each direct row key once only when leaving away from the bottom', () => {
+    const keys = Array.from({ length: 320 }, (_, index) => 'row-' + index);
+    const view = setup(keys, keys);
+    const reads = Array.from(view.items.children, row => vi.spyOn(row, 'getAttribute'));
+    const children = vi.spyOn(view.items, 'children', 'get');
+    const keyReads = () => reads.map(read =>
+      read.mock.calls.filter(([name]) => name === 'data-render-item-key').length,
+    );
+    view.capture();
+    view.isNearBottomRef.current = true;
+    view.capture(true);
+    expect(children).not.toHaveBeenCalled();
+    expect(keyReads()).toEqual(keys.map(() => 0));
+    expect(view.save.mock.calls[0][1].itemHeights).toBeUndefined();
+    expect(view.save.mock.calls[1][1]).toMatchObject({ isNearBottom: true, itemHeights: undefined });
+    view.isNearBottomRef.current = false;
+    view.capture(true);
+    expect(children).toHaveBeenCalledOnce();
+    expect(keyReads()).toEqual(keys.map(() => 1));
+    expect(Object.keys(view.save.mock.calls[2][1].itemHeights.byKey)).toEqual(keys.slice(-80));
   });
 
   it('bounds aligned capture to the last 80 mounted rows', () => {

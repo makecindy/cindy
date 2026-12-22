@@ -34,7 +34,6 @@ for name in ['apply-appearance.py', 'apply-dock.py', 'apply-dock-apps.py']:
 skills = recipe / 'runtime-skills'
 install(skills / 'apply-agent-skills.py', 'usr/local/share/cindy/agent-skills/apply-agent-skills.py')
 agent_skills = sorted(skills.glob('*/SKILL.md'))
-# The session tolerates a failing Skill step, so a lost Skill must fail here.
 if not agent_skills: raise RuntimeError('MISSING_AGENT_SKILLS')
 for skill in agent_skills:
     install(skill, 'usr/local/share/cindy/agent-skills/' + skill.parent.name + '/SKILL.md')
@@ -48,7 +47,6 @@ for name, target in {'claude': '/opt/cindy/resources/cloud-runtimes/claude/claud
                      'codex': '/opt/cindy/resources/cloud-runtimes/codex/bin/codex'}.items():
     if not (layer / target.lstrip('/')).is_file(): raise RuntimeError('MISSING_AGENT:' + name)
     (layer / 'usr/local/bin' / name).symlink_to(target)
-# Never inherit a build account's restrictive umask or setuid bits.
 for file in layer.rglob('*'):
     if file.is_symlink(): continue
     file.chmod(0o755 if file.is_dir() or file.stat().st_mode & 0o111 else 0o644)

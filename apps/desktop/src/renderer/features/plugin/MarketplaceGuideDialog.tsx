@@ -1,10 +1,3 @@
-/**
- * 自定义插件市场指南对话框：从「添加插件市场」里的「了解更多」进入。
- *
- * 内容覆盖用户搭建/添加一个市场所需的全部事实：目录结构与清单位置、
- * marketplace.json 格式、来源与稀疏路径用法、私有仓库认证（系统 Git 配置）、
- * 安装规则。文案全部走 i18n；代码块内容（结构树 / JSON 示例）不翻译。
- */
 import type { CSSProperties, ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Copy, X } from 'lucide-react';
@@ -13,11 +6,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-/**
- * 目录结构示例。路径本身不翻译，箭头后的解释性标签必须跟随界面语言 —— 否则
- * 英/日/韩界面下展示与复制出来的内容里会夹着中文标签。路径列宽固定，标签长度
- * 变化不影响箭头对齐。
- */
 function structureExample(label: (key: string) => string): string {
   return `my-marketplace/
 ├── .agents/plugins/marketplace.json   ← ${label('structureLabelManifest')}
@@ -70,10 +58,8 @@ function GuideCode({ children }: { children: string }) {
 export function MarketplaceGuideDialog({ open, onOpenChange }: MarketplaceGuideDialogProps) {
   const { t } = useTranslation();
   const guideKey = (key: string) => t(`settings.ghosts.market.sources.guide.${key}`);
-  // 展示与复制共用同一份已本地化的结构树,两处内容必须一致。
   const structure = structureExample(guideKey);
 
-  /** 把整份指南按纯文本组装进剪贴板，结构树与 JSON 示例原样带上。 */
   const copyGuide = async () => {
     const text = [
       guideKey('title'),

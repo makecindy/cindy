@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-// 仓库根的 ESM 工具脚本没有 TS declaration；Vitest 运行时可直接加载。
 // @ts-expect-error 见上方说明。
 import { findElectronBinaryIssue, getElectronPlatformBinaryRelPath, getElectronRepairMode, resolveSystemTarCommand } from '../../../../../scripts/ensure-deps.mjs';
 // @ts-expect-error 见上方说明。
@@ -36,7 +35,6 @@ describe('getElectronRepairMode', () => {
   });
 });
 
-// Bug：Git Bash 里 pnpm install，PATH 先命中 Git 的 GNU tar，把 `C:\...` 当远程主机，Electron 解压失败。
 describe('resolveSystemTarCommand', () => {
   it('Windows 用系统目录的 tar.exe，不按 PATH 找', () => {
     const systemTar = 'D:\\Win\\System32\\tar.exe';

@@ -28,13 +28,28 @@ internal fun decode64(value: String): ByteArray = try {
   Base64URL(value).decode().also { requireCredential(url64(it) == value) }
 } catch (_: IllegalArgumentException) { throw CredentialFailure("CREDENTIAL_INVALID_MESSAGE") }
 internal fun digest(bytes: ByteArray): String = url64(MessageDigest.getInstance("SHA-256").digest(bytes))
+internal fun jsonString(value: String, escapeSlash: Boolean = false): String = buildString(value.length + 2) {
+  append('"')
+  for (character in value) when (character) {
+    '"' -> append("\\\"")
+    '\\' -> append("\\\\")
+    '/' -> append(if (escapeSlash) "\\/" else "/")
+    '\b' -> append("\\b")
+    '\u000c' -> append("\\f")
+    '\n' -> append("\\n")
+    '\r' -> append("\\r")
+    '\t' -> append("\\t")
+    else -> if (character < ' ') append("\\u%04x".format(character.code)) else append(character)
+  }
+  append('"')
+}
 internal fun canonical(value: Any?): String = when (value) {
   null, JSONObject.NULL -> "null"
   is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") {
-    "${JSONObject.quote(it)}:${canonical(value.get(it))}"
+    "${jsonString(it)}:${canonical(value.get(it))}"
   }
   is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
-  is String -> JSONObject.quote(value).replace("\\/", "/")
+  is String -> jsonString(value)
   is Number, is Boolean -> value.toString()
   else -> throw CredentialFailure("CREDENTIAL_INVALID_MESSAGE")
 }
@@ -53,7 +68,6 @@ internal data class VerifiedIdentity(val id: String, val membership: String, val
   val thumbprint: String get() = validatedJwk(publicKey).computeThumbprint().toString()
 }
 
-/** All keys, password buffers and decrypted credential packets stay native. */
 internal class CredentialChannel(private val local: VerifiedIdentity, private val remote: VerifiedIdentity,
   private val signingKey: KeyPair, private val monotonic: () -> Long) {
   private var ephemeral: KeyPair? = KeyPairGenerator.getInstance("EC").run {
@@ -101,7 +115,6 @@ internal class CredentialChannel(private val local: VerifiedIdentity, private va
       value.getString("from") == remote.id && value.getString("to") == local.id && validId(value.getString("nonce")) &&
       value.getLong("expiresAt") - now in 1..120_000 && localOffer.getLong("expiresAt") > now, "CREDENTIAL_INVALID_IDENTITY")
     validatedJwk(value.getJSONObject("ephemeral"))
-    // Discard unrecognized fields exactly as Swift's Codable offer does.
     val normalized = json(*listOf("domain", "realm", "membership", "from", "to", "nonce", "ephemeral", "expiresAt")
       .map { it to value.get(it) }.toTypedArray())
     session = digest(canonical(JSONArray(listOf(localOffer, normalized).sortedBy { it.getString("from") })).toByteArray())

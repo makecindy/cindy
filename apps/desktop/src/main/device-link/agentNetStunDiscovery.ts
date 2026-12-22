@@ -1,26 +1,8 @@
-/**
- * Shared Agent-Net STUN discovery and UDP port configuration helpers (zero Electron
- * dependencies so Desktop Main and Node Host share identical behavior, see
- * docs/dev-rules/architecture-invariants.md §5).
- *
- * Dual-region official STUN:
- * When a node runs on an official Agent-Net network (`cn` or `global`), split-routing
- * proxies / VPNs can route traffic to the two regions through different public egress IPs.
- * Querying the opposite official region's STUN server in addition to the primary relay's
- * STUN lets `packages/agent-net/src/transport.ts` advertise both public candidates so peers
- * in either region can establish direct UDP connections.
- *
- * Privacy boundary:
- * Self-hosted relays ("部署到我的服务器" / "这台电脑当中转" / "加入别人的中转" / "仅用我的中继")
- * MUST NOT invoke these helpers for peer official STUN discovery. `getOfficialAgentNetPeerBase`
- * additionally requires an exact match against the bundled official production URLs.
- */
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
 import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
 
 export { getOfficialAgentNetPeerBase };
 
-/** Environment variable for an optional fixed local UDP listening port (`1..65535`). */
 export const AGENT_NET_UDP_PORT_ENV = 'CINDY_AGENT_NET_UDP_PORT';
 
 const PEER_STUN_INFO_TTL_MS = 10 * 60_000;
@@ -35,11 +17,6 @@ interface PeerStunCacheEntry {
 
 const peerStunCache = new Map<string, PeerStunCacheEntry>();
 
-/**
- * Parses an optional fixed UDP port from configuration / `CINDY_AGENT_NET_UDP_PORT`.
- * Empty or `'0'` means default ephemeral port (`undefined`). Invalid values log a
- * warning and fall back to ephemeral rather than blocking startup.
- */
 export function parseAgentNetUdpPort(
   raw: string | undefined,
   log?: { warn(message: string): void },
@@ -54,7 +31,6 @@ export function parseAgentNetUdpPort(
   return undefined;
 }
 
-/** Deduplicates non-empty `host:port` STUN server strings while preserving priority order. */
 export function mergeStunServers(...servers: ReadonlyArray<string | null | undefined>): string[] {
   const seen = new Set<string>();
   const merged: string[] = [];
@@ -67,16 +43,10 @@ export function mergeStunServers(...servers: ReadonlyArray<string | null | undef
   return merged;
 }
 
-/** Returns the last known STUN server cached for a peer official base, if any. */
 export function getCachedPeerOfficialStunServer(peerBase: string): string | null {
   return peerStunCache.get(peerBase)?.server ?? null;
 }
 
-/**
- * Resolves the opposite official region's STUN server via its public `/api/agent-net/info`
- * with bounded TTL caching and in-flight deduplication so startup is never blocked and
- * reconnects do not amplify cross-region HTTP requests.
- */
 export function readPeerOfficialStunServer(
   peerBase: string,
   fetchImpl: typeof fetch,
@@ -99,8 +69,6 @@ export function readPeerOfficialStunServer(
         interval = PEER_STUN_INFO_TTL_MS;
       }
     } catch {
-      // Keep the last known peer STUN server across transient network failures;
-      // the primary region's STUN and relay remain unaffected.
     } finally {
       entry.nextReadAt = now() + interval;
       entry.pending = undefined;
@@ -112,7 +80,6 @@ export function readPeerOfficialStunServer(
   return { cached: entry.server, pending };
 }
 
-/** Test-only helper to clear the module-level peer STUN cache between isolated unit cases. */
 export function resetPeerOfficialStunCacheForTest(): void {
   peerStunCache.clear();
 }

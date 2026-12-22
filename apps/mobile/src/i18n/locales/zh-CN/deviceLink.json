@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "电脑连接状态",
+    "connecting": "正在连接",
+    "waiting": "等待可用的电脑",
+    "connected": "已连接到电脑",
+    "offline": "连接已断开"
+  },
   "cachedHistory": {
     "title": "电脑未连接",
     "hint": "可查看已缓存内容，更多内容需电脑在线后加载。"
@@ -95,6 +102,7 @@
     "linkNotOpen": "与远程电脑的连接已断开，正在重新连接。",
     "accountChanged": "Codex 账号或工作区已变化，请刷新配额后重新确认。",
     "offerExpired": "Codex 重置凭证已失效，请刷新配额后重新确认。",
+    "taskBusyArchiveBlocked": "当前任务仍在运行或有后台工作未结束，请先停止后再归档。",
     "preconditionFailed": "操作条件已变化，请刷新后重新确认。",
     "transient": "网络或远程电脑暂时不可用，可以稍后重新同步。",
     "callFailed": "远程调用没有完成。请稍后重试。",

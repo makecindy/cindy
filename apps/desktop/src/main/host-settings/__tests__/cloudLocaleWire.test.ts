@@ -13,7 +13,6 @@ vi.mock('../../appSessionState.js', () => ({
   dataOwnerStorageKey: (id: string) => `test-${id}`,
   ownerScopedUserDataPath: (...segments: string[]) => path.join('/nonexistent', ...segments),
 }));
-// Desktop preferences come from the app window through the app preferences section.
 vi.mock('../../app-settings/preferences.js', () => ({
   manageAppPreferences: async () => ({ value: { theme: 'system', themeFamily: 'cindy', language: context.locale, sidebarPinned: 'text', sidebarTasks: 'list' } }),
 }));
@@ -23,7 +22,6 @@ import { SETTINGS_DISPLAY_LOCALES } from '../../../shared/settingsReadCatalog.js
 import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
 
 it('carries every display language on the cloud wire, and keeps the six every Host accepts', () => {
-  // A new language must reach CIS before the instance can report it.
   expect([...SETTINGS_DISPLAY_LOCALES].sort()).toEqual(['system', ...SUPPORTED_LOCALES].sort());
   expect(CLOUD_SETTINGS_LOCALES).toEqual(['system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko']);
   expect(normalizeAdditionalSettingsChange('desktopGeneral', { locale: 'zh-Hans-x-lzh' }, []).set).toEqual({ locale: 'zh-Hans-x-lzh' });

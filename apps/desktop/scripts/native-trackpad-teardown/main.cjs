@@ -1,5 +1,3 @@
-// Explicit Electron integration fixture. Only native touch samples are stubbed;
-// the production host, webview, OOPIF and debugger teardown are real.
 const { app, BrowserWindow } = require('electron');
 const http = require('http');
 const { installNativeTrackpad } = require(process.argv.at(-1));

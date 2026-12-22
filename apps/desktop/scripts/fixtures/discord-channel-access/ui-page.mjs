@@ -25,8 +25,6 @@ export default {
     empty: { about: 'bot is in no server yet', data: { kind: 'empty', access: 'none' } },
     error: { about: 'server list cannot be read', data: { kind: 'error', access: 'none' } },
   },
-  // ready only receives the page: wait on the section's real header button by its stable
-  // setting id (the visible title is translated per locale).
   async ready(page) {
     await page.locator(HEADER).waitFor();
   },
@@ -62,7 +60,6 @@ export default {
       await page.getByText(await ui.t(`${T}.guild.summary.selected`, { count: 1 })).waitFor();
       return ui.capture('reopened');
     }
-    // The "more" entry sits on the same row as the server switch.
     const more = page.getByRole('button', { name: await ui.t(`${T}.guild.more`) }).first();
     await more.waitFor();
     assert.equal(await more.isVisible(), true);
@@ -76,7 +73,6 @@ export default {
     }
     await ui.capture('more-open');
     if (kind === 'teammate' && access === 'mixed') {
-      // Server covering all channels: its own member switch (already allowed in this data).
       const members = page.getByRole('switch', {
         name: await ui.t(`${T}.members.guildAria`, { guild: 'Design Team' }),
       });

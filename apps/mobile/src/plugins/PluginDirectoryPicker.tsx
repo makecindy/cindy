@@ -29,7 +29,6 @@ import {
   type ThemeColors,
 } from "@/theme";
 
-/** Paths are displayed only in trusted native UI and submitted only after an explicit selection. */
 export function PluginDirectoryPicker({
   request,
   deviceId,

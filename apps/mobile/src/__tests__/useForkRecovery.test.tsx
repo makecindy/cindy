@@ -33,32 +33,24 @@ const press = async (key: string) => {
   await act(async () => { buttons.find(button => button.text === key)!.onPress!(); });
 };
 
-// The production hook drives the phone's actual Alert callbacks and the existing
-// model sheet. Earlier page-only fork code could not recover a lost reply or
-// choose a new target. Unit tier: no native renderer, network, accounts or sleeps.
 describe('phone fork recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks(); requestFork.mockReset();
     storage.clear();
     capabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
   });
-  // Review 6108147671: real hook + persisted requests, unit tier. Existing
-  // lost-reply cases never returned a definite failure then reopened/retried.
-  // Minimal input: one terminal receipt, cancel, then fork the same anchor.
   it.each(['failed', 'not-sent'])('forgets a confirmed %s request before cancellation and starts fresh', async state => {
     requestFork.mockResolvedValueOnce({ state }).mockResolvedValueOnce({ state: 'complete', session: { id: 'fresh' } });
     const first = renderHook(() => useForkRecovery(input()));
     await act(async () => first.result.current.run('anchor'));
     const initial = requestFork.mock.calls[0]![0];
     expect(storage.size).toBe(0);
-    first.unmount(); // Dismissing the alert must not retain the failed ID.
+    first.unmount();
     const reopened = renderHook(() => useForkRecovery(input()));
     await act(async () => reopened.result.current.run('anchor'));
     expect(requestFork.mock.calls[1]![0].requestId).not.toBe(initial.requestId);
     expect(complete).toHaveBeenCalledWith({ id: 'fresh' }, undefined, undefined);
   });
-  // Real legacy/v1 action errors must preserve localized diagnostics, not
-  // mislabel a never-run/unsupported task as an offline-history recovery.
   it.each([false, true])('shows business errors without a recovery alert (v1=%s)', async modern => {
     capabilities.mockResolvedValue(modern ? { forkRequestVersion: 1, historyHandoff: true } : {});
     const error = new Error('[SOURCE_NEVER_RAN] task has never run');
@@ -93,9 +85,6 @@ describe('phone fork recovery', () => {
       expect(storage.size).toBe(0);
     }
   });
-  // Review 6112060686 (P1-1, P1-2, P1-3): real mobile hook + storage, unit tier.
-  // Covers localized v1 Codex error & retry, NOT_FOUND clearing a deleted child's
-  // saved status, and stable hook identity preventing full message-list redraws.
   it('shows localized Codex preparation error on v1 and releases the request for native retry', async () => {
     const { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } = await import('@cindy/maker-shared/agent-input-projection');
     requestFork
