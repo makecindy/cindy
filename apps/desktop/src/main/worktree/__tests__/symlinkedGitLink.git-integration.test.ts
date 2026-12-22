@@ -6,6 +6,13 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const intercepted = vi.hoisted(() => ({ commands: [] as string[][], multibox: false }));
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../logger')>();
+  const createLogger: typeof original.createLogger = scope => scope === 'idleWorktreeCleanup'
+    ? { ...original.createLogger(scope), warn } : original.createLogger(scope);
+  return { ...original, createLogger };
+});
 vi.mock('../gitExec', async (importOriginal) => {
   const original = await importOriginal<typeof import('../gitExec')>();
   const gitExec: typeof original.gitExec = async (args, cwd, opts) => {
@@ -51,6 +58,7 @@ beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-link-')));
   intercepted.commands.length = 0;
   intercepted.multibox = false;
+  warn.mockClear();
   invalidateWorktreeSizeCache();
   const policy = new Map<string, unknown>();
   _setWorktreeAutoCleanupPolicyStoreForTest({
@@ -191,10 +199,13 @@ describe('managed worktree with its own .git file', () => {
   }
 });
 
-function failGitLinkCheck(target: string, code: string) {
+function failGitLinkCheck(
+  target: string, code: unknown,
+  failure: unknown = Object.assign(new Error('synthetic check failure'), { code }),
+) {
   const gitLink = path.join(target, '.git');
   const lstat = vi.fn(async (...args: Parameters<typeof fsPromises.lstat>) => {
-    if (String(args[0]) === gitLink) throw Object.assign(new Error('synthetic check failure'), { code });
+    if (String(args[0]) === gitLink) throw failure;
     return fsPromises.lstat(...args);
   });
   configureWorktreeCleanupFs({ ...fsPromises, lstat: lstat as unknown as typeof fsPromises.lstat });
@@ -260,5 +271,132 @@ describe('managed worktree whose .git is missing', () => {
     expect(intercepted.commands).toEqual([]);
     await clean(true);
     expect(intercepted.commands).toEqual([['remove-directory']]);
+  });
+});
+
+describe('diagnostics when a managed .git cannot be checked', () => {
+  const refusal = (code: string) => ['managed worktree check failed; cleanup refused', { stage: 'git-link-lstat', code }];
+
+  for (const code of ['EIO', 'EACCES', 'EPERM', 'ELOOP']) {
+    it(`records only the fixed stage and ${code}`, { timeout: 30_000 }, async () => {
+      const { target, clean } = fixture('own');
+      failGitLinkCheck(target, code, Object.assign(new Error(`${code}: lstat '${target}'`), { code, path: target, user: 'fixture-user' }));
+      expect(await clean()).toEqual([expect.objectContaining({ ok: false, skippedReason: 'failed' })]);
+      expect(warn.mock.calls).toEqual([refusal(code)]);
+      expect(intercepted.commands).toEqual([]);
+    });
+  }
+
+  for (const [name, failure] of [
+    ['custom code', { code: 'EPRIVATE_FIXTURE' }], ['path as code', { code: '/fixture/private/.git' }],
+    ['code with trailing text', { code: 'EIO /fixture/private' }], ['lowercase code', { code: 'eio' }],
+    ['numeric code', { code: 5 }], ['missing code', new Error('/fixture/private/.git')],
+    ['string rejection', '/fixture/private/.git'], ['null rejection', null],
+  ] as const) {
+    it(`refuses and records UNKNOWN for a ${name}`, { timeout: 30_000 }, async () => {
+      const { target, preview, clean } = fixture('own');
+      failGitLinkCheck(target, undefined, failure);
+      expect(await preview()).toEqual([expect.objectContaining({ protectedReason: 'check-unavailable', unchecked: true })]);
+      expect(await clean(true)).toEqual([expect.objectContaining({ ok: false, skippedReason: 'failed' })]);
+      expect(warn.mock.calls).toEqual([refusal('UNKNOWN')]);
+      expect(intercepted.commands).toEqual([]);
+    });
+  }
+
+  it('records an automatic scan', { timeout: 30_000 }, async () => {
+    const { target, deps } = fixture('own');
+    failGitLinkCheck(target, 'EIO');
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 30 });
+    expect(await runIdleWorktreeAutoCleanupIfEnabled(deps)).toBe(0);
+    expect(warn.mock.calls).toEqual([refusal('EIO')]);
+    expect(intercepted.commands).toEqual([]);
+  });
+
+  it('records an old Git lock whose link cannot be checked', { timeout: 30_000 }, async () => {
+    const { repo, target, clean } = fixture('own', 'locked');
+    fs.utimesSync(path.join(repo, '.git', 'worktrees', 'target', 'locked'), new Date(0), new Date(0));
+    failGitLinkCheck(target, 'EIO');
+    for (const force of [false, true]) {
+      expect(await clean(force)).toEqual([expect.objectContaining({ ok: false, skippedReason: 'failed' })]);
+    }
+    expect(warn.mock.calls).toEqual([refusal('EIO')]);
+    expect(intercepted.commands).toEqual([]);
+  });
+
+  it('merges a burst across worktrees and entry points', { timeout: 30_000 }, async () => {
+    const { repo, target, deps, preview, clean } = fixture('own');
+    const names = ['target', 'second', 'third'];
+    for (const name of names.slice(1)) {
+      const metadata = path.join(repo, '.git', 'worktrees', name);
+      const checkout = path.join(repo, '.cindy-worktrees', name);
+      fs.mkdirSync(checkout);
+      fs.cpSync(path.join(repo, '.git', 'worktrees', 'target'), metadata, { recursive: true });
+      fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(checkout, '.git') + '\n');
+      fs.writeFileSync(path.join(checkout, '.git'), `gitdir: ${metadata}\n`);
+    }
+    const links = new Set(names.map(name => path.join(path.dirname(target), name, '.git')));
+    const failed = new Set<string>();
+    configureWorktreeCleanupFs({ ...fsPromises, lstat: (async (...args: Parameters<typeof fsPromises.lstat>) => {
+      const file = String(args[0]);
+      if (!links.has(file)) return fsPromises.lstat(...args);
+      failed.add(file);
+      throw Object.assign(new Error('synthetic check failure'), { code: 'EIO' });
+    }) as unknown as typeof fsPromises.lstat });
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 30 });
+    await Promise.all([preview(), preview(), clean(), clean(true), runIdleWorktreeAutoCleanupIfEnabled(deps)]);
+    expect(failed).toEqual(links);
+    expect(warn.mock.calls).toEqual([refusal('EIO')]);
+    expect(intercepted.commands).toEqual([]);
+  });
+
+  it('limits repeats by time and keeps codes and owners separate', { timeout: 30_000 }, async () => {
+    const { target, deps, clean } = fixture('own');
+    let now = deps.now!();
+    deps.now = () => now;
+    const refuse = async (code: string) => {
+      failGitLinkCheck(target, code);
+      expect(await clean()).toEqual([expect.objectContaining({ ok: false, skippedReason: 'failed' })]);
+    };
+    await refuse('EIO');
+    now += 10 * 60_000 - 1;
+    await refuse('EIO');
+    expect(warn.mock.calls).toEqual([refusal('EIO')]);
+    await refuse('EACCES');
+    expect(warn.mock.calls).toEqual([refusal('EIO'), refusal('EACCES')]);
+    now += 1;
+    await refuse('EIO');
+    await refuse('EACCES');
+    expect(warn.mock.calls).toEqual([refusal('EIO'), refusal('EACCES'), refusal('EIO')]);
+    deps.probeScope = `${root}:other-owner`;
+    await refuse('EIO');
+    expect(warn).toHaveBeenCalledTimes(4);
+    now -= 24 * 60 * 60_000;
+    await refuse('EIO');
+    expect(warn).toHaveBeenCalledTimes(5);
+    expect(intercepted.commands).toEqual([]);
+  });
+
+  for (const [name, link, code] of [['a symbolic link', 'symlink', undefined], ['a missing link', 'own', 'ENOENT']] as const) {
+    it(`stays quiet for ${name}`, { timeout: 30_000 }, async () => {
+      const { target, deps, preview, clean } = fixture(link);
+      if (code) failGitLinkCheck(target, code);
+      await preview();
+      await clean();
+      setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 30 });
+      await runIdleWorktreeAutoCleanupIfEnabled(deps);
+      expect(warn).not.toHaveBeenCalled();
+      expect(intercepted.commands).toEqual([]);
+    });
+  }
+
+  it('does not blame the link when a task is running or the cleanup lock is lost', { timeout: 30_000 }, async () => {
+    const { target, deps, preview, clean } = fixture('own', 'running');
+    failGitLinkCheck(target, 'EIO');
+    expect(await preview()).toEqual([expect.objectContaining({ protectedReason: 'running-session' })]);
+    expect(await clean(true)).toEqual([expect.objectContaining({ ok: false, skippedReason: 'active-session' })]);
+    deps.withLegacyGuard = run => run(() => false);
+    expect(await clean(true)).toEqual([expect.objectContaining({ ok: false, skippedReason: 'failed' })]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(intercepted.commands).toEqual([]);
   });
 });
