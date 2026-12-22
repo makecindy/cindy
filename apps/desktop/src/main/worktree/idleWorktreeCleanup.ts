@@ -268,6 +268,18 @@ export function isConfirmedNonRepository(error: unknown): boolean {
     /^(?:fatal:\s*)?not a git repository(?:\s*\(|\s*$)/i.test(error.stderr.trim());
 }
 
+export function isVanishedGitDir(error: unknown): boolean {
+  return error instanceof GitExecError && error.exitCode === 128 && !error.timedOut && !error.aborted &&
+    /^(?:fatal:\s*)?(?:not a git repository|gitfile does not point to a valid repository):\s/i.test(error.stderr.trim());
+}
+
+export function logRepositoryCheckFailure(error: unknown): void {
+  if (!(error instanceof GitExecError) || error.aborted) return;
+  log.warn('worktree repository check failed', {
+    command: ['rev-parse', 'worktree'].find(command => error.args.includes(command)) ?? 'other', exitCode: error.exitCode,
+  });
+}
+
 async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
@@ -553,6 +565,7 @@ export interface IdleCleanupDeps {
   realpath?: (p: string) => Promise<string>;
   resolveCheckout?: (p: string, signal?: AbortSignal) => Promise<string | null>;
   resolveMissingCheckout?: (p: string, signal?: AbortSignal) => Promise<string | null>;
+  unverifiableCheckout?: (p: string) => string | undefined;
   primaryRepoResolved?: boolean;
   protectUninspectable?: boolean;
   readActiveSessionPaths?: () => Promise<Array<{ path: string; running: boolean }>>;
@@ -1038,6 +1051,7 @@ async function inspectCleanupCandidates(
     locked: boolean;
     prunable: boolean;
     missing: boolean;
+    unverifiable: boolean;
   }> = [];
   const seenKeys = new Set<string>([repoRootKey]);
   const cursorScope = JSON.stringify([deps?.probeScope ?? currentOverviewOwnerScopeKey(), repoRootKey]);
@@ -1059,7 +1073,8 @@ async function inspectCleanupCandidates(
     if (demand?.aborted) break;
     const checkout = deps?.resolveCheckout
       ? await deps.resolveCheckout(item.path, demand) : await safeRealpath(item.path, realpathFn);
-    const physical = checkout ?? await deps?.resolveMissingCheckout?.(item.path, demand);
+    const unverifiable = checkout ? undefined : deps?.unverifiableCheckout?.(item.path);
+    const physical = checkout ?? unverifiable ?? await deps?.resolveMissingCheckout?.(item.path, demand);
     if (!physical) continue;
     const key = normalizePathKey(physical);
     if (targetKey !== undefined && key !== targetKey) continue;
@@ -1074,7 +1089,8 @@ async function inspectCleanupCandidates(
       head: item.head,
       locked: item.locked === true,
       prunable: item.prunable === true,
-      missing: checkout === null,
+      missing: checkout === null && unverifiable === undefined,
+      unverifiable: unverifiable !== undefined,
     });
     if (targetKey !== undefined) break;
   }
@@ -1219,6 +1235,9 @@ async function inspectCleanupCandidates(
             ? await estimateDisk(entry.physical, true)
             : { bytes: 0, approximate: false };
       return buildCandidate({ category: 'protected', sizeEst, protectedReason });
+    }
+    if (entry.unverifiable) {
+      return buildCandidate({ category: 'protected', sizeEst: null, protectedReason: 'check-unavailable', unchecked: !!demand });
     }
 
     if (!managed && (demand || skipCautionDetails || autoCleanupMinIdleDays !== undefined)) {
@@ -2181,6 +2200,7 @@ async function scanStorageOverview(
       uniqueRoots.push(repoRoot);
     } catch (err) {
       unavailableRoots += 1;
+      logRepositoryCheckFailure(err);
       if (await isGitUnavailable(err)) break;
     }
   }
@@ -2265,7 +2285,8 @@ async function scanStorageOverview(
             safePaths: safeItems.map((i) => i.path),
           },
         };
-      } catch {
+      } catch (error) {
+        logRepositoryCheckFailure(error);
         return { unavailableCount: 1 };
       }
     },

@@ -86,6 +86,7 @@ export function WorktreeRecycleCard() {
   });
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
   const [showsLaterBatch, setShowsLaterBatch] = useState(false);
+  const [overviewFailed, setOverviewFailed] = useState(false);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
   const viewRef = useRef<{ id: string; project?: string; cursor?: string } | null>(null);
@@ -128,8 +129,14 @@ export function WorktreeRecycleCard() {
                 if (view.cursor === undefined) worktreeRecycleOverviewCache.set(overviewCacheKey(view.project), { overview: nextOverview }, owner);
                 setShowsLaterBatch(view.cursor !== undefined);
                 setOverview(nextOverview);
+                setOverviewFailed(false);
               }
-            }).catch(() => undefined)
+            }).catch(() => {
+              if (!nextCursor && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) {
+                setOverview(null);
+                setOverviewFailed(true);
+              }
+            })
           : Promise.resolve();
       await Promise.all([refreshPolicy(), overviewPromise]);
     } finally {
@@ -144,6 +151,7 @@ export function WorktreeRecycleCard() {
   useEffect(() => {
     if (!visible || (projectsLoading && !project)) return;
     setShowsLaterBatch(false);
+    setOverviewFailed(false);
     if (!project && window.electronAPI?.worktreeStorageOverviewV3) {
       setOverview(null);
       void refreshPolicy();
@@ -593,7 +601,7 @@ export function WorktreeRecycleCard() {
                 </div>
                 <p className="mt-1 text-12 leading-[1.4] tabular-nums text-[var(--text-secondary)]">
                   {overview === null
-                    ? t('settings.worktreeStorage.overviewNotScanned')
+                    ? t(overviewFailed ? 'settings.worktreeStorage.overviewIncomplete' : 'settings.worktreeStorage.overviewNotScanned')
                     : totalIdleCount > 0
                       ? t('settings.worktreeStorage.overviewSummary', {
                           count: totalIdleCount,

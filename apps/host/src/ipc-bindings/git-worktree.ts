@@ -25,7 +25,7 @@ import {
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
-import { isConfirmedNonRepository, isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -402,6 +402,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
     budget: ReadOnlyGitBudget,
     onUnavailable?: () => void,
+    onVanishedGitDir?: (physical: string) => void,
   ): Promise<WorktreeBrowseRepository | null> {
     let output: string;
     try {
@@ -411,7 +412,15 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       ));
     } catch (error) {
       if (onUnavailable && error instanceof GitExecError) {
-        if (!isConfirmedNonRepository(error)) onUnavailable();
+        if (!isConfirmedNonRepository(error)) {
+          logRepositoryCheckFailure(error);
+          onUnavailable();
+        }
+        return null;
+      }
+      if (onVanishedGitDir && isVanishedGitDir(error)) {
+        logRepositoryCheckFailure(error);
+        onVanishedGitDir(physical);
         return null;
       }
       if (/not a git repository/i.test((error as { stderr?: string }).stderr ?? '')) return null;
@@ -457,15 +466,15 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       }
       activeSignal.throwIfAborted();
     };
-    const readRepository = async (physical: string, scanSignal?: AbortSignal, onUnavailable?: () => void) => {
+    const readRepository = async (physical: string, scanSignal?: AbortSignal, onUnavailable?: () => void, onVanishedGitDir?: (physical: string) => void) => {
       const activeSignal = scanSignal ?? signal;
       const scanBudget = scanSignal ? { ...backgroundGitBudget(), signal: scanSignal } : budget;
       await assertCheckout(physical, activeSignal);
-      const repo = await browseRepository(physical, { ...scope, signal: activeSignal }, scanBudget, onUnavailable);
+      const repo = await browseRepository(physical, { ...scope, signal: activeSignal }, scanBudget, onUnavailable, onVanishedGitDir);
       if (repo && repo.root !== physical) await assertCheckout(repo.root, activeSignal);
       return repo;
     };
-    const resolveCheckout = async (candidate: string, scanSignal?: AbortSignal, onUnavailable?: () => void) => {
+    const resolveCheckout = async (candidate: string, scanSignal?: AbortSignal, onUnavailable?: () => void, onVanishedGitDir?: (physical: string) => void) => {
       const activeSignal = scanSignal ?? signal;
       activeSignal.throwIfAborted();
       const physical = path.isAbsolute(candidate) ? await resolveOwnedDirectory(candidate, { ...scope, signal: activeSignal }) : null;
@@ -474,7 +483,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         return null;
       }
       try {
-        return await readRepository(physical, scanSignal, onUnavailable);
+        return await readRepository(physical, scanSignal, onUnavailable, onVanishedGitDir);
       } catch (error) {
         if (!isIpcError(error) || error.code !== 'PERMISSION_DENIED') throw error;
         onUnavailable?.();
@@ -515,14 +524,17 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     const primary = repo.commonDir === repo.gitDir ? repo
       : await input.resolveCheckout(path.dirname(repo.commonDir));
     if (!primary || primary.commonDir !== repo.commonDir || primary.gitDir !== repo.commonDir) return null;
+    const unverifiable = new Map<string, string>();
     return {
       root: primary.root,
       input: {
         ...input,
         async resolveCheckout(candidate: string, scanSignal?: AbortSignal) {
-          const checkout = await input.resolveCheckout(candidate, scanSignal);
+          unverifiable.delete(candidate);
+          const checkout = await input.resolveCheckout(candidate, scanSignal, undefined, physical => { unverifiable.set(candidate, physical); });
           return checkout?.commonDir === repo.commonDir && checkout.physical === checkout.root ? checkout : null;
         },
+        unverifiableCheckout: (candidate: string) => unverifiable.get(candidate),
         async resolveMissingCheckout(candidate: string, scanSignal?: AbortSignal) {
           if (!path.isAbsolute(candidate) || !isDirectManagedWorktreeChild(primary.root, candidate)) return null;
           const physical = await input.resolveMissingCheckout(candidate, scanSignal);

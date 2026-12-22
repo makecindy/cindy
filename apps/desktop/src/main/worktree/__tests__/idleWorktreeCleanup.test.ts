@@ -23,6 +23,12 @@ import type { WorktreeMeta } from '../types';
 import { beginWorktreeProbeDemand, cancelWorktreeProbeDemand, worktreeProbeMetrics, withWorktreeProbeEntry } from '../worktreeProbeDemand';
 import { WorktreeProbeCache, WorktreeProbeQueue, currentWorktreeProbeSignal } from '../worktreeProbeQueue';
 
+const logMocks = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../logger')>();
+  return { ...original, createLogger: (scope: string) => ({ ...original.createLogger(scope), warn: logMocks.warn }) };
+});
+
 let root: string;
 let seq = 0;
 
@@ -598,6 +604,24 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(overview.repos.map(item => [item.idleCount, item.activeCount, item.candidateCount]))
       .toEqual(state === 'all-active' ? [[0, 1, 1]] : []);
     expect(overview.repos.flatMap(item => item.safePaths)).toEqual([]);
+  });
+
+  it.each([
+    { state: 'damaged config', stderr: 'fatal: bad config line 1 in file SECRET/.git/config', unavailable: 1, logged: true },
+    { state: 'missing gitdir', stderr: 'fatal: not a git repository: SECRET/worktrees/linked', unavailable: 1, logged: true },
+    { state: 'confirmed non-repository', stderr: 'fatal: not a git repository (or any of the parent directories): .git', unavailable: undefined, logged: false },
+    { state: 'closed view', stderr: 'cancelled; process tree terminated', unavailable: 1, logged: false, aborted: true },
+  ])('logs only the command and exit code when the selected project cannot be checked ($state)', async ({ stderr, unavailable, logged, aborted }) => {
+    const { repo } = makeFixtureRepo();
+    const overview = await listWorktreeStorageOverview({
+      gitExec: async args => { throw new GitExecError({ args, exitCode: aborted ? null : 128, stdout: 'SECRET', stderr, aborted }); },
+      probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false),
+      listKnownBaseRepos: async () => [], readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+    }, undefined, { includeSizeTimestamp: true, demand: new AbortController().signal, requestedRepo: repo });
+    expect(overview.unavailableCount).toBe(unavailable);
+    expect(logMocks.warn.mock.calls).toEqual(logged
+      ? [['worktree repository check failed', { command: 'rev-parse', exitCode: 128 }]] : []);
   });
 
   it('reads the system volume snapshot without spawning worktree probes', async () => {

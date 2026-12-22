@@ -16,6 +16,7 @@ import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } 
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
@@ -261,6 +262,87 @@ test('Host scoped overview distinguishes unchecked projects from confirmed empty
   assert.equal(await selected(broken), 1);
   assert.equal(await scan('', []), undefined);
   assert.equal(await scan(':v2', [true]), undefined);
+});
+
+function captureMainLog() {
+  if (!getCurrentMainLogPath()) {
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-log-'));
+    initLogger({ logDir, isPackaged: true, level: 'info' });
+    process.once('exit', () => fs.rmSync(logDir, { recursive: true, force: true }));
+  }
+  flushMainLogSync({ enterSyncMode: true });
+  const read = () => fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+  const start = read().length;
+  return () => read().slice(start).split('\n').filter(line => line.includes('[idleWorktreeCleanup]'));
+}
+
+test('Host records a damaged repository without its path or Git output, and not a plain directory', { timeout: 25_000 }, async t => {
+  const { root, db, git, invoke } = await fixture(t);
+  const plain = path.join(root, 'plain');
+  const damaged = path.join(root, 'damaged');
+  for (const dir of [plain, damaged]) {
+    fs.mkdirSync(dir);
+    await drizzle(db).insert(recentWorkdirs).values({ path: dir, lastUsedAt: 1 });
+  }
+  git('-C', damaged, 'init', '-b', 'main');
+  fs.writeFileSync(path.join(damaged, '.git', 'config'), '[core\nsynthetic-config-marker\n');
+  const logged = captureMainLog();
+  const selected = async (dir: string) => {
+    const { status, body } = await invoke('worktree:storage-overview:v3', [true, false, 'damaged-view', dir, { forceRefresh: true }]);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(body.result.repos, []);
+    return body.result.unavailableCount;
+  };
+  assert.equal(await selected(plain), undefined);
+  assert.deepEqual(logged(), []);
+  assert.equal(await selected(damaged), 1);
+  const lines = logged();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /worktree repository check failed \{ command: 'rev-parse', exitCode: 128 \}$/);
+});
+
+for (const wording of ['installed Git', 'not a git repository']) test(`Host counts an existing managed worktree whose gitdir vanished as unchecked, but not one of another account (${wording})`, { timeout: 30_000 }, async t => {
+  const { root, repo, linked, idle, foreign, db, git, invoke, read } = await fixture(t);
+  git('worktree', 'remove', '--force', linked);
+  db.prepare('DELETE FROM sessions WHERE id = ?').run('session-a');
+  const point = (checkout: string) => fs.writeFileSync(path.join(checkout, '.git'), 'gitdir: ' + path.join(root, 'gone', 'worktrees', 'idle') + '\n');
+  point(foreign);
+  const intact = fs.readFileSync(path.join(idle, '.git'), 'utf8');
+  if (wording !== 'installed Git') {
+    const spawn = childProcess.spawn;
+    const fail = `process.stderr.write(${JSON.stringify(`fatal: ${wording}: ${path.join(root, 'gone')}\n`)});process.exitCode=128`;
+    const mock = t.mock.method(childProcess, 'spawn', (file: string, args: readonly string[], options: childProcess.SpawnOptions) =>
+      args.includes('--show-toplevel') && options.cwd === idle && fs.readFileSync(path.join(idle, '.git'), 'utf8') !== intact
+        ? spawn(process.execPath, ['-e', fail], options) : spawn(file, args, options));
+    syncBuiltinESMExports();
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  }
+  const logged = captureMainLog();
+  assert.equal((await read('storage-overview')).unavailableCount, undefined);
+  assert.deepEqual(logged(), []);
+
+  point(idle);
+  const before = fingerprint(root);
+  const overview = await read('storage-overview');
+  assert.equal(overview.unavailableCount, 1);
+  assert.deepEqual(overview.repos.map((item: { baseRepo: string; idleCount: number; safeCount: number; activeCount: number; candidateCount: number; safePaths: string[]; nextCursor?: string }) =>
+    [item.baseRepo, item.idleCount, item.safeCount, item.activeCount, item.candidateCount, item.safePaths, item.nextCursor]), [[repo, 0, 0, 0, 1, [], undefined]]);
+  assert.equal(overview.totalIdleBytes, 0);
+  const candidates = await read('cleanup-candidates', { baseRepo: repo });
+  assert.deepEqual(candidates.items.map((item: { path: string; category: string; protectedReason?: string; unchecked?: boolean }) =>
+    [item.path, item.category, item.protectedReason, item.unchecked]), [[idle, 'protected', 'check-unavailable', true]]);
+  for (const channel of ['worktree:cleanup-candidates', 'worktree:cleanup-candidates:v2']) {
+    const legacy = await invoke(channel, [{ baseRepo: repo }]);
+    assert.equal(legacy.status, 200);
+    assert.deepEqual(legacy.body.result.items, []);
+  }
+  const lines = logged();
+  assert.ok(lines.length > 0);
+  for (const line of lines) assert.match(line, /worktree repository check failed \{ command: 'rev-parse', exitCode: 128 \}$/);
+  assert.deepEqual(fingerprint(root), before);
+
+  fs.writeFileSync(path.join(idle, '.git'), intact);
+  assert.equal((await read('storage-overview')).unavailableCount, undefined);
 });
 
 test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {

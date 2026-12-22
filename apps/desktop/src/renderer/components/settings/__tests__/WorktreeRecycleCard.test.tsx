@@ -496,6 +496,166 @@ describe('worktree storage governance (P2)', () => {
     expect(cleanIdle).not.toHaveBeenCalled();
   });
 
+  it.each(['empty', 'idle', 'first'] as const)('marks the overview incomplete when a project scan rejects (%s) and recovers on the next scan', async (state) => {
+    const project = '/projects/rejected-' + state;
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({
+      entries: [{ path: project, exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
+    const empty = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
+    const idle = {
+      ...empty, totalIdleBytes: 10, safeReclaimableBytes: 10,
+      repos: [{
+        baseRepo: project, name: 'outdated project', idleCount: 1, safeCount: 1, activeCount: 0,
+        safePaths: [project + '/old'], totalIdleBytes: 10, safeReclaimableBytes: 10, candidateCount: 1, measuredCount: 1,
+      }],
+    };
+    const overview = vi.fn();
+    if (state !== 'first') overview.mockResolvedValueOnce(state === 'idle' ? idle : empty);
+    overview.mockRejectedValueOnce(new Error('scan rejected')).mockResolvedValue(empty);
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV3: overview,
+        worktreeCleanupIdle: vi.fn(),
+      },
+      configurable: true,
+    });
+    const emptyKey = 'settings.worktreeStorage.overviewEmpty';
+    const incompleteKey = 'settings.worktreeStorage.overviewIncomplete';
+    const rescan = () => fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' }));
+
+    render(<WorktreeRecycleCard />);
+    if (state !== 'first') {
+      await screen.findByText(state === 'idle' ? 'outdated project' : emptyKey);
+      rescan();
+    }
+    await screen.findByText(incompleteKey);
+    expect(screen.queryByText(emptyKey)).toBeNull();
+    expect(screen.queryByText('outdated project')).toBeNull();
+    expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+    rescan();
+    await screen.findByText(emptyKey);
+    expect(screen.queryByText(incompleteKey)).toBeNull();
+  });
+
+  it('ignores a scan rejection from the previously selected account', async () => {
+    const project = '/projects/late-rejection';
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({
+      entries: [{ path: project, exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
+    const previous = Promise.withResolvers<WorktreeStorageOverviewResponse>();
+    const current = Promise.withResolvers<WorktreeStorageOverviewResponse>();
+    const empty = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
+    const overview = vi.fn().mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV3: (manual: boolean, cancel?: boolean, ...params: unknown[]) =>
+          cancel ? Promise.resolve(empty) : overview(manual, cancel, ...params),
+      },
+      configurable: true,
+    });
+    setDataOwnerGeneration('rejected-first', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    render(<WorktreeRecycleCard />);
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(1));
+    await act(async () => setDataOwnerGeneration('rejected-second', 2));
+    await act(async () => previous.reject(new Error('late rejection')));
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('settings.worktreeStorage.overviewIncomplete')).toBeNull();
+    await act(async () => current.resolve(empty));
+    await screen.findByText('settings.worktreeStorage.overviewEmpty');
+  });
+
+  it.each(['active', 'empty'] as const)('keeps the batch when the next one is refused but drops it when a rescan is refused (last batch: %s)', async (lastBatch) => {
+    const project = '/projects/batch-failures-' + lastBatch;
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({
+      entries: [{ path: project, exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
+    const none = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
+    const batch = (name: string, idle: number, nextCursor?: string) => ({
+      ...none, totalIdleBytes: idle * 10, safeReclaimableBytes: idle * 10,
+      ...(nextCursor ? { unavailableCount: 1 } : {}),
+      repos: [{
+        baseRepo: project, name, idleCount: idle, safeCount: idle, activeCount: 1 - idle,
+        safePaths: idle ? [project + '/' + name] : [], totalIdleBytes: idle * 10, safeReclaimableBytes: idle * 10,
+        candidateCount: 1, measuredCount: 1, ...(nextCursor ? { nextCursor } : {}),
+      }],
+    });
+    const overview = vi.fn().mockResolvedValueOnce(batch('first batch', 1, 'second-batch'));
+    const cleanIdle = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV3: (manual: boolean, cancel?: boolean, ...params: unknown[]) =>
+          cancel ? Promise.resolve(none) : overview(manual, ...params),
+        worktreeCleanupIdle: cleanIdle,
+      },
+      configurable: true,
+    });
+    const incompleteKey = 'settings.worktreeStorage.overviewIncomplete';
+    const click = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+    const nextBatch = () => click('ccAgent.worktreeStorage.nextBatch');
+    const rescan = () => click('settings.worktreeStorage.rescan');
+    const expectOnlyIncomplete = () => {
+      expect(screen.getByText(incompleteKey)).toBeTruthy();
+      expect(screen.queryByText('settings.worktreeStorage.overviewEmpty')).toBeNull();
+      expect(screen.queryByText('settings.worktreeStorage.overviewSummary')).toBeNull();
+      expect(screen.queryByText('first batch')).toBeNull();
+      expect(screen.queryByText('last batch')).toBeNull();
+      expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+    };
+
+    render(<WorktreeRecycleCard />);
+    await screen.findByText('first batch');
+    overview.mockRejectedValueOnce(new Error('next batch refused'));
+    await nextBatch();
+    expect(screen.getByText('first batch')).toBeTruthy();
+    expect(screen.getByText(incompleteKey)).toBeTruthy();
+    expect(screen.getByTestId('settings-clean-all-safe-btn')).toBeTruthy();
+
+    overview.mockRejectedValueOnce(new Error('rescan refused'));
+    await rescan();
+    expectOnlyIncomplete();
+    overview.mockResolvedValueOnce(batch('first batch', 1, 'second-batch'));
+    await rescan();
+    expect(screen.getByText('first batch')).toBeTruthy();
+
+    const last = lastBatch === 'active' ? batch('last batch', 0) : none;
+    overview.mockResolvedValueOnce(last);
+    await nextBatch();
+    expect(screen.queryByText('first batch')).toBeNull();
+    expect(screen.getByText(incompleteKey)).toBeTruthy();
+    overview.mockRejectedValueOnce(new Error('last batch rescan refused'));
+    await rescan();
+    expectOnlyIncomplete();
+    expect(overview).toHaveBeenLastCalledWith(true, expect.any(String), project, { cursor: 'second-batch', forceRefresh: true });
+    overview.mockResolvedValueOnce(last);
+    await rescan();
+    expect(screen.queryAllByText('last batch')).toHaveLength(lastBatch === 'active' ? 1 : 0);
+    expect(screen.getByText(incompleteKey)).toBeTruthy();
+    expect(screen.queryByText('settings.worktreeStorage.overviewEmpty')).toBeNull();
+    expect(cleanIdle).not.toHaveBeenCalled();
+  });
+
   it('keeps the visible overview bounded to explicit reads and cancels its demand on unmount', async () => {
     vi.useFakeTimers();
     const recentWorkdirs = vi.mocked(useRecentWorkdirs);
