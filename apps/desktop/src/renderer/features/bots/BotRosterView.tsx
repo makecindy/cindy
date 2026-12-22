@@ -143,8 +143,10 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
       const failure = extractIpcError(cause);
       const code = failure?.code;
       const nameRejected = sent && code === 'ALREADY_EXISTS';
-      if (nameRejected || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
-      if (target && (code === 'BOT_CREATION_MODEL_UNAVAILABLE' ||
+      const modelSyncRequired = target && !pending && code === 'MODEL_VISIBILITY_NOT_READY';
+      if (nameRejected || modelSyncRequired || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
+      if (modelSyncRequired) setError(t('bots.guided.remoteModelSyncRequired', { device: target.name }));
+      else if (target && (code === 'BOT_CREATION_MODEL_UNAVAILABLE' ||
         (code === 'INVALID_PARAMS' && failure?.message.endsWith('Model route unavailable'))))
         setError(t('bots.guided.remoteDefaultModelRequired', { device: target.name }));
       else if (nameRejected) setError(t('bots.guided.duplicateName'));

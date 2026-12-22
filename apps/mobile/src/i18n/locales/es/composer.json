@@ -144,7 +144,6 @@
     "preparing": "Preparando el reconocimiento de voz…",
     "accessibilityAction": "Mantener pulsado para hablar",
     "notice": {
-      "notHeard": "No se entendió. Inténtalo de nuevo",
       "micDenied": "Primero permite el acceso al micrófono",
       "unsupported": "El reconocimiento de voz en el dispositivo no está disponible aquí",
       "failed": "No se pudo empezar a escuchar. Mantén pulsado de nuevo"

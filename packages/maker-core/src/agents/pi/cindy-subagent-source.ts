@@ -188,7 +188,10 @@ function readRuntimeSnapshot() {
     }
     // pending = host 已写入这份路由但 pi 侧还没确认(set_model RPC 在飞)。这段窗口里派发是
     // 不安全的:用它就是用未确认的 provider,RPC 若被拒,子进程已经起来了、撤不回。
-    return { model: model, provider: provider, modelRoutes: modelRoutes, pending: parsed.pending === true };
+    return {
+      model: model, provider: provider, modelRoutes: modelRoutes, pending: parsed.pending === true,
+      allowParentModelInheritance: parsed.allowParentModelInheritance !== false,
+    };
   } catch (err) {
     console.error('[cindy-subagent] runtime snapshot unreadable: ' + String(err));
     return {};
@@ -336,6 +339,12 @@ function resolveTaskModelRoutes(tasks, runtime) {
     : ' No models are available in this session.';
   for (const task of tasks) {
     if (!task.model && !task.provider) {
+      if (runtime.allowParentModelInheritance === false) {
+        throw new Error(
+          'subagent: parent provider "' + runtime.provider + '" is not available for child tasks. '
+          + 'Choose an available child model and provider.' + availableModelHint,
+        );
+      }
       const currentRoutes = runtime.modelRoutes && Array.isArray(runtime.modelRoutes[runtime.model])
         ? runtime.modelRoutes[runtime.model]
         : [];

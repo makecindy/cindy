@@ -84,6 +84,7 @@ function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView
     if (
       x.deviceId !== y.deviceId ||
       x.name !== y.name ||
+      (x.isSelf && x.selfName !== y.selfName) ||
       x.platform !== y.platform ||
       (x.app ?? 'cindy') !== (y.app ?? 'cindy') ||
       x.online !== y.online ||

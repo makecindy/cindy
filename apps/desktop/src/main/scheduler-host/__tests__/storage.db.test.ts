@@ -26,6 +26,8 @@ import {
   DrizzleScheduleStorage as CoreDrizzleScheduleStorage,
   type ScheduleSidebarIndexRun,
 } from '../storage';
+import { updateScheduleOnDevice } from '../../../renderer/features/scheduler/lib/schedulerTransport';
+import { createScheduleOperations } from '../../maker-ipc/scheduleOperationsCore';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
 
@@ -715,6 +717,94 @@ function enableLegacySessionFallback(
 }
 
 describe('DrizzleScheduleStorage (in-memory)', () => {
+  it('persists a remote explicit model-group clear while preserving omitted fields and binding', async () => {
+    const h = createStorageHarness(undefined, ':memory:', () => true);
+    const scheduler = new Scheduler({ storage: h.storage, runner: { fire: vi.fn() } });
+    const operations = createScheduleOperations({
+      withScheduler: (run) => run({ scheduler, storage: h.storage }),
+      isRemoteInvoke: () => true,
+      hookPathDeps: {
+        resolveSessionWorkDir: async () => undefined,
+        stabilizeCommand: async ({ command }) => command,
+      },
+      broadcast: vi.fn(),
+      warn: vi.fn(),
+    });
+    vi.stubGlobal('window', {
+      electronAPI: { deviceLink: {
+        invoke: (_device: string, channel: string, args: unknown[]) => {
+          expect(channel).toBe('maker:schedule:update');
+          const [id, wire] = JSON.parse(JSON.stringify(args));
+          return operations['maker:schedule:update'](id, wire);
+        },
+      } },
+    });
+
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, agent_kind) VALUES ('bound', 'Fixture', 'codex')");
+      const saved = await h.storage.insert(baseSchedule({
+        workspaceKind: 'dialogue', agentKind: 'codex', targetSessionId: 'bound', modelGroup: 'daily',
+      }));
+      const save = (patch: Parameters<typeof updateScheduleOnDevice>[2]) =>
+        updateScheduleOnDevice('fixture-host', saved.id, patch);
+      const read = () => h.storage.get(saved.id);
+
+      await save({ name: 'Renamed' });
+      expect(await read()).toMatchObject({ name: 'Renamed', modelGroup: 'daily', targetSessionId: 'bound' });
+      await save({ modelGroup: 'weekly' });
+      expect(await read()).toMatchObject({ modelGroup: 'weekly', targetSessionId: 'bound' });
+
+      await save({ targetSessionId: undefined });
+      expect(await read()).toMatchObject({ modelGroup: 'weekly', targetSessionId: undefined });
+      await save({ targetSessionId: 'bound' });
+      expect(await read()).toMatchObject({ modelGroup: 'weekly', targetSessionId: 'bound' });
+
+      await save({ modelGroup: undefined });
+      expect(await read()).toMatchObject({ name: 'Renamed', modelGroup: undefined, targetSessionId: 'bound' });
+      expect(h.sqlite.prepare('SELECT model_group, target_session_id FROM schedules WHERE id = ?').get(saved.id))
+        .toEqual({ model_group: null, target_session_id: 'bound' });
+    } finally {
+      vi.unstubAllGlobals();
+      h.close();
+    }
+  });
+
+  it('persists a remote follow clear of every concrete model field while keeping the binding', async () => {
+    const h = createStorageHarness();
+    const scheduler = new Scheduler({ storage: h.storage, runner: { fire: vi.fn() } });
+    const operations = createScheduleOperations({
+      withScheduler: (run) => run({ scheduler, storage: h.storage }),
+      isRemoteInvoke: () => true,
+      hookPathDeps: { resolveSessionWorkDir: async () => undefined, stabilizeCommand: async ({ command }) => command },
+      broadcast: vi.fn(),
+      warn: vi.fn(),
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: (_d: string, _c: string, args: unknown[]) => {
+      const [id, wire] = JSON.parse(JSON.stringify(args));
+      return operations['maker:schedule:update'](id, wire);
+    } } } });
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, agent_kind) VALUES ('bound', 'Fixture', 'codex')");
+      const saved = await h.storage.insert(baseSchedule({
+        workspaceKind: 'dialogue', agentKind: 'codex', targetSessionId: 'bound', modelAgentKind: 'codex',
+        model: 'saved-model', providerId: 'openai', effort: 'high', modelAgentDeviceId: 'peer-device', fastMode: true,
+      }));
+      const row = () => h.sqlite.prepare(
+        'SELECT model_agent_kind, model_agent_device_id, model, provider_id, effort, target_session_id FROM schedules WHERE id = ?').get(saved.id);
+      expect(await h.storage.get(saved.id)).toMatchObject({ modelAgentDeviceId: 'peer-device', fastMode: true });
+      await updateScheduleOnDevice('fixture-host', saved.id, { name: 'Renamed', model: undefined, providerId: undefined,
+        modelAgentKind: undefined, modelAgentDeviceId: undefined, effort: undefined, fastMode: undefined, targetSessionId: 'bound' }, saved);
+      expect(row()).toEqual({ model_agent_kind: null, model_agent_device_id: null, model: null, provider_id: null, effort: null, target_session_id: 'bound' });
+      expect((await h.storage.get(saved.id))?.fastMode).toBeFalsy();
+      await updateScheduleOnDevice('fixture-host', saved.id, { name: 'Again', model: undefined, providerId: undefined },
+        { ...saved, model: undefined, providerId: undefined });
+      expect(await h.storage.get(saved.id)).toMatchObject({ name: 'Again', targetSessionId: 'bound' });
+    } finally {
+      vi.unstubAllGlobals();
+      h.close();
+    }
+  });
+
   it('diagnoses grouped fallbacks only while their group is missing, without changing definitions', async () => {
     const groups = new Set(['daily']);
     const queries: { query: string; params: unknown[] }[] = [];

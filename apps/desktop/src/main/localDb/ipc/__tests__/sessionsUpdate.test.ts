@@ -3752,6 +3752,62 @@ describe('task snooze persistence', () => {
     }
   });
 
+  it('passes sdkSessionId to projectModelGroupBinding for both broadcast and row projection', async () => {
+    const acpId = 'acp-legacy-native';
+    const unstartedId = 'acp-unstarted';
+    const ccId = 'cc-mapped-native';
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, sdk_session_id, created_at, updated_at)
+       VALUES (?, 'ACP legacy', 'active', 'acp', 'default', 'acp-plugin:echo:echo', 'legacy-native', 1, 1),
+              (?, 'ACP unstarted', 'active', 'acp', 'default', 'acp-plugin:echo:echo', NULL, 1, 1),
+              (?, 'CC mapped', 'active', 'cc', 'claude-sonnet-5', 'openai', 'cc-native', 1, 1)`,
+    ).run(acpId, unstartedId, ccId);
+    const seen = new Map<string, string | null | undefined>();
+    const projectModelGroupBinding = vi.fn(
+      (id: string, target: { sdkSessionId?: string | null }) => {
+        seen.set(id, target.sdkSessionId);
+        return {
+          modelGroupBinding: {
+            selection: { type: 'route' as const, id: 'r-source' },
+            routeName: 'Source',
+            autoSwitch: true,
+            currentAccountId: target.sdkSessionId ? 'default' : 'manual-b',
+          },
+          modelGroupCurrentBinding: null,
+        };
+      },
+    );
+    const projection = createSessionRuntimeProjection({
+      broadcastSessionPatched,
+      projectModelGroupBinding,
+    });
+    const projector = createSessionRuntimeProjector({
+      projectScheduledPreferences: projection.projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+      projectModelGroupBinding,
+    });
+    setSessionRuntimeProjector(projector);
+    try {
+      await projection.broadcastSessionRuntimeProjection(acpId);
+      expect(seen.get(acpId)).toBe('legacy-native');
+      await projection.broadcastSessionRuntimeProjection(unstartedId);
+      expect(seen.get(unstartedId)).toBeNull();
+      await projection.broadcastSessionRuntimeProjection(ccId);
+      expect(seen.get(ccId)).toBe('cc-native');
+
+      seen.clear();
+      const acpRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, acpId);
+      const unstartedRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, unstartedId);
+      const ccRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, ccId);
+      expect(sessionToCamel(acpRow!).modelGroupBinding?.currentAccountId).toBe('default');
+      expect(sessionToCamel(unstartedRow!).modelGroupBinding?.currentAccountId).toBe('manual-b');
+      sessionToCamel(ccRow!);
+      expect(seen.get(ccId)).toBe('cc-native');
+    } finally {
+      setSessionRuntimeProjector(null);
+    }
+  });
+
   it.each([
     {
       name: 'local ACP row after clearing remote baseline',
