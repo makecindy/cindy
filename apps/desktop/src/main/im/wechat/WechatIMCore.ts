@@ -1962,7 +1962,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     } catch (error) {
       scope?.assertCurrent();
       if (!signal.aborted) {
-        this.log.warn('WeChat queued task recount failed', { code: machineErrorCode(error) });
+        this.log.warn('WeChat queued task recount failed', { code: recountErrorCode(error) });
       }
       return false;
     }
@@ -2559,6 +2559,19 @@ function taskStorageBackoff(failures: number): number {
 function storageErrorCode(error: unknown): string {
   const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNKNOWN';
+}
+
+const RECOUNT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'DB_TRANSPORT_NOT_SENT', 'DB_TRANSPORT_OUTCOME_UNKNOWN', 'DB_RPC_CANCELLED', 'WORKER_RPC_ERROR',
+  'SQLITE_ERROR', 'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_LOCKED',
+  'SQLITE_INTERRUPT', 'SQLITE_NOMEM', 'SQLITE_FULL', 'SQLITE_READONLY', 'SQLITE_CANTOPEN',
+  'SQLITE_IOERR', 'SQLITE_IOERR_READ', 'SQLITE_IOERR_SHORT_READ', 'SQLITE_NOTADB',
+  'SQLITE_CORRUPT', 'SQLITE_CORRUPT_INDEX', 'SQLITE_SCHEMA',
+]);
+
+function recountErrorCode(error: unknown): string {
+  const code = storageErrorCode(error);
+  return RECOUNT_ERROR_CODES.has(code) ? code : 'UNKNOWN';
 }
 
 function shortId(value: string): string {

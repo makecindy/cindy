@@ -34,7 +34,7 @@ async function setup(options: { guarded?: boolean; beforeInit?: (seed: (id: stri
     CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
     INSERT INTO sessions(id) VALUES('main'),('other');`);
   sql.exec(fs.readFileSync(path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'), 'utf8').replaceAll('--> statement-breakpoint', ''));
-  const faults: Array<{ operation: Operation; when: 'before' | 'after'; times: number }> = [];
+  const faults: Array<{ operation: Operation; when: 'before' | 'after'; times: number; error?: unknown }> = [];
   const leases: number[] = [];
   const calls: string[] = [];
   const starts: number[] = [];
@@ -52,6 +52,7 @@ async function setup(options: { guarded?: boolean; beforeInit?: (seed: (id: stri
     }
     injected += 1;
     fault.times -= 1;
+    if ('error' in fault) throw fault.error;
     throw Object.assign(new Error(PRIVATE_DETAIL), {
       code: when === 'before' ? 'DB_TRANSPORT_NOT_SENT' : 'DB_TRANSPORT_OUTCOME_UNKNOWN',
     });
@@ -195,6 +196,37 @@ it.each([1, Infinity])('keeps taking messages when %s recounts fail after a task
     f.seed('third');
     await vi.advanceTimersByTimeAsync(5_000);
     expect(f.provider).toEqual(['first', 'second', 'third']);
+    expect(f.im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 0 });
+  } finally { await f.close(); }
+});
+
+it.each([
+  { name: 'a transport code', error: Object.assign(new Error(PRIVATE_DETAIL), { code: 'DB_TRANSPORT_NOT_SENT' }), code: 'DB_TRANSPORT_NOT_SENT' },
+  { name: 'an uncertain transport code', error: Object.assign(new Error(PRIVATE_DETAIL), { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' }), code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' },
+  { name: 'a cancelled request', error: Object.assign(new Error(PRIVATE_DETAIL), { code: 'DB_RPC_CANCELLED' }), code: 'DB_RPC_CANCELLED' },
+  { name: 'a database code', error: Object.assign(new Error(PRIVATE_DETAIL), { code: 'SQLITE_BUSY' }), code: 'SQLITE_BUSY' },
+  { name: 'an unknown code', error: Object.assign(new Error('synthetic failure'), { code: 'PRIVATE_DETAIL' }), code: 'UNKNOWN' },
+  { name: 'an unknown database code', error: Object.assign(new Error('synthetic failure'), { code: 'SQLITE_PRIVATE_DETAIL' }), code: 'UNKNOWN' },
+  { name: 'a malformed code', error: Object.assign(new Error('synthetic failure'), { code: 'SQLITE_BUSY: private-detail' }), code: 'UNKNOWN' },
+  { name: 'a numeric code', error: Object.assign(new Error(PRIVATE_DETAIL), { code: 5 }), code: 'UNKNOWN' },
+  { name: 'no code', error: new Error(PRIVATE_DETAIL), code: 'UNKNOWN' },
+  { name: 'a known code only in its message', error: new Error('SQLITE_BUSY'), code: 'UNKNOWN' },
+  { name: 'a thrown string', error: PRIVATE_DETAIL, code: 'UNKNOWN' },
+])('logs only a controlled code when recounts fail with $name', async ({ error, code }) => {
+  const f = await setup();
+  try {
+    f.warn.mockClear();
+    f.faults.push({ operation: 'count', when: 'before', times: Infinity, error });
+    f.seed('first');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.provider).toEqual(['first']);
+    expect(f.warn.mock.calls.filter(([message]) => message === 'WeChat queued task recount failed'))
+      .toEqual(Array.from({ length: 4 }, () => ['WeChat queued task recount failed', { code }]));
+    expect(JSON.stringify(f.warn.mock.calls)).not.toMatch(/private.detail/i);
+    f.faults.length = 0;
+    f.seed('second');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.provider).toEqual(['first', 'second']);
     expect(f.im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 0 });
   } finally { await f.close(); }
 });
