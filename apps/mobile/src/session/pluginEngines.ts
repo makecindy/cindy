@@ -1718,7 +1718,9 @@ export function loadControlledPluginEngines(
           && controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key) === startBackoffEpoch
         ) {
           recordTransientFailureBackoff(controlledFailureBackoff, key, Date.now());
-          if (answersInvalidation || controlledRereadAfterInFlight.has(key)) {
+          const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+          if (answersInvalidation || controlledRereadAfterInFlight.has(key)
+            || (!options?.force && checkActive())) {
             const retryAfter = controlledFailureBackoff.get(key)?.retryAfter ?? 0;
             scheduleControlledRetryAfterBackoff(
               `catalog:${key}`,
@@ -1726,7 +1728,6 @@ export function loadControlledPluginEngines(
               retryAfter - Date.now(),
               async () => {
                 if (!isMobileAuthOwnerCurrent(owner)) return;
-                const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
                 if (!checkActive()) return;
                 if (!isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
                   && hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)) return;

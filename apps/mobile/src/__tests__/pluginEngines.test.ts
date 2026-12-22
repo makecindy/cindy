@@ -1304,6 +1304,9 @@ it('retries an unforced joined cold-start catalogue read after its backoff expir
       .mockImplementationOnce(async () => {
         throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
       })
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      })
       .mockImplementationOnce(async () => offered) as unknown as RemoteInvoke;
     const options = { isActive: () => true };
 
@@ -1314,6 +1317,8 @@ it('retries an unforced joined cold-start catalogue read after its backoff expir
     expect(invoke).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
     expect(invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[1]);
+    expect(invoke).toHaveBeenCalledTimes(3);
     expect(hasSettledControlledPluginEngineCatalogue('host-join-unforced', 'studio')).toBe(true);
   } finally {
     setMobileAuthOwner(null);
@@ -1331,12 +1336,13 @@ it('keeps retry eligibility when a pending source epoch is evicted by unrelated 
     await loadControlledPluginEngines('host-epoch', 'studio-epoch', seed, { force: true });
     invalidateControlledPluginEnginesCache('host-epoch', 'studio-epoch');
     let rejectFirst!: (error: Error) => void;
-    const invoke = vi.fn((deviceId: string) => {
+    const invokeMock = vi.fn((deviceId: string) => {
       if (deviceId === 'host-epoch' && !rejectFirst) {
         return new Promise((_resolve, reject) => { rejectFirst = reject; });
       }
       return Promise.resolve(offered);
-    }) as unknown as RemoteInvoke;
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
     const pending = loadControlledPluginEngines('host-epoch', 'studio-epoch', invoke, { force: true });
     for (let index = 0; index < 260; index += 1) {
       invalidateControlledPluginEnginesCache(`other-${index}`, 'studio-other');
@@ -1344,7 +1350,7 @@ it('keeps retry eligibility when a pending source epoch is evicted by unrelated 
     rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
     await pending;
     await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
-    expect(invoke.mock.calls.filter(([deviceId]) => deviceId === 'host-epoch')).toHaveLength(2);
+    expect(invokeMock.mock.calls.filter(([deviceId]) => deviceId === 'host-epoch')).toHaveLength(2);
     expect(hasSettledControlledPluginEngineCatalogue('host-epoch', 'studio-epoch')).toBe(true);
   } finally {
     release();
