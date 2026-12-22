@@ -55,6 +55,7 @@ import {
 } from '../../lib/projectImportStore';
 import { ProjectImportRow } from './ProjectImportRow';
 import {
+  isNonHostLocalProjectKey,
   projectOrderWriteLedger,
   resolveDeviceSectionProjectOrder,
   resolveDeviceSectionWriteScope,
@@ -361,9 +362,20 @@ export function ProjectsSection({
   const { mode: taskListMode } = useTaskListMode();
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
+  const hasUnrepresentableLocalProjects = useMemo(
+    () =>
+      allKnownProjects.some((project) => isNonHostLocalProjectKey(project.projectKey)) ||
+      projects.some((project) => isNonHostLocalProjectKey(project.projectKey)),
+    [allKnownProjects, projects],
+  );
   const projectOrderScope = useMemo(
-    () => projectOrderWriteScopeForSelection(selectedMachineForOrder, knownRemoteDeviceIds),
-    [selectedMachineForOrder, knownRemoteDeviceIds],
+    () =>
+      projectOrderWriteScopeForSelection(
+        selectedMachineForOrder,
+        knownRemoteDeviceIds,
+        hasUnrepresentableLocalProjects,
+      ),
+    [selectedMachineForOrder, knownRemoteDeviceIds, hasUnrepresentableLocalProjects],
   );
   const hostSnapshotForDisplay =
     projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
@@ -408,7 +420,7 @@ export function ProjectsSection({
         viewer,
         localHostProjectOrder.snapshot.manualProjectOrder,
         projectOrderScope.kind,
-        true,
+        !hasUnrepresentableLocalProjects,
       ),
     );
     const remoteIds = new Set<string>([
@@ -433,6 +445,7 @@ export function ProjectsSection({
   }, [
     filter.projectOrder,
     filter.manualProjectOrder,
+    hasUnrepresentableLocalProjects,
     localHostProjectOrder.snapshot,
     knownRemoteDeviceIds,
     projectOrderScope.kind,
@@ -461,7 +474,11 @@ export function ProjectsSection({
         deviceId?: string | null;
       },
     ) => {
-      const baseScope = projectOrderWriteScopeForSelection(selectedMachineForOrder, knownRemoteDeviceIds);
+      const baseScope = projectOrderWriteScopeForSelection(
+        selectedMachineForOrder,
+        knownRemoteDeviceIds,
+        hasUnrepresentableLocalProjects,
+      );
       const sectionSnapshot =
         context.deviceId === undefined
           ? undefined
@@ -470,7 +487,7 @@ export function ProjectsSection({
             : remoteHostProjectOrders.orders.get(context.deviceId);
       const sectionReachable =
         context.deviceId === null
-          ? true
+          ? !hasUnrepresentableLocalProjects
           : context.deviceId !== undefined
             ? reachableRemoteDeviceIds.has(context.deviceId)
             : false;
@@ -564,6 +581,7 @@ export function ProjectsSection({
       remoteHostProjectOrders,
       selectedMachineForOrder,
       knownRemoteDeviceIds,
+      hasUnrepresentableLocalProjects,
       reachableRemoteDeviceIds,
       localPlatform,
       projectComparisonKey,

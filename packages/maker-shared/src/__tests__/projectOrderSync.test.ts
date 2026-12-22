@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createProjectOrderFetchFence,
+  hasNonHostLocalProjectKeys,
   hostLocalProjectKeysOnly,
   isHostProjectOrderChannelMissing,
   isHostProjectOrderReachable,
@@ -325,8 +326,17 @@ describe('project order write routing', () => {
     })).toBe('host');
   });
 
-  it('resolves desktop all-machines selection to local host when no remote computers exist', () => {
+  it('resolves desktop all-machines selection to local host when no remote computers or non-local SSH keys exist', () => {
+    expect(hasNonHostLocalProjectKeys(['local:/a', 'device:dev-b:/b', ''])).toBe(false);
+    expect(hasNonHostLocalProjectKeys(['local:/a', 'remote:ssh-host:/srv/app'])).toBe(true);
     expect(resolveEffectiveProjectOrderScope('all', 'local', [])).toEqual({
+      kind: 'host',
+      deviceId: null,
+    });
+    expect(resolveEffectiveProjectOrderScope('all', 'local', [], true)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveEffectiveProjectOrderScope(['local'], 'local', [], true)).toEqual({
       kind: 'host',
       deviceId: null,
     });

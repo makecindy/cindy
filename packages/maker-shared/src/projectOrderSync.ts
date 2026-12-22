@@ -269,6 +269,15 @@ export function hostLocalProjectKeysOnly(keys: unknown): string[] {
   return normalizeSyncedProjectOrderList(keys).filter(isHostLocalProjectKey);
 }
 
+export function isNonHostLocalProjectKey(key: string): boolean {
+  const trimmed = key.trim();
+  return trimmed.length > 0 && !trimmed.startsWith(LOCAL_PREFIX) && !trimmed.startsWith(DEVICE_PREFIX);
+}
+
+export function hasNonHostLocalProjectKeys(keys: readonly string[]): boolean {
+  return keys.some(isNonHostLocalProjectKey);
+}
+
 export type ProjectOrderWriteScope =
   | { kind: 'viewer' }
   | { kind: 'host'; deviceId: string | null };
@@ -288,8 +297,13 @@ export function resolveEffectiveProjectOrderScope(
   selection: 'all' | readonly string[] | null | undefined,
   localSentinel: string,
   remoteDeviceIds: readonly string[],
+  hasUnrepresentableLocalKeys = false,
 ): ProjectOrderWriteScope {
-  if ((selection == null || selection === 'all') && remoteDeviceIds.length === 0) {
+  if (
+    (selection == null || selection === 'all')
+    && remoteDeviceIds.length === 0
+    && !hasUnrepresentableLocalKeys
+  ) {
     return { kind: 'host', deviceId: null };
   }
   return resolveProjectOrderWriteScope(selection, localSentinel);

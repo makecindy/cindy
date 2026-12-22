@@ -204,9 +204,15 @@ function selectedRemoteIds(
 export function projectOrderWriteScopeForSelection(
   selection: MachineSelection,
   remoteDeviceIds?: readonly string[],
+  hasUnrepresentableLocalKeys = false,
 ): ProjectOrderWriteScope {
   if (remoteDeviceIds !== undefined) {
-    return resolveEffectiveProjectOrderScope(selection, MACHINE_LOCAL, remoteDeviceIds);
+    return resolveEffectiveProjectOrderScope(
+      selection,
+      MACHINE_LOCAL,
+      remoteDeviceIds,
+      hasUnrepresentableLocalKeys,
+    );
   }
   return resolveProjectOrderWriteScope(selection, MACHINE_LOCAL);
 }

@@ -74,6 +74,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
+  isNonHostLocalProjectKey,
   projectOrderWriteLedger,
   resolveDisplayedProjectOrder,
 } from '@cindy/maker-shared/project-order-sync';
@@ -537,11 +538,15 @@ export function SidebarFilterPopover({
     selectedMachineForOrder,
     switcherRemoteDeviceIds,
   );
+  const isContextMode = contextMenuPos !== undefined;
+  const isMenuOpen = isContextMode ? contextMenuPos !== null : open !== false;
+  const hasUnrepresentableLocalProjects =
+    isMenuOpen && allKnownProjects.some((project) => isNonHostLocalProjectKey(project.projectKey));
   const projectOrderScope = projectOrderWriteScopeForSelection(
     selectedMachineForOrder,
     switcherRemoteDeviceIds,
+    hasUnrepresentableLocalProjects,
   );
-  const isContextMode = contextMenuPos !== undefined;
   const {
     status,
     projects,

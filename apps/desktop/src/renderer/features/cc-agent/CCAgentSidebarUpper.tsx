@@ -184,7 +184,10 @@ import {
   type SidebarTaskPublisher,
 } from './lib/sidebarTaskPublication';
 import { sortProjectsForSidebar, sortSessionsForSidebar } from './lib/sidebarProjectSorting';
-import { resolveDisplayedProjectOrder } from '@cindy/maker-shared/project-order-sync';
+import {
+  isNonHostLocalProjectKey,
+  resolveDisplayedProjectOrder,
+} from '@cindy/maker-shared/project-order-sync';
 import {
   controllerManualOrderForDevice,
   projectOrderWriteScopeForSelection,
@@ -1929,7 +1932,11 @@ function ExpandedView({
   const [dialogueSortBy, setDialogueSortBy] = useState<DialogueSortBy>('recency');
 
   const hostProjectSort = useMemo(() => {
-    const scope = projectOrderWriteScopeForSelection(selectedMachineId, switcherRemoteDeviceIds);
+    const scope = projectOrderWriteScopeForSelection(
+      selectedMachineId,
+      switcherRemoteDeviceIds,
+      visibleProjectUniverse.some((project) => isNonHostLocalProjectKey(project.projectKey)),
+    );
     const hostSnapshot =
       scope.kind === 'host' && scope.deviceId === null
         ? localHostProjectOrder.snapshot
@@ -1956,6 +1963,7 @@ function ExpandedView({
     remoteHostProjectOrders,
     selectedMachineId,
     switcherRemoteDeviceIds,
+    visibleProjectUniverse,
   ]);
 
   const trackRunningRecency =

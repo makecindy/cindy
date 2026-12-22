@@ -912,4 +912,126 @@ describe('Manual project order under device grouping and collapsed overflow', ()
       [localProject.projectKey, second.projectKey, first.projectKey],
     );
   });
+
+  it('keeps viewer display and writeback for SSH projects in single-computer All machines and grouped local sections', () => {
+    mockOrderState.selectedMachine = 'all';
+    mockOrderState.localSnapshot = {
+      authoritative: true,
+      available: true,
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/local-app'],
+    };
+
+    const localProject = makeProject('local:/local-app', 'LocalApp', '2026-10-05T00:00:00Z', null, 's-local');
+    const sshProject: ProjectNode = {
+      ...makeProject('remote:ssh-box:/srv/app', 'SshApp', '2026-10-01T00:00:00Z', null, 's-ssh'),
+      workingDir: '/srv/app',
+      scope: 'remote',
+      remoteHostId: 'ssh-box',
+      sessions: [
+        {
+          ...makeProject('remote:ssh-box:/srv/app', 'SshApp', '2026-10-01T00:00:00Z', null, 's-ssh').sessions[0],
+          workingDir: '/srv/app',
+          remoteHostId: 'ssh-box',
+        } as Session,
+      ],
+    };
+
+    const singleProps = props(false);
+    singleProps.projects = [localProject, sshProject];
+    singleProps.allKnownProjects = [localProject, sshProject];
+    singleProps.allProjectKeysForOrder = [sshProject.projectKey, localProject.projectKey];
+    singleProps.filter.projectOrder = 'custom';
+    singleProps.filter.manualProjectOrder = [sshProject.projectKey, localProject.projectKey];
+    singleProps.remoteDeviceIndex = new Map();
+
+    const view = render(<ProjectsSection {...singleProps} />);
+    expect(
+      screen.getByText('SshApp').compareDocumentPosition(screen.getByText('LocalApp'))
+        & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const singleSortable = mockOrderState.sortableProps.at(-1);
+    expect(singleSortable?.disabled).toBe(false);
+    act(() => {
+      singleSortable?.onReorder?.([localProject.projectKey, sshProject.projectKey]);
+    });
+    expect(mockOrderState.localApply).not.toHaveBeenCalled();
+    expect(singleProps.filter.setManualProjectOrder).toHaveBeenCalledWith(
+      [localProject.projectKey, sshProject.projectKey],
+      [sshProject.projectKey, localProject.projectKey],
+    );
+
+    mockOrderState.sortableProps = [];
+    mockOrderState.remoteOrders = new Map([
+      [
+        'remote',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/r-first', 'local:/r-second'],
+        },
+      ],
+    ]);
+    const remoteFirst = makeProject('device:remote:/r-first', 'RemoteFirst', '2026-10-01T00:00:00Z', 'remote', 's-rf');
+    const remoteSecond = makeProject('device:remote:/r-second', 'RemoteSecond', '2026-10-05T00:00:00Z', 'remote', 's-rs');
+    const groupedProps = props(true);
+    groupedProps.projects = [localProject, sshProject, remoteSecond, remoteFirst];
+    groupedProps.allKnownProjects = [localProject, sshProject, remoteSecond, remoteFirst];
+    groupedProps.allProjectKeysForOrder = [
+      sshProject.projectKey,
+      localProject.projectKey,
+      remoteSecond.projectKey,
+      remoteFirst.projectKey,
+    ];
+    groupedProps.filter.projectOrder = 'custom';
+    groupedProps.filter.manualProjectOrder = [
+      sshProject.projectKey,
+      localProject.projectKey,
+      remoteSecond.projectKey,
+      remoteFirst.projectKey,
+    ];
+    groupedProps.remoteDeviceIndex = new Map([['remote', { name: 'Remote Mac', online: true }]]);
+
+    view.rerender(<ProjectsSection {...groupedProps} />);
+    expect(
+      screen.getByText('SshApp').compareDocumentPosition(screen.getByText('LocalApp'))
+        & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.getByText('RemoteFirst').compareDocumentPosition(screen.getByText('RemoteSecond'))
+        & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const localGroupedSortable = mockOrderState.sortableProps.find((entry) =>
+      entry.items.some((item) => item.projectKey === sshProject.projectKey),
+    );
+    const remoteGroupedSortable = mockOrderState.sortableProps.find((entry) =>
+      entry.items.some((item) => item.projectKey === remoteFirst.projectKey),
+    );
+    act(() => {
+      localGroupedSortable?.onReorder?.([localProject.projectKey, sshProject.projectKey]);
+      remoteGroupedSortable?.onReorder?.([remoteSecond.projectKey, remoteFirst.projectKey]);
+    });
+    expect(mockOrderState.localApply).not.toHaveBeenCalled();
+    expect(groupedProps.filter.setManualProjectOrder).toHaveBeenCalledWith(
+      [
+        localProject.projectKey,
+        sshProject.projectKey,
+        remoteSecond.projectKey,
+        remoteFirst.projectKey,
+      ],
+      [
+        sshProject.projectKey,
+        localProject.projectKey,
+        remoteSecond.projectKey,
+        remoteFirst.projectKey,
+      ],
+    );
+    expect(mockOrderState.remoteApply).toHaveBeenCalledWith('remote', {
+      manualProjectOrder: [remoteSecond.projectKey, remoteFirst.projectKey],
+      projectOrder: 'custom',
+    });
+  });
 });
