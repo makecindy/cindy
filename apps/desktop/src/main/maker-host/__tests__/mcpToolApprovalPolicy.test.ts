@@ -729,6 +729,57 @@ describe('helper task workspace and SkillHub publication authorization', () => {
     }
   });
 
+  it('requires per-call confirmation for teammate deletion and all teammate management writes while allowing reads', () => {
+    for (const name of ['delete_teammate', 'create_teammate']) {
+      const args = { teammate_id: 'bot-grok', confirm_name: 'Grok', name: 'Grok' };
+      expect(policy(name, args)).toBe('prompt-each-time');
+      expect(policy('call_tool', { name, args })).toBe('prompt-each-time');
+    }
+    const readCases: Array<[string, Record<string, unknown>]> = [
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'project_repository' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'get' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_capabilities', kind: 'mcp' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_skills' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'read_skill', slug: 'brief' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_projects' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'list' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'read', filename: 'user_a.md' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'inspect' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'voices', route: { modelId: 'tts' } } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_groups', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_discord_channels', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_lanes', connection_id: 'c1' } }],
+    ];
+    for (const [name, args] of readCases) {
+      expect(policy(name, args)).toBe('auto-approve');
+      expect(policy('call_tool', { name, args })).toBe('auto-approve');
+    }
+    const writeCases: Array<[string, Record<string, unknown>]> = [
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'pause' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'resume' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'restart' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'set_cloud_sync', enabled: false } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'project_repository', retry: true } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'update', expected_version: 1, name: 'X' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1' }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_capability', kind: 'mcp', id: 'gh', joined: true } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_skill_enabled', slug: 's1', enabled: false } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'delete_skill', slug: 's1' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_project', project_id: 'a'.repeat(64), linked: true } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'update', filename: 'user_a.md', title: 'T', body: 'B', expected_updated_at: '1' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'delete', filename: 'user_a.md', expected_updated_at: '1' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'apply', revision: 'a'.repeat(64), sentence_playback: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'remove_connection', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'set_wechat_companion', assigned: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'set_x_companion', assigned: false } }],
+    ];
+    for (const [name, args] of writeCases) {
+      expect(policy(name, args)).toBe('prompt-each-time');
+      expect(policy('call_tool', { name, args })).toBe('prompt-each-time');
+    }
+  });
+
   it('does not infer a safe helper action from missing or malformed evidence', () => {
     for (const params of [undefined, null, [], 'invalid JSON', {}, { name: '' }, { name: 42 }]) {
       expect(policy('call_tool', params)).toBe('prompt-each-time');

@@ -167,7 +167,11 @@ function hslVar(name: string): string {
 
 const config: Config = {
   darkMode: 'class',
-  content: ['./src/renderer/**/*.{ts,tsx,html}'],
+  content: [
+    './src/renderer/**/*.{ts,tsx,html}',
+    '!./src/renderer/**/__tests__/**',
+    '!./src/renderer/**/*.{test,spec}.{ts,tsx}',
+  ],
   theme: {
     extend: {
       colors: {

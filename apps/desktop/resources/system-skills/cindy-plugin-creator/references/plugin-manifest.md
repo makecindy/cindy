@@ -1,8 +1,8 @@
 ## 2. ghost.json 身份卡
 
-新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.12.0 的
-[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.12.0/ghost.d.ts)和
-[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.12.0/ghost.schema.json)。
+新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.13.0 的
+[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.13.0/ghost.d.ts)和
+[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.13.0/ghost.schema.json)。
 将声明文件复制进自己的项目并用 `import type` 导入 `GhostManifest`，或在 `ghost.json` 中将
 `"$schema"` 设为 Schema 链接。清单内仍写 `"schemaVersion": 3`。Forge 打包和安装还会核对包内文件、
 字段间引用、字节数和宿主批准要求。
@@ -11,13 +11,13 @@
 {
   "schemaVersion": 3,
   "id": "my-ghost",            // 小写字母/数字/连字符,1–32 位,全局唯一
-  "name": "我的插件",           // 展示名
-  "description": "一句话说清这个插件是干嘛的(给人看:插件详情页)",  // 1–300 字
-  "whenToUse": "需要生成图片、插画、配图、修图、P 图、改图时找我",  // 1–300 字,给模型看:进 agent 会话的插件花名册,是"用户不点名时 AI 能不能想起你"的关键。写成场景枚举,可反复调优;花名册会折叠连续空白,异常数据会截断;缺省时花名册回落用 description
+  "name": "海报助手",
+  "description": "用一句话制作活动海报，也能修改已有海报的背景和配色。",  // 用户在列表和详情页看到的简介
+  "whenToUse": "用户想做活动海报、设计宣传图、给海报换背景或调色时",  // 给模型的发现线索，见 §2.0
   "icon": "assets/icon.png",   // 建议:插件图标(包内相对路径;扩展名限 png/jpg/jpeg/webp/gif,不收 svg——svg 可携带脚本,虽经 <img> 渲染不执行,仍不给这个面;单文件上限 180 KiB,推荐 256×256–512×512 PNG/WebP 以兼容所有桌面与手机端)。图片由用户提供或同意后生成，禁止用纯色占位图；未设置时省略此字段，客户端显示默认符号；官方插件仓惯例放 assets/icon.png
   "readme": {                  // 可选:详细介绍(给人看:详情页「介绍」区,不进模型上下文);语言到包内 .md 文件,必须提供 en,见下文「详细介绍」
-    "en": "README.md",
-    "zh-CN": "README.zh-CN.md"
+    "en": "intro/en.md",
+    "zh-CN": "intro/zh-CN.md"
   },
   "locales": {                 // 可选:插件只跟随宿主语言;不支持/缺失语言固定回退 en
     "en": "locales/en.json",
@@ -26,15 +26,11 @@
     "ko": "locales/ko.json"
   },
   "version": "1.0.0",
-  "releaseNotes": "新增图片编辑工具。", // 单一语言的原文；更新提审要求见 §7.3
+  "releaseNotes": "现在可以直接修改已有海报的背景和配色。", // 单一语言的原文；更新提审要求见 §7.3
   "minCindyVersion": "1.2.3", // 示例；v3 必填，填写规则见下文(SemVer)
   "entry": "main.js",          // 电子脑入口(kind 字段已无需填写:插件只有芯片一种形态,缺省即 chip;写了也只认 "chip")
   "launch": "on-demand",       // 可选:电子脑启动模式。on-demand(缺省)=被需要才拉起;resident=唤醒即常驻(详情页会如实标注"常驻运行",绝大多数插件不需要,仅订阅型/需秒响应的场景用)
-  "command": "画图",            // 推荐:用户 $画图 显式点名(与已装插件查重,冲突拒装)。
-  // 注意:不声明 command 时,插件页"使用"按钮将处于禁用状态——用户无法通过插件页
-  // 一键启用/唤起插件,也不能用 $command 显式点名;但 AI 的工具发现与调用不受影响
-  // (仅检查插件启用状态与 tools 声明)。除非你的插件完全靠 panel 或 subscribe 驱动,
-  // 否则请始终声明一个 command。
+  "command": "画图",            // 可选，支持用 $画图 点名。声明时须有工具，注意与已有命令重名（§9）。
   "tools": [ /* 见 §3；下方 open_view 必须在此声明 */ ],
   // 可选插件交互视图，完整示例见 §4.23；需要 minCindyVersion >= 0.1.122-beta
   "mcpApps": { "ui": {
@@ -82,6 +78,11 @@ Desktop 信任来源已经完成的版本选择，不再按 `minCindyVersion` �
 用户主动导入的本地包、以及用户添加的自定义市场也遵循同一安装策略。这个字段仍必须
 准确填写：它供发布服务选择兼容 release，也记录插件已验证的 Host 版本下限。
 
+**桌面端首次使用**。本机插件已启用且批准有效时，详情页优先用「使用」打开 `panel.position: "tab"`
+的面板。没有这种面板时，有 `command` 才显示「对话」。两者都没有时不显示这个主按钮，
+按实际入口说明用法，例如从侧栏打开工作台。未声明 `command` 就不能用 `$<command>` 点名，
+但不影响符合条件的工具或手册被 Agent 发现。
+
 `mcpApps.ui` 声明页面资源与工具可见性，完整写法见[§4.23](plugin-interactive-pages.md)。
 
 `imEntrance: true` 要求同时声明 `agent.tasks: true` 和 `agent.targets: true`。启用的插件会出现在「设置 → IM 机器人」和伙伴的「消息平台」。可选的 `imEntranceMetadata.name` 是显示给用户的平台名，去掉首尾空白后须为 1–80 字符，省略时使用插件名称。平台名与图标随插件安装信息显示。伙伴连接需要用户在「消息平台」明确确认。见[伙伴消息平台](plugin-agent-tasks.md#伙伴消息平台)。
@@ -100,15 +101,41 @@ UI 与随包 Node 工作进程均使用 `cindy.host.call`，详见[宿主工具�
 安装确认展示完整原文，用户在任务设置中选择后才生效；不进入其它任务或全局提示词。
 顺序、作用范围、引擎支持与大小限制见[静态系统提示词片段](plugin-control-points.md#静态系统提示词片段)。
 
+### 2.0 插件简介与详情
+
+用户在列表里快速判断是否需要这个插件，打开详情后想知道怎么开始。桌面端展开介绍时，
+会在简介后面接着显示正文。把名称、简介和正文连起来读一遍，每段只补充新信息。
+
+- **名称 `name`** 用好认的产品名或用途名。省去版本号、口号和功能清单。
+- **简介 `description`** 用一句话说明能帮用户完成什么。列表可能只显示一行，先写核心用途，
+  保留用户会搜索的服务名或业务词。中文建议 20–45 字。即使没有正文，单看简介也能做决定。
+- **详情 `readme`** 可选。没有新信息就省略。需要展开时，选 2–4 个有代表性的场景，
+  说明能得到什么结果，再给一句能直接试的请求或一个真实操作入口。中文通常 100–250 字，
+  能更短就更短。跳过重复的标题、图标、自我介绍、完整工具清单和宿主已有的权限列表。
+- **使用条件** 会改变安装决定的限制放在简介或正文开头。按实际情况写明账号、额外费用、
+  支持的平台、外部依赖，以及哪些数据会发给谁。涉及发布、覆盖或删除时说清影响。
+  这些信息优先于篇幅建议。字数建议不参与校验，`description` 和 `whenToUse` 填写时各限 1–300 字符。
+
+以海报助手为例。简介写「用一句话制作活动海报，也能修改已有海报的背景和配色」。
+正文不要再从「海报助手支持生成、编辑，调用 prepare_image，传入 prompt……」讲起。直接告诉用户如何开始。
+
+> 要做新海报，告诉我活动主题、时间和想要的风格。已有海报可以直接发来，指出想改的地方。
+>
+> 试着说「为周六的旧书市集做一张竖版海报，背景用浅绿色」。
+
+给模型的发现线索单独写入 `whenToUse`，例如「用户想做活动海报、设计宣传图、给海报换背景或调色时」。
+工具名、参数和调用限制写在[工具说明](plugin-tools.md)，
+跨工具编排和失败恢复写在 [Manual](plugin-manual.md)，需要独立触发的完整流程见
+[Skill](plugin-bundled-skills.md)。构建、调试和维护步骤留在开发者文档里。
+
 ### whenToUse:只写发现线索,不写使用规则
 
-在作者契约里,`whenToUse` 是专门给模型做插件发现与判断的唯一字段;
-`description` 给人看(插件详情页),不要拿它兼任模型路由说明。
+在作者契约里，`whenToUse` 是专门给模型做插件发现与判断的唯一字段。
 `whenToUse` 最多 300 字符,花名册会完整展示有效内容,折叠连续空白并对异常数据做防御性截断。花名册命中已知 `ghost_id` 时用
 `ghost_info` 精准现查单条;未命中或需要全量实时回查时用 `ghost_list`。两者都返回完整
 `CindyGhostInfo`,取得信息后再按任务交叉读取 Manual 与插件工具目录,信息足够即可调用。
-未声明 `whenToUse` 时宿主会用 `description` 兼容回落,但高质量插件
-必须单独写好 `whenToUse`,不要依赖回落。
+未声明 `whenToUse` 时宿主会用 `description` 兼容回落。需要 Agent 发现的插件应单独写好
+`whenToUse`。仅提供界面或后台订阅且没有可供 Agent 发现的工具或手册时可省略。
 
 只写用户意图、业务对象和常见说法的**场景枚举**,回答"什么情况下应该想到这个插件"。
 禁止塞入"必须/不得"式行为规则、工具调用顺序、参数协议、错误码与重试策略。
@@ -130,6 +157,12 @@ UI 与随包 Node 工作进程均使用 `cindy.host.call`，详见[宿主工具�
 
 ### 更新说明（releaseNotes）
 
+写给已安装上一版的用户。对照上一已上架版本，合并同类改动，完整说明新增用途、修复的具体问题
+和使用影响。需要重新授权、更新依赖或调整设置时，优先说明原因和用户要做的事。
+只涉及内部改动也如实概括，不虚构收益。省去提交编号、逐条开发日志和重复的插件介绍。
+例如将“修复 export 重试逻辑，调整依赖版本”写成“请先更新浏览器扩展。已修复导出失败后再次点击会生成两份文件的问题。”
+示例仅在实际改动和前置条件相符时使用。
+
 `ghost.json` 顶层的 `releaseNotes` 写一份单一语言的纯文本原文。可以用换行列出多项变化。
 市场不会按语言标签拆分这段文字，也不接受把这个字段写成语言映射对象。不要把几种语言拼在原文里。
 
@@ -139,8 +172,8 @@ UI 与随包 Node 工作进程均使用 `cindy.host.call`，详见[宿主工具�
 
 ### 详细介绍(readme)
 
-`description` 是卡片和详情页标题下的一句话(≤300 字)。需要讲清用法、放截图时,另写
-详细介绍:`readme` 是语言到包内 Markdown 文件的映射,与 `locales` 同一组语言、必须提供
+内容取舍见[插件简介与详情](#20-插件简介与详情)。`readme` 可以指向单独的介绍文件，避免直接展示
+包含开发步骤的仓库 README。它是语言到包内 Markdown 文件的映射，支持的语言与 `locales` 相同，必须提供
 `en`;缺少当前宿主语言时显示英文。多个语言可以共用同一份文件。
 
 - 显示位置:安装后的插件详情页、安装前的市场详情页(官方市场需服务端支持;自定义市场
@@ -174,16 +207,16 @@ tool name 对齐，协议键、工具名和参数名不翻译：
 
 ```json
 {
-  "name": "My Plugin",
-  "description": "What this plugin does.",
-  "whenToUse": "Use it when ...",
+  "name": "Poster Studio",
+  "description": "Create an event poster from a short prompt or change the colors and background of an existing one.",
+  "whenToUse": "When users ask for an event flyer, a promotional poster, a new backdrop or a different poster palette.",
   "tools": {
-    "do_thing": {
-      "description": "Do the task and return the result.",
+    "prepare_image": {
+      "description": "Prepare the poster prompt and return the saved image model preference.",
       "parameters": {
-        "/properties/query": {
-          "title": "Query",
-          "description": "Describe what to search for."
+        "/properties/prompt": {
+          "title": "Poster brief",
+          "description": "Pass the user's original description without rewriting it."
         }
       }
     }
@@ -380,11 +413,16 @@ node 详单中的未知字段（包括 `command` / `args` / `shell` / `env` 等�
     "source": "user",                               // 可选:凭证值来源。"user"(缺省)=用户可在调用前的主机 Setup 卡内填写,也可在你的 settingsHtml 里长期管理/替换/清除(当前仍要求同时声明 settingsHtml,见 §4.7);"login-email"=主机登录邮箱自动派生(用户不填;声明它时不允许再写 url,见 §4.7);"oauth"=主机托管 OAuth 授权,值 = 授权换来的 access token(必须同时声明 oauth 详单,见 §4.7 与下方 oauth 字段);"gh-cli"=已批准且身份已确认的实例可声明,优先复用本机 gh 登录、不可用时回落同 key 的设置页 PAT;"oidc-token"=企业插件由主机为当前企业 Membership 按需签发短时 Connection JWT;官方市场的公共插件(试点期仅官方插件)由主机签发只含插件专属 ID 的短时身份令牌,个人身份下自动提供、企业身份下需企业添加该插件(两种情形插件都不可读取令牌,必须显式限制 inject.hosts,固定 Authorization: Bearer {value},公共插件不得同时声明 login-email,接收域名不得是共享托管子域,见 §4.7)
     "hint": "在控制台生成后粘贴",                     // 可选提示(主机 Setup 卡与 settingsHtml 都会用到)
     "url": "https://example.com/settings/keys",     // 可选:控制台/申请地址(仅 https)。调用前缺凭证时,主机 Setup 卡会在输入框旁展示本地化的「获取凭证」入口；settingsHtml 也可用 <a href> 逐字引用它,点击经主机转系统浏览器打开(见 §4.8「外链」)
-    "inject": {                                     // 必填:这条凭证怎么进请求
+    "inject": {                                     // 必填:这条凭证怎么进请求(也可写成 1–4 项的数组,见下方说明)
       "header": "Authorization",                    // 注入的请求头名(Host/Cookie 等协议关键头禁用)
       "format": "Bearer {value}",                   // 恰含一个 {value} 占位,其余静态文本
       "hosts": ["api.example.com"]                  // 可选:注入范围(hosts 声明条目的子集,逐字);缺省只覆盖普通域名，完整 origin 必须显式写出，凭证只走 HTTPS/WSS
     },
+    // 同一凭证要进多个请求头时,inject 写成数组(每项同上,各按自己的 hosts 注入,同一凭证内头名不得重复,大小写不敏感):
+    // "inject": [{ "header": "Authorization", "format": "Bearer {value}", "hosts": ["mcp.example.com"] },
+    //            { "header": "X-User-Token", "format": "{value}", "hosts": ["mcp.example.com"] },
+    //            { "header": "X-Api-Token", "format": "{value}", "hosts": ["api.example.com"] }]
+    // oidc-token / gh-cli 只能写单个对象;旧版 Cindy 不认数组写法会拒装,需兼容旧版时请按新版本声明 minCindyVersion
     "exchange": {                                   // 可选:key 换令牌二段式(服务要求先拿 key 换临时令牌时声明,主机照单代办,见 §4.7;与 oauth 互斥)
       "url": "https://api.example.com/token",       // 交换端点(https;域名必须命中 hosts 白名单)
       "bodyFormat": "{\"sub\":\"{value}\"}",        // POST 请求体模板,恰含一个 {value}(原始 key 落点,主机按 contentType 转义)
@@ -410,7 +448,7 @@ node 详单中的未知字段（包括 `command` / `args` / `shell` / `env` 等�
       "brokerBounce": { "path": "/example/bounce", "callbackPath": "/example/callback" }  // 可选:双地址弹跳回调(服务商后台只收 https redirect、不收 http loopback 时用)。必须与 tokenBroker、redirectPort 同时声明;报给服务商的 redirect_uri = broker 服务基地址 + path(主机运行时拼,清单不落域名),浏览器授权后由弹跳路由 302 回 http://127.0.0.1:<redirectPort><callbackPath>
     }
   }],
-  "connections": [{                                 // 可选 0–2 条:多连接声明——"地址 + 凭证成对多条"(自建实例场景如 GitLab,详见 §4.7「多连接」)。声明了 connections 时 hosts 可缺省/为空(静态域名与动态连接至少有其一);声明 connections 必须同时声明 settingsHtml
+  "connections": [{                                 // 可选 0–2 条:多连接声明——"地址 + 凭证成对多条"(自建实例场景如 GitLab,详见 §4.7.5)。声明了 connections 时 hosts 可缺省/为空(静态域名与动态连接至少有其一);声明 connections 必须同时声明 settingsHtml
     "key": "gitlab",                                // 小写字母开头,小写/数字/下划线,1–32;禁用宿主保留键;与 secrets[].key 共用命名空间,撞名拒装
     "label": "GitLab 实例",                          // 给用户看的连接类型名(1–64 字;详情页与设置页展示)
     "source": "glab-cli",                           // 可选:"user"(缺省)/"glab-cli"(未添加同域名连接时回退复用本机 glab 登录)
@@ -427,8 +465,8 @@ OAuth 直连模式（未声明 `tokenBroker`）中，若服务商要求 RFC 8707
 `extraAuthorizeParams.resource` 则覆盖 URL 中的原值。其他授权参数不会因此转发到令牌端点。
 此行为不扩展 broker 协议；刷新请求仍省略 `resource`，需要服务商沿用原令牌绑定的资源。
 
-**setup 就绪声明**(可选,顶层字段):回答"这个插件**用之前必须配好什么**"。用户在
-插件页点「使用」或 Agent 调用你的工具时,主机按它做前置检查；没配齐就用统一设置卡
+**setup 就绪声明**（可选，顶层字段）说明使用前需要哪些配置。桌面插件详情页点「对话」时，
+缺少配置会提示前往设置。Agent 调用工具时，主机按声明做前置检查，没配齐就用统一设置卡
 引导用户完成配置：普通 user Secret 直接在卡内填写，OAuth 在卡内发起授权，KV 与连接等
 复杂配置再进入插件详情页。普通任务配齐后继续原调用；伙伴会保留独立授权卡并结束当前轮，
 授权完成后由主机通知伙伴继续原工作。没有图标时不生成占位图标，插件已有配置面板与成果

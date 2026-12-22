@@ -25,6 +25,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 const ownerId = 'wave2-owner';
 const around = 'local-db:messages:around';
+const navIndex = 'local-db:messages:nav-index';
 const thread = 'maker:bot-direct-message-thread:get';
 const branchPref = 'maker:get-new-maker-worktree-branch-pref';
 const label = 'maker:worker:project-label';
@@ -139,6 +140,68 @@ test('messages:around reads the visible window from the owner database and stops
   assert.equal(h.db.select({ content: messages.content }).from(messages).where(eq(messages.id, 'img')).get()?.content, legacy);
   assert.deepEqual(files(), before);
   await assertOwnerBoundary(h, around, ['s1', 'b'], 'PRECONDITION_FAILED');
+});
+
+test('messages:nav-index reads paginated nav index from the owner database and stops at the owner boundary', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  h.db.insert(sessions).values({ id: 's-nav', workingDir: h.profileDir, createdAt: 1, updatedAt: 1, clearedAt: 150 }).run();
+  const row = (id: string, createdAt: number, extra: Partial<typeof messages.$inferInsert> = {}) =>
+    ({ id, clientId: `c-${id}`, sessionId: 's-nav', role: 'user' as const, content: JSON.stringify(`prompt ${id}`), createdAt, ...extra });
+  h.db.insert(messages).values([
+    row('cleared', 100),
+    row('u1', 200),
+    row('a1-sealed-empty', 210, { role: 'assistant', content: JSON.stringify(''), agentMeta: JSON.stringify({ turnCompleted: true }) }),
+    row('a1-late-unsealed', 220, { role: 'assistant', content: JSON.stringify('should not leak after empty seal') }),
+    row('rewound', 250, { rewindAt: 260 }),
+    row('ask1', 300, {
+      role: 'ask_user',
+      content: JSON.stringify({
+        status: 'answered',
+        requestId: 'req-nav-1',
+        questions: [{ id: 'q1', question: 'Env?' }],
+        answers: { q1: 'Staging' },
+      }),
+    }),
+    row('a-ask1', 310, { role: 'assistant', content: JSON.stringify('Deploying staging'), agentMeta: JSON.stringify({ turnCompleted: true }) }),
+    row('u2', 400),
+    row('a2', 410, { role: 'assistant', content: JSON.stringify('Reply two'), agentMeta: JSON.stringify({ turnCompleted: true }) }),
+  ]).run();
+
+  const page1 = ok(await h.invoke(navIndex, 's-nav', { limit: 2 })) as {
+    entries: Array<{ id: string; preview: string; answerExcerpt?: string }>;
+    hasMore: boolean;
+    nextCursor: { createdAt: number; rowid: number } | null;
+    clearedAtMs: number | null;
+  };
+  assert.equal(page1.clearedAtMs, 150);
+  assert.equal(page1.hasMore, true);
+  assert.ok(page1.nextCursor !== null);
+  assert.deepEqual(
+    page1.entries.map(e => [e.id, e.preview, e.answerExcerpt]),
+    [
+      ['c-ask1', 'Staging', 'Deploying staging'],
+      ['c-u2', 'prompt u2', 'Reply two'],
+    ],
+  );
+
+  const page2 = ok(await h.invoke(navIndex, 's-nav', {
+    limit: 2,
+    before: page1.nextCursor,
+    clearedAtMs: page1.clearedAtMs,
+  })) as typeof page1;
+  assert.equal(page2.hasMore, false);
+  assert.equal(page2.nextCursor, null);
+  assert.deepEqual(
+    page2.entries.map(e => [e.id, e.preview, e.answerExcerpt]),
+    [['c-u1', 'prompt u1', undefined]],
+  );
+
+  const emptyMissing = ok(await h.invoke(navIndex, 'missing-session')) as typeof page1;
+  assert.deepEqual(emptyMissing, { entries: [], hasMore: false, nextCursor: null, clearedAtMs: null });
+  assert.deepEqual(code(await h.invoke(navIndex, ' ')), [400, 'INVALID_PARAMS']);
+  assert.deepEqual(code(await h.invoke(navIndex, 's-nav', { limit: 0 })), [400, 'INVALID_PARAMS']);
+  assert.deepEqual(code(await h.invoke(navIndex, 's-nav', { limit: 501 })), [400, 'INVALID_PARAMS']);
+  await assertOwnerBoundary(h, navIndex, ['s-nav', { limit: 2 }], 'PRECONDITION_FAILED');
 });
 
 test('a buddy thread is served only to one of its two buddies and only from the owner database', { timeout: 60_000 }, async t => {

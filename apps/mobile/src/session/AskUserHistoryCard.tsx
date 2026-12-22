@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { isSharedHomeSession } from './sharedHomeGroup';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react-native';
@@ -100,6 +102,8 @@ export function toMobileAskQuestionContextMessages(
 }
 
 interface AskUserHistoryCardProps {
+  sessionId?: string;
+  deviceId?: string;
   requestId?: string;
   classification: AskUserCardClassification;
   followUpEntry?: AskUserFollowUpEntry | null;
@@ -109,6 +113,8 @@ interface AskUserHistoryCardProps {
 }
 
 export function AskUserHistoryCard({
+  sessionId,
+  deviceId,
   requestId,
   classification,
   followUpEntry,
@@ -116,6 +122,7 @@ export function AskUserHistoryCard({
   onJumpToMessage,
   onFollowUp,
 }: AskUserHistoryCardProps) {
+  const { sessions } = useContext(OwnedSharedTasksContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -129,6 +136,7 @@ export function AskUserHistoryCard({
 
   const allowFollowUp = Boolean(onFollowUp) && classification.canFollowUp;
 
+  const shared = sessionId && isSharedHomeSession({ id: sessionId, deviceLinkDeviceId: deviceId }, sessions);
   const collaboratorLabel =
     classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
       ? classification.answeredBy.displayName
@@ -136,7 +144,7 @@ export function AskUserHistoryCard({
             name: classification.answeredBy.displayName,
           })
         : t('interaction.panel.answeredByCollaborator')
-      : classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
         ? t('interaction.panel.answeredByOwner')
         : null;
 

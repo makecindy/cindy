@@ -63,7 +63,8 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
   if (item.origin?.kind === 'session') {
     if (item.origin.pluginReply || item.origin.groupThread || item.origin.groupRequest ||
         !item.origin.senderSessionId) return null;
-    return `session:${JSON.stringify([item.origin.senderSessionId, item.origin.senderBotId ?? ''])}`;
+    const receipt = item.origin.dispatchReceipt ? [`receipt:${item.origin.dispatchReceipt.status ?? ''}`] : [];
+    return `session:${JSON.stringify([item.origin.senderSessionId, item.origin.senderBotId ?? '', ...receipt])}`;
   }
   return null;
 }

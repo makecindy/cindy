@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 
 import type { FetchLike } from "./apiClient.js";
 import { WechatIlinkError } from "./errors.js";
@@ -7,7 +7,7 @@ import {
   decryptAes128Ecb,
   encryptAes128Ecb,
 } from "./mediaCrypto.js";
-import type { WechatMediaRef } from "./types.js";
+import type { WechatMediaRef, WechatUploadSource } from "./types.js";
 
 export const WECHAT_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
 const WECHAT_MEDIA_CIPHERTEXT_MAX_BYTES = WECHAT_MEDIA_MAX_BYTES + 16;
@@ -192,10 +192,10 @@ export interface PreparedWechatUpload {
 }
 
 export function prepareWechatUpload(bytes: Uint8Array): PreparedWechatUpload {
-  if (bytes.byteLength === 0 || bytes.byteLength > WECHAT_MEDIA_MAX_BYTES) {
+  if (bytes.byteLength === 0) {
     throw new WechatIlinkError(
       "PROTOCOL_ERROR",
-      "WeChat outbound media must be between 1 byte and 5 MB.",
+      "WeChat outbound media must be non-empty.",
       false,
     );
   }
@@ -209,6 +209,64 @@ export function prepareWechatUpload(bytes: Uint8Array): PreparedWechatUpload {
   };
 }
 
+export async function prepareWechatStream(
+  source: WechatUploadSource,
+  signal: AbortSignal,
+) {
+  const hash = createHash("md5");
+  let size = 0;
+  for await (const chunk of source.chunks()) {
+    signal.throwIfAborted();
+    hash.update(chunk);
+    size += chunk.byteLength;
+  }
+  if (!size || size !== source.byteLength) {
+    throw new WechatIlinkError("PROTOCOL_ERROR", "Invalid upload size.", false);
+  }
+  const md5Hex = hash.digest("hex");
+  const aesKey = randomBytes(16);
+  const cipher = createCipheriv("aes-128-ecb", aesKey, null);
+  const verify = createHash("md5");
+  const iterator = source.chunks()[Symbol.asyncIterator]();
+  let sent = 0;
+  let complete = false;
+  const ciphertext = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      signal.throwIfAborted();
+      const next = await iterator.next();
+      if (next.done) {
+        if (sent !== size || verify.digest("hex") !== md5Hex) {
+          throw new WechatIlinkError("PROTOCOL_ERROR", "Upload changed.", false);
+        }
+        controller.enqueue(cipher.final());
+        controller.close();
+        complete = true;
+        return;
+      }
+      sent += next.value.byteLength;
+      if (sent > size) {
+        throw new WechatIlinkError("PROTOCOL_ERROR", "Upload changed.", false);
+      }
+      verify.update(next.value);
+      controller.enqueue(cipher.update(next.value));
+    },
+    async cancel() {
+      await iterator.return?.();
+    },
+  }, { highWaterMark: 0 });
+  return {
+    aesKeyHex: aesKey.toString("hex"),
+    fileKey: randomBytes(16).toString("hex"),
+    md5Hex,
+    ciphertext,
+    assertComplete() {
+      if (!complete) {
+        throw new WechatIlinkError("BAD_RESPONSE", "Incomplete upload.", false);
+      }
+    },
+  };
+}
+
 export function expectedWechatCiphertextSize(bytes: number): number {
   return aes128EcbPaddedSize(bytes);
 }
@@ -218,7 +276,8 @@ export async function uploadWechatCiphertext(
     uploadFullUrl?: string;
     uploadParam?: string;
     fileKey: string;
-    ciphertext: Uint8Array;
+    ciphertext: Uint8Array | ReadableStream<Uint8Array>;
+    encryptedSize: number;
   },
   fetchImpl: FetchLike,
   signal: AbortSignal,
@@ -238,16 +297,23 @@ export async function uploadWechatCiphertext(
       true,
     );
   }
+  const streaming = !(args.ciphertext instanceof Uint8Array);
   const response = await fetchImpl(url, {
     method: "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: Buffer.from(args.ciphertext),
+    headers: {
+      "Content-Type": "application/octet-stream",
+      ...(streaming ? { "Content-Length": String(args.encryptedSize) } : {}),
+    },
+    body: args.ciphertext instanceof Uint8Array
+      ? Buffer.from(args.ciphertext)
+      : args.ciphertext,
+    ...(streaming ? { duplex: "half" } : {}),
     redirect: "manual",
     signal,
   });
   if (!response.ok || response.status !== 200) {
     throw new WechatIlinkError(
-      "HTTP_ERROR",
+      response.status === 413 ? "WECHAT_FILE_TOO_LARGE" : "HTTP_ERROR",
       `iLink media upload failed with HTTP ${response.status}.`,
       response.status >= 500,
     );

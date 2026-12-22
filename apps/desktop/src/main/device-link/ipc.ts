@@ -1,3 +1,5 @@
+import { REMOTE_DESKTOP_CHANNEL, parseRemoteDesktopRequest } from '@cindy/device-link';
+import type { ViewerRelay } from '../remote-desktop-viewer/hostRelayCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { cachedProjectAliases, type CachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
 import { promises as pluginFileFs } from 'node:fs';
@@ -5,6 +7,8 @@ import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
 import { openRemotePluginSettings, closeRemotePluginSettings, answerRemotePluginSettingsDirectory, answerRemotePluginSettingsModelPicker } from '../cindy-brain/remotePluginSettingsController.js';
 import { REMOTE_PLUGIN_SETTINGS_OPEN, REMOTE_PLUGIN_SETTINGS_CLOSE, REMOTE_PLUGIN_SETTINGS_DIRECTORY_ANSWER, REMOTE_PLUGIN_SETTINGS_MODEL_ANSWER } from '../../shared/remotePluginSettings.js';
+import { closeRemotePluginPreview, openRemotePluginPreview } from '../cindy-brain/remotePluginPreview.js';
+import { REMOTE_PLUGIN_PREVIEW_CLOSE, REMOTE_PLUGIN_PREVIEW_OPEN } from '../../shared/remotePluginPreview.js';
 import {
   decodeModelSpeedPayload,
   confirmRemoteSessionDeletion,
@@ -2402,7 +2406,7 @@ export async function retryUnsubscribeAfterWindowGone(
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
 }
 
-export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
+export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), viewerRelay?: ViewerRelay): void {
   registerSshAccessIpc();
   registerRemoteControlConsentIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
@@ -2557,6 +2561,25 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     } catch {
       throwIpcError('PRECONDITION_FAILED', 'Remote plugin settings unavailable');
     }
+  });
+  ipcMain.handle(REMOTE_PLUGIN_PREVIEW_OPEN, async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    requireDeviceLinkCapability();
+    const oauth = localOauthDeps(event);
+    try {
+      return await openRemotePluginPreview({
+        owner: oauth.owner,
+        assertTarget: oauth.assertTarget,
+        invoke: deps.invoke,
+        expiredPage: () => ({ title: t('chat.ghostPreview.remoteExpiredTitle'), body: t('chat.ghostPreview.remoteExpiredBody') }),
+      }, raw);
+    } catch {
+      throwIpcError('PRECONDITION_FAILED', 'Remote plugin preview unavailable');
+    }
+  });
+  ipcMain.handle(REMOTE_PLUGIN_PREVIEW_CLOSE, (event, url: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return closeRemotePluginPreview(requireString(url, 'url'));
   });
   ipcMain.handle(REMOTE_PLUGIN_SETTINGS_CLOSE, (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -2741,6 +2764,18 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   ipcMain.handle(DEVICE_LINK_INVOKE.INVOKE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; channel?: unknown; args?: unknown; scheduling?: unknown };
+    if (viewerRelay && p.channel === REMOTE_DESKTOP_CHANNEL) {
+      assertTrustedAppRendererEvent(e);
+      if (!Array.isArray(p.args) || p.args.length !== 1) throwIpcError('INVALID_PARAMS', 'Invalid viewer probe');
+      const probe = parseRemoteDesktopRequest(p.args[0]);
+      if (probe.op !== 'capabilities' && probe.op !== 'screens') throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      const scoped = invokeDepsForWindow(e.sender);
+      return handleInvoke({ ...scoped, invoke: (peer, _channel, _args, options) =>
+        viewerRelay(e.sender, peer, probe, () => {
+          requireDeviceLinkCapability();
+          options?.preSend?.();
+        }) }, p.deviceId, p.channel, [probe], p.scheduling);
+    }
     if (isRemoteSkillApproval(p.channel, p.args)) throwIpcError('PERMISSION_DENIED', 'Skill approval requires the native confirmation');
     if (typeof p.deviceId === 'string' && parseProviderShareAgentDeviceId(p.deviceId)) {
       assertTrustedAppRendererEvent(e);

@@ -59,7 +59,7 @@ import {
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
 import { buildEmptyManagedOllamaProvider, toPlainRuntimeModel, toQwenRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
-import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES, applyExistingModelLocalPatch, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
 
 it('projects manual levels, automatic levels and a binary Pi toggle from the active catalog', () => {
@@ -871,6 +871,79 @@ describe('resolvePiCindyGatewayModelApi', () => {
 });
 
 describe('buildPiNativeProvidersFromConfigs', () => {
+  it('adds session affinity compat only for confirmed Magpie Chat and Messages routes', () => {
+    const magpieSource = { kind: 'magpie' as const, providerId: 'magpie-fixture', label: 'Magpie' };
+    const configs: Cfg[] = [
+      {
+        id: 'magpie-chat', name: 'Magpie Chat', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'magpie-chat-model', name: 'Magpie Chat Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-messages', name: 'Magpie Messages', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'anthropic-messages',
+          models: [{ id: 'magpie-messages-model', name: 'Magpie Messages Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-responses', name: 'Magpie Responses', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-responses',
+          models: [{ id: 'magpie-responses-model', name: 'Magpie Responses Model' }],
+        }) },
+      },
+      {
+        id: 'plain-relay', name: 'Plain Relay', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'plain-relay-model', name: 'Plain Relay Model' }],
+        }) },
+      },
+    ];
+    const buildCatalogProvider = (config: Cfg) => buildUserProvider({
+      id: config.id,
+      name: config.name,
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: config.runtimes.pi!.baseUrl,
+        wireProtocol: config.runtimes.pi!.wireProtocol,
+        models: config.runtimes.pi!.models.map(model => ({
+          id: model.id,
+          name: model.name ?? model.id,
+          ...(config.id.startsWith('magpie-') ? { discoveredSource: magpieSource } : {}),
+        })),
+      } },
+    });
+    const catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, ...configs.map(buildCatalogProvider)],
+    };
+    const { providers } = buildPiNativeProvidersFromConfigs(
+      configs,
+      () => 'fixture-key',
+      undefined,
+      new Map([['fixture', new Map([
+        ['magpie-chat-model', piBundledModel('magpie-chat-model', 'openai-completions', {
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          compat: { supportsDeveloperRole: false, thinkingFormat: 'openai' },
+        })],
+      ])]]),
+      catalog,
+    );
+
+    expect(providers[0].models[0].compat).toEqual({
+      supportsDeveloperRole: false,
+      thinkingFormat: 'openai',
+      sendSessionAffinityHeaders: true,
+    });
+    expect(providers[1].models[0].compat).toEqual({ sendSessionAffinityHeaders: true });
+    expect(providers[2].models[0].compat).toBeUndefined();
+    expect(providers[3].models[0].compat).toEqual({ supportsDeveloperRole: false });
+  });
+
   it('gives a Messages model its own root when an OpenAI /v1 provider also serves Chat models', () => {
     const { providers } = buildPiNativeProvidersFromConfigs([{
       id: 'mixed-gateway', name: 'Mixed Gateway', auth: { method: 'none' },
@@ -1040,6 +1113,28 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       pi: piRuntime({ baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'gemini-3.6-flash', name: 'Gemini', piApi: 'google-generative-ai' }] }),
     } }], () => 'fixture-key');
     expect(providers[0].models[0].baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
+  });
+
+  it.each([
+    { wireProtocol: 'openai-chat', api: 'openai-completions' },
+    { wireProtocol: 'openai-responses', api: 'openai-responses' },
+  ] as const)('projects Pi long cache retention compatibility onto $api models', ({ wireProtocol, api }) => {
+    const config = { id: 'long-cache-fixture', name: 'Long cache fixture', runtimes: { pi: {
+      baseUrl: 'https://cache.example/v1', wireProtocol,
+      models: [{ id: 'cache-model', name: 'Cache model' }],
+    } } };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const { overrides, invalid } = sanitizeModelCatalogOverrides({ patches: {
+      [`${config.id}:cache-model`]: { perAgent: { pi: { supportsLongCacheRetention: false } } },
+    } });
+    expect(invalid).toEqual([]);
+    provider.models.pi = provider.models.pi!.map(model =>
+      applyExistingModelLocalPatch(provider.id, 'pi', model, overrides));
+    const nativeProvider = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] }).providers[0];
+    const native = nativeProvider.models[0];
+    expect(native.api ?? nativeProvider.api).toBe(api);
+    expect(native.compat?.supportsLongCacheRetention).toBe(false);
   });
 
   it.each([
@@ -4125,4 +4220,129 @@ it.each([
     expect(model?.baseUrl).toBe('https://api.anthropic.com');
     expect(model?.compat).toMatchObject({ supportsMidConvoEffort: true });
   } else expect(model?.compat).not.toHaveProperty('supportsMidConvoEffort');
+});
+
+describe('discovered Seedance video model maxTokens fallback', () => {
+  it('sets maxTokens to 12288 for discovered Volcengine Seedance models without explicit metadata and leaves non-Seedance models unchanged', () => {
+    const discovered = parseModelsListResponse({
+      data: [
+        { id: 'doubao-seedance-2-5-flash-261115' },
+        { id: 'doubao-seedance-2-5-260628' },
+        { id: 'doubao-1-5-pro-32k' },
+      ],
+    })!;
+    const config = {
+      id: 'volcengine-ark-byok',
+      name: 'Volcengine Ark',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: mergeDiscoveredRuntimeModels([], discovered),
+        },
+      },
+    };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] },
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-260628')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-1-5-pro-32k')?.maxTokens).toBeUndefined();
+  });
+
+  it('prefers explicit catalog or bundled maxTokens over the Seedance fallback and matches wireModelId aliases', () => {
+    const config = {
+      id: 'volcengine-ark-explicit',
+      name: 'Volcengine Ark Explicit',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: [
+            { id: 'doubao-seedance-2-5-flash-261115' },
+            { id: 'doubao-seedance-2-5-bundled' },
+            {
+              id: 'custom-ark-endpoint',
+              selectedInterface: {
+                profileId: 'volcengine-ark',
+                providerId: 'volcengine-ark-explicit',
+                revision: '1',
+                api: 'openai-completions' as const,
+                wireModelId: 'doubao-seedance-2-5-flash-261115',
+                route: {
+                  wireProtocol: 'openai-chat' as const,
+                  baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+                },
+                defaults: {},
+                compatibility: [],
+                preferred: true,
+              },
+            },
+          ],
+        },
+      },
+    };
+    const explicitCatalog: Catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [
+        {
+          id: 'volcengine-ark-explicit',
+          name: 'Volcengine Ark Explicit',
+          source: 'user',
+          agents: ['pi'],
+          auth: { method: 'apiKey' },
+          routing: {},
+          models: {
+            pi: [
+              {
+                id: 'doubao-seedance-2-5-flash-261115',
+                name: 'Seedance Explicit',
+                contextWindow: 32_768,
+                maxOutput: 8_192,
+                efforts: [],
+                defaultEffort: null,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const bundledMap = new Map<string, Map<string, PiBundledModelInfo>>([
+      [
+        'volcengine-ark-explicit',
+        new Map<string, PiBundledModelInfo>([
+          [
+            'doubao-seedance-2-5-bundled',
+            {
+              id: 'doubao-seedance-2-5-bundled',
+              api: 'openai-completions',
+              baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+              name: 'Seedance Bundled',
+              reasoning: false,
+              input: ['text', 'image'],
+              contextWindow: 32_768,
+              maxTokens: 16_384,
+            },
+          ],
+        ]),
+      ],
+    ]);
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      bundledMap,
+      explicitCatalog,
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(8_192);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-bundled')?.maxTokens).toBe(16_384);
+    expect(models.find((m) => m.id === 'custom-ark-endpoint')?.maxTokens).toBe(12_288);
+  });
 });

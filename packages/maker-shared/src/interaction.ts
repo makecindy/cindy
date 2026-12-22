@@ -90,7 +90,7 @@ export function matchSpokenAskOptionIndices(value: string, labels: readonly stri
 }
 
 export interface AskQuestionResponder {
-  kind: 'owner' | 'shared_member';
+  kind: 'owner' | 'shared_member' | 'im_guest';
   memberId?: string;
   displayName?: string;
 }
@@ -1298,12 +1298,17 @@ export const PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE = {
   destination: 'localSettings',
 } as const;
 
+export const PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE = {
+  type: 'pluginInstallAlwaysAllowForge',
+  destination: 'localSettings',
+} as const;
+
 export interface SharedProviderCredentialTrustInfo {
   ownerName: string;
   providerLabel?: string;
 }
 
-function isExactProviderShareCredentialUpdate(
+function isExactScopedConsentUpdate(
   value: unknown,
   expected: { type: string; destination: string },
 ): boolean {
@@ -1316,23 +1321,34 @@ function isExactProviderShareCredentialUpdate(
 export function isProviderShareCredentialSessionApproval(updates: unknown): boolean {
   return Array.isArray(updates)
     && updates.length === 1
-    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
+    && isExactScopedConsentUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
 }
 
 export function isProviderShareCredentialTrustShare(updates: unknown): boolean {
   return Array.isArray(updates)
     && updates.length === 1
-    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
+    && isExactScopedConsentUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
 }
 
 export function hasProviderShareCredentialSessionApproval(suggestions: unknown): boolean {
   return Array.isArray(suggestions)
-    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
 }
 
 export function hasProviderShareCredentialTrustShare(suggestions: unknown): boolean {
   return Array.isArray(suggestions)
-    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+}
+
+export function isPluginInstallAlwaysAllowForge(updates: unknown): boolean {
+  return Array.isArray(updates)
+    && updates.length === 1
+    && isExactScopedConsentUpdate(updates[0], PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE);
+}
+
+export function hasPluginInstallAlwaysAllowForge(suggestions: unknown): boolean {
+  return Array.isArray(suggestions)
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE));
 }
 
 export function sharedProviderCredentialTrustInfo(
@@ -1381,7 +1397,7 @@ function isHighRiskShellCommand(command: string): boolean {
 export function normalizeAskQuestionResponder(value: unknown): AskQuestionResponder | undefined {
   if (!isRecord(value)) return undefined;
   const kind = value.kind;
-  if (kind !== 'owner' && kind !== 'shared_member') return undefined;
+  if (kind !== 'owner' && kind !== 'shared_member' && kind !== 'im_guest') return undefined;
   const memberId = readString(value.memberId) ?? undefined;
   const displayName = readString(value.displayName) ?? undefined;
   return {
@@ -1470,6 +1486,12 @@ export function answerKey(question: AskQuestion): string {
   return question.id || question.question;
 }
 
+export function encodeSingleSelectAnswer(selectedLabel: string, customInput: string): string {
+  return selectedLabel && customInput
+    ? JSON.stringify([selectedLabel, customInput])
+    : selectedLabel || customInput;
+}
+
 export function encodeMultiSelectAnswer(
   options: readonly { label: string }[],
   selectedLabels: ReadonlySet<string>,
@@ -1483,7 +1505,11 @@ export function encodeMultiSelectAnswer(
   return JSON.stringify(parts);
 }
 
-export function selectionFromAnswer(question: AskQuestion, answer: string | undefined): {
+export function selectionFromAnswer(
+  question: AskQuestion,
+  answer: string | undefined,
+  { allowSingleSelectSupplement = false }: { allowSingleSelectSupplement?: boolean } = {},
+): {
   selectedLabels: Set<string>;
   customInput: string;
   showCustomInput: boolean;
@@ -1507,6 +1533,11 @@ export function selectionFromAnswer(question: AskQuestion, answer: string | unde
       }
     } catch {
       return { selectedLabels: new Set(), customInput: '', showCustomInput: false };
+    }
+  } else if (allowSingleSelectSupplement) {
+    const [label, supplement] = parseAskAnswerArray(answer, askQuestionOptions(question)) ?? [];
+    if (label !== undefined && supplement !== undefined) {
+      return { selectedLabels: new Set([label]), customInput: supplement, showCustomInput: true };
     }
   }
   if (!optionLabels.has(answer)) {
@@ -1545,24 +1576,28 @@ export function isAskUserDecisionCancelled(decision: Record<string, unknown>): b
   return !hasAnswerKeys && !normalizeAskSkippedKeys(decision.skippedKeys)?.length && !hasAttachments;
 }
 
-export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
+function parseAskAnswerArray(answer: string, options?: readonly AskQuestionOption[]): string[] | undefined {
   const trimmed = answer.trim();
-  if (!trimmed) return [];
-  if (!trimmed.startsWith('[')) return [answer];
-  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
-  if (options?.length === 0) return [answer];
+  if (!trimmed.startsWith('[') || options?.length === 0) return undefined;
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
       if (options) {
         const offered = (value: unknown) => options.some(({ label }) => label === value);
-        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return [answer];
+        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return undefined;
       }
-      return parsed.map(String).filter((s) => s.trim() !== '');
+      return parsed.map(String);
     }
   } catch {
   }
-  return [answer];
+  return undefined;
+}
+
+export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
+  if (!answer.trim()) return [];
+  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
+  const parsed = parseAskAnswerArray(answer, options);
+  return parsed ? parsed.filter((s) => s.trim() !== '') : [answer];
 }
 
 export function classifyAskUserCard(input: {
@@ -1683,7 +1718,7 @@ export function normalizeAndStampAskUserDecision<
   decision: T,
   context?: {
     sharedTaskAuthor?: { memberId?: string; displayName?: string };
-    isSharedTaskActive?: boolean;
+    isVerifiedOwner?: boolean;
   },
 ): T & { dismissed?: boolean; answeredBy?: AskQuestionResponder } {
   if (decision.kind !== 'ask_user_question') return decision;
@@ -1706,7 +1741,7 @@ export function normalizeAndStampAskUserDecision<
         ...(memberId ? { memberId } : {}),
         ...(displayName ? { displayName } : {}),
       };
-    } else if (context?.isSharedTaskActive) {
+    } else if (context?.isVerifiedOwner) {
       answeredBy = { kind: 'owner' };
     }
   }

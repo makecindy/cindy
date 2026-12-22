@@ -40,6 +40,19 @@ afterEach(() => {
 });
 
 describe('ErrorBanner — Cindy AI 余额不足导流', () => {
+  it('shows that the request exceeds the available budget without offering an immediate retry', () => {
+    render(createElement(ErrorBanner, {
+      error: 'This request exceeds the available budget.',
+      errorReason: 'request_budget_exceeded',
+      agentKind: 'codex',
+      providerId: 'custom-litellm',
+      onRetry: vi.fn(),
+      retryText: 'original input',
+    }));
+    expect(screen.getByText('chat.errorBanner.requestBudgetExceeded')).toBeTruthy();
+    expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+  });
+
   it.each(['cc', 'codex', 'pi'] as const)('explains the reported LiteLLM balance error for %s without a Cindy billing action', agentKind => {
     const error = '402: {"message":"litellm.BadRequestError: OpenAIException - Insufficient Balance", "type":"insufficient_balance_error","code":"402"}';
     const onRetry = vi.fn();

@@ -547,6 +547,18 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     } catch {
     }
     let cls = classifyProviderError({ status: res.status, bodyText });
+    if (res.status === 429 && probeUpstreamOrigin(res.url || url) === 'https://open.bigmodel.cn') {
+      let body: unknown;
+      try {
+        body = JSON.parse(bodyText);
+      } catch {
+        body = undefined;
+      }
+      if (isPlainObject(body) && isPlainObject(body.error)
+        && (body.error.code === '1113' || body.error.code === 1113)) {
+        cls = { code: 'QUOTA_EXCEEDED', retryable: false, detail: 'Zhipu 1113' };
+      }
+    }
     if (spec.requireResponsesGeneration && res.status === 403 && !cls.billingCode) {
       try {
         const body: unknown = JSON.parse(bodyText);
@@ -558,8 +570,10 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       } catch { }
     }
     const retryAt = cls.code === 'RATE_LIMITED' ? providerRetryAfterAt(res.headers.get('retry-after'), Date.now()) : undefined;
+    const billingCode = cls.billingCode === 'budget_exceeded' ? 'insufficient_quota'
+      : cls.billingCode === 'insufficient_balance_error' ? 'credit_balance_exhausted' : cls.billingCode;
     return { ok: false, code: cls.code, status: res.status, latencyMs, detail: cls.detail,
-      ...(cls.billingCode ? { billingCode: cls.billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
+      ...(billingCode ? { billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
   }
 
   async function resolveSavedProbeSpec(providerId: string, agent: AgentKind, probeModelId?: string): Promise<ProviderProbeSpec> {

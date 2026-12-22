@@ -1,6 +1,10 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
+import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
@@ -118,6 +122,7 @@ interface DeviceShard {
   deviceId: string;
   deviceName: string;
   sessions: RemoteSession[];
+  activeListSubscription?: number;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -232,6 +237,7 @@ const SESSION_LIST_MEMBERSHIP_PATCH_KEYS: ReadonlySet<string> = new Set([
   'snoozedAt',
   'source',
   'orcaRole',
+  'orcaRemoteLead',
   'sideChatPromoted',
   'tags',
   'workingDir',
@@ -311,6 +317,7 @@ const pendingInteractionReads = new Map<string, PendingInteractionReads>();
 const protectedQuestions = new Map<string, PendingInteraction[]>();
 const visibleInteractionCache = new Map<string, { raw: PendingInteraction[]; protected?: PendingInteraction[]; result: PendingInteraction[] }>();
 const pendingInteractionsAuthoritative = new Set<string>();
+const knownEmptyPendingInteractions = new Set<string>();
 const inFlightInteractionResolves = new Set<string>();
 const confirmedInteractionDismissals = new Set<string>();
 
@@ -1220,12 +1227,15 @@ function recordInteractionChange(sessionId: string, key: string): void {
 
 function setPendingInteractionState(sessionId: string, next: PendingInteraction[]): void {
   pendingInteractions.set(sessionId, next);
+  if (next.length === 0) knownEmptyPendingInteractions.add(sessionId);
+  else knownEmptyPendingInteractions.delete(sessionId);
   bumpHomeStatusVersion();
 }
 
 function deletePendingInteractionState(sessionId: string): boolean {
   pendingInteractionReads.delete(sessionId);
-  const changed = pendingInteractions.delete(sessionId);
+  const clearedKnownEmpty = knownEmptyPendingInteractions.delete(sessionId);
+  const changed = pendingInteractions.delete(sessionId) || clearedKnownEmpty;
   if (changed) bumpHomeStatusVersion();
   return changed;
 }
@@ -1773,7 +1783,9 @@ function reclaimScheduleRuntimeMaps(sessionId: string): boolean {
   return changed;
 }
 
-function enforceRegularMessageBudget(): boolean {
+function enforceRegularMessageBudget(pressure?: { messageCacheMiBTotal: number; evictedCount: number }): boolean {
+  const countLimit = pressure ? 0 : REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET;
+  const byteLimit = pressure ? 0 : REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET;
   let totalCount = 0;
   let totalBytes = 0;
   const candidates: Array<{
@@ -1789,7 +1801,7 @@ function enforceRegularMessageBudget(): boolean {
     const stats = messageListBudgetStats(list);
     totalCount += stats.count;
     totalBytes += stats.bytes;
-    if (!sessionStoreProtected(sessionId, true, false)) {
+    if (!isFocusedRecoverySession(sessionId) && !sessionStoreProtected(sessionId, true, !!pressure)) {
       candidates.push({
         sessionId,
         tier: hasComposerDraft(sessionId) ? 1 : 0,
@@ -1801,21 +1813,17 @@ function enforceRegularMessageBudget(): boolean {
       });
     }
   }
-  if (
-    totalCount <= REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET
-    && totalBytes <= REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET
-  ) return false;
+  if (pressure) pressure.messageCacheMiBTotal = Math.round(totalBytes / (1024 * 1024));
+  if (totalCount <= countLimit && totalBytes <= byteLimit) return false;
   candidates.sort((left, right) => (left.tier - right.tier) || (left.accessOrder - right.accessOrder));
   let changed = false;
   for (const candidate of candidates) {
-    if (
-      totalCount <= REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET
-      && totalBytes <= REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET
-    ) break;
+    if (totalCount <= countLimit && totalBytes <= byteLimit) break;
     if (candidate.hasProtectedRows) continue;
     if (!messages.delete(candidate.sessionId)) continue;
     listMessageKeys.delete(candidate.sessionId);
-    clearRemoteHistoryViews(undefined, candidate.sessionId);
+    if (pressure) pressure.evictedCount += 1;
+    else clearRemoteHistoryViews(undefined, candidate.sessionId);
     pendingMessagePreviewSessionIds.add(candidate.sessionId);
     forgetWindowCoverage(candidate.sessionId);
     sessionLiveStreamAcked.delete(candidate.sessionId);
@@ -2035,6 +2043,7 @@ export interface RemoteDeviceDirectoryEntry {
 export interface RemoteDeviceDirectorySnapshot {
   devices: readonly RemoteDeviceDirectoryEntry[];
   authoritative: boolean;
+  complete: boolean;
 }
 
 const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
@@ -2287,6 +2296,14 @@ function invalidateInputProjectionForOffline(sessionId: string): boolean {
 
 function commitInputProjection(sessionId: string, next: InputProjection, source?: QueueProjectionSource): boolean {
   const previous = inputProjections.get(sessionId);
+  const known = previous?.clearBoundary;
+  const incoming = next.clearBoundary;
+  if (next.sessionId !== sessionId || !incoming) {
+    if (known) next.clearBoundary = known;
+    else delete next.clearBoundary;
+  } else if (known?.deviceId === incoming.deviceId && known.value !== null) {
+    incoming.value = Math.max(known.value, incoming.value ?? 0);
+  }
   if (next.sessionId === sessionId && next.pendingQueue.length) {
     const ids = next.pendingQueue.map(item => item.clientId);
     if (source) {
@@ -4081,7 +4098,11 @@ export const remoteSessionStore = {
     return deviceDirectory;
   },
 
-  setDeviceDirectory(devices: readonly RemoteDeviceDirectoryEntry[], authoritative: boolean): void {
+  setDeviceDirectory(
+    devices: readonly RemoteDeviceDirectoryEntry[],
+    authoritative: boolean,
+    { complete = authoritative }: { complete?: boolean } = {},
+  ): void {
     const normalized = devices.map((device) => ({
       deviceId: device.deviceId,
       name: device.name,
@@ -4091,11 +4112,13 @@ export const remoteSessionStore = {
     if (
       deviceDirectory
       && deviceDirectory.authoritative === authoritative
+      && deviceDirectory.complete === complete
       && deviceDirectoryEntriesEqual(deviceDirectory.devices, normalized)
     ) return;
     const identityChanged = deviceDirectory?.authoritative !== authoritative
       || !deviceListsEqual(deviceDirectory.devices, normalized);
-    deviceDirectory = { devices: normalized, authoritative };
+    deviceDirectory = { devices: normalized, authoritative, complete };
+    bumpHomeStatusVersion();
     if (shards.size > 1 || (shards.size === 1 && identityChanged)) recomputeSessions();
     else emit();
   },
@@ -4106,6 +4129,7 @@ export const remoteSessionStore = {
       ...deviceDirectory,
       devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
     };
+    bumpHomeStatusVersion();
     recomputeSessions();
   },
 
@@ -4131,6 +4155,7 @@ export const remoteSessionStore = {
       name: item.name,
       state: item.state,
     }));
+    bumpHomeStatusVersion();
     emit();
   },
 
@@ -4209,6 +4234,15 @@ export const remoteSessionStore = {
     return sessionMessageLifecycle.acquireWork(sessionId, active);
   },
 
+  releaseIdleMessageCaches(): { messageCacheMiBTotal: number; evictedCount: number } {
+    const stats = { messageCacheMiBTotal: 0, evictedCount: 0 };
+    if (enforceRegularMessageBudget(stats)) {
+      bumpMessageVersion();
+      emit();
+    }
+    return stats;
+  },
+
   releaseSessionRuntimeState(
     sessionId: string,
     options: { reason: SessionMessageReclaimReason },
@@ -4250,7 +4284,13 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  setDeviceSessions(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): void {
+  setDeviceSessions(
+    deviceId: string,
+    deviceName: string,
+    rawSessions: readonly RemoteSession[],
+    list?: { status: 'active' | 'archived' | 'all'; subscription: number | null | undefined },
+  ): void {
+    const activeListSubscription = list?.status === 'archived' ? undefined : list?.subscription ?? undefined;
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
       sessionListRefreshSeen.add(deviceId);
       sessionListRefreshArmed.delete(deviceId);
@@ -4302,11 +4342,13 @@ export const remoteSessionStore = {
     if (
       existing
       && existing.deviceName === resolvedDeviceName
+      && existing.activeListSubscription === activeListSubscription
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription });
+    if (existing?.activeListSubscription !== activeListSubscription) bumpHomeStatusVersion();
     sessionCatalogNotifyPending = true;
     recomputeSessions();
   },
@@ -4381,7 +4423,7 @@ export const remoteSessionStore = {
       }
     }
     if (remoteSessionListsEqual(existing.sessions, nextSessions)) return false;
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    shards.set(deviceId, { ...existing, deviceName: resolvedDeviceName, sessions: nextSessions });
     sessionCatalogNotifyPending = true;
     recomputeSessions();
     return true;
@@ -4860,6 +4902,9 @@ export const remoteSessionStore = {
         { ...shard.sessions[idx], ...patch } as RemoteSession,
         shard.sessions[idx],
       );
+      if (patched.orcaHasPendingQuestion === true && shard.sessions[idx].orcaHasPendingQuestion !== true
+        && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+        && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();
       if (remoteSessionEqual(shard.sessions[idx], patched)) return;
       const nextShard = shard.sessions.slice();
       nextShard[idx] = patched;
@@ -5199,7 +5244,7 @@ export const remoteSessionStore = {
     emit();
   },
 
-  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt'>): boolean {
+  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt' | 'preview'>): boolean {
     const marker = sessionMessageSyncMarkers.get(sessionId);
     if (!marker) return false;
     return sessionMessageSyncMarkersEqual(marker, buildSessionMessageSyncMarker(session));
@@ -5560,18 +5605,22 @@ export const remoteSessionStore = {
     pendingInteractionsAuthoritative.add(sessionId);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
-      if (streamingChanged || authorityChanged || homeStatusNotifyPending) emit();
+      const learnedEmpty = next.length === 0 && !knownEmptyPendingInteractions.has(sessionId);
+      if (learnedEmpty) knownEmptyPendingInteractions.add(sessionId);
+      if (authorityChanged || learnedEmpty) bumpHomeStatusVersion();
+      if (streamingChanged || homeStatusNotifyPending) emit();
       return;
     }
     setPendingInteractionState(sessionId, next);
     emit();
   },
 
-  setInputProjection(sessionId: string, projection: unknown, source?: QueueProjectionSource): void {
-    const next = normalizeInputProjection(projection, sessionId);
+  setInputProjection(sessionId: string, projection: unknown, source?: { deviceId: string; connectionEpoch?: number }): void {
+    const next = normalizeInputProjection(projection, sessionId, source?.deviceId ?? sessionDeviceIndex.get(sessionId));
     bumpInputProjectionAuthorityEpoch(sessionId);
     recordInputProjectionRemoteEvidence(sessionId, next.pendingQueue.map((item) => item.clientId));
-    commitInputProjection(sessionId, next, source);
+    commitInputProjection(sessionId, next, source?.connectionEpoch === undefined
+      ? undefined : { deviceId: source.deviceId, connectionEpoch: source.connectionEpoch });
   },
 
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
@@ -5616,7 +5665,8 @@ export const remoteSessionStore = {
       }
       return false;
     }
-    const next = normalizeInputProjection(projection, sessionId);
+    const deviceId = source?.deviceId ?? options.expectedDeviceId ?? sessionDeviceIndex.get(sessionId);
+    const next = normalizeInputProjection(projection, sessionId, deviceId);
     const queuedClientIds = new Set(next.pendingQueue.map((item) => item.clientId));
     if (acceptedClientId) queuedClientIds.add(acceptedClientId);
     recordInputProjectionRemoteEvidence(sessionId, queuedClientIds);
@@ -6010,6 +6060,11 @@ export const remoteSessionStore = {
         if (Object.keys(filtered).length > 0) {
           sessionMetaWriteGuard.advanceSnapshotFences(sessionId, Object.keys(filtered));
           this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
+          if (filtered.status === 'archived' || filtered.status === 'active') {
+            const owner = getMobileAuthOwner();
+            void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, filtered,
+              () => isMobileAuthOwnerCurrent(owner));
+          }
         }
       }
       return;
@@ -6224,8 +6279,7 @@ export const remoteSessionStore = {
     }
     if (channel === 'maker:input:projection' && isRecord(payload)) {
       const sessionId = readString(payload, 'sessionId');
-      if (sessionId) this.setInputProjection(sessionId, payload,
-        connectionEpoch === undefined ? undefined : { deviceId, connectionEpoch });
+      if (sessionId) this.setInputProjection(sessionId, payload, { deviceId, connectionEpoch });
       return;
     }
     if (channel === 'maker:goal:status-changed' && isRecord(payload)) {
@@ -6273,7 +6327,13 @@ export const remoteSessionStore = {
     const compactDetail = typeof payload.compactDetail === 'string' ? payload.compactDetail : '';
     const rawCompletionToken = readString(payload, 'completionToken');
     const completionToken = rawCompletionToken && rawCompletionToken.length <= 128 ? rawCompletionToken : undefined;
-    let changed = false;
+    const interactionKind = readString(payload, 'interactionKind') ?? undefined;
+    const previous = sessionLiveActivity.get(sessionId);
+    let changed = (phase !== 'needs-interaction' || previous?.phase !== 'needs-interaction'
+      || previous.interactionKind !== interactionKind)
+      && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+      && knownEmptyPendingInteractions.delete(sessionId);
+    if (changed) bumpHomeStatusVersion();
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
       const next: RemoteSessionLiveActivity = {
@@ -6282,7 +6342,7 @@ export const remoteSessionStore = {
         phase,
         compactDetail,
         workingPhase: readString(payload, 'workingPhase') ?? undefined,
-        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        interactionKind,
         attention: payload.attention === true,
       };
       changed = writeSessionLiveActivity(sessionId, next) || changed;
@@ -6304,7 +6364,7 @@ export const remoteSessionStore = {
         sessionId,
         phase,
         compactDetail,
-        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        interactionKind,
         attention: payload.attention === true,
         turnInboxPolicy,
       };
@@ -6793,6 +6853,7 @@ export const remoteSessionStore = {
     }
     pendingInteractionReads.clear();
     pendingInteractionsAuthoritative.clear();
+    knownEmptyPendingInteractions.clear();
     inFlightInteractionResolves.clear();
     confirmedInteractionDismissals.clear();
     optimisticInteractionMessageRollbacks.clear();
@@ -6912,12 +6973,30 @@ export const remoteSessionStore = {
     return shards.get(deviceId)?.sessions.find(session => session.id === sessionId && session.source === 'plugin-page');
   },
 
+  getDeviceSessions(deviceId: string): readonly RemoteSession[] {
+    const direct = shards.get(deviceId);
+    const { identity } = sessionDeviceIdentity();
+    if (!identity) return direct?.sessions ?? [];
+    const sessions = new Map((direct?.sessions ?? []).map(row => [row.id, row]));
+    for (const shard of shards.values()) {
+      if (shard === direct || resolveCanonicalDeviceId(shard.deviceId, shard.deviceName, identity) !== deviceId) continue;
+      for (const row of shard.sessions) {
+        if (!sessions.has(row.id)) sessions.set(row.id, row);
+      }
+    }
+    return [...sessions.values()];
+  },
+
   getVisibleSessions(): RemoteSession[] {
     return visibleSessions;
   },
 
   getHomeSessions(): RemoteSession[] {
     return homeSessions;
+  },
+
+  getActiveDeviceSessionListSubscription(deviceId: string): number | undefined {
+    return shards.get(deviceId)?.activeListSubscription;
   },
 
   getMessages(sessionId: string): RemoteMessage[] {
@@ -7085,6 +7164,11 @@ export const remoteSessionStore = {
     this.releaseProtectedQuestion(sessionId, requestId);
   },
 
+  hasKnownPendingInteractions(sessionId: string, deviceId?: string): boolean {
+    return sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+      && ((pendingInteractions.get(sessionId)?.length ?? 0) > 0 || knownEmptyPendingInteractions.has(sessionId));
+  },
+
   getVisiblePendingInteractions(sessionId: string): PendingInteraction[] {
     const raw = this.getPendingInteractions(sessionId);
     const retained = protectedQuestions.get(sessionId);
@@ -7103,6 +7187,18 @@ export const remoteSessionStore = {
 
   getInputProjection(sessionId: string): InputProjection {
     return inputProjections.get(sessionId) ?? EMPTY_INPUT_PROJECTION;
+  },
+
+  getInputClearBoundary(deviceId: string, sessionId: string): number | null | undefined {
+    const boundary = inputProjections.get(sessionId)?.clearBoundary;
+    const projected = boundary?.deviceId === deviceId ? boundary.value : undefined;
+    const session = sessionById(sessionId);
+    const clearedAt = session?.deviceLinkDeviceId === deviceId || session?.canonicalDeviceId === deviceId
+      ? session.clearedAt : undefined;
+    const parsed = typeof clearedAt === 'string' ? Date.parse(clearedAt) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.max(parsed, projected ?? 0);
+    if (projected !== undefined) return projected;
+    return clearedAt === null ? null : undefined;
   },
 
   getSessionLiveActivity(sessionId: string, deviceId?: string): RemoteSessionLiveActivity | null {
@@ -7448,11 +7544,16 @@ function buildSessionMessageSyncMarker(session: Pick<RemoteSession, '_count' | '
   };
 }
 
+function canonicalSyncPreview(preview: RemoteSession['preview']): string | null {
+  return preview?.trim() ? preview : null;
+}
+
 function sessionMessageSyncMarkersEqual(
   marker: SessionMessageSyncMarker,
   next: SessionMessageSyncMarker,
 ): boolean {
   if (marker.updatedAt !== next.updatedAt) return false;
+  if (canonicalSyncPreview(marker.preview) !== canonicalSyncPreview(next.preview)) return false;
   if (next.messageCount === null) return true;
   return marker.messageCount === next.messageCount;
 }
@@ -7787,6 +7888,7 @@ function workspaceSessionsEqual(a: readonly RemoteSession[], b: readonly RemoteS
       || left.status !== right.status
       || left.workspaceKind !== right.workspaceKind
       || left.orcaRole !== right.orcaRole
+      || left.orcaRemoteLead !== right.orcaRemoteLead
       || left.projectDir !== right.projectDir
       || left.workingDir !== right.workingDir
       || left.remoteHostId !== right.remoteHostId
@@ -7816,7 +7918,7 @@ export function useRemoteDeviceWorkspaceSessions(deviceId: string): readonly Rem
         && !session.cacheSeeded
         && session.status !== 'deleted'
         && session.workspaceKind === 'project'
-        && session.orcaRole !== 'worker'
+        && isTaskListSession(session)
       ) {
         filtered.push(session);
       }

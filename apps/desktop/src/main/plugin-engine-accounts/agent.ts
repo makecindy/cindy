@@ -66,6 +66,13 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
+          const recheck = lease.recheckIdentity();
+          if (recheck) {
+            const settled = await recheck.then(() => undefined, (error: unknown) => ({ error }));
+            args[1]?.signal?.throwIfAborted();
+            if (closing) throw new Error('Subscription account runtime is closing');
+            if (settled) throw settled.error;
+          }
           lease.assertDispatchable();
           lease.prepareQuotaDispatch();
           lease.running(true, target.model ?? '');

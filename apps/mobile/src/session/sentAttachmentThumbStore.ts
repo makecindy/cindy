@@ -231,12 +231,17 @@ export function getSentAttachmentThumbsVersion(): number {
   return version;
 }
 
-export function useSentAttachmentThumbsVersion(): number {
-  return useSyncExternalStore(
-    subscribeSentAttachmentThumbs,
-    getSentAttachmentThumbsVersion,
-    getSentAttachmentThumbsVersion,
-  );
+const ignoreChanges = () => () => {};
+const inactiveVersion = () => 0;
+
+export function useSentAttachmentThumbsVersion(enabled = true): number {
+  const snapshot = enabled ? getSentAttachmentThumbsVersion : inactiveVersion;
+  return useSyncExternalStore(enabled ? subscribeSentAttachmentThumbs : ignoreChanges, snapshot, snapshot);
+}
+
+export function useSentAttachmentThumbUri(ref?: string | null): string | null {
+  const snapshot = () => ref ? getSentAttachmentThumbUri(ref) : null;
+  return useSyncExternalStore(ref ? subscribeSentAttachmentThumbs : ignoreChanges, snapshot, snapshot);
 }
 
 function extForUri(uri: string): string {

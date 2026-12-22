@@ -128,6 +128,16 @@ describe('provider group switch presentation', () => {
     });
   });
 
+  it('accepts the source-unavailable switch cause', () => {
+    expect(readAutoResumeInfo({
+      reason: 'usage-limit-reset',
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'source-unavailable' },
+    })).toEqual({
+      usageLimitReset: true,
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'source-unavailable' },
+    });
+  });
+
   it('ignores malformed switch data and keeps the plain usage-limit row', () => {
     expect(readAutoResumeInfo({ reason: 'usage-limit-reset', agentSwitch: { from: 'A', to: '', cause: 'usage-limit' } }))
       .toEqual({ usageLimitReset: true });

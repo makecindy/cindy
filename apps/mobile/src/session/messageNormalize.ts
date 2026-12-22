@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -14,7 +15,7 @@ import { formatDuration } from '@cindy/maker-shared/message-render';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
 import type { MobileBotStartedTask } from './companionStartedTasks';
-import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
+import { extractTurnFiles, extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
 import type { MobileSystemCardData, RemoteMessage, RemoteMessageRole } from '@/session/types';
@@ -150,6 +151,7 @@ export interface NormalizedRemoteMessage {
   turnTotalTokens?: number;
   errorReason?: string;
   errorProviderId?: string;
+  actionRequired?: AcpActionRequiredDetails;
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   orcaCard?: OrcaCollabCard;
   agentSender?: MessageSender;
@@ -248,8 +250,19 @@ interface ToolUsePayload extends MessageNormalizeToolUse {
   diff?: NormalizedToolDiff;
 }
 
+interface SettledToolResultProjection {
+  secondaryBody: string | undefined;
+  toolName: string;
+  identityName: string;
+  media: NormalizedToolMedia[];
+  files: PayloadToolFile[];
+  cardIds: string[];
+  turnEndCardIds: string[];
+}
+
 const toolResultPreviewByContent = new WeakMap<object, { language: string; preview: string }>();
 const toolUsePayloadByMessage = new WeakMap<RemoteMessage, ToolUsePayload>();
+const toolResultProjectionByMessage = new WeakMap<RemoteMessage, SettledToolResultProjection>();
 
 export function normalizeRemoteMessages(
   messages: readonly RemoteMessage[],
@@ -389,6 +402,7 @@ export function normalizeRemoteMessages(
         continue;
       }
       const secondaryBody = toolResultContentFor(message, tool, toolResultPairing);
+      const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
       result.push({
         key: messageNormalizeKey(message),
         source: message,
@@ -398,10 +412,10 @@ export function normalizeRemoteMessages(
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
-        media: toolStepMedia(tool.toolName, secondaryBody),
-        files: extractPayloadToolResultFiles(secondaryBody ?? ''),
-        cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
-        turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
+        media: projection.media,
+        files: projection.files,
+        cardIds: projection.cardIds,
+        turnEndCardIds: projection.turnEndCardIds,
         diff: tool.diff,
         align: 'agent',
         createdAt: message.createdAt,
@@ -439,15 +453,16 @@ export function normalizeRemoteMessages(
         readString(message.agentMeta?.errorProviderId)?.trim() ||
         undefined;
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
+      const actionRequired = errorReason === ACP_ACTION_REQUIRED_REASON ? readAcpActionRequiredDetails(c?.actionRequired) : undefined;
       const guidance =
-        describeAgentAuthError(rawText) ??
+        (!actionRequired ? describeAgentAuthError(rawText) : null) ??
         localizeAgentError(
           c?.reason,
           toolLoop,
           rawText,
           c?.outputLimit,
           c?.reconnectHandoff,
-          errorProviderId ? { providerId: errorProviderId } : undefined,
+          { providerId: errorProviderId, actionRequired },
         );
       const errText = guidance ?? localizeUnclassifiedAgentError(rawText, options.sessionSource);
       result.push({
@@ -460,6 +475,7 @@ export function normalizeRemoteMessages(
         rawError: rawText,
         ...(errorReason ? { errorReason } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(actionRequired ? { actionRequired } : {}),
         ...(!guidance ? { errorSummaryKey: unclassifiedAgentErrorI18nKey(rawText, options.sessionSource) } : {}),
         align: 'agent',
         createdAt: message.createdAt,
@@ -817,6 +833,28 @@ function toolResultContentFor(
   pairing: MessageToolResultPairing<RemoteMessage>,
 ): string | undefined {
   return pairing.resultContentFor(message, tool);
+}
+
+function projectToolResult(
+  message: RemoteMessage,
+  tool: ToolUsePayload,
+  secondaryBody: string | undefined,
+  identityName: string,
+): SettledToolResultProjection {
+  const cached = toolResultProjectionByMessage.get(message);
+  if (cached && cached.secondaryBody === secondaryBody && cached.toolName === tool.toolName && cached.identityName === identityName) return cached;
+  const turnFiles = extractTurnFiles(identityName, secondaryBody ?? '');
+  const projection: SettledToolResultProjection = {
+    secondaryBody,
+    toolName: tool.toolName,
+    identityName,
+    media: toolStepMedia(tool.toolName, secondaryBody),
+    files: [...turnFiles, ...extractPayloadToolResultFiles(secondaryBody ?? '').filter(file => !turnFiles.some(item => item.url === file.url))],
+    cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
+    turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
+  };
+  toolResultProjectionByMessage.set(message, projection);
+  return projection;
 }
 
 function parseToolUse(message: RemoteMessage): ToolUsePayload {
@@ -1268,7 +1306,7 @@ function readPluginRelayHookSource(
   };
 }
 
-function readMessageStreaming(message: RemoteMessage): boolean {
+export function readMessageStreaming(message: RemoteMessage): boolean {
   if (message.agentMeta?.isStreaming === true || message.agentMeta?.streaming === true) return true;
   const content = readRecord(message.content);
   return content?.isStreaming === true || content?.streaming === true;

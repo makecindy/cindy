@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -15,6 +16,9 @@ interface CachedState {
 }
 
 let cachedState: CachedState | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedState = null;
+});
 
 function connectFailureToastKey(error: unknown): string {
   switch (extractIpcError(error)?.code) {

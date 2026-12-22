@@ -251,13 +251,16 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
   const idleLabel = liveStatus ? formatIdleStatus(liveStatus.idleSeconds, t) : null;
   const powerLabel = liveStatus ? formatPowerStatus(liveStatus.onBattery, t) : null;
-  const heroStatusText = device?.online
-    ? [
-        idleLabel ?? (presentation?.statusLabel ?? t('devices.management.currentlyOnline')),
-      ].join(' · ')
+  const statusText = device?.online
+    ? idleLabel ?? presentation?.statusLabel ?? t('devices.management.currentlyOnline')
     : presentation?.state === 'offline'
       ? `${presentation.statusLabel} · ${presentation.statusDetail}`
       : presentation?.statusLabel ?? unknown;
+
+  const showingSavedDetails = device && manager.transientError;
+  const heroStatusText = showingSavedDetails
+    ? `${statusText} · ${t('devices.management.savedDetails')}`
+    : statusText;
 
   const specFields: Array<[string, string, string?]> = [];
   if (device) {
@@ -352,11 +355,34 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   }, [deviceId, deviceName, push]);
   const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
   const openMcpServers = () => push({ pathname: '/settings/mcp', params: { deviceId } });
-  const onCheckUpdateAgain = () => {
-    setUpdateFeedback(null);
-    if (monitoring.updateEligible && linkStatus === 'online') void monitoring.checkUpdate();
-    else void onNativeRefresh();
+  const pageError = showingSavedDetails ? null : manager.error;
+  const liveUnavailable = monitoring.statusEntry?.kind === 'unavailable';
+  const onRetry = () => {
+    if (!manager.loading && (manager.error || linkStatus !== 'online')) void manager.refresh();
+    if (liveUnavailable) void monitoring.refreshStatus();
+    if (monitoring.updateEntry?.kind === 'unavailable') {
+      setUpdateFeedback(null);
+      void monitoring.checkUpdate();
+    }
   };
+  const onCheckUpdateAgain = pageError || liveUnavailable ? undefined : () => {
+    setUpdateFeedback(null);
+    if (!monitoring.updateEligible || linkStatus !== 'online') {
+      void onNativeRefresh();
+      return;
+    }
+    if (showingSavedDetails) void manager.refresh();
+    void monitoring.checkUpdate();
+  };
+  const liveSection = monitoring.statusEligible ? (
+    <DeviceLiveStatusSection
+      cpuModel={device?.deviceInfo?.cpuLabel}
+      entry={monitoring.statusEntry}
+      onRetry={pageError ? undefined : onRetry}
+      refreshing={monitoring.refreshingStatus}
+      showHeader={Platform.OS !== 'ios'}
+    />
+  ) : null;
 
   const remoteDesktopLabel = t('remoteDesktop.title');
   const remoteDesktopAction = canOpen ? {
@@ -393,13 +419,13 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       {manager.loading && !device ? (
         <ActivityIndicator color={colors.textSecondary} style={styles.loading} />
       ) : null}
-      {manager.error ? (
-        <ErrorNotice accessibilityRole="alert" style={styles.errorBlock} message={manager.error}>
+      {pageError ? (
+        <ErrorNotice accessibilityRole="alert" style={styles.errorBlock} message={pageError}>
           <MainWindowActionButton
             action={{
               busy: manager.loading,
               label: t('devices.management.retry'),
-              onPress: manager.refresh,
+              onPress: onRetry,
               testID: 'deviceInformation.retry',
             }}
             style={styles.retryButton}
@@ -425,7 +451,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           update={!device.isSelf && isDesktopDevicePlatform(device.platform) ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
-            blocked: !monitoring.peerAvailable ? t('devices.management.peerUpdate.computerOffline') : !canOpen ? heroStatusText : linkStatus !== 'online'
+            blocked: !monitoring.peerAvailable ? t('devices.management.peerUpdate.computerOffline') : !canOpen ? statusText : linkStatus !== 'online'
               ? t('devices.management.peerUpdate.checkFailed')
               : !monitoring.updateEligible ? t('devices.management.peerUpdate.unsupported') : null,
             onCheckAgain: onCheckUpdateAgain,
@@ -435,25 +461,11 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             onRequestUpdate,
           } : null}
           agentNetUpgrade={agentNetUpgradeBanner}
-          liveStatus={monitoring.statusEligible ? {
-            content: (
-              <DeviceLiveStatusSection
-                cpuModel={device.deviceInfo?.cpuLabel}
-                entry={monitoring.statusEntry}
-                onRefresh={() => void monitoring.refreshStatus()}
-                refreshing={monitoring.refreshingStatus}
-                showHeader={false}
-              />
-            ),
-            canRefresh: monitoring.statusEntry?.kind !== 'update-required',
-            refreshing: monitoring.refreshingStatus,
-            onRefresh: () => void monitoring.refreshStatus(),
-          } : null}
+          liveStatus={liveSection}
           appVersion={{
             value: device.appVersion ?? unknown,
             eligible: monitoring.updateEligible,
             entry: monitoring.updateEntry,
-            onCheckAgain: onCheckUpdateAgain,
             onRequestUpdate,
           }}
           fields={specFields.map(([key, value, label]) => ({
@@ -495,7 +507,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 {heroSubtitle}
               </Text>
               <View style={styles.heroMetaRow}>
-                <Text numberOfLines={1} style={styles.heroMetaText}>
+                <Text numberOfLines={2} style={styles.heroMetaText}>
                   {heroStatusText}
                 </Text>
                 {powerLabel ? (
@@ -532,14 +544,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {agentNetUpgradeBanner}
 
-          {monitoring.statusEligible ? (
-            <DeviceLiveStatusSection
-              cpuModel={device.deviceInfo?.cpuLabel}
-              entry={monitoring.statusEntry}
-              onRefresh={() => void monitoring.refreshStatus()}
-              refreshing={monitoring.refreshingStatus}
-            />
-          ) : null}
+          {liveSection}
 
           <SettingsGroup title={t('devices.management.systemSection')}>
             <DeviceAppVersionRow

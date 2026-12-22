@@ -487,6 +487,9 @@ describe('Codex launch requires its local route', () => {
       customContextModel: 'fixture-model', customContextWindow: 272_000,
     });
     expect(config.contextProviderModels).toEqual(['fixture-model']);
+    expect(prepareCodexCustomContextCatalog).toHaveBeenCalledWith(expect.objectContaining({
+      allowFallbackApplyPatch: false,
+    }));
     await config.onHostRetired?.();
   });
 

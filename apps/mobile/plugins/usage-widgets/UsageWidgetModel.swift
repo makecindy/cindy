@@ -37,6 +37,38 @@ struct WidgetSource: Decodable, Identifiable {
   var stale: Bool? = nil
   var unusedAtReset: Bool? = nil
   var detail: WidgetDetail? = nil
+  var accountCount: Int? = nil
+  var sourceId: String? = nil
+  var children: [WidgetSource]? = nil
+  var countLabel: String? {
+    guard let count = accountCount, count > 1 else { return nil }
+    return "×\(count)"
+  }
+  var expandable: Bool { !(children ?? []).isEmpty }
+  var pickerSubtitle: String? {
+    let names = (children ?? []).map(\.name).filter { !$0.isEmpty }
+    return names.isEmpty ? countLabel : names.joined(separator: " · ")
+  }
+}
+
+extension WidgetSource {
+  func nodes(where matches: (WidgetSource) -> Bool) -> [WidgetSource] {
+    (matches(self) ? [self] : []) + (children ?? []).flatMap { $0.nodes(where: matches) }
+  }
+
+  var hasStableIdentity: Bool {
+    !(children ?? []).isEmpty || (sourceId ?? id).hasPrefix("share:")
+  }
+
+  func pruned(hiding hidden: Set<String>) -> WidgetSource? {
+    guard !hidden.contains(id) else { return nil }
+    guard let children, !children.isEmpty else { return self }
+    let kept = children.compactMap { $0.pruned(hiding: hidden) }
+    guard !kept.isEmpty else { return nil }
+    var copy = self
+    copy.children = kept
+    return copy
+  }
 }
 
 struct WidgetRing: Decodable {
@@ -108,6 +140,16 @@ func lowestQuotaSource(_ sources: [WidgetSource]) -> WidgetSource? {
   inlineQuotaSources(sources).first
 }
 
+struct WidgetRouting: Decodable {
+  struct Scope: Decodable {
+    let id: String
+    let sources: [WidgetSource]
+  }
+
+  let defaultScope: String
+  let scopes: [Scope]
+}
+
 struct WidgetSnapshot: Decodable {
   let version: Int
   let generatedAtMs: Double
@@ -115,8 +157,34 @@ struct WidgetSnapshot: Decodable {
   let locale: String
   let moneySymbol: String
   var sources: [WidgetSource]
+  var routing: WidgetRouting? = nil
   let usage: WidgetUsage
   let strings: [String: String]
+
+  var overviewSources: [WidgetSource]? {
+    guard let routing, let scope = routing.scopes.first(where: { $0.id == routing.defaultScope }),
+          !scope.sources.isEmpty else { return nil }
+    return scope.sources
+  }
+
+  var groupedSources: [WidgetSource]? {
+    guard let overview = overviewSources else { return nil }
+    let accounts = Set(sources.map(\.id))
+    let opaque = overview.contains { $0.sourceId == nil && ($0.children ?? []).isEmpty && !accounts.contains($0.id) }
+    return opaque ? nil : overview
+  }
+
+  func detailed(_ row: WidgetSource) -> WidgetSource {
+    guard row.detail == nil, (row.children ?? []).isEmpty, let id = row.sourceId,
+          let account = sources.first(where: { $0.id == id }), account.detail != nil else { return row }
+    return account
+  }
+
+  func key(for row: WidgetSource) -> AccountKey {
+    guard (row.children ?? []).isEmpty, let id = row.sourceId,
+          let account = sources.first(where: { $0.id == id }) else { return AccountKey(source: row) }
+    return AccountKey(source: account)
+  }
 }
 
 enum WidgetState: Decodable {
@@ -155,31 +223,44 @@ enum WidgetState: Decodable {
 
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
-    let sources = snapshot.sources
-    var hiddenIDs = Set(Self.matching(hidden ?? [], in: sources).map(\.id))
-    var first = Self.matching(pinned ?? [], in: sources).filter { !hiddenIDs.contains($0.id) }
-    func ordered() -> [WidgetSource] {
-      let firstIDs = Set(first.map(\.id))
-      return first + sources.filter { !hiddenIDs.contains($0.id) && !firstIDs.contains($0.id) }
-    }
-    var shown = ordered()
+    let overview = snapshot.overviewSources
+    let pinnedKeys = (pinned ?? []).map(AccountKey.init(encoded:))
+    let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
+    let accounts = snapshot.sources
+    let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? accounts
+    var hiddenIDs = Set(hiddenKeys.flatMap { $0.matches(in: sources, accounts: accounts).map(\.node.id) })
+    var shown = sources.compactMap { $0.pruned(hiding: hiddenIDs) }
     if shown.isEmpty {
       hiddenIDs = []
-      first = Self.matching(pinned ?? [], in: sources)
-      shown = ordered()
+      shown = sources
     }
-    if first.isEmpty && hiddenIDs.isEmpty { return nil }
-    snapshot.sources = shown
+    var pinnedIDs: [String] = []
+    for key in pinnedKeys {
+      if let top = key.locate(in: sources, accounts: accounts)?.top, !pinnedIDs.contains(top.id) { pinnedIDs.append(top.id) }
+    }
+    let first = pinnedIDs.compactMap { id in shown.first(where: { $0.id == id }) }
+    guard !first.isEmpty || !hiddenIDs.isEmpty else {
+      guard let overview else { return nil }
+      snapshot.sources = overview
+      return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), 0)
+    }
+    let rows = first + shown.filter { !pinnedIDs.contains($0.id) }
+    snapshot.sources = rows.count == 1 ? rows.map { snapshot.detailed($0) } : rows
     return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), first.count)
   }
 
-  private static func matching(_ keys: [String], in sources: [WidgetSource]) -> [WidgetSource] {
-    var found: [WidgetSource] = []
-    for key in keys.map(AccountKey.init(encoded:)) {
-      let source = key.match(in: sources)
-      if let source, !found.contains(where: { $0.id == source.id }) { found.append(source) }
+  func expanded(path: [String]) -> (state: WidgetState, parent: WidgetSource)? {
+    guard !path.isEmpty, case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
+    var rows = snapshot.sources
+    var parent: WidgetSource?
+    for id in path {
+      guard let node = rows.first(where: { $0.id == id }), let children = node.children, !children.isEmpty else { return nil }
+      parent = node
+      rows = children
     }
-    return found
+    guard let parent else { return nil }
+    snapshot.sources = rows
+    return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), parent)
   }
 }
 
@@ -205,9 +286,64 @@ struct AccountKey {
 
   var encoded: String { [id, logo ?? "", name].joined(separator: String(Self.separator)) }
 
-  func match(in sources: [WidgetSource]) -> WidgetSource? {
-    sources.first(where: { $0.id == id && $0.logo == logo && $0.name == name })
-      ?? sources.first(where: { $0.logo == logo && $0.name == name })
+  func locate(in sources: [WidgetSource], accounts: [WidgetSource]) -> (top: WidgetSource, node: WidgetSource)? {
+    matches(in: sources, accounts: accounts).first
+  }
+
+  func matches(in sources: [WidgetSource], accounts: [WidgetSource]) -> [(top: WidgetSource, node: WidgetSource)] {
+    func occurrences(_ matches: (WidgetSource) -> Bool) -> [(top: WidgetSource, node: WidgetSource)] {
+      let found = sources.flatMap { top in top.nodes(where: matches).map { (top: top, node: $0) } }
+      return found.filter { $0.top.id == $0.node.id } + found.filter { $0.top.id != $0.node.id }
+    }
+    let direct = occurrences(identifies)
+    if !direct.isEmpty { return direct }
+    if let account = accounts.first(where: identifies) ?? accounts.first(where: resembles) {
+      let routed = occurrences { ($0.sourceId ?? $0.id) == account.id }
+      if !routed.isEmpty { return routed }
+    }
+    let backed = Set(accounts.map(\.id))
+    return occurrences { ($0.children ?? []).isEmpty && !backed.contains($0.sourceId ?? $0.id) && resembles($0) }
+  }
+
+  private func identifies(_ source: WidgetSource) -> Bool {
+    source.id == id && (source.hasStableIdentity || resembles(source))
+  }
+
+  private func resembles(_ source: WidgetSource) -> Bool {
+    source.logo == logo && source.name == name
+  }
+}
+
+struct WidgetExpansion {
+  static let lifetime: TimeInterval = 10 * 60
+  private static let key = "usageWidgetExpansion"
+
+  let path: [String]
+  let until: Date
+
+  static func scope(computer: String, family: String, pinned: [String]?, hidden: [String]?) -> String {
+    ([computer, family] + (pinned ?? []) + ["|"] + (hidden ?? [])).joined(separator: "\n")
+  }
+
+  static func current(scope: String, now: Date) -> WidgetExpansion? {
+    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return nil }
+    return live(defaults.dictionary(forKey: key) ?? [:], now: now)[scope]
+  }
+
+  static func set(_ path: [String], scope: String, now: Date = Date()) {
+    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return }
+    var stored = (defaults.dictionary(forKey: key) ?? [:]).filter { live([$0.key: $0.value], now: now)[$0.key] != nil }
+    stored[scope] = path.isEmpty ? nil : ["path": path, "at": now.timeIntervalSince1970]
+    if stored.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(stored, forKey: key) }
+  }
+
+  static func live(_ stored: [String: Any], now: Date) -> [String: WidgetExpansion] {
+    stored.compactMapValues { value in
+      guard let entry = value as? [String: Any], let path = entry["path"] as? [String], !path.isEmpty,
+            let at = entry["at"] as? Double else { return nil }
+      let until = Date(timeIntervalSince1970: at + lifetime)
+      return until > now ? WidgetExpansion(path: path, until: until) : nil
+    }
   }
 }
 
