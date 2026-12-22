@@ -1350,12 +1350,19 @@ function overflowRecoveryIndexes(entries: ReplayEntry[], baseline: readonly (Sel
   }
   for (const { call, result } of evidence) priority.push(call, result);
   if (!priority.length) return [];
+  const retainedReads = new Set<string>();
   for (const [i, entry] of entries.entries()) {
-    if (!baseline[i] || isUserReplayRole(entry.role) || entry.role === 'assistant') continue;
-    const id = entry.record?.toolId;
-    const pair = id && pairs.get(id);
-    if (pair && (pair.call === i || pair.result === i) && pair.result >= first &&
-        entries[pair.call]!.recovery === 'read' && !isFailedOutcome(entries[pair.result]!.record?.outcome)) continue;
+    const visible = baseline[i];
+    if (!visible || isUserReplayRole(entry.role) || entry.role === 'assistant') continue;
+    const record = entry.record;
+    const pair = record?.toolId && pairs.get(record.toolId);
+    if (record && pair && pair.result === i && pair.call >= first && baseline[pair.call] &&
+        entries[pair.call]!.recovery === 'read' && !isFailedOutcome(record.outcome) && record.outcome !== 'compacted' &&
+        record.text.length < visible.line.length && visible.line === replayLine(record)) {
+      const key = (record.outcome ?? '') + '\n' + record.text;
+      if (retainedReads.has(key)) continue;
+      retainedReads.add(key);
+    }
     priority.push(i);
   }
   return priority;

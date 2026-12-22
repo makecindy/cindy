@@ -307,6 +307,34 @@ describe('context overflow recovery', () => {
     expect(history).toMatch(/Edit \(id=write\)[\s\S]*Updated cart\.ts/);
   });
 
+  it.each([
+    ['go test ./... > check.log 2>&1', 'check.log',
+      '--- FAIL: TestQuantity (0.00s)\n    cart_test.go:4: Negative inventory must be rejected\nFAIL\nFAIL\texample/cart\t0.003s\nFAIL', 95],
+    ['pnpm test cart > result 2>&1', 'result', '[cart-quantity] Negative inventory must be rejected', 100],
+  ] as const)('keeps diagnostics from a successful Read after %s', (command, file_path, fullText, length) => {
+    for (const distinct of [false, true]) {
+      const rows: HandoffSourceMessage[] = [
+        { role: 'user', content: 'Fix quantity, verify, then document it. Do not publish.', createdAt: 0 },
+        ...tool('write', 'Edit', { file_path: 'cart.ts', old_string: 'const stock=calculateCount(items);'.repeat(8),
+          new_string: 'let stock=calculateCount(items);' }, { fullText: 'Updated cart.ts' }),
+        ...tool('check', 'Bash', { command }, { isError: true, fullText: 'Exit code 1' }),
+        ...tool('before', 'Read', { file_path: 'guide.md' }, { isError: false, fullText: 'ok' }),
+        ...tool('report', 'Read', { file_path }, { isError: false, fullText }),
+        ...Array.from({ length: 15 }, (_, i) => tool('r' + i, 'Read', { file_path: 'docs/' + i + '.md' },
+          { isError: false, fullText: (distinct ? '@' + i : '') + 'g'.repeat(length) })).flat(),
+        { role: 'assistant', content: 'Next I will update cart.md.', createdAt: 0 },
+      ];
+      const result = buildHandoff(rows.map((row, createdAt) => ({ ...row, createdAt })), {
+        ...options, fromLabel: 'Claude Code', toLabel: 'Claude Code', fromAgentKind: 'claude-code', toAgentKind: 'claude-code',
+      });
+      expect(result.handoffCoverage).toBe('condensed');
+      expect(result.handoffTokens).toBeLessThanOrEqual(2400);
+      const history = replay(result.handoff);
+      expect(history).toMatch(/Read \(id=report\)[\s\S]*id=report;[\s\S]*Negative inventory must be rejected/);
+      if (!distinct) expect(history).toContain('Updated cart.ts');
+    }
+  });
+
   it('skips ambiguous or unpaired failures without losing the last matching result', () => {
     const failure = tool('custom', 'Bash', { command: './ci/cart-check' }, { exitCode: 1, fullText: 'Wrong quantity' });
     const other = tool('reused', 'Bash', { command: './ci/ambiguous' }, { exitCode: 1, fullText: 'Unrelated failure' });
