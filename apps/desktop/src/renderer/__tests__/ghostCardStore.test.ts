@@ -246,6 +246,113 @@ describe('ghostCardStore', () => {
       expect(c.read).toHaveBeenCalledTimes(3);
     });
 
+    describe('diagnoses a failed recovery read', () => {
+      const secret = 'private-card /private/path';
+      const remote = (text: string) => new Error(`Error invoking remote method 'snapshot': ${text}`);
+      const timeout = () => remote(`Error: [CONNECTION_TIMEOUT] ${secret}`);
+      function observe() {
+        const c = connect();
+        const log = vi.fn();
+        (window as unknown as { electronAPI: { logToMain: unknown } }).electronAPI.logToMain = log;
+        const fail = async (error: unknown, reason?: HostConnectionState['reason']) => {
+          c.read.mockRejectedValueOnce(error);
+          c.reconnect(reason);
+          await c.settle();
+        };
+        const failure = (phase: string, code: string) =>
+          ['warn', 'ghost-card-store', `card pending recovery failed ${JSON.stringify({ phase, code })}`];
+        const recovered = ['info', 'ghost-card-store', 'card pending recovery restored'];
+        return { ...c, log, fail, failure, recovered };
+      }
+
+      it.each([
+        ['a timeout', timeout(), 'CONNECTION_TIMEOUT'],
+        ['an unlisted code', remote(`Error: [PRIVATE_CARD] ${secret}`), 'UNKNOWN'],
+        ['a plain error', new Error(secret), 'UNKNOWN'],
+        ['a thrown value', secret, 'UNKNOWN'],
+      ])('records only a controlled code for %s and keeps the lock', async (_name, error, code) => {
+        const c = observe();
+        c.push('card', stale);
+        await c.fail(error, 'restarted');
+        expect(c.log.mock.calls).toEqual([c.failure('read', code)]);
+        expect(getGhostCardPending('card')).toEqual(stale);
+        expect(c.read).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([null, [secret], secret])('records an unusable snapshot without its content (%#)', async views => {
+        const c = observe();
+        c.read.mockResolvedValueOnce(views as unknown as Views);
+        c.reconnect('restarted');
+        await c.settle();
+        expect(c.log.mock.calls).toEqual([c.failure('validate', 'INVALID_SNAPSHOT')]);
+      });
+
+      it('separates a failure while applying the snapshot from a failed read', async () => {
+        const c = observe();
+        subscribeGhostCards(() => { throw new Error(secret); });
+        c.read.mockResolvedValueOnce({ card: next });
+        c.reconnect('restarted');
+        await c.settle();
+        expect(c.log.mock.calls).toEqual([c.failure('apply', 'UNKNOWN')]);
+      });
+
+      it('records state changes once and starts over after a success', async () => {
+        const c = observe();
+        await c.fail(timeout(), 'restarted');
+        await c.fail(timeout());
+        await c.fail(timeout(), 'history-lost');
+        await c.fail(remote('Error: [CONNECTION_FAILED] offline'));
+        c.read.mockResolvedValue({});
+        c.reconnect();
+        await c.settle();
+        c.reconnect('restarted');
+        await c.settle();
+        await c.fail(timeout(), 'restarted');
+        expect(c.log.mock.calls).toEqual([
+          c.failure('read', 'CONNECTION_TIMEOUT'), c.failure('read', 'CONNECTION_FAILED'),
+          c.recovered, c.failure('read', 'CONNECTION_TIMEOUT'),
+        ]);
+      });
+
+      it('starts over without a restored record when the account changes', async () => {
+        const c = observe();
+        await c.fail(timeout(), 'restarted');
+        c.read.mockResolvedValueOnce({});
+        setDataOwnerGeneration('second', 2);
+        await c.settle();
+        await c.fail(timeout(), 'restarted');
+        expect(c.log.mock.calls).toEqual([c.failure('read', 'CONNECTION_TIMEOUT'), c.failure('read', 'CONNECTION_TIMEOUT')]);
+      });
+
+      it.each([
+        ['a local abort', new DOMException(secret, 'AbortError')],
+        ['a forwarded abort', remote(`AbortError: ${secret}`)],
+        ['a closed document', remote(`Error: [CONNECTION_CANCELLED] ${secret}`)],
+        ['an account switch', remote(`Error: [OWNER_CHANGED] ${secret}`)],
+      ])('ignores %s without ending the current failure state', async (_name, error) => {
+        const c = observe();
+        await c.fail(error, 'restarted');
+        expect(c.log).not.toHaveBeenCalled();
+        await c.fail(timeout());
+        await c.fail(error);
+        await c.fail(timeout());
+        expect(c.log.mock.calls).toEqual([c.failure('read', 'CONNECTION_TIMEOUT')]);
+      });
+
+      it.each(['recovery', 'account'] as const)('ignores a failed read replaced by a new %s', async change => {
+        const c = observe();
+        const snapshot = Promise.withResolvers<Views>();
+        c.read.mockReturnValueOnce(snapshot.promise).mockResolvedValue({});
+        c.reconnect('restarted');
+        if (change === 'recovery') c.reconnect('restarted');
+        else setDataOwnerGeneration('second', 2);
+        await c.settle();
+        snapshot.reject(timeout());
+        await c.settle();
+        expect(c.log).not.toHaveBeenCalled();
+      });
+    });
+
     it('discards a recovery snapshot when the account returns to the same generation', async () => {
       const c = connect();
       const snapshot = Promise.withResolvers<Views>();

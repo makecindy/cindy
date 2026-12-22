@@ -1,7 +1,9 @@
 import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createLogger } from '@/lib/logger';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
+import { extractIpcError } from '../../shared/ipcError';
 import { isGhostCardPendingLocking, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 
 export type GhostCardEntry =
@@ -43,6 +45,7 @@ export interface GhostCardSnapshot {
   liveCards: readonly GhostLiveCard[];
 }
 
+const log = createLogger('ghost-card-store');
 const LIVE_CARD_TTL_MS = 10 * 60 * 1000;
 
 const byCallId = new Map<string, GhostCardEntry>();
@@ -54,6 +57,7 @@ let subscribed = false;
 let unsubscribePendingOwner: (() => void) | undefined;
 let unsubscribePendingHost: (() => void) | undefined;
 let pendingReadEpoch = 0;
+let pendingRecoveryFailure: string | undefined;
 const loadedSessions = new Set<string>();
 const localPending = new Map<string, GhostCardPendingView>();
 const localReportSeq = new Map<string, number>();
@@ -267,6 +271,7 @@ function ensureSubscribed(): void {
   unsubscribePendingHost = observePendingRecovery();
   unsubscribePendingOwner = subscribeDataOwnerGeneration(() => {
     pendingReadEpoch += 1;
+    pendingRecoveryFailure = undefined;
     localPending.clear();
     localReportSeq.clear();
     void refreshGhostCardPending();
@@ -298,6 +303,23 @@ function observePendingRecovery(): (() => void) | undefined {
   });
 }
 
+function pendingRecoveryErrorCode(error: unknown): string | null {
+  const code = extractIpcError(error)?.code;
+  if (code === 'CONNECTION_CANCELLED' || code === 'OWNER_CHANGED') return null;
+  if (error instanceof Error || error instanceof DOMException) {
+    if (error.name === 'AbortError' || /^Error invoking remote method '[^']*': AbortError:/.test(error.message)) return null;
+  }
+  return code ?? 'UNKNOWN';
+}
+
+function notePendingRecovery(failure: { phase: 'read' | 'validate' | 'apply'; code: string } | null): void {
+  const next = failure ? `${failure.phase}:${failure.code}` : undefined;
+  if (next === pendingRecoveryFailure) return;
+  pendingRecoveryFailure = next;
+  if (failure) log.warn('card pending recovery failed', failure);
+  else log.info('card pending recovery restored');
+}
+
 async function recoverGhostCardPending(): Promise<boolean> {
   const ghosts = window.electronAPI?.ghosts;
   const owner = getDataOwnerGeneration();
@@ -306,10 +328,17 @@ async function recoverGhostCardPending(): Promise<boolean> {
   const before = new Map(localPending);
   const pushed = new Set<string>();
   pendingSnapshotPushes.add(pushed);
+  let phase: 'read' | 'validate' | 'apply' = 'read';
+  const isCurrent = () => epoch === pendingReadEpoch && isDataOwnerGenerationCurrent(owner);
   try {
     const views = await ghosts.getCardPendingSnapshot();
-    if (epoch !== pendingReadEpoch || !isDataOwnerGenerationCurrent(owner)
-      || !views || typeof views !== 'object' || Array.isArray(views)) return false;
+    if (!isCurrent()) return false;
+    phase = 'validate';
+    if (!views || typeof views !== 'object' || Array.isArray(views)) {
+      notePendingRecovery({ phase, code: 'INVALID_SNAPSHOT' });
+      return false;
+    }
+    phase = 'apply';
     let changed = false;
     for (const [callId, view] of Object.entries(views)) {
       if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
@@ -320,8 +349,11 @@ async function recoverGhostCardPending(): Promise<boolean> {
       if (storeCardPending(callId, null)) changed = true;
     }
     if (changed) bump();
+    if (isCurrent()) notePendingRecovery(null);
     return true;
-  } catch {
+  } catch (error) {
+    const code = isCurrent() ? pendingRecoveryErrorCode(error) : null;
+    if (code) notePendingRecovery({ phase, code });
     return false;
   } finally {
     pendingSnapshotPushes.delete(pushed);
@@ -621,6 +653,7 @@ export function __resetGhostCardStoreForTest(): void {
   unsubscribePendingHost?.();
   unsubscribePendingHost = undefined;
   pendingReadEpoch += 1;
+  pendingRecoveryFailure = undefined;
   loadedSessions.clear();
   pendingSnapshotPushes.clear();
   localPending.clear();
