@@ -3623,6 +3623,9 @@
         "confirmCleanupNoSize": "Bersihkan",
         "cleanupProtectionUnavailable": "Cindy tidak dapat memeriksa file yang masih digunakan. Coba bersihkan lagi nanti.",
         "cleanupInterrupted": "Pembersihan dihentikan karena Cindy tidak dapat memeriksa file yang masih digunakan. Ruang yang dikosongkan {{size}}, {{skipped}} item dilewati. Coba lagi nanti.",
+        "cleanupTmpDone": "File sementara yang dihapus: {{removed}}.",
+        "cleanupTmpIncomplete": "File sementara yang dihapus: {{removed}}. Gagal dihapus: {{skipped}}. Coba lagi nanti.",
+        "cleanupPartial": "Ruang yang dikosongkan: {{size}}. Item yang gagal dibersihkan: {{skipped}}. Coba lagi nanti.",
         "cleanupDoneToast": "{{size}} dibebaskan",
         "cleanupFailed": "Pembersihan gagal",
         "cleanupResult": "Pembersihan selesai, {{size}} dibebaskan; {{skipped}} item dilewati dengan aman karena statusnya berubah",
@@ -5583,6 +5586,8 @@
         "codexResetCredits": "{{count}} kredit reset batas"
       },
       "localAccount": {
+        "usePi": "Gunakan login Pi lokal",
+        "piUnavailable": "Login Pi lokal tidak lagi tersedia. Masuk dengan Google untuk menyambungkan akun.",
         "useClaude": "Masuk dengan Claude Code",
         "unavailable": "Claude Code bawaan belum siap. Coba lagi sebentar lagi."
       },
@@ -15587,6 +15592,7 @@
       "generate": "Buat Rekan",
       "modelRequired": "Pilih model yang tersedia di atas untuk melanjutkan.",
       "remoteDefaultModelRequired": "Atur model default yang tersedia untuk rekan di {{device}}, lalu coba lagi.",
+      "remoteModelSyncRequired": "Pengaturan model di {{device}} belum disinkronkan. Hubungkan aplikasi desktop dan coba lagi setelah sinkronisasi selesai.",
       "remoteCreateUnconfirmed": "Pembuatan di {{device}} belum terkonfirmasi. Coba lagi untuk membuka rekan yang sama.",
       "modelFollowsDefault": "Mengikuti model bawaan Rekan.",
       "modelForThisBot": "Pilihan ini hanya berlaku untuk Rekan ini.",
@@ -19614,6 +19620,7 @@
       "revealImage": "Tampilkan gambar di direktori",
       "revealImageSidebar": "Tampilkan di penjelajah berkas",
       "openInBrowser": "Buka di browser",
+      "openWithPlugin": "Buka dengan {{name}}",
       "openWithApp": "Buka dengan aplikasi bawaan",
       "openWithAppFailed": "Gagal membuka",
       "saveAs": "Simpan sebagai…",
@@ -21034,10 +21041,10 @@
       "savedModel": {
         "loading": "Menghubungkan ke model pilihan…",
         "checkFailed": "Tidak dapat memeriksa model pilihan",
-        "engine": "Mesin pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "source": "Sumber pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "model": "Model pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "thisTaskOnly": "Model dipilih hanya untuk tugas ini"
+        "engine": "Mesin pilihan tidak tersedia. Pilih model lain.",
+        "source": "Sumber pilihan tidak tersedia. Pilih model lain.",
+        "model": "Model pilihan tidak tersedia. Pilih model lain.",
+        "recentEffortOnly": "Tingkat penalaran sebelumnya hanya berlaku untuk tugas ini"
       },
       "deviceStillLoading": "Perangkat jarak jauh masih dimuat. Tunggu sebentar.",
       "remoteDefaultsLoadFailed": "Gagal memuat pengaturan perangkat jarak jauh. Periksa koneksi; Cindy sedang mencoba lagi.",
@@ -29206,7 +29213,8 @@
       "markDone": "Tandai selesai",
       "markOpen": "Tandai belum ditangani",
       "openTask": "Buka tugas",
-      "recalled": "Pengirim menarik pesan ini."
+      "recalled": "Pengirim menarik pesan ini.",
+      "handleHere": "Tangani di komputer ini"
     },
     "note": {
       "person": "Cindy akan menanganinya di tugas untuk {{name}}.",
@@ -29231,7 +29239,7 @@
       "minutes": "{{n}} menit",
       "cap": "Batas otomatis per orang",
       "capValue": "{{n}} per jam",
-      "hint": "Hanya komputer ini yang menangani pesan, dan hanya berubah jika Anda menggantinya. Anda dapat mengatur tindakan saat pesan tiba untuk tiap orang."
+      "hint": "Balasan otomatis kembali ke komputer dan tugas yang mengirim pesan."
     },
     "mode": {
       "person": "Satu tugas per orang",
@@ -29277,6 +29285,7 @@
       "request": "Kirim permintaan",
       "requested": "Permintaan terkirim. Menunggu diterima",
       "already": "Anda sudah bisa saling berkirim pesan",
+      "incoming": "Mereka telah mengirim permintaan. Terima di Pesan.",
       "self": "Ini kode kartu Anda sendiri",
       "notFound": "Tidak ada yang memiliki kode kartu ini",
       "hint": "Kirim kode ini ke seseorang. Setelah ia mengirim permintaan, terima di Pesan."

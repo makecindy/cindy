@@ -14,6 +14,7 @@ import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-b
 import { readGhostRecommendationEntries, recordGhostAdded } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.ts';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.ts';
 import { obtainGhostInstallConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.ts';
+import { sortInstalledForDisplay } from '../../../desktop/src/renderer/features/plugin/lib/ghostPluginViewModel.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { createPluginCompletion } from '../agent/wave4/plugin43/lifecycle.ts';
@@ -68,6 +69,7 @@ async function client(t, { failRosterPublish = false } = {}) {
   configureGhostSnapshotProcess(createSnapshotProcess);
   const pushes = [];
   const refreshes = [];
+  const recommendations = [];
   const warnings = [];
   const log = { trace() {}, debug() {}, info() {}, warn(message) { warnings.push(message); }, error() {}, fatal() {}, child() { return this; } };
   let held = false;
@@ -87,6 +89,7 @@ async function client(t, { failRosterPublish = false } = {}) {
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: (channel, payload) => {
+      if (channel === 'ghosts:recommendations-changed') recommendations.push(payload);
       if (channel !== 'ghosts:changed') return;
       if (failRosterPublish) throw new Error('synthetic publish failure');
       refreshes.push(payload.ghosts);
@@ -99,7 +102,7 @@ async function client(t, { failRosterPublish = false } = {}) {
   clock.mock.restore();
   ready = true;
   return {
-    profile, manager, runtime, pushes, refreshes, warnings, log, cardId: installedGhostStoragePart(card),
+    profile, manager, runtime, pushes, refreshes, recommendations, warnings, log, cardId: installedGhostStoragePart(card),
     clock: at => t.mock.method(Date, 'now', () => at), hold: () => { held = true; },
     activity: () => activity(pushes.at(-1)),
   };
@@ -198,7 +201,81 @@ test('a failed addition record keeps the remote install and sends no extra list'
   await fs.writeFile(store, entries);
 });
 
+async function forge(c, version = '1.0.0', isCurrent) {
+  const file = await writeArchive(c.profile, 'cmp-probe', 'Zeta Skill Probe', version);
+  const inspected = await c.manager.inspect(file);
+  return c.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(file, {
+    ghostId: inspected.manifest.id, packageSha256: inspected.packageSha256,
+    mutationOwner: c.runtime.captureMutationOwner(), consentPrompt: async () => true, isCurrent,
+  });
+}
+
+test('Forge refreshes the visible list once after each install and update record', async t => {
+  const c = await client(t);
+  const clock = c.clock(LATER);
+  const installed = await forge(c);
+  clock.mock.restore();
+  assert.equal(installed.action, 'installed');
+  assert.deepEqual(c.activity(), { 'cmp-card': [EARLIER, undefined], 'cmp-probe': [LATER, undefined] });
+  const visible = c.pushes.at(-1).map(({ manifest, installedAt, updatedAt }) =>
+    ({ id: manifest.id, name: manifest.name, installedAt, updatedAt }));
+  assert.deepEqual(sortInstalledForDisplay(visible).map(item => item.id), ['cmp-probe', 'cmp-card']);
+  assert.equal(c.refreshes.length, 1);
+  assert.equal(c.recommendations.length, 1);
+
+  const updatedClock = c.clock(UPDATED);
+  const updated = await forge(c, '1.0.1');
+  updatedClock.mock.restore();
+  assert.equal(updated.action, 'updated');
+  assert.equal(installedGhostStoragePart(updated.ghost), installedGhostStoragePart(installed.ghost));
+  assert.deepEqual(c.activity(), { 'cmp-card': [EARLIER, undefined], 'cmp-probe': [LATER, UPDATED] });
+  assert.equal(c.refreshes.length, 2);
+});
+
+test('a failed Forge history write keeps the install and recommendation notification without a refresh', async t => {
+  const c = await client(t);
+  const store = ownerScopedUserDataPath('ghost-recommendations.json');
+  await fs.rm(store);
+  await fs.mkdir(store);
+  const result = await forge(c);
+  assert.equal(result.action, 'installed');
+  assert.ok(c.runtime.getGhost(installedGhostStoragePart(result.ghost)));
+  assert.ok(c.warnings.includes('ghost recommendation install history unavailable'));
+  assert.equal(c.recommendations.length, 1);
+  assert.equal(c.refreshes.length, 0);
+});
+
+for (const interruption of ['account switch', 'profile hold', 'task revocation']) {
+  test(`Forge skips the refresh after a post-commit ${interruption}`, async t => {
+    const c = await client(t);
+    const install = c.manager.install.bind(c.manager);
+    let current = true;
+    t.mock.method(c.manager, 'install', async (...args) => {
+      const result = await install(...args);
+      if (interruption === 'account switch') t.after(beginAppSessionBoundary());
+      if (interruption === 'profile hold') c.hold();
+      if (interruption === 'task revocation') current = false;
+      return result;
+    });
+    assert.equal((await forge(c, '1.0.0', () => current)).action, 'installed');
+    assert.equal(c.pushes.length, 1);
+    assert.equal(c.refreshes.length, 0);
+  });
+}
+
 const rosterWarning = 'plugin roster refresh failed after history write';
+
+test('a failed Forge roster push keeps the install time and recommendation notification', async t => {
+  const c = await client(t, { failRosterPublish: true });
+  const clock = c.clock(LATER);
+  const result = await forge(c);
+  clock.mock.restore();
+  assert.equal(result.action, 'installed');
+  const id = installedGhostStoragePart(result.ghost);
+  assert.equal(readGhostRecommendationEntries().find(entry => entry.id === id).installedAt, LATER);
+  assert.equal(c.recommendations.length, 1);
+  assert.deepEqual(c.warnings, [rosterWarning]);
+});
 
 test('a failed list refresh keeps the recorded update and warns without exposing the error', async t => {
   const c = await client(t, { failRosterPublish: true });

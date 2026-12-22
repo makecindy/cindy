@@ -254,4 +254,196 @@ describe('remoteResourceCollectionCooldown', () => {
     offB();
     expect(cbs.status).toBeNull();
   });
+
+  it('preserves unexpired negative cooldown and known appVersion across transient link churn and clears immediately on semantic invalidation', () => {
+    const cbs: {
+      status: ((payload: { status: 'stopped' | 'connecting' | 'online'; dataPathChangedDeviceId?: string }) => void) | null;
+      reopen: ((payload: { deviceId: string }) => void) | null;
+      reset: ((payload: { deviceId: string; offline?: boolean }) => void) | null;
+      accessRevoked: ((payload: { deviceId: string }) => void) | null;
+      controlTarget: ((payload: { deviceId: string; enabled: boolean }) => void) | null;
+      presence: ((payload: { deviceId: string; online: boolean; remoteControlEnabled?: boolean; appVersion?: string | null }) => void) | null;
+      ownership: ((payload: { standby: boolean }) => void) | null;
+    } = {
+      status: null,
+      reopen: null,
+      reset: null,
+      accessRevoked: null,
+      controlTarget: null,
+      presence: null,
+      ownership: null,
+    };
+    const api = {
+      onStatusChanged: vi.fn((cb) => { cbs.status = cb; return () => { cbs.status = null; }; }),
+      onPeerLinkReopened: vi.fn((cb) => { cbs.reopen = cb; return () => { cbs.reopen = null; }; }),
+      onPeerLinkReset: vi.fn((cb) => { cbs.reset = cb; return () => { cbs.reset = null; }; }),
+      onAccessRevoked: vi.fn((cb) => { cbs.accessRevoked = cb; return () => { cbs.accessRevoked = null; }; }),
+      onControlTargetChanged: vi.fn((cb) => { cbs.controlTarget = cb; return () => { cbs.controlTarget = null; }; }),
+      onPresenceChanged: vi.fn((cb) => { cbs.presence = cb; return () => { cbs.presence = null; }; }),
+      onOwnershipChanged: vi.fn((cb) => { cbs.ownership = cb; return () => { cbs.ownership = null; }; }),
+    };
+    const onReopen = vi.fn();
+    const onOwnershipResume = vi.fn();
+    const off = subscribeRemoteResourcePeerEvents(api, {
+      onStatus: vi.fn(),
+      onPeerReopen: onReopen,
+      onOwnershipResume,
+    });
+    const ownerScope = 'owner-1';
+    const miss = new Error("[NOT_FOUND] remote resource collection 'bot-groups' does not exist");
+    const scopeFor = (deviceId: string) => ({
+      ownerScope,
+      deviceId,
+      collectionId: 'bot-groups',
+      epoch: getRemoteResourcePeerEpoch(deviceId),
+    });
+
+    expect(noteRemoteResourcePeerVersion('dev-a', '0.1.190')).toBe(false);
+    expect(noteRemoteResourcePeerVersion('dev-b', '0.1.190')).toBe(false);
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-a'), miss, 1_000)).toBe(true);
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-b'), miss, 1_000)).toBe(true);
+
+    let prevEpochA = getRemoteResourcePeerEpoch('dev-a');
+    for (let i = 1; i <= 10; i += 1) {
+      const now = 1_000 + i * 20_000;
+      cbs.status?.({ status: 'connecting' });
+      cbs.status?.({ status: 'online' });
+      const nextEpochA = getRemoteResourcePeerEpoch('dev-a');
+      expect(nextEpochA).toBeGreaterThan(prevEpochA);
+      prevEpochA = nextEpochA;
+      expect(remoteResourceCollectionCooldown.remainingMs(scopeFor('dev-a'), now)).toBe(
+        1_000 + REMOTE_RESOURCE_COLLECTION_COOLDOWN_TTL_MS - now,
+      );
+      expect(remoteResourceCollectionCooldown.active(scopeFor('dev-a'), now)).toBe(true);
+      expect(remoteResourceCollectionCooldown.active(scopeFor('dev-b'), now)).toBe(true);
+    }
+
+    cbs.status?.({ status: 'online', dataPathChangedDeviceId: 'dev-a' });
+    expect(getRemoteResourcePeerEpoch('dev-a')).toBeGreaterThan(prevEpochA);
+    expect(remoteResourceCollectionCooldown.remainingMs(scopeFor('dev-a'), 220_000)).toBe(
+      1_000 + REMOTE_RESOURCE_COLLECTION_COOLDOWN_TTL_MS - 220_000,
+    );
+
+    cbs.reset?.({ deviceId: 'dev-a' });
+    cbs.reset?.({ deviceId: 'dev-a', offline: true });
+    cbs.reopen?.({ deviceId: 'dev-a' });
+    cbs.presence?.({ deviceId: 'dev-a', online: false, remoteControlEnabled: false });
+    cbs.presence?.({ deviceId: 'dev-a', online: true, remoteControlEnabled: true });
+    cbs.presence?.({ deviceId: 'dev-a', online: true, remoteControlEnabled: true, appVersion: '0.1.190' });
+    expect(noteRemoteResourcePeerVersion('dev-a', null)).toBe(false);
+    expect(noteRemoteResourcePeerVersion('dev-a', '0.1.190')).toBe(false);
+    expect(remoteResourceCollectionCooldown.remainingMs(scopeFor('dev-a'), 250_000)).toBe(
+      1_000 + REMOTE_RESOURCE_COLLECTION_COOLDOWN_TTL_MS - 250_000,
+    );
+    expect(remoteResourceCollectionCooldown.remainingMs(scopeFor('dev-a'), 1_000 + REMOTE_RESOURCE_COLLECTION_COOLDOWN_TTL_MS)).toBe(0);
+
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-a'), miss, 400_000)).toBe(true);
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-b'), miss, 400_000)).toBe(true);
+    cbs.presence?.({ deviceId: 'dev-a', online: true, remoteControlEnabled: false });
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-a'), 400_001)).toBe(false);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-b'), 400_001)).toBe(true);
+
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-a'), miss, 401_000)).toBe(true);
+    cbs.accessRevoked?.({ deviceId: 'dev-a' });
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-a'), 401_001)).toBe(false);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-b'), 401_001)).toBe(true);
+
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-a'), miss, 402_000)).toBe(true);
+    cbs.presence?.({ deviceId: 'dev-a', online: true, remoteControlEnabled: true });
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-a'), 402_001)).toBe(true);
+    cbs.presence?.({ deviceId: 'dev-a', online: true, remoteControlEnabled: true, appVersion: '0.1.198' });
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-a'), 402_002)).toBe(false);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-b'), 402_002)).toBe(true);
+
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-a'), miss, 403_000)).toBe(true);
+    const reopensBeforeControl = onReopen.mock.calls.length;
+    cbs.controlTarget?.({ deviceId: 'dev-a', enabled: true });
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-a'), 403_001)).toBe(false);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-b'), 403_001)).toBe(true);
+    expect(onReopen.mock.calls.length).toBe(reopensBeforeControl + 1);
+
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-a'), miss, 404_000)).toBe(true);
+    cbs.ownership?.({ standby: false });
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-a'), 404_001)).toBe(false);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-b'), 404_001)).toBe(false);
+    expect(onOwnershipResume).toHaveBeenCalledTimes(1);
+
+    off();
+  });
+
+  it('blocks late device-scoped misses after clearDevice without raising the global cleared floor for unrelated peers', () => {
+    const cooldown = createRemoteResourceCollectionCooldown(REMOTE_RESOURCE_LIST_CHANNEL, { maxEntries: 2 });
+    const miss = new Error("[NOT_FOUND] remote resource collection 'bot-groups' does not exist");
+    const devA = { ownerScope: 'owner-1', deviceId: 'dev-a', collectionId: 'bot-groups', epoch: 1 };
+    const devB = { ownerScope: 'owner-1', deviceId: 'dev-b', collectionId: 'bot-groups', epoch: 1 };
+    const devC = { ownerScope: 'owner-1', deviceId: 'dev-c', collectionId: 'bot-groups', epoch: 1 };
+
+    const sinceBeforeClear = cooldown.begin();
+    cooldown.clearDevice('dev-a');
+    expect(cooldown.recordMiss(devA, miss, 1_000, sinceBeforeClear)).toBe(false);
+    expect(cooldown.recordMiss(devB, miss, 1_000, sinceBeforeClear)).toBe(true);
+    expect(cooldown.active(devB, 1_001)).toBe(true);
+
+    const sinceBeforeEviction = cooldown.begin();
+    const devD = { ownerScope: 'owner-1', deviceId: 'dev-d', collectionId: 'bot-groups', epoch: 1 };
+    cooldown.clearDevice('dev-a');
+    cooldown.clearDevice('dev-b');
+    cooldown.clearDevice('dev-c');
+    expect(cooldown.recordMiss(devC, miss, 2_000, sinceBeforeEviction)).toBe(false);
+    expect(cooldown.recordMiss(devD, miss, 2_000, sinceBeforeEviction)).toBe(true);
+    expect(cooldown.active(devD, 2_001)).toBe(true);
+
+    const sinceBeforeGlobalClear = cooldown.begin();
+    cooldown.clear();
+    expect(cooldown.recordMiss(devD, miss, 3_000, sinceBeforeGlobalClear)).toBe(false);
+
+    expect(cooldown.recordMiss(devA, miss, 4_000)).toBe(true);
+    cooldown.rebindDeviceEpoch('dev-a', 99, 100);
+    expect(cooldown.active({ ...devA, epoch: 100 }, 4_001)).toBe(false);
+    expect(cooldown.active(devA, 4_001)).toBe(false);
+  });
+
+  it('invalidates cooldown when an initially unknown appVersion first reports a non-empty version while keeping null-only churn cooled', () => {
+    const cbs: {
+      status: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | null;
+      presence: ((payload: { deviceId: string; online: boolean; remoteControlEnabled?: boolean; appVersion?: string | null }) => void) | null;
+    } = { status: null, presence: null };
+    const api = {
+      onStatusChanged: vi.fn((cb) => { cbs.status = cb; return () => { cbs.status = null; }; }),
+      onPresenceChanged: vi.fn((cb) => { cbs.presence = cb; return () => { cbs.presence = null; }; }),
+    };
+    const onReopen = vi.fn();
+    const off = subscribeRemoteResourcePeerEvents(api, { onStatus: vi.fn(), onPeerReopen: onReopen });
+    const ownerScope = 'owner-1';
+    const miss = new Error("[NOT_FOUND] remote resource collection 'bot-groups' does not exist");
+    const scopeFor = (deviceId: string) => ({
+      ownerScope,
+      deviceId,
+      collectionId: 'bot-groups',
+      epoch: getRemoteResourcePeerEpoch(deviceId),
+    });
+
+    expect(noteRemoteResourcePeerVersion('dev-null', null)).toBe(false);
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-null'), miss, 1_000)).toBe(true);
+    cbs.status?.({ status: 'connecting' });
+    cbs.status?.({ status: 'online' });
+    expect(noteRemoteResourcePeerVersion('dev-null', null)).toBe(false);
+    expect(noteRemoteResourcePeerVersion('dev-null', '')).toBe(false);
+    cbs.presence?.({ deviceId: 'dev-null', online: true, remoteControlEnabled: true, appVersion: null });
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-null'), 2_000)).toBe(true);
+
+    const epochBeforeReport = getRemoteResourcePeerEpoch('dev-null');
+    cbs.presence?.({ deviceId: 'dev-null', online: true, remoteControlEnabled: true, appVersion: '0.1.199' });
+    expect(getRemoteResourcePeerEpoch('dev-null')).toBeGreaterThan(epochBeforeReport);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-null'), 2_001)).toBe(false);
+    expect(onReopen).toHaveBeenCalledWith('dev-null');
+
+    expect(remoteResourceCollectionCooldown.recordMiss(scopeFor('dev-null'), miss, 3_000)).toBe(true);
+    expect(noteRemoteResourcePeerVersion('dev-null', null)).toBe(false);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-null'), 3_001)).toBe(true);
+    expect(noteRemoteResourcePeerVersion('dev-null', '0.1.199')).toBe(false);
+    expect(remoteResourceCollectionCooldown.active(scopeFor('dev-null'), 3_002)).toBe(true);
+
+    off();
+  });
 });

@@ -374,6 +374,45 @@ it("selects local and remote plugin engines and submits acp schedule inputs", as
   });
 });
 
+it("keeps the plugin engine options and agents references across re-renders until a source list changes", async () => {
+  const pluginEngine = {
+    key: "dsh:dsh",
+    providerId: "acp-plugin:dsh:dsh",
+    ghostId: "dsh",
+    harnessId: "dsh",
+    name: "DeepSeek Harness",
+    availability: { state: "available" },
+    models: [{ id: "deepseek-v4", displayName: "DeepSeek V4", efforts: ["high"] }],
+    permissionModes: [{ id: "default", displayName: "Default" }],
+    defaultPermissionMode: "default",
+  };
+  h.pluginEngines = [pluginEngine];
+  h.remotePluginEngines = [{ ...pluginEngine, deviceId: "studio", deviceName: "Studio" }];
+  await renderDraft();
+  const options = h.picker.unified.pluginEngines;
+  const agents = h.picker.unified.agents;
+  expect(options.engines).toHaveLength(2);
+  await renderDraft();
+  expect(h.picker.unified.pluginEngines).toBe(options);
+  expect(h.picker.unified.agents).toBe(agents);
+  h.ownerCurrent = false;
+  await renderDraft();
+  expect(h.picker.unified.pluginEngines).toBe(options);
+  await expect(h.picker.unified.pluginEngines.onSelect({
+    providerId: "acp-plugin:dsh:dsh",
+    deviceId: "studio",
+    modelId: "deepseek-v4",
+    effort: "high",
+  })).rejects.toThrow("PLUGIN_DRAFT_CLOSED");
+  h.ownerCurrent = true;
+  h.remotePluginEngines = [];
+  await renderDraft();
+  expect(h.picker.unified.pluginEngines).not.toBe(options);
+  expect(h.picker.unified.pluginEngines.engines).toHaveLength(1);
+  expect(h.picker.unified.pluginEngines.onSelect).toBe(options.onSelect);
+  expect(h.picker.unified.pluginEngines.onOpen).toBe(options.onOpen);
+});
+
 it("waits for picker onClosed before reopening the draft sheet after selecting a model group", async () => {
   const { resetHostModelGroupsCacheForTests } = await import("@/session/hostModelGroups");
   resetHostModelGroupsCacheForTests();

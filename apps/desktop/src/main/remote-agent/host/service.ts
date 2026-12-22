@@ -3,6 +3,7 @@ import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabili
 import {
   assertMemberBudget,
   assertMemberTokenLimit,
+  assertOwnerTokenLimit,
   memberBudgetAllows,
   memberBudgetDenial,
 } from '../../device-link/providerShareBudgetRuntime.js';
@@ -995,7 +996,8 @@ export function installRemoteAgentHost(options: {
         const memberId = access?.memberId;
         const allowed = (id: string) => {
           if (!providerOpenTo(controller, id) || !shareTaskModelAllowed(controller, model, sessionId) || !remoteModelAccess.allows(id, model, memberId)) return false;
-          assertMemberBudget(id, model, memberId);
+          if (isProviderSharePeer(controller)) assertMemberBudget(id, model, memberId);
+          else assertOwnerTokenLimit(id);
           return true;
         };
         if (isProviderSharePeer(controller)) {
@@ -1017,7 +1019,7 @@ export function installRemoteAgentHost(options: {
         return (isProviderSharePeer(controller) ? guestAllows(controller, providerId, sessionId) : isRemoteProviderInvocationAllowed(providerId))
           && shareTaskModelAllowed(controller, model ?? '', sessionId)
           && remoteModelAccess.allows(providerId, model ?? '', access?.memberId)
-          && (assertMemberBudget(providerId, model ?? '', access?.memberId), true);
+          && (isProviderSharePeer(controller) ? assertMemberBudget(providerId, model ?? '', access?.memberId) : assertOwnerTokenLimit(providerId), true);
       },
     },
     bindGuestProviderRoute: createGuestProviderRouteBinder({

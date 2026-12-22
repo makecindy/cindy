@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
@@ -616,6 +616,23 @@ describe('model advanced editor', () => {
       expect(config.runtimes.codex!.models).toEqual([{ id: 'k3.1-pro', name: 'K3.1', interfaceId }]);
       expect(buildUserProvider(config).models.codex![0].selectedInterface?.api).toBe('openai-responses');
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+  });
+
+  it('displays upstream context and output from the OpenCode Go inventory', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
+    const [model] = parseModelsListResponse({ data: [{
+      id: 'deepseek-v4-pro', limit: { context: 1_000_000, output: 384_000 },
+      capabilities: { tools: { supported: true } },
+    }] }, 'https://opencode.ai/zen/go/v1/models')!;
+    const source = { ...buildUserProvider({ id: 'opencode-go', name: 'OpenCode Go', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [model] },
+    } }), connected: true };
+    const projected = source.models.codex![0];
+    const result = render(drawer(projected, projected.defaultEffort, projected.efforts, source));
+    const context = screen.getByText('settings.providers.models.advanced.contextWindow').parentElement!;
+    expect(within(context).getByText('1,000,000')).toBeTruthy();
+    expect(screen.getByText('384,000')).toBeTruthy();
+    result.unmount();
   });
 
   it('does not display metered model specs or prices for a Kimi Code connection', () => {
