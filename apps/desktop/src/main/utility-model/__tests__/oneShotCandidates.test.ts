@@ -286,6 +286,19 @@ describe('utility one-shot candidates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('网关模型只登记在 claude-code 路由时按其图片能力 %s 决定是否发送', async supportsImageInput => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-kimi-k2.6'];
+    activeCatalog.mockReturnValue({ providers: [{
+      id: 'xd', routing: {}, models: { codex: [], 'claude-code': [{ id: 'moonshotai/kimi-k2.6', supportsImageInput }] },
+    }] } as never);
+    if (supportsImageInput) fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: supportsImageInput });
+    expect(fetchMock).toHaveBeenCalledTimes(supportsImageInput ? 1 : 0);
+  });
+
   it.each(['openai-chat', 'openai-responses', 'anthropic-messages'] as const)(
     '图文按 %s 协议编码，固定模型禁用视觉时不转发', async wireProtocol => {
       const model = { id: 'model', name: 'Model', mode: 'chat', supportsImageInput: false };

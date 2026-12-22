@@ -1827,7 +1827,11 @@ function acceptsImages(model: CatalogModel | undefined, fallback = false): boole
 
 function profileAcceptsImages(profile: UtilityModelProfile): boolean {
   const provider = getCatalog().providers.find(item => item.id === utilityProfileRouteProviderId(profile));
-  const model = provider && findProviderModel(provider, 'codex', profile.model);
+  const declared = profile.transport === 'litellm-chat-completions'
+    ? [provider?.models.codex, ...Object.values(provider?.models ?? {})].flatMap(models => models ?? [])
+    : provider?.models.codex ?? [];
+  const model = declared.find(item => item.id === profile.model
+    && (item.supportsImageInput !== undefined || item.modalities !== undefined));
   return acceptsImages(model, profile.supportsImageInput);
 }
 
