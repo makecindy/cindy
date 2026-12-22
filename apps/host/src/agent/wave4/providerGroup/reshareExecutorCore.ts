@@ -5,12 +5,12 @@ import type { ProviderGroupConfig } from '../../../../../desktop/src/shared/prov
 import { PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../../../desktop/src/shared/providerShare.js';
 
 export const HOST_GROUP_RESHARE_NOTES = {
-  role: '分组侧转分享执行者：从分组里移出共享电脑后，向原主人那台电脑撤销转分享并删掉清理记录；已收分享确认消失时移出对应成员；记录共享电脑所在主机。复用桌面 reshare.ts 与 removedShares.ts，不改写。D5 的 6b/6c 是协议另一端（本机收到转分享请求后的同步、撤回与中继消费），不含这三件事。',
+  role: '分组侧转分享执行者：从分组里移出共享电脑后，向属主那台电脑撤销转分享并删掉清理记录；已收分享确认消失时移出对应成员；记录共享电脑所在主机。复用桌面 reshare.ts 与 removedShares.ts，不改写。D5 的 6b/6c 是协议另一端（本机收到转分享请求后的同步、撤回与中继消费），不含这三件事。',
   lock: '不把整轮同步交给 withWriter：readCaps、invoke 等远端调用期间不占订阅写锁，用户照常能保存分组。只有删清理记录、移出成员、记录主机这几步真正写文件时才取 Host 写权，且整段只做本地读写。',
   scope: '每个作用域绑定当时的账号和 Host 写者。远端返回后、写文件前重新核对账号、写者和边界；换号、交出写权或 hold 后不写，旧作用域停掉，随即按新写者重建并补跑一轮；当时没有可用写者时，由 onScopeChanged（写权交接、换号、边界结束时由装配通知）在条件恢复后补跑，start 时还没有写者也靠它接上。删清理记录由存储按 token 原子比对，新 token 的记录不会被旧答复删掉。',
   prune: '只有已收分享列表在所有区域都确认、且来宾策略已确认时才移出成员；启动中、断线、部分区域不可用、换号期间确认集为 null，一个成员都不删。Host 的已收分享目前不确认跨区域列表（provider-share-received.ts 的 unconfirmedCrossRegion），所以确认集在 Host 上一直是 null，暂不自动移出成员，与桌面客户端模式现状一致；Host 支持跨区域确认后自动生效。',
-  resume: '清理记录落在分组文件里：远端失败按核心的退避重试；远端成功但删记录失败时下一轮重发空名单再删，原主人侧重复撤销无副作用；Host 重启后 start 会以 startup 再跑一轮。',
-  removedPaused: '分享为 removed 或 paused 时核心不发清理，记录留着；Host 上确认集为 null，已消失的分享判为 unknown，核心照常按退避重试，但分享目录捕获不到来宾访问，本地就拒绝，不会发出请求。removed：原主人移除成员或删分享时会断开该来宾控制端并按 (shareId, memberId) 修剪转分享记录，转分享请求也必须来自仍在名单里的来宾，所以授权已随分享失效，记录只是待删的残留。paused：成员仍在、授权仍在，恢复后已收分享变更会再次触发清理并续做。',
+  resume: '清理记录落在分组文件里：远端失败按核心的退避重试；远端成功但删记录失败时下一轮重发空名单再删，属主侧重复撤销无副作用；Host 重启后 start 会以 startup 再跑一轮。',
+  removedPaused: '分享为 removed 或 paused 时核心不发清理，记录留着；Host 上确认集为 null，已消失的分享判为 unknown，核心照常按退避重试，但分享目录捕获不到来宾访问，本地就拒绝，不会发出请求。removed：属主移除成员或删分享时会断开该来宾控制端并按 (shareId, memberId) 修剪转分享记录，转分享请求也必须来自仍在名单里的来宾，所以授权已随分享失效，记录只是待删的残留。paused：成员仍在、授权仍在，恢复后已收分享变更会再次触发清理并续做。',
   owned: '正向同步（按我分出去的成员补转分享条目）要属主侧快照。7a 期间 ownedShares 传 null：核心不发名单；allows 恒为 false，needsUpdate 恒为 false，summary 为 null，与桌面客户端模式现状一致，不会因此放行。7b 启动属主侧时再接。',
 } as const;
 

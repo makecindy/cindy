@@ -9,7 +9,7 @@ import type { createHostGroupStorage } from './provider-group-storage.js';
 
 export const HOST_GROUP_RESHARE_ASSEMBLY_NOTES = {
   dormant: '7a-0 休眠装配：不进 hostIpcEntries、不注册通道、不被生产模块加载。7a 切换时由分组运行时接入，已收分享与分享目录用 #23482 sources.shared 的同一份实例，不另起轮询。',
-  transport: '撤销请求沿分享目录的同一条受控通道发往原主人那台电脑：先按当前已收分享捕获来宾访问（成员、主机、访问代次、撤销凭据），发前和收后都复核；对方拒绝时如实抛出，由核心退避重试。',
+  transport: '撤销请求沿分享目录的同一条受控通道发往属主那台电脑：先按当前已收分享捕获来宾访问（成员、主机、访问代次、撤销凭据），发前和收后都复核；对方拒绝时如实抛出，由核心退避重试。',
 } as const;
 
 export interface HostGroupReshareSources {
