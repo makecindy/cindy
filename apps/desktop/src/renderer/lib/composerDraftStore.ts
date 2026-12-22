@@ -990,12 +990,12 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const previousText = drafts.get(key)?.text ?? null;
-  const emptyEditor = !previousText && withoutIntent.text?.type === 'doc' && (!firstBlock ||
+  const syncText = key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable();
+  const emptyEditor = syncText && !previousText && withoutIntent.text?.type === 'doc' && (!firstBlock ||
     (firstBlock.type === 'paragraph' && !firstBlock.content?.length && withoutIntent.text.content?.length === 1));
   const normalized = emptyEditor ? { ...withoutIntent, text: null } : withoutIntent;
   const nextDraft = permissionModeOverride === undefined ? normalized : { ...normalized, permissionModeOverride };
-  const textChanged = key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
-    JSON.stringify(previousText) !== JSON.stringify(nextDraft.text ?? null);
+  const textChanged = syncText && JSON.stringify(previousText) !== JSON.stringify(nextDraft.text ?? null);
   if (textChanged) {
     syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }

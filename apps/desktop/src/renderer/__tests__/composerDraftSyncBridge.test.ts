@@ -1448,6 +1448,34 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(mode === 'delete' ? undefined : original);
   });
 
+  it('rechecks pending ownership when native Desktop advances the same account generation', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const sessionKey = 'pending-native';
+    const text = plainTextToComposerDocument('saved');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
+    const stale = Promise.withResolvers<unknown>();
+    const requested = Promise.withResolvers<void>();
+    const get = vi.fn().mockImplementationOnce(() => {
+      requested.resolve();
+      return stale.promise;
+    }).mockResolvedValue({ id: sessionKey, status: 'active' });
+    Object.assign(window.electronAPI!, { hostClientMode: false, localDb: { sessions: { get } } });
+    const bridge = createBridge({ isKnownLocalSession: () => false });
+    const hydration = bridge.hydrateOwner(ownerId, ownerPrefix);
+    await Promise.race([hydration, requested.promise]);
+    expect(get).toHaveBeenCalledExactlyOnceWith(sessionKey);
+    setDataOwnerGeneration(ownerId, 2);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    stale.resolve(null);
+    await hydration;
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: 'importLegacy', entries: [expect.objectContaining({ sessionKey, text: 'saved' })] }),
+      { dataOwnerId: ownerId, ownerGeneration: 2 },
+    );
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
   it.each(['recover', 'clear', 'owner', 'disconnect', 'owner last'])('rechecks pending ownership after Host reconnect: %s', async mode => {
     setDataOwnerGeneration(ownerId, 1);
     const sessionKey = 'outside-cache';
@@ -1979,6 +2007,30 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(otherWindow ? newer : undefined);
   });
 
+  it.each(['untouched', 'edited', 'pending', 'composing', 'older'])('projects a winning remote snapshot over a restored fallback: %s', async mode => {
+    const sessionKey = 'deferred-snapshot';
+    const key = ownerPrefix + sessionKey;
+    const fallback = await seedMissingHandlerDraft(sessionKey);
+    const remote = plainTextToComposerDocument('remote edit');
+    const updatedAt = Date.now();
+    expect(writePersistedComposerDraft(key, fallback, updatedAt)).toBe(true);
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1, sessionKey, deviceId: 'mac-mini', text: remote, dirtyText: true, revision: 2,
+      updatedAt: updatedAt + (mode === 'older' ? -1000 : 1000),
+    })).toBe(true);
+    let device: string | null = null;
+    const bridge = createBridge({ isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(fallback);
+    const current = mode === 'edited' ? plainTextToComposerDocument('local edit') : { ...fallback };
+    activeText.set(sessionKey, current);
+    if (mode === 'pending') pendingLocalTimerKeys.add(sessionKey);
+    if (mode === 'composing') bridge.setImeComposing(true, sessionKey);
+    device = 'mac-mini';
+    bridge.resumeLegacyDrafts();
+    expect(activeText.get(sessionKey)).toEqual(mode === 'untouched' ? remote : current);
+  });
+
   it.each(['write', 'snapshot', 'late failure', 'newer'])('retires local replay on remote legacy handoff: %s', async mode => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
@@ -2086,7 +2138,10 @@ describe('composerDraftSyncBridge', () => {
         device = 'mac-mini';
         bridge.resumeLegacyDrafts();
       }
-      if (mode === 'owner-change') setDataOwnerGeneration(ownerId, 2);
+      if (mode === 'owner-change') {
+        getMany.mockResolvedValueOnce([]);
+        setDataOwnerGeneration(ownerId, 2);
+      }
       if (fallback || mode === 'side-chat' || mode === 'outside-page') {
         localList.mockResolvedValueOnce({ revision: 2, drafts: [{
           sessionKey, text: 'saved local', attachments: [], revision: 2, updatedAt: Date.now(),
@@ -2098,6 +2153,11 @@ describe('composerDraftSyncBridge', () => {
       else if (mode === 'failed') result.reject(new Error('offline'));
       else result.resolve(mode === 'missing' ? [] : [row]);
       await hydration;
+      if (mode === 'owner-change') {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(getMany).toHaveBeenCalledTimes(2);
+        expect(getMany).toHaveBeenLastCalledWith([sessionKey]);
+      }
       expect(get).toHaveBeenCalledTimes(fallback ? 1 : 0);
       bridge.resumeLegacyDrafts();
       const imports = localMutate.mock.calls.filter(([mutation]) => mutation.op === 'importLegacy');

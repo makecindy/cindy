@@ -995,20 +995,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function ensureSubscriptions(): void {
     if (!stopLocalProjectionSubscriptions && usesDesktopDraftOwnerStamp()) {
-      let awaitingOwner = false;
-      const refreshActiveProjection = (reconnected = false) => {
+      const refreshActiveProjection = () => {
         listRequest++;
         const owner = adapter.getActiveOwnerId();
         if (localProjectionConnection === null) return;
-        if (!owner || !captureLocalDraftOwner(owner)) {
-          awaitingOwner ||= reconnected;
-          return;
-        }
-        if (!reconnected && !awaitingOwner) {
-          void refreshLocalProjection(owner, adapter.getOwnerPrefix(), ownerGeneration);
-          return;
-        }
-        awaitingOwner = false;
+        if (!owner || !captureLocalDraftOwner(owner)) return;
         void refreshOwnerDrafts(owner, adapter.getOwnerPrefix(), 'reconnect').catch(err => {
           log.warn('deferred composer draft hydration failed', err);
         });
@@ -1020,7 +1011,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const previous = localProjectionConnection;
         if (next === previous) return;
         localProjectionConnection = next;
-        if (next === null || previous !== undefined) refreshActiveProjection(next !== null);
+        if (next === null || previous !== undefined) refreshActiveProjection();
       });
       stopLocalProjectionSubscriptions = () => { offOwner(); offConnection?.(); };
     }
@@ -1448,7 +1439,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (hasCurrentText && snapshot.text && (!snapshot.pendingClear || snapshot.dirtyText)) {
         const existing = settledEditorSnapshot(localKey);
-        if (existing && !existing.text) {
+        const restored = restoredHostFallbacks.get(key);
+        if (existing && (!existing.text || (restored && snapshot.updatedAt >= restored.updatedAt &&
+            JSON.stringify(existing.text) === JSON.stringify(restored.text)))) {
+          restoredHostFallbacks.delete(key);
           adapter.applySyncedState(localKey, {
             op: 'hydrate',
             text: snapshot.text,
