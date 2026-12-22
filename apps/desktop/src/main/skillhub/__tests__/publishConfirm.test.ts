@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SkillPublishConfirmEvent, SkillPublishConfirmRequest } from '../../../shared/skillhubPublishConfirm';
-import { SkillPublishConfirmBridge } from '../publishConfirm';
+import { beginSkillPublishTask, cancelSkillPublishTasks, SkillPublishConfirmBridge } from '../publishConfirm';
 
 const base: Omit<SkillPublishConfirmRequest, 'requestId'> = {
   ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
@@ -71,6 +71,41 @@ describe('SkillPublishConfirmBridge', () => {
     expect(events[3]).toEqual({ kind: 'settled', requestId: a.requestId });
     await expect(first).resolves.toEqual({ confirmed: false });
     await expect(second).resolves.toEqual({ confirmed: true, audience: { type: 'all' } });
+  });
+
+  it('rejects invalid resolved hints immediately without sending a card or falling back to everyone', async () => {
+    const bridge = new SkillPublishConfirmBridge();
+    const send = vi.fn(() => false);
+    await expect(bridge.request({
+      ...base, initialAudience: { type: 'matchAny', emails: ['a'.repeat(243) + '@example.com'] },
+    }, send)).rejects.toThrow('Invalid Skill audience hint');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('dismisses cards only for the stopped session and rejects late answers', async () => {
+    const bridge = new SkillPublishConfirmBridge();
+    const events: SkillPublishConfirmEvent[] = [];
+    const send = (event: SkillPublishConfirmEvent) => { events.push(event); return true; };
+    const first = beginSkillPublishTask('first');
+    const other = beginSkillPublishTask('other');
+    try {
+      const pending = bridge.request(base, send, first.signal);
+      const independent = bridge.request(base, send, other.signal);
+      const [a, b] = events;
+      cancelSkillPublishTasks('first');
+      expect(events.slice(2)).toEqual([{ kind: 'settled', requestId: a.requestId }]);
+      await expect(pending).resolves.toEqual({ confirmed: false });
+      const answer = { confirmed: true, audience: { type: 'all' } };
+      expect(bridge.resolve(a.requestId, answer)).toBe(false);
+      expect(bridge.resolve(b.requestId, answer)).toBe(true);
+      await expect(independent).resolves.toEqual(answer);
+      await expect(bridge.request(base, send, first.signal)).resolves.toEqual({ confirmed: false });
+      expect(events).toHaveLength(4);
+    } finally {
+      first.release();
+      other.release();
+      bridge.cancelAll();
+    }
   });
 
   it('answers each card once', async () => {

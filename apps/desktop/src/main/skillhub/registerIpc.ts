@@ -340,11 +340,11 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     isManagedPath: (absolutePath) => isBuiltInSkillPath(absolutePath)
       || isPluginManagedSkillPath(absolutePath, options.getManagedSkillRoots()),
     errorCode: (error) => error instanceof ServerApiError ? error.code : 'INTERNAL',
-    confirmTeamPublish: async ({ name, displayName, audienceHint }) => {
+    confirmTeamPublish: async ({ name, displayName, audienceHint, signal }) => {
       const ownerStamp = getActiveDataOwnerPushStamp();
       const hint = normalizeAudienceHint(audienceHint);
       const matched = hint
-        ? await resolveAudienceHint(createPluginAuthorApi(), hint, AbortSignal.timeout(10_000))
+        ? await resolveAudienceHint(createPluginAuthorApi(), hint, AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
         : { departmentIds: [], members: [], emails: [], unresolved: [] };
       const membershipIds = matched.members.map((member) => member.membershipId);
       const chosen = matched.departmentIds.length + membershipIds.length + matched.emails.length > 0;
@@ -376,7 +376,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
           } catch { continue; }
         }
         return delivered > 0;
-      });
+      }, signal);
     },
   });
 

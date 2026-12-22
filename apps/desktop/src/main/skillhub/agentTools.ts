@@ -3,6 +3,7 @@ import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 import type { LiziMcpSessionContext, SessionPathAuthorization, SessionPathAuthorizationRequest, SkillhubAgentCallback } from '@cindy/mcps';
+import { beginSkillPublishTask, InvalidSkillAudienceHintError } from './publishConfirm';
 import type { SkillhubIdentityPolicy } from '../../shared/skillhubIdentityPolicy';
 import type { SkillPublishConfirmDecision, SkillPublishVisibilityChoice } from '../../shared/skillhubPublishConfirm';
 import type { SkillAudience } from '../../shared/skillhubAudience';
@@ -18,6 +19,7 @@ export interface SkillhubAgentServices {
   isManagedPath: (absolutePath: string) => boolean;
   errorCode: (error: unknown) => string;
   confirmTeamPublish: (request: {
+    signal: AbortSignal;
     name: string;
     displayName: string | null;
     audienceHint?: PublisherAudienceHint;
@@ -50,7 +52,8 @@ export function createSkillhubAgentTools(deps: {
     if (!host) return fail('HOST_NOT_READY', 'SkillHub is not ready.');
     const owner = host.ownerScope();
     if (!owner) return fail('UNAUTHORIZED', 'Sign in to Cindy to search SkillHub or publish your Skills.');
-    const isCurrent = () => host.ownerScope() === owner && deps.isCurrentSession(context);
+    let publishTask: ReturnType<typeof beginSkillPublishTask> | undefined;
+    const isCurrent = () => !publishTask?.signal.aborted && host.ownerScope() === owner && deps.isCurrentSession(context);
     const changed = () => fail('CANCELLED', 'The active account or task changed. Check the published version before retrying.');
     try {
       if (request.action === 'search') {
@@ -105,6 +108,7 @@ export function createSkillhubAgentTools(deps: {
       }
 
       const input = request.input;
+      publishTask = beginSkillPublishTask(context.sessionId);
       if (!path.isAbsolute(input.path) || input.path.includes('\0')) return fail('INVALID_ARGS', 'path must be an absolute local Skill folder.');
       if (input.mode === 'create' && (!input.visibility || !host.policy().allowedVisibilities.includes(wireVisibility(input.visibility)))) {
         return fail('INVALID_VISIBILITY', 'Choose a visibility supported by the signed-in identity; list_my_published_skills returns the available choices.');
@@ -165,6 +169,7 @@ export function createSkillhubAgentTools(deps: {
       let audience: SkillAudience | undefined;
       if (visibility === 'shared') {
         const chosen = await host.confirmTeamPublish({
+          signal: publishTask.signal,
           name: input.name,
           displayName: input.display_name ?? null,
           ...(input.audience_hint ? { audienceHint: input.audience_hint } : {}),
@@ -197,9 +202,14 @@ export function createSkillhubAgentTools(deps: {
       return fail(result.errorCode ?? 'INTERNAL', 'Skill upload did not complete. Check the existing version/status before retrying.');
     } catch (error) {
       if (!isCurrent()) return changed();
+      if (error instanceof InvalidSkillAudienceHintError) {
+        return fail('INVALID_ARGS', 'The proposed audience is invalid. Check department and member IDs and limit each email to 254 characters.');
+      }
       const localCode = (error as NodeJS.ErrnoException)?.code;
       if (localCode === 'ENOENT' || localCode === 'ENOTDIR') return fail('NOT_FOUND', 'The local Skill folder or SKILL.md was not found.');
       return fail(host.errorCode(error), 'Could not complete the SkillHub operation. Check sign-in, access and the published version before retrying.');
+    } finally {
+      publishTask?.release();
     }
   };
 }

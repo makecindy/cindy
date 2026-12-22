@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSkillhubAgentTools, type SkillhubAgentServices } from '../agentTools';
+import { cancelSkillPublishTasks } from '../publishConfirm';
 import { mapHubSkillInfoToDesktopInfo } from '../infoMapping';
 import type { SkillhubAgentRequest } from '@cindy/mcps';
 
@@ -126,6 +127,7 @@ describe('SkillHub agent host adapter', () => {
       audience_hint: { departments: ['研发部'], members: ['张三'] },
     } }, f.context)).toMatchObject({ ok: true, visibility: 'shared', audience: 'specified' });
     expect(f.confirmTeamPublish).toHaveBeenCalledExactlyOnceWith({
+      signal: expect.any(AbortSignal),
       name: 'release-notes', displayName: 'Release notes', audienceHint: { departments: ['研发部'], members: ['张三'] },
     });
     const params = f.publish.mock.calls[0]![0];
@@ -134,6 +136,31 @@ describe('SkillHub agent host adapter', () => {
     expect(params).not.toHaveProperty('teamSlug');
     expect(params).not.toHaveProperty('deptTeamSlug');
   });
+  it('cannot reuse a cancelled card after the same session becomes active again', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    const request = { action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared',
+    } } as const;
+    const opened = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    f.confirmTeamPublish.mockImplementationOnce(async () => {
+      opened.resolve();
+      await late.promise;
+      return { confirmed: true, audience: { type: 'all' } };
+    });
+    const result = f.execute(request, f.context);
+    await opened.promise;
+    f.state.current = false;
+    cancelSkillPublishTasks(f.context.sessionId);
+    f.state.current = true;
+    late.resolve();
+    expect(await result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: true });
+    expect(f.publish).toHaveBeenCalledTimes(1);
+  });
+
   it('uploads nothing when the user cancels the team card', async () => {
     const f = fixture();
     f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['PUBLIC', 'DEPARTMENT_SCOPED'], readOnlyReason: null });

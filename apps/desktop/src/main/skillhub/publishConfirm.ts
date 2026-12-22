@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parseSkillAudience } from '../../shared/skillhubAudience.js';
 
 import {
   acceptedSkillPublishDecision,
@@ -9,10 +10,29 @@ import {
 
 const CONFIRM_TIMEOUT_MS = 30 * 60_000;
 
+export class InvalidSkillAudienceHintError extends Error {}
+
+const publishTasks = new Set<{ sessionId: string; controller: AbortController }>();
+
+export function beginSkillPublishTask(sessionId: string) {
+  const task = { sessionId, controller: new AbortController() };
+  publishTasks.add(task);
+  return { signal: task.controller.signal, release: () => publishTasks.delete(task) };
+}
+
+export function cancelSkillPublishTasks(sessionId: string): void {
+  for (const task of publishTasks) {
+    if (task.sessionId !== sessionId) continue;
+    publishTasks.delete(task);
+    task.controller.abort();
+  }
+}
+
 type Broadcast = (event: SkillPublishConfirmEvent) => boolean;
 
 interface Pending {
   send: Broadcast;
+  detach: () => void;
   resolve: (decision: SkillPublishConfirmDecision) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -25,15 +45,22 @@ export class SkillPublishConfirmBridge {
   request(
     request: Omit<SkillPublishConfirmRequest, 'requestId'>,
     send: Broadcast,
+    signal?: AbortSignal,
   ): Promise<SkillPublishConfirmDecision> {
+    if (signal?.aborted) return Promise.resolve({ confirmed: false });
+    const initialAudience = parseSkillAudience(request.initialAudience);
+    if (!initialAudience) return Promise.reject(new InvalidSkillAudienceHintError('Invalid Skill audience hint'));
     const requestId = randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.settle(requestId, { confirmed: false }), this.timeoutMs);
       timer.unref?.();
-      this.pending.set(requestId, { resolve, timer, send });
+      const cancel = () => this.settle(requestId, { confirmed: false });
+      const detach = () => signal?.removeEventListener('abort', cancel);
+      this.pending.set(requestId, { resolve, timer, send, detach });
+      signal?.addEventListener('abort', cancel, { once: true });
       let delivered = false;
       try {
-        delivered = send({ ...request, requestId });
+        delivered = send({ ...request, initialAudience, requestId });
       } finally {
         if (!delivered) this.settle(requestId, { confirmed: false });
       }
@@ -54,6 +81,7 @@ export class SkillPublishConfirmBridge {
     const pending = this.pending.get(requestId);
     if (!pending) return;
     this.pending.delete(requestId);
+    pending.detach();
     clearTimeout(pending.timer);
     pending.resolve(decision);
     pending.send({ kind: 'settled', requestId });
