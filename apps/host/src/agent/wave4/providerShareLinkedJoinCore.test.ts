@@ -226,6 +226,20 @@ test('joined links that are no longer offered are left, and stay left after a re
   g.state.capture = true;
   await g.joiner.linkReceived(g.poll([share('s9')]));
   assert.deepEqual(g.saved().joined.map(j => j.shareId), ['s9']);
+
+  const h = fixture();
+  await h.joiner.linkReceived(h.poll([share('s1')]));
+  h.state.capture = false;
+  await h.joiner.linkReceived(h.poll([], { confirmed: [] }));
+  assert.deepEqual(h.saved().joined.map(j => j.shareId), ['s1']);
+  h.state.scope = 'owner-1:gen-2';
+  h.state.capture = true;
+  const before = h.file.writes;
+  assert.deepEqual(await h.host.reconcile(new Map()), { nextAt: null });
+  assert.equal(h.file.writes, before + 1);
+  assert.deepEqual(h.saved().joined, []);
+  const restarted = fixture({ start: h.file.cipher });
+  assert.deepEqual(restarted.joiner.joined(), []);
 });
 
 test('a share whose host comes back online is woken and its cooldown cleared once the floor has passed', async () => {
