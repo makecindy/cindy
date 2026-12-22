@@ -5371,8 +5371,6 @@ export class ClaudeCodeAgent extends BaseAgent {
                 rawType,
                 sdkSessionId,
               });
-              // A session-level rate-limit event may precede the first assistant
-              // frame. Only provider-initiated registration can carry that candidate.
               const earlyRejections = turnState.rejectedSubscriptionWindows;
               beginNewTurn(mutableFastMode ? 'priority' : 'standard');
               turnState.rejectedSubscriptionWindows = earlyRejections;

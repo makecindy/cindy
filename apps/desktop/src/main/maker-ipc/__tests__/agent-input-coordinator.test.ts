@@ -117,7 +117,6 @@ import {
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
-import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 import { resolveSessionUsageReset } from '../sessionUsageReset.js';
 import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events.js';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
@@ -24723,22 +24722,21 @@ describe('usage-limit wait (ordinary tasks)', () => {
     }
   });
 
-  // #10748 / unit: SDK rejection + API-error result reaches the real desktop
-  // classifier and dispatch queue. The 5h/7d translator tests supply a rate_limit
-  // assistant tag and only assert the reset timestamp.
   it.each([
     { shape: 'result only', envelope: false, stop: false },
     { shape: 'with prior transport error', envelope: true, stop: false },
+    { shape: 'Sonnet five-hour limit after Opus child', envelope: true, stop: false, fiveHour: true },
     { shape: 'Stop before reset', envelope: true, stop: true },
-  ])('honors the SDK weekly reset in the desktop queue ($shape)', async ({ envelope, stop }) => {
+  ])('honors the SDK quota reset in the desktop queue ($shape)', async ({ envelope, stop, fiveHour }) => {
     vi.useFakeTimers();
     vi.setSystemTime(1794574745138);
-    const resetAt = 1794607200000;
+    const resetAt = fiveHour ? Date.now() + 5 * 3600_000 : 1794607200000;
     const sid = 'claude-weekly-quota';
-    const weeklyMessage = "You've hit your weekly limit · resets 5pm (America/New_York)";
+    const limitMessage = fiveHour ? "You've hit your 5-hour limit" : "You've hit your weekly limit · resets 5pm (America/New_York)";
     const h = createHarness();
     const route = {
-      agentKind: 'claude-code', modelId: 'claude-opus-5-5[1m]', providerId: 'anthropic-synthetic-subscription',
+      sessionId: sid, agentKind: 'claude-code',
+      modelId: fiveHour ? 'claude-sonnet-4-6' : 'claude-opus-5-5[1m]', providerId: 'anthropic-synthetic-subscription',
       agentDeviceId: null, remoteHostId: null, sdkSessionId: 'synthetic-sdk',
     } as const;
     const readLocalLimit = vi.fn(async () => null);
@@ -24786,16 +24784,23 @@ describe('usage-limit wait (ordinary tasks)', () => {
         getLogTitle: () => undefined, onSessionId: () => {},
       };
       const emit = (event: unknown) => translateSdkMessage(event, queue, context);
+      if (fiveHour) {
+        emit({ type: 'rate_limit_event', rate_limit_info: {
+          status: 'rejected', rateLimitType: 'seven_day_opus', resetsAt: Date.now() / 1000 + 168 * 3600,
+        } });
+        emit({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: 'opus-task',
+          message: { model: 'claude-opus-4-6', content: [{ type: 'text', text: 'Opus weekly limit' }] } });
+      }
       if (envelope) {
         emit({
           type: 'assistant', error: 'server_error', uuid: 'api-error',
           message: { content: [{ type: 'text', text: 'API Error: Connection closed mid-response.' }] },
         });
       }
-      emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: resetAt / 1000 } });
+      emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: fiveHour ? 'five_hour' : 'seven_day', resetsAt: resetAt / 1000 } });
       emit({
         type: 'result', is_error: true, terminal_reason: 'api_error', stop_reason: 'stop_sequence',
-        result: weeklyMessage, total_cost_usd: 0,
+        result: limitMessage, total_cost_usd: 0,
       });
       emit({ type: 'command_lifecycle', state: 'cancelled', command_uuid: 'synthetic-command' });
       queue.end();
