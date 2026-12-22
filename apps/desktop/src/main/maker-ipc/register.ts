@@ -22250,7 +22250,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function assertLocalCodexImageInput(sessionId: string, requestedRoute: unknown): Promise<void> {
     const row = await getSessionRowSnapshot(sessionId);
     if (row?.source !== 'desktop' || row.status !== 'active' || row.agentKind !== 'codex' || row.remoteHostId ||
-        row.agentDeviceId || row.orcaRole || row.orcaRemoteLead || isSessionSharedTaskActive(sessionId)) return;
+        row.agentDeviceId || row.orcaRole || row.orcaRemoteLead || isSessionSharedTaskActive(sessionId) ||
+        parseScheduledModelBaseline(row.scheduledModelBaseline)) return;
     const control = getSessionRuntimeControlSnapshot(sessionId);
     if (control.pending || agentSwitchPending.get(sessionId)) return;
     const live = maker.getSession(sessionId);
@@ -22269,7 +22270,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!isTextOnlyCodexRoute({
       sessionId, providerId: route.providerId, model: route.model, catalog: getActiveCatalog(),
     })) return;
-    if (await activeModelGroupBinding(sessionId, row) ||
+    await agentSwitchPending.restore?.(sessionId);
+    if (agentSwitchPending.get(sessionId) ||
+        await activeModelGroupBinding(sessionId, row) ||
         getSessionRuntimeControlSnapshot(sessionId).generation !== control.generation ||
         agentSwitchPending.get(sessionId)) return;
     throwIpcError('PRECONDITION_FAILED', createModelImageInputUnsupportedError().message);

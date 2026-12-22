@@ -20,6 +20,7 @@ import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
@@ -265,13 +266,14 @@ export interface CodexImageRoute {
   model: Partial<CatalogModel> & { id: string };
   pinnedImageInput?: boolean;
   row?: Record<string, unknown>;
-  switching?: 'control' | 'agent' | 'during-check';
+  switching?: 'control' | 'agent' | 'restored-agent' | 'during-check';
   modelGroupBound?: boolean;
 }
 
 function createImageGateBindings(route: CodexImageRoute | undefined) {
   let generation = 0;
   const providerId = 'fixture-codex';
+  const pendingSwitches = new Map<string, object>(route?.switching === 'agent' ? [['local-codex', {}]] : []);
   configureSessionModelInterfaceStorage(() => null);
   if (route?.pinnedImageInput !== undefined) {
     const selection: ModelInterfaceSnapshot = {
@@ -288,7 +290,13 @@ function createImageGateBindings(route: CodexImageRoute | undefined) {
       ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
       : null,
     getSessionRuntimeControlSnapshot: () => ({ generation, pending: route?.switching === 'control' }),
-    agentSwitchPending: new Map(route?.switching === 'agent' ? [['local-codex', {}]] : []),
+    agentSwitchPending: {
+      get: (id: string) => pendingSwitches.get(id),
+      restore: async (id: string) => {
+        if (route?.switching === 'restored-agent' && id === 'local-codex') pendingSwitches.set(id, {});
+      },
+    },
+    parseScheduledModelBaseline,
     maker: { getSession: () => null },
     hasSessionProvider: () => false,
     getSessionProvider: () => null,

@@ -1144,6 +1144,7 @@ describe('new images for a text-only local Codex task', () => {
       model: { id: 'fixture-model', modalities: { input: ['text'], output: ['text'] } },
     }],
     ['pinned interface is text only', { model: alternate, pinnedImageInput: false }],
+    ['scheduled baseline is corrupt', { model: textOnly, row: { scheduledModelBaseline: '{invalid' } }],
   ])('stops the image before the queue and direct send when the %s', async (_name, codexImageRoute) => {
     const h = createHarness();
     const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false, codexImageRoute });
@@ -1164,8 +1165,17 @@ describe('new images for a text-only local Codex task', () => {
     ['another interface may support images', { model: alternate }],
     ['the pinned interface supports images', { model: alternate, pinnedImageInput: true }],
     ['a model group is bound', { model: textOnly, modelGroupBound: true }],
+    ['a scheduled run baseline will restore the permanent model', {
+      model: textOnly,
+      row: {
+        scheduledModelBaseline: JSON.stringify({
+          scopeId: 'sched-1', agentKind: 'codex', model: 'vision-model', providerId: 'fixture-codex', effort: null, fastMode: false,
+        }),
+      },
+    }],
     ['a model switch is pending', { model: textOnly, switching: 'control' }],
     ['an agent switch is pending', { model: textOnly, switching: 'agent' }],
+    ['a persisted manual switch restores on cold start', { model: textOnly, switching: 'restored-agent' }],
     ['the route changes during the check', { model: textOnly, switching: 'during-check' }],
     ['the task runs on another computer', { model: textOnly, row: { agentDeviceId: 'other-computer' } }],
     ['the task runs on a remote host', { model: textOnly, row: { remoteHostId: 'remote-host' } }],
