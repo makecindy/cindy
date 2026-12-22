@@ -64,6 +64,7 @@ export interface DeviceProvidersPayload {
 const EMPTY_PAYLOAD: DeviceProvidersPayload = { providers: [] };
 const cache = new Map<string, DeviceProvidersPayload>();
 const lastCheckedAt = new WeakMap<DeviceProvidersPayload, number>();
+const confirmedReadStartedAt = new WeakMap<DeviceProvidersPayload, number>();
 const displayCache = new Map<string, DeviceProvidersPayload>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const subscriptionFetchedAt = new Map<string, number>();
@@ -225,6 +226,7 @@ function recheckWhenRecovered(deviceId: string): void {
 }
 
 function keepCachedAfterFailedCheck(deviceId: string, cached: DeviceProvidersPayload): DeviceProvidersPayload {
+  confirmedReadStartedAt.delete(cached);
   if (lastCheckedAt.has(cached)) lastCheckedAt.set(cached, Date.now());
   else recheckWhenRecovered(deviceId);
   return cached;
@@ -349,6 +351,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
         const stillUnchecked = payload.providerContinuity?.stale === true
           && (cached ? !lastCheckedAt.has(cached) : parseModelCatalogKey(deviceId) !== null);
         if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());
+        if (payload.providerContinuity?.stale === false) confirmedReadStartedAt.set(payload, requestedAt.mono);
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         if (deviceId.startsWith('share:') && payload.providers.some(provider => !!provider.subscriptionFastPolicy))
@@ -619,6 +622,7 @@ export function evictDeviceProviders(
     deferNotify?: boolean;
     keepIdle?: boolean;
     keepCached?: ReadonlySet<string>;
+    confirmedSince?: number;
     skipRoutedKeys?: ReadonlySet<string>;
     error?: string;
   },
@@ -646,8 +650,13 @@ export function evictDeviceProviders(
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
   const kept = options?.keepCached?.has(deviceId) ? getCachedDeviceProviders(deviceId) : null;
-  if (kept) lastCheckedAt.delete(kept);
-  else cache.delete(deviceId);
+  if (kept) {
+    const readStartedAt = confirmedReadStartedAt.get(kept) ?? -Infinity;
+    const confirmed = !parseModelCatalogKey(deviceId) && options?.confirmedSince !== undefined
+      && readStartedAt > options.confirmedSince
+      && (!inflight.has(deviceId) || performance.now() - readStartedAt < REMOTE_CATALOG_FRESH_MS);
+    if (!confirmed) lastCheckedAt.delete(kept);
+  } else cache.delete(deviceId);
   if (!options?.retainDisplaySnapshot || options?.keepIdle) {
     clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
   }

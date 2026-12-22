@@ -232,7 +232,7 @@ export function invalidateRemoteCatalogSnapshots(): void {
 }
 
 export async function refreshRemoteCatalogSnapshot(deviceId: string, notification?: unknown,
-  options?: { retireOnly?: boolean; ignoreRouteSuppression?: boolean; keepCached?: boolean; skipRoutedKeys?: ReadonlySet<string> }): Promise<void> {
+  options?: { retireOnly?: boolean; ignoreRouteSuppression?: boolean; keepCached?: boolean; confirmedSince?: number; skipRoutedKeys?: ReadonlySet<string> }): Promise<void> {
   const ignoreRouteSuppression = options?.ignoreRouteSuppression === true;
   let retireOnly = options?.retireOnly === true;
   shareCatalogRecoverySequences.delete(deviceId);
@@ -275,7 +275,8 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   const previous = getCurrentRefresh(deviceId);
   const evictOptions = {
     retainDisplaySnapshot,
-    ...(keepCached ? { keepCached: new Set([deviceId, ...routedTargets.map(({ key }) => key)]) } : {}),
+    ...(keepCached ? { keepCached: new Set([deviceId, ...routedTargets.map(({ key }) => key)]),
+      confirmedSince: options?.confirmedSince } : {}),
     ...(retireOnly ? { keepIdle: true as const } : {}),
     ...(skipRoutedKeys.size > 0 ? { skipRoutedKeys } : {}),
   };
