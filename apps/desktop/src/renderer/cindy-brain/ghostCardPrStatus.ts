@@ -193,6 +193,7 @@ export function fillGhostCardPrStatus(
   lookup: (key: string) => PrStatusResult | undefined,
   t: Label,
   taskEligible = false,
+  openChecks?: (url: string) => void,
 ): boolean {
   fillPrHeaderTiles(doc, lookup);
   const hiddenByOpenOnly = applyOpenOnly(doc, lookup);
@@ -217,8 +218,21 @@ export function fillGhostCardPrStatus(
     const row = doc.createElement('div');
     row.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;color:var(--text-secondary)';
     for (const item of items) {
-      const el = doc.createElement('span');
+      const checksUrl = item.key === 'checksFailed' && openChecks && key && status?.ok
+        && status.provider !== 'gitlab' && cardPrLinkKey(status.htmlUrl) === key
+        ? `https://github.com/${key.replace('#', '/pull/')}/checks`
+        : null;
+      const el = doc.createElement(checksUrl ? 'button' : 'span');
       el.style.cssText = 'display:inline-flex;align-items:center;gap:4px;white-space:nowrap';
+      if (checksUrl && openChecks) {
+        el.setAttribute('type', 'button');
+        el.title = t('ccAgent.gitContext.pr.checks');
+        el.style.cssText += ';cursor:pointer;background:none;border:0;padding:0;font:inherit;text-decoration:underline;text-underline-offset:3px';
+        el.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openChecks(checksUrl);
+        });
+      }
       if (item.kind === 'check') {
         const spec = CHECK_ITEMS[item.key];
         if (item.key === 'checksFailed') el.style.color = spec.color!;
