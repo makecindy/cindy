@@ -1481,7 +1481,7 @@ test('held MR reads preserve the plugin registry and reject a retired connection
 });
 
 test('setup invalidation fences an in-flight pull request read before issuing requests', async () => {
-  const token = Promise.withResolvers<{ ok: true; token: string }>();
+  const token = Promise.withResolvers<{ ok: true; token: string; source: 'gh-cli' }>();
   let fetches = 0;
   const reader = createHostPullRequestReader({
     deviceId: () => 'fixture-host',
@@ -1499,7 +1499,7 @@ test('setup invalidation fences an in-flight pull request read before issuing re
     { owner: 'makecindy', repo: 'cindy', prNumber: 1 },
   ], {});
   reader.invalidateStatuses();
-  token.resolve({ ok: true, token: 'token-a' });
+  token.resolve({ ok: true, token: 'token-a', source: 'gh-cli' });
   await assert.rejects(pending, HostIpcOwnerScopeChangedError);
   assert.equal(fetches, 0);
 });
