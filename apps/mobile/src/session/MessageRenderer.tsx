@@ -1098,6 +1098,8 @@ export function MessageRenderer({
   const inlineEditorCountRef = useRef(0);
   const [processLeadingSpace, setProcessLeadingSpace] = useState<number | null>(null);
   const followingDisclosureKeyRef = useRef<string | null>(null);
+  const disclosureManualScrollRef = useRef(false);
+  const disclosureMomentumStartRef = useRef<{ offsetY: number; scrollGeneration: number; released: boolean } | null>(null);
   const processViewport = useProcessDisclosureViewport(() => scrollMetricsRef.current, () => {
     const listState = listRef.current?.getState();
     const trailingGapSpace = !conversationHeader && listState
@@ -1120,6 +1122,8 @@ export function MessageRenderer({
     setIsAwayFromBottom(true);
   }, () => {
     followingDisclosureKeyRef.current = null;
+    disclosureManualScrollRef.current = false;
+    disclosureMomentumStartRef.current = null;
     setProcessLeadingSpace(null);
   });
   const inspectDisclosure = useCallback((shrinkingBy: number, userMessageKey?: string) => {
@@ -1130,6 +1134,8 @@ export function MessageRenderer({
       && !readingOlderRef.current && !focusedItemKeyRef.current && !inlineEditorCountRef.current
       && !isDraggingRef.current && !isMomentumScrollingRef.current) {
       followingDisclosureKeyRef.current = userMessageKey;
+      disclosureManualScrollRef.current = false;
+      disclosureMomentumStartRef.current = null;
       if (state.contentLength <= state.scrollLength + 1) return;
     }
     processViewport.inspect(shrinkingBy);
@@ -2873,9 +2879,22 @@ export function MessageRenderer({
     reopeningAnchorRef.current = null;
   }, []);
 
-  const reconcileDisclosureViewportShrink = useCallback((previous: MessageScrollMetrics, next: MessageScrollMetrics) => {
+  const reconcileDisclosureViewport = useCallback((previous: MessageScrollMetrics, next: MessageScrollMetrics) => {
     const baseline = disclosureViewportRef.current ?? previous;
     const metrics = normalizeMessageScrollMetrics(next);
+    if (Platform.OS === 'android' && !detachedReading && historyActiveRef.current && historyPositioningRef.current
+      && followingDisclosureKeyRef.current && processViewport.inspecting.current && !disclosureManualScrollRef.current
+      && !readingOlderRef.current
+      && !focusedItemKeyRef.current && inlineEditorCountRef.current === 0 && !programmaticScrollInFlightRef.current
+      && !isUserControllingScroll() && previous.viewportHeight > 0 && Number.isFinite(metrics.viewportHeight)
+      && metrics.contentHeight > previous.viewportHeight && metrics.contentHeight <= metrics.viewportHeight) {
+      processViewport.resume();
+      nearBottomRef.current = true;
+      userScrollForOlderRef.current = false;
+      setIsAwayFromBottom(false);
+      setHasNewMessages(false);
+      return;
+    }
     if (disclosureResizePendingRef.current.size === 0 || !nearBottomRef.current
       || inlineEditorCountRef.current > 0 || focusedItemKeyRef.current || readingOlderRef.current
       || !Number.isFinite(metrics.viewportHeight) || metrics.viewportHeight <= 0) {
@@ -2896,7 +2915,8 @@ export function MessageRenderer({
     if (Math.abs(metrics.offsetY - endOffset) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
       scrollToOffsetProgrammatically(endOffset, false);
     }
-  }, [isUserControllingScroll, normalizeMessageScrollMetrics, scrollToOffsetProgrammatically]);
+  }, [detachedReading, isUserControllingScroll, normalizeMessageScrollMetrics, processViewport.inspecting,
+    processViewport.resume, scrollToOffsetProgrammatically, setHasNewMessages, setIsAwayFromBottom]);
 
   const handleScroll = useCallback((
     event: NativeSyntheticEvent<NativeScrollEvent>,
@@ -2917,6 +2937,19 @@ export function MessageRenderer({
     const previousOffsetY = previous.offsetY;
     const previousViewportHeight = previous.viewportHeight;
     const pendingViewportHeight = pendingViewportExpandPreviousHeightRef.current;
+    if (Platform.OS === 'android' && followingDisclosureKeyRef.current && processViewport.inspecting.current
+      && !disclosureManualScrollRef.current) {
+      const momentum = disclosureMomentumStartRef.current;
+      const dragStart = isDragSample ? dragStartOffsetYRef.current
+        : isMomentumScrollingRef.current && momentum?.released
+          && momentum.scrollGeneration === programmaticScrollGenerationRef.current ? momentum.offsetY : null;
+      if (dragStart !== null) {
+        const end = mobileMessageListEndOffset(metrics);
+        const start = Math.min(end, Math.max(0, dragStart));
+        const offset = Math.min(end, Math.max(0, metrics.offsetY));
+        if (Math.abs(start - offset) > MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE) disclosureManualScrollRef.current = true;
+      }
+    }
     if (isDragSample) {
       disclosureFollowSuspendedRef.current = false;
       disclosureViewportRef.current = null;
@@ -2960,7 +2993,7 @@ export function MessageRenderer({
       }
     }
     if (!historyActiveRef.current) return;
-    if (!isDragSample) reconcileDisclosureViewportShrink(previous, metrics);
+    if (!isDragSample) reconcileDisclosureViewport(previous, metrics);
     if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
       && Date.now() >= mvcpSettleAtRef.current
       && metrics.viewportHeight > 0 && metrics.viewportHeight === previousViewportHeight
@@ -3089,7 +3122,7 @@ export function MessageRenderer({
     saveCurrentReadingPosition();
   }, [
     isUserControllingScroll,
-    reconcileDisclosureViewportShrink,
+    reconcileDisclosureViewport,
     normalizeMessageScrollMetrics,
     runStickToLatestVerify,
     captureCurrentHistoryAnchor,
@@ -3148,7 +3181,7 @@ export function MessageRenderer({
     maybeTriggerHistoryTouch(event.nativeEvent.pageY);
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
-    reconcileDisclosureViewportShrink(scrollMetricsRef.current, scrollMetricsRef.current);
+    reconcileDisclosureViewport(scrollMetricsRef.current, scrollMetricsRef.current);
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
@@ -3164,7 +3197,7 @@ export function MessageRenderer({
     runStickToLatestVerify();
   }, [
     maybeTriggerHistoryTouch,
-    reconcileDisclosureViewportShrink,
+    reconcileDisclosureViewport,
     runStickToLatestVerify,
     scheduleHistoryPrependUserHandoffSettle,
     scheduleQueuedLoadEarlierFlush,
@@ -3174,7 +3207,7 @@ export function MessageRenderer({
     isDraggingRef.current = false;
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
-    reconcileDisclosureViewportShrink(scrollMetricsRef.current, scrollMetricsRef.current);
+    reconcileDisclosureViewport(scrollMetricsRef.current, scrollMetricsRef.current);
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
@@ -3188,7 +3221,7 @@ export function MessageRenderer({
       }
     }
     runStickToLatestVerify();
-  }, [reconcileDisclosureViewportShrink, runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
+  }, [reconcileDisclosureViewport, runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
 
   const onUserScrollBeginRef = useRef(onUserScrollBegin);
   onUserScrollBeginRef.current = onUserScrollBegin;
@@ -3210,6 +3243,10 @@ export function MessageRenderer({
     isMomentumScrollingRef.current = false;
     isDraggingRef.current = true;
     dragStartOffsetYRef.current = event.nativeEvent.contentOffset.y;
+    disclosureMomentumStartRef.current = Platform.OS === 'android' && followingDisclosureKeyRef.current
+      && processViewport.inspecting.current && !disclosureManualScrollRef.current
+      ? { offsetY: dragStartOffsetYRef.current, scrollGeneration: programmaticScrollGenerationRef.current, released: false }
+      : null;
     pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = true;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
@@ -3218,10 +3255,16 @@ export function MessageRenderer({
     lastAutoLoadEarlierKeyRef.current = null;
     attemptAutoLoadEarlier(nativeMetrics);
     handoffHistoryPrependToUser();
-  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent, takeOverEntryPosition]);
+  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, processViewport.inspecting,
+    richContent, takeOverEntryPosition]);
 
   const handleScrollEndDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     handleScroll(event, true);
+    const momentum = disclosureMomentumStartRef.current;
+    disclosureMomentumStartRef.current = momentum && !momentum.released
+      && momentum.scrollGeneration === programmaticScrollGenerationRef.current
+      && followingDisclosureKeyRef.current && processViewport.inspecting.current && !disclosureManualScrollRef.current
+      ? { ...momentum, released: true } : null;
     isDraggingRef.current = false;
     dragStartOffsetYRef.current = null;
     if (nearBottomRef.current) {
@@ -3243,6 +3286,7 @@ export function MessageRenderer({
     runStickToLatestVerify();
   }, [
     handleScroll,
+    processViewport.inspecting,
     repinAfterViewportExpand,
     runStickToLatestVerify,
     scheduleHistoryPrependUserHandoffSettle,
@@ -3256,6 +3300,7 @@ export function MessageRenderer({
 
   const handleMomentumScrollEnd = useCallback((event?: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (event) handleScroll(event);
+    disclosureMomentumStartRef.current = null;
     isMomentumScrollingRef.current = false;
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
@@ -3328,7 +3373,7 @@ export function MessageRenderer({
     if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return;
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, viewportHeight };
-    reconcileDisclosureViewportShrink(previous, scrollMetricsRef.current);
+    reconcileDisclosureViewport(previous, scrollMetricsRef.current);
     if (isDraggingRef.current && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight: previous.viewportHeight,
@@ -3387,7 +3432,7 @@ export function MessageRenderer({
     processViewport.inspecting,
     refreshReadingPositionAfterResize,
     runStickToLatestVerify,
-    reconcileDisclosureViewportShrink,
+    reconcileDisclosureViewport,
     setHasNewMessages,
     setIsAwayFromBottom,
   ]);

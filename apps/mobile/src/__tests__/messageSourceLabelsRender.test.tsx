@@ -853,6 +853,91 @@ it('does not inherit bottom follow when the reader was already browsing older me
   } finally { h.unmount(); }
 });
 
+it.each([
+  ['android', 650, 'layout-first', false, null, null],
+  ['android', 850, 'layout-first', true, null, null],
+  ['android', 850, 'scroll-first', true, null, null],
+  ['ios', 850, 'layout-first', false, null, null],
+  ['android', 850, 'layout-first', false, [180, 0], null],
+  ['android', 850, 'scroll-first', false, [0, 180], null],
+  ['android', 850, 'layout-first', true, [6, 0], null],
+  ['android', 850, 'layout-first', false, [180, 174], [174, 147, 64]],
+  ['android', 850, 'scroll-first', true, [180, 174], [174, 173, 172]],
+  ['android', 850, 'layout-first', true, null, [180, 147, 64]],
+] as const)('keeps the %s jump control in sync after %i dp (%s, auto=%s, drag=%j, momentum=%j)', (
+  platform, viewportHeight, order, fitsWithoutJump, drag, momentum,
+) => {
+  const originalPlatform = Platform.OS;
+  const originalWindow = viewportHarness.window;
+  const originalBottom = viewportHarness.bottom;
+  Platform.OS = platform;
+  viewportHarness.window = { ...originalWindow, width: 320 };
+  const h = mountCollapsibleQuestion();
+  const viewport = (height: number) => {
+    viewportHarness.bottom = height;
+    act(() => h.list().onLayout({ nativeEvent: { layout: { height } } }));
+  };
+  const event = (height: number, y: number) => ({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: viewportHarness.bottom },
+  } });
+  const scroll = (height: number, y: number) => act(() => h.list().onScroll(event(height, y)));
+  try {
+    viewport(500);
+    viewportHarness.contentLength = 440;
+    act(() => h.list().onContentSizeChange(320, 440));
+    scroll(440, 0);
+    expect(h.jump()).toBeNull();
+
+    h.toggle();
+    viewportHarness.contentLength = 760;
+    act(() => h.list().onItemSizeChanged({ itemKey: h.list().data[0].key }));
+    act(() => h.list().onContentSizeChange(320, 760));
+    scroll(760, 0);
+    expect(h.jump()).not.toBeNull();
+
+    if (drag) {
+      scroll(760, drag[0]);
+      act(() => h.list().onScrollBeginDrag(event(760, drag[0])));
+      scroll(760, drag[1]);
+      act(() => h.list().onScrollEndDrag(event(760, drag[1])));
+    }
+    if (momentum) {
+      act(() => h.list().onMomentumScrollBegin(event(760, momentum[0])));
+      scroll(760, momentum[1]);
+      act(() => h.list().onMomentumScrollEnd(event(760, momentum[2])));
+    }
+
+    if (order === 'scroll-first') {
+      viewportHarness.bottom = viewportHeight;
+      scroll(760, 0);
+      viewport(viewportHeight);
+    } else {
+      viewport(viewportHeight);
+      scroll(760, 0);
+    }
+    if (!fitsWithoutJump) {
+      expect(h.jump()).not.toBeNull();
+      if (drag) {
+        viewportHarness.contentLength = 1300;
+        act(() => h.list().onContentSizeChange(320, 1300));
+        scroll(1300, 0);
+        expect(h.list().alignItemsAtEnd).toBe(false);
+        expect(h.jump()).not.toBeNull();
+      }
+      act(() => h.jump()!.click());
+    }
+    expect(h.jump()).toBeNull();
+    expect(h.list().alignItemsAtEnd).toBe(true);
+    expect(h.host.querySelector('[data-testid="message.collapseToggle"]')?.getAttribute('aria-label'))
+      .toBe(i18n.t('message.renderer.collapseMessage'));
+  } finally {
+    h.unmount();
+    Platform.OS = originalPlatform;
+    viewportHarness.window = originalWindow;
+    viewportHarness.bottom = originalBottom;
+  }
+});
+
 it('releases a streaming long-reply anchor on disclosure without following subsequent reply growth', () => {
   const h = mountCollapsibleQuestion('long reply\n'.repeat(60), true);
   try {

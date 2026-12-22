@@ -226,7 +226,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     };
     Object.assign(bindings, { normalizeMessageScrollMetrics: callback('const contentHeight = mobileMessageListEffectiveContentHeight', bindings) });
     const resize = callback('contentHeight: height', bindings);
-    Object.assign(bindings, { reconcileDisclosureViewportShrink: callback('const endOffset = mobileMessageListEndOffset(metrics)', bindings) });
+    Object.assign(bindings, { reconcileDisclosureViewport: callback('const endOffset = mobileMessageListEndOffset(metrics)', bindings) });
     const layout = callback('const viewportHeight = event.nativeEvent.layout.height', bindings);
     resize(390, 1800);
     expect(correct).toHaveBeenLastCalledWith(956);
