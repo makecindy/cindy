@@ -34,6 +34,7 @@ vi.mock('../../workdir-probe-host/index.js', () => ({
 }));
 
 import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
+import { resetMacGitProbeDiagnosticsForTests } from '../macGitProbe';
 import {
   getGitAvailableEpoch,
   gitExec,
@@ -162,6 +163,7 @@ async function flushMicrotasks() {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetMacGitProbeDiagnosticsForTests();
   mocks.execFile.mockReset();
   mocks.spawn.mockReset().mockImplementation((file, args, opts) => {
     const child = mocks.execFile(file, args, opts, (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => {
@@ -187,6 +189,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetMacGitProbeDiagnosticsForTests();
   setPlatform(realPlatform);
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -281,8 +284,20 @@ describe('macOS Git discovery', () => {
     try {
       await expect(detectCwd('/healthy')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
       expect(selections).toBe(1);
+      expect(mocks.logger.warn).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({ source: 'worktree.git.mac-probe.select-git', code }),
+      );
+      const firstWarnText = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(firstWarnText).not.toContain('/healthy');
+      expect(firstWarnText).not.toContain('selector unavailable');
       await expect(detectCwd('/healthy')).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
       expect(selections).toBe(3);
+      const selectorWarns = mocks.logger.warn.mock.calls.filter(
+        ([, meta]) => (meta as { source?: string } | undefined)?.source === 'worktree.git.mac-probe.select-git',
+      );
+      expect(selectorWarns).toHaveLength(1);
       await expect(detectCwd('/healthy')).resolves.toMatchObject({ isGitRepo: true, gitInstalled: true });
       expect(selections).toBe(4);
     } finally {
@@ -303,6 +318,174 @@ describe('macOS Git discovery', () => {
     controller.abort(reason);
     await expect(pending).rejects.toBe(reason);
     expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs sanitized diagnostics for developer tools, selected Git, and invalid selector output with throttling', async () => {
+    setPlatform('darwin');
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', '/private/dev-tools-fail');
+    const runProbe = () => gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true });
+    try {
+      mocks.execFile.mockImplementation((file, _argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh') callback(null, '0 apple\n', '');
+        else {
+          callback(
+            Object.assign(new Error('xcode-select timed out in /private/dev-tools-fail'), {
+              code: null,
+              killed: true,
+              signal: 'SIGTERM',
+            }),
+            '',
+            'secret stderr detail',
+          );
+        }
+        return new EventEmitter();
+      });
+
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      const devToolWarns = () => mocks.logger.warn.mock.calls.filter(
+        ([, meta]) => (meta as { source?: string } | undefined)?.source === 'worktree.git.mac-probe.check-developer-tools',
+      );
+      expect(devToolWarns()).toHaveLength(1);
+      expect(devToolWarns()[0]).toEqual([
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-developer-tools',
+          killed: true,
+          signal: 'SIGTERM',
+        }),
+      ]);
+      const devToolLogText = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(devToolLogText).not.toContain('/private/dev-tools-fail');
+      expect(devToolLogText).not.toContain('xcode-select timed out');
+      expect(devToolLogText).not.toContain('secret stderr detail');
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(devToolWarns()).toHaveLength(2);
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh' && argv[2] === 'git-path-probe') callback(null, '0 apple\n', '');
+        else if (file === '/usr/bin/xcode-select') callback(null, '/private/SelectedDevDir\n', '');
+        else {
+          callback(
+            Object.assign(new Error('selected git probe failed in /private/SelectedDevDir'), { code: 'EACCES', syscall: 'spawn /bin/sh' }),
+            '',
+            'selected stderr detail',
+          );
+        }
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-selected-git',
+          code: 'EACCES',
+          syscall: 'spawn',
+        }),
+      );
+      const selectedLogText = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(selectedLogText).not.toContain('/private/SelectedDevDir');
+      expect(selectedLogText).not.toContain('selected git probe failed');
+      expect(selectedLogText).not.toContain('selected stderr detail');
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh' && argv[2] === 'git-path-probe') callback(null, '0 apple\n', '');
+        else if (file === '/usr/bin/xcode-select') callback(null, '/private/SelectedDevDir\n', '');
+        else throw Object.assign(new Error('sync spawn failure'), { code: 'EPERM', syscall: 'spawn /bin/sh' });
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-selected-git',
+          code: 'EPERM',
+          syscall: 'spawn',
+        }),
+      );
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((file, _argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh') callback(null, '0 apple\n', '');
+        else throw Object.assign(new Error('sync xcode-select failure'), { code: 'EAGAIN', syscall: 'spawn /usr/bin/xcode-select' });
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.check-developer-tools',
+          code: 'EAGAIN',
+          syscall: 'spawn',
+        }),
+      );
+
+      mocks.logger.warn.mockClear();
+      mocks.execFile.mockImplementation((_file, _argv, _opts, callback: ExecCb) => {
+        callback(null, 'garbled-output-secret\n', '');
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      mocks.execFile.mockImplementation((_file, _argv, _opts, callback: ExecCb) => {
+        callback(null, '99 independent\n', '');
+        return new EventEmitter();
+      });
+      await expect(runProbe()).rejects.toMatchObject({ name: 'MacGitProbeUncertainError' });
+      expect(mocks.logger.warn).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'execFile call failed',
+        expect.objectContaining({
+          source: 'worktree.git.mac-probe.select-git',
+          code: 'INVALID_OUTPUT',
+        }),
+      );
+      expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('garbled-output-secret');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not log diagnostics for confirmed missing developer tools or total deadline expiry', async () => {
+    setPlatform('darwin');
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/confirmed-missing');
+    try {
+      mocks.execFile.mockImplementation((file, _argv, _opts, callback: ExecCb) => {
+        if (file === '/bin/sh') callback(null, '0 apple\n', '');
+        else {
+          callback(
+            Object.assign(new Error('no tools'), { code: 2 }),
+            '',
+            'xcode-select: error: unable to get active developer directory',
+          );
+        }
+        return new EventEmitter();
+      });
+      await expect(gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true })).rejects.toMatchObject({
+        developerToolsUnavailable: true,
+      });
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+
+      mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
+        options.signal.addEventListener('abort', () => callback(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }), '', ''));
+        return new EventEmitter();
+      });
+      const pending = gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true, timeoutMs: 100 });
+      const expectation = expect(pending).rejects.toMatchObject({ timedOut: true });
+      await vi.advanceTimersByTimeAsync(100);
+      await expectation;
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([

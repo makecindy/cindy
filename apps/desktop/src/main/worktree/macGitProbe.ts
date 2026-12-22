@@ -1,8 +1,13 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import {
+  beginExecFileDiagnostic,
+  type ExecFileDiagnosticSpan,
+} from '../utils/execFileDiagnostics.js';
 
 const DEFAULT_PATH = '/usr/bin:/bin';
 const DEVELOPER_TOOLS_CACHE_MS = 5_000;
+const PROBE_DIAGNOSTIC_THROTTLE_MS = 10 * 60_000;
 const SELECT_GIT = `
   index=0
   for candidate do
@@ -16,11 +21,54 @@ const SELECT_GIT = `
   done
 `;
 const CHECK_SELECTED_GIT = '[ -f "$1/usr/bin/git" ] && [ -x "$1/usr/bin/git" ]';
+
+type MacGitProbeDiagnosticSource =
+  | 'worktree.git.mac-probe.select-git'
+  | 'worktree.git.mac-probe.check-developer-tools'
+  | 'worktree.git.mac-probe.check-selected-git';
+
+const lastProbeDiagnosticAt = new Map<string, number>();
+
 let developerToolsCheck: {
   developerDir: string | undefined;
   expiresAt: number;
   result: Promise<'available' | 'missing' | 'unknown'>;
 } | undefined;
+
+export function resetMacGitProbeDiagnosticsForTests(): void {
+  lastProbeDiagnosticAt.clear();
+}
+
+function diagnosticErrorKey(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const errno = error as NodeJS.ErrnoException & {
+      timedOut?: unknown;
+      killed?: unknown;
+      signal?: unknown;
+    };
+    if (typeof errno.code === 'string' || typeof errno.code === 'number') return String(errno.code);
+    if (typeof errno.signal === 'string' && errno.signal) return errno.signal;
+    if (errno.timedOut === true) return 'TIMED_OUT';
+    if (errno.killed === true) return 'KILLED';
+  }
+  return 'UNKNOWN';
+}
+
+function recordMacGitProbeFailure(
+  diagnostic: ExecFileDiagnosticSpan,
+  source: MacGitProbeDiagnosticSource,
+  error: unknown,
+): void {
+  const now = performance.now();
+  const key = `${source}:${diagnosticErrorKey(error)}`;
+  const lastAt = lastProbeDiagnosticAt.get(key);
+  if (lastAt !== undefined && now - lastAt < PROBE_DIAGNOSTIC_THROTTLE_MS) {
+    diagnostic.fail(error, { failureLevel: 'silent' });
+    return;
+  }
+  lastProbeDiagnosticAt.set(key, now);
+  diagnostic.fail(error, { failureLevel: 'warn' });
+}
 
 export class MacGitProbeUncertainError extends Error {
   constructor() {
@@ -37,23 +85,45 @@ function checkDeveloperTools(env: NodeJS.ProcessEnv): Promise<'available' | 'mis
   }
 
   const result = new Promise<'available' | 'missing' | 'unknown'>((resolve) => {
+    const toolsDiagnostic = beginExecFileDiagnostic('worktree.git.mac-probe.check-developer-tools');
     try {
       execFile('/usr/bin/xcode-select', ['-p'], {
         env: { ...env, LANG: 'C', LC_ALL: 'C' }, timeout: 1_000,
       }, (error, stdout, stderr) => {
         if (!error && stdout.trim()) {
+          toolsDiagnostic.succeed();
           const selectedDirectory = stdout.replace(/\n$/, '');
+          const selectedDiagnostic = beginExecFileDiagnostic('worktree.git.mac-probe.check-selected-git');
           try {
             execFile('/bin/sh', ['-c', CHECK_SELECTED_GIT, 'selected-developer-git-probe', selectedDirectory],
-              { env, timeout: 1_000 }, (checkError) => resolve(checkError ? 'unknown' : 'available'));
-          } catch {
+              { env, timeout: 1_000 }, (checkError) => {
+                if (checkError) {
+                  recordMacGitProbeFailure(selectedDiagnostic, 'worktree.git.mac-probe.check-selected-git', checkError);
+                  resolve('unknown');
+                  return;
+                }
+                selectedDiagnostic.succeed();
+                resolve('available');
+              });
+          } catch (checkError) {
+            recordMacGitProbeFailure(selectedDiagnostic, 'worktree.git.mac-probe.check-selected-git', checkError);
             resolve('unknown');
           }
         } else if (error?.code === 2 && !error.killed && !error.signal &&
-          /unable to get active developer directory/i.test(stderr)) resolve('missing');
-        else resolve('unknown');
+          /unable to get active developer directory/i.test(stderr)) {
+          toolsDiagnostic.succeed();
+          resolve('missing');
+        } else {
+          recordMacGitProbeFailure(
+            toolsDiagnostic,
+            'worktree.git.mac-probe.check-developer-tools',
+            error ?? { code: 'INVALID_OUTPUT' },
+          );
+          resolve('unknown');
+        }
       });
-    } catch {
+    } catch (error) {
+      recordMacGitProbeFailure(toolsDiagnostic, 'worktree.git.mac-probe.check-developer-tools', error);
       resolve('unknown');
     }
   });
@@ -79,24 +149,42 @@ export async function resolveMacGitProbe(
   });
 
   if (!candidates.length) return undefined;
+  const selectDiagnostic = beginExecFileDiagnostic('worktree.git.mac-probe.select-git');
   const selection = await new Promise<string>((resolve, reject) => {
     execFile('/bin/sh', ['-c', SELECT_GIT, 'git-path-probe', ...candidates],
       { signal }, (error, stdout) => {
         if (error) reject(error);
         else resolve(stdout.trim());
       });
-  }).catch(() => {
-    signal.throwIfAborted();
+  }).catch((error: unknown) => {
+    if (signal.aborted) {
+      selectDiagnostic.succeed();
+      signal.throwIfAborted();
+    }
+    recordMacGitProbeFailure(selectDiagnostic, 'worktree.git.mac-probe.select-git', error);
     throw new MacGitProbeUncertainError();
   });
-  signal.throwIfAborted();
-  if (!selection) return undefined;
+  if (signal.aborted) {
+    selectDiagnostic.succeed();
+    signal.throwIfAborted();
+  }
+  if (!selection) {
+    selectDiagnostic.succeed();
+    return undefined;
+  }
   const match = /^(\d+) (apple|independent)$/.exec(selection);
-  if (!match) throw new MacGitProbeUncertainError();
+  if (!match) {
+    recordMacGitProbeFailure(selectDiagnostic, 'worktree.git.mac-probe.select-git', { code: 'INVALID_OUTPUT' });
+    throw new MacGitProbeUncertainError();
+  }
   const index = Number(match[1]);
   const kind = match[2];
   const file = candidates[index];
-  if (!file) throw new MacGitProbeUncertainError();
+  if (!file) {
+    recordMacGitProbeFailure(selectDiagnostic, 'worktree.git.mac-probe.select-git', { code: 'INVALID_OUTPUT' });
+    throw new MacGitProbeUncertainError();
+  }
+  selectDiagnostic.succeed();
   const next = offset + index + 1;
   if (kind === 'apple') {
     const tools = await checkDeveloperTools(env);
