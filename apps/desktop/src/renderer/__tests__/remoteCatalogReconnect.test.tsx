@@ -25,9 +25,11 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { getCachedCapabilities, useAgentCapabilities } from '@/hooks/useAgentCapabilities';
-import { getCachedDeviceProviders } from '@/hooks/useDeviceProviders';
+import { useControlledModelLocations } from '@/hooks/useControlledModelLocations';
+import { getCachedDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { invalidateRemoteCatalogSnapshots } from '@/lib/remoteCatalogSnapshot';
+import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 
 type Catalog = Record<string, string[]>;
 const DEVICE_IDS = ['supplier'];
@@ -51,6 +53,11 @@ describe('remote model catalog after a missed change notice', () => {
   let readCatalog: () => Promise<unknown>;
   let readCapabilities: () => Promise<unknown>;
   let catalogReads: number;
+  let routedCatalog: Catalog;
+  let readRoutedCatalog: () => Promise<unknown>;
+  let readRoutedCapabilities: () => Promise<unknown>;
+  let routedReads: number;
+  let routedCapabilityReads: number;
   let listeners: Record<string, Set<(event: unknown) => void>>;
 
   const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -88,8 +95,13 @@ describe('remote model catalog after a missed change notice', () => {
     setDataOwnerGeneration('test-owner', 1);
     catalog = { Main: ['old'], Extra: ['kept'] };
     readCatalog = async () => reply(catalog);
-    readCapabilities = async () => capabilities;
+    readCapabilities = async () => ({ ...capabilities });
     catalogReads = 0;
+    routedCatalog = { Routed: ['old'] };
+    readRoutedCatalog = async () => reply(routedCatalog);
+    readRoutedCapabilities = async () => ({ ...capabilities });
+    routedReads = 0;
+    routedCapabilityReads = 0;
     listeners = {};
     const events = Object.fromEntries([
       'onResponsivenessChanged', 'onPresenceChanged', 'onRemotePush', 'onStatusChanged', 'onAccessRevoked',
@@ -98,7 +110,19 @@ describe('remote model catalog after a missed change notice', () => {
       (listeners[name] ??= new Set()).add(listener);
       return () => { listeners[name]?.delete(listener); };
     }]));
-    const invoke = vi.fn(async (_device: string, channel: string) => {
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:model-catalog:read') {
+        const request = args[0] as { op: string; channel?: string };
+        if (request.op === 'locations') {
+          return { status: 'complete', locations: [{ agentDeviceId: 'source', name: 'Source' }] };
+        }
+        if (request.channel === 'maker:get-capabilities') {
+          routedCapabilityReads += 1;
+          return readRoutedCapabilities();
+        }
+        routedReads += 1;
+        return readRoutedCatalog();
+      }
       if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
       if (channel === 'maker:get-capabilities') return readCapabilities();
       if (channel !== 'maker:provider:list') return [];
@@ -256,5 +280,139 @@ describe('remote model catalog after a missed change notice', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(caps.result.current.capabilities?.hasFastMode).toBe(true);
+  });
+
+  const ROUTE = modelCatalogKey('source', 'supplier')!;
+  const ROUTES = [ROUTE];
+  const names = (key: string) => getCachedDeviceProviders(key)?.providers.map((provider) => provider.name) ?? null;
+  const mountRoute = async () => {
+    const hook = renderHook(() => ({
+      locations: useControlledModelLocations('supplier', 'self'),
+      catalog: useDevicesProviders(ROUTES, { retainDisplaySnapshot: true }).get(ROUTE),
+      capabilities: useAgentCapabilities('codex', ROUTE),
+    }));
+    await settle();
+    await settle();
+    return hook;
+  };
+  const leaveRoute = async (hook: { unmount: () => void }) => {
+    hook.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  };
+
+  it.each(cases)('rereads a detached controlled catalog on return after %s', async (kind) => {
+    await mount();
+    await leaveRoute(await mountRoute());
+    const readsBefore = routedReads;
+    const capabilityReadsBefore = routedCapabilityReads;
+    const restore = await reconnect[kind]();
+    routedCatalog = { Routed: ['new'] };
+    readRoutedCapabilities = async () => ({ ...capabilities, hasFastMode: true });
+    await restore();
+    expect(names(ROUTE)).toBeNull();
+    expect(getCachedCapabilities('codex', ROUTE)).toBeNull();
+    expect(routedReads).toBe(readsBefore);
+
+    const back = await mountRoute();
+    expect(back.result.current.catalog?.providers[0]?.models.codex?.map((model) => model.id)).toEqual(['new']);
+    expect(back.result.current.capabilities.capabilities?.hasFastMode).toBe(true);
+    expect(routedReads).toBe(readsBefore + 1);
+    expect(routedCapabilityReads).toBe(capabilityReadsBefore + 1);
+  });
+
+  it.each(cases)('drops a detached controlled catalog refused on return after %s', async (kind) => {
+    await mount();
+    await leaveRoute(await mountRoute());
+    const restore = await reconnect[kind]();
+    readRoutedCatalog = async () => { throw new Error('[REMOTE_AGENT_SHARE_UNAVAILABLE] revoked'); };
+    readRoutedCapabilities = readRoutedCatalog;
+    await restore();
+    const back = await mountRoute();
+    expect(names(ROUTE)).toBeNull();
+    expect(back.result.current.catalog?.providers).toEqual([]);
+    expect(back.result.current.capabilities.capabilities).toBeNull();
+  });
+
+  it.each(cases)('serves a detached controlled catalog from a new read to a plain prefetch after %s', async (kind) => {
+    await mount();
+    await leaveRoute(await mountRoute());
+    const restore = await reconnect[kind]();
+    routedCatalog = { Renamed: ['new'] };
+    await restore();
+    const readsBefore = routedReads;
+    await act(async () => {
+      await Promise.all([prefetchDeviceProviders(ROUTE), prefetchDeviceProviders(ROUTE)]);
+    });
+    expect(names(ROUTE)).toEqual(['Renamed']);
+    expect(routedReads).toBe(readsBefore + 1);
+  });
+
+  it.each(cases)('keeps a mounted controlled catalog usable while it is reread after %s', async (kind) => {
+    await mount();
+    const hook = renderHook(() => useDevicesProviders(ROUTES, { retainDisplaySnapshot: true }).get(ROUTE));
+    await settle();
+    await settle();
+    const readsBefore = routedReads;
+    const restore = await reconnect[kind]();
+    const slow = Promise.withResolvers<unknown>();
+    readRoutedCatalog = () => slow.promise;
+    await restore();
+    expect(names(ROUTE)).toEqual(['Routed']);
+    expect(routedReads).toBe(readsBefore + 1);
+    slow.resolve(reply({ Renamed: ['new'] }));
+    await settle();
+    expect(hook.result.current?.providers.map((provider) => provider.name)).toEqual(['Renamed']);
+  });
+
+  it.each(cases)('rechecks on return when the read after %s failed before leaving', async (kind) => {
+    await mount();
+    const view = await mountRoute();
+    const restore = await reconnect[kind]();
+    readRoutedCatalog = failRead;
+    readRoutedCapabilities = failRead;
+    await restore();
+    await leaveRoute(view);
+    routedCatalog = { Renamed: ['new'] };
+    readRoutedCatalog = async () => reply(routedCatalog);
+    readRoutedCapabilities = async () => ({ ...capabilities, hasFastMode: true });
+    const back = await mountRoute();
+    expect(back.result.current.catalog?.providers.map((provider) => provider.name)).toEqual(['Renamed']);
+    expect(back.result.current.capabilities.capabilities?.hasFastMode).toBe(true);
+  });
+
+  it.each(cases)('rechecks a direct catalog on return when the read after %s failed before leaving', async (kind) => {
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    await settle();
+    const open = async () => {
+      const hook = renderHook(() => ({
+        catalog: useDevicesProviders(DEVICE_IDS, { retainDisplaySnapshot: true }).get('supplier'),
+        capabilities: useAgentCapabilities('codex', 'supplier'),
+      }));
+      await settle();
+      await settle();
+      return hook;
+    };
+    const view = await open();
+    const restore = await reconnect[kind]();
+    readCatalog = failRead;
+    readCapabilities = failRead;
+    await restore();
+    view.unmount();
+    expect(usable()).toEqual(['Main', 'Extra']);
+    catalog = { Main: ['new'] };
+    readCatalog = async () => reply(catalog);
+    readCapabilities = async () => ({ ...capabilities, hasFastMode: true });
+    const readsBefore = catalogReads;
+    const back = await open();
+    expect(back.result.current.catalog?.providers.map((provider) => provider.name)).toEqual(['Main']);
+    expect(back.result.current.capabilities.capabilities?.hasFastMode).toBe(true);
+    expect(catalogReads).toBe(readsBefore + 1);
+
+    back.unmount();
+    readCatalog = async () => { throw new Error('[REMOTE_AGENT_SHARE_UNAVAILABLE] revoked'); };
+    await open();
+    expect(catalogReads).toBe(readsBefore + 1);
+    expect(usable()).toEqual(['Main']);
   });
 });

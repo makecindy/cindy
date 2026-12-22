@@ -328,7 +328,7 @@ function notifyRemoteCapabilities(
   if (!bucket) return;
   const generation = getDeviceCapabilitiesGeneration(deviceId);
   trackCatalogRecovery(bucket, event, deviceId, () => getDeviceCapabilitiesGeneration(deviceId) === generation,
-    () => fetchCapabilities(agentKind, deviceId, true));
+    () => fetchCapabilities(agentKind, deviceId));
   for (const listener of bucket) listener(event);
 }
 
@@ -337,7 +337,7 @@ function recheckWhenRecovered(deviceId: string, agentKind: AgentKind): void {
   if (!bucket) return;
   const generation = getDeviceCapabilitiesGeneration(deviceId);
   trackCatalogRecovery(bucket, { status: 'stale' }, deviceId,
-    () => getDeviceCapabilitiesGeneration(deviceId) === generation, () => fetchCapabilities(agentKind, deviceId, true));
+    () => getDeviceCapabilitiesGeneration(deviceId) === generation, () => fetchCapabilities(agentKind, deviceId));
 }
 
 export function hasDeviceCapabilitiesInterest(deviceId: string): boolean {
@@ -367,6 +367,10 @@ export function subscribeDeviceCapabilities(
   bucket.add(listener);
   remoteListeners.set(key, bucket);
   const releaseConsumer = retainRoutedCatalogConsumer(deviceId);
+  if (bucket.size === 1) {
+    const cached = getCachedCapabilities(agentKind, deviceId);
+    if (cached && unchecked.has(cached)) void fetchCapabilities(agentKind, deviceId).catch(() => undefined);
+  }
   let active = true;
   return () => {
     if (!active) return;
@@ -383,11 +387,10 @@ export function subscribeDeviceCapabilities(
 async function fetchCapabilities(
   agentKind: AgentKind,
   deviceId?: string,
-  revalidate = false,
 ): Promise<AgentCapabilities | null> {
   const key = cacheKey(agentKind, deviceId);
   const cached = expiry.valid(key) ? cache.get(key) : undefined;
-  if (cached && !(revalidate && unchecked.has(cached))) return cached;
+  if (cached && !unchecked.has(cached)) return cached;
   if (deviceId && isModelCatalogTargetDisconnected(deviceId)) {
     if (cached) return cached;
     notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE });
@@ -694,9 +697,8 @@ export function useCachedLocalWorkerHostCapabilities(enabled: boolean): AgentCap
 export async function prefetchDeviceCapabilities(
   deviceId: string,
   agents: readonly AgentKind[] = ALL_AGENT_KINDS,
-  options?: { revalidate?: boolean },
 ): Promise<void> {
-  await Promise.allSettled(agents.map((agent) => fetchCapabilities(agent, deviceId, options?.revalidate)));
+  await Promise.allSettled(agents.map((agent) => fetchCapabilities(agent, deviceId)));
 }
 
 export function evictControlledDeviceCapabilities(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
@@ -735,7 +737,7 @@ export function evictDeviceCapabilities(
     retainDisplaySnapshot?: boolean;
     directOnly?: boolean;
     keepIdle?: boolean;
-    keepCached?: boolean;
+    keepCached?: ReadonlySet<string>;
     skipRoutedKeys?: ReadonlySet<string>;
     error?: string;
   },
@@ -762,7 +764,7 @@ export function evictDeviceCapabilities(
   const keptKinds = new Set<AgentKind>();
   for (const agentKind of ALL_AGENT_KINDS) {
     const k = cacheKey(agentKind, deviceId);
-    const kept = options?.keepCached ? getCachedCapabilities(agentKind, deviceId) : null;
+    const kept = options?.keepCached?.has(deviceId) ? getCachedCapabilities(agentKind, deviceId) : null;
     if (kept) {
       unchecked.add(kept);
       keptKinds.add(agentKind);

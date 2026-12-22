@@ -266,7 +266,7 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
     && readProviderMetadataContinuity(notification)?.remainingMs !== 0;
   const keepCached = !retireOnly && options?.keepCached === true;
   const recheck = (key: string) => Promise.all([
-    prefetchDeviceProviders(key, { revalidate: true }), prefetchDeviceCapabilities(key, undefined, { revalidate: true }),
+    prefetchDeviceProviders(key, { revalidate: true }), prefetchDeviceCapabilities(key),
   ]);
   const skipRoutedKeys = new Set<string>([
     ...(options?.skipRoutedKeys ?? []),
@@ -275,7 +275,7 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   const previous = getCurrentRefresh(deviceId);
   const evictOptions = {
     retainDisplaySnapshot,
-    ...(keepCached ? { keepCached } : {}),
+    ...(keepCached ? { keepCached: new Set([deviceId, ...routedTargets.map(({ key }) => key)]) } : {}),
     ...(retireOnly ? { keepIdle: true as const } : {}),
     ...(skipRoutedKeys.size > 0 ? { skipRoutedKeys } : {}),
   };

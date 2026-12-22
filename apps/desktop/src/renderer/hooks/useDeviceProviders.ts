@@ -240,6 +240,10 @@ export function subscribeDeviceProviders(
   bucket.add(listener);
   subscriptions.set(deviceId, bucket);
   const releaseConsumer = options?.observeOnly ? null : retainRoutedCatalogConsumer(deviceId);
+  if (!options?.observeOnly && bucket.size === 1) {
+    const cached = getCachedDeviceProviders(deviceId);
+    if (cached && !lastCheckedAt.has(cached)) void fetchDeviceProviders(deviceId).catch(() => undefined);
+  }
   let active = true;
   return () => {
     if (!active) return;
@@ -256,8 +260,11 @@ export function subscribeDeviceProviders(
 async function fetchDeviceProviders(deviceId: string, revalidate = false): Promise<DeviceProvidersPayload> {
   const cached = getCachedDeviceProviders(deviceId);
   if (cached) {
-    const age = Date.now() - (lastCheckedAt.get(cached) ?? 0);
-    if (!revalidate || (age >= 0 && age < REMOTE_CATALOG_FRESH_MS)) return cached;
+    const checkedAt = lastCheckedAt.get(cached);
+    if (checkedAt !== undefined) {
+      const age = Date.now() - checkedAt;
+      if (!revalidate || (age >= 0 && age < REMOTE_CATALOG_FRESH_MS)) return cached;
+    }
   }
   if (isModelCatalogTargetDisconnected(deviceId)) {
     if (cached) return cached;
@@ -610,7 +617,7 @@ export function evictDeviceProviders(
     directOnly?: boolean;
     deferNotify?: boolean;
     keepIdle?: boolean;
-    keepCached?: boolean;
+    keepCached?: ReadonlySet<string>;
     skipRoutedKeys?: ReadonlySet<string>;
     error?: string;
   },
@@ -637,7 +644,7 @@ export function evictDeviceProviders(
     && options?.retainDisplaySnapshot === true
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
-  const kept = options?.keepCached ? getCachedDeviceProviders(deviceId) : null;
+  const kept = options?.keepCached?.has(deviceId) ? getCachedDeviceProviders(deviceId) : null;
   if (kept) lastCheckedAt.delete(kept);
   else cache.delete(deviceId);
   if (!options?.retainDisplaySnapshot || options?.keepIdle) {
