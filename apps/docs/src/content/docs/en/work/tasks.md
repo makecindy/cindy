@@ -34,6 +34,14 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
+  - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
+  - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
+  - "apps/desktop/src/main/bootstrap-electron.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
@@ -42,6 +50,8 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/host/src/agent/wave4/taskSendCore.ts"
+  - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
@@ -54,13 +64,15 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-20
-verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
+verified: 2026-12-22
+verifiedRevision: 04a425e7740b22a56efdff3c3a79898e9f61a82a
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
 2. Open the branch menu in a Git project. Turn off **New separate copy** to use the current directory and its uncommitted edits. Turn it on to select a local branch or a remote branch fetched on this computer, such as `origin/feature/example`. On a phone, check **worktree**, then tap the branch name on the left.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
+
+When starting a local task on desktop, Cindy remembers the model you choose. If the saved model is unavailable, choose another available model below the input box to update the default for future tasks. When selecting a model from Recent, its historical reasoning effort applies only to the current task.
 
 ### Choose when to create a separate copy
 
@@ -125,6 +137,12 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
 
+## Open a file with a plugin
+
+On desktop, right-click a local file link in a message. Choose **Open with** followed by the plugin name. If several plugins support the extension, you can choose one each time. This leaves your default and click behavior unchanged.
+
+Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
+
 ## Return to an earlier question
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
@@ -152,7 +170,10 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - When the project is a Git repository with a remote, only the code changes go: commits not yet pushed, staged and unstaged edits, new files, and the ignored files listed in `.worktreeinclude` (such as `.env`). If the other computer already has the same repository, the task gets a new worktree in it; otherwise the repository is cloned there first. Dependencies, build output and other files Git ignores stay behind, and the task reinstalls what it needs. If the other computer can’t get the repository (for example, it has no access), the whole project folder goes instead.
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
-- If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.
+- If the destination computer declines the session, check its remote control permissions. If it’s low on space, free up space there. If the version is too old, update Cindy on both computers. Then try again.
+- If a self-hosted relay blocks attachments, check the relay settings and use a connection that supports attachments. Cindy won’t switch routes automatically.
+- If delivery is unconfirmed, wait for the destination computer to come online and look for the session there. Then select **Retry** on the original computer. Cindy checks the receipt first. The original session may stay locked until delivery is resolved.
+- If the move is cancelled, you can keep working on the original computer. On your phone, a moved task’s input box says it now continues on another computer.
 
 ## Pin a buddy
 

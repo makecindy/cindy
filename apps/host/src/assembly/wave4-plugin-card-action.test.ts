@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_FAMILIES,
@@ -23,7 +24,7 @@ import {
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { GhostCardActionDispatcher } from '../../../desktop/src/main/cindy-brain/cardActionDispatch.js';
-import { upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { getGhostCard, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { renderMailCard } from '../../../desktop/src/main/cindy-brain/mailCards.js';
 import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
@@ -110,6 +111,7 @@ interface CardEventRecord {
   key: string;
   event: GhostPipeEventPush & {
     callId?: string;
+    spawnCallId?: string;
     actionId?: string;
     prompt?: string;
     clickId?: string;
@@ -553,10 +555,18 @@ async function createFixture(context: TestContext) {
       });
     }
 
-    async function sendAck(clickId: string, callId: string, status: 'accepted' | 'done' | 'rejected' = 'done') {
+    function pluginPage() {
       const page = pages.get(ghostKey);
       assert.ok(page, 'Expected running plugin page');
-      return page.send({ type: 'card-action-ack', clickId, callId, status });
+      return page;
+    }
+
+    async function sendFromPlugin(message: unknown) {
+      return pluginPage().send(message);
+    }
+
+    async function sendAck(clickId: string, callId: string, status: 'accepted' | 'done' | 'rejected' = 'done') {
+      return sendFromPlugin({ type: 'card-action-ack', clickId, callId, status });
     }
 
     async function shutdown() {
@@ -573,6 +583,8 @@ async function createFixture(context: TestContext) {
       cardEvents,
       openWindow,
       waitNextCardEvent,
+      pluginPage,
+      sendFromPlugin,
       sendAck,
       shutdown,
     };
@@ -662,6 +674,35 @@ test('ordinary card action, model-select route check, pending snapshot reuse and
   assert.deepEqual(modelDenied, { ok: false });
   assert.equal(f.usageEventCount(), 2);
   assert.equal(f.state.mountCalls, 1);
+
+  const count = f.host.cardEvents.length;
+  await f.host.runtime.setEnabled(f.host.ghostKey, false);
+  await assert.rejects(winB.invokeActionThroughAdapter(callId, 'approve', 'draft'), { code: 'DELIVERY_FAILED' });
+  assert.equal(f.host.cardEvents.length, count);
+});
+
+test('a legacy action succeeds on its validated result card without minting an ACK receipt', async t => {
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+  const callId = randomUUID();
+  await f.saveCard(callId, f.host.ghostKey, '<button data-ghost-action="show">Show</button>');
+  f.state.autoAck = false;
+  const action = win.invokeActionThroughAdapter(callId, 'show');
+  const { event } = await f.host.waitNextCardEvent(0);
+  assert.ok(event.spawnCallId && event.spawnCallId !== callId);
+  const update = { type: 'card-update', callId: event.spawnCallId, html: '<p>Result</p>' };
+  const page = f.host.pluginPage();
+  assert.deepEqual(await page.send({ ...update, v: 9 }), { ok: false });
+  const pending = await win.invokeRaw('ghosts:card:pending-snapshot');
+  assert.ok(event.clickId);
+  assert.equal((pending.body.result as Record<string, { clickId: string }>)[callId]?.clickId, event.clickId);
+  assert.deepEqual(await page.send(update), { ok: true });
+  await f.host.runtime.cards.flushWrites();
+  assert.equal((await getGhostCard(event.spawnCallId))?.html, update.html);
+  assert.deepEqual(await action, { ok: true });
+  assert.deepEqual((await win.invokeRaw('ghosts:card:pending-snapshot')).body.result, {});
+  assert.equal(f.host.cardEvents.length, 1);
+  assert.equal(f.usageEventCount(), 0);
 });
 
 test('controlled mail attachment and inline image picker stage snapshots, deliver to plugin and record receipt once', async t => {
@@ -713,6 +754,45 @@ test('controlled mail attachment and inline image picker stage snapshots, delive
   assert.equal(inlineEvent.mailAttachment?.filename, 'hero.png');
   assert.equal(await readFile(inlineEvent.mailAttachment!.path, 'utf8'), 'fake-png-bytes');
   assert.equal(f.usageEventCount(), 2);
+});
+
+test('a persisted draft addition completes one controlled pick without a click receipt', async t => {
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+  const key = randomUUID(), callId = 'mail-attachment';
+  const { html, values } = f.makeMailCard(key);
+  const draft = readMailCard(html)!;
+  await f.saveCard(callId, f.host.ghostKey, html);
+  const file = path.join(f.filesDir, 'brief.txt');
+  await writeFile(file, 'test');
+  installCardMailAttachmentPickerWindow({
+    window: () => win.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [file] }) },
+  });
+  f.state.autoAck = false;
+  const pick = win.invokeActionThroughAdapter(callId, `mail:attach:${key}`, undefined, values);
+  const { event } = await f.host.waitNextCardEvent(0);
+  const added = { key: 'new', filename: 'brief.txt', bytes: 4 };
+  const publish = async (items: typeof added[]) => {
+    const fields = draft.fields.map(field => field.kind === 'mail-attachments'
+      ? { ...field, value: JSON.stringify(items) } : field);
+    const update = { ...draft, fields, attachments: items.map(item => item.filename) };
+    assert.deepEqual(await f.host.sendFromPlugin({ type: 'mail-draft-update', callId, draft: update }), { ok: true });
+  };
+  await publish([]);
+  await publish([{ ...added, filename: 'other.txt' }]);
+  await publish([{ ...added, bytes: 5 }]);
+  const pending = await win.invokeRaw('ghosts:card:pending-snapshot');
+  assert.equal((pending.body.result as Record<string, { clickId: string }>)[callId]?.clickId, event.clickId);
+  await publish([added]);
+  const saved = await getGhostCard(callId);
+  assert.deepEqual(readMailCard(saved!.html)?.attachments, ['brief.txt']);
+  assert.deepEqual(await pick, { ok: true });
+  assert.deepEqual((await win.invokeRaw('ghosts:card:pending-snapshot')).body.result, {});
+  assert.deepEqual(await f.host.sendAck(event.clickId!, callId), { ok: false });
+  assert.equal(f.usageEventCount(), 0);
+  assert.equal(f.host.cardEvents.length, 1);
 });
 
 test('explicit cancel and window retire/disconnect revoke mail-pick tickets with zero staging or delivery', async t => {

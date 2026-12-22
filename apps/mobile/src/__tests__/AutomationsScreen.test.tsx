@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
-import { clearAutomationsMemoryCache } from '@/scheduler/useAutomationsData';
+import { clearAutomationsMemoryCache, MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
 const foreground = vi.hoisted(() => ({
   state: 'active',
@@ -336,10 +336,12 @@ vi.mock('@/session/SheetModal', async () => {
     SheetModal: ({
       visible,
       onRequestClose,
+      onBackdropPress,
       children,
     }: {
       visible: boolean;
       onRequestClose?: () => void;
+      onBackdropPress?: () => void;
       children?: ReactNode;
     }) =>
       visible
@@ -350,6 +352,12 @@ vi.mock('@/session/SheetModal', async () => {
               ? createElement('button', {
                   'data-testid': 'sheetModal.requestClose',
                   onClick: () => onRequestClose(),
+                })
+              : null,
+            onBackdropPress
+              ? createElement('button', {
+                  'data-testid': 'sheetModal.backdrop',
+                  onClick: () => onBackdropPress(),
                 })
               : null,
             children,
@@ -391,6 +399,7 @@ vi.mock('@/session/SheetSurface', async () => {
   return {
     SheetSurface: ({
       title,
+      onClose,
       headerLeading,
       headerTrailing,
       children,
@@ -399,6 +408,7 @@ vi.mock('@/session/SheetSurface', async () => {
       testID,
     }: {
       title: string;
+      onClose?: () => void;
       headerLeading?: ReactNode;
       headerTrailing?: ReactNode;
       children?: ReactNode;
@@ -409,6 +419,12 @@ vi.mock('@/session/SheetSurface', async () => {
       createElement(
         'div',
         { 'data-testid': testID },
+        onClose
+          ? createElement('button', {
+              'data-testid': 'sheetSurface.close',
+              onClick: () => onClose(),
+            })
+          : null,
         headerLeading,
         createElement('h2', null, title),
         headerTrailing,
@@ -817,6 +833,81 @@ describe('AutomationsScreen', () => {
     expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
   });
 
+  it.each([
+    ['the header X', 'automations.form.cancel'],
+    ['the backdrop', 'sheetModal.backdrop'],
+    ['a swipe-down', 'sheetSurface.close'],
+  ] as const)('closes a pristine automation form immediately from %s without a confirm dialog', async (_entry, close) => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
+
+    const closeControl = container.querySelector(`[data-testid="${close}"]`) as HTMLElement;
+    expect(closeControl).not.toBeNull();
+    await act(async () => closeControl.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the header X', 'automations.form.cancel', false],
+    ['the backdrop', 'sheetModal.backdrop', false],
+    ['a swipe-down', 'sheetSurface.close', true],
+  ] as const)('confirms before discarding a typed automation form from %s and closes only from the alert', async (_entry, close, remountsSheet) => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+
+    const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+    await act(async () => {
+      const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      nativeValueSetter.call(promptInput, 'Summarize yesterday commits');
+      promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const sheetBefore = container.querySelector('[data-testid="automations.formSheet"]') as HTMLDivElement;
+    const closeControl = container.querySelector(`[data-testid="${close}"]`) as HTMLElement;
+    expect(closeControl).not.toBeNull();
+    await act(async () => closeControl.click());
+    await flush();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0]?.[0]).toBe('automations.form.unsavedTitle');
+    expect(h.alert.mock.calls[0]?.[1]).toBe('automations.form.unsavedBody');
+    const sheetAfter = container.querySelector('[data-testid="automations.formSheet"]');
+    expect(sheetAfter).not.toBeNull();
+    expect(sheetAfter !== sheetBefore, 'only a swipe-down leaves the sheet collapsed, so only that entry re-mounts it').toBe(remountsSheet);
+    expect((container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement).value).toBe('Summarize yesterday commits');
+
+    const buttons = h.alert.mock.calls[0]![2] as Array<{ style?: string; onPress?: () => void }>;
+    expect(buttons[0]?.style).toBe('cancel');
+    expect(buttons[1]?.style).toBe('destructive');
+    await act(async () => buttons[0]?.onPress?.());
+    await flush();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBe(sheetAfter);
+    await act(async () => buttons[1]?.onPress?.());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+  });
+
   it('collapses long prompts by default and paginates run history incrementally on demand', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
@@ -881,6 +972,55 @@ describe('AutomationsScreen', () => {
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list-runs', ['sched-pr', 40]);
     expect(container.querySelector('[data-testid="automations.run.run-22"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.detail.loadMoreRuns"]')).toBeNull();
+  });
+
+  it.each([
+    { total: MAX_RUNS_LIMIT, capped: true },
+    { total: 60, capped: false },
+  ])('explains a run history that stopped at the cap only once no more runs can load ($total runs on the computer)', async ({ total, capped }) => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') {
+        return [{
+          id: 'sched-cap', name: 'Hourly sync', prompt: 'Sync', kind: 'cron', cronExpr: '0 * * * *',
+          timezone: 'Asia/Shanghai', recurring: true, status: 'active',
+        }];
+      }
+      if (channel === 'maker:schedule:list-runs') {
+        const limit = Number(args[1] ?? 15);
+        return Array.from({ length: Math.min(limit, total) }, (_, i) => ({
+          id: `run-${i + 1}`, scheduleId: 'sched-cap', status: 'skipped', firedAt: 100_000 - i,
+        }));
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const byId = (id: string) => container.querySelector<HTMLElement>(`[data-testid="automations.${id}"]`);
+    await act(async () => byId('row.sched-cap')!.click());
+    await flush();
+
+    const capText = () => byId('detail.runsCapped')?.textContent ?? null;
+    expect(capText()).toBeNull();
+    let loads = 0;
+    while (byId('detail.loadMoreRuns') && loads < 10) {
+      expect(capText()).toBeNull();
+      loads += 1;
+      await act(async () => byId('detail.loadMoreRuns')!.click());
+      await flush();
+    }
+    expect(loads).toBeGreaterThan(0);
+    expect(byId('detail.loadMoreRuns')).toBeNull();
+    expect(capText()).toBe(capped ? `automations.detail.runsCapped:{"count":${MAX_RUNS_LIMIT}}` : null);
+    const lastRun = byId(`run.run-${Math.min(total, MAX_RUNS_LIMIT)}`)!;
+    expect(lastRun).not.toBeNull();
+    if (capped) {
+      expect(lastRun.compareDocumentPosition(byId('detail.runsCapped')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it('renders fast computer items immediately while a slow peer is still syncing, delays the syncing banner to prevent flicker, and retries only failed computers', async () => {

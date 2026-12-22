@@ -411,7 +411,10 @@
       "MIGRATION_EXTERNAL_LINK": "專案包含指向目錄外部的連結或尚不支援的連結鏈，來源檔案未變更。",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "Git 專案的任務目錄必須是儲存庫根目錄。",
       "MIGRATION_SUBMODULE_UNSUPPORTED": "暫不支援移動含 Git 子模組的專案。",
-      "MIGRATION_NO_SPACE": "目標電腦可用空間不足。",
+      "MIGRATION_NO_SPACE": "目標電腦空間不足。請在該電腦上騰出空間後再試。",
+      "MIGRATION_PEER_REJECTED": "目標電腦拒絕接收任務。請檢查該電腦的遠端控制權限後再試。",
+      "MIGRATION_RELAY_BLOCKED": "目前的自架中繼設定不支援傳輸任務附件。請檢查中繼設定，改用支援附件的連線後再試。",
+      "MIGRATION_OUTCOME_UNKNOWN": "尚無法確認任務是否送達。請先在目標電腦上查看任務，再重試確認。",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "目標電腦沒有可用於此任務引擎的模型，請先在目標電腦連接供應商。",
       "MIGRATION_UNSUPPORTED": "請把兩台電腦上的 Cindy 都更新到支援移動任務的版本。",
       "MIGRATION_TASK_QUEUED": "此任務有排隊中的訊息，請先完成或移除這些訊息再移動。",
@@ -1421,6 +1424,7 @@
     "fit": "適應視窗",
     "display": "顯示器",
     "displayNumber": "顯示器 {{number}}",
+    "displayNamed": "顯示器 {{number}} ({{name}})",
     "followWindow": "自動跟隨視窗切換螢幕",
     "moveWindowHere": "將目前的視窗移到此螢幕",
     "windowOnDisplay": "視窗在 {{display}} · 切換過去",
@@ -1527,7 +1531,25 @@
       "fixedHint": "套用後，拖曳視窗只會縮放畫面。中斷連線後恢復遠端原解析度。",
       "applyResolution": "套用解析度",
       "windowResolutionHint": "拖曳視窗邊緣可同步調整遠端解析度和比例。中斷連線後，遠端螢幕會恢復原解析度。",
-      "resolutionHint": "解析度修改會影響遠端的實際顯示器。"
+      "resolutionHint": "解析度修改會影響遠端的實際顯示器。",
+      "displayWindowOpen": "已開啟",
+      "openInNewWindow": "新視窗",
+      "openAllDisplays": "開啟全部顯示器",
+      "openDisplayFailed": "無法開啟顯示器視窗",
+      "audioInOtherWindow": "聲音由該電腦的另一個視窗播放",
+      "detachDisplayWindow": "將 {{display}} 分離到獨立視窗",
+      "mergeAllDisplays": "全部合併到目前視窗",
+      "mergeIntoWindow": "合併",
+      "dragToDetachHint": "放開以在新視窗開啟 {{display}}",
+      "confirmDisconnectAllHint": "將同時關閉所有已分離的螢幕視窗並結束遠端桌面連線，電腦上的應用程式仍會繼續執行。",
+      "returnToMainWindow": "合併回主視窗",
+      "detachToNewWindow": "分離到獨立視窗",
+      "dropToMergeSlot": "放開以合併至此視窗",
+      "dragToMergeHint": "放開以將 {{display}} 合併到目標視窗",
+      "dragChildToMergeHint": "將 {{display}} 拖到其他視窗分頁列以合併",
+      "switchInputSource": "切換遠端輸入法",
+      "localIme": "使用本機輸入法",
+      "localImeHint": "預設直接使用遠端電腦的輸入法。遠端未安裝對應輸入法時可開啟。"
     },
     "settingUnsupported": "目前電腦端尚不支援此設定",
     "privacyScreen": "連線時開啟隱私畫面",
@@ -3545,6 +3567,7 @@
         "dbSlimmingBackupDirectoryFailed": "無法選擇備份目錄，請重試",
         "dbSlimmingScanFailed": "無法掃描資料庫，請重試",
         "dbSlimmingScheduleFailed": "無法安排資料庫清理，請重新掃描後重試",
+        "dbSlimmingRestartRefused": "這次沒能重新啟動來清理資料庫，資料沒有變動，請稍後再試",
         "dbSlimmingBackupMissing": "找不到最近一次清理備份",
         "dbSlimmingBackupOpenFailed": "無法開啟清理備份位置，請重試",
         "dbSlimmingReportTasks": "將清理軟刪除任務 {{deleted}} 個、歸檔任務 {{archived}} 個",
@@ -3585,6 +3608,11 @@
         "cancelButton": "取消",
         "confirmCleanup": "清理 {{size}}",
         "confirmCleanupNoSize": "清理",
+        "cleanupProtectionUnavailable": "暫時無法確認哪些檔案仍在使用，已暫停清理。請稍後再試。",
+        "cleanupInterrupted": "無法確認哪些檔案仍在使用，清理已停止。已釋放 {{size}}，略過 {{skipped}} 項。請稍後再試。",
+        "cleanupTmpDone": "已清理 {{removed}} 個暫存檔。",
+        "cleanupTmpIncomplete": "已清理 {{removed}} 個暫存檔，{{skipped}} 個無法清理。請稍後再試。",
+        "cleanupPartial": "已釋放 {{size}}，{{skipped}} 項無法清理。請稍後再試。",
         "cleanupDoneToast": "已釋放 {{size}}",
         "cleanupFailed": "清理失敗",
         "cleanupResult": "清理完成，已釋放 {{size}}；{{skipped}} 項因狀態變化被安全跳過",
@@ -4404,6 +4432,11 @@
         "unsupported": "此平台暫不支援自動安裝，可透過手動設定連線 llama.cpp。",
         "failed": "操作未完成，請檢查網路和可用磁碟空間後重試。",
         "invalid": "請輸入 owner/model-GGUF 格式的儲存庫名稱並選擇 GGUF 檔案。",
+        "downloadError": {
+          "incomplete": "模型儲存庫中的分片不完整，請選擇其他版本或模型。",
+          "checksum": "下載的模型檔案驗證未通過，請重試。若仍失敗，請選擇其他版本。",
+          "unavailable": "暫時無法取得這個模型的檔案資訊，請稍後重試，或選擇其他模型。"
+        },
         "progress": {
           "install": "正在安裝 llama.cpp…",
           "download": "正在下載模型…",
@@ -5532,6 +5565,8 @@
         "codexResetCredits": "限額重設券 {{count}} 張"
       },
       "localAccount": {
+        "usePi": "使用本機 Pi 登入",
+        "piUnavailable": "本機 Pi 的登入憑證已無法使用。請使用 Google 帳號登入。",
         "useClaude": "使用 Claude Code 登入",
         "unavailable": "內建的 Claude Code 尚未就緒，請稍後重試。"
       },
@@ -6434,6 +6469,7 @@
       "saveFailed": "儲存輔助模型設定失敗",
       "testFailed": "模型連線測試失敗：{{model}}",
       "save": "儲存輔助模型",
+      "retestAndSave": "重新測試並儲存",
       "saving": "正在儲存並測試…",
       "saveSuccess": "連線測試通過，輔助模型已啟用",
       "retrySave": "連線測試失敗，請修復連線後重試儲存。",
@@ -6456,6 +6492,7 @@
       "healthRecent": "{{model}} 最近成功率 {{rate}}% · 目前狀態：{{status}}。",
       "lastError": "最後錯誤",
       "healthPaused": "已暫停",
+      "healthPausedRetry": "暫時略過此模型。暫停約 1 分鐘後，下一次輪到它的輔助請求會再試一次。",
       "healthMonitoring": "監測中",
       "healthWarning": "{{model}} 最近失敗 {{count}} 次（{{reason}}）。",
       "healthIsolated": "{{model}} 已暫時暫停（{{reason}}）。{{switched}}",
@@ -7967,7 +8004,7 @@
             "requireMention": "群組裡必須 @ 才回覆",
             "requireMentionHint": "開啟後，Cindy 不會回覆群組裡未 @ Cindy 的訊息，包括話題裡的訊息和直接回覆 Cindy 的訊息。私訊不受影響。",
             "alwaysUseThread": "一律使用話題回覆",
-            "alwaysUseThreadHint": "開啟後，每次都使用話題回覆。關閉時，依傳送訊息的位置回覆（不新開話題）。",
+            "alwaysUseThreadHint": "開啟後，每次都使用話題回覆。關閉時，預設依傳送訊息的位置回覆，不強制開話題。",
             "overrides": "按群組設定話題回覆",
             "overrideCount_other": "已設定 {{count}} 個群組",
             "default": "預設",
@@ -9033,6 +9070,19 @@
           "hint": "開啟後，群組裡其他成員 @ 機器人也會得到回答，使用這個群組的專案與模型。他們的提問最高以「自動審批」執行，需要動手的操作仍要你確認；你自己的提問照這個群組的權限。",
           "guard": "你沒在群組裡說話時，成員連續問滿 {{limit}} 次就先暫停，等你在群組裡 @ 機器人說句話或點「恢復」。指令只聽你的。",
           "paused": "已暫停回答群組成員：他們連續問了 {{limit}} 次，你都沒在群組裡說話。",
+          "guardUnlimited": "已設為不限：你不在群組裡時也會一直回答成員，持續消耗你的模型配額。指令只聽你的。",
+          "limit": {
+            "label": "你不在時最多連續回答",
+            "times": "{{limit}} 次",
+            "default": "{{limit}} 次（預設）",
+            "unlimited": "不限"
+          },
+          "unlimitedConfirm": {
+            "title": "不再限制「{{name}}」的成員提問？",
+            "description": "你不在群組裡時，機器人也會一直回答成員，不會自動暫停，會持續消耗你的模型配額。",
+            "confirm": "設為不限",
+            "cancel": "取消"
+          },
           "resume": "恢復",
           "chip": "成員可提問",
           "pausedChip": "成員已暫停",
@@ -12222,7 +12272,39 @@
     "title": "本地資料暫時無法開啟",
     "description": "可以重試，或返回登入方式後重新選擇使用模式。",
     "retry": "重試",
-    "backToLogin": "返回登入方式"
+    "backToLogin": "返回登入方式",
+    "guestAdoption": {
+      "title": "帶入未登入時的內容？",
+      "description": "複製一份到這個帳號，未登入時的內容會保留。",
+      "items": {
+        "tasks": "任務",
+        "projects": "專案",
+        "schedules": "定時任務",
+        "memory": "記憶",
+        "partners": "夥伴",
+        "customProviders": "自訂供應商",
+        "nativeSubscriptions": "Claude / Codex 訂閱"
+      },
+      "transferNote": "轉到此帳號",
+      "hint": "插件、MCP 連線、夥伴群聊和夥伴之間的私聊不會帶過去 · 選「暫不」後不再詢問",
+      "accept": "帶入",
+      "decline": "暫不",
+      "adoptingTitle": "正在帶入…",
+      "resumingTitle": "繼續帶入…",
+      "adoptingDescription": "內容多時要幾分鐘，中途退出不會遺失，下次開啟繼續。",
+      "progressLabel": "帶入進度",
+      "phase": {
+        "copying": "複製資料",
+        "pruning": "整理所選內容",
+        "files": "複製專案和記憶",
+        "finishing": "收尾"
+      },
+      "failedTitle": "帶入沒有完成",
+      "failedDescription": "未登入時的內容沒有變化，可以重試。",
+      "skip": "暫不帶入",
+      "retry": "重試",
+      "done": "已帶入未登入時的內容"
+    }
   },
   "login": {
     "networkResponseHint": "登入服務傳回異常回應，請求可能被中間網路或 Proxy 攔截。請檢查網路和 Proxy 設定。",
@@ -13894,6 +13976,13 @@
       "runningTaskTitle": "中斷任務並切換帳號？",
       "runningTaskDescription": "目前有任務正在執行。切換帳號會先中斷這些任務，未完成的執行不會繼續。",
       "runningTaskConfirm": "中斷任務並切換",
+      "scheduleTitle": "切換帳號？",
+      "scheduleDescription_one": "目前帳號的 {{count}} 個定時任務會暫停，切回後繼續。",
+      "scheduleDescription_other": "目前帳號的 {{count}} 個定時任務會暫停，切回後繼續。",
+      "scheduleConfirm": "切換",
+      "scheduleContinue": "繼續",
+      "runningTaskWithSchedulesDescription_one": "目前有任務正在執行，切換會中斷它們；{{count}} 個定時任務會暫停，切回後繼續。",
+      "runningTaskWithSchedulesDescription_other": "目前有任務正在執行，切換會中斷它們；{{count}} 個定時任務會暫停，切回後繼續。",
       "startFailed": "無法開啟登入頁面，請稍後再試",
       "addAccount": "登入更多帳號",
       "back": "返回",
@@ -14053,6 +14142,7 @@
         "cancel": "取消",
         "dismissFailed": "關閉紀錄",
         "scheduledToast": "已登記遷移，將於下次重啟 Cindy 時執行",
+        "restartRefused": "這次沒能重新啟動 Cindy，遷移仍保留，可以稍後點「立即重新啟動」再試",
         "cancelledToast": "已取消工作區遷移",
         "previewTitle": "準備遷移工作區",
         "previewSummary": "檔案大小：{{size}}",
@@ -15530,6 +15620,7 @@
       "generate": "產生夥伴",
       "modelRequired": "請在上方選擇可用模型後繼續。",
       "remoteDefaultModelRequired": "請先在「{{device}}」設定可用的夥伴預設模型，再試一次。",
+      "remoteModelSyncRequired": "「{{device}}」的模型設定尚未同步。請連接桌面用戶端，同步後再試。",
       "remoteCreateUnconfirmed": "尚未確認是否已在「{{device}}」建立。重試可開啟同一位夥伴。",
       "modelFollowsDefault": "跟隨夥伴預設模型。",
       "modelForThisBot": "此選擇僅用於這位夥伴。",
@@ -17833,7 +17924,10 @@
         "customTitle": "使用前須知",
         "customHint": "使用前需先申請，點選查看說明",
         "provider": "供應商：{{provider}}",
-        "destination": "將前往 {{domain}}"
+        "destination": "將前往 {{domain}}",
+        "pluginPreparation": "資格確認後，Cindy 會自動準備所需插件。首次使用可能還需下載工具並登入。",
+        "pluginPreparationMixed": "資格確認後，若使用配套插件，Cindy 會自動準備所需插件。首次使用可能還需下載工具並登入。",
+        "pluginSettingsLocked": "請先開通存取資格，再設定配套插件。"
       },
       "hidden": "已隱藏",
       "subscriptionDirectDisabled": {
@@ -19371,6 +19465,7 @@
       "piManagerUnavailable": "遠端 Pi 管理器未就緒，請稍後重試；若持續失敗請到「設定 → 遠端機器」重新安裝 Pi。",
       "piBundledNodeMissing": "遠端缺少執行環境（Node.js）。請到「設定 → 遠端機器」展開該主機，先在 Claude Code 或 Codex 列點擊「安裝」（會附帶 Node.js），再建立 Pi 任務。",
       "remoteCompactEncryptedContent": "整理上下文失敗：模型無法讀取歷史中的加密內容。自動接續未完成，可重試恢復。",
+      "inputItemLimit": "這次請求的輸入項目過多。你可以建立新任務，只保留繼續所需的資訊。",
       "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
@@ -19522,6 +19617,7 @@
       "revealImage": "開啟圖片所在資料夾",
       "revealImageSidebar": "在檔案瀏覽器中顯示",
       "openInBrowser": "在瀏覽器開啟",
+      "openWithPlugin": "用 {{name}} 開啟",
       "openWithApp": "用預設應用程式開啟",
       "openWithAppFailed": "開啟失敗",
       "saveAs": "另存為…",
@@ -20280,6 +20376,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "這個插件引擎用不了任務所在電腦的工具，暫時不能從另一台電腦執行這個任務。請換一個引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "這個插件引擎只能執行本機的任務，還不能讓其他電腦使用。",
       "REMOTE_AGENT_RESUME_REJECTED": "執行模型的電腦無法恢復這個任務。請從任務列表建立新任務，將需要繼續的內容複製過去。原任務和排隊訊息會保留。",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "此供應商因近 30 天用量上限而暫停遠端呼叫。請在「遠端與分享」中查看用量，調高或關閉上限後重新傳送。",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "此模型已達到分享者設定的模型占比上限。請選擇其他可用模型繼續。",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "那臺電腦未向你開放這個供應商或所選模型。是你自己的電腦時，在那臺電腦上為這個供應商開啟「允許遠端呼叫」；別人分享給你的，請對方在「遠端與分享」中調整。也可以換一個模型。",
       "REMOTE_AGENT_FORK_FAILED": "執行 Agent 的電腦沒能從這裡開啟新任務。請重試，或換一則訊息再試。",
@@ -20934,10 +21031,10 @@
       "savedModel": {
         "loading": "正在連線至所選模型…",
         "checkFailed": "無法檢查所選模型",
-        "engine": "所選引擎無法使用，請為本次任務選擇模型",
-        "source": "所選來源無法使用，請為本次任務選擇模型",
-        "model": "所選模型無法使用，請為本次任務選擇模型",
-        "thisTaskOnly": "所選模型僅用於本次任務"
+        "engine": "所選引擎無法使用，請選擇其他模型",
+        "source": "所選來源無法使用，請選擇其他模型",
+        "model": "所選模型無法使用，請選擇其他模型",
+        "recentEffortOnly": "歷史推理強度僅用於本次任務"
       },
       "deviceStillLoading": "遠端裝置仍在載入中，請稍候",
       "remoteDefaultsLoadFailed": "無法讀取遠端裝置設定。請檢查連線，Cindy 正在重試。",
@@ -22122,6 +22219,11 @@
       "noResults": "沒有匹配的任務",
       "jumpFailed": "已開啟任務，但未能定位到命中訊息",
       "moreHits": "還有 {{count}} 處相關",
+      "dateFrom": "開始日期",
+      "dateTo": "結束日期",
+      "clearDates": "清除日期",
+      "dateRangeInvalid": "開始日期不能晚於結束日期。",
+      "dateIncomplete": "請輸入完整、有效的日期。",
       "kind": {
         "title": "標題",
         "content": "內容",
@@ -22634,7 +22736,7 @@
         "showAll": "檢視全部紀錄"
       },
       "filterEmpty": "此篩選條件下尚無執行紀錄",
-      "skippedGroupSummary": "連續略過 {{count}} 次（{{start}} – {{end}}，條件不符）",
+      "skippedGroupSummary": "連續略過 {{count}} 次（{{start}} – {{end}}）",
       "expandSkippedGroup": "展開",
       "collapseSkippedGroup": "收合"
     },
@@ -23245,6 +23347,7 @@
       }
     },
     "deadline": {
+      "retention": "到期 7 天後自動清除此自動化和執行記錄，保留關聯任務。若有未讀的失敗記錄，會暫緩清理。",
       "label": "截止時間",
       "clear": "清除",
       "hint": "留空不限制。時間按 {{timezone}} 顯示；到期後不再自動執行，已開始的執行會繼續完成。",
@@ -24683,6 +24786,8 @@
     "confirm": {
       "logoutTitle": "登出",
       "logoutDescription": "確定要登出目前帳號嗎？",
+      "logoutScheduleDescription_one": "{{count}} 個定時任務會暫停，重新登入後繼續。",
+      "logoutScheduleDescription_other": "{{count}} 個定時任務會暫停，重新登入後繼續。",
       "logoutConfirm": "登出",
       "cancel": "取消",
       "sessionExpiredTitle": "登入已過期",
@@ -29072,7 +29177,8 @@
       "markDone": "標為已處理",
       "markOpen": "標為未處理",
       "openTask": "開啟任務",
-      "recalled": "這則訊息已被對方收回。"
+      "recalled": "這則訊息已被對方收回。",
+      "handleHere": "在這台電腦處理"
     },
     "note": {
       "person": "交給 Cindy 後，會放進 {{name}} 的任務裡處理。",
@@ -29097,7 +29203,7 @@
       "minutes": "{{n}} 分鐘",
       "cap": "每人自動處理上限",
       "capValue": "每小時 {{n}} 次",
-      "hint": "只有這台電腦會處理，要換只能手動換。每個人可以單獨設定收到後怎麼辦。"
+      "hint": "發出的訊息收到回覆後，會自動回到原電腦和原任務。"
     },
     "mode": {
       "person": "每個人一個任務",
@@ -29143,6 +29249,7 @@
       "request": "申請加好友",
       "requested": "已申請，等對方同意",
       "already": "你們已經可以互相傳訊息",
+      "incoming": "對方已送出申請，請在訊息中同意",
       "self": "這是你自己的名片碼",
       "notFound": "找不到這個名片碼",
       "hint": "把名片碼傳給對方，對方申請後你在訊息裡同意。"
