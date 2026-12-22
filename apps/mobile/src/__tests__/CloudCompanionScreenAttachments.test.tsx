@@ -33,6 +33,7 @@ const h = vi.hoisted(() => ({
   backToTaskList: vi.fn(),
   availabilityVersion: 0,
   revoked: new Set<string>(),
+  conversationVisible: [] as boolean[],
 }));
 vi.mock('react-native', async () => {
   const { createElement: el, useImperativeHandle } = await import('react');
@@ -148,6 +149,9 @@ vi.mock('@/session/BotGroupMessageAttachments', async () => {
     return el('div', { 'data-kind': 'strip', 'data-message': props.messageId });
   } };
 });
+vi.mock('@/session/partnerConversationVisits', () => ({
+  usePartnerConversationVisit: ({ enabled }: { enabled: boolean }) => { h.conversationVisible.push(enabled); },
+}));
 import { CloudCompanionScreen } from '@/session/CloudCompanionScreen';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -165,7 +169,7 @@ beforeEach(() => {
   h.focused = true; h.appState = 'active'; h.appStateListeners.clear();
   h.readNativeForegroundState.mockReset().mockResolvedValue(null);
   h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
-  h.homeDeviceNames.clear();
+  h.homeDeviceNames.clear(); h.conversationVisible.length = 0;
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); resetAppForegroundStateForTests(); vi.useRealTimers(); });
@@ -555,4 +559,27 @@ it('deletes an offline companion directly from the banner with a single keepLoca
   await act(async () => { confirmButton!.click(); });
 
   expect(h.deleteCompanion).toHaveBeenCalledWith(id(1), { keepLocalProject: true });
+});
+
+it('counts the cloud conversation as seen only while its history is on screen in the foreground', async () => {
+  const seen = () => h.conversationVisible.at(-1);
+  h.room.status = 'loading';
+  await render();
+  expect(seen()).toBe(false);
+  h.room.status = 'error';
+  await render();
+  expect(seen()).toBe(false);
+  h.room.status = 'ready';
+  await render();
+  expect(seen()).toBe(false);
+
+  h.room.messages = [savedHistory];
+  await render();
+  expect(seen()).toBe(true);
+  await setScreenVisible('background', false);
+  expect(seen()).toBe(false);
+  await setScreenVisible('background', true);
+  expect(seen()).toBe(true);
+  await setScreenVisible('blur', false);
+  expect(seen()).toBe(false);
 });

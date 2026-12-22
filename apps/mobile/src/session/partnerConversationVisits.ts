@@ -5,6 +5,7 @@ import {
   acknowledgeMobilePartnerTaskDone,
   markMobilePartnerTaskRelayRead,
   noteMobilePartnerTaskTurnStarted,
+  useMobilePartnerTaskDoneAckMap,
 } from './partnerTaskDoneAckStore';
 import { remoteSessionStore } from './remoteSessionStore';
 import { mobileSessionActivityAtMs, type MobileTeammateTasksSummary } from './teammateWorkspaceTasks';
@@ -124,8 +125,10 @@ export function usePartnerConversationVisitAcknowledgements(input: {
 }): void {
   const { userId, rows, summaries, keyForRow } = input;
   const visitRevision = useSyncExternalStore(subscribe, readRevision, readRevision);
+  const taskDoneAck = useMobilePartnerTaskDoneAckMap(userId);
   useEffect(() => {
     if (!summaries) return;
+    let storeUnread: Set<string> | null = null;
     for (const row of rows) {
       if (row.item.ref.kind !== 'bot') continue;
       const partnerKey = keyForRow(row);
@@ -142,9 +145,15 @@ export function usePartnerConversationVisitAcknowledgements(input: {
       if (!visit) continue;
       const seen = summary.unreadDoneKeys.filter(completionKey => visit.seenCompletionKeys.has(completionKey));
       if (seen.length > 0) acknowledgeMobilePartnerTaskDone(userId, partnerKey, seen);
-      if (visit.activeCount === 0) visits.delete(key);
+      if (visit.activeCount > 0) continue;
+      storeUnread ??= new Set(unreadCompletionKeys());
+      for (const completionKey of seen) visit.seenCompletionKeys.delete(completionKey);
+      for (const completionKey of visit.seenCompletionKeys) {
+        if (!storeUnread.has(completionKey)) visit.seenCompletionKeys.delete(completionKey);
+      }
+      if (visit.seenCompletionKeys.size === 0) visits.delete(key);
     }
-  }, [keyForRow, rows, summaries, userId, visitRevision]);
+  }, [keyForRow, rows, summaries, taskDoneAck, userId, visitRevision]);
 }
 
 export function resetPartnerConversationVisitsForTests(): void {

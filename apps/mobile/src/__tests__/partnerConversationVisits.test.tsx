@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act, createElement as el } from 'react';
+import { act, createElement as el, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { hasUnacknowledgedPartnerTaskDone } from '@cindy/maker-shared/teammate-status';
+import { hasUnacknowledgedPartnerTaskDone, partnerTaskRelayReadKey } from '@cindy/maker-shared/teammate-status';
 
 const h = vi.hoisted(() => ({
   disk: new Map<string, string>(),
@@ -26,12 +26,13 @@ import {
   usePartnerConversationVisitAcknowledgements,
   resetPartnerConversationVisitsForTests,
 } from '../session/partnerConversationVisits';
-import { getMobilePartnerTaskDoneAckMap, resetMobilePartnerTaskDoneAckForTests } from '../session/partnerTaskDoneAckStore';
+import { getMobilePartnerTaskDoneAckMap, resetMobilePartnerTaskDoneAckForTests, useMobilePartnerTaskDoneAckMap } from '../session/partnerTaskDoneAckStore';
 
 const USER = 'user-1';
 const PARTNER_KEY = JSON.stringify(['mac', 'helper']);
 const row = { key: 'mac:helper', host: { deviceId: 'mac', deviceName: 'Mac' }, item: {
   ref: { collectionId: 'teammates', kind: 'bot', id: 'helper' }, revision: '1', links: [], display: { title: 'Helper' } } } as any;
+const rows = [row];
 const keyForRow = () => PARTNER_KEY;
 
 const completionKey = (taskId: string, endedAt: number) => JSON.stringify(['mac', taskId, endedAt]);
@@ -54,7 +55,9 @@ function Conversation({ messages }: { messages?: any[] }) {
   return null;
 }
 function Home({ summary }: { summary: ReturnType<typeof summaryOf> }) {
-  usePartnerConversationVisitAcknowledgements({ userId: USER, rows: [row], summaries: new Map([[PARTNER_KEY, summary]]), keyForRow });
+  useMobilePartnerTaskDoneAckMap(USER);
+  const summaries = useMemo(() => new Map([[PARTNER_KEY, summary]]), [summary]);
+  usePartnerConversationVisitAcknowledgements({ userId: USER, rows, summaries, keyForRow });
   return null;
 }
 
@@ -147,4 +150,26 @@ it('keeps the dot for completions that arrive after leaving the conversation wit
   await showHome(later);
   expect(dotShown(later)).toBe(true);
   expect(dotShown(summaryOf({ done: [completionKey('report', 2_000)] }))).toBe(false);
+});
+
+it('keeps a result seen in the conversation until a stale home list catches up', async () => {
+  h.sessions = [runningTask('report', 1_000)];
+  await showHome(summaryOf({ working: [runningTask('report', 1_000)] }));
+  await openChat();
+  h.sessions = [finishedTask('report', 2_000)];
+  h.live.set('report', { phase: 'completed', attention: true });
+  await homeStatusChanged();
+  await leaveChat();
+
+  const caughtUp = summaryOf({ done: [completionKey('report', 2_000)] });
+  await showHome(caughtUp);
+  expect(dotShown(caughtUp)).toBe(false);
+});
+
+it('still lights the dot for a new turn that was running when saved read marks finished loading', async () => {
+  h.disk.set(`cindy.partnerTaskDoneAck.v2.${USER}`, JSON.stringify({ [partnerTaskRelayReadKey('mac', 'report')]: 1_000 }));
+  await showHome(summaryOf({ working: [runningTask('report', 5_000)] }));
+  const followUp = summaryOf({ done: [completionKey('report', 6_000)] });
+  await showHome(followUp);
+  expect(dotShown(followUp)).toBe(true);
 });

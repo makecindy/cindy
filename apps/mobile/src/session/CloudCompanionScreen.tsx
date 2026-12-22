@@ -2,7 +2,7 @@ import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import { companionWallpaperKey, isWallpaperActive, useClearCompanionWallpaper, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Stack, useFocusEffect, useIsFocused, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -65,6 +65,11 @@ const noRemoteMedia = async (): Promise<never> => { throw new Error('REMOTE_MEDI
 
 type PickerStatus = 'loading' | 'ready' | 'noTargets' | 'devicesFailed';
 
+function subscribeAppForegroundChanges(listener: () => void): () => void {
+  const subscription = subscribeAppForegroundState(listener);
+  return () => subscription.remove();
+}
+
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
 }) {
@@ -102,7 +107,6 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const name = actor?.name || title;
   const currentHome = actor?.homeDeviceId ?? deviceId;
   const room = useCloudCompanionRoom(actorId, name, true);
-  usePartnerConversationVisit({ enabled: focused, userId: user?.id ?? '', deviceId, botId });
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const cached = cachedBotItem(user?.id ?? '', TEAMMATE_COLLECTION_ID, deviceId, botId);
   const imageUrl = useMemo(() => {
@@ -269,6 +273,11 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   }, [tick, waiting]);
 
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
+  const appActive = useSyncExternalStore(subscribeAppForegroundChanges, getEffectiveAppState, getEffectiveAppState) === 'active';
+  usePartnerConversationVisit({
+    enabled: focused && appActive && room.status === 'ready' && messages.length > 0,
+    userId: user?.id ?? '', deviceId, botId,
+  });
   const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
   const userScrolling = useRef(false);
