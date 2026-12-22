@@ -20,12 +20,13 @@ describe('classifySchedulerError utility model diagnostics', () => {
   });
 });
 
-// CodeQL's unbounded-error-text finding: this public MCP classifier must keep
-// the structured refusal and fallbacks while a long whitespace suffix stays cheap.
 describe('classifySchedulerError invalid parameter diagnostics', () => {
   it.each([
     ['[INVALID_PARAMS]  The chosen folder does not exist', 'INVALID_PARAMS', 'The chosen folder does not exist'],
     ['[INVALID_PARAMS]  ', 'INVALID_PARAMS', '[INVALID_PARAMS]  '],
+    ['[UNSUPPORTED_CAPABILITY] dedicatedSession unavailable', 'UNSUPPORTED_CAPABILITY', 'dedicatedSession unavailable'],
+    ['[WORKTREE_UNAVAILABLE] git worktree failed', 'WORKTREE_UNAVAILABLE', 'git worktree failed'],
+    ['[NOT_FOUND] source session missing', 'NOT_FOUND', 'source session missing'],
     ['[OTHER] The chosen folder does not exist', 'INTERNAL', '[OTHER] The chosen folder does not exist'],
   ] as const)('classifies %s', (input, code, message) => {
     expect(classifySchedulerError(new Error(input))).toEqual({ code, message });

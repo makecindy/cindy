@@ -37,9 +37,7 @@ export interface MakeTestControllerDeps {
     publish: (state: CindyMakePersonalBuildState) => Promise<void>,
   ): Promise<PersonalArtifact>;
   openBuild?(context: MakeTestContext): Promise<void>;
-  /** Publish the same build receipt to Settings and the completion card. */
   onBuildState?(context: MakeTestContext, state: CindyMakePersonalBuildState): void;
-  /** Invalidate Settings after the terminal receipt is saved and the build lease is released. */
   onBuildSettled?(context: MakeTestContext): void;
   claimBuild?(context: MakeTestContext): () => void;
   now?: () => number;
@@ -60,7 +58,6 @@ interface TestJob {
   releaseBuild?: () => void;
 }
 
-/** Owns test launches independently of any renderer, and never replays a launch after restart. */
 export function createMakeTestController(deps: MakeTestControllerDeps) {
   const jobs = new Map<string, TestJob>();
   const stop = (job: TestJob) => {
@@ -82,8 +79,6 @@ export function createMakeTestController(deps: MakeTestControllerDeps) {
     } finally {
       clearTimeout(timeout);
     }
-    // A timeout only rejects the action; execute retains the workspace lease and
-    // temporary files until the real process exit. A later action may retry stopping.
   };
   const saveBuild = (job: TestJob, state: CindyMakePersonalBuildState) => {
     const pending = job.persistence.then(async () => {
@@ -122,8 +117,6 @@ export function createMakeTestController(deps: MakeTestControllerDeps) {
             check();
             await saveBuild(job, state);
           });
-          // The builder returns only after publishing the verified artifact. Preserve that
-          // receipt even if Continue Editing arrived during its final publication.
           if (!context.isCurrent()) throw makeTestError('unavailable');
           await saveBuild(job, {
             status: 'ready',
@@ -134,7 +127,6 @@ export function createMakeTestController(deps: MakeTestControllerDeps) {
         }
         job.process = await deps.launch(context, controller.signal, (step) => {
           if (!acceptingProgress || controller.signal.aborted || !context.isCurrent()) return;
-          // Serialize step writes with the terminal receipt so late progress cannot revive startup.
           job.persistence = job.persistence
             .then(async () => {
               check();
@@ -226,7 +218,6 @@ export function createMakeTestController(deps: MakeTestControllerDeps) {
       const state = job.context.meta.personal;
       if (!job.context.isCurrent() || !state || ['ready', 'failed'].includes(state.status)) return;
       job.cancelled = true;
-      // Keep the lease until execute settles cleanup, and publish Stop before aborting.
       try {
         await saveBuild(job, { ...state, stopping: true });
       } finally {

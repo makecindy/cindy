@@ -1,8 +1,3 @@
-/**
- * Regression tests for shared carousel fence parsing (Desktop + Mobile parity).
- * Value: ensures real-world ````carousel blocks with `<!-- slide -->` separators
- * and nested code fences split identically on both clients without false splits.
- */
 import { describe, expect, it } from 'vitest';
 import { isCarouselFenceLanguage, splitCarouselSlides } from '../markdownCarousel';
 

@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 替代输入框的交互卡片（授权 / 计划审批 / 提问）在 window 上挂着回车、Esc、数字键快捷键。
- * 这些按键只在「无人认领」时才能替用户做决定：
- * - 焦点在「拒绝」上按回车，结果必须是拒绝（按钮自己激活），不能变成「允许一次」；
- * - 在下拉菜单里用回车选项、用 Esc 关菜单，不能顺带批准或取消计划；
- * - 在侧栏搜索等别处的输入框里打数字，不能替用户选中提问的选项。
- * 以及 Mermaid 源码编辑器：点遮罩不能丢掉未保存的修改。
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
@@ -27,7 +19,6 @@ import type { PendingPermission } from '@/lib/makerChatStore';
 
 afterEach(cleanup);
 
-/** 页面上另一处的下拉菜单与输入框，模拟侧栏搜索、Radix 菜单等卡片外的焦点。 */
 function Elsewhere() {
   return createElement(
     'div',
@@ -90,9 +81,6 @@ describe('shouldCardShortcutYield', () => {
   });
 });
 
-// #12342 评审 PRRT_kwDOTgdRUs67KjKu：消息列表的翻页键、分享栏的 Esc / ⌘A、设置页的 Esc 用它判断
-// 焦点控件是否自己要这个键。勾选框从 button 换成原生 input 后，只有真正收文字的控件才整键吞掉；
-// 复选框只要空格，单选还要方向键，其余按键与焦点在按钮上时一样交给页面。
 describe('editableTargetConsumesKey', () => {
   const input = (type: string) => Object.assign(document.createElement('input'), {type});
   it.each([

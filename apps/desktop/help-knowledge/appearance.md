@@ -33,6 +33,7 @@ Settings > Appearance controls how the app looks. It starts with **Theme** and *
 
 - Choose **None**, one of the built-in Cindy scenes / backgrounds, or **Custom wallpaper** for the whole app. The wallpaper is independent of the theme; **Reset** restores the default wallpaper, visibility, blur, and display settings.
 - **Choose Wallpaper** / **Replace Wallpaper** / **Remove Wallpaper**: PNG, JPEG or WebP up to 20 MB, or an MP4 (H.264) video up to 100 MB. It's stored on this device.
+- **Wallpaper playlist**: use **Add local files** to append one or more images or MP4s, then **Add built-in wallpaper** to include a built-in scene. The list and current item are saved on this device across restarts. **Next wallpaper** starts or advances the playlist. Select **In order** or **Random**, then switch manually, at an interval in minutes, or on startup. **Stop playlist** restores your single wallpaper and keeps the list. Removing a list entry releases its local media when nothing else references it.
 - **Display**: **Static** (default) or **Dynamic** for animated scenes and custom videos. Motion pauses when the window is hidden and follows your system's reduced-motion setting; videos loop silently.
 - **Wallpaper Visibility** (0% hides it, 100% shows it without an overlay) and **Wallpaper Blur** (0 turns it off; blurring animated wallpaper uses more GPU).
 

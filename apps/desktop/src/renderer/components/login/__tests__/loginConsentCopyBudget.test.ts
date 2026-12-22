@@ -6,11 +6,6 @@ import { parseLegalSegments } from '../LoginControls';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import { CONSENT_DIALOG, CONSENT_ROW } from '../loginDesignTokens';
 
-// Guard tier (engineering-conventions §3.2): a static cross-file design contract between
-// the locale catalogs and the login layout tokens, not a render of the login page.
-// If it stops running, an overlong consent row or dialog title ships clipped again.
-// 手机端镜像:apps/mobile/src/auth/__tests__/loginConsentCopyBudget.test.ts(估宽公式同源)。
-
 function loadLogin(locale: string): Record<string, unknown> {
   const raw = readFileSync(
     resolve(process.cwd(), `src/renderer/i18n/locales/${locale}/common.json`),
@@ -19,8 +14,6 @@ function loadLogin(locale: string): Record<string, unknown> {
   return (JSON.parse(raw) as { login: Record<string, unknown> }).login;
 }
 
-// DESIGN.md §16.2 长度预算:协议行是单行槽,超长只能改文案,禁止缩字号 / 折行吸收。
-// 协议行在 680 宽内居中,超预算时两端被裁(de 实测:radio 看不见、句尾被切)。
 describe('协议行与弹窗标题单行长度预算(全部语言)', () => {
   const estimate = (value: string) =>
     [...value].reduce((sum, character) => sum + ((character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : 1), 0);

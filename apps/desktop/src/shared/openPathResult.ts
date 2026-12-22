@@ -1,4 +1,8 @@
-/** An IPC lifecycle failure does not establish whether the OS opened the path. */
+export interface PluginFileOpener {
+  instanceId: string;
+  name: string;
+}
+
 export interface OpenPathResult {
   success: boolean;
   error?: string;

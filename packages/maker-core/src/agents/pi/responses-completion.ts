@@ -1,6 +1,5 @@
 import type { AgentEvent } from '../../types/events.js';
 
-// Host-private evidence. Never serialize the receipt, response ID or credential scope.
 export type PiResponsesCompletion = (providerId: string, fingerprint: string) => boolean;
 const completions = new WeakMap<AgentEvent, PiResponsesCompletion>();
 
@@ -12,8 +11,6 @@ export function verifyPiResponsesCompletion(event: AgentEvent, providerId: strin
   return completions.get(event)?.(providerId, fingerprint) === true;
 }
 
-// Shared with the embedded bridge; require the SDK's real final Responses status,
-// not merely HTTP 200, a text delta, or a usable connection-test result.
 export function completedPiResponsesMessage(message: any): boolean {
   return message?.role === 'assistant' && message.api === 'openai-responses'
     && message.rawStopReason === 'completed' && message.stopReason === 'stop'

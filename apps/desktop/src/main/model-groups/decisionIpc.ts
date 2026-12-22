@@ -1,4 +1,3 @@
-/** 模型组「最近的选择」的读取通道：设置页总览用。只接受可信的主界面。 */
 import { ipcMain } from 'electron';
 
 import { MODEL_GROUP_DECISIONS_IPC } from '../../shared/modelGroupDecisions.js';

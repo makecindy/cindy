@@ -46,7 +46,6 @@ const route = (patch: Partial<CindyAutoRoute> = {}): CindyAutoRoute => ({
   ...patch,
 });
 
-/** 管理员把 Auto 的目标从号池模型切到平台模型。 */
 const movedToPlatform = [
   provider('xd', 'builtin', ['auto', AUTO]),
   provider('org-pool', 'organization', ['pool-model']),
@@ -68,7 +67,6 @@ describe('movedCindyAutoProviderId', () => {
       provider('org-pool', 'organization', [AUTO]),
     ];
     expect(movedCindyAutoProviderId(movedToPool, route({ providerId: null }))).toBe('org-pool');
-    // 其它引擎的默认来源不一定是 Cindy AI，不推断。
     expect(
       movedCindyAutoProviderId(movedToPool, route({ providerId: null, agentKind: 'codex' })),
     ).toBeNull();
@@ -225,7 +223,6 @@ describe('followMovedCindyAutoRoutes', () => {
 });
 
 describe('Auto 没有推理档位时的跨来源跟随', () => {
-  // Auto 不带档位，任务库里 effort 存的是空串；登记切换只接受合法档位或 null。
   const movedToPool = [
     provider('xd', 'builtin', ['auto']),
     provider('org-pool', 'organization', [AUTO]),
@@ -294,7 +291,6 @@ describe('Auto 没有推理档位时的跨来源跟随', () => {
 });
 
 describe('号池 → 平台：目录刷新按旧路由重新加载过的进行中任务', () => {
-  // 9333 上 706b7b9b 等任务的真实形态：任务库 effort 为空串；号池来源是 byok-<UUID>。
   const TASK = '706b7b9b-ded3-4326-8c81-9bbf5a45857a';
   const REAL_AUTO = 'auto/d00e8b7f-fb6f-4045-922f-310da7b839fc';
   const POOL = 'byok-f83a176f-8e24-494c-8e88-290584b05a76';
@@ -306,7 +302,6 @@ describe('号池 → 平台：目录刷新按旧路由重新加载过的进行�
     fastMode: false,
   } as const;
   const poolRoute = { ...dbRow, effort: null };
-  /** Cindy AI 已列出 Auto，号池目录也已刷新、不再列它。 */
   const afterBothRefreshed = [
     provider('xd', 'builtin', ['auto', REAL_AUTO, 'z-ai/glm-5.3-flash']),
     provider(POOL, 'organization', [`${POOL}/e2e-model`]),
@@ -319,7 +314,6 @@ describe('号池 → 平台：目录刷新按旧路由重新加载过的进行�
     return { effective: control.effectiveOverride ?? dbRow, control, hasPendingSelection };
   }
 
-  /** 先刷新的 Cindy AI 触发上下文刷新：号池目录还是旧的，按号池路由重新加载（立即生效）。 */
   function reloadWithStalePool() {
     acceptSessionRuntimeMutation({
       sessionId: TASK,
@@ -375,8 +369,6 @@ describe('号池 → 平台：目录刷新按旧路由重新加载过的进行�
 });
 
 describe('已登记的 Auto 换来源，在 Auto 又挪动后撤销或改写', () => {
-  // 9333 上 a91bc630 的真实形态：任务库仍是号池（effort 空串），跟随登记过「下一条切到 Cindy AI」，
-  // 之后管理员又把 Auto 挪回号池。
   const TASK = 'a91bc630-93d5-4685-9bef-7f3980b9e49e';
   const REAL_AUTO = 'auto/d00e8b7f-fb6f-4045-922f-310da7b839fc';
   const POOL = 'byok-f83a176f-8e24-494c-8e88-290584b05a76';
@@ -413,7 +405,6 @@ describe('已登记的 Auto 换来源，在 Auto 又挪动后撤销或改写', (
           listCandidates: async () => [{ sessionId: TASK, ...currentRoute }],
           listProviders: async () => providers,
           withSessionLock: async (_sessionId, run) => run(),
-          // 已有登记时加锁重读一律不给路由（与真实 readRoute 一致）。
           readRoute: async () => (intent ? null : currentRoute),
           readStagedSwitch,
           cancelStagedSwitch,
@@ -475,8 +466,6 @@ describe('已登记的 Auto 换来源，在 Auto 又挪动后撤销或改写', (
     expect(stage).not.toHaveBeenCalled();
   });
 
-  // PR #6355 Codex P1：配置登记也可能切向用户来源；现有撤销/改登记只覆盖 Cindy 两端。
-  // unit：走实际跟随入口，不能撤销或覆盖待生效的凭证/计费来源。
   it.each([
     { from: POOL, target: 'custom', availableAt: OTHER_POOL },
     { from: POOL, target: 'custom', availableAt: POOL },
@@ -501,8 +490,6 @@ describe('已登记的 Auto 换来源，在 Auto 又挪动后撤销或改写', (
     },
   );
 
-  // 本轮内存标记不能扩大跟随范围；原负向矩阵没有携带新标记，也未走完整跟随入口。
-  // unit：即使遗留了标记，用户选择/跨引擎/跨电脑/非 Auto 意图的结果都保持不变。
   it('带来源标记的其他切换意图仍不撤销或改登记', async () => {
     for (const patch of [
       { configStaged: undefined },
@@ -544,7 +531,6 @@ describe('已登记的 Auto 换来源，在 Auto 又挪动后撤销或改写', (
       current,
       targetProviderId: 'xd',
     });
-    // 用户自己点选的不动。
     expect(
       stagedCindyAutoSwitch({ ...stagedToPlatform, configStaged: undefined }, current),
     ).toBeNull();
@@ -568,8 +554,6 @@ describe('已登记的 Auto 换来源，在 Auto 又挪动后撤销或改写', (
   });
 });
 
-// PR #6355 Greptile P1：目录删除了登记目标后仍须撤销/改登记；原用例只移除模型，不移除来源。
-// unit：实际跟随入口登记一次，换目录再跟随；身份元数据存进同一份 pending intent。
 describe('Auto 登记后来源从目录消失', () => {
   it.each([
     { from: 'xd', target: 'old-pool', available: 'xd', expected: 'cancel' },

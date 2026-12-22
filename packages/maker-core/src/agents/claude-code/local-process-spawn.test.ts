@@ -136,10 +136,6 @@ describe('spawnObservedClaudeProcess', () => {
     });
   });
 
-  // Unit, 2026-11-24 long-lived Claude token (credentials-and-local-storage.md): the CLI must get
-  // the account's token as an inherited descriptor, never as an environment value, and this
-  // process must not keep the file open. No earlier case passes anything but the three pipes.
-  // Minimal failing input: a token file and a launch that hands over only stdin/stdout/stderr.
   it('hands the token file to the CLI as descriptor 3 and keeps no copy open', () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'cindy-token-spawn-'));
     const file = path.join(directory, 'cindy-long-lived-token');
@@ -157,7 +153,6 @@ describe('spawnObservedClaudeProcess', () => {
       expect(versions[0]).toMatch(/^descriptor:/);
       expect(versions[0]).not.toContain('test-stub-');
 
-      // Replacing the token file atomically changes the spawned process's token version.
       const replacement = path.join(directory, 'cindy-long-lived-token.tmp');
       writeFileSync(replacement, 'test-stub-second\n', { mode: 0o600 });
       renameSync(replacement, file);
@@ -166,7 +161,6 @@ describe('spawnObservedClaudeProcess', () => {
       expect(versions[1]).toMatch(/^descriptor:/);
       expect(versions[1]).not.toBe(versions[0]);
 
-      // The file was removed between account selection and launch: the CLI starts on its stored login.
       mocks.spawn.mockReturnValueOnce(makeChild());
       spawnProcess({ oauthTokenFile: path.join(directory, 'missing'), onOAuthTokenVersion: (v) => versions.push(v) });
       const fallback = mocks.spawn.mock.calls[2][2] as { stdio: unknown[]; env: Record<string, string> };

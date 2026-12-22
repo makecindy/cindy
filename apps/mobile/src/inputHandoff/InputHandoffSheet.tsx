@@ -1,8 +1,3 @@
-/**
- * The 代输入 form, opened from the strip above the composer. iOS uses the
- * native SwiftUI sheet (InputHandoffSheet.ios.tsx); elsewhere a bottom panel
- * with the platform's own text fields. Both read the same props.
- */
 import { useEffect, useRef } from "react";
 import {
   Keyboard,
@@ -154,7 +149,6 @@ function InputHandoffSheetContext({ snapshot }: { snapshot: InputHandoffSnapshot
   );
 }
 
-/** Scan-to-sign-in: open the link here (the app that handles it takes over), or save or share the code. */
 function InputHandoffQrActions({ qr, busy, onClose, snapshot, onDone }: InputHandoffSheetProps & { qr: InputHandoffQrSheet }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeInputHandoffStyles);
@@ -165,7 +159,6 @@ function InputHandoffQrActions({ qr, busy, onClose, snapshot, onDone }: InputHan
     : { label: t("interaction.inputHandoff.qr.share"), testID: "interaction.inputHandoff.qr.share", disabled, onPress: qr.onShare };
   return (
     <>
-      {/* An agent's screenshot does not continue by itself; the header says to hand back. */}
       {snapshot.agentPicture || snapshot.accountVerification ? null : (
         <Text style={styles.sheetNote}>
           {t(link ? "interaction.inputHandoff.qr.hintLink" : "interaction.inputHandoff.qr.hint")}
@@ -214,7 +207,6 @@ function InputHandoffQrActions({ qr, busy, onClose, snapshot, onDone }: InputHan
 function InputHandoffQuietLinks({ snapshot, busy, onPicture, onLiveView, qr }: InputHandoffSheetProps) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeInputHandoffStyles);
-  // A terminal prompt has no screen to look at; a picture step is already one, except a QR code cut out of it.
   const picture = !snapshot.accountVerification && !snapshot.command && !snapshot.agentPicture && (!snapshot.picture || snapshot.qr === "scan");
   const copy = !snapshot.accountVerification && snapshot.qr === "scan" && qr?.view.text ? qr : null;
   if (!picture && !onLiveView && !copy) return null;

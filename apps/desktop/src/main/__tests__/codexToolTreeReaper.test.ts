@@ -1,9 +1,3 @@
-/**
- * Unit tier. Inject the process table through the production reaper interface;
- * the Host diagnostics integration sends real signals to owned test processes.
- * A valid ancestry alone cannot authorize a signal if the app-server's
- * registration was retired while the reaper checked that ancestry.
- */
 import { ChildProcess } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reapCodexToolTreesSync, type CodexProcessSampler } from '../codex-tool-tree-reaper';

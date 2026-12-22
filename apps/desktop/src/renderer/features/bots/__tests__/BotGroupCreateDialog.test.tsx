@@ -106,21 +106,24 @@ describe('BotGroupCreateDialog', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
     expect(screen.queryByRole('checkbox', { name: /Bot gone/ })).toBeNull();
     expect(checkbox('Bot paused').disabled).toBe(true);
-    // No × close control on a form dialog (DESIGN.md §4).
     expect(screen.queryByRole('button', { name: 'bots.close' })).toBeNull();
   });
 
-  it('requires a name and at least two teammates before calling main', async () => {
-    await renderDialog();
+  it('requires a name and at least one teammate before calling main', async () => {
+    const { onCreated } = await renderDialog();
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.create.submit' }));
     expect(await screen.findByText('bots.groupChat.create.nameRequired')).toBeTruthy();
     expect(mocks.createBotGroup).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '周末出游' } });
-    fireEvent.click(checkbox('Bot a'));
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.create.submit' }));
     expect(await screen.findByText('bots.groupChat.create.minMembers')).toBeTruthy();
     expect(mocks.createBotGroup).not.toHaveBeenCalled();
+
+    fireEvent.click(checkbox('Bot a'));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.create.submit' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('g-new', false));
+    expect(mocks.createBotGroup).toHaveBeenCalledWith({ name: '周末出游', botIds: ['a'] });
   });
 
   it('caps the selection at six and creates in picker order', async () => {
@@ -158,8 +161,6 @@ describe('BotGroupCreateDialog', () => {
 });
 
 
-// Unit, reviewed desktop creation design: a cloud create with a nonempty owned roster
-// uses the name-only form and an empty member payload. The legacy local minimum is covered above.
 it('creates a cloud group by name without waiting for or showing its owned buddies', async () => {
   mocks.status.mockResolvedValue({ enabled: true });
   mocks.ownedBots.mockResolvedValue({ ok: true, bots: [{ actorId: 'actor-linux', botId: 'linux', name: 'Linux' }] });

@@ -10,10 +10,10 @@ import {
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
+import { splitPluginUsageWindowLabel } from '@cindy/maker-shared/plugin-engine-usage';
 
 import type { UsageCardAccount } from './usageCardModel';
 
-/** One line per currency balance the engine's plugin reported, in the reader's number format. */
 export function pluginEngineUsageBalances(usage: GhostHarnessUsage, language: string, t: TFunction): string[] {
   return (usage.balances ?? []).map((row) => t('providerAccountUsage.deepSeek.chipBalance', {
     balance: new Intl.NumberFormat(language, { style: 'currency', currency: row.currency, currencyDisplay: 'code' })
@@ -21,10 +21,6 @@ export function pluginEngineUsageBalances(usage: GhostHarnessUsage, language: st
   }));
 }
 
-/**
- * Fallback window name when no future reset countdown is available, matching
- * TodaySpendChip `formatWindowLabel` (5h / Weekly / Nd / Nh / Nm, else raw label).
- */
 export function formatPluginWindowFallbackLabel(
   window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>,
   t: TFunction,
@@ -44,10 +40,17 @@ export function formatPluginWindowFallbackLabel(
   return `${Math.round(minutes)}m`;
 }
 
-/**
- * Localizes standard 5h / weekly suffixes inside a hover-card window heading while preserving
- * any group prefix (e.g. "Gemini Models · 5h" -> "Gemini Models · 5 小时限额").
- */
+export function formatPluginUsageWindowPeriodTitle(
+  window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>,
+  t: TFunction,
+): string {
+  const parsed = parsePluginQuotaWindowLabel(window.label);
+  const minutes = effectivePluginWindowMinutes(window);
+  if (minutes === PLUGIN_FIVE_HOUR_WINDOW_MINUTES) return t('quotaCard.fiveHourLabel');
+  if (minutes === PLUGIN_WEEKLY_WINDOW_MINUTES) return t('quotaCard.weeklyLabel');
+  return parsed.periodText || splitPluginUsageWindowLabel(window.label).period || window.label;
+}
+
 export function formatPluginUsageCardWindowTitle(
   window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>,
   t: TFunction,
@@ -66,11 +69,6 @@ export function formatPluginUsageCardWindowTitle(
   return window.label;
 }
 
-/**
- * The usage card of a plugin engine's account: live windows as bars (with pace when window length
- * is known), balances and elapsed/resetting windows as detail lines so stale percentages are never
- * presented as fresh quota. Shared by the task's usage chip and Settings → Model providers.
- */
 export function pluginEngineUsageAccount(
   usage: GhostHarnessUsage,
   options: {
@@ -97,7 +95,7 @@ export function pluginEngineUsageAccount(
     windows: liveWindows.map((row, index) => {
       const minutes = effectivePluginWindowMinutes(row);
       return {
-        key: `${row.label}:${minutes ?? index}`,
+        key: `${row.label}:${minutes ?? ''}:${index}`,
         title: formatPluginUsageCardWindowTitle(row, t),
         showRemaining: true,
         ...(minutes !== null ? { paceWindowMinutes: minutes } : {}),

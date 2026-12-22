@@ -1,9 +1,3 @@
-/**
- * Pi 0.84.4 RPC UI contract, shared by dispatch and Settings inspection.
- * Pure display requests are intentionally silent. Native RPC stubs retain
- * Pi's own return values; we do not rewrite extensions or disable packages.
- * See docs/dev-rules/pi-extension-ui.md for the upstream capability audit.
- */
 export const PI_EXTENSION_UI_CAPABILITIES = {
   select: { handling: 'dialog', issue: null },
   confirm: { handling: 'dialog', issue: null },
@@ -31,7 +25,6 @@ export const PI_EXTENSION_UI_CAPABILITIES = {
   getAllThemes: { handling: 'native', issue: 'theme-control' },
   getTheme: { handling: 'native', issue: 'theme-control' },
   setTheme: { handling: 'native', issue: 'theme-control' },
-  // RPC exposes the real theme object; reading/formatting is not switching.
   theme: { handling: 'native', issue: null },
   onTerminalInput: { handling: 'native', issue: 'terminal-input' },
   registerShortcut: { handling: 'native', issue: 'tui-rendering' },
@@ -43,7 +36,6 @@ export const PI_EXTENSION_UI_CAPABILITIES = {
 
 export type PiExtensionUiApi = keyof typeof PI_EXTENSION_UI_CAPABILITIES;
 
-/** SDK camelCase and RPC wire names differ for editor writes. */
 export function getPiExtensionUiCapability(method: string) {
   const api = method === 'set_editor_text' ? 'setEditorText' : method;
   return Object.hasOwn(PI_EXTENSION_UI_CAPABILITIES, api)

@@ -9,8 +9,6 @@ import { DiscordIM, DiscordOperationError, type DiscordIMOptions, type IMHost } 
 import { createDiscordMcpServer } from '../discordMcpServer';
 import { beginChannelToolScope, resetChannelToolScopeForTests } from '../../im/shared/channelToolScope';
 
-// unit: actual MCP protocol -> DiscordIM -> narrow REST adapter. Previous IM tests have no ordinary-task
-// discovery, companion fallback, expiring per-turn lease or file handoff coverage. Fake credentials/network only.
 afterEach(() => resetChannelToolScopeForTests());
 type DiscordGatewayFactory = NonNullable<DiscordIMOptions['gatewayFactory']>;
 async function setup(scope: 'owner' | 'group' | 'companion' | 'missing' = 'owner', workingDir = os.tmpdir()) {
@@ -99,8 +97,23 @@ describe('Discord MCP host bridge', () => {
     } finally { await h.close(); await fs.rm(root, { recursive: true, force: true }); }
   });
 
-  // #10002 /4594780071, unit: real MCP -> SDK payload. Existing file tests
-  // did not replace the checked path while the channel fetch was pending.
+  it('tries files above 8 MiB and reports a lower Discord target limit without retrying', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-discord-size-'));
+    const file = path.join(root, 'attachment.bin');
+    const h = await setup('group', root);
+    try {
+      await fs.writeFile(file, '');
+      await fs.truncate(file, 8 * 1024 * 1024 + 1);
+      h.channel.send.mockRejectedValueOnce({ status: 400, code: 40005 });
+      const send = () => h.call('call_tool', { name: 'send_file', args: { path: file } });
+      expect((await send()).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+      expect(h.channel.send).toHaveBeenCalledOnce();
+      await fs.truncate(file, 25 * 1024 * 1024);
+      expect((await send()).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+      expect(h.channel.send).toHaveBeenCalledOnce();
+    } finally { await h.close(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it('uploads checked bytes when the path becomes an outside symlink during channel fetch', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-discord-swap-'));
     const work = path.join(root, 'work'); await fs.mkdir(work);
@@ -108,7 +121,6 @@ describe('Discord MCP host bridge', () => {
     await fs.writeFile(file, 'answer'); await fs.writeFile(outside, 'private');
     const h = await setup('group', work);
     h.afterFetch(() => {
-      // Synchronous swap at the exact SDK await boundary; no socket or real upload.
       fsSync.unlinkSync(file); fsSync.symlinkSync(outside, file);
     });
     try {
@@ -118,9 +130,6 @@ describe('Discord MCP host bridge', () => {
     } finally { await h.close(); await fs.rm(root, { recursive: true, force: true }); }
   });
 
-  // unit: real MCP -> DiscordIM file handoff. Missing local paths previously looked like an
-  // uncertain Discord write; existing coverage only checked valid files/outside-workdir denial.
-  // The smallest failure is realpath ENOENT. Mock only FS metadata; no new disk/network resources.
   describe('send_file local preflight', () => {
     const workingDir = path.join(os.tmpdir(), 'cindy-discord-preflight');
     const file = path.join(workingDir, 'answer.txt');
@@ -159,9 +168,6 @@ describe('Discord MCP host bridge', () => {
       } finally { await h.close(); }
     });
 
-    // unit: MCP failures previously discarded all transport details. A rejected SDK send is the
-    // smallest input; expose only closed diagnostic scalars, without reading sensitive fields or
-    // hiding a lease lost during that await. This counts SDK calls, not its internal HTTP retries.
     it('keeps an upload Abort unconfirmed with its tool boundary and calls the SDK only once', async () => {
       const h = await setup('owner', workingDir);
       mockMetadata();

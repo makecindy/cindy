@@ -45,15 +45,16 @@ describe("cloud companion device-link contract", () => {
         { deviceId: "" },
         "x",
         { deviceId: "b" },
-        // Older receivers are selectable with reduced project functionality.
         { deviceId: "c", name: "C", online: true, outdated: true },
-        { deviceId: "d", online: true, outdated: "yes" },
+        { deviceId: "d", online: true, outdated: "yes", projectAutomationNotice: "true" },
+        { deviceId: "e", online: true, projectAutomationNotice: true },
       ]),
     ).toEqual([
       { deviceId: "a", name: "A", online: true },
       { deviceId: "b", name: "", online: false },
       { deviceId: "c", name: "C", online: true, outdated: true },
       { deviceId: "d", name: "", online: true },
+      { deviceId: "e", name: "", online: true, projectAutomationNotice: true },
     ]);
     expect(parseCompanionCloudRemoteTargets({})).toEqual([]);
     expect(
@@ -75,7 +76,6 @@ describe("cloud companion device-link contract", () => {
     });
   });
 
-  // #12112, unit: desktop and phone parse a hand-over refusal before they can identify the skill.
   it("keeps only valid skill details on an incompatible target's reply", () => {
     const refusal = { ok: false, code: "SKILL_TARGET_OUTDATED" };
     const oversizedSkill = { slug: "research-paper-writing", bodyBytes: 71_560 };

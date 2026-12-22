@@ -5,8 +5,6 @@ import type { CloudInstanceLoginView } from '../../../../shared/cloudInstanceLog
 import type { DesktopLoginAction } from '../../../../shared/authIpc';
 import type { CloudLoginWindowState } from '../../../../shared/cloudLoginWindow';
 
-// Unit: the auxiliary login must use only cloud handles, preserve SSO, and
-// dispose late results. The shared local login tests cannot cover this scope.
 const translate = (key: string) => key;
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -120,8 +118,6 @@ it('starts a clean flow after close/reopen instead of reusing the previous form'
   expect(api.instanceLoginClose).toHaveBeenCalledWith({ handle: view.handle });
 });
 
-// Unit / cross-target UI isolation: previous tests unmount without a replacement.
-// An old dispatch and an out-of-order state broadcast must not overwrite B's form.
 it('keeps B’s form when A’s dispatch and state broadcast arrive after switching', async () => {
   let changed!: (state: CloudLoginWindowState) => void;
   let resolveA!: (state: CloudInstanceLoginView) => void;

@@ -58,9 +58,6 @@ describe('bounded runtime gaps', () => {
     for (const runtime of resolvedWindow) expect(gaps.resolve(runtime)).toBe(true);
     expect(gaps.resolve(newest)).toBe(true);
 
-    // The overflowing binding is represented by one bounded lifecycle
-    // barrier, so neither the newly inserted tombstone nor an older evicted
-    // generation can return through a delayed dirty advertisement.
     expect(gaps.adopt(newest)).toBe(false);
     expect(gaps.adopt(resolvedWindow[0])).toBe(false);
     expect(gaps.values()).toEqual([]);
@@ -69,8 +66,6 @@ describe('bounded runtime gaps', () => {
     expect(gaps.resolve(laterClean)).toBe(false);
     expect(gaps.adopt(laterClean)).toBe(false);
 
-    // Rebinding clears the fail-closed barrier and allows the new lifecycle to
-    // collect legitimate gaps again.
     expect(gaps.clearIdentity('12345678901234567')).toBe(true);
     expect(gaps.adopt(newest)).toBe(true);
   });

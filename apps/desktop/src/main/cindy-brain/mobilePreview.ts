@@ -1,17 +1,28 @@
 import { Agent, fetch as undiciFetch } from 'undici';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { ghostPreviewUrlAllowed, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginPageFetchResult } from '@cindy/device-link';
+
+const compress = promisify(gzip);
+
+interface PreviewResponse {
+  cacheable?: boolean;
+  status: number;
+  mime: string;
+  bytes: Uint8Array;
+  redirectedUrl?: string;
+}
 
 export type MobilePreviewReader = (
   url: string,
   assertCurrent: () => void,
-) => Promise<{ status: number; mime: string; bytes: Uint8Array }>;
-/** One approved preview origin, bounded immutable response chunks, no cookies or arbitrary URL proxy. */
+) => Promise<PreviewResponse>;
 export class MobilePluginPreview {
   private readonly responses = new Map<
     string,
-    { id: string; status: number; mime: string; bytes: Uint8Array }
+    PreviewResponse & { id: string; size: number; sha256?: string; encoding?: 'gzip' }
   >();
   private readonly pending = new Map<string, Promise<void>>();
   private totalBytes = 0;
@@ -43,21 +54,36 @@ export class MobilePluginPreview {
     )
       throw new Error('PREVIEW_ORIGIN_DENIED');
     const offset = input.offset as number;
-    if (offset === 0 && input.revision === undefined && !this.responses.has(url.href)) {
+    const previous = this.responses.get(url.href);
+    if (offset === 0 && input.revision === undefined &&
+        (!previous || input.revalidate === true || (previous.encoding && input.acceptGzip !== true))) {
       let work = this.pending.get(url.href);
       if (!work) {
-        if (this.pending.size >= 4 || this.responses.size + this.pending.size >= 128)
+        if (this.pending.size >= 4 || (!previous && this.responses.size + this.pending.size >= 128))
           throw new Error('PREVIEW_BUSY');
         work = (async () => {
           const response = await this.read(url.href, assertCurrent);
           assertCurrent();
-          if (
-            response.bytes.byteLength > 8 * 1024 * 1024 ||
-            this.totalBytes + response.bytes.byteLength > 64 * 1024 * 1024
-          )
-            throw new Error('PREVIEW_TOO_LARGE');
-          this.responses.set(url.href, { ...response, id: randomUUID() });
-          this.totalBytes += response.bytes.byteLength;
+          const size = response.bytes.byteLength;
+          if (size > 8 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
+          const sha256 = response.cacheable && response.status === 200 && input.revalidate === true
+            ? createHash('sha256').update(response.bytes).digest('hex') : undefined;
+          let bytes = response.bytes;
+          let encoding: 'gzip' | undefined;
+          if (input.acceptGzip === true && response.status === 200 && size > 4096 &&
+              /^(text\/|application\/(javascript|json|wasm)|image\/svg\+xml)/i.test(response.mime)) {
+            const compressed = sha256 && sha256 === previous?.sha256 && previous.encoding === 'gzip'
+              ? previous.bytes : await compress(bytes, { level: 3 });
+            assertCurrent();
+            if (compressed.length < size) {
+              encoding = 'gzip';
+              bytes = compressed;
+            }
+          }
+          const total = this.totalBytes - (previous?.size ?? 0) + size;
+          if (total > 64 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
+          this.responses.set(url.href, { ...response, bytes, encoding, size, sha256, id: randomUUID() });
+          this.totalBytes = total;
         })();
         this.pending.set(url.href, work);
       }
@@ -76,29 +102,37 @@ export class MobilePluginPreview {
       offset > response.bytes.byteLength
     )
       throw new Error('PREVIEW_CHANGED');
+    if (offset === 0 && response.sha256 && input.ifSha256 === response.sha256 && input.revalidate === true) {
+      return { status: response.status, mime: response.mime, revision: response.id,
+        sha256: response.sha256, notModified: true, transferSize: 0, base64: '' };
+    }
     const end = Math.min(offset + 48 * 1024, response.bytes.byteLength);
     return {
       mime: response.mime,
       status: response.status,
       base64: Buffer.from(response.bytes.subarray(offset, end)).toString('base64'),
       revision: response.id,
+      ...(response.encoding && { encoding: response.encoding }),
+      ...(response.sha256 && { sha256: response.sha256 }),
+      ...(input.revalidate === true && { transferSize: response.bytes.byteLength }),
+      ...(response.redirectedUrl ? { redirectedUrl: response.redirectedUrl } : {}),
       ...(end < response.bytes.byteLength ? { nextOffset: end } : {}),
     };
   }
 }
 
-const directAgent = new Agent();
+const directAgent = new Agent({ allowH2: false });
 const directFetch: typeof fetch = (url, init) =>
   undiciFetch(String(url), { ...init, dispatcher: directAgent } as Parameters<
     typeof undiciFetch
   >[1]) as unknown as Promise<Response>;
 
-/** Fetch redirects only within the same approved origin, and never inherit computer browser credentials. */
 export async function readMobilePreview(
   url: string,
   assertCurrent: () => void,
   fetcher: typeof fetch = directFetch,
-) {
+): Promise<PreviewResponse> {
+  const requested = url;
   const origin = new URL(url).origin;
   for (let hop = 0; hop < 5; hop++) {
     assertCurrent();
@@ -113,7 +147,8 @@ export async function readMobilePreview(
       const next = new URL(response.headers.get('location')!, url);
       if (next.origin !== origin || next.username || next.password)
         throw new Error('PREVIEW_ORIGIN_DENIED');
-      url = next.href;
+      const fragmentIndex = url.indexOf('#');
+      url = next.href.includes('#') || fragmentIndex < 0 ? next.href : next.href + url.slice(fragmentIndex);
       continue;
     }
     const reader = response.body?.getReader(),
@@ -139,8 +174,10 @@ export async function readMobilePreview(
     }
     return {
       status: response.status,
+      cacheable: !/\bno-store\b/i.test(response.headers.get('cache-control') ?? ''),
       mime: response.headers.get('content-type')?.split(';')[0] ?? 'application/octet-stream',
       bytes,
+      ...(url !== requested ? { redirectedUrl: url } : {}),
     };
   }
   throw new Error('PREVIEW_REDIRECT_LIMIT');

@@ -22,7 +22,7 @@ function deferred<T>() {
 function fixture() {
   const listeners = new Set<(event: VoiceConversationEvent) => void>();
   const api = {
-    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId }) => ({ callId })),
+    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId, messageId }) => ({ callId, replyText: messageId + ' text' })),
     speak: vi.fn<VoiceConversationApi['speak']>(async () => ({ sampleRate: 24000 })),
     readSpeech: vi.fn<VoiceConversationApi['readSpeech']>(async () => ({
       pcm: new ArrayBuffer(2),
@@ -73,13 +73,15 @@ it('reads all completed reply text in bounded order with the saved route and cle
   const markdown =
     '**Hello.** [Reference](https://example.test)\n```js\nprivateCode();\n```\n' +
     'A whole sentence. '.repeat(400);
-  await f.controller.start('reply', markdown, async () => selection);
+  f.api.startPlayback.mockImplementationOnce(async ({ callId }) => ({ callId, replyText: markdown }));
+  await f.controller.start('reply', 'stale window text', async () => selection);
   await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
   expect(f.api.startPlayback).toHaveBeenCalledWith({
     ...selection,
     callId: expect.any(String),
     botId: 'bot',
     sessionId: 'canonical',
+    messageId: 'reply',
   });
   const parts = f.api.speak.mock.calls.map(([input]) => input.text);
   expect(parts.length).toBeGreaterThan(2);
@@ -90,6 +92,64 @@ it('reads all completed reply text in bounded order with the saved route and cle
   expect(f.api.end).toHaveBeenCalled();
   expect(JSON.stringify(log.info.mock.calls)).not.toContain('privateCode');
   expect(JSON.stringify(log.info.mock.calls)).not.toContain('A whole sentence');
+});
+
+it('sends the full inline comparison to speech on first play and replay', async () => {
+  const f = fixture();
+  const replyText = '检查 `start<pivot>end` 后继续。';
+  f.api.startPlayback.mockImplementation(async ({ callId }) => ({ callId, replyText }));
+  for (let play = 0; play < 2; play++) {
+    await f.controller.start('reply', replyText, async () => selection);
+    await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
+  }
+  expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual([
+    '检查 start<pivot>end 后继续。',
+    '检查 start<pivot>end 后继续。',
+  ]);
+});
+
+it('never starts playback for a hidden comment inside a raw HTML block', async () => {
+  const f = fixture();
+  await f.controller.start('reply', '<div>\n`<!-- private note -->`\n</div>', async () => selection);
+  expect(f.api.startPlayback).not.toHaveBeenCalled();
+  expect(f.api.speak).not.toHaveBeenCalled();
+});
+
+it('does not play hidden text when discarding an image would split a raw block', async () => {
+  const f = fixture();
+  const lines = ['<article>', '![preview](local)', '`<!-- private note -->`', '</article>'];
+  await f.controller.start('reply', lines.join('\n'), async () => selection);
+  expect(f.api.startPlayback).not.toHaveBeenCalled();
+  expect(f.api.speak).not.toHaveBeenCalled();
+});
+
+it('plays the explanation between two fenced markup samples', async () => {
+  const f = fixture();
+  const lines = ['```text', '<!-- start', '```', 'Keep this paragraph.', '~~~', 'end -->', '~~~'];
+  const replyText = lines.join('\n');
+  f.api.startPlayback.mockImplementationOnce(async ({ callId }) => ({ callId, replyText }));
+  await f.controller.start('reply', replyText, async () => selection);
+  await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
+  expect(f.api.startPlayback).toHaveBeenCalledTimes(1);
+  expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual(['Keep this paragraph.']);
+});
+
+it('speaks the complete reply between an image title and a link title', async () => {
+  const f = fixture();
+  const replyText = '![badge](icon "marker <!--") 从这里开始，查看[说明](help "marker -->")。';
+  f.api.startPlayback.mockImplementationOnce(async ({ callId }) => ({ callId, replyText }));
+  await f.controller.start('reply', replyText, async () => selection);
+  await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
+  expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual(['从这里开始，查看说明。']);
+});
+
+it('keeps HTML comments out of speech between unmatched delimiters in separate blocks', async () => {
+  const f = fixture();
+  const replyText = 'Before `alpha\r\n\r\n<!-- internal note -->\r\n\r\nomega` after';
+  f.api.startPlayback.mockImplementation(async ({ callId }) => ({ callId, replyText }));
+  await f.controller.start('reply', replyText, async () => selection);
+  await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
+  expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual(['Before alpha omega after']);
 });
 
 it('does not invent a route or synthesize unreadable content', async () => {

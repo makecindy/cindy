@@ -1,6 +1,5 @@
 import CoreImage
 
-/// Mirrors the browser viewer's 5% / 90% / 5% ambient canvas, independent of pan/zoom.
 enum RemoteDesktopBackdrop {
   static func image(source: CIImage, size: CGSize, fillHeight: Bool, context: CIContext) -> CGImage? {
     guard size.width > 0, size.height > 0, source.extent.width > 0, source.extent.height > 0 else { return nil }
@@ -30,8 +29,6 @@ enum RemoteDesktopBackdrop {
         c: 0, d: dst.height / src.height * resolution,
         tx: (dst.minX - src.minX * dst.width / src.width) * resolution,
         ty: (dst.minY - src.minY * dst.height / src.height) * resolution)
-      // Clamp before stretching: transparent pixels outside a 5% strip would
-      // otherwise become a visible faded border after magnification and blur.
       let target = dst.applying(CGAffineTransform(scaleX: resolution, y: resolution))
       composite = source.cropped(to: src).clampedToExtent().transformed(by: transform)
         .cropped(to: target).composited(over: composite)
@@ -40,5 +37,40 @@ enum RemoteDesktopBackdrop {
     let blurred = composite.cropped(to: extent).clampedToExtent()
       .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 16 * resolution])
     return context.createCGImage(blurred, from: extent)
+  }
+}
+
+final class RemoteDesktopBackdropRenderer {
+  private let queue = DispatchQueue(label: "cindy.remote-desktop.backdrop", qos: .utility)
+  private let context = CIContext(options: [.cacheIntermediates: false])
+  private var running = false
+  private var pending: (() -> Void)?
+  private var generation = 0
+
+  func invalidate() {
+    generation &+= 1
+    pending = nil
+  }
+
+  func render(source: CIImage, size: CGSize, fillHeight: Bool, apply: @escaping (CGImage?) -> Void) {
+    if running {
+      pending = { [weak self] in
+        self?.render(source: source, size: size, fillHeight: fillHeight, apply: apply)
+      }
+      return
+    }
+    running = true
+    let current = generation
+    queue.async { [weak self, context] in
+      let image = RemoteDesktopBackdrop.image(source: source, size: size, fillHeight: fillHeight, context: context)
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        if self.generation == current { apply(image) }
+        self.running = false
+        let next = self.pending
+        self.pending = nil
+        next?()
+      }
+    }
   }
 }

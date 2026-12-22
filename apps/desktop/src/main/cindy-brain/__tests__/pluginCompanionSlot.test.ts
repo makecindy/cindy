@@ -8,6 +8,7 @@ import {
   type PluginCompanionAdapter,
   type PluginCompanionContext,
 } from '../pluginCompanionSlot.js';
+import type { GhostPipeCompanionsChanged } from '../../../shared/ghost.js';
 import type { PluginCompanion } from '../../../shared/pluginCompanions.js';
 
 const companion: PluginCompanion = {
@@ -30,7 +31,6 @@ const hub = () => createCompanionWatchHub({ send: () => true, approved: () => tr
 
 afterEach(() => { vi.useRealTimers(); });
 
-// unit: request parsing and fail-closed authorization around the adapter; no Host, database or Electron.
 it('lists companions, reads the latest reply and opens through the guarded adapter', async () => {
   const a = adapter();
   const h = hub();
@@ -102,9 +102,88 @@ it('coalesces change notices per plugin, keeps a heartbeat and drops plugins tha
   expect(sent).toHaveLength(4);
   approved.delete('p');
   vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS);
-  // p lost approval (not sent), q's page is gone (dropped on its failed send): nobody is left watching.
   expect(sent.slice(4)).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['heartbeat-first', 'change-first'])('prefers real changes coalesced with a heartbeat (%s)', order => {
+  vi.useFakeTimers();
+  const sent: unknown[] = [];
+  const h = createCompanionWatchHub({ send: (_id, payload) => { sent.push(payload); return true; }, approved: () => true });
+  const subscriptionId = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS - COMPANION_PUSH_INTERVAL_MS / 2);
+  h.invalidate();
+  vi.advanceTimersByTime(0);
+  expect(sent).toEqual([{ type: 'companions-changed', subscriptionId, seq: 1 }]);
+  const delay = COMPANION_PUSH_INTERVAL_MS * (order === 'heartbeat-first' ? 0.75 : 0.25);
+  vi.advanceTimersByTime(delay);
+  h.invalidate();
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS - delay);
+  expect(sent).toEqual([
+    { type: 'companions-changed', subscriptionId, seq: 1 },
+    { type: 'companions-changed', subscriptionId, seq: 2 },
+  ]);
+});
+
+it('marks timer heartbeats while old plugins can continue using the unchanged sequence fields', () => {
+  vi.useFakeTimers();
+  const sent: GhostPipeCompanionsChanged[] = [];
+  const h = createCompanionWatchHub({ send: (_id, payload) => { sent.push(payload); return true; }, approved: () => true });
+  const subscriptionId = h.watch('p');
+
+  vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS + 1);
+
+  expect(sent).toEqual([{
+    type: 'companions-changed', subscriptionId, seq: 1, reason: 'heartbeat',
+  }]);
+  const { reason: _reason, ...legacyShape } = sent[0]!;
+  expect(legacyShape).toEqual({ type: 'companions-changed', subscriptionId, seq: 1 });
+});
+
+it('cancels pending delivery after the last unwatch so a new subscription cannot receive stale work', () => {
+  vi.useFakeTimers();
+  const sent: GhostPipeCompanionsChanged[] = [];
+  const h = createCompanionWatchHub({ send: (_id, payload) => { sent.push(payload); return true; }, approved: () => true });
+  const previous = h.watch('p');
+  h.invalidate();
+  expect(h.unwatch('p', previous)).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+
+  const current = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toEqual([]);
+  h.invalidate();
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toEqual([{ type: 'companions-changed', subscriptionId: current, seq: 1 }]);
+});
+
+it('keeps replacement and revalidation scoped to the current subscription', () => {
+  vi.useFakeTimers();
+  const sent: Array<[string, GhostPipeCompanionsChanged]> = [];
+  let allowed = true;
+  const h = createCompanionWatchHub({
+    send: (id, payload) => { sent.push([id, payload]); return true; },
+    approved: () => allowed,
+  });
+  const previous = h.watch('p');
+  h.invalidate();
+  const current = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toEqual([['p', { type: 'companions-changed', subscriptionId: current, seq: 1 }]]);
+  expect(sent[0]![1].subscriptionId).not.toBe(previous);
+
+  h.invalidate();
+  allowed = false;
+  h.revalidate();
+  expect(vi.getTimerCount()).toBe(0);
+  const beforeResubscribe = sent.length;
+  allowed = true;
+  const resubscribed = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toHaveLength(beforeResubscribe);
+  h.invalidate();
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent.at(-1)).toEqual(['p', { type: 'companions-changed', subscriptionId: resubscribed, seq: 1 }]);
 });
 
 it('lets only the current subscription stop watching', () => {
@@ -126,7 +205,6 @@ it('reads one request and hands a well-formed answer to the adapter with the plu
   expect(await handlePluginCompanionRequest(a, hub(), { kind: 'answer', companionId: 'b1', interactionRef: 'r', answer }, ctx()))
     .toEqual({ ok: true, data: { answered: true } });
   expect(a.answer).toHaveBeenCalledWith('b1', 'r', answer, { ghostId: 'p', guard: expect.any(Function) });
-  // Both reach the plugin as they are: wait for the open dialog, or allow it in Cindy (open) instead.
   for (const code of ['TASK_BUSY', 'ALLOW_IN_CINDY']) {
     (a.answer as ReturnType<typeof vi.fn>).mockRejectedValueOnce(Object.assign(new Error('x'), { code }));
     expect(await handlePluginCompanionRequest(a, hub(), { kind: 'answer', companionId: 'b1', interactionRef: 'r', answer: { kind: 'plan', decision: 'allow' } }, ctx()))

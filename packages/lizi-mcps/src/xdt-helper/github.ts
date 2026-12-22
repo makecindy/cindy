@@ -1,10 +1,11 @@
 import { z } from "zod";
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
+import type { LiziMcpSessionContext } from "../types.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
 export interface GithubToolCallbacks {
   call(
-    callerSessionId: string,
+    callerSessionId: string | undefined,
     method: string,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
@@ -31,18 +32,23 @@ const limit = z.number().int().min(1).max(100).optional();
 export function registerGithubTools(
   registry: XdtHelperToolRegistry,
   deps: GithubToolCallbacks,
-  current: () => string | undefined,
+  current: () => LiziMcpSessionContext,
 ): void {
   const call = async (method: string, args: Record<string, unknown>) => {
-    const caller = current();
-    if (!caller)
+    const { sessionId, hostCaller } = current();
+    if (hostCaller?.kind === "plugin") {
+      if (method === "manage_session_prs" && !args.session_id)
+        return errorPayload("SESSION_REQUIRED", "插件必须明确指定目标任务的 session_id。");
+    } else if (!sessionId)
       return errorPayload("SESSION_REQUIRED", "需要宿主绑定的当前任务。");
     try {
-      const result = await deps.call(caller, method, args);
+      const result = await deps.call(sessionId, method, args);
       return result.ok === false
         ? errorPayload(
             String(result.errorCode ?? "GITHUB_READ_FAILED"),
-            "查询未完成；请根据错误码重新同步或检查 GitHub 登录。",
+            result.errorCode === "GITHUB_READ_UNSUPPORTED"
+              ? "目标电脑不支持此 GitHub 操作，请更新目标电脑。"
+              : "查询未完成；请根据错误码重新同步或检查 GitHub 登录。",
             result,
           )
         : okPayload(result);
@@ -90,10 +96,18 @@ export function registerGithubTools(
     handler: (args) => call("get_pr_details", args),
   });
   registry.register({
+    name: "find_pr_sessions",
+    category: "github",
+    description:
+      "按明确的 GitHub PR 查找目标电脑上仍有关联的可见 Cindy 任务。返回任务标题、状态与可打开的任务链接，可返回零个或多个任务。省略 device 时查本机。若有 next_cursor，传入 after 继续读取。此操作只读任务库，无需 GitHub 登录，不会新增关联或启动跟进。",
+    inputShape: { pr, device, after, limit },
+    handler: (args) => call("find_pr_sessions", args),
+  });
+  registry.register({
     name: "manage_session_prs",
     category: "github",
     description:
-      "明确管理任务的 PR 关联（本机/跨电脑）。省略 session_id 为当前任务。list 含历史引用与已移除记录；attach 不恢复已移除关系，restore 才恢复。reorder 传同一固定分组内全部 PR。用户或助手消息提到完整 PR 链接时会自动关联；需要主动关联时用 attach。查询工具本身不建立关联。此工具不创建自动跟进。",
+      "明确管理任务的 PR 关联（本机/跨电脑）。插件必须传 session_id；Agent 省略时为当前任务。list 含历史引用与已移除记录；attach 不恢复已移除关系，restore 才恢复。reorder 传同一固定分组内全部 PR。用户或助手消息提到完整 PR 链接时会自动关联；需要主动关联时用 attach。查询工具本身不建立关联。此工具不创建自动跟进。",
     inputShape: {
       session_id: z.string().min(1).max(512).optional(),
       device,

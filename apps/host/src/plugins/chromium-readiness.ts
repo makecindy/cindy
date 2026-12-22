@@ -29,23 +29,20 @@ interface ChromiumProbeDeps {
 
 const startFailed: HostChromiumReadiness = {
   available: false, code: 'CHROMIUM_START_FAILED',
-  message: 'Chromium could not start with its sandbox enabled.',
+  message: 'Chromium could not start with its sandbox enabled. Restart the Host after fixing it.',
 };
 const versionMismatch: HostChromiumReadiness = {
   available: false, code: 'CHROMIUM_VERSION_MISMATCH',
-  message: 'Chromium does not match this Host release. Ask an administrator to update it.',
+  message: 'Chromium does not match this Host release. Ask an administrator to update it. Restart the Host after fixing it.',
 };
 
 export function resolveHostChromiumExecutable(packaged: boolean, bundled: string | null): string | null {
-  // Only the administrator's root-owned AppArmor policy can grant userns to a
-  // path. Changing this preference does not move that permission to another executable.
   const configured = process.platform === 'linux' ? process.env.CINDY_HOST_CHROMIUM_EXECUTABLE?.trim() : undefined;
   return packaged ? (bundled ? configured || bundled : null) : chromium.executablePath();
 }
 
 async function matchesRelease(executable: string, { inventory, entry }: NonNullable<ChromiumProbeOptions['release']>) {
   try {
-    // The release builder always writes POSIX separators in the inventory.
     const expected = JSON.parse(await readFile(inventory, 'utf8'))[entry.replaceAll('\\', '/')];
     if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) return false;
     if (!(await stat(executable)).isFile()) return false;
@@ -72,8 +69,6 @@ async function appArmorRestrictsUserns() {
   return (await readFile('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8')).trim() === '1';
 }
 
-/** One probe per Host process. The same executable and OS sandbox are used
- * for package delivery and plugin pages. No plugin code runs in the probe. */
 export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: ChromiumProbeDeps = {}) {
   let result: Promise<HostChromiumReadiness> | undefined;
   const launch = deps.launch ?? (opts => chromium.launch(opts));
@@ -94,11 +89,11 @@ export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: Chr
       const names = [...new Set(libraries.filter(name => name.length <= 128 && libraryName.test(name)))].sort().slice(0, 32);
       if (names.length) return {
         available: false, code: 'CHROMIUM_SYSTEM_LIBRARIES_MISSING', missingLibraries: names,
-        message: `Chromium is missing system libraries: ${names.join(', ')}.`,
+        message: `Chromium is missing system libraries: ${names.join(', ')}. Restart the Host after fixing it.`,
       };
       if (error instanceof Error && /No usable sandbox/i.test(error.message) && await restricted().catch(() => false)) return {
         available: false, code: 'CHROMIUM_APPARMOR_USERNS_RESTRICTED',
-        message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces.',
+        message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces. Restart the Host after fixing it.',
       };
       return startFailed;
     }

@@ -17,20 +17,14 @@ import type { PurchasedGiftCards } from './usePurchasedGiftCards';
 
 interface GiftCardPurchasedDialogProps {
   open: boolean;
-  /** null 表示还在取回这一单的卡；空数组表示付款已确认、卡还没出现在列表里。 */
   cards: BillingPurchasedGiftCard[] | null;
   giftCards: Pick<PurchasedGiftCards, 'copy'>;
   onRedeemSelf: (card: BillingPurchasedGiftCard) => void;
-  /** 服务端支持发信时传入：「⋯」里多一项「发送到邮箱」。 */
   onSendEmail?: (card: BillingPurchasedGiftCard) => void;
   onViewAll: () => void;
   onClose: () => void;
 }
 
-/**
- * 付款成功后：这一单的卡叠放展示，逐张复制领取链接，「⋯」里发送到邮箱、复制兑换码或兑换给自己。
- * 关掉也不会丢，卡一直在「我买的礼品卡」里。
- */
 export function GiftCardPurchasedDialog({
   open,
   cards,

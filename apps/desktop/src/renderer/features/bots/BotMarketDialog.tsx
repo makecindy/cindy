@@ -18,7 +18,6 @@ import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
 
 const SKELETON_DELAY_MS = 300;
 
-/** Static placeholders (no shimmer): rows for the list, identity plus module blocks for a directly opened detail. */
 function MarketSkeleton({ detail }: { detail: boolean }) {
   const block = 'bg-[var(--surface-chip)]';
   return <div aria-hidden className="animate-fade-in">{detail ? <>
@@ -39,7 +38,6 @@ export function BotMarketRoute() {
   return <BotMarketDialog initialPackageId={packageId} onClose={() => navigate('/bots')} />;
 }
 
-/** Catalog and invitation only. The original import owns every write and retry. */
 export function BotMarketDialog({ onClose, initialPackageId, api = window.electronAPI.botMarket }: {
   onClose(): void; initialPackageId?: string; api?: BotMarketApi;
 }) {
@@ -53,7 +51,6 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
   const [error, setError] = useState<string>();
   const [busyId, setBusyId] = useState<string>();
   const [deleting, setDeleting] = useState<string>();
-  // The result belongs to the package that was invited, so another teammate's detail never shows or retries it.
   const [result, setResult] = useState<{ packageId: string; value: CompanionImportResult }>();
   const [plugins, setPlugins] = useState<Record<string, BotMarketPluginInfo>>({});
   const [stuck, setStuck] = useState(false);
@@ -66,14 +63,12 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
   const localized = useMemo(() => entries.map(entry => localizedBotMarketEntry(entry, language)), [entries, language]);
   const selection = localized.find(entry => entry.packageId === selectedId);
   useEffect(() => { if (content.current) content.current.scrollTop = 0; }, [selectedId]);
-  // Static placeholders appear only if loading outlasts SKELETON_DELAY_MS, so a quick load never flashes them.
   useEffect(() => {
     setSkeleton(false);
     if (!loading) return;
     const timer = setTimeout(() => setSkeleton(true), SKELETON_DELAY_MS);
     return () => clearTimeout(timer);
   }, [loading]);
-  // Once the large avatar has scrolled out of view the header carries the identity and a compact action.
   const selectedPackage = selection?.packageId;
   useEffect(() => {
     setStuck(false);
@@ -103,7 +98,6 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
     setPlugins({});
     const bridge = window.electronAPI;
     if (!bridge?.pluginMarket || !bridge.ghosts) return;
-    // Read existing installation/catalog projections for display names only; no install, enable or OAuth here.
     const installed = bridge.ghosts.listSync().ghosts as InstalledGhost[];
     const ids = [...new Set(entries.flatMap(entry => entry.tools.map(tool => tool.id)))];
     void (async () => {
@@ -127,12 +121,11 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
         if (name || local) projected[id] = { name, installed: isInstalled };
       }
       setPlugins(projected);
-    }).catch(() => { /* Bundled names remain; the plugin page owns unavailable-source recovery. */ });
+    }).catch(() => { });
     return () => { active = false; };
   }, [entries, dataOwnerId]);
 
   const openBot = async (botId: string) => {
-    // The teammate is being removed: its listing is stale until the removal returns, so never open it.
     if (deleting === botId) return;
     const generation = getDataOwnerGeneration();
     try { await ensureBotProfilesLoaded(true); }
@@ -150,7 +143,6 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
         packageHash: entry.packageHash, locale: language });
       if (!current()) return;
       setResult({ packageId: entry.packageId, value: next });
-      // Closing only stops observing; the import owner retains the request.
       while (next.status === 'running' && current()) {
         await new Promise(resolve => setTimeout(resolve, 500));
         if (!current()) return;
@@ -161,14 +153,12 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
       }
       if (!current()) return;
       setEntries(items => items.map(item => item.packageId === entry.packageId ? { ...item, installation: next } : item));
-      // A partial save from the list opens its detail, where the failed items and the retry live; a user who already moved on is left alone.
       if (next.status === 'needs-attention') setSelectedId(selected => selected ?? entry.packageId);
       if (next.status === 'complete' && next.saved) await openBot(next.botId);
     } catch (cause) {
       if (current()) setError(t(extractIpcError(cause)?.code === 'IMPORT_NAME_EXISTS' ? 'bots.market.nameExists' : 'bots.market.installFailed'));
     } finally { if (current()) { inFlight.current = false; setBusyId(undefined); } }
   };
-  /** `compact` is the header copy of the detail action: same state and busy lock, shorter height. */
   const action = (entry: BotMarketEntry, detail: boolean, compact = false) => {
     const installed = entry.installation;
     const size = compact ? 'md' : detail ? 'lg' : 'sm';
@@ -191,7 +181,6 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
       : check.entryId.startsWith('ref-') ? 'bots.market.itemFailed.knowledge' : 'bots.market.itemFailed.other';
     return t(key, { name });
   };
-  // Names known without a projection (bundled) show without an install state; the state itself comes only from the projection.
   const pluginInfo = (entry: BotMarketEntry): Record<string, BotMarketPluginInfo> => Object.fromEntries(entry.tools.flatMap(({ id }) => {
     const info = plugins[id] ?? (bundledPluginNames[id] ? { name: bundledPluginNames[id] } : undefined);
     return info ? [[id, info]] : [];
@@ -209,7 +198,6 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
             {selection ? <>
               <Button variant="secondary" tone="quiet" compact onClick={back} className="-ml-2 shrink-0"><ChevronLeft size={16} />{t('bots.market.back')}</Button>
               <Dialog.Title className="sr-only">{selection.name}</Dialog.Title>
-              {/* Appears once the large avatar has scrolled away; hidden (not just transparent) otherwise so it never takes focus. */}
               <div aria-hidden={!stuck} data-sticky-identity data-stuck={stuck}
                 className={cn('flex min-w-0 flex-1 items-center justify-center gap-2 transition-[opacity,transform,visibility]',
                   stuck ? 'visible translate-y-0 opacity-100 duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]'
@@ -244,12 +232,10 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
                     <button type="button" disabled={!!busyId}
                       onClick={() => { if (selection.installation?.saved) void openBot(selection.installation.botId); else void invite(selection); }}
                       className="group relative mt-2 flex max-w-full cursor-pointer rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:opacity-80 disabled:cursor-default disabled:opacity-60">
-                      {/* Same recipe as the user's message bubble; hover and focus step up to --surface-hover so it reads as tappable without borrowing the CTA fill. */}
                       <span className="flex min-w-0 items-center gap-2 rounded-xl rounded-bl-none border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-1.5 text-14 leading-6 text-[var(--text-primary)] transition-colors group-hover:bg-[var(--surface-hover)] group-focus-visible:bg-[var(--surface-hover)]">
                         <span className="min-w-0">{selection.bubble}</span>
                         <Send size={14} aria-hidden className="shrink-0 text-[var(--text-secondary-mid)]" />
                       </span>
-                      {/* Bubble tail, a registered exception in DESIGN.md. The fill covers the bubble's left border; the stroke continues the border around the curve and along the bottom edge. */}
                       <svg aria-hidden viewBox="0 0 10 14" className="pointer-events-none absolute -left-[9px] bottom-0 h-[14px] w-[10px] overflow-visible">
                         <path d="M10 0V14H0C4.5 13 9 9.5 10 0Z" className="fill-[var(--surface-elevated)] transition-colors group-hover:fill-[var(--surface-hover)] group-focus-visible:fill-[var(--surface-hover)]" />
                         <path d="M9.6 0C8.6 9.2 4.5 12.5 0 13.5H10" fill="none" strokeWidth="1" className="stroke-[var(--border-default)]" />
@@ -283,7 +269,6 @@ export function BotMarketDialog({ onClose, initialPackageId, api = window.electr
                   className={cn('group relative isolate flex min-w-0 items-start gap-4 py-5', index < lastRowStart && 'border-b border-[var(--border-default)]',
                     index % 2 === 1 && 'before:absolute before:-left-7 before:bottom-5 before:top-5 before:w-px before:bg-[var(--border-default)] max-[720px]:before:hidden',
                     'max-[720px]:border-b max-[720px]:last:border-b-0')}>
-                  {/* Row feedback sits behind the content; the name button's overlay below makes the whole row open the detail. */}
                   <span aria-hidden className="pointer-events-none absolute inset-x-[-8px] inset-y-2 -z-10 rounded-lg group-hover:bg-[hsl(var(--sidebar-item-hover))] group-has-[[data-open-detail]:active]:bg-[hsl(var(--sidebar-item-active))]" />
                   <img src={entry.avatar} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" />
                   <div className="min-w-0 flex-1">

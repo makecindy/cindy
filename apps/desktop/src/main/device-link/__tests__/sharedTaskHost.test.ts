@@ -62,8 +62,6 @@ beforeEach(() => {
   };
   host = new SharedTaskHost(options);
 });
-// Unit, shared-task-mode.md: copying used to be hidden; ordinary history cannot
-// read a guest peer. Follow the same copied link across a new reply and removal.
 it('follows a copied guest link through the scoped host and stops on membership loss', async () => {
   await host.open('session');
   const peer = sharedTaskHostPeer('sharedTask', 'desktop');
@@ -108,23 +106,18 @@ it('follows a copied guest link through the scoped host and stops on membership 
   expect(api.invite).not.toHaveBeenCalled();
 });
 
-// Unit integration, shared-task-mode.md「本机任务向已加入的共享任务发消息」:
-// copied links had no handoff route. Exercise delivery -> real membership gate ->
-// input stamping. Coordinator draining is covered in agent-input-coordinator.test.ts.
-// Minimum failure: one guest link plus one explicit message. Windows standalone:
-// 11.10s (9.40s collection, 1.11s tests); uses existing in-memory Host fixtures.
 describe('native handoff into a received shared task', () => {
   const context = { agentKind: 'codex', workingDir: '/source', sessionId: 'local-source', sessionInstanceId: 'instance' };
   const peer = sharedTaskHostPeer('sharedTask', 'desktop');
   const link = buildSessionDeepLink('session', { deviceId: peer });
-  async function setup() {
+  async function setup(reportedKind: unknown = 'cc') {
     await host.open('session');
     let source: SharedTaskCaller = { key: 'guest:source:input', current: true, accountScoped: true, planMode: false };
     let readOnly = false, lostAck = false, loseReads = false, oldHost = false, loseReceiptAfterAck = false;
     let beforeSend: (() => void) | undefined;
     const terminal = new Map<string, 'accepted' | 'removed'>();
     const pendingQueue: AgentInputQueuedMessage[] = [];
-    const task = { agentKind: 'pi' as const, model: 'original-model', workingDir: '/original-workdir', permissionMode: 'ask', providerId: 'owner-provider' };
+    const task = { agentKind: reportedKind === 'acp' ? 'acp' : 'pi', model: 'original-model', workingDir: '/original-workdir', permissionMode: 'ask', providerId: 'owner-provider' } as const;
     const invoke = vi.fn(async (target: string, channel: string, args: unknown[], options: { preSend: () => void }) => {
       expect(target).toBe(peer);
       if (channel === 'maker:input:enqueue') beforeSend?.();
@@ -134,7 +127,7 @@ describe('native handoff into a received shared task', () => {
       const capture = { ...actual, authorize: (op: string) => (!readOnly || op !== 'input.send') && actual.authorize(op) };
       try { assertSharedTaskInvoke(capture, { channel, args }); }
       catch (error) { return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: (error as Error).message } }; }
-      if (channel === 'local-db:sessions:get') return { ok: true as const, result: { id: 'session', status: 'active', agentKind: 'cc', clearedAt: null } };
+      if (channel === 'local-db:sessions:get') return { ok: true as const, result: { id: 'session', status: 'active', agentKind: reportedKind, clearedAt: null } };
       if (channel === 'maker:input:get-projection') {
         if (loseReads) throw new DeviceLinkError('NOT_CONNECTED', 'Lost receipt read before dispatch');
         const ids = (args[1] as { deliveryClientIds: string[] }).deliveryClientIds;
@@ -173,6 +166,31 @@ describe('native handoff into a received shared task', () => {
     h.terminal.set(sent.delivery_id, 'accepted');
     expect(await h.send(sent.delivery_id)).toMatchObject({ ok: true, delivery_state: 'accepted', wake_kind: 'accepted' });
     expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+  });
+
+  it('sends ACP text once and leaves the execution settings to the shared task', async () => {
+    const h = await setup('acp');
+    const sent = await h.send();
+    expect(sent).toMatchObject({ ok: true, delivery_state: 'pending', delivery_id: expect.any(String) });
+    if (!sent.ok) throw new Error('Expected receipt');
+    expect(await h.send(sent.delivery_id)).toMatchObject({ ok: true, delivery_state: 'pending' });
+    const writes = h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue');
+    expect(writes).toHaveLength(1);
+    expect((writes[0][2][1] as AgentInputQueuedMessage).createOpts).toEqual({ agentKind: 'acp', workingDir: '', model: '' });
+    expect(h.pendingQueue).toMatchObject([{ clientId: sent.delivery_id, createOpts: h.task, sharedTaskAuthor: { memberId: 'member-a' } }]);
+  });
+
+  it('still requires send permission for a shared ACP task', async () => {
+    const h = await setup('acp');
+    h.readOnly();
+    expect(await h.send()).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(h.pendingQueue).toHaveLength(0);
+  });
+
+  it.each([{ kind: 'unknown' }, { kind: ['acp'] }])('rejects unsupported engine $kind before reading receipts', async ({ kind }) => {
+    const h = await setup(kind);
+    expect(await h.send()).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['local-db:sessions:get']);
   });
 
   it.each(['enqueue-ack', 'receipt-read'] as const)('reconciles a lost %s and never resends unknown, pending or removed delivery IDs', async lost => {
@@ -219,9 +237,6 @@ describe('native handoff into a received shared task', () => {
   });
 });
 
-// Unit: the public helper uses the real native host/command path. A lost create
-// receipt and changes during invitation were not covered by the UI lifecycle tests.
-// shared-task-mode.md: one original task, owner-only, read before uncertain retry.
 describe('native task invitation helper', () => {
   const context = { agentKind: 'codex' as const, workingDir: '/fixture', sessionId: 'session', sessionInstanceId: 'instance' };
   const invitation = 'A'.repeat(43);
@@ -358,7 +373,6 @@ describe('native task invitation helper', () => {
     expect(api.create).not.toHaveBeenCalled();
     expect(api.invite).not.toHaveBeenCalled();
     expect(await tool(context, 'state')).toMatchObject({ ok: true, sharedTaskId: null });
-    // A later explicit request can still create a fresh share after closure.
     api.create.mockImplementationOnce(async () => {
       serverDetail = { ...detail(), sharedTaskId: 'fresh' };
       return { sharedTaskId: 'fresh', revision: 1 };
@@ -444,10 +458,66 @@ describe('native task invitation helper', () => {
 });
 
 describe('task host sharedTask lifecycle', () => {
-  // V2 private-authority outage must not permanently close a V1/V2 journal row.
-  // Existing restore tests assumed all rows came from one authoritative service.
-  // Minimal input: a successful partial list omits one unavailable resource.
-  // Unit tier; public Host restore/authorize/journal, no real waits.
+  it.each(['get', 'close'] as const)('restores a healthy later share when the first %s fails and retries the failed share', async operation => {
+    const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };
+    const failure = new Error('first share unavailable');
+    records.set('sharedTask', { sharedTaskId: 'sharedTask', sessionId: 'session', terminal: operation === 'close',
+      snapshot: operation === 'close' ? null : parseSharedTaskSnapshot(detail()) });
+    records.set('other-share', { sharedTaskId: other.sharedTaskId, sessionId: other.sessionId,
+      terminal: false, snapshot: parseSharedTaskSnapshot(other) });
+    api.list.mockResolvedValue([detail(), other]);
+    api.get.mockImplementation(async id => {
+      if (id === 'sharedTask' && operation === 'get') throw failure;
+      return id === 'sharedTask' ? detail() : other;
+    });
+    if (operation === 'close') api.close.mockRejectedValueOnce(failure);
+    await expect(host.restore()).rejects.toBe(failure);
+    expect(canRead()).toBe(false);
+    expect(host.capturePeer(sharedTaskGuestPeer('other-share', 'member-a', 'phone-a'))?.isCurrent()).toBe(true);
+    expect(await executeSharedTaskAccountCommand({ action: 'owned' }, api, 'owner', {
+      hostedIds: () => host.activeSharedTaskIds(),
+    })).toMatchObject([{ sharedTaskId: 'sharedTask', local: false }, { sharedTaskId: 'other-share', local: true }]);
+    expect(records.get('sharedTask')?.terminal).toBe(operation === 'close');
+    api.get.mockImplementation(async id => id === 'sharedTask' ? detail() : other);
+    await host.restore();
+    expect(canRead()).toBe(operation === 'get');
+    expect(host.activeSharedTaskIds()).toContain('other-share');
+    if (operation === 'close') expect(api.close.mock.calls).toEqual([['sharedTask'], ['sharedTask']]);
+    await expect(executeSharedTaskAccountCommand({ action: 'close', sharedTaskId: 'other-share' }, api, 'owner', {
+      hostedIds: () => host.activeSharedTaskIds(), closeHosted: id => host.close(id),
+    })).resolves.toEqual({ closed: ['other-share'], failed: [] });
+  });
+
+  it.each(['reject', 'resolve'] as const)('stops before the next share when the owner changes during a %s detail response', async outcome => {
+    const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };
+    api.list.mockResolvedValue([detail(), other]);
+    api.get.mockImplementation(async () => {
+      current = false;
+      if (outcome === 'reject') throw new Error('connection lost');
+      return detail();
+    });
+    await expect(host.restore()).rejects.toThrow('generation changed');
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('sharedTask');
+    expect(records.size).toBe(0);
+  });
+
+  it('keeps a later task terminal when its boundary closes while the first share fails', async () => {
+    const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };
+    records.set('other-share', { sharedTaskId: other.sharedTaskId, sessionId: other.sessionId,
+      terminal: false, snapshot: parseSharedTaskSnapshot(other) });
+    api.list.mockResolvedValue([detail(), other]);
+    const failure = new Error('first share unavailable');
+    api.get.mockImplementation(async () => {
+      await host.closeLocallyForBoundary('other-session');
+      throw failure;
+    });
+    await expect(host.restore()).rejects.toBe(failure);
+    expect(records.get('other-share')?.terminal).toBe(true);
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('other-share');
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('sharedTask');
+    expect(host.capturePeer(sharedTaskGuestPeer('other-share', 'member-a', 'phone-a'))).toBeNull();
+  });
+
   it('preserves an unavailable share and still reconciles another authority that closed its share', async () => {
     await host.open('session');
     const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };
@@ -570,12 +640,10 @@ describe('task host sharedTask lifecycle', () => {
     expect(api.close).toHaveBeenCalledWith('sharedTask');
     expect(api.get).not.toHaveBeenCalled();
   });
-  // Idle hosts stop polling the server; open shares and unconfirmed closures keep it.
   it('needs server authority only while a share is open or a closure is unconfirmed', async () => {
     serverDetail = { ...detail(), status: 'closed' };
     await host.restore();
     expect(host.needsAuthorityRefresh()).toBe(false);
-    // Another process archived a task; the server has not confirmed that closure.
     records.set('archived', { sharedTaskId: 'archived', sessionId: 'old', terminal: true, snapshot: null });
     await host.restore(false);
     expect(host.needsAuthorityRefresh()).toBe(true);
@@ -595,7 +663,6 @@ describe('task host sharedTask lifecycle', () => {
   it('does not settle a share created while a list request was in flight', async () => {
     serverDetail = { ...detail(), status: 'closed' };
     await host.restore();
-    // The server built this list before the create committed; it returns after.
     let finishList!: (items: unknown[]) => void;
     api.list.mockImplementationOnce(() => new Promise(resolve => { finishList = resolve; }));
     const restoring = host.restore();
@@ -609,7 +676,6 @@ describe('task host sharedTask lifecycle', () => {
     finishGet(); await opening;
     api.close.mockRejectedValueOnce(new Error('offline'));
     await expect(host.close('sharedTask')).rejects.toThrow('offline');
-    // The unconfirmed close must keep the server retry scheduled.
     expect(host.needsAuthorityRefresh()).toBe(true);
   });
   it('rechecks the server after a create whose response was lost', async () => {
@@ -621,8 +687,6 @@ describe('task host sharedTask lifecycle', () => {
     await host.restore();
     expect(host.needsAuthorityRefresh()).toBe(false);
   });
-  // Fault radius of the reconnect sync: with two guests, an unchanged or failed
-  // server read revokes nobody; existing captures stay valid.
   it('keeps every guest of an open share unaffected by reconnect syncs', async () => {
     await host.open('session');
     const capture = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))!;
@@ -643,6 +707,17 @@ describe('task host sharedTask lifecycle', () => {
     options.readSession = vi.fn(async (id) => ({ id, title: 'Task', status: 'active' }));
     await expect(host.open('session')).resolves.toBe('sharedTask');
     expect(canRead()).toBe(true);
+  });
+
+  it('forwards session.source to api.create when present on the local session', async () => {
+    options.readSession = vi.fn(async (id) => ({ id, title: 'Task', status: 'active', source: 'desktop' }));
+    await host.open('session');
+    expect(api.create).toHaveBeenCalledWith(
+      'session',
+      'Task',
+      expect.any(Function),
+      { sessionSource: 'desktop' },
+    );
   });
 
   it('waits for archive durability and server closure before creating a fresh share', async () => {
@@ -834,6 +909,86 @@ describe('task host sharedTask lifecycle', () => {
     expect(restored.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))).toBeNull();
   });
 
+  it('retries failed revocation but never repeats an acknowledged revocation on the same entry', async () => {
+    await host.open('session');
+    const revoke = vi.fn(() => {}).mockImplementationOnce(() => { throw new Error('revoke failed'); });
+    options.revoke = revoke;
+    await expect(host.closeLocallyForBoundary('session')).rejects.toThrow('revoke failed');
+    expect(canRead()).toBe(false);
+    await expect(host.open('session')).rejects.toThrow('revoke failed');
+    expect(api.create).toHaveBeenCalledTimes(1);
+    await host.closeLocallyForBoundary('session');
+    expect(revoke).toHaveBeenCalledTimes(2);
+    await host.closeLocallyForBoundary('session');
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+  });
+
+  it('a disk retry persists the terminal receipt without a second successful revocation', async () => {
+    await host.open('session');
+    const persist = options.journal.close;
+    const revoke = vi.fn();
+    options.revoke = revoke;
+    options.journal.close = vi.fn().mockRejectedValueOnce(new Error('disk failed')).mockImplementation(persist);
+    await expect(host.closeLocallyForBoundary('session')).rejects.toThrow('disk failed');
+    await expect(host.open('session')).rejects.toThrow('disk failed');
+    expect(api.create).toHaveBeenCalledTimes(1);
+    await host.closeLocallyForBoundary('session');
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(canRead()).toBe(false);
+  });
+
+  it('waits for both closes and preserves the late failure for the first caller', async () => {
+    await host.open('session');
+    const persist = options.journal.close;
+    const pending = Promise.withResolvers<void>();
+    const firstWrite = Promise.withResolvers<void>();
+    const secondWrite = Promise.withResolvers<void>();
+    let writes = 0;
+    options.journal.close = async identity => {
+      if (++writes === 1) {
+        firstWrite.resolve();
+        return pending.promise;
+      }
+      await persist(identity);
+      secondWrite.resolve();
+    };
+    const first = expect(host.closeLocallyForBoundary('session')).rejects.toThrow('late disk failure');
+    await firstWrite.promise;
+    let released = false;
+    const second = host.closeLocallyForBoundary('session').finally(() => { released = true; });
+    await secondWrite.promise;
+    expect(released).toBe(false);
+    expect(canRead()).toBe(false);
+    pending.reject(new Error('late disk failure'));
+    await first;
+    await expect(second).resolves.toEqual(['sharedTask']);
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a successor bypass a pending or failed closure from its predecessor', async () => {
+    options.creationState = { pending: new Map(), identities: new Map() };
+    host = new SharedTaskHost(options);
+    await host.open('session');
+    const pending = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    options.journal.close = vi.fn().mockImplementationOnce(() => {
+      entered.resolve();
+      return pending.promise;
+    }).mockImplementation(options.journal.close);
+    const first = expect(host.closeLocallyForBoundary('session')).rejects.toThrow('prior disk failed');
+    await entered.promise;
+    const successor = new SharedTaskHost(options);
+    const overlapping = expect(successor.closeLocallyForBoundary('session')).rejects.toThrow('prior disk failed');
+    pending.reject(new Error('prior disk failed'));
+    await Promise.all([first, overlapping]);
+    await expect(successor.closeLocallyForBoundary('session')).rejects.toThrow('prior disk failed');
+    await expect(successor.open('session')).rejects.toThrow('prior disk failed');
+    expect(api.create).toHaveBeenCalledTimes(1);
+  });
+
   it('closes only the archived task and propagates a journal failure', async () => {
     await host.open('session');
     await host.closeLocallyForBoundary('another-task');
@@ -855,8 +1010,6 @@ describe('task host sharedTask lifecycle', () => {
     expect(canRead('a')).toBe(false);
     expect(canRead('b')).toBe(false);
     await expect(host.dispose()).rejects.toThrow('disk failed');
-    // Relay release clears live entries, but the retained old DB still provides
-    // the identity needed to retry the failed close record.
     await expect(host.closeLocallyForBoundary()).resolves.toEqual(['sharedTask']);
     expect(records.get('sharedTask')?.terminal).toBe(true);
     await expect(host.dispose()).resolves.toBeUndefined();
@@ -1022,7 +1175,6 @@ describe('task host sharedTask lifecycle', () => {
     const closeFailed = expect(closing).rejects.toThrow('generation');
     if (boundary === 'account-switch') current = false;
     else await host.dispose();
-    // The close record must not wait for the outstanding HTTP request.
     expect(records.get('sharedTask')?.terminal).toBe(true);
     finish(detail(2));
     await refreshFailed;
@@ -1080,5 +1232,119 @@ describe('task host sharedTask lifecycle', () => {
     api.get.mockRejectedValueOnce(new Error('offline'));
     await expect(host.refresh('sharedTask')).rejects.toThrow('offline');
     expect(canRead()).toBe(true);
+  });
+  it('closes an unaccepted local share using journal identity even when restore never admitted it', async () => {
+    await options.journal.recordAuthority(detail(3));
+    api.get.mockRejectedValue(new Error('Conflicting sharedTask revision'));
+    await expect(host.restore()).rejects.toThrow('Conflicting sharedTask revision');
+    expect(host.activeSharedTaskIds()).toEqual([]);
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(options.changed).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('closes an unaccepted local share resolved from server list even without a prior journal entry', async () => {
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('still refuses to close a share hosted on another device', async () => {
+    api.list.mockResolvedValue([{ ...detail(1), hostDeviceId: 'other-desktop' }]);
+    await expect(host.close('sharedTask')).rejects.toThrow('SharedTask is not hosted here');
+    expect(api.close).not.toHaveBeenCalled();
+  });
+  it('revokes captured guest access when refresh accepts the share while unaccepted close is resolving identity', async () => {
+    let resolveList!: (items: SharedTaskDetail[]) => void;
+    api.list.mockImplementationOnce(() => new Promise<SharedTaskDetail[]>((resolve) => { resolveList = resolve; }));
+    const closing = host.close('sharedTask');
+    await vi.waitFor(() => expect(resolveList).toBeDefined());
+    await host.refresh('sharedTask');
+    const captured = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'));
+    expect(captured?.isCurrent()).toBe(true);
+    expect(captured?.authorize('input.send')).toBe(true);
+    resolveList([detail(1)]);
+    await closing;
+    expect(captured?.isCurrent()).toBe(false);
+    expect(captured?.authorize('input.send')).toBe(false);
+    expect(host.detail('sharedTask')?.status).toBe('closed');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('accepts same-version additive guest devices without revoking existing captures and revokes on version-bumped removal', async () => {
+    await host.open('session');
+    const a = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))!;
+    const b = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-b', 'phone-b'))!;
+    serverDetail = {
+      ...detail(2),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: [...member.deviceIds, 'second-phone'] } : member),
+    };
+    await host.refresh('sharedTask');
+    expect(a.isCurrent()).toBe(true);
+    expect(b.isCurrent()).toBe(true);
+    expect(options.revoke).not.toHaveBeenCalled();
+    expect(records.get('sharedTask')?.snapshot?.revision).toBe(2);
+    const second = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))!;
+    expect(second.isCurrent()).toBe(true);
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))).toBe('available');
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))).toBe('available');
+
+    serverDetail = {
+      ...detail(3),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, version: 2, deviceIds: ['second-phone'] } : member),
+    };
+    await host.refresh('sharedTask');
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask', 'member-a');
+    expect(a.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(false);
+    expect(b.isCurrent()).toBe(true);
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))).toBe('revoked');
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))).toBe('available');
+    expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))?.isCurrent()).toBe(true);
+  });
+  it('rejects same-version guest device removal or replacement without mutating persisted authority', async () => {
+    await host.open('session');
+    serverDetail = {
+      ...detail(2),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a', 'second-phone'] } : member),
+    };
+    await host.refresh('sharedTask');
+    serverDetail = {
+      ...detail(3),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a'] } : member),
+    };
+    await expect(host.refresh('sharedTask')).rejects.toThrow('Invalid sharedTask member revision');
+    serverDetail = {
+      ...detail(3),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a', 'third-phone'] } : member),
+    };
+    await expect(host.refresh('sharedTask')).rejects.toThrow('Invalid sharedTask member revision');
+    expect(records.get('sharedTask')?.snapshot?.revision).toBe(2);
+    expect(host.detail('sharedTask')?.revision).toBe(2);
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))).toBe('available');
+  });
+  it('heals a persisted single-device snapshot when restoring a same-version multi-device task after restart', async () => {
+    await options.journal.recordAuthority(detail(1));
+    serverDetail = {
+      ...detail(2),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a', 'second-phone'] } : member),
+    };
+    host = new SharedTaskHost(options);
+    await host.restore();
+    expect(records.get('sharedTask')?.snapshot?.revision).toBe(2);
+    expect(host.detail('sharedTask')?.revision).toBe(2);
+    expect(host.activeSharedTaskIds()).toEqual(['sharedTask']);
+    expect(options.revoke).not.toHaveBeenCalled();
+    expect(host.authorize('sharedTask', { accountId: 'guest-a', deviceId: 'phone-a' }, 'session', 'history.read').allowed).toBe(true);
+    expect(host.authorize('sharedTask', { accountId: 'guest-a', deviceId: 'second-phone' }, 'session', 'history.read').allowed).toBe(true);
+    expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))?.isCurrent()).toBe(true);
+    expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))?.isCurrent()).toBe(true);
   });
 });

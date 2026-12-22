@@ -1,3 +1,4 @@
+import { COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE } from '@cindy/device-link';
 import { describe, expect, it, vi } from 'vitest';
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
 import { createBotRemoteSettingsResource, type BotRemoteSettingsDeps } from '../botRemoteSettingsResource.js';
@@ -17,7 +18,7 @@ function fixture() {
   const host = createBotRemoteSettingsResource(deps);
   const context = { controllerDeviceId: 'phone-a' };
   const ref = { collectionId: 'teammates', kind: 'bot', id: source.id };
-  const get = () => host.get(context, source.id);
+  const get = (primitives = [COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE]) => host.get(context, source.id, primitives);
   const request = (actionId: string, input = {}) => ({ collectionId: 'teammates', resourceRef: ref, actionId, input, client: { protocolVersion: 1, primitives: ['form'] } });
   return { host, context, source, settings, deps, get, request, owner: (next: string) => { owner = next; }, time: (next: number) => { time = next; } };
 }
@@ -25,8 +26,6 @@ function actionId(resource: Awaited<ReturnType<ReturnType<typeof fixture>['get']
   return (resource.blocks!.find(block => block.id === id)!.data as { actionId: string }).actionId;
 }
 describe('opaque teammate settings actions', () => {
-  // 2026-11-10 owner: a V2 teammate has the same capabilities in every session, so the phone
-  // shows no capability references for it (third-round review #1).
   it('shows no capability references for a V2 teammate', async () => {
     const f = fixture();
     expect((await f.get()).blocks?.some(block => block.id === 'connections')).toBe(true);
@@ -115,11 +114,20 @@ describe('opaque teammate settings actions', () => {
   });
   it('uses the registered lifecycle coordinator and does not leak raw cleanup errors', async () => {
     const f = fixture(); const resource = await f.get();
+    const delAction = resource.actions!.find(action => action.id === actionId(resource, 'delete'))!;
+    expect(delAction.fields?.map(field => field.id)).toEqual(['keepLocalProject']);
     vi.mocked(f.deps.lifecycle).mockResolvedValueOnce({ warnings: ['PRIVATE/path/token'] });
-    const result = await f.host.invoke(f.context, f.request(actionId(resource, 'delete'), { confirmName: 'Cindy' }));
-    expect(f.deps.lifecycle).toHaveBeenCalledWith('bot-a', 'delete', 'Cindy', expect.any(Function));
+    const result = await f.host.invoke(f.context, f.request(delAction.id, { keepLocalProject: true }));
+    expect(f.deps.lifecycle).toHaveBeenCalledWith('bot-a', 'delete', { confirmName: undefined, keepLocalProject: true }, expect.any(Function));
     expect(JSON.stringify(result)).not.toContain('PRIVATE');
     expect(result.effects.some(effect => effect.kind === 'refresh-resource')).toBe(false);
+  });
+  it('offers legacy clients a usable confirmation field and defaults to full cleanup', async () => {
+    const f = fixture(); const resource = await f.get(['form', 'action']);
+    expect(resource.actions?.find(action => action.id === actionId(resource, 'delete'))?.fields)
+      .toMatchObject([{ id: 'confirmName', kind: 'text', required: true }]);
+    await f.host.invoke(f.context, f.request(actionId(resource, 'delete'), { confirmName: 'Cindy' }));
+    expect(f.deps.lifecycle).toHaveBeenCalledWith('bot-a', 'delete', { confirmName: 'Cindy', keepLocalProject: false }, expect.any(Function));
   });
   it('confirms resuming a paused teammate with resume copy, not the restart warning', async () => {
     const f = fixture(); const active = await f.get();
@@ -184,16 +192,11 @@ it('saves a host plugin from a remote editor and restores the companion default,
   ];
   const resource = await f.get();
   await f.host.invoke(f.context, f.request(actionId(resource, 'models'), { followsDefault: false, modelChain: serializeModelRoutes(routes) }));
-  // 2026-11-26 单模型决定：旧端的后备模型被裁掉，只存第一条。
   expect(f.deps.update).toHaveBeenLastCalledWith({ id: 'bot-a', acceptSavedModelSelectionVersion: 3, capabilities: { modelChainOverride: routes.slice(0, 1), modelOverride: null } }, 3);
   const fresh = await f.get();
   await f.host.invoke(f.context, f.request(actionId(fresh, 'models'), { followsDefault: true }));
   expect(f.deps.update).toHaveBeenLastCalledWith({ id: 'bot-a', acceptSavedModelSelectionVersion: 4, capabilities: { modelChainOverride: null, modelOverride: null } }, 4);
 });
-// model-groups.md §6.2, user 2026-11-20「漏了补全客户端」: the phone and another computer pick this computer's model
-// groups for a companion. Production entry: get / invoke of the settings resource. Observable: the models form
-// carries the host's groups (none from a host without groups); a saved group entry is filled by the host's pick
-// before the existing profile update. Minimal input: one group entry from the controller. tier: unit.
 it('offers this computer\'s model groups and saves a chosen group with its current source', async () => {
   const f = fixture();
   const groups = { routes: [{ id: 'night', name: 'Night', strategy: 'order' as const, candidates: [{ agentKind: 'pi' as const, providerId: 'source', model: 'a' }] }] };
@@ -219,8 +222,6 @@ it('rejects invalid and oversized (more than 5) model chains without modifying t
 });
 
 
-// 2026-11-09: the teammate task model setting is retired. The models form no longer lists it; an
-// older controller's task fields are ignored, and on their own they are refused as no change.
 it('ignores an older controller\'s retired task model fields', async () => {
   const f = fixture();
   const route = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai', effort: 'high', fastMode: false };

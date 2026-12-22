@@ -232,7 +232,6 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
       borderRadius: radius.container,
     },
-    // 与 MessageRenderer 的 bubble + bubbleCompact + userBubble 一致,预览即实际效果。
     bubble: {
       alignSelf: "flex-end",
       maxWidth: "86%",

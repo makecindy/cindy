@@ -1,9 +1,3 @@
-/**
- * OrcaSplitView — doc 模式 chat rail 内的 Lead / Worker toggle。
- *
- * 当前唯一 consumer 是 WorkdirBrowseRoute。普通协同工作区已经收敛为 Lead 主视图
- * + 右侧栏「协同」tab,这里不再承载宽屏 split / resize / maximize 逻辑。
- */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
@@ -31,14 +25,8 @@ import { mergeSessionSources } from './lib/mergeSessionSources';
 type TogglePane = 'lead' | 'worker';
 
 export interface OrcaSplitViewProps {
-  /** Lead session id. 调用方负责保证存在; 找不到时本组件渲染 "lead not found" 占位。 */
   leadSessionId: string;
-  /**
-   * 找不到 Worker session 时占位文案。默认 'Waiting for worker'(英文)。doc 模式
-   * 可传 i18n 翻译, 但通常协同启动后 worker 立刻被创建, 这个占位很少看到。
-   */
   workerEmptyLabel?: string;
-  /** 当前 OrcaSplitView 是否应代表屏幕可见内容上报给 Agent Island。 */
   reportAgentIslandVisibility?: boolean;
 }
 

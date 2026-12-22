@@ -7,7 +7,6 @@ import { app } from 'electron';
 
 const execFileAsync = promisify(execFile);
 
-/** Only these bundled, main-owned input helpers may be compiled/launched. */
 export async function resolveWindowsInputHelper(kind: 'gamepad' | 'micro'): Promise<string> {
   const group = kind === 'gamepad' ? 'xbox-gamepad' : 'worklouder';
   const crate = `windows-${kind}-helper`;
@@ -23,8 +22,6 @@ export async function resolveWindowsInputHelper(kind: 'gamepad' | 'micro'): Prom
         ? 'x86_64-pc-windows-msvc'
         : null;
   if (!target) throw new Error('Unsupported Windows input helper architecture');
-  // The default dev profile is shared across checkouts. A newer binary in one
-  // checkout must never satisfy another checkout's source-mtime check.
   const checkoutId = createHash('sha256')
     .update(fs.realpathSync(source))
     .digest('hex')

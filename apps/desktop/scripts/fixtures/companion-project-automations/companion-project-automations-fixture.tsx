@@ -22,11 +22,13 @@ void mountPage({
   host: ctx => ({
     maker: {
       getCompanionCloudState: async () => ({
-        enabled: ctx.case === 'default', selfDeviceId: 'fixture-desktop', humanActorId: 'fixture-account',
+        enabled: ctx.case !== 'plans', selfDeviceId: 'fixture-desktop', humanActorId: 'fixture-account',
         demotedBotIds: [], actors: [{ id: 'fixture-actor', externalId: buddy.id, name: buddy.name, homeDeviceId: 'fixture-desktop' }],
       }),
       getCompanionHomeChoices: async () => ({
-        homeDeviceId: 'fixture-desktop', mode: 'local', targets: [cloud],
+        homeDeviceId: 'fixture-desktop', mode: 'local', targets: [
+          ctx.case === 'default' ? { ...cloud, projectAutomationNotice: true } : cloud,
+        ],
       }),
       switchCompanionHome: forbid('maker.switchCompanionHome'),
     },
@@ -57,7 +59,7 @@ void mountPage({
   }),
   render: ctx => (
     <AppFrame header={false}>
-      {ctx.case === 'default' ? <BotHomeComputerSetting bot={buddy} /> : <ProjectSettings />}
+      {ctx.case !== 'plans' ? <BotHomeComputerSetting bot={buddy} /> : <ProjectSettings />}
     </AppFrame>
   ),
 });
