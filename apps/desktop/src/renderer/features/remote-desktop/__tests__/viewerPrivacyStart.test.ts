@@ -35,6 +35,7 @@ function gate() {
 async function setup(options: {
   protected?: boolean;
   platform?: string;
+  multiDisplay?: boolean;
   stop?: () => Promise<void>;
   read?: () => Promise<void>;
   save?: () => Promise<void>;
@@ -44,11 +45,14 @@ async function setup(options: {
   heartbeat?: () => boolean;
 } = {}) {
   const requests: RemoteDesktopRequest[] = [];
+  const openDisplay = vi.fn(async () => {});
   const displays = ['1', '2'].map((id) => ({ id, name: id, width: 1280, height: 720 }));
   const caps = {
     version: 1, platform: options.platform ?? 'win32', enabled: true, canControl: true, autoControl: true,
     automaticReconnect: true, connectionTakeover: true, privacyScreen: true,
-    privacyScreenOnStart: options.capable ?? true, displays,
+    privacyScreenOnStart: options.capable ?? true,
+    ...(options.multiDisplay ? { multiDisplay: true } : {}),
+    displays,
   };
   let preferences = { ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: options.protected ?? true };
   let serial = 0;
@@ -100,11 +104,12 @@ async function setup(options: {
     },
     ice: async () => ({ kind: 'stun' }),
     clipboard: vi.fn(), close: vi.fn(), fullscreen: vi.fn(), resize: vi.fn(),
+    openDisplay,
     rendererReady: vi.fn(), presentationReady: vi.fn(), inputFocus: vi.fn(),
   }, {} as HTMLElement, (snapshot) => { state = snapshot; });
   await flush();
   return {
-    connection, caps, requests,
+    connection, caps, requests, openDisplay,
     ops: () => requests.map((r) => r.op),
     activate(enabled: boolean) {
       connection.setActive(enabled);
@@ -426,4 +431,46 @@ it('preserves a protected start on transport recovery without retaining a stale 
   await vi.advanceTimersByTimeAsync(6000);
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
   expect(f.requests.at(-1)).toMatchObject({ op: 'start', resume: true, privacyScreenOnStart: true });
+});
+
+it('reconnects protected Windows multiDisplay leases on display switch and detach instead of calling switchDisplay', async () => {
+  let stopGate: ReturnType<typeof gate> | null = null;
+  const f = await setup({
+    multiDisplay: true,
+    stop: async () => {
+      if (stopGate) await stopGate.wait;
+    },
+  });
+  runtime.post({ type: 'streaming', epoch: 'lease-1' });
+  runtime.receive.mockClear();
+
+  viewer.selectDisplay('2');
+  await flush();
+  expect(f.ops()).not.toContain('switchDisplay');
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  expect(f.requests.filter((r) => r.op === 'start').map((r) => ({
+    displayId: r.displayId,
+    privacyScreenOnStart: r.privacyScreenOnStart,
+  }))).toEqual([
+    { displayId: '1', privacyScreenOnStart: true },
+    { displayId: '2', privacyScreenOnStart: true },
+  ]);
+
+  runtime.post({ type: 'streaming', epoch: 'lease-2' });
+  runtime.receive.mockClear();
+  stopGate = gate();
+  const detaching = viewer.detachDisplay('2', '1');
+  await flush();
+  expect(f.ops()).not.toContain('switchDisplay');
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  expect(f.openDisplay).not.toHaveBeenCalled();
+
+  stopGate.release();
+  await detaching;
+  await flush();
+  expect(f.openDisplay).toHaveBeenCalledWith(f.connection.generation, '2', undefined);
+  expect(f.requests.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+    displayId: '1',
+    privacyScreenOnStart: true,
+  });
 });

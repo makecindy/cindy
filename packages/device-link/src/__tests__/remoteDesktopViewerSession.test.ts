@@ -612,3 +612,40 @@ it("sends multiDisplay only when host advertises it and strictly enforces requir
     }),
   ).rejects.toThrow("DESKTOP_DISPLAY_MISSING");
 });
+
+it("disables live display switching for privacyActive leases even when host advertises multiDisplay", async () => {
+  const other = { id: "other", name: "Right", width: 2560, height: 1440 };
+  const protectedCaps = {
+    ...caps,
+    platform: "win32" as const,
+    autoControl: true,
+    windowDisplay: true,
+    multiDisplay: true,
+    privacyScreen: true,
+    privacyScreenOnStart: true,
+    displays: [...caps.displays, other],
+  };
+  const { request, session } = fixture();
+  request
+    .mockResolvedValueOnce(protectedCaps)
+    .mockResolvedValueOnce({
+      lease: "lease-protected",
+      display: caps.displays[0],
+      controlling: true,
+      privacyActive: true,
+    });
+  await session.connect({
+    isCurrent: () => true,
+    control: true,
+    requirePrivacy: () => true,
+  });
+  expect(request.mock.calls[1][0]).toMatchObject({
+    op: "start",
+    privacyScreenOnStart: true,
+  });
+  request.mockClear();
+  expect(session.takeWindowDisplay({ id: other.id, serial: 1 })).toBeNull();
+  await expect(session.moveWindowHere()).resolves.toBe(false);
+  await expect(session.switchDisplay(other.id)).resolves.toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});

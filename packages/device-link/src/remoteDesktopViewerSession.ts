@@ -314,7 +314,7 @@ export class RemoteDesktopViewerSession {
     }
     lease.controlling = lease.controlling === true;
     this.active = lease;
-    const displayIds = !lease.window && !lease.screen
+    const displayIds = !lease.window && !lease.screen && lease.privacyActive !== true
       ? new Set(caps.displays.map((display) => display.id))
       : null;
     this.windowDisplays = caps.windowDisplay === true ? displayIds : null;

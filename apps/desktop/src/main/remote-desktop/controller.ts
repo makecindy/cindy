@@ -409,8 +409,11 @@ export class RemoteDesktopController {
   private pendingPrivacy: { peer: string; current(): boolean; cancel(): void } | null = null;
   private readonly protectedPeers = new Set<string>();
   private privacyGeneration = 0;
-  private privacyOperation: { enabled: boolean; promise: Promise<{ enabled: boolean }> } | null =
-    null;
+  private privacyOperation: {
+    enabled: boolean;
+    pending: boolean;
+    promise: Promise<{ enabled: boolean }>;
+  } | null = null;
   private stopClipboardSync(lease?: ActiveLease): void {
     if (lease) {
       lease.clipboardSync = false;
@@ -756,6 +759,9 @@ export class RemoteDesktopController {
     active.windowSequence = undefined;
     active.windowTarget = undefined;
     this.leases.delete(active.lease);
+    for (const item of this.leases.values()) {
+      if (active.lastInputAt > item.lastInputAt) item.lastInputAt = active.lastInputAt;
+    }
     const recoveryCancelled =
       this.inputRecovery?.leases.delete(active) === true && this.inputRecovery.leases.size === 0;
     if (recoveryCancelled) this.settleInputRecovery('cancelled');
@@ -1425,7 +1431,7 @@ export class RemoteDesktopController {
       throw new Error('DESKTOP_INPUT_UNSUPPORTED');
     const checkAvailable = () => {
       if (this.displayChanging || this.anyInputStarting() || this.clipboardPending ||
-          this.privacyOperation || this.locking || this.starting) throw new Error('DESKTOP_DISPLAY_BUSY');
+          this.privacyOperation?.pending || this.locking || this.starting) throw new Error('DESKTOP_DISPLAY_BUSY');
       for (const item of this.leases.values()) {
         if (item !== active && (item.display.id === request.displayId || item.sourceDisplayId === request.displayId))
           throw new Error('DESKTOP_DISPLAY_BUSY');
@@ -1877,11 +1883,9 @@ export class RemoteDesktopController {
     )
       throw new Error('DESKTOP_BUSY');
     const lastInputAt =
-      resumesActive && matchingDisplayLease
-        ? matchingDisplayLease.lastInputAt
-        : coexisting
-          ? this.latestInputAt()
-          : this.idleNow();
+      resumesActive || coexisting
+        ? this.latestInputAt()
+        : this.idleNow();
     this.starting = true;
     this.startingPeer = peer;
     const generation = this.startGeneration;
@@ -2038,7 +2042,8 @@ export class RemoteDesktopController {
         peer,
         sourceDisplayId: display.id,
         expires: this.now() + REMOTE_DESKTOP_LEASE_MS,
-        lastInputAt,
+        lastInputAt:
+          this.leases.size > 0 ? Math.max(lastInputAt, this.latestInputAt()) : lastInputAt,
         idleTimeoutMinutes:
           !handoff && this.deps.lockScreen && !this.deps.hostIdle?.()
             ? request.idleTimeoutMinutes
@@ -2225,7 +2230,7 @@ export class RemoteDesktopController {
       case 'moveWindowHere': {
         if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
         if (!this.deps.windowDisplay) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
-        if (this.locking || this.starting || this.privacyOperation || this.anyInputStarting())
+        if (this.locking || this.starting || this.privacyOperation?.pending || this.anyInputStarting())
           throw new Error('DESKTOP_DISPLAY_BUSY');
         active.windowTarget = undefined;
         active.windowSequence = undefined;
@@ -2284,17 +2289,29 @@ export class RemoteDesktopController {
             generation === this.privacyGeneration
           );
         };
+        const operation: {
+          enabled: boolean;
+          pending: boolean;
+          promise: Promise<{ enabled: boolean }>;
+        } = {
+          enabled: request.enabled,
+          pending: true,
+          promise: Promise.resolve({ enabled: request.enabled }),
+        };
         const promise = this.deps
           .privacyScreen(request.enabled, current)
           .then(() => {
+            operation.pending = false;
             if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
             return { enabled: request.enabled };
           })
           .catch((error) => {
+            operation.pending = false;
             if (generation === this.privacyGeneration) this.privacyOperation = null;
             throw error;
           });
-        this.privacyOperation = { enabled: request.enabled, promise };
+        operation.promise = promise;
+        this.privacyOperation = operation;
         return promise;
       }
       case 'clipboardSync': {

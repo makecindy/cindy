@@ -1032,6 +1032,13 @@ export class DesktopViewerController {
   get generation(): number {
     return this.scope.generation;
   }
+  private canLiveSwitchDisplay(): boolean {
+    return (
+      !this.protectedDesktop &&
+      this.session.lease?.privacyActive !== true &&
+      Boolean(this.state.caps?.windowDisplay || this.state.caps?.multiDisplay)
+    );
+  }
   selectDisplay(displayId: string, forceLocal = false): void {
     if (!forceLocal && this.pendingActivateDisplay) {
       this.lastActivateSeq = Math.max(this.lastActivateSeq, this.pendingActivateDisplay.seq);
@@ -1048,8 +1055,8 @@ export class DesktopViewerController {
       void this.openDisplay(displayId).catch(() => {});
       return;
     }
-    if (this.state.caps.windowDisplay || this.state.caps.multiDisplay) {
-      if (this.state.caps.windowDisplay) this.setFollowWindow(false);
+    if (this.canLiveSwitchDisplay()) {
+      if (this.state.caps?.windowDisplay) this.setFollowWindow(false);
       if (this.state.controlling) {
         if (this.displaySwitching) {
           this.queuedDisplaySwitch = displayId;
@@ -1092,7 +1099,7 @@ export class DesktopViewerController {
       return;
     const generation = this.scope.generation;
     if (displayId === this.state.displayId && fallbackDisplayId && fallbackDisplayId !== displayId) {
-      if (this.state.controlling && (this.state.caps.windowDisplay || this.state.caps.multiDisplay)) {
+      if (this.state.controlling && this.canLiveSwitchDisplay()) {
         const lease = this.session.lease;
         const switched = await this.switchDisplay(fallbackDisplayId);
         if (
@@ -1122,17 +1129,17 @@ export class DesktopViewerController {
           return;
         }
       } else {
-        const epoch = this.epoch;
-        await this.session.stop(false).catch(() => {});
+        const fallback = this.reconnectDisplay(fallbackDisplayId);
+        await fallback.released;
         if (
           this.disposed ||
           !this.scope.active ||
           this.state.closing ||
           this.scope.generation !== generation ||
-          this.epoch !== epoch
+          this.epoch !== fallback.epoch ||
+          this.state.displayId !== fallbackDisplayId
         )
           return;
-        this.reconnectDisplay(fallbackDisplayId);
       }
     }
     await this.openDisplay(displayId, position);
@@ -1311,7 +1318,8 @@ export class DesktopViewerController {
         queued !== this.session.lease.display.id &&
         this.state.caps?.displays.some((d) => d.id === queued)
       ) {
-        void this.switchDisplay(queued);
+        if (this.canLiveSwitchDisplay()) void this.switchDisplay(queued);
+        else this.reconnectDisplay(queued);
       } else if (this.session.lease && this.state.displayId !== this.session.lease.display.id) {
         this.publish({ displayId: this.session.lease.display.id });
       }
