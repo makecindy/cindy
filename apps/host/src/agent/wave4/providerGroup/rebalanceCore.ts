@@ -57,7 +57,7 @@ export interface ProviderGroupRebalancePlan {
 
 export interface ProviderGroupHostRebalance {
   suggestion(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
-  plan(sessionId: string, clientId: string | undefined): Promise<ProviderGroupRebalancePlan | null>;
+  plan(sessionId: string, clientId: string | undefined, isTurnRunning: (sessionId: string) => boolean): Promise<ProviderGroupRebalancePlan | null>;
   decision(sessionId: string, memberKey: string, remember: boolean, clientId: string | undefined, control: RebalanceDecisionControl): Promise<boolean>;
   preference(sessionId: string, enabled: boolean, control: RebalancePreferenceControl): Promise<boolean>;
   take(sessionId: string, clientId: string | undefined): string | null;
@@ -133,8 +133,8 @@ export function createProviderGroupHostRebalance(sources: ProviderGroupRebalance
     return exclude;
   }
 
-  async function context(sessionId: string) {
-    if (sources.readPrefs(sessionId).rebalanceDisabled || sources.session.isTurnRunning(sessionId)) return null;
+  async function context(sessionId: string, isTurnRunning = (id: string) => sources.session.isTurnRunning(id)) {
+    if (sources.readPrefs(sessionId).rebalanceDisabled || isTurnRunning(sessionId)) return null;
     const found = bound(sessionId);
     if (!found || found.binding.groupDeviceId) return null;
     const eligible = await sources.session.isEligible(sessionId);
@@ -232,10 +232,10 @@ export function createProviderGroupHostRebalance(sources: ProviderGroupRebalance
 
     take,
 
-    async plan(sessionId, clientId) {
+    async plan(sessionId, clientId, isTurnRunning) {
       const target = take(sessionId, clientId);
       if (!target || !sources.session.movesSessions() || isPluginGroupProviderId(sources.readBinding(sessionId)?.providerId)) return null;
-      const found = await context(sessionId);
+      const found = await context(sessionId, isTurnRunning);
       if (!found) return null;
       const { binding, config, row, current } = found;
       if (config.strategy !== 'expiring' || warmPromptCache(row, sources.now()) || sources.readPrefs(sessionId).rebalanceDisabled

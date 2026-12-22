@@ -10,7 +10,9 @@ import type { createProviderGroupBindings } from '../../../../../desktop/src/mai
 import type { ProviderGroupRuntime, ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/router.js';
-import { readProviderGroupSessionRow, type ProviderGroupSessionRow } from '../../../../../desktop/src/main/provider-group/sessionGroupCore.js';
+import {
+  localGroupMemberKey, readProviderGroupSessionRow, type ProviderGroupMemberLocator, type ProviderGroupSessionRow,
+} from '../../../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import type { createProviderGroupStore } from '../../../../../desktop/src/main/provider-group/storeCore.js';
 import { apiKeyPoolAllowsAutoSwitch } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { getUserDataDir } from '../../../../../desktop/src/main/userDataPath.js';
@@ -68,7 +70,7 @@ export interface ProviderExecutionSources {
   assertDeviceAuthorized(peer: string, channel: string, sessionId: string): void;
   acquireAccount: AcquireMixedAccount;
   reserveTarget(turn: ExecutionTurn, route: Readonly<ExecutionRoute>, check: Check): Promise<ExecutionTarget | null>;
-  isRunning(sessionId: string): boolean;
+  isMakerTurnRunning(sessionId: string): boolean;
   relocate?(sessionId: string, route: ProviderGroupRelocation, check: Check): Promise<void>;
 }
 
@@ -80,6 +82,7 @@ export interface ProviderExecutionPorts extends ProviderExecutionSources {
   live(): boolean;
   assertExclusiveWriter(): void;
   storage: ExecutionStorage;
+  locator: ProviderGroupMemberLocator;
   runtime: ExecutionRuntime;
   scheduling: Scheduling;
   rebalance: Pick<ProviderGroupHostRebalance, 'plan' | 'failed'>;
@@ -89,7 +92,7 @@ export interface ProviderExecutionCore {
   readonly runtime: ExecutionRuntime;
   execute<T>(input: ExecutionTurn, dispatch: Dispatch<T>): Promise<T>;
   isRunning(sessionId: string): boolean;
-  close(): void;
+  close(): Promise<void>;
 }
 
 type Settlement<T> = { kind: 'completed'; result: T } | { kind: 'not-started'; error: unknown };
@@ -105,7 +108,17 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
   const owner = activeOwnerScopeKey(), db = getCurrentDbClientSnapshot() ?? refused();
   const profile = realpathSync.native(ports.profileDir), lease = ports.admission() ?? refused();
   const inFlight = new Set<string>(), running = new Set<string>();
+  const beforeSend = new Set<Promise<void>>();
   let closed = false;
+  function track() {
+    let settle!: () => void;
+    const pending = new Promise<void>(resolve => { settle = resolve; });
+    beforeSend.add(pending);
+    return () => { if (beforeSend.delete(pending)) settle(); };
+  }
+  async function drained() {
+    while (beforeSend.size) await Promise.all(beforeSend);
+  }
   if (!ports.live() || !scheduling.readSubscriptionPoolScheduling || !scheduling.readSubscriptionPoolModelAvailability
     || !scheduling.onSubscriptionAccountsChanged || !scheduling.prepareGroup || !scheduling.writeCooling
     || !ports.acquireAccount || !ports.reserveTarget || !runtime.supportsExecution(ports.storage, scheduling)) refused();
@@ -119,7 +132,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     const peer = source?.controllerDeviceId, channel = source?.channel;
     if (closed || !ports.live() || source !== input.source || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db
       || isAppSessionBoundaryPending() || ports.held() || ports.admission() !== lease) refused();
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !['first', 'continue', 'retry'].includes(phase) || !model || !row.providerId || row.remoteHostId || inFlight.has(id) || ports.isRunning(id)
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !['first', 'continue', 'retry'].includes(phase) || !model || !row.providerId || row.remoteHostId || inFlight.has(id) || ports.isMakerTurnRunning(id)
       || (phase === 'first' && nativeId) || (source && (!peer?.trim() || !channel || source.sharedTask
         || isScopedPeer(peer) || isProviderSharePeer(peer)))) refused();
     const generation = ports.holdGeneration();
@@ -153,6 +166,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     }
     write();
     inFlight.add(id);
+    let handOff: (() => void) | null = track();
     try {
       async function verifyRoute(expected: ProviderGroupSessionRow) {
         const stored = await readProviderGroupSessionRow(db.client.drizzle, id);
@@ -162,12 +176,28 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       await verifyRoute(row);
       let original = bindings.readProviderGroupBinding(id);
       const providerId = original?.providerId ?? row.providerId!;
+      const config = groups.readProviderGroup(providerId);
       function located() {
         if (original?.groupDeviceId || (original && (original.providerId !== providerId || !providerGroupBindingMatchesLocation(original, row)))
           || (!original && row.agentDeviceId)) refused();
       }
+      function adoptable() {
+        write();
+        if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config) || bindings.isProviderGroupReleased(id, { providerId })) refused();
+      }
+      if (original && config && !original.groupDeviceId && !providerGroupBindingMatchesLocation(original, row)
+        && !bindings.isProviderGroupReleased(id, { providerId })) {
+        const stale = original;
+        const actual = await localGroupMemberKey(ports.locator, providerId, row);
+        adoptable();
+        if (actual && config.members.some(member => member.key === actual)) {
+          await bindings.writeProviderGroupBinding(id, { providerId, memberKey: actual }, Date.now(), adoptable, stale);
+          adoptable();
+          original = bindings.readProviderGroupBinding(id);
+          if (original?.providerId !== providerId || original.memberKey !== actual || original.groupDeviceId) refused();
+        }
+      }
       located();
-      const config = groups.readProviderGroup(providerId);
       const mixed = isMixedOpenAiPoolRoute(id, providerId, nativeId);
       const connections = new Map(config?.members.flatMap(member =>
         member.kind === 'device' && member.agentDeviceId ? [[member.agentDeviceId, runtime.captureRemoteAccess(member.agentDeviceId)] as const] : []));
@@ -189,7 +219,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       router.resetTurn(id);
       const relocate = ports.relocate;
       if (config && original && relocate && !input.scheduled && input.clientId) {
-        const plan = await ports.rebalance.plan(id, input.clientId);
+        const plan = await ports.rebalance.plan(id, input.clientId, sessionId => ports.isMakerTurnRunning(sessionId));
         current();
         if (plan && plan.providerId === providerId && plan.current.key === original.memberKey
           && plan.row.agentKind === agentKind && plan.row.model === model) {
@@ -215,6 +245,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       }
       const resuming = !!nativeId || phase === 'continue';
       for (;;) {
+        handOff ??= track();
         current();
         const route: ExecutionRoute = { providerId, agentDeviceId: null };
         if (config) {
@@ -283,6 +314,8 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           running.add(id);
           router.releaseReservation?.(id);
           let sent = false;
+          handOff();
+          handOff = null;
           const result = await dispatch(Object.freeze(route), () => {
             if (sent) refused();
             check();
@@ -342,7 +375,14 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       inFlight.delete(id);
       scope.router.releaseReservation?.(id);
       scope.router.resetTurn(id);
+      handOff?.();
     }
   }
-  return { runtime, execute, isRunning: sessionId => running.has(sessionId), close() { closed = true; } };
+  return {
+    runtime, execute, isRunning: sessionId => running.has(sessionId),
+    close() {
+      closed = true;
+      return drained();
+    },
+  };
 }

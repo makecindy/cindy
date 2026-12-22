@@ -241,10 +241,11 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         readsSharedComputers: runtime.readsSharedComputers,
         captureRemoteAccess,
       };
+      const locator = hostProviderGroupMemberLocator(inputs.command.reads);
       const rebalance = createProviderGroupHostRebalance({
         session: inputs.session,
         runtime: reads,
-        locator: hostProviderGroupMemberLocator(inputs.command.reads),
+        locator,
         readBinding: sessionId => storage.bindings.readProviderGroupBinding(sessionId),
         readGroup: providerId => storage.groups.readProviderGroup(providerId),
         readSessionRow: sessionId => inputs.command.reads.readSessionRow(sessionId),
@@ -260,7 +261,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             assertDeviceAuthorized: executionSources.assertDeviceAuthorized,
             acquireAccount: executionSources.acquireAccount,
             reserveTarget: executionSources.reserveTarget,
-            isRunning: executionSources.isRunning,
+            isMakerTurnRunning: executionSources.isMakerTurnRunning,
             ...(executionSources.relocate ? { relocate: executionSources.relocate } : {}),
             profileDir: sources.profileDir,
             admission: () => scope.admission(),
@@ -269,12 +270,13 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             live,
             assertExclusiveWriter: () => scope.assertWritable(),
             storage: { groups: storage.groups, bindings: storage.bindings },
+            locator,
             runtime,
             scheduling,
             rebalance,
           });
           const opened = execution;
-          cleanups.push(() => opened.close());
+          cleanups.push(() => { void opened.close(); });
         } catch {
           sources.warn('PROVIDER_GROUP_EXECUTION_UNAVAILABLE');
         }
@@ -318,7 +320,15 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
       let closing: Promise<void> | undefined;
       return {
         command, runtime, scheduling, policy, rebalance, execution,
-        close: () => closing ??= command.close().finally(cleanup),
+        close: () => closing ??= (async () => {
+          const stopping = execution?.close();
+          try {
+            await command.close();
+          } finally {
+            await stopping;
+            cleanup();
+          }
+        })(),
       };
     } catch (error) {
       cleanup();
