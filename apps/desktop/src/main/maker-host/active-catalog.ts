@@ -22,6 +22,7 @@ import {
 } from '@cindy/model-providers';
 
 import { isDeepStrictEqual } from 'node:util';
+import { recognizedModelFamily } from '@cindy/model-providers/model-identity';
 import { compatibilityProtocol } from '@cindy/model-compat/protocol';
 
 import {
@@ -1662,11 +1663,11 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         const identity = matched?.entry.modelRef ?? findBaseModel(b.modelRegistry, rootId)?.id;
         const openAiModel = identity !== undefined
           ? identity.startsWith('openai/')
-          : /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?(?:gpt-|codex-|o\d+(?:[.-]|$))/.test(model.id);
+          : recognizedModelFamily(model.id) === 'openai';
         const claudeModel = !openAiModel && (
           identity !== undefined
             ? identity.startsWith('anthropic/')
-            : /^(?:anthropic\/)?claude-/.test(model.id)
+            : recognizedModelFamily(model.id) === 'anthropic'
         );
         const defaultLimit = openAiModel
           ? OPENAI_DEFAULT_CONTEXT_WINDOW

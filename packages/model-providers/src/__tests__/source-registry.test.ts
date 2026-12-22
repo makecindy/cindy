@@ -109,6 +109,7 @@ describe("resolveCatalogUrl", () => {
       registryLocalRuntimes: "1",
       registryRecommendedAgents: "1",
       registryClaude56: "1",
+      registryModelIdentity: "1",
       registrySchemaVersion: "6",
     });
   });
@@ -140,7 +141,7 @@ describe("resolveCatalogUrl", () => {
     expect(
       resolveCatalogUrl({ baseUrl: "https://model-access.example.com/" }),
     ).toBe(
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
     );
   });
   it("builds the migration OSS fallback URL", () => {
@@ -1059,7 +1060,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1119,7 +1120,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1177,7 +1178,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1206,7 +1207,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenCalledTimes(1);
     expect(fetchText).toHaveBeenCalledWith(
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(cat.version).toBe(BUNDLED_CATALOG.version);
@@ -1781,7 +1782,7 @@ it('falls back offline to the V6 snapshot cached before the Claude 5.6 capabilit
 });
 
 it('selects the newest valid snapshot during offline fallback across current and prior capability keys', async () => {
-  const currentKey = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1';
+  const currentKey = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1';
   const previousKey = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
   const olderCurrent = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2098-01-01T00:00:00.000Z' } };
   const newerPrior = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-15T00:00:00.000Z' } };
@@ -1795,6 +1796,17 @@ it('selects the newest valid snapshot during offline fallback across current and
   });
   expect(result.source).toBe('cache');
   expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-15T00:00:00.000Z');
+});
+
+it('keeps serving the snapshot cached before model identity rules were requested when offline', async () => {
+  const preIdentityKey = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1';
+  const cached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), modelIdentity: undefined, updatedAt: '2099-03-01T00:00:00.000Z' } };
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => { throw new Error('offline'); },
+    readCache: async url => url === preIdentityKey ? JSON.stringify(cached) : null,
+  });
+  expect(result.source).toBe('cache');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-03-01T00:00:00.000Z');
 });
 
 it('preserves exact cache scope without capability or schema rewriting for non-catalog explicit URLs', async () => {
@@ -1868,7 +1880,7 @@ it('accepts the new Claude 5.6 projection at the same updatedAt as a pre-Claude-
 
 describe('conditional ETag catalog revalidation', () => {
   const catalogUrl =
-    'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1';
+    'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1';
 
   it('sends If-None-Match and short-circuits on 304 without reading or writing cache', async () => {
     const fetchConditionalText = vi.fn(async () => ({

@@ -1,6 +1,6 @@
 import { MODEL_FAMILY_RE, normalizeHarness } from './dimensions.js';
 import { reportingWindowId } from './enrollmentCore.js';
-import { contribution, inferPublicModelFamily, readAccountFirstDay, type Grant, type ModelFamily, type readLedger } from './ledger.js';
+import { contribution, publicModelFamily, readAccountFirstDay, type Grant, type ModelFamily, type readLedger } from './ledger.js';
 
 interface AccountGrant extends Grant {
   startsAt: number;
@@ -22,7 +22,7 @@ function decodeChoiceEntry(entry: string): {
   const match = /^h:(plugin:[a-z0-9][a-z0-9._-]{0,80}|[a-z0-9][a-z0-9._-]{0,119}):(.+)$/.exec(raw);
   const harness = normalizeHarness(match?.[1]);
   const model = match ? match[2]! : raw;
-  const modelFamily = explicitFamily ?? inferPublicModelFamily(model);
+  const modelFamily = explicitFamily ?? publicModelFamily(model);
   return { model, harness, modelFamily };
 }
 
