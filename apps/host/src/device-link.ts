@@ -6,6 +6,7 @@ import {
   createDispatchBackedSessionCreateAndEnqueuePorts,
   runSessionCreateAndEnqueue,
 } from '../../desktop/src/main/maker-ipc/sessionCreateAndEnqueueCore.js';
+import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
@@ -57,7 +58,7 @@ import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunne
 import { localSshAccess, sshSettingsPublisher } from './agent/wave4/sshAccessCore.js';
 import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
 import { attachHostPluginSyncLink, type HostPluginSyncLinkHandle } from './plugins/pluginDeviceSyncAssembly.js';
-import { createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
+import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
@@ -1706,11 +1707,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
   });
+  const routeI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
     const scope = captureDeviceWorktreeWrite();
     return runSessionCreateAndEnqueue(
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
+        modelGroupNoteText: {
+          t: key => routeI18n.t(key),
+          locale: () => routeI18n.getResolvedMainLocale(),
+          locationName: id => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice'),
+        },
         assertOwnerCurrent: () => {
           assertCurrent();
           scope.assertWriteAllowed();
@@ -2610,6 +2617,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const agentNet = deps.agentNet ? createAgentNetNode({ ...deps.agentNet, current,
     enabled: () => current() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
+  const agentNetSharing = agentNet ? agentNetNodeSharingView(agentNet) : null;
   let primaryEncrypted = () => false;
   let compatibilityIssue: string | null = null;
   const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
@@ -3681,6 +3689,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return dispatch.dispatchDaemonBusinessInvoke(src, channel, args);
     },
     sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
+    agentNetSharingNode: () => agentNetSharing,
     handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
       if (delegatedToDaemon && daemonInboundBridgeAttached) dispatch.noteDaemonInboundLinkAccepted(link);
     },

@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import {
+  expandMergedSources,
   modelGroupCandidateKey,
   normalizeModelGroupsConfig,
   type ModelGroupCandidate,
   type ModelGroupRoute,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
-import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
+import { candidateReservePercent, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
 import { beginRouteObservation, observeRouteEvent } from '../routeQuality.js';
 import {
@@ -426,5 +427,177 @@ describe('sourceCooldown and same-account remote failover', () => {
       outcome: 'routed',
       route: { providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' },
     });
+  });
+
+  it('respects disabled remote sources per owning source route when an automatic group is merged into a custom route', async () => {
+    const localOpenAi = codexView('openai', 'OpenAI Local', ['acct-shared', 'acct-two']);
+    const remoteOpenAi = codexView('openai', 'OpenAI Studio', ['acct-shared']);
+    const localAnthropic = {
+      ...codexView('anthropic', 'Anthropic Local', ['anth-shared', 'anth-two'], ['claude-opus-5']),
+      agents: ['claude-code'],
+      logoKind: 'anthropic',
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{
+          id: 'claude-opus-5',
+          name: 'CLAUDE-OPUS-5',
+          group: 'claude',
+          sortOrder: 0,
+          contextWindow: 200_000,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+          supportsFastMode: true,
+        }],
+      },
+    } as unknown as ProviderView;
+    const remoteAnthropic = {
+      ...localAnthropic,
+      name: 'Anthropic Studio',
+      subscriptionAccountKeys: ['anth-shared'],
+    } as unknown as ProviderView;
+    const catalog = {
+      views: [localOpenAi, localAnthropic],
+      agents: ['codex', 'claude-code'] as const,
+      remote: new Map([['company-studio', [remoteOpenAi, remoteAnthropic]]]),
+      available: () => true,
+    };
+
+    const mergedRow: ModelGroupCandidate = {
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.2-sol',
+      merged: { id: 'auto:openai', model: 'gpt-6.2-sol' },
+    };
+    const mergedAnthropicRow: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5',
+      merged: { id: 'auto:anthropic', model: 'claude-opus-5' },
+    };
+    const baseStored: ModelGroupsConfig = {
+      routes: [
+        { id: 'custom-merged', name: 'Custom Merged', strategy: 'order', candidates: [mergedRow] },
+        { id: 'custom-multi', name: 'Custom Multi', strategy: 'order', candidates: [mergedRow, mergedAnthropicRow] },
+        {
+          id: 'custom-mixed-plain',
+          name: 'Custom Mixed Plain',
+          strategy: 'order',
+          candidates: [
+            mergedRow,
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', accountId: 'plain-shared' },
+          ],
+        },
+      ],
+      autoReservePercent: { 'auto:openai': 25 },
+      autoSources: {
+        'auto:openai': [{ providerId: 'openai', agentDeviceId: 'company-studio', off: true }],
+      },
+    };
+    const localAccountCatalog = {
+      ...catalog,
+      localAccounts: new Map([
+        ['openai', [
+          { id: 'default', label: 'acct-shared', accountKey: 'acct-shared', usable: true },
+          { id: 'acct-2', label: 'acct-two', accountKey: 'acct-two', usable: true },
+          { id: 'plain-shared', label: 'acct-shared-plain', accountKey: 'acct-shared', usable: true },
+        ]],
+        ['anthropic', [
+          { id: 'default', label: 'anth-shared', accountKey: 'anth-shared', usable: true },
+          { id: 'anth-2', label: 'anth-two', accountKey: 'anth-two', usable: true },
+        ]],
+      ]),
+    };
+    const effective = effectiveModelGroupsConfig(baseStored, localAccountCatalog);
+    const mergedExpanded = expandMergedSources(effective.routes.find((r) => r.id === 'custom-merged')!, effective);
+    expect(mergedExpanded.candidates[0]?.via?.key).toBe(modelGroupCandidateKey(mergedRow));
+    expect(mergedExpanded.candidates[0]?.via?.sourceRouteId).toBe('auto:openai');
+
+    const disabledMerged = augmentRouteWithSameAccountRemoteFailovers(mergedExpanded, localAccountCatalog, effective);
+    expect(disabledMerged.route.candidates.some((c) => c.agentDeviceId === 'company-studio')).toBe(false);
+    expect(disabledMerged.failoverCovers.size).toBe(0);
+
+    const multiExpanded = expandMergedSources(effective.routes.find((r) => r.id === 'custom-multi')!, effective);
+    const multiAugmented = augmentRouteWithSameAccountRemoteFailovers(multiExpanded, localAccountCatalog, effective);
+    expect(multiAugmented.route.candidates.some((c) => c.providerId === 'openai' && c.agentDeviceId === 'company-studio')).toBe(false);
+    expect(multiAugmented.route.candidates.some((c) => c.providerId === 'anthropic' && c.agentDeviceId === 'company-studio')).toBe(true);
+
+    const mixedPlainExpanded = expandMergedSources(effective.routes.find((r) => r.id === 'custom-mixed-plain')!, effective);
+    const mixedPlainAugmented = augmentRouteWithSameAccountRemoteFailovers(mixedPlainExpanded, localAccountCatalog, effective);
+    const mixedFailover = mixedPlainAugmented.route.candidates.find((c) => c.agentDeviceId === 'company-studio');
+    expect(mixedFailover).toBeDefined();
+    expect(mixedPlainAugmented.failoverCovers.get(modelGroupCandidateKey(mixedFailover!))).toEqual([
+      modelGroupCandidateKey({ agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', accountId: 'plain-shared' }),
+    ]);
+
+    for (const candidate of mergedExpanded.candidates) {
+      recordRouteSourceFailure('owner-merged-disabled', candidate, 'connection', { now: NOW });
+    }
+    const resolver = createModelGroupResolver({
+      config: () => effective,
+      views: async () => [localOpenAi],
+      agents: () => ['codex'],
+      localAccount: (_providerId, accountId) => ({
+        available: true,
+        label: accountId,
+        accountKey: accountId === 'acct-2' ? 'acct-two' : 'acct-shared',
+      }),
+      harnessInstalled: async () => true,
+      locations: async () => ({ status: 'ok', locations: [{ agentDeviceId: 'company-studio' }] }),
+      remoteViews: async () => ({ stale: false, views: [remoteOpenAi] }),
+      quotaWindows: async () => new Map(),
+      augmentFailoverRoute: (route, cfg) => augmentRouteWithSameAccountRemoteFailovers(route, localAccountCatalog, cfg),
+      scope: () => 'owner-merged-disabled',
+      now: () => NOW,
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: 'custom-merged' } });
+    expect(resolved).toMatchObject({
+      outcome: 'routed',
+      route: { providerId: 'openai', model: 'gpt-6.2-sol' },
+    });
+    if (resolved.outcome === 'routed') {
+      expect(resolved.route.agentDeviceId).toBeUndefined();
+    }
+  });
+
+  it('inherits the strictest reserve percent when plain and merged local candidates share a dynamic remote failover', () => {
+    const localOpenAi = codexView('openai', 'OpenAI Local', ['acct-shared']);
+    const remoteOpenAi = codexView('openai', 'OpenAI Studio', ['acct-shared']);
+    const catalog = {
+      views: [localOpenAi],
+      localAccounts: new Map([['openai', [
+        { id: 'plain-acct', label: 'Plain', accountKey: 'acct-shared', usable: true },
+        { id: 'merged-acct', label: 'Merged', accountKey: 'acct-shared', usable: true },
+      ]]]),
+      agents: ['codex'] as const,
+      remote: new Map([['company-studio', [remoteOpenAi]]]),
+      available: () => true,
+    };
+    const route: ModelGroupRoute = {
+      id: 'mixed-reserve',
+      name: 'Mixed Reserve',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: 'openai', accountId: 'plain-acct', model: 'gpt-6.2-sol' },
+        {
+          agentKind: 'codex',
+          providerId: 'openai',
+          accountId: 'merged-acct',
+          model: 'gpt-6.2-sol',
+          via: {
+            key: '\u0000\u0000merged:auto:openai\u0000gpt-6.2-sol',
+            sourceRouteId: 'auto:openai',
+            strategy: 'expiring',
+            name: 'OpenAI',
+            reservePercent: 25,
+          },
+        },
+      ],
+    };
+    const expanded = augmentRouteWithSameAccountRemoteFailovers(route, catalog);
+    const failover = expanded.route.candidates.find((c) => c.agentDeviceId === 'company-studio');
+    expect(failover).toBeDefined();
+    expect(failover?.via).toBeUndefined();
+    expect(failover?.reservePercent).toBe(25);
+    expect(candidateReservePercent(expanded.route, failover!)).toBe(25);
   });
 });

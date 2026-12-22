@@ -20,14 +20,13 @@ import { ChatInviteDialog } from './ChatInviteDialog';
 import { chatErrorKey } from './chatError';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { cn } from '@/lib/utils';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type DragEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { ArrowLeft, CircleAlert, Lock, MessagesSquare, RefreshCcw, Settings2, Trash2, Unlock } from 'lucide-react';
 import { useBotGroupWorkTargets } from './useBotGroupWorkTargets';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useTranslation } from 'react-i18next';
 import { UNSAFE_DataRouterStateContext, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 
-import { attachGhostMediaToSession, getGhostMediaHandoverFromDataTransfer } from '@/cindy-brain/ghostMediaHandover';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { NewMessageIndicator } from '@/components/chat/NewMessageIndicator';
 import { JumpToBottomChip } from '@/components/chat/JumpToBottomChip';
@@ -46,17 +45,12 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
+import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
 import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
-import {
-  classifyUnclassifiedDroppedItems,
-  getDroppedFileItems,
-  type DroppedFileItems,
-} from '@/lib/fileDrop';
-import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { toast } from '@/lib/toast';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type {
@@ -228,11 +222,6 @@ function useStableRows<T extends { id: string }>(rows: T[]): T[] {
   const ref = useRef<T[]>(rows);
   ref.current = stabilizeById(ref.current, rows);
   return ref.current;
-}
-
-function isAttachmentDrag(event: DragEvent): boolean {
-  const types = Array.from(event.dataTransfer.types);
-  return types.includes('Files') || types.includes('text/uri-list');
 }
 
 export function BotGroupChatView() {
@@ -414,8 +403,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const prependAnchorRef = useRef<{ height: number; top: number } | null>(null);
   const attachmentScope = botGroupAttachmentScope(groupId);
   const attachmentState = useAttachments(attachmentScope, attachmentScope);
-  const [dragOver, setDragOver] = useState(false);
-  const dragCounterRef = useRef(0);
   const composerRef = useRef<BotGroupComposerHandle>(null);
   const { confirm } = useConfirmDialog();
   const localBots = useBotProfiles();
@@ -2037,33 +2024,32 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const stepLive = useAgentIslandActivity(stepSpeaker?.sessionId ?? '');
   const planRunningSince = runningStep ? stepLive?.startedAtMs ?? runningStep.plan.updatedAt : null;
 
-  const resetDrag = () => {
-    dragCounterRef.current = 0;
-    setDragOver(false);
-  };
-
-  const dropAttachments = (event: DragEvent) => {
-    if (isGlobalDropIntercepted(event.nativeEvent)) return;
-    const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(event.dataTransfer);
-    if (ghostMediaUri) {
-      pauseMentionReading();
-      void attachGhostMediaToSession(ghostMediaUri, attachmentScope, t);
-      return;
-    }
-    const attach = (items: Pick<DroppedFileItems, 'files' | 'directories'>) => {
-      if (items.directories.length > 0) toast.warning(t('bots.groupChat.composer.folderNotSupported'));
-      if (items.files.length > 0) void attachmentState.addFiles(items.files);
-    };
-    const dropped = getDroppedFileItems(event.dataTransfer);
-    if (dropped.files.length > 0 || dropped.unclassified.length > 0) pauseMentionReading();
-    attach(dropped);
-    if (dropped.unclassified.length > 0) {
-      void classifyUnclassifiedDroppedItems(dropped.unclassified, {
-        getFilePath: (file) => window.electronAPI.getFilePath(file),
-        classifyPath: (path) => window.electronAPI.localDb.sessionShare.classifyPath({ path }),
-      }).then(attach);
-    }
-  };
+  const topicMode = Boolean(group && !direct && group.chatMode === 'topic');
+  const selfViewer = members.find(member => member.isSelf === true);
+  const canPostTopic = !topicMode || canPostNewBotGroupTopic({
+    chatMode: group?.chatMode,
+    topicPostPermission: group?.topicPostPermission,
+    viewerRole: selfViewer?.role ?? null,
+  });
+  const canDropAttachments = state.kind === 'ready'
+    && Boolean(group)
+    && !sharing
+    && !group?.archived
+    && !group?.dissolvedAt
+    && canPostTopic;
+  const {
+    dragOver,
+    dropHandlers,
+    dropRejections,
+    dismissDropRejection,
+  } = useGroupAttachmentDrop({
+    scopeKey: attachmentScope,
+    enabled: canDropAttachments,
+    attachmentsCount: attachmentState.attachments.length,
+    getAttachmentsCount: attachmentState.getAttachmentsCount,
+    addFiles: attachmentState.addFiles,
+    onBeforeAttach: pauseMentionReading,
+  });
 
   if (state.kind === 'loading') {
     return (
@@ -2122,13 +2108,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const continueId = continuableRoundEndId(realMessages, group.round);
   const pendingFor = (planId: string | null) =>
     planId && planPending?.planId === planId ? planPending.action : null;
-  const topicMode = !direct && group.chatMode === 'topic';
-  const selfViewer = members.find(member => member.isSelf === true);
-  const canPostTopic = !topicMode || canPostNewBotGroupTopic({
-    chatMode: group.chatMode,
-    topicPostPermission: group.topicPostPermission,
-    viewerRole: selfViewer?.role ?? null,
-  });
   const timelineEntryModes = direct
     ? new Map<string, 'standard' | 'topic'>()
     : resolveBotGroupTimelineEntryModes(realMessages, {
@@ -2165,29 +2144,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     <BotGroupChatMain
       data-pet-bounds=""
       className={cn(christmasActive && 'winter-panel', 'relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]')}
-      onDragEnter={(event) => {
-        if (!isAttachmentDrag(event)) return;
-        event.preventDefault();
-        dragCounterRef.current += 1;
-        if (dragCounterRef.current === 1) setDragOver(true);
-      }}
-      onDragOver={(event) => {
-        if (!isAttachmentDrag(event)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'copy';
-      }}
-      onDragLeave={(event) => {
-        if (!isAttachmentDrag(event)) return;
-        event.preventDefault();
-        dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
-        if (dragCounterRef.current === 0) setDragOver(false);
-      }}
-      onDrop={(event) => {
-        if (!isAttachmentDrag(event)) return;
-        event.preventDefault();
-        resetDrag();
-        dropAttachments(event);
-      }}
+      {...dropHandlers}
     >
       {christmasActive && <WinterSnow />}
       {contentActions && <BotChatContentActions>{contentActions}</BotChatContentActions>}
@@ -2480,6 +2437,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             attachments={attachmentState}
             attachmentScope={attachmentScope}
             dragOver={dragOver}
+            extraRejections={dropRejections}
+            onDismissExtraRejection={dismissDropRejection}
             quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, quoteSources) } : null}
             onQuoteChange={setQuoteDraft}
             onQuoteAccepted={acceptQuote}

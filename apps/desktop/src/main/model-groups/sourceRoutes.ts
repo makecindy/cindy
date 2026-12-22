@@ -23,6 +23,7 @@ import {
   type ModelGroupSource,
   type ModelGroupSourceRoute,
   modelGroupCandidateKey,
+  modelGroupMergedSourceId,
   modelGroupSourceKey,
 } from '../../shared/modelGroups.js';
 import {
@@ -723,38 +724,50 @@ export interface SameAccountFailoverExpansion {
 export function augmentRouteWithSameAccountRemoteFailovers(
   route: ModelGroupRoute,
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'> | null,
-  config?: Pick<ModelGroupsConfig, 'autoSources'>,
+  config?: Pick<ModelGroupsConfig, 'autoSources' | 'sourceRoutes'>,
 ): SameAccountFailoverExpansion {
   const emptyCovers = new Map<string, readonly string[]>();
   if (!catalog?.remote || catalog.remote.size === 0) {
     return { route, failoverCovers: emptyCovers };
   }
   const existingKeys = new Set(route.candidates.map((candidate) => modelGroupCandidateKey(candidate)));
-  const disabledRemotes = new Set<string>();
-  const autoSourceIds = new Set<string>();
-  if (route.parent?.id) autoSourceIds.add(route.parent.id);
-  for (const candidate of route.candidates) {
-    if (candidate.via?.key) autoSourceIds.add(candidate.via.key);
-  }
-  for (const id of autoSourceIds) {
-    for (const source of config?.autoSources?.[id] ?? []) {
+  const disabledRemotesByOwner = new Map<string, ReadonlySet<string>>();
+  const sourceRoutesById = new Map((config?.sourceRoutes ?? []).map((item) => [item.id, item]));
+  const disabledRemotesForOwner = (ownerId: string | undefined): ReadonlySet<string> | undefined => {
+    if (!ownerId) return undefined;
+    const cached = disabledRemotesByOwner.get(ownerId);
+    if (cached) return cached;
+    const disabled = new Set<string>();
+    for (const source of config?.autoSources?.[ownerId] ?? []) {
       if (source.off && source.agentDeviceId) {
-        disabledRemotes.add(modelGroupSourceKey({ providerId: source.providerId, agentDeviceId: source.agentDeviceId }));
+        disabled.add(modelGroupSourceKey({ providerId: source.providerId, agentDeviceId: source.agentDeviceId }));
       }
     }
-  }
+    for (const source of sourceRoutesById.get(ownerId)?.sources ?? []) {
+      if (source.off && source.agentDeviceId) {
+        disabled.add(modelGroupSourceKey({ providerId: source.providerId, agentDeviceId: source.agentDeviceId }));
+      }
+    }
+    disabledRemotesByOwner.set(ownerId, disabled);
+    return disabled;
+  };
   const localViewsById = new Map(catalog.views.map((view) => [view.id, view]));
-  const remoteEntries: { deviceId: string; view: ProviderView; keys: readonly string[]; runnable: RunnableProviderModel[] }[] = [];
+  const remoteEntries: { deviceId: string; view: ProviderView; sourceKey: string; keys: readonly string[]; runnable: RunnableProviderModel[] }[] = [];
   for (const [deviceId, views] of catalog.remote) {
     if (isProviderShareAgentDeviceId(deviceId)) continue;
     for (const view of views) {
       if (!usable(view) || view.subscriptionPoolAlias) continue;
-      if (disabledRemotes.has(modelGroupSourceKey({ providerId: view.id, agentDeviceId: deviceId }))) continue;
       const keys = effectiveSubscriptionAccountKeys(view) ?? [];
       if (keys.length === 0) continue;
       const runnable = runnableProviderModels(catalog, view, { agentDeviceId: deviceId, tier: 'fallback' });
       if (runnable.length === 0) continue;
-      remoteEntries.push({ deviceId, view, keys, runnable });
+      remoteEntries.push({
+        deviceId,
+        view,
+        sourceKey: modelGroupSourceKey({ providerId: view.id, agentDeviceId: deviceId }),
+        keys,
+        runnable,
+      });
     }
   }
   if (remoteEntries.length === 0) {
@@ -774,9 +787,15 @@ export function augmentRouteWithSameAccountRemoteFailovers(
       : undefined;
     const localKeys = accountKeysFor(localView, candidate.accountId, localAccount);
     if (localKeys.length === 0) continue;
+    const ownerId = route.parent?.id
+      ?? candidate.via?.sourceRouteId
+      ?? (candidate.via?.key ? modelGroupMergedSourceId(candidate.via.key) : undefined);
+    const disabledForCandidate = disabledRemotesForOwner(ownerId);
+    const candidateReserve = Math.max(candidate.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
     const targetModelKey = sourceModelKey(localView, localAgent, candidate.model);
     const localCandidateKey = modelGroupCandidateKey(candidate);
     for (const remoteEntry of remoteEntries) {
+      if (disabledForCandidate?.has(remoteEntry.sourceKey)) continue;
       if (!remoteEntry.keys.some((key) => localKeys.includes(key))) continue;
       const matched = remoteEntry.runnable.find((item) => item.key === targetModelKey);
       if (!matched) continue;
@@ -784,6 +803,7 @@ export function augmentRouteWithSameAccountRemoteFailovers(
         ...matched.candidate,
         tier: 'fallback',
         ...(candidate.via ? { via: candidate.via } : {}),
+        ...(candidateReserve > 0 ? { reservePercent: candidateReserve } : {}),
         ...(candidate.allowCredits === true ? { allowCredits: true } : {}),
       };
       const failoverKey = modelGroupCandidateKey(failover);
@@ -794,9 +814,18 @@ export function augmentRouteWithSameAccountRemoteFailovers(
         coversByKey.set(failoverKey, covered);
         addedIndexByKey.set(failoverKey, added.length);
         added.push(failover);
-      } else if (candidate.allowCredits === true) {
+      } else {
         const idx = addedIndexByKey.get(failoverKey)!;
-        if (!added[idx].allowCredits) added[idx] = { ...added[idx], allowCredits: true };
+        const existing = added[idx];
+        const nextAllowCredits = existing.allowCredits || candidate.allowCredits === true;
+        const nextReserve = Math.max(existing.reservePercent ?? 0, existing.via?.reservePercent ?? 0, candidateReserve);
+        if (nextAllowCredits !== Boolean(existing.allowCredits) || nextReserve !== (existing.reservePercent ?? 0)) {
+          added[idx] = {
+            ...existing,
+            ...(nextAllowCredits ? { allowCredits: true } : {}),
+            ...(nextReserve > 0 ? { reservePercent: nextReserve } : {}),
+          };
+        }
       }
       covered.add(localCandidateKey);
     }

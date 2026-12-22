@@ -1,6 +1,7 @@
 import type { TaskAccountBindingOptions } from './taskAccountRestore.js';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import {
   MODEL_GROUP_LIMITS,
   SOURCE_ROUTE_METADATA_FIELDS,
@@ -559,7 +560,11 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       const sessionId = sessionIdOf(value);
       const note = sanitizeModelGroupRouteNote(value.note);
       if (!note) throwIpcError('INVALID_PARAMS', 'model group route note is invalid');
-      if (!(await acceptModelGroupRouteNote(ports.routeNotePorts, sessionId, note))) {
+      const db = getCurrentDbClientSnapshot();
+      const scope = captureDataOwnerBroadcastScope();
+      const isCurrent = () => !!db && db === getCurrentDbClientSnapshot()
+        && isDataOwnerBroadcastScopeCurrent(scope) && !ports.isProfileHeld?.();
+      if (!(await acceptModelGroupRouteNote(ports.routeNotePorts, sessionId, note, isCurrent))) {
         throwIpcError('NOT_FOUND', 'session not found');
       }
     },
