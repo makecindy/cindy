@@ -341,10 +341,15 @@ export function ProjectsSection({
     return [...new Set(remoteDevices.map((device) => device.deviceId).filter((id) => !isSharedTaskPeer(id)))].sort();
   }, [remoteDeviceIndex, remoteDevices]);
   const reachableRemoteDeviceIds = useMemo(() => {
+    const disconnectedRemoteIds = new Set(
+      remoteDevices
+        .filter((device) => !isSharedTaskPeer(device.deviceId) && !device.connected)
+        .map((device) => device.deviceId),
+    );
     if (remoteDeviceIndex !== null) {
       return new Set(
         [...remoteDeviceIndex.entries()]
-          .filter(([id, info]) => !isSharedTaskPeer(id) && info.online)
+          .filter(([id, info]) => !isSharedTaskPeer(id) && info.online && !disconnectedRemoteIds.has(id))
           .map(([id]) => id),
       );
     }

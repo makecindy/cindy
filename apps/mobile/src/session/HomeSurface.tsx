@@ -150,6 +150,7 @@ import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 import { promptTestFlightUpdate } from '@/update/useTestFlightUpdatePrompt';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
 import {
+  isHomeHostRouteReachable,
   resolveHomeAvatarConnection,
   resolveHomeAvatarNoticeState,
   type AvatarConnection,
@@ -3160,12 +3161,34 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return [...ids].sort();
   }, [home.deviceFilters, home.projects, projectOrderDeviceIds]);
   const reachableProjectOrderDeviceIds = useMemo(
-    () => new Set(projectOrderDeviceIds.filter((id) => !isSharedTaskPeer(id))),
-    [projectOrderDeviceIds],
+    () => projectOrderDeviceIds.filter((id) =>
+      !isSharedTaskPeer(id)
+      && isHomeHostRouteReachable(
+        network === 'unavailable',
+        status,
+        id,
+        getPresenceAvailability,
+        revokedDevices,
+        getConnectionState,
+      )),
+    [
+      projectOrderDeviceIds,
+      network,
+      status,
+      getPresenceAvailability,
+      revokedDevices,
+      getConnectionState,
+      availabilityPresenceVersion,
+      connectionEpoch,
+    ],
+  );
+  const reachableProjectOrderDeviceIdSet = useMemo(
+    () => new Set(reachableProjectOrderDeviceIds),
+    [reachableProjectOrderDeviceIds],
   );
   const projectOrderScope = useMemo(
-    () => resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds, projectOrderDeviceIds),
-    [selectedDeviceId, browsableProjectOrderDeviceIds, projectOrderDeviceIds],
+    () => resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds, reachableProjectOrderDeviceIds),
+    [selectedDeviceId, browsableProjectOrderDeviceIds, reachableProjectOrderDeviceIds],
   );
   const singleHostDeviceId = projectOrderScope.kind === 'host' ? projectOrderScope.deviceId : null;
   const selectedHostOrder = singleHostDeviceId ? hostProjectOrders.get(singleHostDeviceId) : undefined;
@@ -3200,12 +3223,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           viewer,
           snapshot ? controllerKeysFromHost(deviceId, snapshot) : [],
           projectOrderScope.kind,
-          reachableProjectOrderDeviceIds.has(deviceId),
+          reachableProjectOrderDeviceIdSet.has(deviceId),
         ),
       );
     }
     return map;
-  }, [browsableProjectOrderDeviceIds, hostProjectOrders, manualProjectOrder, projectOrder, projectOrderScope.kind, reachableProjectOrderDeviceIds]);
+  }, [browsableProjectOrderDeviceIds, hostProjectOrders, manualProjectOrder, projectOrder, projectOrderScope.kind, reachableProjectOrderDeviceIdSet]);
   const displayedHome = taskListMode === 'inbox' && inboxHome ? inboxHome : home;
   const displayedStatus = taskListMode === 'inbox' ? 'all' : statusFilter;
   const sharedGroup = useMemo(() => splitSharedHomeGroup(displayedHome, ownedSharedTasks, {
@@ -4042,13 +4065,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setProjectDrag(null);
     if (!session || !moved) return;
     const targetDeviceId = session.deviceId;
-    const baseScope = resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds, projectOrderDeviceIds);
+    const baseScope = resolveMobileProjectOrderScope(selectedDeviceId, browsableProjectOrderDeviceIds, reachableProjectOrderDeviceIds);
     const targetSnapshot = targetDeviceId ? hostProjectOrders.get(targetDeviceId) : undefined;
     const projectDragWriteScope = resolveDeviceSectionWriteScope(
       baseScope,
       targetDeviceId ?? undefined,
       targetSnapshot,
-      targetDeviceId ? reachableProjectOrderDeviceIds.has(targetDeviceId) : false,
+      targetDeviceId ? reachableProjectOrderDeviceIdSet.has(targetDeviceId) : false,
     );
     const ledger = projectOrderWriteLedger(
       projectDragWriteScope,
@@ -4131,7 +4154,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     );
     if (!next) return;
     persistViewer(next);
-  }, [accountGeneration, browsableProjectOrderDeviceIds, home.projects, hostProjectOrders, invoke, manualProjectOrder, projectOrderDeviceIds, reachableProjectOrderDeviceIds, selectedDeviceId, visibleProjectKeys, resetDisplayOrder]);
+  }, [accountGeneration, browsableProjectOrderDeviceIds, home.projects, hostProjectOrders, invoke, manualProjectOrder, reachableProjectOrderDeviceIds, reachableProjectOrderDeviceIdSet, selectedDeviceId, visibleProjectKeys, resetDisplayOrder]);
 
   const visiblePins = useMemo(
     () => orderedPinnedItems(filteredHome.pinned, pinnedSort, pinnedOrder),
