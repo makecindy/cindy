@@ -378,6 +378,39 @@ describe('write-safe legacy portrait signature', () => {
     await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
   });
 
+  async function unmatchedSignedPortrait() {
+    const pristine = await storedPortrait();
+    const signature = await signatureOf(pristine);
+    const other = await displaySample(await smallImage(64));
+    return { pristine, table: signedTable(signature, other) };
+  }
+
+  it('still verifies a static portrait after its display match settled to null', async () => {
+    const { pristine, table } = await unmatchedSignedPortrait();
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => table);
+    const url = await register(pristine, 70);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 1 });
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
+  it('verifies a static portrait requested the moment the display match settles', async () => {
+    const { pristine, table } = await unmatchedSignedPortrait();
+    const url = await register(pristine, 71);
+    let legacy: ReturnType<typeof identifyLegacyPortraitSignature> | undefined;
+    const poll = (left: number): void => {
+      if (companionPortraitIdentityCacheStatsForTests().settled === 1) legacy = identifyLegacyPortraitSignature(url);
+      else if (left > 0) queueMicrotask(() => poll(left - 1));
+    };
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => {
+      if (!legacy) queueMicrotask(() => poll(500));
+      return table;
+    });
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(legacy).toBeDefined();
+    await expect(legacy).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
   it('recognises exactly the stored export bytes the old picker produced', async () => {
     const pristine = await storedPortrait();
     const url = await register(pristine, 20);

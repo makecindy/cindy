@@ -13831,7 +13831,7 @@
       "summary": "Self-introduction",
       "summaryPlaceholder": "For example: a novelist who loves serial fiction, has a dry sense of humor, and is fascinated by what makes characters tick.",
       "keepAnimation": "Keep animation",
-      "avatarOriginal": "Saves the original image with its metadata, without cropping.",
+      "avatarOriginal": "Saves the full animation without cropping and removes EXIF and XMP metadata.",
       "avatarStaticCrop": "Cropping keeps just one frame. Your avatar won’t animate.",
       "avatarAnimationTooLarge": "This animation exceeds 5 MB. You can only crop it to a still image.",
       "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, or WebP image up to 5 MB.",

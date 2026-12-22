@@ -156,6 +156,22 @@ describe('avatarCropImage', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it.each(['constructor', 'tracks'])('falls back to a still crop when the WebP animation probe fails (%s)', async (stage) => {
+    stubDecoder({ width: 256, height: 256 });
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.reject(new DOMException('decode failed', 'EncodingError')), selectedTrack: null };
+      close = vi.fn();
+      constructor() {
+        if (stage !== 'constructor') return;
+        this.tracks.ready.catch(() => {});
+        throw new TypeError('unsupported');
+      }
+    });
+    const source = await loadAvatarSource('data:image/webp;base64,' + btoa('RIFF....WEBPVP8X'), { detectAnimation: true });
+    expect(source.size).toEqual({ width: 256, height: 256 });
+    expect(source.animatedWebp).toBeUndefined();
+  });
+
   it('普通尺寸按原尺寸解码并转正;无法解码或零尺寸时不创建位图', async () => {
     const small = stubDecoder({ width: 1200, height: 2000 });
     const source = await loadAvatarSource(DATA_URL);

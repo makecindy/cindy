@@ -8,6 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { prepareAnimatedUpload } from '@/lib/webpAnimation';
 import { AvatarCropEditor } from '@/components/settings/AvatarCropEditor';
 import { initialAvatarCrop, type AvatarCrop } from '@/components/settings/avatarCropGeometry';
 import {
@@ -67,6 +68,13 @@ export function BotPortraitPicker({
   const [exportBusy, setExportBusy] = useState(false);
   const choosing = useRef(false);
   const generation = useRef(0);
+  const upload = useRef<AbortController | null>(null);
+  const supersede = () => {
+    upload.current?.abort();
+    upload.current = null;
+    choosing.current = false;
+    return ++generation.current;
+  };
   const currentToken = useRef(token);
   const preparing = useRef(false);
   const preparingChange = useRef(onPreparingChange);
@@ -84,8 +92,7 @@ export function BotPortraitPicker({
   }, [popoverOpen]);
   useEffect(() => {
     currentToken.current = token;
-    choosing.current = false;
-    generation.current++;
+    supersede();
     cropRef.current?.source.bitmap.close();
     cropRef.current = null;
     setCropSession(null);
@@ -94,7 +101,7 @@ export function BotPortraitPicker({
   }, [token]);
   useEffect(
     () => () => {
-      generation.current++;
+      supersede();
       cropRef.current?.source.bitmap.close();
       cropRef.current = null;
       setPreparing(false);
@@ -138,7 +145,9 @@ export function BotPortraitPicker({
   };
   const chooseUpload = async () => {
     if (disabled || choosing.current) return;
-    const request = ++generation.current;
+    const request = supersede();
+    const controller = new AbortController();
+    upload.current = controller;
     choosing.current = true;
     setPreparing(true);
     setError(false);
@@ -146,8 +155,12 @@ export function BotPortraitPicker({
     try {
       const result = await window.electronAPI.localDb.bots.chooseAvatarSource();
       if (request !== generation.current || result.canceled || !result.previewDataUrl) return;
-      const source = allowAnimatedUpload
-        ? await loadAvatarSource(result.previewDataUrl, { detectAnimation: true })
+      const prepared = allowAnimatedUpload
+        ? await prepareAnimatedUpload(result.previewDataUrl, controller.signal).catch(() => null)
+        : null;
+      if (request !== generation.current) return;
+      const source = prepared
+        ? await loadAvatarSource(prepared.dataUrl, prepared.animated ? { knownAnimated: true } : { detectAnimation: true })
         : await loadAvatarSource(result.previewDataUrl);
       if (request !== generation.current) {
         source.bitmap.close();
@@ -170,7 +183,7 @@ export function BotPortraitPicker({
   };
   const select = async (index: number) => {
     if (disabled) return;
-    const current = ++generation.current;
+    const current = supersede();
     setPreparing(true);
     try {
       const portrait = await galleryPortrait(index);
@@ -252,7 +265,7 @@ export function BotPortraitPicker({
                   aria-checked={isLiveBlackCatAvatar(value)}
                   data-testid="live-avatar-blackcat"
                   onClick={() => {
-                    generation.current++;
+                    supersede();
                     setError(false);
                     onChange(LIVE_BLACK_CAT_AVATAR);
                     setOpen(false);

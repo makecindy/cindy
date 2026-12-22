@@ -13950,7 +13950,7 @@
       "summary": "Présentation",
       "summaryPlaceholder": "Par exemple : un romancier passionné de feuilletons, doté d'un humour pince-sans-rire et fasciné par ce qui anime les personnages.",
       "keepAnimation": "Conserver l’animation",
-      "avatarOriginal": "L’image originale sera enregistrée avec ses métadonnées, sans recadrage.",
+      "avatarOriginal": "L’animation complète sera enregistrée sans recadrage. Les métadonnées EXIF et XMP seront supprimées.",
       "avatarStaticCrop": "Le recadrage ne garde qu’une image. L’avatar ne sera plus animé.",
       "avatarAnimationTooLarge": "L’animation dépasse 5 Mo. Vous ne pouvez recadrer qu’une image fixe.",
       "avatarSelectionFailed": "Impossible de lire l'image. Choisissez une image PNG, JPEG ou WebP de 5 Mo maximum.",

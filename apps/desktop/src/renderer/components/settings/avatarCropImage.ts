@@ -55,10 +55,12 @@ function probeAvatarImageSize(blob: Blob): Promise<AvatarImageSize> {
 
 export async function loadAvatarSource(
   dataUrl: string,
-  options?: { detectAnimation?: boolean },
+  options?: { detectAnimation?: boolean; knownAnimated?: boolean },
 ): Promise<AvatarSource> {
   const { blob, bytes } = decodeAvatarDataUrl(dataUrl);
-  const animatedWebp = options?.detectAnimation && await hasWebpAnimation(bytes)
+  const animated = options?.knownAnimated
+    || (options?.detectAnimation && await hasWebpAnimation(bytes).catch(() => undefined));
+  const animatedWebp = animated
     ? { dataUrl: dataUrl.replace(/^data:[^;,]+/, 'data:image/webp'), byteLength: bytes.byteLength }
     : undefined;
   const bitmap = await decodeResizedImage(blob, AVATAR_SOURCE_MAX_EDGE);
