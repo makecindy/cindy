@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { catalogModelIdentity } from '../catalogModelIdentity.js';
-import { isGeminiModel, matchAllowedModelId, recognizedModelFamily } from '../modelIdentityRules.js';
+import { isGeminiModel, matchAllowedModelId, recognizedModelFamily, stripFlattenedVendor } from '../modelIdentityRules.js';
 
 describe('matchAllowedModelId', () => {
   it('matches hyphenated Claude usage ids against dotted policy ids and the reverse', () => {
@@ -29,6 +29,8 @@ describe('isGeminiModel', () => {
     expect(isGeminiModel({ id: '', displayName: 'Gemini 3 Pro' })).toBe(true);
     expect(isGeminiModel({ id: 'unknown', displayName: 'Gemini 3 Pro' })).toBe(true);
     expect(isGeminiModel({ id: '', displayName: 'Gemma 3' })).toBe(false);
+    expect(isGeminiModel({ id: 'custom/gemini-2.5-pro' })).toBe(false);
+    expect(isGeminiModel({ id: 'custom/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' })).toBe(false);
   });
 
   it('rejects other Google-family models', () => {
