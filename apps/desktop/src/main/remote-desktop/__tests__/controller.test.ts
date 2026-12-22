@@ -3947,4 +3947,150 @@ describe('multi-display concurrent leases', () => {
     expect(h.controller.hasLease(lease1.lease)).toBe(true);
     expect(h.controller.hasLease(lease2.lease)).toBe(true);
   });
+
+  it('blocks display switch and moveWindowHere only while privacyScreen is in flight, not after it settles', async () => {
+    const h = multiHarness(twoDisplays);
+    const windowDisplay = {
+      switchInput: vi.fn(async () => true),
+      moveHere: vi.fn(async () => true),
+      notify: vi.fn(),
+    };
+    h.deps.windowDisplay = windowDisplay;
+    h.deps.stopPrivacyScreen = vi.fn();
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let calls = 0;
+    h.deps.privacyScreen = vi.fn(() => new Promise<void>((resolve) => {
+      calls += 1;
+      if (calls === 1) releaseFirst = resolve;
+      else releaseSecond = resolve;
+    }));
+
+    const lease1 = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+    })) as RemoteDesktopLease;
+
+    const enabling = h.controller.request('viewer', {
+      op: 'privacyScreen',
+      lease: lease1.lease,
+      enabled: true,
+    });
+    await expect(
+      h.controller.request('viewer', { op: 'switchDisplay', lease: lease1.lease, displayId: '2' }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_BUSY');
+    await expect(
+      h.controller.request('viewer', { op: 'moveWindowHere', lease: lease1.lease }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_BUSY');
+
+    const disabling = h.controller.request('viewer', {
+      op: 'privacyScreen',
+      lease: lease1.lease,
+      enabled: false,
+    });
+    releaseFirst();
+    await expect(enabling).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await expect(
+      h.controller.request('viewer', { op: 'switchDisplay', lease: lease1.lease, displayId: '2' }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_BUSY');
+
+    releaseSecond();
+    await expect(disabling).resolves.toEqual({ enabled: false });
+    await expect(
+      h.controller.request('viewer', { op: 'moveWindowHere', lease: lease1.lease }),
+    ).resolves.toEqual({ moved: true });
+    await expect(
+      h.controller.request('viewer', { op: 'switchDisplay', lease: lease1.lease, displayId: '2' }),
+    ).resolves.toMatchObject({ lease: lease1.lease, display: twoDisplays[1] });
+    await expect(
+      h.controller.request('viewer', { op: 'privacyScreen', lease: lease1.lease, enabled: false }),
+    ).resolves.toEqual({ enabled: false });
+    expect(h.deps.privacyScreen).toHaveBeenCalledTimes(2);
+    expect(h.deps.stopPrivacyScreen).not.toHaveBeenCalled();
+  });
+
+  it('preserves shared idle activity when an active sibling lease closes and resets after all leases end', async () => {
+    const h = multiHarness(twoDisplays);
+    const lockScreen = vi.fn(async () => {});
+    h.deps.lockScreen = lockScreen;
+
+    const leaseA = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+      idleTimeoutMinutes: 1,
+    })) as RemoteDesktopLease;
+    const leaseB = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+      control: true,
+      idleTimeoutMinutes: 1,
+    })) as RemoteDesktopLease;
+
+    for (let step = 0; step < 7; step += 1) {
+      h.advance(10_000);
+      await h.controller.request('viewer', { op: 'heartbeat', lease: leaseA.lease });
+      await h.controller.request('viewer', { op: 'heartbeat', lease: leaseB.lease });
+      if (step === 4) {
+        h.controller.input(leaseB.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }]);
+      }
+    }
+
+    await h.controller.request('viewer', { op: 'stop', lease: leaseB.lease });
+    h.controller.tick();
+    expect(h.controller.hasLease(leaseA.lease)).toBe(true);
+    expect(lockScreen).not.toHaveBeenCalled();
+
+    const leaseC = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+      control: true,
+      idleTimeoutMinutes: 1,
+    })) as RemoteDesktopLease;
+    h.advance(10_000);
+    await h.controller.request('viewer', { op: 'heartbeat', lease: leaseA.lease });
+    await h.controller.request('viewer', { op: 'heartbeat', lease: leaseC.lease });
+    h.controller.input(leaseC.lease, 1, [{ kind: 'move', x: 0.6, y: 0.6 }]);
+
+    h.advance(10_000);
+    await h.controller.request('viewer', { op: 'heartbeat', lease: leaseA.lease });
+    h.advance(5_000);
+    h.controller.tick();
+    expect(h.controller.hasLease(leaseC.lease)).toBe(false);
+    expect(h.controller.hasLease(leaseA.lease)).toBe(true);
+    expect(lockScreen).not.toHaveBeenCalled();
+    await h.controller.request('viewer', { op: 'heartbeat', lease: leaseA.lease });
+
+    for (let step = 0; step < 4; step += 1) {
+      h.advance(10_000);
+      await h.controller.request('viewer', { op: 'heartbeat', lease: leaseA.lease });
+    }
+    expect(h.controller.hasLease(leaseA.lease)).toBe(true);
+    expect(lockScreen).not.toHaveBeenCalled();
+
+    h.advance(6_000);
+    await expect(
+      h.controller.request('viewer', { op: 'heartbeat', lease: leaseA.lease }),
+    ).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h.controller.stop();
+    expect(h.controller.hasLease(leaseA.lease)).toBe(false);
+    expect(lockScreen).toHaveBeenCalledOnce();
+
+    h.advance(120_000);
+    const fresh = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+      idleTimeoutMinutes: 1,
+    })) as RemoteDesktopLease;
+    h.controller.tick();
+    expect(h.controller.hasLease(fresh.lease)).toBe(true);
+    expect(lockScreen).toHaveBeenCalledOnce();
+  });
 });
