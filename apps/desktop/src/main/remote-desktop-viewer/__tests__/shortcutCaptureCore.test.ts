@@ -12,21 +12,26 @@ import {
 function createFakeChild() {
   const emitter = new EventEmitter();
   const stdout = new EventEmitter();
+  const stdinEmitter = new EventEmitter();
   const writes: string[] = [];
-  const stdin = {
+  const stdin = Object.assign(stdinEmitter, {
     destroyed: false,
+    writableEnded: false,
     write: vi.fn((chunk: string) => {
       writes.push(chunk);
       return true;
     }),
     end: vi.fn(() => {
       stdin.destroyed = true;
+      stdin.writableEnded = true;
       return stdin;
     }),
-  };
+  });
   const kill = vi.fn(() => true);
   const child: ShortcutHelperChild & {
     emitStdout(data: string): void;
+    emitStdinError(err?: Error): void;
+    emitStdoutError(err?: Error): void;
     emitExit(): void;
     emitError(): void;
     writes: string[];
@@ -37,6 +42,9 @@ function createFakeChild() {
     kill,
     on: (event, listener) => emitter.on(event, listener),
     emitStdout: (data) => stdout.emit('data', Buffer.from(data, 'utf8')),
+    emitStdinError: (err = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })) =>
+      stdinEmitter.emit('error', err),
+    emitStdoutError: (err = new Error('stdout failed')) => stdout.emit('error', err),
     emitExit: () => emitter.emit('exit', 0),
     emitError: () => emitter.emit('error', new Error('boom')),
     writes,
@@ -313,6 +321,45 @@ describe('ViewerShortcutCaptureController', () => {
     resolveBinary('/bin/macos-input');
     await Promise.resolve();
     expect(spawn).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('retires cleanly without throwing when stdin or stdout emits an asynchronous pipe error', async () => {
+    vi.useFakeTimers();
+    const events: RemoteViewerSystemKeyEvent[] = [];
+    const first = createFakeChild();
+    const second = createFakeChild();
+    const children = [first, second];
+    const controller = new ViewerShortcutCaptureController({
+      platform: 'darwin',
+      resolveBinary: async () => '/mock/macos-input',
+      spawn: () => children.shift()!,
+      onEvent: (event) => events.push(event),
+      pingIntervalMs: 500,
+    });
+
+    controller.sync(true);
+    await vi.advanceTimersByTimeAsync(0);
+    first.emitStdout('ready\n');
+    expect(controller.status).toBe('active');
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(first.writes).toEqual(['ping\n']);
+
+    expect(() => first.emitStdinError()).not.toThrow();
+    expect(first.kill).toHaveBeenCalledOnce();
+    expect(controller.status).toBe('idle');
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(first.writes).toEqual(['ping\n']);
+
+    controller.sync(true);
+    await vi.advanceTimersByTimeAsync(0);
+    second.emitStdout('ready\n');
+    expect(controller.status).toBe('active');
+    expect(() => second.emitStdoutError()).not.toThrow();
+    expect(second.kill).toHaveBeenCalledOnce();
+    expect(controller.status).toBe('idle');
     controller.dispose();
   });
 });

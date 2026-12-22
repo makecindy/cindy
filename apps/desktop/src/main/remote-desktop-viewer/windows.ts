@@ -1133,6 +1133,7 @@ export class RemoteDesktopViewerWindows {
       resolveBinary: resolveDesktopInputBinary,
       spawn: (binary, args) => {
         const child = spawn(binary, args, { stdio: 'pipe', windowsHide: true });
+        child.stderr?.on('error', () => {});
         child.stderr?.resume();
         return child;
       },

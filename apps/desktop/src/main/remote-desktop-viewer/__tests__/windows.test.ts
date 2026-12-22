@@ -88,13 +88,13 @@ vi.mock('node:child_process', async (importOriginal) => {
     ...actual,
     spawn: (binary: string, args: string[], options: Record<string, unknown>) => {
       const child: any = new EventEmitter();
-      child.stdin = { destroyed: false, write: vi.fn(), end: vi.fn() };
+      child.stdin = Object.assign(new EventEmitter(), { destroyed: false, write: vi.fn(), end: vi.fn() });
       child.stdout = new EventEmitter();
-      child.stderr = {
+      child.stderr = Object.assign(new EventEmitter(), {
         resume: vi.fn(() => {
           fixture.spawnStderrResumes += 1;
         }),
-      };
+      });
       child.kill = vi.fn(() => true);
       fixture.spawns.push({ binary, args, options, child });
       return child;

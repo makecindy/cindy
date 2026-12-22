@@ -82,8 +82,13 @@ export function formatWindowsHandleArg(handle: Buffer | null | undefined): strin
 }
 
 export interface ShortcutHelperChild {
-  stdin: Pick<Writable, 'write' | 'end'> & { destroyed?: boolean };
+  stdin: Pick<Writable, 'write' | 'end'> & {
+    destroyed?: boolean;
+    writableEnded?: boolean;
+    on?(event: 'error', listener: (...args: unknown[]) => void): unknown;
+  };
   stdout: Pick<Readable, 'on'>;
+  stderr?: Partial<Pick<Readable, 'on'>> | null;
   kill(): boolean | void;
   on(event: 'exit' | 'error', listener: (...args: unknown[]) => void): unknown;
 }
@@ -128,7 +133,7 @@ export class ViewerShortcutCaptureController {
     this.child = null;
     if (current) {
       try {
-        current.stdin.end();
+        if (!current.stdin.destroyed && !current.stdin.writableEnded) current.stdin.end();
       } catch {
       }
       try {
@@ -186,9 +191,18 @@ export class ViewerShortcutCaptureController {
       this.emitStatus('unavailable');
       return;
     }
+    const onStop = () => {
+      if (this.child !== child || generation !== this.generation) return;
+      this.stopChild(true);
+    };
+    child.on('exit', onStop);
+    child.on('error', onStop);
+    child.stdin.on?.('error', onStop);
+    child.stdout.on('error', onStop);
+    child.stderr?.on?.('error', onStop);
     if (this.disposed || generation !== this.generation) {
       try {
-        child.stdin.end();
+        if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
         child.kill();
       } catch {
       }
@@ -201,7 +215,7 @@ export class ViewerShortcutCaptureController {
     const timer = setInterval(() => {
       if (this.child !== child || generation !== this.generation) return;
       try {
-        if (!child.stdin.destroyed) child.stdin.write('ping\n');
+        if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.write('ping\n');
       } catch {
         this.stopChild(true);
       }
@@ -241,12 +255,6 @@ export class ViewerShortcutCaptureController {
         }
       }
     });
-    const onStop = () => {
-      if (this.child !== child || generation !== this.generation) return;
-      this.stopChild(true);
-    };
-    child.on('exit', onStop);
-    child.on('error', onStop);
   }
 
   resetStatus(): void {
