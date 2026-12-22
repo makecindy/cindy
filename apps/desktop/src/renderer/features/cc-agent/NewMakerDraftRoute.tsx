@@ -2,6 +2,7 @@ import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import {
+  alternateDraftModelFor,
   applyAlternateDraftModel,
   buildRecoveredRemoteAlternateLogFields,
   resolveDraftModelRouteProvenanceForSavedDraft,
@@ -8745,7 +8746,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const isCurrentSubmission = () => isCurrentPage() && isCurrentDataOwner();
         const readSourceDraftSnapshot = () => {
           flushDraft(NEW_MAKER_DRAFT_KEY);
-          return JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
+          const alternate = alternateDraftModelFor(
+            NEW_MAKER_DRAFT_KEY, dataOwnerAtGoal.generation, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
+          );
+          return JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft(), alternate]);
         };
         const submittedDraftSnapshot = readSourceDraftSnapshot();
         let navigatedToTeamGoal = false;

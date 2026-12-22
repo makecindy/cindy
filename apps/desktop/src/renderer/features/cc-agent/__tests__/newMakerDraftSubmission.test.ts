@@ -350,6 +350,7 @@ async function submit(options: {
   outboxWriteFailure?: boolean;
   goalRejected?: boolean;
   onRemoteGoal?: (sessionId: string) => void;
+  onGoalAccept?: () => void;
   sourceBranch?: string;
   defaultSourceBranch?: string;
   returnFromExistingWorktree?: boolean;
@@ -514,6 +515,7 @@ async function submit(options: {
   });
   const setGoal = vi.fn(async () => {
     leaveGoalPage('accept');
+    options.onGoalAccept?.();
     if (options.goalRejected) throw new Error('Goal rejected');
     admit(await ipcCreate.mock.results[0].value);
   });
@@ -726,6 +728,7 @@ async function submit(options: {
     ensureActiveRemoteSessionSubscription: async () => true,
     createRemoteSessionSubscription: () => ({ subscribe: async () => {}, release: vi.fn() }),
     setAlternateModel: vi.fn(),
+    alternateDraftModelFor,
     setAlternateDraftModel,
     localAlternate,
     draftModelChosenByUser: !!localAlternate,
@@ -797,7 +800,7 @@ async function submit(options: {
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
     wtBranchPreferenceErrorRef: { current: false },
-    getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
+    getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture', generation: 1 }), dataOwnerId: 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
     markSendInFlight: (value: boolean) => {
       if (value) {
@@ -1602,7 +1605,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
     expect(result.accepted).toBe(false);
     expect(result.environment.setDraftHelp).toHaveBeenCalledExactlyOnceWith({
-      owner: { dataOwnerId: 'fixture' },
+      owner: { dataOwnerId: 'fixture', generation: 1 },
       commands: [{ name: 'help', description: 'Help', source: 'desktop' }],
     });
     expect(result.ipcCreate).not.toHaveBeenCalled();
@@ -4355,6 +4358,26 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.setGoal).not.toHaveBeenCalled();
     expect(result.clearDraft).not.toHaveBeenCalled();
     expect(result.environment.navigate).not.toHaveBeenCalled();
+  });
+  it.each([{ model: 'other-model' }, { effort: 'high' }] as const)('preserves alternate edits %j during off-page Goal acceptance', async patch => {
+    const original: AlternateDraftModel = {
+      ownerGeneration: 1, pageKey: 'draft', vendor: 'pi', fast: false, favoriteUid: null,
+      prefs: { model: modelId, providerId, effort: 'medium' },
+    };
+    setAlternateDraftModel('fixture', original, true);
+    try {
+      const result = await submit({
+        entry: 'goal', localAlternate: true, leaveDuringGoal: 'accept',
+        onGoalAccept: () => setAlternateDraftModel('fixture', { ...original, prefs: { ...original.prefs, ...patch } }, true),
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.setGoal).toHaveBeenCalledOnce();
+      expect(result.environment.setAlternateModel).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+    } finally {
+      setAlternateDraftModel('fixture', null, true);
+    }
   });
   it.each(['composer', 'workspace'] as const)('preserves the changed %s while accepting a Goal off page', async editAfterLeaving => {
     const result = await submit({ entry: 'goal', leaveDuringGoal: 'accept', editAfterLeaving });
