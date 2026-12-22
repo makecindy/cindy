@@ -279,6 +279,55 @@ describe('newSessionPreferenceStore', () => {
     expect((await readNewSessionPreferences()).defaultPermissionMode).toBeUndefined();
   });
 
+  it('never offers a superseded default permission while the new one is being saved', async () => {
+    const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
+    const { peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences, saveNewTaskDefaultPermission } =
+      await import('@/session/newSessionPreferenceStore');
+    await saveNewSessionPreferences({ lastPermissionMode: 'ask' });
+    await saveNewTaskDefaultPermission('bypassPermissions');
+
+    let finishWrite = () => {};
+    const earlierSave = saveNewSessionPreferences({ agentKind: 'codex' });
+    const saving = saveNewTaskDefaultPermission('auto');
+    expect(peekNewSessionPreferences()).toBeNull();
+    await earlierSave;
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce((key, value) => new Promise<void>((resolve) => {
+      finishWrite = () => { store.set(key, value); resolve(); };
+    }));
+    expect(peekNewSessionPreferences()).toBeNull();
+    const reading = readNewSessionPreferences();
+    await vi.waitFor(() => expect(AsyncStorage.setItem).toHaveBeenLastCalledWith(expect.any(String), 'auto'));
+    finishWrite();
+    await saving;
+    expect(peekNewSessionPreferences()).toMatchObject({ agentKind: 'codex', defaultPermissionMode: 'auto' });
+    expect((await reading).defaultPermissionMode).toBe('auto');
+
+    vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error('disk full'));
+    await expect(saveNewTaskDefaultPermission('bypassPermissions')).rejects.toThrow('disk full');
+    expect(peekNewSessionPreferences()?.defaultPermissionMode).toBe('auto');
+  });
+
+  it('re-reads preferences when the default permission changes during a read', async () => {
+    const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
+    const { peekNewSessionPreferences, readNewSessionPreferences, saveNewTaskDefaultPermission } =
+      await import('@/session/newSessionPreferenceStore');
+    await saveNewTaskDefaultPermission('bypassPermissions');
+    const permissionKey = [...store.keys()].find((key) => key.includes('.default-permission.'))!;
+    let finishRead = () => {};
+    vi.mocked(AsyncStorage.getItem).mockImplementation((key) => {
+      const value = store.get(key) ?? null;
+      if (key !== permissionKey || value !== 'bypassPermissions') return Promise.resolve(value);
+      return new Promise((resolve) => { finishRead = () => resolve(value); });
+    });
+    const reading = readNewSessionPreferences();
+    await vi.waitFor(() => expect(AsyncStorage.getItem).toHaveBeenCalledWith(permissionKey));
+    await saveNewTaskDefaultPermission('auto');
+    finishRead();
+    expect((await reading).defaultPermissionMode).toBe('auto');
+    expect(peekNewSessionPreferences()?.defaultPermissionMode).toBe('auto');
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => store.get(key) ?? null);
+  });
+
   it('rejects a default permission save when signed out or when the account changes first', async () => {
     const { readNewSessionPreferences, saveNewTaskDefaultPermission } = await import('@/session/newSessionPreferenceStore');
     const saving = saveNewTaskDefaultPermission('bypassPermissions');

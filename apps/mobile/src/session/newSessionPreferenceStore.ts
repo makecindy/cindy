@@ -54,13 +54,15 @@ let cachedPreferences: {
   relayGeneration: number;
   preferences: NewSessionStoredPreferences;
 } | null = null;
+let pendingDefaultPermissionSaves = 0;
+let defaultPermissionRevision = 0;
 
 subscribeMobileAuthOwner(() => {
   cachedPreferences = null;
 });
 
 export function peekNewSessionPreferences(): NewSessionStoredPreferences | null {
-  if (!cachedPreferences) return null;
+  if (!cachedPreferences || pendingDefaultPermissionSaves > 0) return null;
   const owner = getMobileAuthOwner();
   if (
     cachedPreferences.accountKey !== owner.accountKey
@@ -75,8 +77,10 @@ export async function readNewSessionPreferences(): Promise<NewSessionStoredPrefe
   const owner = getMobileAuthOwner();
   await Promise.all([writeChain, waitForSelfHostedRelayRoute()]);
   const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const permissionRevision = defaultPermissionRevision;
   const preferences = await loadNewSessionPreferences(owner.accountKey);
   if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
+    if (permissionRevision !== defaultPermissionRevision) return readNewSessionPreferences();
     cachedPreferences = {
       accountKey: owner.accountKey,
       relayGeneration,
@@ -202,19 +206,25 @@ let writeChain: Promise<void> = Promise.resolve();
 
 export function saveNewTaskDefaultPermission(mode: NewTaskDefaultPermission | null): Promise<void> {
   const owner = getMobileAuthOwner();
+  pendingDefaultPermissionSaves += 1;
+  defaultPermissionRevision += 1;
   const next = writeChain.then(async () => {
-    if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) {
-      throw new Error('NEW_TASK_DEFAULT_PERMISSION_ACCOUNT_CHANGED');
+    try {
+      if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) {
+        throw new Error('NEW_TASK_DEFAULT_PERMISSION_ACCOUNT_CHANGED');
+      }
+      const key = defaultPermissionStorageKey(owner.accountKey);
+      if (mode) await AsyncStorage.setItem(key, mode);
+      else await AsyncStorage.removeItem(key);
+      if (cachedPreferences?.accountKey !== owner.accountKey) return;
+      const { defaultPermissionMode: _previous, ...preferences } = cachedPreferences.preferences;
+      cachedPreferences = {
+        ...cachedPreferences,
+        preferences: { ...preferences, ...(mode ? { defaultPermissionMode: mode } : {}) },
+      };
+    } finally {
+      pendingDefaultPermissionSaves -= 1;
     }
-    const key = defaultPermissionStorageKey(owner.accountKey);
-    if (mode) await AsyncStorage.setItem(key, mode);
-    else await AsyncStorage.removeItem(key);
-    if (cachedPreferences?.accountKey !== owner.accountKey) return;
-    const { defaultPermissionMode: _previous, ...preferences } = cachedPreferences.preferences;
-    cachedPreferences = {
-      ...cachedPreferences,
-      preferences: { ...preferences, ...(mode ? { defaultPermissionMode: mode } : {}) },
-    };
   });
   writeChain = next.catch(() => undefined);
   return next;
