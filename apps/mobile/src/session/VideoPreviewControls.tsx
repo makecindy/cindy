@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/AppText';
+import { AnchoredPullDownMenu } from '@/platform/chrome/AnchoredPullDownMenu';
 import { useScreenReaderEnabled } from '@/hooks/useScreenReaderEnabled';
 import { ThemeOverrideProvider } from '@/theme';
 import { darkColors, iconSize, iconStroke, radius, spacing, textStyles } from '@/theme/tokens';
@@ -23,10 +24,20 @@ function clock(seconds: number) {
 }
 
 const foreground = darkColors.mediaPlayForeground;
+const playbackRates = [1, 1.25, 1.5, 2] as const;
 
-export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: VideoPreviewOptions & {
+export function VideoPreviewControls({
+  player, fullscreen, onControlsVisible, playbackRate, requestedRate, onPlaybackRateChange, onPlaybackIntent,
+  onPlaybackProgress, onPlaybackSeek,
+}: VideoPreviewOptions & {
   player: VideoPlayer;
   fullscreen(): void;
+  playbackRate: number;
+  requestedRate: number | null;
+  onPlaybackRateChange(rate: number): void;
+  onPlaybackIntent(playing: boolean): void;
+  onPlaybackProgress(time: number): void;
+  onPlaybackSeek(): void;
 }) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -34,6 +45,7 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
   const { t } = useTranslation();
   const [shown, setShown] = useState(true);
   const [interaction, setInteraction] = useState(0);
+  const [rateMenuOpen, setRateMenuOpen] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
   const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
   const { muted } = useEvent(player, 'mutedChange', { muted: player.muted });
@@ -46,24 +58,28 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
   const touch = () => setInteraction(i => i + 1);
   const seek = (value: number) => {
     const target = Math.max(0, Math.min(duration, value));
+    onPlaybackSeek();
     setCurrentTime(target);
     player.currentTime = target;
   };
   useEffect(() => {
     if (!shown) return;
     setCurrentTime(player.currentTime);
-    const progress = player.addListener('timeUpdate', event => setCurrentTime(event.currentTime));
+    const progress = player.addListener('timeUpdate', event => {
+      onPlaybackProgress(event.currentTime);
+      setCurrentTime(event.currentTime);
+    });
     player.timeUpdateEventInterval = 0.25;
     return () => { progress.remove(); player.timeUpdateEventInterval = 0; };
-  }, [player, shown]);
+  }, [onPlaybackProgress, player, shown]);
   useEffect(() => {
     if (!isPlaying || screenReader) setShown(true);
   }, [isPlaying, screenReader]);
   useEffect(() => {
-    if (screenReader || !shown || !isPlaying || drag !== null) return;
+    if (screenReader || !shown || !isPlaying || drag !== null || rateMenuOpen) return;
     const timer = setTimeout(() => setShown(false), 3200);
     return () => clearTimeout(timer);
-  }, [shown, isPlaying, interaction, drag, screenReader]);
+  }, [shown, isPlaying, interaction, drag, rateMenuOpen, screenReader]);
   useEffect(() => { onControlsVisible(shown); }, [shown, onControlsVisible]);
   useEffect(() => () => onControlsVisible(true), [onControlsVisible]);
 
@@ -88,6 +104,28 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
     () => { player.muted = !muted; }, <Sound size={iconSize.action} color={foreground} />);
   const elapsed = clock(time);
   const total = duration ? clock(duration) : '––:––';
+  const rateLabel = t('message.attachmentPreview.audioSpeed');
+  const speed = <AnchoredPullDownMenu
+    accessibilityLabel={rateLabel}
+    actions={playbackRates.map(rate => ({ id: String(rate), title: `${rate}×`, state: rate === (requestedRate ?? playbackRate) ? 'on' : 'off' }))}
+    disabled={!duration}
+    open={rateMenuOpen}
+    onOpenChange={setRateMenuOpen}
+    onAction={id => {
+      const rate = playbackRates.find(value => String(value) === id);
+      if (rate === undefined) return;
+      touch();
+      onPlaybackRateChange(rate);
+    }}
+    testID="video.playbackRateMenu"
+  >
+    <Pressable accessibilityRole="button" accessibilityLabel={rateLabel}
+      accessibilityState={{ disabled: !duration, expanded: rateMenuOpen }}
+      accessibilityValue={{ text: `${playbackRate}×` }} disabled={!duration}
+      onPress={() => { touch(); setRateMenuOpen(true); }} style={styles.button} testID="video.playbackRate">
+      <Text style={[styles.clock, !duration && styles.dim]}>{playbackRate}×</Text>
+    </Pressable>
+  </AnchoredPullDownMenu>;
   const timeline = <View style={styles.timeline}>
     <Text style={styles.clock}>{elapsed}</Text>
     <View style={styles.slider}>
@@ -99,11 +137,12 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
       </ThemeOverrideProvider>
     </View>
     <Text style={styles.clock}>{total}</Text>
+    {!compact && speed}
   </View>;
   return <>
     <Pressable style={StyleSheet.absoluteFill} testID="video.toggleControls"
       accessibilityLabel={t('files.preview.videoControls')} accessibilityRole="button"
-      onPress={() => setShown(value => !value)} />
+      onPress={() => { setRateMenuOpen(false); setShown(value => !value); }} />
     {shown ? <View pointerEvents="box-none" style={[styles.dock, {
       left: insets.left + spacing.md, right: insets.right + spacing.md,
       bottom: insets.bottom + spacing.sm,
@@ -114,6 +153,7 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
           {!compact && sound}
           {skip(true)}
           {button(t(isPlaying ? 'files.preview.pauseVideo' : 'message.richAnswer.playVideo'), () => {
+            onPlaybackIntent(!isPlaying);
             if (isPlaying) player.pause();
             else if (duration && player.currentTime >= duration) player.replay();
             else player.play();
@@ -121,6 +161,7 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
           {skip(false)}
           {compact && timeline}
           {compact && sound}
+          {compact && speed}
           {button(t('files.preview.fullscreenVideo'), fullscreen, <Maximize size={iconSize.action} color={foreground} />)}
         </View>
       </View>
