@@ -18,6 +18,7 @@ import Svg, { Defs, Ellipse, LinearGradient, Rect, Stop } from 'react-native-svg
 import { Text } from '@/components/AppText';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { playHaptic } from '@/platform/haptics';
+import { acquireLocalBack } from '@/session/localBackOwners';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, typeScale } from '@/theme/tokens';
 import {
@@ -137,12 +138,14 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
         chooseMobileVoiceOverlayAction(state.sessionId, 'interrupted');
       }
     });
+    const release = acquireLocalBack();
     const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
       chooseMobileVoiceOverlayAction(state.sessionId, 'cancel');
       return true;
     });
     return () => {
       appSub.remove();
+      release();
       backSub.remove();
     };
   }, [state.sessionId]);

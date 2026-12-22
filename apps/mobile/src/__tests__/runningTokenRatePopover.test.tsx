@@ -18,6 +18,7 @@ import {
 } from "@cindy/maker-shared/usage-format";
 import { useRunningTokenRateHistory } from "../session/useRunningTokenRateHistory";
 import { RunningTokenRatePopover } from "@/session/RunningTokenRatePopover";
+import { localBackOwned } from "@/session/localBackOwners";
 import { remoteRetryLabelKey } from "@/session/autoResumePresentation";
 import {
   keyboardControlRegion,
@@ -393,11 +394,13 @@ it("floats without a backdrop and dismisses only on taps outside the card and tr
   await gesture("onPressIn");
   await gesture("onPress");
   let handled = false;
+  expect(localBackOwned()).toBe(true);
   await act(async () => {
     handled = harness.back!();
   });
   expect(handled).toBe(true);
   expect(card()).toBeNull();
+  expect(localBackOwned()).toBe(false);
   await gesture("onPressIn");
   await gesture("onLongPress");
   expect(harness.card.pointerEvents).toBe("none");

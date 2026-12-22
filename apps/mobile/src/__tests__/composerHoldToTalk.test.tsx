@@ -864,6 +864,19 @@ it('dismisses the minimized send immediately and delivers the refined draft when
   expect(run.state.current?.pendingSend).toBeNull();
 });
 
+it('owns the local back press only while a minimized recording exists', async () => {
+  vi.useFakeTimers();
+  const run = await mountMinimizableTap('android');
+  const { localBackOwned } = await import('@/session/localBackOwners');
+  expect(localBackOwned()).toBe(false);
+  act(run.minimize);
+  expect(run.state.current?.minimized).not.toBeNull();
+  expect(localBackOwned()).toBe(true);
+  await act(async () => run.state.current?.minimized?.expand());
+  expect(run.state.current?.minimized).toBeNull();
+  expect(localBackOwned()).toBe(false);
+});
+
 it('cancels a minimized recording when a voice call makes the composer unavailable', async () => {
   vi.useFakeTimers();
   const run = await mountMinimizableTap('ios');

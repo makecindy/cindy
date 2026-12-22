@@ -1,5 +1,6 @@
 import { TaskDrawerPresentation, useTaskDrawerPresentation } from './TaskDrawerPresentation';
 import { SharedTaskListContent, useSharedTaskList } from './SharedTaskList';
+import { acquireLocalBack } from './localBackOwners';
 import { useIsFocused } from 'expo-router/react-navigation';
 import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
@@ -382,11 +383,12 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
 
   useEffect(() => {
     if (!open || persistent) return;
+    const release = acquireLocalBack();
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       onClose();
       return true;
     });
-    return () => subscription.remove();
+    return () => { release(); subscription.remove(); };
   }, [onClose, open, persistent]);
 
   const closeFromGesture = useCallback(() => onClose(), [onClose]);

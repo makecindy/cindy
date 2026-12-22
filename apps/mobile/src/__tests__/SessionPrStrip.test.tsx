@@ -302,6 +302,7 @@ import {
   orderPrStripCards,
 } from '@/session/homeSessionPrStore';
 import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
+import { localBackOwned } from '@/session/localBackOwners';
 import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
@@ -608,8 +609,10 @@ describe('SessionPrStrip', () => {
 
     await expandStrip();
     expect(h.backHandler).not.toBeNull();
+    expect(localBackOwned()).toBe(true);
     await act(async () => { expect(h.backHandler!()).toBe(true); });
     expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(localBackOwned()).toBe(false);
 
     await expandStrip();
     const cardAction = h.cardA11yActions.get('session.prStrip.card.pr-2');

@@ -45,6 +45,7 @@ import {
 } from '@cindy/maker-shared';
 import { SessionPrDetailsSheet } from './SessionPrDetailsSheet';
 import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from './nativeModalPresentation';
+import { acquireLocalBack } from './localBackOwners';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Text } from '@/components/AppText';
@@ -576,11 +577,12 @@ export function SessionPrStripView({
 
   useEffect(() => {
     if (!expanded || detailsOpen || typeof BackHandler?.addEventListener !== 'function') return;
+    const release = acquireLocalBack();
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       collapse(false);
       return true;
     });
-    return () => subscription.remove();
+    return () => { release(); subscription.remove(); };
   }, [collapse, detailsOpen, expanded]);
 
   const capsulePanGesture = useMemo(

@@ -2,6 +2,7 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { playHaptic } from '@/platform/haptics';
 import { getActiveNativeModalCount, hasActiveNativeModal } from './nativeModalPresentation';
 import { useTaskDrawerPresentation } from './TaskDrawerPresentation';
+import { acquireLocalBack } from './localBackOwners';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { BackHandler, Platform } from 'react-native';
@@ -93,8 +94,9 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
   }, [closeSessionListDrawer, sessionListDrawerOverlayMounted, enabled]);
   useEffect(() => {
     if (Platform.OS !== 'android' || !sessionListDrawerOverlayMounted || sessionListDrawerOpen) return;
+    const release = acquireLocalBack();
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
-    return () => subscription.remove();
+    return () => { release(); subscription.remove(); };
   }, [sessionListDrawerOpen, sessionListDrawerOverlayMounted]);
   const queueDrawerNavigation = useCallback((action: () => void) => {
     if (presentation?.isExiting() || sessionListDrawerClosingRef.current || pendingDrawerNavigationRef.current) return;

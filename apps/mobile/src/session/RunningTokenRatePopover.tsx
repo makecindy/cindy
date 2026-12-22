@@ -22,6 +22,7 @@ import {
   typeScale,
 } from "@/theme/tokens";
 import { usePaneViewport } from "@/platform/AdaptiveWindowContext";
+import { acquireLocalBack } from "@/session/localBackOwners";
 import { RootOverlay, useOutsideTap } from "@/platform/OutsideTap";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { LayoutRect } from "@/platform/windowGeometry";
@@ -167,6 +168,7 @@ export function RunningTokenRatePopover({
   }, [mode]);
   useEffect(() => {
     if (mode !== "pinned") return;
+    const release = acquireLocalBack();
     const subscription = BackHandler.addEventListener(
       "hardwareBackPress",
       () => {
@@ -174,7 +176,7 @@ export function RunningTokenRatePopover({
         return true;
       },
     );
-    return () => subscription.remove();
+    return () => { release(); subscription.remove(); };
   }, [mode]);
   const longPressed = useRef(false);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
