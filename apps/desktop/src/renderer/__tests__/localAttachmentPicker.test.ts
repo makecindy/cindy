@@ -25,6 +25,13 @@ describe('canUseLocalAttachmentPicker', () => {
     ).toBe(true);
   });
 
+  it('allows an existing local ACP session once the plugin session is loaded', () => {
+    const session = { sessionId: 'session-acp', runtimeAgentKind: null };
+
+    expect(canUseLocalAttachmentPicker(session)).toBe(false);
+    expect(canUseLocalAttachmentPicker({ ...session, isPluginEngineSession: true })).toBe(true);
+  });
+
   it('keeps SSH excluded and allows device-link uploads', () => {
     expect(
       canUseLocalAttachmentPicker({
@@ -35,9 +42,22 @@ describe('canUseLocalAttachmentPicker', () => {
     ).toBe(false);
     expect(
       canUseLocalAttachmentPicker({
-        runtimeAgentKind: 'codex',
+        sessionId: 'session-device-link',
+        runtimeAgentKind: null,
         deviceLinkDeviceId: 'remote-device',
       }),
     ).toBe(true);
+  });
+
+  it('keeps SSH excluded even with a loaded plugin session and a device link', () => {
+    expect(
+      canUseLocalAttachmentPicker({
+        sessionId: 'session-ssh-acp',
+        runtimeAgentKind: null,
+        isPluginEngineSession: true,
+        remoteHostId: 'ssh-host',
+        deviceLinkDeviceId: 'remote-device',
+      }),
+    ).toBe(false);
   });
 });

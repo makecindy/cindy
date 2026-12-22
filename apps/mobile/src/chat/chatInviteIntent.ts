@@ -3,11 +3,8 @@ import { useSyncExternalStore } from 'react';
 
 export interface ChatInviteIntent {
   readonly id: number;
-  /** Canonical link, or undefined for manual entry. Never a route parameter. */
   readonly link?: string;
-  /** Resolved manual target; keep link absent so the sheet remains editable. */
   readonly manualLink?: string;
-  /** Original share reference remains an alias of the resolved manual target. */
   readonly manualSourceLink?: string;
   readonly hasOtherInvitation: boolean;
 }
@@ -17,10 +14,8 @@ let sequence = 0;
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
 
-/** Includes malformed invitations, so even a truncated token never reaches a 404 route. */
 export function isChatInviteLinkPath(path: string): boolean {
   const beforePayload = path.split(/[?#]/, 1)[0];
-  // A group's public address: `cindy://public-group/<address>` or a pasted `https://<share site>/g/<address>`.
   return /(?:^|\/)(?:chat-invite|public-group)(?:\/|$)/i.test(beforePayload) || /^https?:\/\/[^/\s]+\/g\//i.test(beforePayload.trim());
 }
 
@@ -39,7 +34,6 @@ function sameInvitation(left: string | undefined, right: string): boolean {
   return shareId !== null && shareId === parseChatInvitationShareId(right);
 }
 
-/** Automatic discovery accepts only complete links, never bare tokens or malformed clipboard text. */
 export function parseChatInviteLink(path: string): string | null {
   if (!/^(https?|cindy|cindycn|cindydev):\/\//i.test(path)) return null;
   if (!isChatInviteLinkPath(path)) return null;
@@ -48,10 +42,8 @@ export function parseChatInviteLink(path: string): string | null {
 
 export const getChatInviteSequence = () => sequence;
 
-/** One current invitation, in memory only. Login/account changes retain its target. */
 export function receiveChatInviteLink(path: string): boolean {
   if (!isChatInviteLinkPath(path)) return false;
-  // Retain only an empty canonical link for malformed input.
   const link = invitationLink(path) ?? 'cindy://chat-invite/';
   if (current) {
     if (!sameInvitation(current.link ?? current.manualLink, link) && !sameInvitation(current.manualSourceLink, link) && !current.hasOtherInvitation) {
@@ -65,7 +57,6 @@ export function receiveChatInviteLink(path: string): boolean {
   return true;
 }
 
-/** The Home entry and native links share the same host; never stack two sheets. */
 export function openManualChatInvite(): void {
   if (current) return;
   current = { id: ++sequence, hasOtherInvitation: false };
@@ -82,7 +73,6 @@ export function setManualChatInviteLink(id: number, link?: string): void {
   notify();
 }
 
-/** Stale sheet callbacks cannot close a newer invitation. */
 export function closeChatInvite(id: number): void {
   if (current?.id !== id) return;
   current = null;

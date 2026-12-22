@@ -19,11 +19,14 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
+import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
+import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import {
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
@@ -41,7 +44,6 @@ import { ImageLightbox } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
 import { ModelLightbox } from './ModelLightbox';
 
-/** Binary files use the same origin resolver as text, then existing read-only renderers. */
 export function FileLightbox({
   filePath,
   fileName,
@@ -57,14 +59,8 @@ export function FileLightbox({
   fileName?: string;
   triggerRef?: React.RefObject<HTMLElement | null>;
   onClose(): void;
-  /** 「文件已变更」提示(issue #12851),渲染在预览窗右上角。 */
   changedBadge?: ReactNode;
-  /** 递增即重新读一次内容。 */
   refreshToken?: number;
-  /**
-   * 刷新结果回报:真的换成了最新内容时回调 true;只拿到历史副本(远端不可达)或读取
-   * 失败时回调 false —— 调用方据此决定要不要收起「文件已变更」提示(issue #12851)。
-   */
   onRefreshed?: (fresh: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -74,20 +70,17 @@ export function FileLightbox({
   const remote = isRemoteFileOrigin(ctx.origin) ? ctx.origin : null;
   const [local, setLocal] = useState<string | null>(remote ? null : filePath);
   const [failed, setFailed] = useState(false);
-  // 面板里显示的不是最新版:远端不可达 / 取回失败,只剩上次取回的副本。
   const [copyStale, setCopyStale] = useState(false);
   const [retry, setRetry] = useState(0);
   const overlay = useRef<HTMLDivElement>(null);
   useLightboxLayerPresence(trackPresence);
   const name = fileName ?? filePath.split(/[\\/]/).pop() ?? filePath;
   const kind = attachmentPreviewKind(filePath);
+  const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
-  // 远程来源:预览读的是取回后的本地副本,刷新必须先重新取回,再读新的副本。
   const rereadLocal = useRef<(() => void) | null>(null);
-  // onRefreshed 用 ref 往下传:调用方给的是内联函数时不会把取回流程重跑一遍。
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
-  // 刷新前的内容:等它换新之后再回报这次刷新的结果(issue #12851)。
   const pendingRefresh = useRef<FileContent | null>(null);
   const contentRef = useRef<FileContent | null>(null);
   const reportRefresh = useCallback((fresh: boolean) => {
@@ -100,22 +93,18 @@ export function FileLightbox({
     }
     let cancelled = false;
     setFailed(false);
-    // 刷新时保留旧副本,避免面板闪一帧空白;首次进入才回到加载态。
     if (refreshToken === 0) setLocal(null);
     void fetchChatFileToCache(remote, ctx.workingDir, filePath)
       .then((result) => {
         if (cancelled) return;
         if (!result.ok) {
-          // 取回失败:手上还是旧副本,这次刷新不算成功 —— 提示留着,用户能再点一次。
           setFailed(true);
           setCopyStale(true);
           reportRefresh(false);
           return;
         }
-        // stale = 远端不可达,只有历史副本:不是最新内容,提示同样留着。
         setCopyStale(result.stale);
         setLocal(result.cachePath);
-        // 取回完成后再读一次:不重读的话,面板还是旧副本的内容。
         if (refreshToken > 0) {
           pendingRefresh.current = contentRef.current;
           rereadLocal.current?.();
@@ -152,12 +141,10 @@ export function FileLightbox({
         close();
       }
     };
-    // Media viewers own their own keyboard scope.
     if (local && ['image', 'video', 'audio', 'model'].includes(kind)) return;
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, [close, kind, local]);
-  // 媒体走各自查看器,不读内容;其余文件在这里读一次,同时决定预览窗大小。
   const fileLocation =
     local && !['image', 'video', 'audio', 'model'].includes(kind) ? splitLocalPath(local) : null;
   const { content, refresh } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
@@ -165,15 +152,11 @@ export function FileLightbox({
   useEffect(() => {
     rereadLocal.current = refresh;
   }, [refresh]);
-  // 「文件已变更」提示被点掉后重新读一次内容(issue #12851)。
-  // 本地来源直接重读磁盘;远程来源由上面的取回流程在取回完成后重读 —— 边下载边读
-  // 会读到写了一半的副本。
   useEffect(() => {
     if (refreshToken === 0 || remote) return;
     pendingRefresh.current = contentRef.current;
     refresh();
   }, [refreshToken, refresh, remote]);
-  // 内容换新之后再回报这次刷新:读到文件才算成功,远端还得看副本是不是最新。
   useEffect(() => {
     const before = pendingRefresh.current;
     if (!before || content === before) return;
@@ -181,11 +164,11 @@ export function FileLightbox({
     pendingRefresh.current = null;
     reportRefresh(content.kind !== 'error' && !copyStale);
   }, [content, copyStale, reportRefresh]);
-  // 打不开的文件(压缩包、可执行文件等)只有文件信息和打开方式,用小窗,不占大半个窗口。
   const unrenderable =
     content.kind === 'binary' &&
     !isImagePath(content.stat.relPath) &&
-    !isPdfPath(content.stat.relPath);
+    !isPdfPath(content.stat.relPath) &&
+    !isXlsxPath(content.stat.relPath);
   if (local && kind === 'image')
     return (
       <ImageLightbox
@@ -244,12 +227,14 @@ export function FileLightbox({
                 <FileTypeTile name={name} />
                 <div className="flex flex-col gap-1">
                   <p className="text-13 text-[var(--text-secondary)]">
-                    {t('ccAgent.workdirBrowse.unrenderable.notSupported')}
+                    {t(isCindyPackage ? 'cindyFiles.packageReadyHint' : 'ccAgent.workdirBrowse.unrenderable.notSupported')}
                   </p>
                   <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
                 </div>
               </div>
-              {local && !downloadOnly && <OpenInSystemActions absPath={local} primaryOnly />}
+              {local && !downloadOnly && (
+                <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
+              )}
             </div>
           ) : fileLocation ? (
             <FileBodyView
@@ -299,13 +284,19 @@ export function FileLightbox({
                 <DropdownMenuItem
                   disabled={!local || downloadOnly}
                   onClick={() => {
-                    if (local) void window.electronAPI.openPath(local);
+                    if (!local) return;
+                    if (isCindyPackage) {
+                      close();
+                      void openCindyPackageFile(local, undefined, { t });
+                      return;
+                    }
+                    void window.electronAPI.openPath(local);
                   }}
                 >
-                  {t('attachmentPreview.open')}
+                  {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'attachmentPreview.open')}
                 </DropdownMenuItem>
               )}
-              {unrenderable && local && !downloadOnly && canOpenSystemPreview() && (
+              {unrenderable && local && !downloadOnly && !isCindyPackage && canOpenSystemPreview() && (
                 <DropdownMenuItem onClick={() => void openSystemPreview(local, t('ccAgent.common.openFailed'))}>
                   {t('ccAgent.workdirBrowse.systemPreview')}
                 </DropdownMenuItem>

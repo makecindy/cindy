@@ -64,7 +64,6 @@ describe('portable teammate editors', () => {
     expect(f.deps.create).toHaveBeenCalledWith(expect.objectContaining({ capabilities: { modelChainOverride: [route] } }));
     expect(f.deps.update).not.toHaveBeenCalled();
     await expect(f.send(await f.resource('create'), { ...input, modelChain: '[]' })).rejects.toThrow();
-    // 2026-11-26 单模型决定：旧端的多条路由被接受并只留第一条；超过 5 条仍整体拒绝。
     await f.send(await f.resource('create'), { ...input, modelChain: JSON.stringify([route, { ...route, model: 'backup' }]) });
     expect(f.deps.create).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: { modelChainOverride: [route] } }));
     const six = Array.from({ length: 6 }, (_, index) => ({ ...route, model: `m${index}` }));
@@ -104,8 +103,6 @@ describe('portable teammate editors', () => {
     expect(f.deps.saveSkill).not.toHaveBeenCalled();
     await f.send(await f.resource('settings:bot-a/skills/learned'), { enabled: false });
     expect(f.deps.setSkillEnabled).toHaveBeenCalledExactlyOnceWith('bot-a', 'learned', false);
-    // Greptile #8330: turning a skill off only moves its folder, so even a body over the store's
-    // rewrite limit keeps a working switch.
     vi.mocked(f.deps.skill).mockResolvedValue({ slug: 'learned', name: 'Huge', description: '', body: 'x'.repeat(70 * 1024), updatedAt: '1' });
     expect((await f.resource('settings:bot-a/skills/learned')).actions![0].disabled).toBe(false);
   });
@@ -142,12 +139,9 @@ describe('portable teammate editors', () => {
     const f = fixture(); const list = await f.resource('settings:bot-a/connections/skill');
     const detail = await f.resource(f.entries(list)[1].resourceId); f.settings.source.currentVersion++;
     await expect(f.send(detail, { joined: true })).rejects.toThrow();
-    // `follow-up` is the removed V1 follow-up page that older phones may still open.
     for (const id of ['settings:bot-a/skills/../../secret', 'settings:bot-a/connections/credentials', 'settings:bot-a/unknown', 'settings:bot-a/follow-up']) await expect(f.resource(id)).rejects.toThrow();
     expect(f.deps.update).not.toHaveBeenCalled();
   });
-  // Skill layers (cindy-bots-runtime.md §6「伙伴技能分层」) on the phone's generic settings pages. Unit, in-memory deps.
-  // Gap: the page listed learned skills only. Minimal input: one learned skill turned off.
   it('lists the read-only core and every learned skill, marking the ones turned off', async () => {
     const f = fixture();
     await f.deps.setSkillEnabled('bot-a', 'learned', false);
@@ -158,8 +152,6 @@ describe('portable teammate editors', () => {
     const core = await f.resource('settings:bot-a/skills/_core');
     expect(core.actions ?? []).toEqual([]);
     expect(core.blocks!.map(block => block.fallbackMarkdown)).toEqual([expect.stringContaining('了解与设置 Cindy'), '## teammate-guide']);
-    // `_` never collides with a learned slug. The removed system Skills (`_routine`, `_follow`, `_todo`)
-    // that older phones may still open answer NOT_FOUND.
     for (const id of ['_memory', '_todo', '_follow', '_routine']) {
       await expect(f.resource(`settings:bot-a/skills/${id}`)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     }
@@ -201,7 +193,6 @@ describe('portable teammate memory pages', () => {
     for (let i = 0; i < 3000; i++) f.memories.set(`project_m${i}.md`, { filename: `project_m${i}.md`, type: 'project', title: `Project ${i}`, body: '记'.repeat(200), updatedAt: new Date(Date.UTC(2026, 8, 1) + i).toISOString() });
     const large = await f.resource('settings:bot-a/memory');
     const [bounded] = groups(large);
-    // Previews stop first; the mobile per-list ceiling (2000) bounds the rest.
     expect(bounded.data.count).toBe(3000);
     expect(bounded.data.entries).toHaveLength(2000);
     expect(bounded.data.entries[0].subtitle).toBeTruthy();
@@ -247,8 +238,6 @@ describe('portable teammate memory pages', () => {
     const f = fixture();
     const detail = await f.resource('settings:bot-a/memory/feedback_sources');
     expect(detail.actions![1]).toMatchObject({ tone: 'destructive', confirmation: { body: { translations: { 'zh-CN': 'Cindy之后不会再参考「注明来源」。' } } } });
-    // #8157/r4427953333: the real remote resource previously tested only zh-CN;
-    // a named teammate + titled entry must also carry localized consequences (unit tier).
     const body = detail.actions![1].confirmation!.body!;
     expect(typeof body).toBe('object');
     for (const locale of ['es', 'fr', 'de', 'pt-PT', 'pt-BR']) {
@@ -289,8 +278,6 @@ describe('portable teammate memory pages', () => {
   });
 });
 
-// Restored project links use existing opaque settings actions. Minimal input: two projects and a stale save.
-// Covers list/detail/save, device paths withheld and owner-bound rejection; unit, no network.
 it('links multiple projects through settings while keeping paths private and rejecting stale or foreign saves', async () => {
   const f = fixture();
   const projects = [
@@ -317,8 +304,6 @@ it('links multiple projects through settings while keeping paths private and rej
   expect(projects.map(p => p.linked)).toEqual([true, false, true]);
 });
 
-// PR #6813: equal carried paths on different devices previously had identical phone labels.
-// Unit: real resource/action projection, two device-specific links; existing path privacy retained.
 it('distinguishes equal project paths on different devices in the list and toggle detail', async () => {
   const f = fixture();
   const projects = ['desk-a', 'desk-b'].map((deviceId, index) => ({
@@ -339,8 +324,6 @@ it('distinguishes equal project paths on different devices in the list and toggl
   expect(projects.map(project => project.linked)).toEqual([false, true]);
 });
 
-// Owner 2026-11-10: the phone shows a teammate's automations like the desktop page. New phone write path:
-// only the teammate project's own automations are listed and switchable. Unit, real editor + opaque action.
 it('lists and switches only the automations of the teammate project', async () => {
   const f = fixture();
   Object.assign(f.settings, { projectMode: true });
@@ -366,7 +349,6 @@ it('lists and switches only the automations of the teammate project', async () =
   await f.send(await f.resource('settings:bot-a/automations/own'), { active: false });
   await f.send(await f.resource('settings:bot-a/automations/paused'), { active: true });
   expect(schedules.map(item => item.status)).toEqual(['paused', 'active', 'active']);
-  // The list switches in place too, and only the teammate's own automations.
   await f.send(await f.resource('settings:bot-a/automations'), { own: true });
   expect(schedules.map(item => item.status)).toEqual(['active', 'active', 'active']);
   await expect(f.send(await f.resource('settings:bot-a/automations'), { other: false })).rejects.toThrow();

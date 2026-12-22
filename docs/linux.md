@@ -6,8 +6,9 @@
 | --- | --- | --- |
 | Ubuntu 22.04 / 24.04 | Official system `.deb` via apt | In-app download, explicit restart, polkit authorization |
 | Arch Linux / Omarchy (Hyprland), x86_64 | One-command managed user installation below | In-app download, explicit restart, atomic user-owned version switch |
+| Fedora and distributions declaring `ID_LIKE=fedora` | Same one-command managed user installation | Same transaction as Arch |
 | Other glibc Linux desktops | Same user installer, with compatible runtime dependencies | Same transaction; not a claim that every distribution is tested |
-| pacman/AUR or another third-party package | That package manager | Use that package manager, not the in-app installer |
+| pacman/AUR, rpm or another third-party package | That package manager | Use that package manager, not the in-app installer |
 
 The user installer supports x64 and arm64 payload identities, but requires a
 matching published artifact. Both architectures support the Beta channel when a
@@ -17,7 +18,7 @@ Alpine/musl, root desktop sessions,
 and unpacking old releases by hand are not supported user-install routes.
 This does not add Linux equivalents of features that require macOS or Windows.
 
-The downloaded artifact remains the official `.deb`. On Arch it is a verified
+The downloaded artifact remains the official `.deb`. On Arch and Fedora it is a verified
 container for the application, **not a Debian package installed into the
 system**. No apt/dpkg, maintainer scripts, root privileges, ASAR patches, or
 system Electron are used. Old releases without `resources/linux-build-info`
@@ -31,7 +32,7 @@ Install the runtime libraries and integration tools if absent:
 ```sh
 sudo pacman -Syu --needed curl jq libarchive coreutils util-linux findutils procps-ng \
   gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa \
-  gnome-keyring libsecret desktop-file-utils xdg-utils
+  gnome-keyring libsecret desktop-file-utils xdg-utils shared-mime-info
 ```
 
 Cindy bundles its own Electron; installing Arch's `electron` package is not
@@ -57,7 +58,27 @@ and Cindy refuses plaintext. Desktop identity uses the first non-empty value fro
 `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, and `DESKTOP_SESSION`.
 An explicit `--password-store` always wins and survives an in-app update restart.
 
-## Install on Arch / Omarchy
+## Fedora prerequisites
+
+Fedora Workstation and its desktop spins usually include most runtime
+libraries. Install the integration tools and anything else absent:
+
+```sh
+sudo dnf install curl jq bsdtar util-linux findutils procps-ng \
+  desktop-file-utils xdg-utils shared-mime-info \
+  gtk3 nss alsa-lib libXScrnSaver libXtst libnotify libdrm mesa-libgbm libsecret
+```
+
+The bootstrap checks the same list and prints a `dnf install` command naming
+only what is missing, so it never asks dnf to replace the conflicting
+`coreutils-single` used by minimal images. On Fedora Atomic desktops (Silverblue, Kinoite, Bazzite and
+similar), layer the missing packages with `rpm-ostree install` and reboot
+instead. Fedora's default SELinux policy and unprivileged user namespaces
+allow Electron's sandbox from a home-directory installation; do not relabel
+the prefix or disable SELinux. GNOME and KDE keep Electron's own keyring
+selection, as described above.
+
+## Install on Arch / Omarchy / Fedora
 
 After the website operator publishes the bootstrap at the addresses below, quit
 Cindy fully and run the command shown on your download page as your desktop user,
@@ -79,9 +100,11 @@ curl -fsSL https://hotfix.cindy.com.cn/cindy/install-omarchy.sh | bash -s -- --r
 Both websites serve the **same** [bootstrap source](../apps/desktop/resources/linux/install-omarchy.sh).
 The download page supplies its build's region; the script does not infer it from
 IP address or locale. No region argument means `global`. Despite its name,
-`install-omarchy.sh` also supports ordinary Arch. Ubuntu, Debian and Mint exit
-before downloading or changing anything: keep using the website's `.deb` with
-apt. pacman/AUR-owned Cindy installations must use their package manager.
+`install-omarchy.sh` also supports ordinary Arch and Fedora, including
+distributions whose `/etc/os-release` declares `ID_LIKE=fedora`. Ubuntu, Debian
+and Mint exit before downloading or changing anything: keep using the website's
+`.deb` with apt. pacman/AUR- or rpm-owned Cindy installations must use their
+package manager.
 
 The bootstrap reads `manifest-linux-x64.json` or `manifest-linux-arm64.json` from
 the selected region's existing CDN on **every invocation**. It pins the version,
@@ -93,9 +116,9 @@ next run or by Cindy's normal in-app update. Beta/canary channels are not used.
 
 The menu entry and `cindy://` login links are registered automatically. Cindy is
 not launched automatically; open it from the menu or use the printed launcher.
-Missing dependencies produce a `pacman` command for you to run; the bootstrap
-does not install system packages or run sudo itself. A working, unlocked keyring
-and desktop session remain prerequisites.
+Missing dependencies produce a `pacman` (Arch) or `dnf` (Fedora) command for
+you to run; the bootstrap does not install system packages or run sudo itself.
+A working, unlocked keyring and desktop session remain prerequisites.
 
 Repeating the command upgrades the managed installation or repairs its launcher
 and desktop registration if that exact package is already active. It rejects
@@ -135,6 +158,11 @@ bash ./install-user.sh --install ./cindy-VERSION-amd64.deb TRUSTED_SHA256
 bash "$HOME/.local/opt/cindy/current/resources/linux/register-desktop.sh" "$HOME/.local/opt/cindy"
 "$HOME/.local/opt/cindy/launch"
 ```
+
+Registration also associates `.cindy` (plugin packages) and `.cshare` /
+`.xdtshare` (shared files) with this installation through a per-user
+shared-mime-info file, so double-clicking them opens Cindy. The system `.deb`
+installs the same associations under `/usr/share/mime/packages`.
 
 Replace the package name and digest. An optional fourth argument to
 `--install` chooses another absolute prefix inside your home. The installer
@@ -183,10 +211,12 @@ profile cindy-user "/home/<user>/.local/opt/cindy/releases/*/Cindy" flags=(uncon
 
 2. **Install required packaging tools.** `install-user.sh` requires `bsdtar`
    from `libarchive-tools` (optional on Ubuntu and not preinstalled), and
-   `register-desktop.sh` requires `desktop-file-utils` and `xdg-utils`:
+   `register-desktop.sh` requires `desktop-file-utils`, `xdg-utils` and
+   `shared-mime-info` (registration stops before changing anything if
+   `update-mime-database` is missing):
 
 ```sh
-sudo apt install libarchive-tools desktop-file-utils xdg-utils
+sudo apt install libarchive-tools desktop-file-utils xdg-utils shared-mime-info
 ```
 
 3. **Uninstall any existing system `.deb` before migrating.** Quit Cindy fully
@@ -268,11 +298,19 @@ fixed forward release, or restore a matching data backup with maintainer help.
 Do not automatically launch `previous` after a successfully activated app has
 already opened its database.
 
-To uninstall, quit Cindy and remove only the chosen managed prefix and its
-prefix-specific `com.xd.cindy.user.h*.desktop` entry (the registration command prints
-the exact filename). Remove any CLI symlink you added and re-register another
-installation if required. User data and the keyring live outside the prefix
-and are retained. Old release directories are not automatically pruned; review
+To uninstall, quit Cindy and run
+`bash PREFIX/current/resources/linux/install-user.sh --uninstall PREFIX`. It
+accepts only a managed prefix inside your home directory, takes the install
+lock, removes this installation's desktop entry, `.cindy` / `.cshare` MIME
+registration and default-application entries (other applications' entries in
+`mimeapps.list` are kept), moves the prefix aside while still holding the lock,
+then deletes it. Any prefix that `--install` accepted can be uninstalled, even
+one desktop integration would reject. Desktop cleanup is best-effort: if it
+cannot run (for example `XDG_*` directories outside your home), the uninstaller
+prints a warning, still deletes the prefix, and leaves the menu entry and file
+associations for you to remove manually. Remove any CLI symlink you
+added and re-register another installation if required. User data and the
+keyring live outside the prefix and are retained. Old release directories are not automatically pruned; review
 their disk usage and retain a suitable backup before cleaning them.
 
 ## Maintenance and validation
@@ -293,7 +331,8 @@ their disk usage and retain a suitable backup before cleaning them.
 - The bootstrap's standalone native smoke uses the real two helper scripts
   and small synthetic DEBs, with fake HTTP, distro identity and desktop MIME
   writes. It covers region routing, two upgrades, repeated installation, legacy
-  paths, rejected distro/package ownership, bad metadata/digest/build identity,
+  paths, Fedora's dnf hints and rpm ownership, rejected distro/package ownership,
+  bad metadata/digest/build identity,
   older releases, concurrent installation/retry and truncated piped input. Run as a non-root Linux user with
   the integration tools above, Node.js, `binutils` and ShellCheck installed:
 
@@ -308,7 +347,8 @@ their disk usage and retain a suitable backup before cleaning them.
 - Before broad rollout, test two **real release** upgrades on both a fresh and
   migrated Omarchy profile, cold-start login retention, locked-keyring recovery,
   deep links, notifications, file dialogs and Wayland screen sharing. Repeat
-  Debian system updates and native GNOME/KDE login checks. Synthetic packages
+  Debian system updates and native GNOME/KDE login checks, and repeat the
+  user-install upgrades on Fedora Workstation. Synthetic packages
   are not a substitute for these release acceptance checks.
 
 ## Website / OSS publication
@@ -332,7 +372,7 @@ their disk usage and retain a suitable backup before cleaning them.
    the manifest's CDN cache / require revalidation. A failed fetch or checksum
    mismatch stops the bootstrap without activating a new installation. Keep
    the preceding version's asset available for downloads already in flight.
-4. Keep Ubuntu / Debian's existing `.deb` button. For Arch / Omarchy, show the
+4. Keep Ubuntu / Debian's existing `.deb` button. For Arch / Omarchy and Fedora, show the
    matching one-line command above instead of two download buttons. Optionally
    expose a website `/install-omarchy` redirect to its region's CDN script; the
    Mainland China command must still pass `--region cn`.
@@ -341,6 +381,6 @@ their disk usage and retain a suitable backup before cleaning them.
    app continues using the existing in-app update service and manifest format.
 
 The URLs above are publication targets, not a claim that the script is already
-online. Validate both commands on Arch / Omarchy after upload, including an
+online. Validate both commands on Arch / Omarchy and Fedora after upload, including an
 existing installation. Publishing or changing website/OSS content is separate
 from checking this source into the client repository.

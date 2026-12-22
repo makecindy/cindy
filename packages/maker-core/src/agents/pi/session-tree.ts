@@ -176,7 +176,6 @@ export function normalizePiSessionTree(data: unknown): SessionTreeSnapshot {
   return { roots, leafId, activePathIds: activePathIds(leafId, id => parents.get(id)) };
 }
 
-/** Retry empty failures, allowing model/effort changes and omission-only context edits that do not produce output. */
 export function piRetryBranch(data: unknown, entryId: string): {
   parentId: string | null; requestTooLarge: boolean;
 } | null {
@@ -185,8 +184,6 @@ export function piRetryBranch(data: unknown, entryId: string): {
   return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY, PI_REQUEST_BODY_LIMIT_400);
 }
 
-// Also embedded in the Pi bridge. Inspect references to native branch entries
-// in place so no message or tool result is serialized into the RPC response.
 export function piRetryActiveBranch(
   branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string, bodyLimit400: RegExp,
 ): { parentId: string | null; requestTooLarge: boolean } | null {
@@ -199,13 +196,7 @@ export function piRetryActiveBranch(
   let requestTooLarge = false;
   let hasFailedResponse = false;
   for (const item of tail) {
-    // Native navigateTree replaces messages only; it keeps the currently selected
-    // model and thinking level. Their history entries are not generated output.
     if (item?.type === 'model_change' || item?.type === 'thinking_level_change') continue;
-    // Pi appends context_edit(replacement=null) after an empty failed reply so the
-    // next automatic attempt omits it. That edit is not output: raw history stays,
-    // and navigating before it restores the original target. A content replacement
-    // is session state and must still block retry.
     if (item?.type === 'context_edit' && item.replacement === null) continue;
     const message = item?.message as UnknownRecord | undefined;
     if (item?.type !== 'message' || message?.role !== 'assistant' ||
@@ -272,7 +263,6 @@ function finiteNonNegative(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-/** Pi usage.input 是未命中缓存输入；cacheRead/cacheWrite 同样占据当前 context。 */
 export function piContextTokensFromTree(
   data: unknown,
   snapshot: SessionTreeSnapshot = normalizePiSessionTree(data),
@@ -297,9 +287,6 @@ export function activePiHistoryFromTree(
   data: unknown,
   snapshot: SessionTreeSnapshot = normalizePiSessionTree(data),
 ): SessionTreeHistoryMessage[] {
-  // A tool result's provenance can be below the selected branch tip. Associate
-  // it with the originating assistant entry so rewinding past the result keeps
-  // the tool's identity, even when a different turn reuses its call ID.
   const nativeCalls = new Map<string, Set<string>>();
   const entries = rawNodeMap(data, nativeCalls);
   const out: SessionTreeHistoryMessage[] = [];
@@ -320,9 +307,6 @@ export function activePiHistoryFromTree(
       push({
         clientId: `pi-tree-${entryId}-user`,
         role: 'user',
-        // Pi 的树只保存模型可消费的 content block，不保存 Cindy 托管附件 URL。
-        // 这里不要伪造空数组覆盖 DB 里原用户消息的 images/files；Desktop 的
-        // treeRehydrate 会按 entry uuid/稳定 clientId 合并回原附件元数据。
         content: { text: textFromContent(message.content) },
         agentMeta: { uuid: entryId },
       }, baseTs);

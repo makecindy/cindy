@@ -1,8 +1,6 @@
 import Bonjour, { type Service, type Browser } from 'bonjour-service';
 import { randomBytes } from 'node:crypto';
 import type { LanDiscovery } from './lan.js';
-/** DNS-SD interop with iOS Bonjour / Android NSD. Public, short-lived signed
- * beacons use the same verifier as the original UDP discovery protocol. */
 export class BonjourDiscovery {
   private bonjour: Bonjour | null = null;
   private service: Service | null = null;
@@ -13,7 +11,6 @@ export class BonjourDiscovery {
   private republishQueued = false;
   private readonly name = 'cindy-' + randomBytes(12).toString('hex');
   constructor(private readonly lan: LanDiscovery, private port: number) {}
-  /** 底层 UDP 套接字重建换端口后同步重新发布 DNS-SD 服务（须在 `lan.updatePort` 之后调用，使 TXT beacon 与 SRV 端口一致）。 */
   updatePort(port: number): void {
     if (this.closed || !Number.isInteger(port) || port < 1 || port > 65535 || this.port === port) return;
     this.port = port;

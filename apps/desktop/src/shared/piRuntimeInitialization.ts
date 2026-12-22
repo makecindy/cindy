@@ -5,7 +5,6 @@ import type {
   ProviderRuntimeModelConfig,
 } from '@cindy/model-providers';
 
-/** Remote presets may predate explicit Pi protocol metadata. Such a runtime is not saveable. */
 export function isConfiguredPresetRuntime(
   agent: AgentKind,
   runtime: ProviderPresetRuntime | undefined,
@@ -33,14 +32,11 @@ export function savedCustomProviderModelShape(
   };
 }
 
-/** Copy reasoning metadata into a runtime's supported vocabulary without mutating the source. */
 export function adaptCustomProviderModelEfforts(
   source: ProviderRuntimeModelConfig,
   agent: AgentKind,
 ): ProviderRuntimeModelConfig {
   const model = structuredClone(source);
-  // Adapt every representation before persistence; canonical metadata otherwise
-  // bypasses the legacy field validator. Keep Pi's shared endpoint record intact.
   if (agent !== 'pi') {
     const supported = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
     if (model.reasoningEfforts) {

@@ -37,6 +37,37 @@ const discoveredProjectSkill: UnifiedCommand = {
   runtimeStatus: 'discovered',
 };
 
+it('measures each panel scroll once and preserves positioning after the row moves', () => {
+  const command: UnifiedCommand = { kind: 'agent-builtin', name: 'compact', description: 'Summary' };
+  const { container } = render(
+    <SlashCommandPalette
+      query=""
+      commands={[command]}
+      focusedIndex={0}
+      onFocusedIndexChange={vi.fn()}
+      onSelect={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const row = screen.getByRole('button', { name: 'compact' });
+  const panel = row.parentElement!;
+  const tip = screen.getByText('Summary').parentElement!;
+  expect(container.contains(tip)).toBe(false);
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 70, 320, 360));
+  const measure = vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(18, 210, 302, 36));
+  fireEvent.scroll(panel, { target: { scrollTop: 20 } });
+  expect(tip.style.top).toBe('204px');
+  expect(measure).toHaveBeenCalledTimes(1);
+  measure.mockReturnValue(new DOMRect(18, 202, 302, 36));
+  fireEvent.scroll(tip, { target: { scrollTop: 16 } });
+  expect(tip.style.top).toBe('196px');
+  measure.mockClear();
+  measure.mockReturnValue(new DOMRect(18, 190, 302, 36));
+  fireEvent.scroll(panel, { target: { scrollTop: 40 } });
+  expect(tip.style.top).toBe('184px');
+  expect(measure).toHaveBeenCalledTimes(1);
+});
+
 describe('SlashCommandPalette project Skill rows', () => {
   it('opens details from the portaled information panel without inserting the Skill', () => {
     const command: UnifiedCommand = { ...discoveredProjectSkill, path: '/repo/.pi/skills/demo/SKILL.md' };
@@ -247,9 +278,6 @@ describe('SlashCommandPalette project Skill rows', () => {
   });
 });
 
-// #13507 unit regression: render the real registry projection in the real palette. Existing
-// fixtures covered plugin metadata but not the built-in /goal source label.
-// Minimal failure input: registry /goal beside engine, Skill and plugin-setup rows.
 describe('SlashCommandPalette command sources', () => {
   it('labels registry commands Cindy while preserving every other source label', () => {
     const registry = new DesktopCommandRegistry();
@@ -302,7 +330,6 @@ describe('SlashCommandPalette plugin rows', () => {
     const onSelect = vi.fn();
     render(<SlashCommandPalette query="" commands={[qualified]} focusedIndex={-1}
       onFocusedIndexChange={vi.fn()} onSelect={onSelect} onClose={vi.fn()} />);
-    // The accessible name carries the source tag so same-name rows stay distinguishable.
     const row = screen.getByRole('button', { name: 'xd-sites 团队共享' });
     expect(row.textContent).toContain('团队共享');
     expect(row.textContent).not.toContain('/xd');

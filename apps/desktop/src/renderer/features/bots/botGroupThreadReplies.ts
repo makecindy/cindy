@@ -1,4 +1,3 @@
-/** Process-local thread attempts survive panel remounts, alongside their composer drafts. */
 import { useCallback, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
@@ -14,6 +13,7 @@ export interface BotGroupThreadReplyAttempt {
   text: string;
   draft: string;
   clientId: string;
+  quoteMessageId?: string;
   attachmentSignature: string;
   files: readonly AttachedFile[];
   prepared?: readonly AttachedFile[];
@@ -34,14 +34,16 @@ const listeners = new Set<() => void>();
 let owner = getDataOwnerGeneration();
 
 function protectMedia(): void {
+  const files: AttachedFile[] = [];
   const urls: string[] = [];
   for (const { value } of attempts.values()) {
     for (const file of [...value.files, ...(value.prepared ?? [])]) {
+      files.push(file);
       if (file.url) urls.push(file.url);
       if (file.annotationSourceUrl) urls.push(file.annotationSourceUrl);
     }
   }
-  setBotGroupThreadAttachmentUrls(urls);
+  setBotGroupThreadAttachmentUrls(urls, files);
 }
 
 function ensureOwner(): void {
@@ -57,7 +59,6 @@ export function getBotGroupThreadReplyAttempt(scope: string): BotGroupThreadRepl
   return attempts.get(captureDraftDiscardToken(scope).ownerScopedKey)?.value;
 }
 
-/** Success/edit releases a retry; explicit draft discard also fences its late callbacks. */
 export function setBotGroupThreadReplyAttempt(scope: string, value: BotGroupThreadReplyAttempt | null): void {
   ensureOwner();
   const token = captureDraftDiscardToken(scope);

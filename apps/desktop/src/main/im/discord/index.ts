@@ -1,9 +1,3 @@
-/**
- * main/im/discord/index.ts
- * ---------------------------------------------------------------------------
- * Wire personal and companion Discord connections to the shared orchestrator.
- */
-
 import type { DiscordIM } from '@cindy/im';
 
 import { IM_DEFAULT_EFFORT_OVERRIDES, IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
@@ -20,9 +14,7 @@ export const DISCORD_ORCHESTRATOR_CONFIG: ImOrchestratorConfig = {
 
 export interface WireDiscordOrchestratorOptions {
   adapterPorts: DiscordAdapterPorts;
-  /** 注册表键(缺省 = 渠道名, 即设置页那份)。 */
   instanceKey?: string;
-  /** 固定 id(伙伴自有连接), 或每条消息现读(设置页那份个人机器人的「谁来回复」)。 */
   companionBotId?: string | (() => string | null);
 }
 

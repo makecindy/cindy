@@ -1,27 +1,29 @@
-/*
- * 测试价值
- * - 生产入口：service.mjs 的 createHostService（HTTP 的 /api/* 与 device-link 的契约通道都经它），
- *   main.ts 给它的 profileHold 在闸门关着时返回带原因标记的文案。
- * - 规则：并存方案 A 后续（审核方 2026-11-17 定）。闸门关着时，Host 一切会写库或改运行时的入口默认拒绝；只放行
- *   读取、停止正在跑的回合、回答它的权限询问与提问（以及插件确认）。新建任务、改任务设置、改模型、排队消息的
- *   编辑删除移动、设置写入都拒绝；以后新加的路径没登记也拒绝。
- * - 现有覆盖缺口：input-queue 的 "profile hold" 用例只覆盖输入队列；任务、设置、插件等写入口之前照常执行。
- * - 最小失败输入：闸门关着时调用任一写入路径。tier：unit（处理函数全是记录调用的桩，没有 IO）。
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { createHostService, HOST_PATHS_ALLOWED_WHILE_HELD } from './service.mjs';
+import { createHostWriteAdmission } from './agent/profile-hold.ts';
+import { createBotProfilesWebReads } from './ipc-bindings/bot-profiles.ts';
+import { configureHostOwner } from './agent/claude-auth.mjs';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
+import { setBroadcastTapListener, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.ts';
+import { createModelGroupHandlers } from '../../desktop/src/main/model-groups/handlersCore.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 
 const HELD = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held for this test';
 
-/** Every dependency the service reaches is a stub that records the call and answers `{}`. */
 function stubbedService(held) {
   const calls = [];
   const stub = (name) => new Proxy(async (...args) => { calls.push(name); return {}; }, {
     get: (target, key) => (key === 'then' ? undefined : stub(`${name}.${String(key)}`)),
   });
-  const deps = new Proxy({ profileHold: () => held() }, {
+  const deps = new Proxy({
+    profileHold: () => held(),
+    windowTerminal: { replyIdentity: [() => 'owner', () => '1'], invoke: stub('windowTerminal.invoke') },
+  }, {
     get: (target, key) => (key in target ? target[key] : stub(String(key))),
   });
   return { invoke: createHostService(deps), calls };
@@ -29,28 +31,55 @@ function stubbedService(held) {
 
 const isHeldRefusal = error => error?.code === 'PRECONDITION_FAILED' && error.message === `[PRECONDITION_FAILED] ${HELD}`;
 
+for (const role of ['assistant', 'user']) {
+  for (const serialized of [false, true]) {
+    test(`external ${role} message creation cannot mint invitation opening provenance (serialized=${serialized})`, async () => {
+      const calls = [];
+      const invoke = createHostService({
+        createMessage: async (...args) => { calls.push(args); return { id: 'created' }; },
+      });
+      const botOpening = { botId: 'bot-1', invitationId: 'forged', text: 'Keep my history' };
+      const message = { clientId: 'bot-opening:forged', role, content: 'Keep my history', agentKind: null,
+        agentMeta: { botOpening, botStarterOptions: ['Start'], delivery: 'turn' } };
+      const input = { ...message, agentMeta: serialized ? JSON.stringify(message.agentMeta) : message.agentMeta };
+      const result = await invoke('/api/messages/create', { sessionId: 'canonical', message: input }, { caller: 'device:test' });
+      assert.equal(result.status, 201);
+      assert.deepEqual(calls, [['canonical', { ...message, agentMeta: { botStarterOptions: ['Start'], delivery: 'turn' } }]]);
+      assert.deepEqual(message.agentMeta.botOpening, botOpening);
+      assert.deepEqual(input.agentMeta, serialized ? JSON.stringify(message.agentMeta) : message.agentMeta);
+    });
+  }
+}
+
 test('while held, reads, stops and answers to the running turn still reach their handlers', async () => {
   const { invoke, calls } = stubbedService(() => HELD);
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {
     for (const path of paths) {
       const before = calls.length;
-      // `confirmed: false`: an install consent is answered only with a refusal while held (test below).
-      const result = await invoke(path, { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {},
-        requestId: 'request', confirmed: false }, { caller: 'device:test' });
+      const trustedOnly = kind === 'trustedRead' || kind === 'trustedStop';
+      if (trustedOnly) {
+        const denied = await invoke(path, {}, { caller: 'device:test' }).then(
+          result => result.body?.error,
+          error => error?.code,
+        );
+        assert.equal(denied, 'PERMISSION_DENIED', `${kind} ${path} rejects untrusted callers even while held`);
+        assert.equal(calls.length, before);
+      }
+      const result = await invoke(
+        path,
+        { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {}, requestId: 'request', confirmed: false },
+        { caller: 'device:test', ...(trustedOnly ? { trustedNativeClient: true } : {}) },
+      );
       assert.equal(result.status, 200, `${kind} ${path} is answered`);
       assert.ok(calls.length > before, `${kind} ${path} reaches its handler`);
     }
   }
 });
 
-// What a running turn needs to end, named here rather than read from the production list: if any of
-// these were refused, the turn could not end and the profile could never be released. And the account
-// renewal, the one shared credential written while held.
 test('while held, stopping the running turn, answering it and renewing the account are never refused', async () => {
   const { invoke, calls } = stubbedService(() => HELD);
   for (const path of ['/api/input/stop', '/api/interactions/respond', '/api/ghosts/confirm/resolve',
     '/api/ghosts/install-consent/resolve',
-    // The account renewal (reviewer, 2026-11-17): a client-mode window asks the Host to renew here.
     '/api/auth/refresh']) {
     const before = calls.length;
     const result = await invoke(path, { sessionId: 'task', requestId: 'request', confirmed: false }, { caller: 'device:test' });
@@ -59,23 +88,41 @@ test('while held, stopping the running turn, answering it and renewing the accou
   }
 });
 
-// Rule (reviewer, 2026-11-17): accepting a plugin install consent installs into the profile the
-// desktop shares, so while held only a refusal is answered; a plugin confirmation is answered either way.
 test('while held, an install consent can be declined but not accepted; a plugin confirmation either way', async () => {
   const { invoke, calls } = stubbedService(() => HELD);
   const answer = (path, confirmed) => invoke(path, { requestId: 'request', confirmed }, { caller: 'device:test' });
   await assert.rejects(answer('/api/ghosts/install-consent/resolve', true), isHeldRefusal);
   assert.deepEqual(calls, [], 'the acceptance reached no handler');
+  const resolved = [];
+  const cancel = await invoke('/api/ghosts/install-consent/resolve', { requestId: 'request', cancel: true }, {
+    caller: 'native:test',
+    trustedNativeClient: true,
+    resolveDocumentConfirmation(...args) { resolved.push(args); return true; },
+  });
+  assert.deepEqual(cancel, { status: 200, body: { handled: true } });
+  assert.deepEqual(resolved, [['install', 'request', undefined, true]]);
   assert.equal((await answer('/api/ghosts/install-consent/resolve', false)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', true)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', false)).status, 200);
   assert.equal(calls.length, 3);
 });
 
-// Each category of write, one path or more each; the last one is a path no handler knows yet.
+test('owner drain admits reads without opening desktop hold write exceptions', async () => {
+  const { reason } = createHostWriteAdmission(() => null, () => true);
+  const { invoke, calls } = stubbedService(reason);
+  for (const path of ['/api/ghosts/set-enabled', '/api/auth/refresh', '/api/plugin-engines/refresh',
+    '/api/notifications/clear-session-attention', '/api/notifications/mark-session-unread',
+    '/api/notifications/list-manual-unread', '/api/input/enqueue']) {
+    await assert.rejects(invoke(path), { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING' });
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await invoke('/api/ghosts')).status, 200);
+});
+
 const REFUSED = {
   sends: ['/api/input/enqueue', '/api/input/steer', '/api/input/resume', '/api/input/retry-last-error'],
   'queue edits': ['/api/input/remove', '/api/input/update-text', '/api/input/update-content', '/api/input/move',
+    '/api/input/set-hold',
     '/api/input/clear-session', '/api/input/clear-error', '/api/input/set-interaction-lock', '/api/input/set-edit-lock',
     '/api/input/set-expanded'],
   'tasks': ['/api/sessions/create', '/api/sessions/update', '/api/sessions/delete', '/api/sessions/discard',
@@ -87,8 +134,8 @@ const REFUSED = {
     '/api/settings/layout/reset', '/api/settings/sidebar/set', '/api/settings/shortcuts/set', '/api/project-info/set',
     '/api/project-info/auto-icon', '/api/project-aliases/set', '/api/project-aliases/delete', '/api/right-sidebar-tabs/upsert',
     '/api/browser-backend/set-kind', '/api/task-tags/execute', '/api/model-groups/set', '/api/model-groups/commit',
-    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note'],
-  // Reads that change something: a failed embedded-browser probe recovers the backend (health-service.ts).
+    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note',
+    '/api/model-groups/settings-save'],
   'reads that write': ['/api/browser-backend/get-health'],
   'plugins and accounts': ['/api/ghosts/set-enabled', '/api/plugin-engines/set-remote-use', '/api/plugin-engines/set-prefs',
     '/api/agents/logout', '/api/model-visibility/claim', '/api/model-access/retry'],
@@ -107,4 +154,212 @@ test('while held, every other path is refused, typed, before its handler runs; o
   held = null;
   await invoke('/api/sessions/set-model', { sessionId: 'task' });
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
+});
+
+test('buddy reads return Host directory profiles for the browser without device-link capabilities', async () => {
+  const seen = [];
+  const owner = { dataOwnerId: 'owner-1', ownerGeneration: 2 };
+  const botDirectory = {
+    async list(body, ctx) { seen.push(['list', body, ctx.owner]); return [{ id: 'bot-1', name: 'Mochi', dmThreadsSupported: true }]; },
+    async get(botId, ctx) { seen.push(['get', botId, ctx.owner]); return { id: botId, name: 'Mochi', dmThreadsSupported: true }; },
+    async followScopes() { return []; },
+  };
+  const invoke = createHostService({ bots: createBotProfilesWebReads({ botDirectory, owner: () => owner }) });
+  const query = { lastReadAtByBotId: { 'bot-1': 5 } };
+  assert.deepEqual(await invoke('/api/bots/list', query), { status: 200, body: [{ id: 'bot-1', name: 'Mochi' }] });
+  assert.deepEqual(await invoke('/api/bots/get', { botId: 'bot-1' }), { status: 200, body: { id: 'bot-1', name: 'Mochi' } });
+  assert.deepEqual(seen, [['list', query, owner], ['get', 'bot-1', owner]]);
+});
+
+test('a Host local smart routing save emits one shared-setter notification per account', async (t) => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-model-groups-service-'));
+  const pushes = [];
+  let serviceAnnouncements = 0;
+  setBroadcastTapListener((channel, payload, ownerStamp) => {
+    pushes.push({ channel, payload, ownerStamp });
+    return true;
+  });
+  t.after(() => {
+    setBroadcastTapListener(null);
+    configureHostOwner({ userDataDir, ownerId: null });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  });
+
+  const modelGroups = createModelGroupHandlers({
+    runtime: () => ({}),
+    isDeviceLink: () => false,
+    deviceLinkOrigin: () => undefined,
+    readSessionTarget: async () => null,
+    readTaskAccount: () => undefined,
+    routeNotePorts: {},
+  });
+  const invoke = createHostService({
+    readOwnerStamp: () => getActiveDataOwnerPushStamp(),
+    modelGroups,
+    modelGroupsChanged: (ownerStamp) => {
+      serviceAnnouncements += 1;
+      tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerStamp);
+    },
+  });
+  const expected = [];
+  for (const ownerId of ['owner-a', 'owner-b']) {
+    configureHostOwner({ userDataDir, ownerId });
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    expected.push({ channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {}, ownerStamp });
+    const saved = await invoke('/api/model-groups/set', { config: { routes: [] } });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.body.routes, []);
+  }
+
+  assert.deepEqual(pushes, expected);
+  assert.equal(serviceAnnouncements, 0);
+});
+
+test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
+  const calls = [];
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const invoke = createHostService({
+    readOwnerStamp: () => owner,
+    modelGroupsChanged: () => { assert.fail('remote saves notify in DeviceLink'); },
+    modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
+  });
+  for (const revision of [undefined, '', 7]) {
+    const result = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision });
+    assert.equal(result.status, 400);
+  }
+  assert.deepEqual(calls, []);
+  const saved = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision: 'r1' });
+  assert.equal(saved.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].expectedRevision, 'r1');
+});
+
+test('remote smart routing save rechecks profile hold, hold generation, owner stamp, and caller guard before commit', async () => {
+  let held = null;
+  let holdGeneration = 1;
+  let ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let ownerReady = true;
+  let callerAllowed = true;
+  let commitAction = null;
+
+  const invoke = createHostService({
+    profileHold: () => held,
+    profileHoldGeneration: () => holdGeneration,
+    readOwnerStamp: () => ownerStamp,
+    isOwnerReady: () => ownerReady,
+    modelGroups: {
+      saveForSettings: async (_update, options) => {
+        commitAction?.();
+        options.assertCurrent();
+        return { revision: 'r2', config: { routes: [] } };
+      },
+    },
+  });
+
+  const runSave = () => invoke(
+    '/api/model-groups/settings-save',
+    { update: { routes: [] }, revision: 'r1' },
+    {
+      assertCurrent: () => {
+        if (!callerAllowed) throw new Error('[OWNER_CHANGED] caller lost ownership');
+      },
+    },
+  );
+
+  commitAction = () => { held = HELD; };
+  await assert.rejects(runSave(), isHeldRefusal);
+
+  held = null;
+  commitAction = () => { holdGeneration += 1; };
+  await assert.rejects(runSave(), /\[PRECONDITION_FAILED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: 'owner-b', ownerGeneration: 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: ownerStamp.dataOwnerId, ownerGeneration: ownerStamp.ownerGeneration + 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerReady = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  ownerReady = true;
+  commitAction = () => { callerAllowed = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  callerAllowed = true;
+  commitAction = null;
+  const ok = await runSave();
+  assert.equal(ok.status, 200);
+});
+
+test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {
+  const calls = [];
+  const invoke = createHostService({ input: { move: async (...args) => { calls.push(args); return { ok: true }; } } });
+  const opts = { beforeClientId: 'b', expectedClearBoundaryMs: null };
+  await invoke('/api/input/move', { sessionId: 'task', clientId: 'c', targetIndex: 1, opts });
+  await invoke('/api/input/move', { sessionId: 'task', clientId: 'c', targetIndex: 1 });
+  assert.deepEqual(calls, [['task', 'c', 1, opts], ['task', 'c', 1, undefined]]);
+});
+
+test('forwards the tail recovery guard on retry and clear-error', async () => {
+  const calls = [];
+  const invoke = createHostService({
+    input: {
+      retryLastError: async (...args) => { calls.push(['retry', ...args]); return {}; },
+      clearError: async (...args) => { calls.push(['clear', ...args]); return {}; },
+    },
+  });
+  await invoke('/api/input/retry-last-error', { sessionId: 's', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/retry-last-error', { sessionId: 's', ownerConfirmed: true, confirmedRecoveryClientId: 'c', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/retry-last-error', { sessionId: 's' });
+  await invoke('/api/input/clear-error', { sessionId: 's', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/clear-error', { sessionId: 's' });
+  assert.deepEqual(calls, [
+    ['retry', 's', { expectedTailRecoveryId: 't' }],
+    ['retry', 's', { ownerConfirmed: true, confirmedRecoveryClientId: 'c', expectedTailRecoveryId: 't' }],
+    ['retry', 's', undefined],
+    ['clear', 's', { expectedTailRecoveryId: 't' }],
+    ['clear', 's'],
+  ]);
+});
+
+test('install-consent deferAfterEngineTurns is admitted only for trusted document installs and still blocked while held or with forge flags', async () => {
+  let held = null;
+  const { invoke } = stubbedService(() => held);
+  const resolved = [];
+  const docContext = {
+    caller: 'native:test',
+    trustedNativeClient: true,
+    resolveDocumentConfirmation(...args) { resolved.push(args); return true; },
+  };
+  const ok = await invoke(
+    '/api/ghosts/install-consent/resolve',
+    { requestId: 'req-1', confirmed: true, deferAfterEngineTurns: true },
+    docContext,
+  );
+  assert.deepEqual(ok, { status: 200, body: { handled: true } });
+  assert.deepEqual(resolved, [['install', 'req-1', true, false, true]]);
+
+  for (const [pathname, body, ctx] of [
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-2', confirmed: false, deferAfterEngineTurns: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-3', cancel: true, deferAfterEngineTurns: false }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-4', confirmed: true, deferAfterEngineTurns: 'yes' }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-5', confirmed: true, deferAfterEngineTurns: true }, { caller: 'device:test' }],
+    ['/api/ghosts/confirm/resolve', { requestId: 'req-6', confirmed: true, deferAfterEngineTurns: true }, docContext],
+    ['/api/ghosts/confirm/resolve', { requestId: 'req-7', confirmed: true, deferAfterEngineTurns: false }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-8', confirmed: true, deferAfterEngineTurns: true, alwaysAllowForge: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-9', confirmed: true, deferAfterEngineTurns: true, grantForgeAlwaysAllow: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-10', confirmed: true, deferAfterEngineTurns: true, permissionUpdates: [] }, docContext],
+  ]) {
+    const res = await invoke(pathname, body, ctx);
+    assert.equal(res.status, 400, `${pathname} ${JSON.stringify(body)}`);
+  }
+  assert.equal(resolved.length, 1);
+
+  held = HELD;
+  await assert.rejects(
+    invoke('/api/ghosts/install-consent/resolve', { requestId: 'req-11', confirmed: true, deferAfterEngineTurns: true }, docContext),
+    isHeldRefusal,
+  );
+  assert.equal(resolved.length, 1);
 });

@@ -1,12 +1,12 @@
-import { Modal, StyleSheet, View } from 'react-native';
+import { Modal, Platform, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowActionGroup } from '@/components/MobilePrimitives';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 
-/** 任务行选项菜单里的重命名弹窗。首页与设备详情共用。 */
 export function RenameSessionModal({
   draft,
   onCancel,
@@ -29,10 +29,17 @@ export function RenameSessionModal({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: 'rename-session',
+    visible,
+    awaitDismiss: Platform.OS === 'ios',
+  });
   const canSave = draft.trim().length > 0 && !saving && !generating;
   return (
     <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="fade" transparent visible={visible}
-      // 带取消按钮的对话框:点背景不关闭;保存中连 Android 返回键也不关闭。
+      onShow={presentation.markShown}
+      onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
       onRequestClose={() => {
         if (!saving) onCancel();
       }}>
@@ -118,7 +125,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: fontWeight.semibold,
     lineHeight: lineHeight.title,
   },
-  // 单行输入统一胶囊形(与登录、设置的单行输入一致)。
   input: {
     backgroundColor: colors.surface,
     borderColor: colors.border,

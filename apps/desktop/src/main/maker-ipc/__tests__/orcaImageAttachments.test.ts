@@ -1,9 +1,3 @@
-/**
- * orcaImageAttachments.test.ts — Orca images 入参地址解析回归。
- * 锁两类来源: 会话受管地址(cindy-media:// / xdt-image://)与任意本机绝对路径;
- * 非图片与不可解析一律 null。
- */
-
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';

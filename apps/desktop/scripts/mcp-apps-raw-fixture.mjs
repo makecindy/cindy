@@ -1,4 +1,3 @@
-/** A second, unrelated MCP App. Its View uses only standard JSON-RPC, with no SDK or Cindy APIs. */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Buffer } from 'node:buffer';
 import { setTimeout, clearTimeout } from 'node:timers';
@@ -72,7 +71,6 @@ export const RAW_APP_HTML = `<!doctype html><html><head><meta charset="utf-8">
 })();
 </script></body></html>`;
 
-/** Manual standard metadata and paginated MCP handlers, independent of ext-apps helpers. */
 export function createRawAppServer({
   encoding = 'blob',
   metadata = 'list',

@@ -1,0 +1,107 @@
+import { createHash } from 'node:crypto';
+import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import type { ProviderSyncStorage } from './providerSyncCore.js';
+import type { ProviderUseRecorderStorage } from './providerUseRecorderCore.js';
+
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+interface StoredFile {
+  v: number;
+  rows: Record<string, unknown>;
+  queue: unknown[];
+}
+
+const DEFAULTS: StoredFile = { v: 1, rows: {}, queue: [] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalize(raw: unknown): StoredFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    rows: isRecord(source.rows) ? source.rows : {},
+    queue: Array.isArray(source.queue) ? source.queue : [],
+  };
+}
+
+export function providerSyncFileName(chatEndpoint: string | null | undefined): string {
+  const endpoint = chatEndpoint?.replace(/\/+$/, '');
+  if (!endpoint) return 'none.json';
+  return `${createHash('sha256').update(endpoint).digest('hex').slice(0, 16)}.json`;
+}
+
+export function providerUseRecordFileName(chatEndpoint: string | null | undefined): string {
+  return `record-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface RecordFile {
+  v: number;
+  devices: Record<string, unknown>;
+}
+
+const RECORD_DEFAULTS: RecordFile = { v: 1, devices: {} };
+
+function normalizeRecord(raw: unknown): RecordFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    devices: isRecord(source.devices) ? source.devices : {},
+  };
+}
+
+export interface ProviderSyncFilePorts {
+  account(): string | null;
+  filePath(): string;
+  assertWritable?: () => void;
+  log: {
+    info(message: string, meta?: Record<string, unknown>): void;
+    warn(message: string, meta?: Record<string, unknown>): void;
+  };
+}
+
+export function createProviderSyncFileStorage(ports: ProviderSyncFilePorts): ProviderSyncStorage {
+  return createAccountFile(ports, { label: 'provider-sync', defaults: DEFAULTS, normalize });
+}
+
+export function createProviderUseRecordFileStorage(ports: ProviderSyncFilePorts): ProviderUseRecorderStorage {
+  return createAccountFile(ports, { label: 'provider-use-record', defaults: RECORD_DEFAULTS, normalize: normalizeRecord });
+}
+
+function createAccountFile<T extends object>(
+  ports: ProviderSyncFilePorts,
+  shape: { label: string; defaults: T; normalize(raw: unknown): T },
+): ProviderSyncStorage {
+  const file = createOverrideSettingsFile<T>({
+    filePath: ports.filePath,
+    defaults: shape.defaults,
+    normalize: shape.normalize,
+    log: ports.log,
+    label: shape.label,
+    scopeKey: () => ports.account() ?? '',
+    maxBytes: MAX_FILE_BYTES,
+    preserveUnreadableFile: true,
+    logLoadedValue: false,
+    logReadErrorDetails: false,
+    ...(ports.assertWritable ? { assertWritable: ports.assertWritable } : {}),
+  });
+
+  function assertAccount(account: string): void {
+    if (ports.account() !== account) throw new Error('provider sync account changed');
+  }
+
+  return {
+    async load(account) {
+      assertAccount(account);
+      return file.readStrict();
+    },
+    async update(account, change) {
+      assertAccount(account);
+      await file.updateAtomic((current) => {
+        assertAccount(account);
+        return shape.normalize(change(current.value));
+      });
+    },
+  };
+}

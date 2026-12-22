@@ -1,15 +1,3 @@
-/**
- * modelMismatchBroadcaster.test.ts
- * ---------------------------------------------------------------------------
- * 模型降级标记挂载(AssistantMessage 降级提示行)的 main 侧业务体:
- *   - recordModelMismatchOnMessage:patch 成功才广播;patch false(行不存在,
- *     典型 rewind 已删)不广播;selected / actual 缺失直接跳过;patch 抛错只吞
- *     不传播。
- *
- * 默认 deps(BrowserWindow / enqueueDurableWrite / patchMessageAgentMeta)走
- * 依赖注入替换,测试不触达 Electron / sqlite。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({

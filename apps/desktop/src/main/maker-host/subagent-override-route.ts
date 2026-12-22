@@ -3,11 +3,6 @@ import {
   isSubscriptionDirectModel,
 } from '@cindy/model-providers';
 
-/**
- * 父会话来源已知时,保存的 Claude Code 子代理覆写是否注入。
- * 订阅前缀(`xai/` / `chatgpt/`)由 proxy 按请求路由,与父来源无关;
- * 裸独占 Grok 不能跟着非 xAI 父会话注入。
- */
 export function shouldKeepSubagentOverrideForParent(input: {
   saved: string;
   providerId: string | null;

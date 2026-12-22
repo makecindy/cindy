@@ -143,8 +143,6 @@ describe('main-owned RSB native popup surfaces', () => {
     vi.useRealTimers();
   });
 
-  // Unit regression #10449: setVisible alone cannot return keyboard input to
-  // a native WebContentsView. Existing bounds tests did not exercise focus.
   it('restores the native guest after showing, but never for hidden or background surfaces', async () => {
     const host = makeContents(1);
     const popup = makeContents(42);

@@ -2,22 +2,25 @@ import { isSharedTaskPeer, type ProviderPickerModel } from '@cindy/device-link';
 import { getCachedDeviceProviders, needsRetainedProviderModel, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
 import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
 import { modelNeedsReselection } from './modelReselection';
+import { isPluginEngineSessionKind } from './pluginEngines';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import { remoteAgentProviders } from './remoteAgentCatalogs';
 import { effectiveAgentDeviceId, sessionAgentKind } from './sessionAgentSwitch';
 import type { RemoteSession } from './types';
 
-type TaskModelSession = Pick<RemoteSession, 'agentKind' | 'model' | 'providerId' | 'agentDeviceId' | 'agentSwitchIntent'>;
+type TaskModelSession = Pick<
+  RemoteSession,
+  'agentKind' | 'model' | 'providerId' | 'agentDeviceId' | 'agentSwitchIntent' | 'pluginEngineSwitchIntent' | 'modelGroupBinding'
+>;
 
 export function taskModelCatalogRoutes(session: TaskModelSession | null | undefined, controlledDeviceId: string) {
   if (!session) return {};
-  // Guests only have the task-scoped host catalog, even when its agent runs on another computer.
   const deviceFor = (intent: TaskModelSession['agentSwitchIntent']) => isSharedTaskPeer(controlledDeviceId)
     ? controlledDeviceId : effectiveAgentDeviceId(session, intent) ?? controlledDeviceId;
-  const running = session.model ? { deviceId: deviceFor(null), route: {
+  const running = session.model && !isPluginEngineSessionKind(session.agentKind) ? { deviceId: deviceFor(null), route: {
     agent: sessionAgentKind(session), modelId: session.model, providerId: session.providerId ?? null,
   } } : undefined;
-  const intent = session.agentSwitchIntent;
+  const intent = session.pluginEngineSwitchIntent ? null : session.agentSwitchIntent;
   const pending = intent ? { deviceId: deviceFor(intent), route: {
     agent: intent.targetAgentKind, modelId: intent.model, providerId: intent.providerId ?? null,
   } } : undefined;
@@ -26,12 +29,12 @@ export function taskModelCatalogRoutes(session: TaskModelSession | null | undefi
   return { running, pending };
 }
 
-/** Check the actual next send against its execution computer's latest snapshot before consuming the draft. */
 export function blockedSessionModelAtSend(
   session: TaskModelSession,
   controlledDeviceId: string,
   ...retained: (RetainedProviderCatalog | undefined)[]
 ): (ProviderPickerModel & { reason: 'hidden' | 'checking' }) | undefined {
+  if (session.pluginEngineSwitchIntent || session.modelGroupBinding?.pendingSwitch) return;
   const { running, pending } = taskModelCatalogRoutes(session, controlledDeviceId);
   const target = pending ?? running;
   if (!target) return;

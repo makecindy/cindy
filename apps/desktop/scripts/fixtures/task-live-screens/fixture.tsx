@@ -55,7 +55,6 @@ const screens = [
 ] as RemoteLiveScreen[];
 const TASK_LIVE_SCREENS = { screens: ctx.case === 'default' ? screens : [screens[0]], loaded: true, unavailable: false };
 
-/** The title-bar entries, and the task's composer stack where the ask waits. */
 function TaskChrome() {
   const entries = useAutoOpenTaskLiveScreens('fixture', TASK_LIVE_SCREENS as never);
   return (
@@ -93,7 +92,6 @@ void mountPage({
         installState: ['update', 'legacy-update'].includes(ctx.case) ? 'update-available' : 'not-installed',
         releaseId: 'fixture-release', manifest: { id: pluginId, taskView: { html: 'task.html', remote: true } },
       }),
-      // Main's permission confirmation is outside this page: the install stays pending.
       install: () => new Promise(() => {}),
     },
   }),

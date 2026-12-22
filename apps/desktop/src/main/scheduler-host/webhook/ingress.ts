@@ -1,7 +1,3 @@
-/**
- * 自动化任务 Webhook 的进站逻辑：验签、提取元数据、筛选、入队。
- * 不依赖传输方式：本机 HTTP 是第一个来源，之后服务端推送走同一入口。
- */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   RoutineEventAdmission,
@@ -56,14 +52,12 @@ const shortText = (value: unknown): string | undefined =>
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
-/** 只取固定字段；标题、正文、评论等自由文本不进入任务，也不落盘。 */
 export function extractWebhookEvent(delivery: Pick<WebhookDelivery, 'headers' | 'body'>, receivedAt: number): ScheduleWebhookEvent {
   const { headers, body } = delivery;
   let payload: Record<string, unknown> = {};
   try {
     payload = record(JSON.parse(body.toString('utf8')));
   } catch {
-    // 非 JSON 正文仍是一次有效门铃。
   }
   const checkSuite = record(payload.check_suite);
   const pullRequest = record(payload.pull_request);

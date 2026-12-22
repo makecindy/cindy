@@ -1,7 +1,3 @@
-// Real Chromium WebRTC with four production DeviceLinkClient instances.
-// The relay and allocation fixture authenticates a pre-approved guest and short executor routes.
-// Usage: node scripts/provider-share-direct-smoke.mjs <Chrome executable>
-// Native mDNS regression: node scripts/provider-share-direct-smoke.mjs --electron-mdns
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -153,7 +149,6 @@ try {
       await wait(() => [g, o, m, m2].every(client => client.getStatus() !== 'online'), 'relay restart');
       const outage = await g.invoke(executor, { channel: 'maker:remote-agent:v1', args: ['during 1012'] });
       if (outage.result !== 'during 1012') throw new Error('direct path did not survive relay restart');
-      // A fresh O process has lost its in-memory route and would now prefer M2.
       o.stop();
       ownerRoute = null;
       defaultExecutor = 'executor2';
@@ -191,13 +186,6 @@ try {
 } finally { await browser.close(); }
 }
 
-/** Real production Desktop runtime -> isolated capture window -> preload -> RTC.
- * Only the logger is replaced to avoid touching any Cindy user/log directory.
- * Each endpoint has its own Electron process and TEMP profile. Signal names are
- * deliberately unresolvable, so same-host mDNS cannot make the baseline pass.
- * This is a transport experiment; the Chrome mode above tests authorized relay
- * routing with a server fixture, neither mode substitutes for real-account E2E.
- */
 async function electronMdnsSmoke() {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const dir = await mkdtemp(join(tmpdir(), 'cindy-direct-mdns-'));
@@ -249,7 +237,6 @@ async function electronMdnsSmoke() {
     for (const endpoint of ['a', 'b']) apps.push(await electron.launch({ executablePath: require('electron'),
       args: [dir], env: { ...env, CINDY_MDNS_SMOKE_PROFILE: join(dir, `profile-${endpoint}`) }, timeout: 20_000 }));
     console.log(JSON.stringify({ experiment: 'electron-mdns', temp: dir,
-      // Counts only: never print SDP, interface names or addresses.
       externalIpv4Interfaces: Object.values(networkInterfaces()).filter(entries =>
         entries?.some(entry => entry.family === 'IPv4' && !entry.internal)).length,
       versions: await apps[0].evaluate(() => ({ electron: process.versions.electron, chromium: process.versions.chrome })) }));
@@ -261,8 +248,6 @@ async function electronMdnsSmoke() {
         open() { state.opened = true; }, closed() {}, drained() {}, message(text) { state.messages.push(text); },
       });
       const pending = input.action === 'offer' ? state.session.offer() : state.session.accept(input.sdp);
-      // Override only in the experiment to reproduce the original behavior.
-      // Null uses the policy installed by the actual production window factory.
       const win = BrowserWindow.getAllWindows()[0];
       if (input.policy) win.webContents.setWebRTCIPHandlingPolicy(input.policy);
       const result = await pending;
@@ -285,11 +270,11 @@ async function electronMdnsSmoke() {
     }).join('\r\n');
     const waitOpen = app => app.evaluate(async () => {
       const state = globalThis.probe;
-      const until = Date.now() + 16_000; // exceeds production negotiation's 15s budget
+      const until = Date.now() + 16_000;
       while (!state.opened && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
       return state.opened;
     });
-    const payload = '0123456789abcdef'.repeat(16_384); // exactly 256 KiB; compare every byte
+    const payload = '0123456789abcdef'.repeat(16_384);
     for (const [name, policies, shouldOpen] of [
       ['unresolvable-mdns-baseline', ['default', 'default'], false],
       ['both-native-policy', [null, null], true],
@@ -307,8 +292,6 @@ async function electronMdnsSmoke() {
       const opened = await Promise.all(apps.map(waitOpen));
       assert.deepEqual(opened, [shouldOpen, shouldOpen], name);
       if (name === 'both-native-policy') {
-        // Malformed and oversized remote descriptions must fail only their own
-        // connection, leaving the already established pair able to send below.
         const rejected = await apps[0].evaluate(async () => {
           const runtime = globalThis.probe.runtime;
           const results = [];
@@ -348,9 +331,6 @@ async function electronMdnsSmoke() {
         sha256: shouldOpen ? createHash('sha256').update(payload).digest('hex') : undefined }));
       for (const app of apps) await app.evaluate(() => { globalThis.probe.session.close(); globalThis.probe.runtime.suspend(); });
     }
-    // File transfers negotiate in their own hidden window. It must publish the same
-    // literal default-route address as the direct window: with mDNS names only, two
-    // computers on one LAN moved files over TURN while their control link was direct.
     const fileOffer = await apps[0].evaluate(async () => {
       const { files } = globalThis.probe;
       await files.start();

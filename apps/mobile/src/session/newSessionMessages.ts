@@ -68,7 +68,6 @@ export const newSessionMessages: Record<
   Record<NewSessionMessageKey, string>
 > = messages;
 
-/** 将系统语言映射到新建任务界面支持的语言，未覆盖语言回退英文。 */
 export function resolveNewSessionLocale(
   languageTag: string | null | undefined,
 ): NewSessionLocale {
@@ -76,7 +75,6 @@ export function resolveNewSessionLocale(
 }
 
 export function newSessionText(key: NewSessionMessageKey): string {
-  // 设置里的手动语言选择优先,未选择时跟随系统语言。
   const locale =
     getManualLocaleOverride() ??
     resolveNewSessionLocale(getLocales()[0]?.languageTag);

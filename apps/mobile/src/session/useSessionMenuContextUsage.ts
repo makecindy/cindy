@@ -2,10 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { formatRemoteError } from "@/device-link/remoteStatus";
 import type { RemoteSession } from "./types";
-import { buildContextUsageCreateOpts } from "./sessionControls";
-import { sessionMenuUsageScope } from "./useSessionMenuUsage";
+import { buildContextUsageCreateOpts, sessionMenuUsageScope } from "./sessionControls";
 
-/** The info view alone owns its context snapshot; primary menus never bootstrap an engine. */
 export function useSessionMenuContextUsage(
   session: RemoteSession,
   reader: Pick<MobileMakerTransport, "getContextUsage">,
@@ -13,7 +11,6 @@ export function useSessionMenuContextUsage(
   onError: (error: string | null) => void,
 ) {
   const key = sessionMenuUsageScope(session);
-  // Object identity also distinguishes A -> B -> A, including while the menu is closed.
   const owner = useMemo(() => ({ key, reader }), [key, reader]);
   const [stored, setStored] = useState<{
     owner: typeof owner;
@@ -51,7 +48,6 @@ export function useSessionMenuContextUsage(
     return () => {
       cancelled = true;
     };
-    // Counter pushes must not restart inspection; owner captures the running configuration.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, inspecting, refreshKey, onError]);
 

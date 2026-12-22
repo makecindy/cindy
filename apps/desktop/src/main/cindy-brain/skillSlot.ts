@@ -1,15 +1,3 @@
-/**
- * Validate bundled Skill metadata and reconcile owner-private projections of
- * approved snapshots. All harnesses consume agent-skills/skills; Claude builds
- * filtered per-session plugins from these sources. No new user-global links are made.
- * Legacy user-global links are removed only when their targets establish Cindy
- * ownership. Real directories and foreign links are preserved.
- * Source bytes must remain receipt-bound approved snapshots, never mutable plugin
- * install directories. Reconciliation validates the snapshot digest and metadata
- * before exposing it. Both brainRoot and approvalStateRoot are required so old
- * projections can be revoked on update, uninstall and owner changes.
- */
-
 import { promises as fsp } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
@@ -29,21 +17,14 @@ import {
 import { parseAndValidateFrontmatter } from '../skillhub/frontmatterValidation.js';
 import { sharedGlobalSkillsPaths } from '../maker-host/shared-global-skills.js';
 
-/** Owner-scoped plugin root; never installed into the user's shared skill directories. */
 export function ghostSkillPluginRoot(approvalStateRoot: string): string {
   return path.join(approvalStateRoot, 'agent-skills');
 }
 
-/** 私有技能根里 ghost 技能的链接名。name 侧禁 `--`(GHOST_SKILL_NAME_RE),
- *  按"最后一个 `--`"拆分唯一,不同插件不可能撞名。 */
 export function ghostSkillLinkName(ghostId: string, skillName: string): string {
   return `${ghostId}--${skillName}`;
 }
 
-/**
- * SKILL.md 与 manifest 声明的一致性裁判(纯函数)。
- * 返回错误原因(中文,给作者自纠),一致返回 null。
- */
 export function checkSkillMdConsistency(content: string, item: GhostSkillItem): string | null {
   let data: Record<string, unknown>;
   try {
@@ -78,18 +59,6 @@ export interface ReconcileGhostSkillLinksResult {
   warnings: string[];
 }
 
-/**
- * Remove Cindy-managed global skill projections for every owner root during an
- * account boundary. This is intentionally separate from the active-owner
- * reconcile: the latter must preserve user-owned foreign links, while a
- * boundary must revoke all Cindy-owned projections before the next owner is
- * visible.
- *
- * The sweep keeps unrelated foreign-link failures as warnings, but separately
- * reports blockers whenever it cannot inspect an existing directory or cannot
- * remove an identified owner projection. The account boundary must not expose a
- * new owner while one of those blockers remains (I-2).
- */
 export async function removeGhostSkillLinksForRoots(
   managedRoots: readonly string[],
   homeDir?: string,
@@ -98,12 +67,6 @@ export async function removeGhostSkillLinksForRoots(
 ): Promise<{ changed: boolean; warnings: string[]; blockers: string[] }> {
   const paths = sharedGlobalSkillsPaths(homeDir);
   const sharedDirs = [paths.claudeSkillsDir, paths.codexSkillsDir, paths.sharedSkillsDir];
-  // The caller holds this instance's owner boundary. Other instances cannot
-  // publish its private projections, and current builds never create shared
-  // Ghost links. An empty legacy sweep is read-only and must not wait for an
-  // unrelated instance's shared-root writer (which may be unresponsive).
-  // Actual shared mutations still re-scan and revalidate under the same lock
-  // used by older builds; an unreadable directory remains a boundary blocker.
   const inspected = withSharedRootsLock
     ? await sweepGhostSkillLinksForRoots(managedRoots, homeDir, sharedDirs, false)
     : null;
@@ -121,7 +84,6 @@ export async function removeGhostSkillLinksForRoots(
   };
 }
 
-/** Use identical ownership checks for the read-only legacy probe and locked removal. */
 async function sweepGhostSkillLinksForRoots(
   managedRoots: readonly string[],
   homeDir: string | undefined,
@@ -163,8 +125,6 @@ async function sweepGhostSkillLinksForRoots(
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
       const message = `Unable to read global skill root ${dir}: ${(err as Error).message}`;
       warnings.push(message);
-      // A non-directory root (or ancestor) cannot expose skill entries. Preserve
-      // the user's file and keep sweeping the other roots without blocking login.
       if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') continue;
       blockers.push(message);
       continue;
@@ -172,8 +132,6 @@ async function sweepGhostSkillLinksForRoots(
     for (const entry of entries) {
       const linkPath = path.join(dir, entry.name);
       try {
-        // Dirent.d_type can be unknown on network filesystems and can become stale
-        // before this sweep reaches the entry. lstat is the ownership/type verdict.
         if (!(await fsp.lstat(linkPath)).isSymbolicLink()) continue;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
@@ -199,20 +157,16 @@ async function sweepGhostSkillLinksForRoots(
         managed ||= resolvedRoots.some((root) => isSameOrInside(resolvedTarget, root));
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-          // A resolvable raw target still lets us distinguish an unrelated bad link
-          // from an owner projection whose target is temporarily inaccessible.
           warnings.push(`Unable to resolve owner skill link ${linkPath}: ${(err as Error).message}`);
         }
       }
       let sourceTargetProof: string | undefined;
       if (!managed && isSameOrInside(lexicalTarget, normalizeForCompare(paths.sharedSkillsDir))) {
-        // The second link can be dangling while its source still identifies a
-        // legacy Cindy target. Inspect it before removing the source link.
         try {
           sourceTargetProof = await fsp.readlink(lexicalTarget);
           const sourceTarget = path.resolve(path.dirname(lexicalTarget), sourceTargetProof);
           managed = lexicalRoots.some((root) => isSameOrInside(normalizeForCompare(sourceTarget), root));
-        } catch { /* An unprovable/user-owned dangling link is left untouched. */ }
+        } catch { }
       }
       if (!managed) continue;
       managedLinksPresent = true;
@@ -225,9 +179,6 @@ async function sweepGhostSkillLinksForRoots(
           blockers.push(message);
           continue;
         }
-        // The link may have been replaced after the ownership read. Re-read
-        // the raw target immediately before unlinking so a user-owned link
-        // cannot be removed merely because the old target was managed.
         const finalRawTarget = await fsp.readlink(linkPath);
         const finalLexicalTarget = normalizeForCompare(
           path.resolve(path.dirname(linkPath), finalRawTarget),
@@ -255,21 +206,10 @@ async function sweepGhostSkillLinksForRoots(
 
 interface ReconcileOptions {
   ghosts: InstalledGhost[];
-  /** 当前 owner 的插件安装根(userData/.../cindy-brain)。 */
   brainRoot: string;
-  /**
-   * Host-owned root containing approval-revision-bound skill snapshots.
-   * 必填:漏给会让指向快照的活链接被判成外来链接而永不撤链(见头注释)。
-   */
   approvalStateRoot: string;
-  /**
-   * 在把批准快照投影成私有链接前重算其完整内容摘要。必填:只检查 SKILL.md
-   * frontmatter 拦不住正文/辅助文件被改写,而已有链接目标不变时也不能直接 kept。
-   */
   validateApprovedSkillSnapshot: (ghost: InstalledGhost) => Promise<boolean>;
-  /** Shared owner boundary check, also required while migrating old global links. */
   assertOwnerStable?: () => void;
-  /** 覆盖 home 目录(仅测试)。 */
   homeDir?: string;
 }
 
@@ -291,24 +231,12 @@ async function realPathOrNull(value: string): Promise<string | null> {
   }
 }
 
-/**
- * 断链回收判据:链接名符合 `<id>--<name>` ghost 命名,且目标路径命中我们自己
- * 铺出来的结构 —— 安装根的 `cindy-brain` 段,或批准状态根的
- * `<状态根名>/skill-snapshots` **相邻两段**。两条同时满足才动手。
- *
- * 状态根名要求相邻匹配而不是单看 `skill-snapshots`:后者是个通用名字,单独匹配
- * 会误删用户自己在别处的 `skill-snapshots/` 下建的外来悬空链接。owner 段在路径
- * 中间,所以这条判据仍跨 owner 通用。
- */
 function targetLooksGhostManaged(
   target: string,
   linkName: string,
   approvalStateDirName: string,
   managedRoots: readonly string[],
 ): boolean {
-  // 链接名必须完整符合我们自己的命名契约:`<合法 ghostId>--<合法技能名>`
-  // (按最后一个 `--` 拆分,与 ghostSkillLinkName 同规)。只看 includes('--')
-  // 会把用户自建的 `foo--notes` 之类当成候选。
   const splitAt = linkName.lastIndexOf('--');
   if (splitAt <= 0) return false;
   const ghostId = linkName.slice(0, splitAt);
@@ -316,12 +244,6 @@ function targetLooksGhostManaged(
   const identity = parsePluginStoragePart(ghostId);
   if (!identity || !GHOST_SKILL_NAME_RE.test(skillName)) return false;
 
-  // 目标结构必须命中**我们铺过的两种布局之一**,且布局里的 id 段必须等于链接名里
-  // 的 ghostId —— 单看"路径里有个段叫 cindy-brain"会把用户指向自己项目目录
-  // (如 D:/projects/cindy-brain/...)的悬空链接误删,违背"外来链接绝不动"。
-  // 两种布局(id 段可核对,这就是可验证的布局标识):
-  //   旧模型(pre-receipt,线上存量): .../cindy-brain/<ghostId>/<skillDir...>
-  //   新模型:                       .../<状态根名>/skill-snapshots/<ghostId>/<revision>/...
   const segments = target.split(/[\\/]/).map((segment) => segment.toLowerCase());
   const stateDirName = approvalStateDirName.toLowerCase();
   const idLower = identity.ghostId.toLowerCase();
@@ -341,10 +263,6 @@ function targetLooksGhostManaged(
   );
 }
 
-/**
- * 插件技能根对账:期望态(启用、已批准且带 skill 槽的插件)vs 实际态(根下目标
- * 落在受管根内的链接)。幂等、best-effort、不 throw;warnings 交调用方记日志。
- */
 export async function reconcileGhostSkillLinks(
   opts: ReconcileOptions,
 ): Promise<ReconcileGhostSkillLinksResult> {
@@ -354,8 +272,6 @@ export async function reconcileGhostSkillLinks(
 
   const pluginRoot = ghostSkillPluginRoot(opts.approvalStateRoot);
   const sharedSkillsDir = path.join(pluginRoot, 'skills');
-  // realpath 兼容 brainRoot 或其祖先是 symlink 的场景(relocated home dir)——
-  // 活链接 realpath 后必须与归一化的物理根比较才可靠。resolve 失败退化到词法。
   const lexicalManagedRootCompares = [
     normalizeForCompare(opts.brainRoot),
     normalizeForCompare(opts.approvalStateRoot),
@@ -365,8 +281,6 @@ export async function reconcileGhostSkillLinks(
     (await realPathOrNull(opts.approvalStateRoot)) ??
       normalizeForCompare(opts.approvalStateRoot),
   ];
-  // 活链接按 realpath 归属当前 owner；断链只能读到 raw target，它可能保留 Windows
-  // 8.3 短路径或 symlink 祖先的词法表示，所以用物理根 + 词法根的并集判断。
   const danglingManagedRootCompares = [
     ...new Set([...managedRootCompares, ...lexicalManagedRootCompares]),
   ];
@@ -380,8 +294,6 @@ export async function reconcileGhostSkillLinks(
     return { changed, actions, warnings };
   }
 
-  // —— 期望态:linkName → { target, item }。按 id+name 排序保证确定性;撞名
-  //    first-wins + warn 兜底(name 正则已保证结构上不可能,防御纵深)。
   const desired = new Map<string, { target: string; item: GhostSkillItem }>();
   const eligible = opts.ghosts
     .filter(
@@ -425,7 +337,6 @@ export async function reconcileGhostSkillLinks(
     }
   }
 
-  // —— 实际态扫描:只认 symlink/junction 条目;真实目录绝不进入后续任何分支。
   let linkNames: string[];
   try {
     const entries = await fsp.readdir(sharedSkillsDir, { withFileTypes: true });
@@ -435,7 +346,7 @@ export async function reconcileGhostSkillLinks(
     return { changed, actions, warnings };
   }
 
-  const managedLive = new Map<string, string>(); // linkName → realpath(compare 形态)
+  const managedLive = new Map<string, string>();
   const toRemove = new Map<string, string>();
   for (const entName of linkNames) {
     const linkPath = path.join(sharedSkillsDir, entName);
@@ -443,11 +354,9 @@ export async function reconcileGhostSkillLinks(
     try {
       rawTarget = await fsp.readlink(linkPath);
     } catch {
-      // A concurrent unlink/replacement is handled by the later lstat guard.
     }
     const real = await realPathOrNull(linkPath);
     if (real !== null) {
-      // 活链接:目标在当前 owner 的受管根内才归我们管;他 owner / 外来链接不碰。
       const lexicalTarget = rawTarget === null
         ? null
         : path.resolve(path.dirname(linkPath), rawTarget);
@@ -457,8 +366,6 @@ export async function reconcileGhostSkillLinks(
         approvalStateDirName,
         danglingManagedRootCompares,
       );
-      // If the managed snapshot root was replaced by a link, resolved ownership
-      // can escape. Keep the lexical managed proof so our projection is revoked.
       if (!rawManaged && !managedRootCompares.some((root) => isSameOrInside(real, root))) continue;
       const want = desired.get(entName);
       const wantCompare = want
@@ -471,7 +378,6 @@ export async function reconcileGhostSkillLinks(
       }
       continue;
     }
-    // 断链:目标命中受管结构即回收(含他 owner 与登出态临时根的残留)。
     if (rawTarget === null) {
       continue;
     }
@@ -490,12 +396,11 @@ export async function reconcileGhostSkillLinks(
     }
   }
 
-  // —— 删除步:先撤旧再建新,防"改目标"落进冲突分支。
   for (const [linkName, expectedRawTarget] of toRemove) {
     const linkPath = path.join(sharedSkillsDir, linkName);
     try {
       const stat = await fsp.lstat(linkPath);
-      if (!stat.isSymbolicLink()) continue; // TOCTOU 防御:再确认一次才动手
+      if (!stat.isSymbolicLink()) continue;
       const currentRawTarget = await fsp.readlink(linkPath);
       if (currentRawTarget !== expectedRawTarget) {
         warnings.push(`技能链接 ${linkName} 在回收前已变化,留待下一轮对账`);
@@ -509,8 +414,6 @@ export async function reconcileGhostSkillLinks(
     }
   }
 
-  // —— 创建步:目标须存在、含 SKILL.md 且内容与 manifest 一致(容忍更新备份
-  //    窗口的瞬时缺失,skip+warn 等下一轮自愈);占位者非本 owner 托管链接不覆盖。
   for (const [linkName, { target, item }] of desired) {
     if (managedLive.has(linkName)) {
       actions.push({ linkName, op: 'kept' });
@@ -534,7 +437,6 @@ export async function reconcileGhostSkillLinks(
     const linkPath = path.join(sharedSkillsDir, linkName);
     try {
       await fsp.lstat(linkPath);
-      // 走到这里 = 位置被占且不是删除步清掉的托管链接(真实目录/外来链接)。
       actions.push({ linkName, op: 'skipped', reason: 'occupied-by-unmanaged-entry' });
       warnings.push(`私有技能根 ${linkName} 被非托管条目占用,不覆盖`);
       continue;

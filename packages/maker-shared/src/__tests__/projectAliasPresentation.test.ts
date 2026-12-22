@@ -1,8 +1,4 @@
 import { describe, expect, it } from 'vitest';
-// Regression: mobile home/detail built directory titles even when the host had a project alias.
-// Production entries: buildMobileHomePresentation/buildRemoteSessionSections. Existing list tests
-// cover grouping but not alias updates. Minimal failure: rename one /repo/Slack对话 snapshot;
-// both titles must change while task titles, source paths and group keys stay unchanged (unit).
 import { buildMobileHomePresentation, type MobileHomeSessionLike } from '../mobileHome.js';
 import { buildRemoteSessionSections } from '../sessionList.js';
 import { createProjectAliasMirror, type HostProjectAliasesSnapshot } from '../projectAliasSync.js';
@@ -97,7 +93,6 @@ describe('project aliases in controller presentations', () => {
       .toBe('Local');
   });
 
-  // A project's identity comes from every member, before search/status/pinning hide rows.
   it.each(['search', 'status', 'pinned', 'worktree'] as const)(
     'keeps a mixed local/SSH project title stable when %s hides its other member',
     (filter) => {

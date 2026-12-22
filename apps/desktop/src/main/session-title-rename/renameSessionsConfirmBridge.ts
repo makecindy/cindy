@@ -1,12 +1,3 @@
-/**
- * RenameSessionsConfirmBridge —— rename_sessions 工具的写入前用户确认桥。
- *
- * MCP tool handler 在 main 进程发起确认请求,本桥 broadcast 一个
- * kind='rename_sessions_confirm' 的 interaction 到 renderer,并挂起到用户确认、
- * 取消、超时或会话清理。确认卡只展示本次将写入的标题变更;真正写库路径只能
- * 在 confirmed 后继续。
- */
-
 import { createDesktopOnlyConfirmationRequestId } from '../cindy-brain/desktopOnlyConfirmationProjection.js';
 import { MAKER_PUSH } from '../maker-ipc/channels';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
@@ -26,7 +17,6 @@ export type RenameSessionsConfirmDecision =
       reason: 'cancelled' | 'timeout' | 'session_closed' | 'session_aborted';
     };
 
-/** Renderer 可重放的批量改名确认请求；主进程持有它直到确认流程 settle。 */
 export interface RenameSessionsConfirmInteractionSnapshot {
   kind: 'rename_sessions_confirm';
   requestId: string;
@@ -35,10 +25,8 @@ export interface RenameSessionsConfirmInteractionSnapshot {
 
 export interface RenameSessionsConfirmBridgeDeps {
   broadcast: (channel: string, payload: unknown) => void;
-  /** 确认超时,默认 9 分钟,须早于外层 MCP 的 10 分钟 deadline。测试注小值。 */
   timeoutMs?: number;
   logger?: { warn: (...args: unknown[]) => void };
-  /** 同 IssueConfirmBridgeDeps.onDesktopOnlyConfirmPending(#926):IM 侧「去桌面确认」提示。 */
   onDesktopOnlyConfirmPending?: (sessionId: string) => void;
 }
 
@@ -77,8 +65,6 @@ export class RenameSessionsConfirmBridge {
       try {
         this.deps.onDesktopOnlyConfirmPending?.(sessionId);
       } catch (err) {
-        // 旁路提示绝不反噬确认流程:回调同步抛错会在 Promise executor 里把
-        // request() 直接 reject(review 反馈)——吞错只 warn。
         this.deps.logger?.warn('onDesktopOnlyConfirmPending threw (ignored)', {
           sessionId,
           error: err instanceof Error ? err.message : String(err),
@@ -87,7 +73,6 @@ export class RenameSessionsConfirmBridge {
     });
   }
 
-  /** 打开、重连或刷新会话时供 renderer 补回错过的确认卡。 */
   pendingSnapshots(sessionId?: string): Array<{
     sessionId: string;
     request: RenameSessionsConfirmInteractionSnapshot;

@@ -7,20 +7,12 @@ export type AsrDictionaryHintEntry = {
 
 export type AsrRecognitionHintsInput = {
   dictionaryEntries?: readonly AsrDictionaryHintEntry[];
-  /**
-   * Recent voice-input transcript snippets. Pass in newest-first order when
-   * `recentHistoryOrder` is `'newest-first'`, or oldest-first (default, matching
-   * refinement history storage) and the builder will reverse it so the freshest
-   * turns are kept first.
-   */
   recentHistory?: readonly string[];
   recentHistoryOrder?: 'oldest-first' | 'newest-first';
 };
 
 export type AsrRecognitionHints = {
-  /** Prioritized, deduplicated dictionary hotwords (manual first, then frequency/recency). */
   hotwords: string[];
-  /** Newest-first recent voice input snippets, sanitized and bounded. */
   recentContext: string[];
 };
 
@@ -30,7 +22,6 @@ const MAX_RECENT_CONTEXT_ITEMS = 4;
 const MAX_RECENT_CONTEXT_ITEM_CHARS = 120;
 const MAX_RECENT_CONTEXT_TOTAL_CHARS = 320;
 
-// Provider-specific conservative limits well within upstream protocol budgets.
 const VOLCENGINE_MAX_HOTWORDS = 50;
 const VOLCENGINE_MAX_HOTWORD_CHARS = 600;
 const VOLCENGINE_MAX_CONTEXT_ITEMS = 4;
@@ -38,8 +29,6 @@ const VOLCENGINE_MAX_CONTEXT_CHARS = 300;
 
 const QWEN_MAX_HOTWORDS = 50;
 const QWEN_MAX_HOTWORD_CHARS = 500;
-const QWEN_MAX_CONTEXT_ITEMS = 3;
-const QWEN_MAX_TOTAL_CHARS = 800;
 
 const OPENAI_MAX_HOTWORDS = 40;
 const OPENAI_MAX_TOTAL_CHARS = 600;
@@ -48,11 +37,6 @@ const ELEVENLABS_MAX_KEYTERMS = 50;
 const ELEVENLABS_MAX_KEYTERMS_TOTAL_CHARS = 800;
 const ELEVENLABS_MAX_SINGLE_KEYTERM_CHARS = 50;
 
-/**
- * Projects personal dictionary entries and recent voice-input history into a
- * compact, sanitized, deduplicated hints structure shared across all ASR
- * providers on desktop and mobile.
- */
 export function buildAsrRecognitionHints(input: AsrRecognitionHintsInput): AsrRecognitionHints {
   const hotwords = selectPriorityHotwords(input.dictionaryEntries ?? []);
   const rawHistory = input.recentHistory ?? [];
@@ -67,11 +51,6 @@ export function hasAsrRecognitionHints(hints: AsrRecognitionHints | undefined): 
   return Boolean(hints && (hints.hotwords.length > 0 || hints.recentContext.length > 0));
 }
 
-/**
- * Stable fingerprint of ASR hints so warm realtime WebSocket sessions can
- * detect when dictionary hotwords or recent context changed and send an
- * updated `session.update`.
- */
 export function asrRecognitionHintsFingerprint(hints: AsrRecognitionHints | undefined): string {
   if (!hasAsrRecognitionHints(hints)) return '';
   return JSON.stringify({
@@ -80,11 +59,6 @@ export function asrRecognitionHintsFingerprint(hints: AsrRecognitionHints | unde
   });
 }
 
-/**
- * Formats Volcengine Seed-ASR 2.0 SAUC `request.corpus.context` JSON string.
- * Returns `undefined` when no hotwords or recent context are available so
- * callers omit `request.corpus` entirely.
- */
 export function buildVolcengineSaucCorpusContext(
   hints: AsrRecognitionHints | undefined,
 ): string | undefined {
@@ -122,14 +96,10 @@ export function buildVolcengineSaucCorpusContext(
   });
 }
 
-/**
- * Formats Qwen3-ASR `session.input_audio_transcription.corpus.text`.
- * Returns `undefined` when empty so callers omit `corpus` entirely.
- */
 export function buildQwenAsrCorpusText(
   hints: AsrRecognitionHints | undefined,
 ): string | undefined {
-  if (!hints) return undefined;
+  if (!hints || hints.hotwords.length === 0) return undefined;
   const selectedHotwords: string[] = [];
   let hotwordChars = 0;
   for (const term of hints.hotwords) {
@@ -140,43 +110,13 @@ export function buildQwenAsrCorpusText(
     hotwordChars = nextChars;
   }
 
-  const parts: string[] = [];
-  if (selectedHotwords.length > 0) {
-    parts.push(selectedHotwords.join(', '));
-  }
-  const currentChars = parts.join('\n').length;
-  const contextBudget = QWEN_MAX_TOTAL_CHARS - currentChars - (parts.length > 0 ? 1 : 0);
-  if (contextBudget >= 16 && hints.recentContext.length > 0) {
-    const contextSnippets: string[] = [];
-    let used = 0;
-    for (const item of hints.recentContext.slice(0, QWEN_MAX_CONTEXT_ITEMS)) {
-      const separator = contextSnippets.length > 0 ? ' ' : '';
-      const remaining = contextBudget - used - separator.length;
-      if (remaining < 8) break;
-      const bounded = item.length > remaining ? item.slice(0, remaining).trim() : item;
-      if (!bounded) continue;
-      contextSnippets.push(bounded);
-      used += separator.length + bounded.length;
-    }
-    if (contextSnippets.length > 0) {
-      parts.push(contextSnippets.join(' '));
-    }
-  }
-
-  const text = parts.join('\n').trim();
-  return text || undefined;
+  const text = selectedHotwords.join(', ').trim();
+  if (!text) return undefined;
+  return text.length > QWEN_MAX_HOTWORD_CHARS
+    ? text.slice(0, QWEN_MAX_HOTWORD_CHARS).trim()
+    : text;
 }
 
-/**
- * Formats a concise transcription prompt for OpenAI Realtime transcription
- * (`session.audio.input.transcription.prompt`) and OpenAI Whisper / LiteLLM
- * batch `/v1/audio/transcriptions` (`prompt`).
- *
- * Uses compact dictionary hotwords only — never full `recentContext` sentences,
- * because Whisper / Transcribe treat `prompt` as a decoder prefix bias and
- * verbatim-repeat whole sentences during quiet or unclear audio.
- * Returns `undefined` when empty so callers omit `prompt` entirely.
- */
 export function buildOpenAiTranscriptionPrompt(
   hints: AsrRecognitionHints | undefined,
 ): string | undefined {
@@ -198,18 +138,11 @@ export function buildOpenAiTranscriptionPrompt(
     : prompt;
 }
 
-/** The realtime whisper model rejects transcription.prompt during session.update. */
 export function supportsOpenAiRealtimeTranscriptionPrompt(model: string): boolean {
   const normalized = model.trim().split('/').at(-1)?.toLowerCase() ?? '';
   return normalized !== 'gpt-realtime-whisper' && !normalized.startsWith('gpt-realtime-whisper-');
 }
 
-/**
- * Detects upstream realtime ASR errors indicating that the `prompt`
- * transcription parameter is unsupported for the target model so providers
- * can fall back once and resend `session.update` without `prompt` on the same
- * connection.
- */
 export function isUnsupportedOpenAiRealtimePromptError(
   error: { message?: unknown; param?: unknown } | string | null | undefined,
 ): boolean {
@@ -243,12 +176,6 @@ export function isUnsupportedOpenAiRealtimePromptError(
   );
 }
 
-/**
- * Selects bounded keyterms for ElevenLabs Scribe v2 Realtime (`keyterms` query
- * params). Uses personal dictionary terms only (never full history sentences),
- * staying strictly inside ElevenLabs' <=100 terms / <=1,000 chars / <=50 chars
- * per term contract.
- */
 export function buildElevenLabsScribeKeyterms(
   hints: AsrRecognitionHints | undefined,
 ): string[] {

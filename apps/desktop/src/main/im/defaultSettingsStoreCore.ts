@@ -1,11 +1,5 @@
 import fs from 'node:fs';
-/**
- * IM 默认设置的 main 端持久化源。
- *
- * 每个渠道独立保存新会话路由。文件只保存用户 override；系统默认值来自
- * shared/imDefaultSettings。旧版单槽配置会在首次写入新版结构时按渠道复制一次，
- * 既保留用户原选择，又让之后的渠道修改互不影响。
- */
+import { randomUUID } from 'node:crypto';
 
 import path from 'node:path';
 
@@ -26,6 +20,10 @@ import {
   isImDefaultPluginEngineEffort,
 } from '../../shared/imDefaultSettings.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
+import { dataOwnerStorageKey } from '../dataOwnerPath.js';
+import { OWNER_NAMESPACE_CLAIM_MARKER, parseOwnerNamespaceClaim, readLegacyImOwnerKey } from '../legacyOwnerMarkersCore.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   createOverrideSettingsFile,
@@ -72,7 +70,6 @@ function inspectNormalizeDocument(raw: Record<string, unknown>): ImDefaultSettin
   return normalizeDocument(raw);
 }
 
-/** Bypass settingsFilePath: claiming the legacy path is a mutation, not inspection. */
 export function inspectImDefaultSettings(ownerRoot: string, userDataPath: string) {
   const result = inspectSettingsJson(path.join(ownerRoot, 'im-default-settings.json'), inspectNormalizeDocument);
   if (result.status === 'ready' && result.missing && path.resolve(ownerRoot) !== path.resolve(userDataPath)) {
@@ -116,8 +113,6 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
     permissionMode: isImDefaultPermissionMode(r.permissionMode)
       ? r.permissionMode
       : IM_DEFAULT_SETTINGS.permissionMode,
-    // 旧键 `groupCtrPermissionMode` 只在「群 /ctr」时期存在过, 读侧回落一次 ——
-    // 已经存过该键的用户升级后必须保持原选择, 不能静默回默认(存量兼容)。
     groupPermissionMode: readGroupPermissionMode(r),
     ...(modelGroup ? { modelGroup } : {}),
     agents: {
@@ -129,8 +124,6 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
         'codex',
         rawAgentOrLegacy(rawAgents, 'codex', agentKind, legacySettings),
       ),
-      // 键序必须与 IM_DEFAULT_SETTINGS.agents 一致:legacy 检测(信号 4)靠
-      // JSON.stringify 与系统默认整体比对,键序漂移会让检测失灵。
       pi: normalizeAgentSettings(
         'pi',
         rawAgentOrLegacy(rawAgents, 'pi', agentKind, legacySettings),
@@ -140,13 +133,6 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
   };
 }
 
-/**
- * 群聊新建会话权限档的读取:新键优先, 回落旧键 `groupCtrPermissionMode`。
- *
- * 该设置最初叫「群聊 /ctr 新建任务权限档」, 作用域扩到「群里新建的所有会话」后
- * 键名改成 `groupPermissionMode`。写侧只写新键, 但已经存了旧键的配置文件必须继续
- * 生效 —— 用户升级后什么都不做, 原来选的档位照旧。
- */
 function readGroupPermissionMode(r: Record<string, unknown>): ImDefaultPermissionMode {
   if (isImDefaultPermissionMode(r.groupPermissionMode)) return r.groupPermissionMode;
   if (isImDefaultPermissionMode(r.groupCtrPermissionMode)) return r.groupCtrPermissionMode;
@@ -158,33 +144,14 @@ function normalizeChannelSettings(raw: unknown): ImDefaultSettings {
 }
 
 function usesLegacyRootSettings(record: Record<string, unknown>): boolean {
-  // Native v2/v3 channel-only writes omitted the empty global override while
-  // retaining its compatibility mirrors. Those mirrors are not v1 overrides.
   if ((record.schemaVersion === 2 || record.schemaVersion === 3) && isRecord(record.channels)
     && !('providerId' in record || 'model' in record || 'effort' in record)
     && record.global === undefined && record.agentKind === IM_DEFAULT_SETTINGS.agentKind
     && JSON.stringify(record.agents) === JSON.stringify(IM_DEFAULT_SETTINGS.agents)) return false;
-  // Detect legacy v1 overrides even after createOverrideSettingsFile merges
-  // them with v2 defaults (which injects schemaVersion/global/channels).
-  //
-  // Signals that root-level fields came from a v1 persisted file:
-  //   1. providerId/model/effort at root — v2 never writes these at root.
-  //   2. Root agentKind disagrees with global.agentKind — in v2 backward-compat
-  //      the root mirror always matches global; a v1 override diverges.
-  //   3. Root agentKind/agents present without any global — pure v1 input.
-  //   4. Root agents present without root agentKind, and global.agents equals
-  //      system defaults — a v1 agents-only override (user changed model/provider
-  //      without switching agent) merged over v2 defaults. In a real v2 file the
-  //      global.agents would reflect the user's customization, not defaults.
   const hasLegacyScalarOverrides =
     'providerId' in record || 'model' in record || 'effort' in record;
   const globalRecord = isRecord(record.global) ? record.global : null;
   const normalizedGlobal = globalRecord ? normalizeSettings(globalRecord) : null;
-  // In v2, the root agentKind mirror always equals normalizedGlobal.agentKind.
-  // A divergence means a v1 override's agentKind sits at root while global
-  // retains the defaults value. Normalize global before comparing so a partial
-  // v2 global (with agents but no agentKind) falls back to the default agentKind
-  // and doesn't spuriously diverge.
   const rootAgentKindDiverges =
     'agentKind' in record && normalizedGlobal !== null &&
     record.agentKind !== normalizedGlobal.agentKind;
@@ -204,9 +171,6 @@ function normalizeDocument(raw: unknown): ImDefaultSettingsDocument {
 
   const hasLegacyRootSettings = usesLegacyRootSettings(record);
 
-  // Before schema v2 there was one flat route shared by every IM channel.
-  // A legacy file is unambiguous user customization, so seed every channel
-  // from it once. The next write serializes a v2 document and ends inheritance.
   if (hasLegacyRootSettings) {
     const legacy = normalizeSettings(record);
     return {
@@ -299,7 +263,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-export function createImDefaultSettingsStore(settingsFilePath: () => string) {
+export function createImDefaultSettingsStore(settingsFilePath: () => string, prepareLockedWrite?: () => void) {
   const store = createOverrideSettingsFile<ImDefaultSettingsDocument>({
     filePath: settingsFilePath,
     defaults: IM_DEFAULT_SETTINGS_DOCUMENT,
@@ -318,14 +282,7 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
   function readImDefaultSettingsState(
     channel?: ImDefaultSettingsChannel,
   ): OverrideSettingsState<ImDefaultSettings> {
-    const value = readImDefaultSettings(channel);
-    const customizedKeys = settingsCustomizedKeys(value, IM_DEFAULT_SETTINGS);
-    return {
-      value,
-      isCustomized: customizedKeys.length > 0,
-      defaults: cloneSettings(IM_DEFAULT_SETTINGS),
-      customizedKeys,
-    };
+    return imDefaultSettingsState(readImDefaultSettings(channel));
   }
 
   function writeImDefaultSettingsPatch(
@@ -349,10 +306,54 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
     return readImDefaultSettingsState(channel);
   }
 
-  /**
-   * 合并后的设置预览(不写盘) —— 保存前比较路由指纹用: 只改权限档等不动路由默认的
-   * 保存, 不该被阻塞式回填(PR #5155 review P2)。
-   */
+  async function writeImDefaultSettingsPatchAtomic(
+    patch: ImDefaultSettingsPatch,
+    channel?: ImDefaultSettingsChannel,
+    options?: { assertWritable?: () => void },
+  ): Promise<OverrideSettingsState<ImDefaultSettings>> {
+    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
+      const document = state.value;
+      const current = channel ? document.channels[channel] : document.global;
+      const next = mergeSettingsPatch(current, patch);
+      return channel
+        ? { channels: { ...document.channels, [channel]: next } }
+        : { global: next };
+    }, { assertWritable: options?.assertWritable, prepareLockedWrite });
+    log.info('im default settings written', { channel: channel ?? 'global', patch });
+    return readImDefaultSettingsState(channel);
+  }
+
+  async function resetImDefaultSettingsAtomic(
+    channel?: ImDefaultSettingsChannel,
+    options?: { assertWritable?: () => void },
+  ): Promise<OverrideSettingsState<ImDefaultSettings>> {
+    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
+      const document = state.value;
+      return channel
+        ? { channels: { ...document.channels, [channel]: cloneSettings(IM_DEFAULT_SETTINGS) } }
+        : { global: cloneSettings(IM_DEFAULT_SETTINGS) };
+    }, { assertWritable: options?.assertWritable, prepareLockedWrite });
+    log.info('im default settings reset', { channel: channel ?? 'global' });
+    return readImDefaultSettingsState(channel);
+  }
+
+  function previewImDefaultSettingsChange(
+    patch: ImDefaultSettingsPatch,
+    channel?: ImDefaultSettingsChannel,
+  ): { current: ImDefaultSettings; next: ImDefaultSettings } {
+    const current = readImDefaultSettings(channel);
+    return { current, next: mergeSettingsPatch(current, patch) };
+  }
+
+  function previewImDefaultSettingsReset(
+    channel?: ImDefaultSettingsChannel,
+  ): { current: ImDefaultSettings; next: ImDefaultSettings } {
+    return {
+      current: readImDefaultSettings(channel),
+      next: cloneSettings(IM_DEFAULT_SETTINGS),
+    };
+  }
+
   function previewImDefaultSettingsPatch(
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
@@ -389,10 +390,123 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
     readImDefaultSettings,
     readImDefaultSettingsState,
     writeImDefaultSettingsPatch,
+    writeImDefaultSettingsPatchAtomic,
     previewImDefaultSettingsPatch,
+    previewImDefaultSettingsChange,
+    previewImDefaultSettingsReset,
     resetImDefaultSettings,
     resetImDefaultSettingsGlobal,
     resetImDefaultSettingsChannel,
+    resetImDefaultSettingsAtomic,
+  };
+}
+
+function imDefaultSettingsState(value: ImDefaultSettings): OverrideSettingsState<ImDefaultSettings> {
+  const customizedKeys = settingsCustomizedKeys(value, IM_DEFAULT_SETTINGS);
+  return { value, isCustomized: customizedKeys.length > 0, defaults: cloneSettings(IM_DEFAULT_SETTINGS), customizedKeys };
+}
+
+const migrationPending = () => createIpcError('PRECONDITION_FAILED', '旧版 IM 默认设置尚未完成归属迁移，请在普通桌面模式完成迁移后重试');
+
+function imSettingsPathExists(file: string): boolean {
+  try { fs.lstatSync(file); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw migrationPending();
+  }
+}
+
+function claimedLegacyImSettingsPath(root: string, ownerId: string | null): string | null {
+  if (!ownerId || ownerId === LOCAL_PROFILE_DATA_OWNER_ID) return null;
+  const legacy = path.join(root, 'im-default-settings.json');
+  if (!imSettingsPathExists(legacy)) return null;
+  const ownerKey = dataOwnerStorageKey(ownerId);
+  const claim = inspectSettingsJson(path.join(root, OWNER_NAMESPACE_CLAIM_MARKER), parseOwnerNamespaceClaim, 4096);
+  if (claim.status !== 'ready' || !claim.value) throw migrationPending();
+  if (claim.value.ownerKey !== ownerKey) return null;
+  const imOwnerKey = readLegacyImOwnerKey(root);
+  if (imOwnerKey && imOwnerKey !== ownerKey) return null;
+  if (!claim.value.complete || imOwnerKey === null) throw migrationPending();
+  return legacy;
+}
+
+function readImSettingsDocument(file: string) {
+  const settings = inspectSettingsJson(file, normalizeDocument);
+  if (settings.status !== 'ready') throw migrationPending();
+  return settings.missing ? null : settings;
+}
+
+function retireLegacyImSettings(legacy: string, scoped: string): void {
+  if (!readImSettingsDocument(scoped)) throw migrationPending();
+  fs.rmSync(legacy, { force: true });
+}
+
+export function retireLegacyImSettingsBeforeScopedReset(
+  root: string,
+  ownerId: string | null,
+  scoped: string,
+  canRetire: () => boolean,
+): void {
+  const legacy = claimedLegacyImSettingsPath(root, ownerId);
+  if (!legacy) return;
+  if (!canRetire()) throw migrationPending();
+  retireLegacyImSettings(legacy, scoped);
+}
+
+export function createHostOwnerImDefaultSettingsStore(paths: {
+  userDataDir: () => string;
+  scopedFile: () => string;
+  ownerId: () => string | null;
+}) {
+  const scopedStore = createImDefaultSettingsStore(paths.scopedFile, prepareWrite);
+  const claimedLegacyPath = () => claimedLegacyImSettingsPath(paths.userDataDir(), paths.ownerId());
+
+  function readImDefaultSettings(channel?: ImDefaultSettingsChannel): ImDefaultSettings {
+    const scoped = paths.scopedFile();
+    if (imSettingsPathExists(scoped)) return scopedStore.readImDefaultSettings(channel);
+    const legacy = claimedLegacyPath();
+    const settings = legacy ? readImSettingsDocument(legacy) : null;
+    if (!settings || imSettingsPathExists(scoped)) return scopedStore.readImDefaultSettings(channel);
+    return cloneSettings(channel ? settings.value.channels[channel] : settings.value.global);
+  }
+
+  function prepareWrite(): void {
+    const legacy = claimedLegacyPath();
+    if (!legacy) return;
+    const scoped = paths.scopedFile();
+    if (!imSettingsPathExists(scoped)) {
+      const settings = readImSettingsDocument(legacy);
+      if (!settings) return;
+      const staged = `${scoped}.${randomUUID()}.tmp`;
+      const fd = fs.openSync(staged, 'wx', 0o600);
+      try {
+        try {
+          fs.writeFileSync(fd, JSON.stringify(settings.raw));
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        try { fs.linkSync(staged, scoped); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      } finally {
+        fs.rmSync(staged, { force: true });
+      }
+    }
+    retireLegacyImSettings(legacy, scoped);
+  }
+
+  return {
+    readImDefaultSettings,
+    readImDefaultSettingsState: (channel?: ImDefaultSettingsChannel) => imDefaultSettingsState(readImDefaultSettings(channel)),
+    previewImDefaultSettingsChange: (patch: ImDefaultSettingsPatch, channel?: ImDefaultSettingsChannel) => {
+      const current = readImDefaultSettings(channel);
+      return { current, next: mergeSettingsPatch(current, patch) };
+    },
+    previewImDefaultSettingsReset: (channel?: ImDefaultSettingsChannel) => ({
+      current: readImDefaultSettings(channel), next: cloneSettings(IM_DEFAULT_SETTINGS),
+    }),
+    writeImDefaultSettingsPatchAtomic: scopedStore.writeImDefaultSettingsPatchAtomic,
+    resetImDefaultSettingsAtomic: scopedStore.resetImDefaultSettingsAtomic,
   };
 }
 
@@ -461,13 +575,8 @@ function documentOverrides(
 
   if (Object.keys(overrides).length === 0) return overrides;
 
-  // Write schemaVersion only when there are actual overrides, so that the
-  // "empty overrides → reset()" cleanup path in createOverrideSettingsFile works.
   overrides.schemaVersion = SETTINGS_SCHEMA_VERSION;
 
-  // Preserve flat legacy fields so that an older app version (pre-v2) reading
-  // this file still picks up the global route instead of falling back to
-  // system defaults.
   overrides.agentKind = next.global.agentKind;
   overrides.agents = next.global.agents;
 
@@ -537,7 +646,6 @@ function cloneSettings(settings: ImDefaultSettings): ImDefaultSettings {
   };
 }
 
-/** Closed Host adapter uses the same file/lock while preserving explicit default choices. */
 export function createHostImDefaultsStore(filePath: () => string) {
   return createOverrideSettingsFile<Record<string, unknown>>({
     filePath,

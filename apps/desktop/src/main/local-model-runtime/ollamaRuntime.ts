@@ -32,8 +32,8 @@ export interface OllamaRuntimeDeps {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
-  /** Defaults to OLLAMA_START_TIMEOUT_MS. */
   startTimeoutMs?: number;
+  check?: () => void;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -178,8 +178,6 @@ export async function probeOllamaStatus(deps: OllamaRuntimeDeps): Promise<LocalR
   try {
     const info = await fetchOllamaVersion((url, init) => deps.fetchImpl(url, {
       ...init,
-      // Keep the probe timeout while allowing only this caller's HTTP request
-      // to be interrupted. Cancellation never stops the shared Ollama process.
       signal: deps.signal ? AbortSignal.any([init.signal, deps.signal]) : init.signal,
     }));
     deps.signal?.throwIfAborted();
@@ -248,6 +246,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
   if (macOllamaAppInstalled(deps.platform, deps.appExists ?? existsSync)) {
     const openApp = deps.openApp ?? defaultOpenOfficialOllamaApp;
     try {
+      deps.check?.();
       await openApp();
     } catch (error) {
       return {
@@ -278,6 +277,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
     }
     try {
       sidecarBinary = binary;
+      deps.check?.();
       sidecar = spawnSidecar(binary);
     } catch (error) {
       return {
@@ -298,9 +298,6 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
     if (deps.signal?.aborted) throw new Error('aborted');
     const next = await probeOllamaStatus(deps);
     if (next.kind === 'ready' || next.kind === 'port-conflict') return next;
-    // A reused process may finish exiting after the initial failed probe.
-    // Recover once within this caller's original budget, without replacing a
-    // live child, undoing an explicit stop, or creating an unbounded crash loop.
     deps.signal?.throwIfAborted();
     if (
       !retriedExitedSidecar && sidecar && sidecarBinary && !sidecar.killed
@@ -309,6 +306,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
     ) {
       retriedExitedSidecar = true;
       try {
+        deps.check?.();
         sidecar = spawnSidecar(sidecarBinary);
       } catch (error) {
         return {

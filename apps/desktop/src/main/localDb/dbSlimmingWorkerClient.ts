@@ -4,9 +4,12 @@ import path from 'node:path';
 
 import { utilityProcess } from 'electron';
 
-import type {
-  RunDbSlimmingMaintenanceOptions,
-  RunDbSlimmingMaintenanceOutcome,
+import { createIpcError } from '../../shared/ipc-errors.js';
+
+import {
+  canCancelDbSlimmingMaintenance,
+  type RunDbSlimmingMaintenanceOptions,
+  type RunDbSlimmingMaintenanceOutcome,
 } from './dbSlimmingMaintenance';
 import {
   BETTER_SQLITE_NATIVE_BINDING_ENV,
@@ -14,6 +17,8 @@ import {
   resolveBetterSqliteNativeBinding,
 } from './betterSqliteFactory';
 import type {
+  DbSlimmingScanRequest,
+  ScanAggregateRow,
   DbSlimmingProcessCommand,
   DbSlimmingProcessMessage,
 } from './dbSlimmingProcessProtocol';
@@ -37,7 +42,6 @@ interface DbSlimmingUtilityProcessLike {
   kill(): boolean;
 }
 
-/** The isolated process failed before acknowledging that maintenance could begin. */
 export class DbSlimmingWorkerStartupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -52,7 +56,6 @@ export class DbSlimmingCancelledError extends Error {
   }
 }
 
-/** The utility process stopped while only disposable copies had been touched. */
 export class DbSlimmingWorkerPreReplacementError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -60,7 +63,6 @@ export class DbSlimmingWorkerPreReplacementError extends Error {
   }
 }
 
-/** The caller may fail visibly, but must keep exclusive database access until exit. */
 export class DbSlimmingWorkerTerminationUnconfirmedError extends Error {
   constructor(
     readonly terminationConfirmed: Promise<void>,
@@ -71,7 +73,6 @@ export class DbSlimmingWorkerTerminationUnconfirmedError extends Error {
   }
 }
 
-/** Keeps an external exclusivity guard alive until the utility process really exits. */
 export function deferReleaseUntilDbSlimmingWorkerTermination(
   error: unknown,
   release: () => void,
@@ -81,7 +82,6 @@ export function deferReleaseUntilDbSlimmingWorkerTermination(
   return true;
 }
 
-/** Allows large databases proportionally more silent native-call time without permitting a hang forever. */
 export function dbSlimmingWorkerInactivityTimeoutMs(beforeBytes: number): number {
   const databaseBytes = Number.isFinite(beforeBytes) ? Math.max(0, beforeBytes) : 0;
   return Math.min(
@@ -117,6 +117,98 @@ function forkDbSlimmingUtilityProcess(): DbSlimmingUtilityProcessLike {
   });
 }
 
+export const DB_SLIMMING_SCAN_TIMEOUT_MS = 5 * 60_000;
+
+let activeScan: DbSlimmingUtilityProcessLike | undefined;
+
+export function runDbSlimmingScanInWorker(
+  input: DbSlimmingScanRequest,
+  reportCorruption: () => void,
+  fork = forkDbSlimmingUtilityProcess,
+): Promise<ScanAggregateRow> {
+  return new Promise((resolve, reject) => {
+    if (activeScan) {
+      reject(createIpcError('PRECONDITION_FAILED', 'previous database scan has not exited'));
+      return;
+    }
+    const child = fork();
+    activeScan = child;
+    const terminate = () => {
+      try {
+        child.kill();
+      } catch {
+      }
+    };
+    let sent = false;
+    let outcome: ScanAggregateRow | Error | undefined;
+    let terminationTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: ScanAggregateRow | Error): void => {
+      if (outcome) return;
+      outcome = result;
+      if (result instanceof Error) reject(result);
+      clearTimeout(timer);
+      terminationTimer = setTimeout(() => {
+        reject(result instanceof Error ? result : new Error('database scan process did not exit'));
+        terminate();
+      }, DB_SLIMMING_WORKER_TERMINATION_TIMEOUT_MS);
+      terminationTimer.unref?.();
+      terminate();
+    };
+    const timer = setTimeout(() => {
+      finish(createIpcError('DB_SCAN_TIMEOUT', 'database scan timed out'));
+    }, DB_SLIMMING_SCAN_TIMEOUT_MS);
+    timer.unref?.();
+    child.on('exit', code => {
+      if (activeScan === child) activeScan = undefined;
+      clearTimeout(timer);
+      if (terminationTimer) clearTimeout(terminationTimer);
+      outcome ??= new Error(`database scan process exited with code ${code}`);
+      if (outcome instanceof Error) reject(outcome);
+      else resolve(outcome);
+    });
+    child.on('error', (...args) => finish(new Error(`database scan process error: ${args.map(String).join(' ')}`)));
+    child.on('message', (value: unknown) => {
+      if (activeScan !== child || !value || typeof value !== 'object') return;
+      const message = value as DbSlimmingProcessMessage;
+      if (sent && message.type === 'error' && message.error?.code === 'SQLITE_CORRUPT') {
+        reportCorruption();
+      }
+      if (outcome) {
+        terminate();
+        return;
+      }
+      if (message.type === 'ready' && !sent) {
+        sent = true;
+        try {
+          child.postMessage({ type: 'scan', input });
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)));
+        }
+      } else if (message.type === 'error') {
+        if (typeof message.error?.message !== 'string') {
+          finish(new Error('invalid database scan error'));
+          return;
+        }
+        const failure = new Error(message.error.message);
+        if (message.error.code === 'SQLITE_CORRUPT') Object.assign(failure, { code: 'SQLITE_CORRUPT' });
+        finish(failure);
+      } else if (message.type === 'scan-result' && sent) {
+        const row = message.row;
+        const validCount = (count: unknown): boolean => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0;
+        const validOptionalCount = (count: unknown): boolean => count === undefined || validCount(count);
+        if (!row || ![row.activeTaskCount, row.deletedTaskCount, row.archivedTaskCount,
+          row.messageCount, row.estimatedMessageBytes].every(validCount)
+          || !validOptionalCount(row.auxReclaimableCount)
+          || !validOptionalCount(row.auxReclaimableBytes)) {
+          finish(new Error('invalid database scan result'));
+          return;
+        }
+        finish(row);
+      }
+    });
+  });
+}
+
 function isProgressMessage(
   value: unknown,
 ): value is Extract<DbSlimmingProcessMessage, { type: 'progress' }> {
@@ -141,7 +233,6 @@ function isProgressMessage(
   );
 }
 
-/** Keeps DELETE / FTS / VACUUM outside Electron Main and makes long native calls cancellable. */
 export function runDbSlimmingMaintenanceInWorker(
   options: RunDbSlimmingMaintenanceOptions,
   fork: () => DbSlimmingUtilityProcessLike = forkDbSlimmingUtilityProcess,
@@ -163,7 +254,7 @@ export function runDbSlimmingMaintenanceInWorker(
     let terminationRequested = false;
     let commitSent = false;
     let timeoutError: Error | null = null;
-    let cancellable = options.request.phase === 'scheduled';
+    let cancellable = canCancelDbSlimmingMaintenance(options.dbFilePath, options.request);
     let lastProgress = 0;
     let lastPhase: string | null = null;
     let watchdogTimer: NodeJS.Timeout | null = null;
@@ -192,7 +283,6 @@ export function runDbSlimmingMaintenanceInWorker(
         try {
           child.kill();
         } catch {
-          // The one-shot utility process may already have exited after its result.
         }
       }
       complete();
@@ -284,9 +374,8 @@ export function runDbSlimmingMaintenanceInWorker(
         if (progress <= lastProgress) return;
         lastProgress = progress;
         armWatchdog(inactivityTimeoutMs, 'compacting the database');
-        options.onProgress?.({ phase: 'compacting', progress, cancellable: true });
+        options.onProgress?.({ phase: 'compacting', progress, cancellable });
       } catch {
-        // VACUUM INTO creates its output lazily; absence before the first page is normal.
       }
     }, 500);
     vacuumProgressTimer.unref?.();
@@ -341,8 +430,6 @@ export function runDbSlimmingMaintenanceInWorker(
       }
     });
     child.on('error', (...args) => {
-      // A process error does not prove the child has exited. Keep the writer
-      // lease and wait for exit (or the fail-closed termination guard).
       if (terminationRequested) return;
       requestTermination(
         new Error(`database cleanup process error: ${args.map(String).join(' ')}`),

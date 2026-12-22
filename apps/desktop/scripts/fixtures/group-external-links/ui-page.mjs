@@ -15,10 +15,8 @@ export default {
   },
   async check(page, ui) {
     if (ui.role === 'before') return;
-    // PR titles and states arrive from the local status cache once the chips are on screen.
     await page.locator('[data-github-link-chip][data-pr-status="merged"]').waitFor();
     assert.equal(await page.locator('[data-github-link-chip][data-pr-status="open"]').count(), 1);
-    // Unknown PR state keeps GitHub's short reference; my own message keeps its text.
     assert.equal(await page.getByText('makecindy/cindy#99001', { exact: true }).count(), 1);
     assert.equal(await page.getByRole('link', { name: 'https://github.com/makecindy/cindy/issues/12001', exact: true }).count(), 1);
     assert.equal(await page.getByRole('link', { name: '设计规范', exact: true }).count(), 1);

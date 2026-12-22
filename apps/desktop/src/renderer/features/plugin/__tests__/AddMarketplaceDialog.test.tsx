@@ -9,7 +9,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
-  // AuthContext 链路会引入 i18n 初始化,mock 必须补齐这些导出。
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -41,7 +40,6 @@ beforeEach(() => {
   };
 });
 
-/** 按 placeholder key 定位输入框（i18n 被 mock 成回显 key）。 */
 function input(key: string): HTMLElement {
   return screen.getByPlaceholderText(key);
 }
@@ -58,7 +56,6 @@ describe('AddMarketplaceDialog', () => {
   it('drops ref and sparse paths once the source turns out to be a local path', async () => {
     render(<AddMarketplaceDialog open onOpenChange={() => {}} onSourcesChanged={() => {}} />);
 
-    // 先按 Git 源填 ref 与稀疏路径。
     fireEvent.change(input('settings.ghosts.market.sources.sourcePlaceholder'), {
       target: { value: 'openai/plugins' },
     });
@@ -69,7 +66,6 @@ describe('AddMarketplaceDialog', () => {
       target: { value: 'plugins/a\nplugins/b' },
     });
 
-    // 再把来源改成本地目录:两个输入框变为禁用,用户无法自己清空它们。
     fireEvent.change(input('settings.ghosts.market.sources.sourcePlaceholder'), {
       target: { value: '~/team/plugins' },
     });
@@ -78,8 +74,6 @@ describe('AddMarketplaceDialog', () => {
     ).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.market.sources.add' }));
-    // 本地目录必须走 Main 原生选择器(选择即授权),输入的路径只是初始定位提示;
-    // Renderer 直传本地路径的 addSource 会在 IPC 层被拒。
     await waitFor(() => expect(pickLocalSource).toHaveBeenCalledWith('~/team/plugins'));
     expect(addSource).not.toHaveBeenCalled();
   });
@@ -109,9 +103,6 @@ describe('AddMarketplaceDialog', () => {
     );
     await waitFor(() => expect(listSources).toHaveBeenCalledTimes(1));
 
-    // 切号:来源摘要里有私有仓库 URL 与本地绝对路径,属于上一账号的数据。
-    // Main 的 generation 校验只能拒掉新请求,撤不回 Renderer 已缓存的列表,
-    // 所以必须由 Renderer 自己按账号作用域清空并重载。
     auth.mode = 'local';
     auth.dataOwnerId = 'local';
     view.rerender(
@@ -124,7 +115,6 @@ describe('AddMarketplaceDialog', () => {
   });
 
   it('shows the discovery receipt (with submodule hint) after a successful add', async () => {
-    // submodule 空目录形态:清单有条目、可用 0。回执必须点明成因而非静默。
     addSource.mockResolvedValueOnce({
       name: 'hub',
       addedAt: '2026-08-08T00:00:00.000Z',

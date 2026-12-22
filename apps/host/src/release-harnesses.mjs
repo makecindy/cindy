@@ -1,4 +1,3 @@
-/** Agent harness runtimes a standalone Host release can bundle (`apps/<name>/<platform>`). */
 export const RELEASE_HARNESSES = Object.freeze(['claude-code-bin', 'codex-package-bin', 'pi-bin', 'ripgrep-bin']);
 
 /**
@@ -19,7 +18,6 @@ export function selectReleaseHarnesses({ option, env = process.env } = {}) {
   }
   if (!requested.size) throw new Error('No harness selected; omit --harnesses to bundle all of them');
   const warnings = [];
-  // ripgrep is a tool, not an agent, but Pi's search and file tools depend on it.
   if (requested.has('pi-bin') && !requested.has('ripgrep-bin')) {
     warnings.push('pi-bin is selected without ripgrep-bin; Pi search and file tools need ripgrep, so bundle both.');
   }

@@ -5,7 +5,6 @@ import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import type { ProviderOAuthDeviceCode } from '@/hooks/useProviderOAuthDeviceCode';
 
-/** Manual recovery only; the native CLI remains the sole automatic browser opener. */
 export function OAuthBrowserLink({ url, onOpen }: { url: string; onOpen?: (url: string) => Promise<void> }) {
   const { t } = useTranslation();
   return (

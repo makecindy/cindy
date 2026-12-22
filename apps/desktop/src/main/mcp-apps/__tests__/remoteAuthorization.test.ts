@@ -151,7 +151,6 @@ describe('MCP Apps over the existing remote bridge', () => {
     const allowed = await f.request(f.bound, initialized);
     expect(allowed.status).toBe(202);
     await allowed.text();
-    // A method name alone must not turn a request into a handshake exemption.
     const denied = await f.request(f.base, { ...initialized, id: 4 });
     expect(denied.status).toBe(401);
     await denied.text();
@@ -284,18 +283,17 @@ describe('MCP Apps over the existing remote bridge', () => {
       params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
     };
     const created = createAppServer.mock.calls.length;
-    // #13302: distinguish a missing route from one that has no binding yet.
     for (const target of [f.base, url]) {
       const unbound = await fetch(target, { method: 'POST', headers: localHeaders, body: JSON.stringify(initialize) });
       expect(unbound.status).toBe(401);
-      expect(await unbound.text()).toBe('MCP App server requires a bound Session');
+      expect(await unbound.text()).toBe('Interactive view server requires a bound Session');
     }
     await vi.waitFor(() => {
       const records = readdirSync(logDir).filter(file => /^main-.*\.log$/.test(file))
         .flatMap(file => readFileSync(join(logDir, file), 'utf8').split('\n'))
         .filter(line => line.includes('[mcp-app-binding]'));
       expect(records.map(line => line.slice(line.indexOf('[WARN')))).toEqual([false, true].map(hasInstanceQuery =>
-        '[WARN ] [mcp-app-binding] rejected MCP App request without a bound Session ' +
+        '[WARN ] [mcp-app-binding] rejected Interactive view request without a bound Session ' +
         JSON.stringify({ reason: 'missing_session', hasSessionQuery: false, hasInstanceQuery })));
     });
     await bridge!.withDiscoveryContext(context, async () => {
@@ -322,7 +320,6 @@ describe('MCP Apps over the existing remote bridge', () => {
       await premature.text();
       bridge!.registerThreadContext('local-thread', context);
     });
-    // #14411: a second MCP client starts just after the discovery lease ended.
     const late = await fetch(url, { method: 'POST', headers: localHeaders, body: JSON.stringify(initialize) });
     expect(late.status).toBe(200);
     id = late.headers.get('mcp-session-id')!;

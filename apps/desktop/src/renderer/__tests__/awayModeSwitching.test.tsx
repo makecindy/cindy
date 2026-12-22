@@ -1,0 +1,163 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { AwayFromComputerSection } from '@/components/settings/AwayFromComputerSection';
+import type { AwayGuardState } from '../../shared/awayGuard';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('@/components/settings/AwayGuardShortcutRow', () => ({
+  AwayGuardShortcutRow: () => null,
+  useAwayGuardShortcutAvailable: () => false,
+}));
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false) {
+  let enabled = initiallyEnabled;
+  let keepAwake = false;
+  const state = (): AwayGuardState => ({ available: true, enabled, delaySeconds: null, permission: 'granted' });
+  const privacyGate = deferred();
+  const awakeGate = deferred();
+  const setAwayGuardEnabled = vi.fn(async (next: boolean) => {
+    await privacyGate.promise;
+    enabled = next;
+    return state();
+  });
+  const setKeepAwake = vi.fn(async (next: boolean) => {
+    await awakeGate.promise;
+    keepAwake = next;
+  });
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      platform,
+      windowBehavior: { getAwayGuardState: vi.fn(async () => state()), setAwayGuardEnabled },
+      deviceLink: { getState: vi.fn(async () => ({ keepAwake })), setKeepAwake, onKeepAwakeChanged: () => () => {} },
+    } as unknown as Window['electronAPI'],
+  });
+  return { privacyGate, awakeGate, setAwayGuardEnabled, setKeepAwake, state, keepAwake: () => keepAwake };
+}
+
+function options() {
+  return within(screen.getByRole('radiogroup', { name: 'settings.awayFromComputer.title' })).getAllByRole('radio') as HTMLButtonElement[];
+}
+
+async function renderReady() {
+  render(<AwayFromComputerSection />);
+  await waitFor(() => expect(options()).toHaveLength(3));
+}
+
+afterEach(() => {
+  cleanup();
+  delete (window as Partial<Window>).electronAPI;
+});
+
+describe.each(['darwin', 'linux'] as const)('away mode switching on %s', (platform) => {
+  it('restores radio focus after a pending save for consecutive keyboard choices', async () => {
+    const api = installApi(platform);
+    await renderReady();
+    options()[0].focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(api.setKeepAwake).toHaveBeenCalledWith(true);
+    options()[1].blur();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => api.awakeGate.resolve());
+    expect(document.activeElement).toBe(options()[1]);
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(api.setAwayGuardEnabled).toHaveBeenCalledWith(true);
+    options()[2].blur();
+    await act(async () => api.privacyGate.resolve());
+    expect(document.activeElement).toBe(options()[2]);
+    expect(options()[2].getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('blocks conflicting clicks and arrow navigation until privacy enable finishes, then allows switching', async () => {
+    const api = installApi(platform);
+    await renderReady();
+    fireEvent.click(options()[2]);
+    expect(api.setAwayGuardEnabled).toHaveBeenCalledWith(true);
+    expect(options().every((option) => option.disabled)).toBe(true);
+    fireEvent.click(options()[1]);
+    fireEvent.keyDown(screen.getByRole('radiogroup'), { key: 'ArrowDown' });
+    expect(api.setKeepAwake).not.toHaveBeenCalled();
+    await act(async () => api.privacyGate.resolve());
+    expect(options()[2].getAttribute('aria-checked')).toBe('true');
+    expect(options().every((option) => !option.disabled)).toBe(true);
+    await act(async () => api.awakeGate.resolve());
+    fireEvent.click(options()[1]);
+    await waitFor(() => expect(options()[1].getAttribute('aria-checked')).toBe('true'));
+    expect(api.state().enabled).toBe(false);
+    expect(api.keepAwake()).toBe(true);
+    expect(api.setAwayGuardEnabled.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('does not take focus back after the user moves to another control during a save', async () => {
+    const api = installApi(platform);
+    render(<><AwayFromComputerSection /><button>Other control</button></>);
+    await waitFor(() => expect(options()).toHaveLength(3));
+    options()[0].focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    const other = screen.getByRole('button', { name: 'Other control' });
+    other.focus();
+    await act(async () => api.awakeGate.resolve());
+    expect(document.activeElement).toBe(other);
+    expect(options()[1].getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('locks the whole transition while keep-awake saves before privacy is disabled', async () => {
+    const api = installApi(platform, true);
+    await renderReady();
+    fireEvent.click(options()[1]);
+    expect(api.setKeepAwake).toHaveBeenCalledWith(true);
+    expect(options().every((option) => option.disabled)).toBe(true);
+    fireEvent.click(options()[0]);
+    expect(api.setKeepAwake).toHaveBeenCalledTimes(1);
+    expect(api.setAwayGuardEnabled).not.toHaveBeenCalled();
+    await act(async () => api.awakeGate.resolve());
+    expect(api.setAwayGuardEnabled).toHaveBeenCalledWith(false);
+    expect(options().every((option) => option.disabled)).toBe(true);
+    await act(async () => api.privacyGate.resolve());
+    expect(options()[1].getAttribute('aria-checked')).toBe('true');
+    expect(options().every((option) => !option.disabled)).toBe(true);
+    fireEvent.click(options()[0]);
+    await waitFor(() => expect(options()[0].getAttribute('aria-checked')).toBe('true'));
+    expect(api.keepAwake()).toBe(false);
+    expect(api.state().enabled).toBe(false);
+  });
+
+  it('unlocks after privacy saving fails and permits a later awake choice', async () => {
+    const api = installApi(platform);
+    await renderReady();
+    fireEvent.click(options()[2]);
+    expect(options().every((option) => option.disabled)).toBe(true);
+    await act(async () => api.privacyGate.reject(new Error('isolated save failure')));
+    expect(options().every((option) => !option.disabled)).toBe(true);
+    expect(options()[0].getAttribute('aria-checked')).toBe('true');
+    await act(async () => api.awakeGate.resolve());
+    fireEvent.click(options()[1]);
+    await waitFor(() => expect(options()[1].getAttribute('aria-checked')).toBe('true'));
+    expect(api.keepAwake()).toBe(true);
+    expect(api.state().enabled).toBe(false);
+  });
+
+  it('keeps privacy enabled and unlocks after keep-awake saving fails', async () => {
+    const api = installApi(platform, true);
+    await renderReady();
+    fireEvent.click(options()[1]);
+    expect(options().every((option) => option.disabled)).toBe(true);
+    await act(async () => api.awakeGate.reject(new Error('isolated awake failure')));
+    expect(options().every((option) => !option.disabled)).toBe(true);
+    expect(options()[2].getAttribute('aria-checked')).toBe('true');
+    expect(api.setAwayGuardEnabled).not.toHaveBeenCalled();
+    expect(api.state().enabled).toBe(true);
+  });
+});

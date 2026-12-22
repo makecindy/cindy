@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 可观察结果：配置了 authorizeInbound 时，被拒的 HTTP 请求与 WebSocket 升级都在本地应答，
- *   模拟上游一次请求都收不到，超大请求恢复、请求守卫、路由变换都不被调用；放行时门里改写的
- *   凭据头就是转发出去的那份；检查函数抛错按 401 处理；不配置时与原来一样直接转发。
- * - 规则依据：Host 的回环代理要求入站凭据（放行表第 24 行），门在所有路由与变换之前。
- * - 最小失败输入：门放在恢复或路由之后；升级路径没有过门；改写后的头没有被转发。
- * - tier：integration（真实代理与本机 HTTP 服务，不出本机）。
- */
 import { createServer, type IncomingMessage } from 'node:http';
 import { connect } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';

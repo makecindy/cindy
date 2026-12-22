@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
-const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn() }));
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: vi.fn() }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn(), alert: vi.fn() }));
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: h.alert }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
@@ -28,7 +29,47 @@ vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifact
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
 vi.mock('@/session/CompanionProfileNativeView', () => ({ CompanionProfileNativeView: (p: any) => { h.view = p; return p.models; } }));
-vi.mock('@/session/CompanionCreateNativeView', () => ({ CompanionCreateNativeView: (p: any) => { h.create = p; return p.models ?? null; } }));
+vi.mock('@/session/CompanionCreateNativeView', async () => {
+  const { CompanionCreateNativeView } = await import('@/session/CompanionCreateNativeView.ios');
+  return { CompanionCreateNativeView: (p: ComponentProps<typeof CompanionCreateNativeView>) => {
+    h.create = p;
+    return p.deviceOptions && p.deviceOptions.length > 1 ? createElement(CompanionCreateNativeView, p) : p.models ?? null;
+  } };
+});
+vi.mock('@/session/ComposerSheet', () => ({ ComposerSheet: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/session/ComposerNativeSection', () => ({ ComposerNativeSection: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/session/CompanionNativeContent.ios', () => ({ CompanionNativeContent: () => null }));
+vi.mock('@expo/ui/swift-ui', async () => {
+  const { useRef } = await import('react');
+  return {
+    Button: ({ children, testID }: { children: ReactNode; testID?: string }) => createElement('button', { 'data-testid': testID }, children),
+    HStack: ({ children }: { children: ReactNode }) => children,
+    Picker: ({ label, selection, onSelectionChange, children }: {
+      label: string;
+      selection: string;
+      onSelectionChange(value: string): void;
+      children: Array<{ props: { children: string; modifiers: [string] } }>;
+    }) => (
+      <select aria-label={label} defaultValue={selection} onChange={event => onSelectionChange(event.currentTarget.value)}>
+        {children.map(({ props }) => <option key={props.modifiers[0]} value={props.modifiers[0]}>{props.children}</option>)}
+      </select>
+    ),
+    ProgressView: () => null,
+    Spacer: () => null,
+    Text: ({ children }: { children: ReactNode }) => children,
+    TextField: () => null,
+    useNativeState: (initial: string) => useRef({
+      value: initial,
+      get() { return this.value; },
+      set(value: string) { this.value = value; },
+    }).current,
+  };
+});
+vi.mock('@expo/ui/swift-ui/modifiers', () => ({
+  ...Object.fromEntries(['accessibilityLabel', 'buttonStyle', 'contentShape', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle'].map(name => [name, () => ({})])),
+  shapes: { rectangle: () => ({}) },
+  tag: (id: string) => id,
+}));
 vi.mock('@/session/CompanionImportSheet', async () => {
   const { useEffect, useState } = await import('react');
   return { CompanionImportSheet: (p: any) => {
@@ -75,7 +116,6 @@ it('asks to discard a conflicted draft on back instead of ignoring the gesture',
   const discard = vi.mocked(Alert.alert).mock.calls[0][2]!.find(button => button.style === 'destructive')!;
   await act(async () => discard.onPress!());
   expect(h.view.page).toBe('home'); expect(h.close).not.toHaveBeenCalled();
-  // The discarded draft gives way to the newer copy already read, not the stale one.
   await act(async () => h.view.onOpen('profile'));
   expect(h.view.values.name).toBe('Desktop edit'); expect(h.view.conflict).toBe(false);
 });
@@ -141,8 +181,6 @@ it('still saves an actual primary change to a legacy host', async () => {
   expect(h.view.dirty).toBe(false);
 });
 
-// 2026-11-09: the teammate task model setting is retired. An older host still lists its fields:
-// only the primary chain is shown, and a primary change goes back without them.
 it('hides an older host\'s retired task model and saves only the primary change', async () => {
   const primary = { harness: 'claude', model: 'claude-opus-5-5', providerId: 'anthropic', effort: 'medium', fastMode: false };
   const next = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai:account', effort: 'high', fastMode: true };
@@ -171,10 +209,50 @@ it('ignores a late save response after changing accounts', async () => {
   expect(h.close).not.toHaveBeenCalled(); expect(h.view.page).toBe('home'); expect(h.view.receipt).toBeNull(); expect(h.view.dirty).toBe(false);
 });
 
-async function renderCreate(online = true, visible = true) {
+async function renderCreate(online = true, visible = true, extra: Record<string, unknown> = {}) {
   root ??= createRoot(document.createElement('div'));
-  await act(async () => root!.render(createElement(CompanionCreateSheet, { visible, deviceId: 'host', deviceName: 'Mac', collectionId: 'teammates', online, onClose: h.close, onCreated: h.created })));
+  await act(async () => root!.render(createElement(CompanionCreateSheet, { visible, deviceId: 'host', deviceName: 'Mac', collectionId: 'teammates', online, onClose: h.close, onCreated: h.created, ...extra })));
 }
+
+it('remounts only the iOS device Picker on each canceled switch and discards the draft only on confirmation', async () => {
+  const container = document.createElement('div');
+  root = createRoot(container);
+  const changeDevice = vi.fn();
+  await renderCreate(true, true, { deviceOptions: [{ deviceId: 'host', deviceName: 'Mac' }, { deviceId: 'pc', deviceName: 'PC' }], onDeviceChange: changeDevice });
+  const draft = { name: 'Draft', avatarImageBase64: 'draft-portrait' };
+  await act(async () => h.create.onChange(draft));
+  const devicePicker = () => container.querySelector<HTMLSelectElement>('select[aria-label="session.new.selectDevice"]')!;
+  const submitButton = () => container.querySelector('[data-testid="companionCreate.submit"]');
+  const originalSubmit = submitButton();
+  const selectPc = () => act(async () => {
+    const picker = devicePicker();
+    picker.value = 'pc';
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(originalSubmit).not.toBeNull();
+  expect(devicePicker().value).toBe('host');
+  for (const attempt of [1, 2]) {
+    const previousPicker = devicePicker();
+    await selectPc();
+    expect(h.alert).toHaveBeenCalledTimes(attempt);
+    expect(devicePicker()).toBe(previousPicker);
+    expect(devicePicker().value).toBe('pc');
+    const buttons = h.alert.mock.lastCall![2];
+    await act(async () => buttons.find((button: any) => button.style === 'cancel').onPress());
+    expect(devicePicker()).not.toBe(previousPicker);
+    expect(devicePicker().value).toBe('host');
+    expect(submitButton()).toBe(originalSubmit);
+    expect(h.create.values).toEqual(draft);
+    expect(h.create.deviceId).toBe('host');
+    expect(changeDevice).not.toHaveBeenCalled();
+  }
+  await selectPc();
+  expect(h.alert).toHaveBeenCalledTimes(3);
+  const buttons = h.alert.mock.lastCall![2];
+  await act(async () => buttons.find((button: any) => button.style === 'destructive').onPress());
+  expect(changeDevice).toHaveBeenCalledWith('pc');
+  expect(h.create.values.name).toBe('');
+});
 it('returns to native creation after closing import and remounts import only on a fresh entry', async () => {
   h.read.mockResolvedValue({ resource: { ...resource, actions: [{ id: 'open-agent-import', label: 'Import' }] }, panels: [panel] });
   await renderCreate(); await act(async () => h.create.onImport());
@@ -223,6 +301,25 @@ it('keeps a dirty skill draft when deletion confirmation is canceled', async () 
   expect(h.view.values.body).toBe('Keep my draft'); expect(h.view.dirty).toBe(true); expect(h.invoke).not.toHaveBeenCalled();
 });
 
+it('does not let a late older refresh overwrite the newer profile in the cache', async () => {
+  setMobileAuthOwner('profile-cache-owner', 'global');
+  const profile = (revision: string) => ({ resource: { ...resource, revision }, panels: [panel] });
+  let resolveSlow: (value: unknown) => void = () => {};
+  h.read.mockImplementationOnce(() => new Promise(resolve => { resolveSlow = resolve; }));
+  await render();
+  h.read.mockResolvedValueOnce(profile('v2'));
+  await act(async () => h.view.onRetry());
+  expect(h.view.data.resource.revision).toBe('v2');
+  await act(async () => resolveSlow(profile('v1')));
+  expect(h.view.data.resource.revision).toBe('v2');
+  await act(async () => root!.unmount());
+  root = undefined;
+  h.read.mockImplementation(() => new Promise(() => undefined));
+  await render();
+  expect(h.view.data.resource.revision).toBe('v2');
+  setMobileAuthOwner(null);
+});
+
 it('reopens the host link on refresh and keeps the unsaved draft', async () => {
   await render(); await act(async () => h.view.onOpen('profile'));
   await act(async () => h.view.onChange({ name: 'Reconnect draft' }));
@@ -238,11 +335,24 @@ it('reopens the host link on refresh and keeps the unsaved draft', async () => {
   expect(h.view.dirty).toBe(true);
 });
 
-// Unit: a Host response retires the resource before the settings sheet can close.
 it('dismisses after a successful delete and passes the Host receipt to the list', async () => {
   await render();
   h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
-  await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
+  await act(async () => h.view.onChange({ keepLocalProject: true }));
+  await act(async () => h.view.onSubmit({
+    id: 'delete',
+    values: { keepLocalProject: false },
+    action: { id: 'delete-grant', fields: [{ id: 'keepLocalProject', kind: 'toggle' }] },
+  }, true));
+  expect(h.invoke).toHaveBeenCalledWith(
+    expect.any(Function),
+    { deviceId: 'host', deviceName: 'Mac' },
+    expect.objectContaining({
+      actionId: 'delete-grant',
+      input: { keepLocalProject: true },
+    }),
+    'en',
+  );
   expect(h.close).toHaveBeenCalledOnce();
   expect(h.deleted).not.toHaveBeenCalled();
   await act(async () => h.view.onClosed());
@@ -251,9 +361,25 @@ it('dismisses after a successful delete and passes the Host receipt to the list'
   expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('Buddy deleted');
 });
 
-// #14197 P3: the settings submit handler must distinguish a refusal from a lost reply.
-// The previous test checked distinct reasons under the same title. Each row supplies one
-// actual invoke failure and checks the native alert title, reason, and next step (unit).
+it('auto-fills confirmName when deleting against a legacy Host that still expects confirmName', async () => {
+  await render();
+  h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
+  await act(async () => h.view.onSubmit({
+    id: 'delete',
+    values: {},
+    action: { id: 'delete-grant', fields: [{ id: 'confirmName', kind: 'text' }] },
+  }, true));
+  expect(h.invoke).toHaveBeenCalledWith(
+    expect.any(Function),
+    { deviceId: 'host', deviceName: 'Mac' },
+    expect.objectContaining({
+      actionId: 'delete-grant',
+      input: { confirmName: 'Cindy' },
+    }),
+    'en',
+  );
+});
+
 it.each([
   ['changed buddy', new Error('[PRECONDITION_FAILED] the buddy changed'), 'deleteFailed', 'Remote reason'],
   ['wrong name', new Error('[INVALID_PARAMS] the full buddy name is required'), 'deleteFailed', 'Remote reason'],
@@ -309,7 +435,6 @@ it('explains a rename collision instead of an ambiguous save failure', async () 
   expect(h.view.error).toBe(true);
   expect(h.view.errorLabel).toBe('devices.companionProfile.nameTaken');
   expect(h.view.values.name).toBe('Aster');
-  // The next attempt starts without the stale collision notice.
   await act(async () => h.view.onChange({ name: 'Aster 2' }));
   await act(async () => h.view.onSubmit(h.view.panel));
   expect(h.view.errorLabel).toBeUndefined();
@@ -346,14 +471,12 @@ it('resends the exact unconfirmed teammate and only unlocks edits after a host r
   await act(async () => h.create.onChange({ ...h.create.values, name: 'Nova' }));
   h.invoke.mockRejectedValueOnce(new Error('TIMEOUT'));
   await act(async () => h.create.onSubmit());
-  // The host may already hold Nova under this request: an edit now would be silently dropped.
   expect(h.create.locked).toBe(true);
   await act(async () => h.create.onChange({ ...h.create.values, name: 'Nova 2' }));
   expect(h.create.values.name).toBe('Nova');
   h.invoke.mockRejectedValueOnce(new Error('[INVALID_PARAMS] Invalid teammate editor input'));
   await act(async () => h.create.onSubmit());
   expect(h.invoke.mock.calls[1][2].input).toEqual(h.invoke.mock.calls[0][2].input);
-  // A rejection proves nothing was created; the user can correct the form.
   expect(h.create.locked).toBe(false);
   await act(async () => h.create.onChange({ ...h.create.values, name: 'Nova 2' }));
   expect(h.create.values.name).toBe('Nova 2');
@@ -373,7 +496,6 @@ it('blocks a duplicate name before submitting and keeps the form after a failed 
   expect(h.create.duplicate).toBe(false);
   h.invoke.mockRejectedValueOnce(new Error('[ALREADY_EXISTS] hidden teammate'));
   await act(async () => h.create.onSubmit());
-  // The host can still reject names this list does not show; the form stays for a new name.
   expect(h.create.nameTaken).toBe(true); expect(h.create.error).toBe(true);
   expect(h.create.panel).toBeDefined(); expect(h.create.values.name).toBe('Nova');
   cache.writeRemoteCollectionCache(':1', 'teammates', []);
@@ -417,7 +539,6 @@ it.each([undefined, JSON.stringify([{ harness: 'pi', model: 'default', providerI
   },
 );
 
-// Both platform views share dismissal/navigation: no resource binding may follow an IM task.
 it('opens the original IM task on its computer after the settings sheet closes', async () => {
   await render();
   await act(async () => h.view.channels.props.onOpenTask('channel-original'));

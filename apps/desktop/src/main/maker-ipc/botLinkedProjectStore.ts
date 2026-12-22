@@ -18,10 +18,6 @@ export async function mergeCompanionWorkbench(...args: Parameters<typeof core.me
   broadcastBotLinkedProjectsChanged(args[1]);
 }
 
-/**
- * Linked projects or "opened by this teammate" records changed. The channel name is kept from the
- * V1 workbench (`maker:bot-workbench:changed`); the renderer re-reads follow scopes on it.
- */
 export function broadcastBotLinkedProjectsChanged(botId: string): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;

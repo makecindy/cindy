@@ -205,8 +205,6 @@ describe('instructions injection transform', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const transform = createInstructionsInjectionTransform({ registry });
 
-    // codex 实际总会带 instructions;这里覆盖 instructions 缺失的防御分支:
-    // before 为空 → 产品 prompt 直接作为顶层 instructions(无 base 前缀、无 \n\n 分隔)。
     const result = transform({ input: [] }, ctx({ 'thread-id': 'thread-1' }));
 
     expect(result).toMatchObject({ instructions: 'PRODUCT_PROMPT' });

@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   StyleSheet,
   View,
@@ -10,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
+  ChevronRight,
   ChevronUp,
   ChevronsUpDown,
   X,
@@ -51,11 +53,18 @@ import {
   ALL_INTERVAL_OPTION_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
+  isAutomationFormDirty,
   parseClockParts,
   type AutomationCadencePreset,
+  type AutomationFormSnapshot,
   type AutomationHostTarget,
 } from './automationsModel';
 import { AutomationTimePickerDialog } from './AutomationTimePickerDialog';
+import {
+  AutomationModelPickerSheet,
+  automationDraftModelLabel,
+  type AutomationModelDisplayOverride,
+} from './AutomationModelPickerSheet';
 
 const PRESETS: readonly AutomationCadencePreset[] = [
   'daily',
@@ -97,7 +106,6 @@ interface DropdownOption {
   label: string;
 }
 
-/** Theme-native grayscale pill switch matching the directory list on non-iOS. */
 const CompactFormSwitch = memo(function CompactFormSwitch({
   accessibilityLabel,
   disabled,
@@ -138,12 +146,6 @@ const CompactFormSwitch = memo(function CompactFormSwitch({
   );
 });
 
-/**
- * Clean labeled dropdown row aligned with iOS Form `Picker(menu)` rows:
- * - Left label, right value + subtle up/down chevron (no extra leading icons).
- * - Uses Android Jetpack Compose `AnchoredPullDownMenu` when available, with an
- *   inline radio fallback for Web/test environments.
- */
 function FormDropdownRow({
   label,
   valueLabel,
@@ -256,14 +258,6 @@ function FormDropdownRow({
   );
 }
 
-/**
- * Android / cross-platform create/edit automation sheet aligned 1:1 with iOS Form:
- * - Symmetric circular header Cancel (X) and prominent Confirm (Check) actions in the
- *   sheet header so the soft keyboard never obstructs saving.
- * - Clean single-row Computer selector, Basics inputs, 3-row Schedule card (Preset menu,
- *   single-row Time selector opening native Android Material 3 `TimePickerDialog`, and
- *   Timezone menu), pill Workspace segmented selector, and Options switches.
- */
 export function AutomationFormSheet({
   visible,
   mode,
@@ -285,6 +279,7 @@ export function AutomationFormSheet({
   );
 
   const [snap, setSnap] = useState<ContextSheetSnap>('full');
+  const [surfaceEpoch, setSurfaceEpoch] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [draft, setDraft] = useState(() => createInitialAutomationFormState(initialSchedule).draft);
   const [cadence, setCadence] = useState(() => createInitialAutomationFormState(initialSchedule).cadence);
@@ -292,6 +287,8 @@ export function AutomationFormSheet({
   const [timePickerOpen, setTimePickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
 
   const onlineTargetsRef = useRef(onlineTargets);
   onlineTargetsRef.current = onlineTargets;
@@ -299,9 +296,8 @@ export function AutomationFormSheet({
   initialScheduleRef.current = initialSchedule;
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
+  const initialFormRef = useRef<AutomationFormSnapshot | null>(null);
 
-  // Initialize only when opening the sheet or switching the edited target so
-  // background presence/connectivity updates never wipe user input or `saving`.
   const formSessionKey = visible
     ? mode === 'edit'
       ? `edit:${initialDeviceId ?? ''}:${initialSchedule?.id ?? ''}`
@@ -309,17 +305,23 @@ export function AutomationFormSheet({
     : null;
 
   useEffect(() => {
-    if (!formSessionKey) return;
+    if (!formSessionKey) {
+      setModelPickerOpen(false);
+      return;
+    }
     const currentOnlineTargets = onlineTargetsRef.current;
     const currentInitialDeviceId = initialDeviceIdRef.current;
     setSnap('full');
     const initial = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
+    initialFormRef.current = initial;
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
     setTimePickerOpen(false);
     setErrorText(null);
     setSaving(false);
+    setModelPickerOpen(false);
+    setModelDisplay(null);
 
     if (mode === 'edit' && currentInitialDeviceId) {
       setSelectedDeviceId(currentInitialDeviceId);
@@ -331,11 +333,9 @@ export function AutomationFormSheet({
     } else {
       setSelectedDeviceId(currentOnlineTargets[0]?.deviceId ?? currentInitialDeviceId ?? '');
     }
-    // Intentionally keyed only on `formSessionKey` (which encodes visible + mode + edit target).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formSessionKey]);
 
-  // Fill an empty computer selection in create mode if a computer comes online after opening.
   useEffect(() => {
     if (!visible || mode !== 'create' || selectedDeviceId) return;
     const fallback = onlineTargets[0]?.deviceId ?? '';
@@ -409,6 +409,27 @@ export function AutomationFormSheet({
 
   const showTimezonePicker =
     cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
+  const modelSummary = useMemo(
+    () => automationDraftModelLabel(draft, t, modelDisplay),
+    [draft, modelDisplay, t],
+  );
+  const handleSelectDevice = (nextDeviceId: string) => {
+    setSelectedDeviceId(nextDeviceId);
+    if (nextDeviceId !== selectedDeviceId) {
+      setModelDisplay(null);
+      setDraft((prev) => ({
+        ...prev,
+        ...(prev.agentKind === 'acp' ? { agentKind: 'claude-code' as const } : {}),
+        model: '',
+        providerId: '',
+        effort: '',
+        fastMode: false,
+        modelGroup: undefined,
+        modelAgentKind: undefined,
+        modelAgentDeviceId: prev.modelAgentDeviceId === undefined ? undefined : '',
+      }));
+    }
+  };
 
   const handleSave = async () => {
     if (saving) return;
@@ -450,16 +471,39 @@ export function AutomationFormSheet({
   );
   const submitDisabled = saving || !selectedDeviceId;
 
+  const requestClose = () => {
+    if (saving) return false;
+    if (!isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
+      onClose();
+      return false;
+    }
+    Alert.alert(
+      t('automations.form.unsavedTitle'),
+      t('automations.form.unsavedBody'),
+      [
+        { text: t('automations.form.keepEditing'), style: 'cancel' },
+        { text: t('automations.form.discard'), style: 'destructive', onPress: onClose },
+      ],
+    );
+    return true;
+  };
+
+  const requestSwipeClose = () => {
+    if (requestClose()) setSurfaceEpoch((value) => value + 1);
+  };
+
   return (
+    <>
     <SheetModal
       keyboardAvoiding
-      visible={visible}
-      onRequestClose={saving ? () => undefined : onClose}
-      onBackdropPress={saving ? () => undefined : onClose}
+      visible={visible && !modelPickerOpen}
+      onRequestClose={requestClose}
+      onBackdropPress={requestClose}
     >
       <SheetSurface
+        key={surfaceEpoch}
         title={t(mode === 'edit' ? 'automations.form.editTitle' : 'automations.form.createTitle')}
-        onClose={saving ? () => undefined : onClose}
+        onClose={requestSwipeClose}
         heights={heights}
         snap={snap}
         onSnapChange={setSnap}
@@ -473,7 +517,7 @@ export function AutomationFormSheet({
             disabled={saving}
             hitSlop={spacing.xs}
             onPress={() => {
-              if (!saving) onClose();
+              requestClose();
             }}
             style={({ pressed }) => [
               styles.headerCircleButton,
@@ -521,7 +565,7 @@ export function AutomationFormSheet({
                 value={selectedDeviceId}
                 options={deviceOptions}
                 disabled={saving || mode === 'edit' || onlineTargets.length <= 1}
-                onSelect={(nextDeviceId) => setSelectedDeviceId(nextDeviceId)}
+                onSelect={(nextDeviceId) => handleSelectDevice(nextDeviceId)}
                 testID="automations.form.deviceDropdown"
                 optionTestIDPrefix="automations.form.device"
               />
@@ -744,6 +788,27 @@ export function AutomationFormSheet({
             </View>
           </View>
 
+          {!isScriptMode && selectedDeviceId ? (
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>{t('models.picker.title')}</Text>
+              <View style={styles.card}>
+                <Pressable
+                  accessibilityLabel={`${t('models.picker.title')}: ${modelSummary}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: saving }}
+                  disabled={saving}
+                  onPress={() => setModelPickerOpen(true)}
+                  style={({ pressed }) => [styles.labeledRow, pressed && !saving && styles.pressed]}
+                  testID="automations.form.model"
+                >
+                  <Text style={styles.rowLabel}>{t('models.picker.title')}</Text>
+                  <Text style={styles.rowValueRight} numberOfLines={1}>{modelSummary}</Text>
+                  <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>{t('automations.form.options')}</Text>
             <View style={styles.card}>
@@ -794,6 +859,20 @@ export function AutomationFormSheet({
         </View>
       </SheetSurface>
     </SheetModal>
+    {modelPickerOpen && selectedDeviceId ? (
+      <AutomationModelPickerSheet
+        visible
+        deviceId={selectedDeviceId}
+        deviceName={targetName}
+        draft={draft}
+        onChange={(patch, display) => {
+          setDraft((prev) => ({ ...prev, ...patch }));
+          if (display !== undefined) setModelDisplay(display);
+        }}
+        onClose={() => setModelPickerOpen(false)}
+      />
+    ) : null}
+    </>
   );
 }
 

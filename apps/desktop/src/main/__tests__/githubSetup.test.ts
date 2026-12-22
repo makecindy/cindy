@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
+import type { GithubSetupStartOptions, GithubSetupState } from '../../shared/githubSetup';
 import { GithubSetup, deviceCodeFromOutput } from '../git-context/githubSetup';
 import { exposeManagedGhOnPath, systemGhBinary } from '../git-context/ghBinary';
 import { ghArtifact } from '../git-context/ghArtifact';
@@ -11,8 +12,13 @@ function fixture() {
     resolveBinary: vi.fn(async () => '/existing/gh'),
     available: vi.fn(async () => true),
     authenticated: vi.fn(async () => true),
-    install: vi.fn(async (_signal: AbortSignal, _update: unknown) => '/managed/gh'),
-    login: vi.fn(async (_binary: string, _signal: AbortSignal, _update: unknown) => {}),
+    install: vi.fn(async (_signal: AbortSignal, _update: (state: GithubSetupState) => void) => '/managed/gh'),
+    login: vi.fn(async (
+      _binary: string,
+      _signal: AbortSignal,
+      _update: (state: GithubSetupState) => void,
+      _options?: GithubSetupStartOptions,
+    ) => {}),
     connected: vi.fn(),
   };
   return { deps, setup: new GithubSetup(deps) };
@@ -98,8 +104,6 @@ describe('GitHub setup', () => {
       expect(systemGhBinary(platform, (p) => p === expected, home)).toBe(expected);
     },
   );
-  // Onboarding installed gh privately, so PR follow-up checks and tasks (which run `gh`
-  // by name from process.env) reported "gh not found" while setup said connected.
   it.each([
     {
       name: 'appends after a user-installed gh so it keeps precedence',
@@ -181,5 +185,97 @@ describe('GitHub setup', () => {
     finish({ state: 'closed', title: 'old', html_url: '', branch: '' });
     await old;
     expect(await service.getStatuses([query])).toMatchObject([{ title: 'fresh' }]);
+  });
+
+  it('forces device refresh for an already-authenticated gh account and exposes the device code via waitForChallenge', async () => {
+    const { setup, deps } = fixture();
+    let finishLogin!: () => void;
+    deps.login.mockImplementationOnce(async (_binary, _signal, update) => {
+      update({ phase: 'authorizing', userCode: 'ABCD-1234', verificationUrl: 'https://github.com/login/device' });
+      await new Promise<void>((resolve) => { finishLogin = resolve; });
+    });
+    const challenge = await setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' });
+    expect(challenge).toEqual({ status: 'challenge', userCode: 'ABCD-1234' });
+    expect(deps.login).toHaveBeenCalledWith(
+      '/existing/gh',
+      expect.any(AbortSignal),
+      expect.any(Function),
+      { mode: 'refresh', organization: 'acme' },
+    );
+    await expect(setup.startDeviceFlow({ organization: 'acme' })).resolves.toEqual({ status: 'busy' });
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'other-org' })).resolves.toEqual({ status: 'busy' });
+    const otherRequest = new AbortController();
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'ACME' }, otherRequest.signal)).resolves.toEqual({ status: 'busy' });
+    otherRequest.abort();
+    expect(deps.login.mock.calls[0][1].aborted).toBe(false);
+    expect(deps.login).toHaveBeenCalledOnce();
+    finishLogin();
+    await vi.waitFor(() => expect(setup.snapshot()).toEqual({
+      phase: 'connected',
+      mode: 'refresh',
+      organization: 'acme',
+    }));
+    expect(deps.connected).toHaveBeenCalledOnce();
+  });
+  it('does not give a device-only caller the code from an install-enabled desktop operation', async () => {
+    const { setup, deps } = fixture();
+    setup.start({ mode: 'refresh', organization: 'acme' });
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' })).resolves.toEqual({ status: 'busy' });
+    await vi.waitFor(() => expect(setup.snapshot().phase).toBe('connected'));
+    expect(deps.login).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('aborts the owning gh login and suppresses late output (code delivered: %s)', async (deliverCode) => {
+    const { setup, deps } = fixture();
+    const request = new AbortController();
+    deps.login.mockImplementationOnce(async (_binary, signal, update) => {
+      const publish = () => update({ phase: 'authorizing', userCode: 'ABCD-1234' });
+      if (deliverCode) publish();
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => {
+        publish();
+        resolve();
+      }, { once: true }));
+    });
+    const flow = setup.startDeviceFlow({ mode: 'refresh' }, request.signal);
+    await vi.waitFor(() => expect(deps.login).toHaveBeenCalledOnce());
+    if (deliverCode) await expect(flow).resolves.toMatchObject({ status: 'challenge' });
+    request.abort();
+    if (!deliverCode) await expect(flow).resolves.toEqual({ status: 'cancelled' });
+    await vi.waitFor(() => expect(setup.snapshot()).toEqual({ phase: 'cancelled', mode: 'refresh' }));
+    expect(deps.connected).not.toHaveBeenCalled();
+    await expect(setup.startDeviceFlow()).resolves.toEqual({ status: 'connected' });
+  });
+  it('stops a device login which fails to produce a code by the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { setup, deps } = fixture();
+      deps.login.mockImplementationOnce(async (_binary, signal) => {
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+      });
+      const flow = setup.startDeviceFlow({ mode: 'refresh' });
+      await vi.advanceTimersByTimeAsync(12_000);
+      await expect(flow).resolves.toEqual({ status: 'timeout' });
+      expect(deps.login.mock.calls[0][1].aborted).toBe(true);
+      await expect(setup.startDeviceFlow()).resolves.toEqual({ status: 'connected' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to login mode when refreshing an unauthenticated gh account and skips install when allowInstall is false', async () => {
+    const { setup, deps } = fixture();
+    deps.available.mockResolvedValueOnce(false);
+    expect(await setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' })).toEqual({ status: 'missing-cli' });
+    expect(deps.install).not.toHaveBeenCalled();
+
+    deps.available.mockResolvedValue(true);
+    deps.authenticated.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    setup.start({ mode: 'refresh', organization: 'acme' });
+    await vi.waitFor(() => expect(setup.snapshot().phase).toBe('connected'));
+    expect(deps.login).toHaveBeenCalledWith(
+      '/existing/gh',
+      expect.any(AbortSignal),
+      expect.any(Function),
+      { mode: 'login', organization: 'acme' },
+    );
   });
 });

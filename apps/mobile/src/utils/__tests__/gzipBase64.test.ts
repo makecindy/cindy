@@ -25,8 +25,6 @@ describe('gzip base64 decoding', () => {
   });
 });
 
-// push-deflate-v1 跨实现契约：Desktop 被控端用 Node zlib 编码，手机用 pako 解码，两端必须按字节
-// 使用同一份预置字典；字典不一致或上限失效时，手机会丢掉推送或无界展开。
 describe('push-deflate decoding', () => {
   const text = JSON.stringify({ sessionId: 's', events: [{ event: { type: 'text', data: { text: '弱网下的流式正文 ✓', isFinal: false } } }] });
   const encoded = deflateRawBase64Sync(text, 4, PUSH_TRANSFER_DICTIONARY_V1).compressed.toString('base64');

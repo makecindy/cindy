@@ -103,16 +103,11 @@ describe('pi session tree adapter', () => {
       .toThrow('no failed response');
   });
 
-  // #8383: a gateway that enforces a request-body byte limit answers HTTP 400
-  // (BadRequest.TooLarge), not 413. requestTooLarge decides whether a user retry compacts
-  // before resending; missing it resends the same image history and the task stops at
-  // "Could not complete the reply". Existing cases cover only the 413 and buffer wordings.
-  // Each spelling is a separate row so dropping either alternative fails that row alone;
-  // the transport-failure row keeps the boundary from widening. The combined production
-  // payload is covered end-to-end by the gateway-400 mode in pi-provider-routing.test.ts.
   it.each([
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
+    { spelling: 'the decoded body exceeds bytes wording', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', requestTooLarge: true },
+    { spelling: 'a 502 mentioning decoded body bytes', errorMessage: '502 {"error":{"message":"decoded body exceeds 50331648 bytes"}}', requestTooLarge: false },
     { spelling: 'an unrelated transport failure', errorMessage: 'upstream returned 502 Bad Gateway', requestTooLarge: false },
   ])('scores $spelling as requestTooLarge=$requestTooLarge', ({ errorMessage, requestTooLarge }) => {
     expect(piRetryBranch(retryTree([{
@@ -138,8 +133,6 @@ describe('pi session tree adapter', () => {
       .toThrow('discard output or session state');
   });
 
-  // #11339, unit: branch rehydration must distinguish old and new calls even
-  // when their raw Pi tool names match. Existing tests only restored MCP calls.
   it('distinguishes a native extension call from old and new Cindy subagent calls', () => {
     const toolCall = (id: string, name: string) => ({
       type: 'toolCall', id, name, arguments: {},
@@ -157,7 +150,6 @@ describe('pi session tree adapter', () => {
     expect(snapshot.roots[0].children[0].children[0].children).toEqual([
       expect.objectContaining({ id: '4', parentId: '2', role: 'tool' }),
     ]);
-    // A stopped turn can leave the metadata as the raw leaf.
     expect(normalizePiSessionTree({ ...data, leafId: '3' }).leafId).toBe('2');
     const expectedCalls = [
       { toolUseId: 'same-call-id', toolName: 'subagent', input: {} },

@@ -5,7 +5,6 @@ import { personalDiscordFinalTextAuthorization } from './channelAccessStore';
 import { createDiscordFinalTextStorage } from './finalTextStorageCore';
 import { botDiscordFinalTextAuthorization } from '../shared/botImConnectionStore';
 
-/** Each call captures one owner; awaited old operations cannot write into the next owner's folder. */
 export function discordFinalTextStorage(connectionKey: string, personal: boolean): DiscordFinalTextStorage {
   const owner = activeOwnerScopeKey();
   return createDiscordFinalTextStorage({

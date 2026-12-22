@@ -5,8 +5,7 @@ import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** Shared thread summary for group and companion conversations. */
-export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot = false, leadingIcon, leadingLabel, leadingTestID, topicExcerpt, pill = false, trailing, onPress, onLongPress, testID, accessibilityHint, compact = false }: {
+export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot = false, leadingIcon, leadingLabel, leadingTestID, topicExcerpt, pill = false, trailing, onPress, onLongPress, testID, accessibilityHint, compact = false, showEmpty = false }: {
   avatars: ReactNode[];
   replyCount: number;
   lastReplyAt?: number | null;
@@ -22,10 +21,11 @@ export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot 
   testID: string;
   accessibilityHint?: string;
   compact?: boolean;
+  showEmpty?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  if (!replyCount) return null;
+  if (!replyCount && !showEmpty) return null;
   let time: string | undefined;
   if (lastReplyAt) {
     if (compact) {
@@ -35,7 +35,6 @@ export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot 
       time = t(minutes < 60 ? 'groupChat.thread.lastMinutes' : 'groupChat.thread.lastHours', { count: minutes < 60 ? minutes : Math.floor(minutes / 60) });
     }
   }
-  // Keep all summary variants (default 44pt, compact 32+6*2, pill 28+8*2) at >= 44pt touch target.
   const hitSlop = pill ? spacing.sm : compact ? 6 : undefined;
   return <Pressable accessibilityRole="button" accessibilityHint={accessibilityHint} delayLongPress={260} hitSlop={hitSlop} onPress={onPress} onLongPress={onLongPress}
     style={({ pressed }) => [styles.entry, compact && styles.compactEntry, pill && styles.pillEntry, pressed && styles.pressed]} testID={testID}>
@@ -47,7 +46,8 @@ export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot 
       <>
         {avatars.length ? <View style={styles.avatars}>{avatars.slice(0, 3).map((avatar, index) =>
           <View key={index} style={[styles.avatar, index ? styles.overlap : undefined, { zIndex: avatars.length - index }]}>{avatar}</View>)}</View> : null}
-        <Text numberOfLines={1} style={[styles.count, compact && styles.compactCount]}>{t('groupChat.thread.replyCount', { count: replyCount })}</Text>
+        <Text numberOfLines={1} style={[styles.count, compact && styles.compactCount]}>{replyCount
+          ? t('groupChat.thread.replyCount', { count: replyCount }) : t('groupChat.thread.title')}</Text>
       </>
     )}
     {unreadDot ? <View style={styles.unreadDot} testID={`${testID}.unread`} /> : null}
@@ -57,7 +57,6 @@ export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot 
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  // Compact visible row, retaining a 44pt touch target via hitSlop.
   entry: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, maxWidth: '100%', paddingTop: spacing.xs, paddingBottom: spacing.md },
   compactEntry: { minHeight: 32, paddingTop: spacing.xs, paddingBottom: 0, gap: spacing.xs + 2 },
   pillEntry: {
@@ -78,7 +77,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   pressed: { opacity: 0.72 },
   avatars: { flexDirection: 'row', alignItems: 'center', paddingLeft: 1 },
   avatar: { borderRadius: radius.pill, borderWidth: 2, borderColor: colors.surface, overflow: 'hidden' },
-  // 22% overlap on 16-18pt avatars keeps each initial legible.
   overlap: { marginLeft: -spacing.xs },
   count: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textPrimary, flexShrink: 0 },
   compactCount: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },

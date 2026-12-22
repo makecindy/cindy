@@ -3,16 +3,13 @@ import { ChevronDown } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
 
-/** Shared About geometry so every harness row and menu stays identical to Pi's. */
 export const HARNESS_MENU_ITEM_CLASS = 'gap-3';
 
-/** One harness, one row: the version pill opens that harness's action menu. */
 export function HarnessVersionMenuRow({ label, manageLabel, version, status, pending, testId, children }: {
   label: string;
   manageLabel: string;
   version: string;
   status: string;
-  /** Shows the spinner before the status while a check or install is running. */
   pending: boolean;
   testId?: string;
   children: ReactNode;
@@ -41,7 +38,6 @@ export function HarnessVersionMenuRow({ label, manageLabel, version, status, pen
   );
 }
 
-/** Menu action with its target version right-aligned; "—" until a version is known. */
 export function HarnessVersionMenuItem({ label, version, disabled, onSelect }: {
   label: string;
   version: string | null | undefined;

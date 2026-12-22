@@ -1,7 +1,3 @@
-/** Explicit Windows-only Chromium stress experiment. Does not start the Cindy application.
- * node apps/desktop/scripts/ax5406/run.mjs --seconds=120 --seed=5406 --scenario=mixed --ax=on --containment=on
- * Exit: 0 = completed without crash, 10 = exact reported build/RVA signature, 2 = other/inconclusive.
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -100,13 +96,11 @@ for (const file of await fs.readdir(path.join(root, 'dumps'), { recursive: true 
   if (file.endsWith('.dmp')) report.dumps.push(inspectDump(path.join(root, 'dumps', file)));
 }
 if (report.crash && report.dumps.some(dump => dump.matchesReported5406)) report.status = 'matched-5406';
-// Only discard this run's generated profile after the owned Electron process has exited.
 const profile = path.resolve(root, 'profile');
 if (path.dirname(profile) !== path.resolve(root)) throw new Error('Unexpected cleanup path');
 try { await fs.rm(profile, { recursive: true, force: true, maxRetries: 3 }); }
 catch (err) { report.profileCleanupError = String(err); }
 await fs.writeFile(path.join(root, 'report.json'), JSON.stringify(report, null, 2));
-// Artifacts intentionally retained for this investigation; no real profile was touched.
 console.log(JSON.stringify({ status: report.status, elapsedMs: Date.parse(report.finishedAt) - Date.parse(report.startedAt),
   stats: report.stats, cdpQueries: report.cdpQueries, native: report.native,
   dumpSignatures: report.dumps.map(({ exceptionCode, faultModule, matchesReported5406 }) =>

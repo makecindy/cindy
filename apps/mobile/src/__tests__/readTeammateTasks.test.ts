@@ -6,8 +6,6 @@ import { normalizeTaskTeammateSelection, taskTeammateKey, taskTeammateOptions, p
 import type { RemoteSession } from '@/session/types';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 
-// Unit: missing mobile attribution/old-host lanes. Exercise the real reader and batch
-// transport with one ordinary task, canonical chat, routine and channel; no timers.
 const task = (id: string, patch: Partial<RemoteSession> = {}) => ({ id, title: id, status: 'active', source: 'cc', ...patch } as RemoteSession);
 const bot = (id = 'cindy-default') => ({ ref: { collectionId: 'teammates', kind: 'bot', id },
   revision: '1', display: { title: 'Cindy', avatar: { kind: 'asset', value: 'cindy://avatar/preset/cindy', fallbackText: 'C' } },
@@ -80,8 +78,6 @@ describe('mobile teammate task list', () => {
   });
 });
 
-// Unit / review4390134794: one ordinary task + a cached channel + a pending
-// history response. The production callback must publish without awaiting it.
 it('publishes ordinary rows and cached lane ownership before optional history completes', async () => {
   let finish!: (value: unknown) => void;
   const pending = new Promise(resolve => { finish = resolve; });
@@ -98,7 +94,80 @@ it('publishes ordinary rows and cached lane ownership before optional history co
   expect(initial?.[0].taskTeammate?.id).toBe('cindy-default');
 });
 
-// Unit: wire/cache parsing must preserve group membership without guessing missing ownership.
+it('reads bot delegations with bounded concurrency while keeping deterministic attribution and current fencing', async () => {
+  let active = 0;
+  let peak = 0;
+  const releases: Array<() => void> = [];
+  const bots = Array.from({ length: 6 }, (_, index) => ({
+    ...bot(`bot-${index}`),
+    display: { title: `Bot ${index}` },
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: `canon-${index}` } }],
+  }));
+  const invoke = vi.fn(async (_device: string, api: string, args: any[]) => {
+    if (api === 'local-db:history:query') return { ok: true, sessions: [] };
+    if (api === REMOTE_RESOURCE_LIST_CHANNEL) return { collectionId: 'teammates', items: bots };
+    if (api === 'maker:bot-delegations:list') {
+      const idx = Number(String(args[0]).replace('canon-', ''));
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>(resolve => releases.push(resolve));
+      active -= 1;
+      return { ok: true, delegations: [{ requestingBotId: `bot-${idx}`, childSessionId: `child-${idx}` }] };
+    }
+    throw new Error(api);
+  });
+
+  const sessions = bots.map((_, idx) => task(`child-${idx}`));
+  let settled = false;
+  const reading = readTeammateTasks({ ...input, invoke: invoke as RemoteInvoke, sessions }).finally(() => {
+    settled = true;
+  });
+  await vi.waitFor(() => expect(active).toBe(4));
+  expect(peak).toBe(4);
+  for (let pass = 0; pass < 20 && !settled; pass += 1) {
+    releases.splice(0).forEach(release => release());
+    await Promise.resolve();
+  }
+  const rows = await reading;
+  expect(peak).toBe(4);
+  expect(rows.map(row => row.taskTeammate?.id)).toEqual(bots.map((_, idx) => `bot-${idx}`));
+});
+
+it('propagates delegation revocation before slow peers finish and skips queued reads', async () => {
+  const bots = Array.from({ length: 5 }, (_, index) => ({
+    ...bot(`bot-${index}`),
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: String(index) } }],
+  }));
+  const revoked = new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked');
+  const firstReply = Promise.withResolvers<never>();
+  const slowReplies = Promise.withResolvers<{ ok: boolean; delegations: never[] }>();
+  const requests: string[] = [];
+  const poolStarted = Promise.withResolvers<void>();
+  const invoke = vi.fn(async (_device: string, api: string, args: string[]) => {
+    if (api === 'local-db:history:query') return { ok: true, sessions: [] };
+    if (api === REMOTE_RESOURCE_LIST_CHANNEL) return { collectionId: 'teammates', items: bots };
+    if (api === 'maker:bot-delegations:list') {
+      requests.push(args[0]);
+      if (requests.length === 4) poolStarted.resolve();
+      return args[0] === '0' ? firstReply.promise : slowReplies.promise;
+    }
+    throw new Error(api);
+  });
+  const rejected = vi.fn();
+  const reading = readTeammateTasks({ ...input, invoke: invoke as RemoteInvoke, sessions: [] }).catch(rejected);
+  await poolStarted.promise;
+  firstReply.reject(revoked);
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(rejected).toHaveBeenCalledWith(revoked);
+  } finally {
+    slowReplies.resolve({ ok: true, delegations: [] });
+    await reading;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  expect(requests).toEqual(['0', '1', '2', '3']);
+});
+
 it('keeps owner-project membership across mobile parsing and rejects unresolved ownership', () => {
   const companion = parseTaskCompanion({ id: 'buddy', role: 'group', taskProjectDir: '/buddy/workspace' });
   expect(companion?.taskProjectDir).toBe('/buddy/workspace');

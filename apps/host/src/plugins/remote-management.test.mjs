@@ -14,7 +14,7 @@ import { AgentNetClient, submitJoin } from '@cindy/agent-net-relay/client';
 import {
   DeviceLinkClient, FILE_PEER_CHANNEL, FILE_PEER_RUNTIME_SOURCE, PROTOCOL_VERSION, PLUGIN_COLLECTION,
   REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL,
-  REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, uploadPeerAttachment,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, parsePeerAttachmentRef, uploadPeerAttachment,
 } from '@cindy/device-link';
 import { chromium } from 'playwright-core';
 import { createHostDeviceLink } from '../device-link.ts';
@@ -27,8 +27,11 @@ import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { chromiumUnavailable, testChromiumExecutable } from '../test-support/hook-plugin-fixture.mjs';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.ts';
+import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
+import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { createFilePeerCore } from '../../../desktop/src/main/device-link/filePeerCore.ts';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -49,19 +52,6 @@ async function until(read, ready = Boolean) {
   assert.fail('Timed out waiting for fixture state');
 }
 
-/**
- * Test value (engineering conventions §3.2):
- * - Entry: real Host Device Link dispatcher and plugins collection over two independently
- *   certified Agent-Net controllers, real install/approval directories and one in-memory DB.
- * - Contract: only the initiating device can answer, retry or observe its operation. Host must
- *   keep the old on-disk approvals/Skills and report the original result after response loss.
- * - Gap: Desktop's receipt tests do not invoke the Host's production device link or local stores.
- * - Smallest regressions: bare legacy directory and disabled marker, the wrong physical instance,
- *   one dropped reply and one duplicate operation ID; with Chromium, one real attachment and
- *   a second device's answer/revocation during the resulting confirmation.
- * - Tier: Host integration. Private loopback relay, prebuilt production WASM, synthetic keys,
- *   no account services. Chromium uses an isolated test profile when available.
- */
 test('Host serves plugin management to certified controllers and binds package consent to its issuer', {
   timeout: 50_000,
 }, async t => {
@@ -79,7 +69,6 @@ test('Host serves plugin management to certified controllers and binds package c
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  // The first close per fixture endpoint distinguishes a relay rejection from a peer handshake failure.
   const firstRelayClose = new Map();
   const openSocket = (api, label) => AgentNetSocket.open({
     client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
@@ -96,14 +85,13 @@ test('Host serves plugin management to certified controllers and binds package c
     await hostApi.request('POST', '/join-requests/' + join.requestId + '/approve', { certificate: cert });
     return new AgentNetClient(relay.url, member, cert, bootstrap.rootPublicKey);
   }
-  // Give all three nodes the same authenticated roster at startup. This test
-  // exercises plugin admission and revocation once the peer link is ready.
   const desktopApi = await enroll('plugin-desktop');
   const phoneApi = await enroll('plugin-phone');
   const sqlite = new Database(':memory:');
   for (const table of [sessions, pluginTaskRequests]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   setCurrentDbClient(db, ownerId);
   cleanup.after(() => { clearCurrentDbClient(db); sqlite.close(); });
@@ -149,7 +137,7 @@ test('Host serves plugin management to certified controllers and binds package c
     profileDir: profile, ownerId, manager,
     assets: { bridgeSource: '', nodeWorker: null, libraryWorker: null, executablePath, close: async () => {} },
     credentials: { read: () => null, write: () => {}, remove: () => {} },
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: () => {},
@@ -181,7 +169,6 @@ test('Host serves plugin management to certified controllers and binds package c
         const socket = await openSocket(api, name);
         socketForLink = socket;
         const emit = socket.emit;
-        // Drop an application response only after the production encrypted transport verified it.
         socket.emit = function(event, ...args) {
           if (event === 'message' && suppress(JSON.parse(args[0].toString()))) return false;
           return emit.call(this, event, ...args);
@@ -246,8 +233,6 @@ test('Host serves plugin management to certified controllers and binds package c
   assert.equal(snapshotWorkers, workersBeforeDisable, 'disabling must not launch a Skill snapshot worker');
   assert.ok(await manager.verifyApprovedSkillSnapshot((await manager.listAsync())[0]), 'disabling retains the approved Skill bytes');
 
-  // These tasks came from Desktop before the upgrade. Only the removed
-  // instance loses ownership and has its previously hidden task revealed.
   for (const { instanceKey } of legacy) {
     const taskId = 'background-' + instanceKey;
     sqlite.prepare("INSERT INTO sessions(id,source,status,hidden_at) VALUES (?, 'plugin', 'active', 1)").run(taskId);
@@ -255,19 +240,29 @@ test('Host serves plugin management to certified controllers and binds package c
       .run(taskId, instanceKey);
   }
   const operationId = randomUUID();
-  const uninstall = { kind: 'uninstall', operationId, expectedInstalledApproval: approval };
+  assert.equal((await read(desk, 'snapshot', { read: 'capabilities' })).agentPluginUninstall, true);
+  const uninstall = { kind: 'agent-write', operationId, agentRequest: {
+    kind: 'uninstall', target: { ghostId: first.manifest.id, instanceId: first.instanceKey },
+  } };
+  const pending = await read(desk, 'begin', uninstall);
+  assert.equal(pending.phase, 'confirmation');
+  assert.equal(pending.uninstallTarget.instance_id, first.instanceKey);
+  assert.equal(seenCleanup.length, 0, 'uninstall waits for scoped confirmation');
+  const answer = { operationId, requestId: pending.writeConfirmationId, confirmed: true };
+  assert.equal((await phone.management('answer', answer)).ok, false);
   let lost = false;
   desk.suppress(frame => {
     if (frame.kind !== 'invoke-result') return false;
     lost = true;
     return true;
   });
-  void desk.management('begin', uninstall, first.instanceKey).catch(() => {});
+  void desk.management('answer', answer).catch(() => {});
   await until(() => lost);
   desk.suppress(() => false);
   const verdict = await until(() => read(desk, 'operation', { operationId }), result => result.phase !== 'running');
   assert.equal(verdict.phase, 'succeeded', JSON.stringify(verdict));
-  assert.deepEqual(await read(desk, 'begin', uninstall, first.instanceKey), verdict);
+  assert.equal(verdict.value.status, 'uninstalled');
+  assert.deepEqual(await read(desk, 'begin', uninstall), verdict);
   assert.equal((await phone.management('operation', { operationId })).ok, false);
   assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
   assert.deepEqual(seenCleanup, [first.instanceKey]);
@@ -275,6 +270,99 @@ test('Host serves plugin management to certified controllers and binds package c
   assert.deepEqual(taskRows.map(row => [row.hidden_at, JSON.parse(row.payload).ownershipRevoked ?? false]),
     [[null, true], [1, false]]);
 
+
+  await t.test('Desktop sender keeps plugin installs on the package channel while task-copy attachments land beside it', {
+    skip: !executablePath && chromiumUnavailable,
+  }, async subtest => {
+    const close = lifoCleanup(subtest);
+    const browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true, timeout: 10_000 });
+    close.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.addScriptTag({ content: FILE_PEER_RUNTIME_SOURCE });
+    const bridge = await page.evaluateHandle('CindyFilePeerRuntime.createFilePeerRuntime({})');
+    const unused = async () => { throw new Error('receive path is not part of this sender'); };
+    let core;
+    const contents = {
+      isDestroyed: () => false,
+      send(_channel, id, c) {
+        void (async () => {
+          try {
+            let result;
+            if (c.action === 'offer') result = await bridge.evaluate((r, x) => r.offer(x.connection, x.servers, x.streaming), c);
+            else if (c.action === 'answer') await bridge.evaluate((r, x) => r.answer(x.connection, x.sdp), c);
+            else if (c.action === 'invoke') result = await bridge.evaluate((r, x) => r.invoke(x.connection, x.payload, x.timeoutMs, x.body), c);
+            else if (c.action === 'stats') result = await bridge.evaluate((r, x) => r.stats(x.connection), c);
+            else if (c.action === 'close') await bridge.evaluate((r, x) => r.close(x.connection), c);
+            else throw new Error('unsupported fixture command');
+            core.ipc.reply(id, true, result);
+          } catch { core.ipc.reply(id, false); }
+        })();
+      },
+    };
+    core = createFilePeerCore({
+      tempRoot: () => path.join(profile, 'desktop-sender-tmp'),
+      readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+      resolveAuthorizedMedia: unused,
+      handlePeerAttachment: unused,
+      transport: { contents, start: async () => {}, dispose() {}, loadIceServers: async () => [] },
+    });
+    core.setFilePeerStreamTransport(() => true);
+    const target = hostIdentity.deviceId;
+    const sent = [];
+    const invoke = async (peer, channel, args) => {
+      assert.equal(peer, target);
+      if (channel === FILE_PEER_CHANNEL) sent.push({ ...args[0] });
+      return desk.invoke(channel, args[0]);
+    };
+    const taskInbox = ownerScopedPath(profile, ownerId, 'peer-attachment-inbox');
+    const inboxFiles = () => fs.readdir(taskInbox).catch(error => (error.code === 'ENOENT' ? [] : Promise.reject(error)));
+
+    const phoneCaps = await phone.invoke(FILE_PEER_CHANNEL, { action: 'caps' });
+    assert.equal(phoneCaps.ok, true, JSON.stringify(phoneCaps.error));
+    assert.deepEqual(Object.keys(phoneCaps.result).sort(), ['idleMs', 'maxBytes', 'pluginPackages', 'streaming', 'version']);
+    assert.equal((await phone.invoke(FILE_PEER_CHANNEL, { action: 'stream-open' })).ok, false);
+
+    const taskBytes = Buffer.from(randomUUID().repeat(40_000));
+    assert.equal(await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke), null);
+    assert.deepEqual(sent.map(r => r.action), ['caps']);
+    assert.deepEqual(await inboxFiles(), []);
+
+    sent.length = 0;
+    const taskRef = await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke, undefined, undefined, 'task-copy');
+    const landed = parsePeerAttachmentRef(taskRef);
+    assert.ok(landed, String(taskRef));
+    assert.equal(landed.sha256, createHash('sha256').update(taskBytes).digest('hex'));
+    assert.deepEqual(sent.filter(r => r.action === 'stream-open' || r.action === 'offer'), [{ action: 'stream-open', purpose: 'task-copy' }]);
+    const taskFiles = await inboxFiles();
+    assert.ok(taskFiles.includes(landed.ticket), JSON.stringify(taskFiles));
+
+    await until(() => sent.some(r => r.action === 'close'));
+    const held = [];
+    for (let i = 0; i < 2; i += 1) {
+      const opened = await desk.invoke(FILE_PEER_CHANNEL, { action: 'stream-open', purpose: 'task-copy' });
+      assert.equal(opened.ok, true, JSON.stringify(opened.error));
+      held.push(opened.result.connection);
+    }
+    assert.equal(await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke, undefined, undefined, 'task-copy'), null);
+    for (const connection of held) assert.equal((await desk.invoke(FILE_PEER_CHANNEL, { action: 'close', connection })).ok, true);
+    assert.equal(await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke, undefined, undefined, 'task-copy'), null);
+    assert.deepEqual(await inboxFiles(), taskFiles);
+
+    sent.length = 0;
+    const archive = await fs.readFile(await writeTestCindyPackage(path.join(profile, 'desktop-sender.cindy'), manifestFor('desktop-sender-file', '1.0.0')));
+    const pluginRef = await core.tryUploadPeerAttachment(target, archive, 'application/octet-stream', invoke, undefined, undefined, 'plugin-package');
+    assert.ok(parsePeerAttachmentRef(pluginRef), String(pluginRef));
+    assert.ok(sent.filter(r => r.action === 'caps').every(r => !('purpose' in r)));
+    assert.deepEqual(sent.filter(r => r.action === 'stream-open' || r.action === 'offer').map(r => [r.action, r.purpose]),
+      [['offer', 'plugin-package']]);
+    assert.deepEqual(await inboxFiles(), taskFiles);
+    const operationId = randomUUID();
+    await read(desk, 'begin', { kind: 'install-file', operationId, attachment: pluginRef });
+    const pending = await until(() => read(desk, 'operation', { operationId }), result => result.phase !== 'running');
+    assert.equal(pending.phase, 'confirmation', JSON.stringify(pending));
+    await read(desk, 'cancel', { operationId });
+    assert.deepEqual(await inboxFiles(), taskFiles);
+  });
 
   await t.test('accepts a real package data channel, rejects another controller’s approval and revokes a pending install', {
     skip: !executablePath && chromiumUnavailable,
@@ -352,21 +440,67 @@ test('Host serves plugin management to certified controllers and binds package c
     assert.equal(replacement?.manifest.version, '1.3.0');
     assert.notDeepEqual(replacement.approval, installed.approval);
     blockedCredentialCleanup = installed.instanceKey;
-    const removeId = randomUUID();
-    await read(desk, 'begin', { kind: 'uninstall', operationId: removeId,
-      expectedInstalledApproval: ghostInstallApprovalToken(replacement.approval) }, installed.instanceKey);
-    const removed = await until(() => read(desk, 'operation', { operationId: removeId }), result => result.phase !== 'running');
+    const relId = installedGhostPhysicalRelId(replacement);
+    const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const remoteUninstall = async ghost => {
+      const operationId = randomUUID();
+      await read(desk, 'begin', { kind: 'uninstall', operationId,
+        expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval) }, ghost.instanceKey);
+      return until(() => read(desk, 'operation', { operationId }), result => result.phase !== 'running');
+    };
+    const confirmReinstall = async () => {
+      const attempt = await openInstall(desk, await upload(desk, '1.4.0'));
+      assert.equal(attempt.phase, 'confirmation', JSON.stringify(attempt));
+      const { operationId, consent } = attempt;
+      await read(desk, 'answer', { operationId, requestId: consent.requestId, confirmed: true });
+      return until(() => read(desk, 'operation', { operationId }), result =>
+        result.phase !== 'running' && result.phase !== 'confirmation');
+    };
+
+    const detached = await remoteUninstall(replacement);
+    assert.equal(detached.phase, 'succeeded', JSON.stringify(detached));
+    assert.deepEqual(seenCleanup, [first.instanceKey, installed.instanceKey]);
+    await assert.rejects(fs.stat(replacement.dir), { code: 'ENOENT' });
+    assert.equal(receipts.readForRecovery(relId).state, 'missing');
+    const journal = receipts.readPendingMutationSync(relId);
+    assert.equal(journal.state, 'valid');
+    assert.equal(journal.mutation.kind, 'uninstall');
+    assert.equal(journal.mutation.approval, ghostInstallApprovalToken(replacement.approval));
+    assert.equal(journal.mutation.privateStateStoragePart, installed.instanceKey);
+    assert.ok(journal.mutation.trashId);
+    const retry = await confirmReinstall();
+    assert.equal(retry.phase, 'failed', JSON.stringify(retry));
+    assert.equal(retry.errorCode, 'GHOST_REINSTALL_CLEANUP_PENDING');
+    assert.deepEqual(receipts.readPendingMutationSync(relId), journal);
+    await assert.rejects(fs.stat(replacement.dir), { code: 'ENOENT' });
+    blockedCredentialCleanup = undefined;
+    await manager.retryInterruptedMutationsAfterDbReady();
+    assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
+    assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
+
+    const reinstall = await confirmReinstall();
+    assert.equal(reinstall.phase, 'succeeded', JSON.stringify(reinstall));
+    const restored = (await manager.listAsync()).find(g => g.instanceKey === installed.instanceKey);
+    assert.equal(restored?.manifest.version, '1.4.0');
+    assert.equal(restored.dir, replacement.dir);
+    blockedCredentialCleanup = installed.instanceKey;
+    const interrupted = await manager.uninstall(relId, { cleanupPrivateState: true });
+    assert.equal(interrupted.rejection?.reason, 'Fixture credential removal unavailable');
+    const quarantined = (await manager.listAsync()).find(g => g.instanceKey === installed.instanceKey);
+    assert.equal(quarantined?.approval.state, 'invalid');
+    const removed = await remoteUninstall(quarantined);
     assert.equal(removed.phase, 'failed', JSON.stringify(removed));
+    assert.equal(removed.errorCode, 'PRECONDITION_FAILED');
     assert.ok((await fs.stat(replacement.dir)).isDirectory());
-    const blocked = await openInstall(desk, await upload(desk, '1.4.0'));
+    const blocked = await openInstall(desk, await upload(desk, '1.5.0'));
     assert.equal(blocked.phase, 'failed', JSON.stringify(blocked));
     assert.equal(blocked.errorCode, 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING');
     blockedCredentialCleanup = undefined;
     await manager.retryInterruptedMutationsAfterDbReady();
+    assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
     await assert.rejects(fs.stat(replacement.dir), { code: 'ENOENT' });
     assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
   });
-  // Run the signed-link revocation check even on CI hosts without Chromium.
   await host.revoke('plugin-phone');
   const revoked = await phone.management('snapshot', { read: 'installed' }).catch(() => ({ ok: false }));
   assert.equal(revoked.ok, false);

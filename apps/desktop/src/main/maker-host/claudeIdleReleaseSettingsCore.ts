@@ -1,4 +1,3 @@
-/** Hidden, hot-reloaded override for ordinary local Claude runtime reclamation. */
 import path from 'node:path';
 import fs from 'node:fs';
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -10,10 +9,7 @@ export function normalizeClaudeIdleSettings(raw: unknown): { minutes: number } {
     ? value : DEFAULT_CLAUDE_IDLE_MINUTES };
 }
 const log = desktopMakerLogger.child('claude-idle-release-settings');
-/** The override in the profile root (the desktop's userData) given by the caller. */
 export function readClaudeIdleMinutesFrom(userDataDir: string): number {
-  // This small override is read at scan/close boundaries. Do not cache by mtime:
-  // editors can rewrite or replace it while preserving its timestamp and size.
   const file = path.join(userDataDir, 'claude-idle-release.json');
   try {
     return normalizeClaudeIdleSettings(JSON.parse(fs.readFileSync(file, 'utf-8'))).minutes;

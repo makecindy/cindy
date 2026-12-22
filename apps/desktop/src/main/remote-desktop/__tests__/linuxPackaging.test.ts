@@ -7,8 +7,10 @@ import { expect, it } from 'vitest';
 const forge = fs.readFileSync(
   path.resolve(import.meta.dirname, '../../../../forge.config.ts'),
   'utf8',
+).replace(/\r\n?/g, '\n');
+const start = forge.indexOf(
+  "      for (const extension of ['so', 'json'])\n        fs.rmSync(path.join(destDir, `cindy-hyprland-privacy.${extension}`), { force: true });",
 );
-const start = forge.indexOf('      // Optional, ABI-pinned compositor integration.');
 const end = forge.indexOf('      const credentialsDir', start);
 if (start < 0 || end < 0) throw new Error('Missing Linux privacy packaging block');
 const privacyBuild = forge.slice(start, end);
@@ -35,7 +37,6 @@ it.each(['missing', 'mismatch', 'failure', 'success'])(
           __dirname: directory,
           process: { execPath: 'fixture-node' },
           spawnSync(command: string) {
-            // Cleanup must precede even the header probe (including probe failure).
             for (const name of names) expect(fs.existsSync(path.join(destDir, name))).toBe(false);
             if (command === 'pkg-config')
               return {

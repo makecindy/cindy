@@ -1,0 +1,151 @@
+---
+import { resolveDocMeta } from '../lib/sections.mjs';
+
+const { entry, lang } = Astro.locals.starlightRoute;
+const isZh = lang.toLowerCase().startsWith('zh');
+const { section, pageKey } = resolveDocMeta(entry.id);
+const description = entry.data.description;
+const verified = entry.data.generated ? new Date() : entry.data.verified;
+const verifiedStr = verified ? verified.toISOString().slice(0, 10) : null;
+const markdownHref = Astro.url.pathname.replace(/\/?$/, '/index.md');
+---
+
+<div class="cindy-page-head" data-doc-page={pageKey}>
+  {section && (
+    <div class="cindy-page-kicker" aria-label={isZh ? '所属栏目' : 'Section'}>
+      <span class="cindy-kicker-num" aria-hidden="true">// {section.index}</span>
+      <span class="cindy-kicker-sep" aria-hidden="true">·</span>
+      <span class="cindy-kicker-name">{isZh ? section.zh : section.en}</span>
+    </div>
+  )}
+
+  <h1 id="_top" class="cindy-page-title">{entry.data.title}</h1>
+
+  {description && <p class="cindy-page-lead">{description}</p>}
+
+  <div class="cindy-page-meta-bar">
+    {verifiedStr && (
+      <span class="cindy-meta-chip">
+        <span class="cindy-meta-dot" aria-hidden="true"></span>
+        {entry.data.generated
+          ? (isZh ? `自动生成 · ${verifiedStr}` : `GENERATED · ${verifiedStr}`)
+          : (isZh ? `核对日期 · ${verifiedStr}` : `VERIFIED · ${verifiedStr}`)}
+      </span>
+    )}
+    <a class="cindy-md-pill" href={markdownHref} title={isZh ? '查看本页原始 Markdown' : 'View raw Markdown'}>
+      <span>Markdown</span>
+      <span aria-hidden="true">↗</span>
+    </a>
+  </div>
+</div>
+
+<style>
+  .cindy-page-head {
+    padding-bottom: 1.65rem;
+    border-bottom: 1px solid var(--cindy-line);
+  }
+
+  .cindy-page-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin-bottom: 0.85rem;
+  }
+
+  .cindy-kicker-num {
+    color: var(--cindy-red);
+  }
+
+  .cindy-kicker-sep {
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-kicker-name {
+    color: var(--cindy-fg-muted);
+  }
+
+  .cindy-page-title {
+    margin: 0;
+    font-family: var(--cindy-font-sans);
+    font-size: clamp(1.85rem, 3.1vw, 2.55rem);
+    font-weight: 700;
+    letter-spacing: -0.028em;
+    line-height: 1.16;
+    color: var(--cindy-fg-strong);
+    text-wrap: balance;
+  }
+
+  :global(html[lang^='zh']) .cindy-page-title {
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    line-height: 1.22;
+  }
+
+  .cindy-page-lead {
+    margin: 0.9rem 0 0;
+    max-width: 58ch;
+    font-size: 1.03125rem;
+    line-height: 1.68;
+    color: var(--cindy-fg-muted);
+    text-wrap: pretty;
+  }
+
+  :global(html[lang^='zh']) .cindy-page-lead {
+    line-height: 1.76;
+  }
+
+  .cindy-page-meta-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: 1.35rem;
+  }
+
+  .cindy-meta-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.08em;
+    color: var(--cindy-fg-subtle);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cindy-meta-dot {
+    width: 5px;
+    height: 5px;
+    background: var(--cindy-red);
+    transform: rotate(45deg);
+    flex-shrink: 0;
+  }
+
+  .cindy-md-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.24rem 0.6rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-surface);
+    color: var(--cindy-fg-muted);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.06em;
+    text-decoration: none;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .cindy-md-pill:hover {
+    color: var(--cindy-red-text);
+    border-color: var(--cindy-red);
+    background: var(--cindy-red-soft);
+  }
+</style>

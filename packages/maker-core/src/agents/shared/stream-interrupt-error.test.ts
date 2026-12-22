@@ -14,16 +14,21 @@ describe('isStreamInterruptedErrorMessage', () => {
     ).toBe(true);
   });
 
-  it('matches Codex premature SSE stream close without matching reconnect progress or bare wrapper', () => {
+  it('matches Codex premature SSE stream close and in-stream failure without matching reconnect progress or bare wrapper', () => {
     expect(
       isStreamInterruptedErrorMessage(
         'stream disconnected before completion: stream closed before response.completed',
       ),
     ).toBe(true);
+    expect(isStreamInterruptedErrorMessage('The request failed during streaming.')).toBe(true);
+    expect(isStreamInterruptedErrorMessage('The request failed during streaming')).toBe(true);
     expect(
       isStreamInterruptedErrorMessage(
         'Reconnecting... 2/5 (stream disconnected before completion: stream closed before response.completed)',
       ),
+    ).toBe(false);
+    expect(
+      isStreamInterruptedErrorMessage('Reconnecting... 2/5 (The request failed during streaming.)'),
     ).toBe(false);
     expect(isStreamInterruptedErrorMessage('stream disconnected before completion')).toBe(false);
     expect(isStreamInterruptedErrorMessage('stream disconnected before completion: timeout')).toBe(false);
@@ -38,12 +43,17 @@ describe('isStreamInterruptedErrorMessage', () => {
       ),
     ).toBe(false);
     expect(isStreamInterruptedErrorMessage('OpenAI API error (400): invalid_prompt')).toBe(false);
+    expect(isStreamInterruptedErrorMessage('OpenAI API error (400): The request failed during streaming.')).toBe(false);
     expect(isStreamInterruptedErrorMessage('')).toBe(false);
   });
 
-  it.each([502, 503, 504])('keeps HTTP %i out of the Codex premature close classification', status => {
-    const message = 'stream disconnected before completion: stream closed before response.completed';
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('keeps HTTP 502/503/504 out of stream-interrupt classification for %s', message => {
     expect(isStreamInterruptedErrorMessage(`  ${message}  \n`)).toBe(true);
-    expect(isStreamInterruptedErrorMessage(`${message} (HTTP ${status})`)).toBe(false);
+    for (const status of [502, 503, 504]) {
+      expect(isStreamInterruptedErrorMessage(`${message} (HTTP ${status})`)).toBe(false);
+    }
   });
 });

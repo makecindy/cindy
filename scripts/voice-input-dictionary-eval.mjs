@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Explicit live-model evaluation; never part of ordinary unit tests.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -80,7 +79,7 @@ if (priorDir) {
     );
   }
 }
-await fs.mkdir(out); // Existing output is immutable: choose a new directory.
+await fs.mkdir(out);
 await fs.writeFile(path.join(out, 'corpus.json'), corpusText);
 await fs.copyFile(advisorPath, path.join(out, 'Advisor.snapshot.ts'));
 await fs.copyFile(scorerPath, path.join(out, 'scorer.snapshot.mjs'));
@@ -122,7 +121,6 @@ await Promise.all(
         );
         if (prior.caseId !== sample.id || prior.repeat !== repeat)
           throw new Error('Retry row identity mismatch');
-        // Schema failures and semantic errors are model outcomes, not transport retries.
         if (!prior.error || prior.validSchema === false) {
           Object.assign(row, prior, {
             reusedFrom: priorDir,
@@ -147,7 +145,6 @@ await Promise.all(
         model: values.model,
         client: {
           async requestJson(request) {
-            // Adapter envelope is deliberate: raw model JSON and metadata remain inspectable.
             const result = await requestJson(request);
             row.response = result.value;
             row.rawText = result.rawText;
@@ -162,7 +159,6 @@ await Promise.all(
         row.skipReason = advisorModule.getDictationDictionaryAdviceSkipReason(sample.input);
         row.accepted = (await advisor.advise(sample.input)).actions;
       } catch (error) {
-        // Do not persist provider errors which might contain headers or credential-bearing URLs.
         row.error =
           error?.name === 'AbortError'
             ? 'timeout'
@@ -185,7 +181,6 @@ await Promise.all(
   }),
 );
 const initialRows = rows.map((row) => row.initialResult ?? row);
-// Primary scores always include the first failures. Recovery is a separate diagnostic.
 const summary = {
   total: aggregate(initialRows),
   groups: {},

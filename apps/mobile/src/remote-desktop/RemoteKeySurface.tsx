@@ -22,6 +22,7 @@ import {
   Command,
   CornerDownLeft,
   Delete,
+  Globe,
   Keyboard,
   Option,
   Redo2,
@@ -72,6 +73,7 @@ export type SystemKeyAction = {
 };
 
 const INPUT_METHOD = "inputMethod";
+const SWITCH_INPUT_SOURCE = "switchInputSource";
 const HINT_WIDTH = 160;
 const STRIP_END = "stripEnd.";
 const FN_LEGENDS: Record<string, string> = {
@@ -87,6 +89,7 @@ const KEY_ICONS: Record<string, LucideIcon> = {
   [KEY_CAPS]: ArrowBigUpDash,
   Enter: CornerDownLeft,
   ShiftLeft: ArrowBigUp,
+  ShiftRight: ArrowBigUp,
   ArrowLeft: ChevronLeft,
   ArrowRight: ChevronRight,
   ArrowUp: ChevronUp,
@@ -94,12 +97,17 @@ const KEY_ICONS: Record<string, LucideIcon> = {
 };
 const MAC_ICONS: Record<string, LucideIcon> = {
   ControlLeft: ChevronUp,
+  ControlRight: ChevronUp,
   AltLeft: Option,
+  AltRight: Option,
   MetaLeft: Command,
+  MetaRight: Command,
 };
 const PC_LEGENDS: Record<string, string> = {
   ControlLeft: "Ctrl",
+  ControlRight: "Ctrl",
   AltLeft: "Alt",
+  AltRight: "Alt",
 };
 
 type KeycapAppearance = RetroKeycapProfile | "themed";
@@ -276,10 +284,6 @@ const Keycap = memo(function Keycap({
   );
 });
 
-/**
- * The one remote keyboard: its layout, multi-finger input and function strip are
- * shared, while callers supply the size, compact layout and material around it.
- */
 export function RemoteKeySurface({
   platform,
   enabled,
@@ -290,6 +294,8 @@ export function RemoteKeySurface({
   redo,
   keyLabel,
   onInputMethod,
+  onSwitchInputSource,
+  extendedKeys = false,
   compact = false,
   mode = "keyboard",
   strip,
@@ -311,28 +317,18 @@ export function RemoteKeySurface({
   undo(): void;
   redo(): void;
   keyLabel(code: string): string;
-  /** Adds the strip's key for the phone's own keyboard. */
   onInputMethod?: () => void;
+  onSwitchInputSource?: () => void;
+  extendedKeys?: boolean;
   compact?: boolean;
-  /**
-   * classic: typing keys only, for hardware skins.
-   * bar: only the top row, as an accessory above the phone's own keyboard.
-   */
   mode?: "keyboard" | "classic" | "bar";
   strip?: KeyStrip;
-  /** Non-key controls that take even cells at the strip's end, after a group gap. */
   stripEnd?: ReactNode[];
-  /** Hardware skins keep their own colors in either app theme. */
   palette?: ThemeColors;
-  /** Fixed hardware materials or the shallow, theme-aware default folding keyboard. */
   keycap?: KeycapAppearance;
   keyGap?: number;
   renderOverlay?: (rects: KeyRect[]) => ReactNode;
   testID?: string;
-  /**
-   * Filled with a function that presses again whatever this surface still holds.
-   * The screen calls it after an action that released every host key.
-   */
   resyncRef?: MutableRefObject<(() => void) | null>;
 }) {
   const { t } = useTranslation();
@@ -354,14 +350,16 @@ export function RemoteKeySurface({
       [KEY_PAGE]: () => setSymbols((value) => !value),
     };
     if (onInputMethod) entries[INPUT_METHOD] = onInputMethod;
+    if (onSwitchInputSource) entries[SWITCH_INPUT_SOURCE] = onSwitchInputSource;
     for (const action of systemActions) entries[action.id] = action.press;
     return entries;
-  }, [undo, redo, onInputMethod, systemActions]);
+  }, [undo, redo, onInputMethod, onSwitchInputSource, systemActions]);
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
 
   const systemKey = systemActions.map((action) => action.id).join();
   const hasInputMethod = Boolean(onInputMethod);
+  const hasSwitchInputSource = Boolean(onSwitchInputSource);
   const stripEndCount = stripEnd?.length ?? 0;
   const stripKey = strip ? `${strip.height},${strip.left},${strip.right}` : "";
   const allRects = useMemo(() => {
@@ -389,11 +387,13 @@ export function RemoteKeySurface({
             bareKey("ArrowUp"),
             bareKey("ArrowDown"),
             bareKey("ArrowRight"),
+            ...(!compact && hasSwitchInputSource
+              ? [{ id: SWITCH_INPUT_SOURCE, weight: 1, bare: true, groupGap: gap }]
+              : []),
           ]
         : [
             ESCAPE_CELL,
             ...(compact ? [bareKey("Tab")] : []),
-            // A phone's bar has no room for these; the toolbar has them a tap away.
             ...(compact && strip
               ? []
               : systemKey
@@ -408,6 +408,9 @@ export function RemoteKeySurface({
             { id: "undo", weight: 1, bare: true, groupGap: gap },
             { id: "redo", weight: 1, bare: true },
             { ...FN_CELL, groupGap: gap },
+            ...(hasSwitchInputSource
+              ? [{ id: SWITCH_INPUT_SOURCE, weight: 1, bare: true }]
+              : []),
             ...(hasInputMethod
               ? [{ id: INPUT_METHOD, weight: 1, bare: true }]
               : []),
@@ -421,15 +424,16 @@ export function RemoteKeySurface({
     const rows =
       mode === "bar"
         ? [typingStrip]
-        : keyboardRows(platform, typingStrip, compact, symbols);
+        : keyboardRows(platform, typingStrip, compact, symbols, extendedKeys);
     return keyRects(rows, size.width, size.height, strip ?? {}, keyGap);
-    // stripKey stands for the strip's values, which callers rebuild each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     stripEndCount,
     platform,
     systemKey,
     hasInputMethod,
+    hasSwitchInputSource,
+    extendedKeys,
     compact,
     symbols,
     size,
@@ -470,10 +474,8 @@ export function RemoteKeySurface({
     touches.current.delete(touch);
     emit(input.release(touch, cancelled));
     if (!rect.code && !cancelled && (rect.id === KEY_PAGE || allowInput())) {
-      // A shortcut must reach the host alone: a key still down would change it.
       if (rect.id !== KEY_PAGE) emit(input.suspend());
       actionsRef.current[rect.id]?.();
-      // Shortcuts bypass this input, so restore what it still holds.
       if (rect.id !== KEY_PAGE) emit(input.resync());
     }
     showPressed();
@@ -481,7 +483,6 @@ export function RemoteKeySurface({
   const touchId = (event: GestureResponderEvent) =>
     event.nativeEvent.identifier ?? "touch";
 
-  // Keys never outlive the surface: a skin change, unfold or disconnect lets go.
   useEffect(() => {
     if (enabled) return;
     input.reset();
@@ -500,6 +501,8 @@ export function RemoteKeySurface({
 
   const label = (rect: KeyRect) => {
     if (rect.id === INPUT_METHOD) return t("remoteDesktop.inputMethod");
+    if (rect.id === SWITCH_INPUT_SOURCE)
+      return t("remoteDesktop.switchInputSource");
     if (rect.id === "undo") return t("remoteDesktop.keyUndo");
     if (rect.id === "redo") return t("remoteDesktop.keyRedo");
     if (rect.id === KEY_PAGE)
@@ -522,11 +525,13 @@ export function RemoteKeySurface({
         : rect.legend;
     if (rect.id === "Escape") return "esc";
     if (rect.id === KEY_FN) return "fn";
-    if (rect.code === "MetaLeft") return platform === "win32" ? "Win" : "Super";
+    if (rect.code === "MetaLeft" || rect.code === "MetaRight")
+      return platform === "win32" ? "Win" : "Super";
     return rect.code ? PC_LEGENDS[rect.code] : undefined;
   };
   const icon = (rect: KeyRect, fn: boolean) => {
     if (rect.id === INPUT_METHOD) return Keyboard;
+    if (rect.id === SWITCH_INPUT_SOURCE) return Globe;
     if (rect.id === "undo") return Undo2;
     if (rect.id === "redo") return Redo2;
     const system = systemActions.find((action) => action.id === rect.id);
@@ -538,7 +543,6 @@ export function RemoteKeySurface({
       (platform === "darwin" ? MAC_ICONS[rect.code] : undefined)
     );
   };
-  // Icons carry no words, so holding one names it before the finger lifts.
   const hint = rects.find(
     (rect) => rect.bare && !rect.code && pressed.has(rect.id),
   );
@@ -546,7 +550,6 @@ export function RemoteKeySurface({
   const uppercase = input.uppercase();
   const activateRef = useRef((_id: string) => {});
   activateRef.current = (id) => {
-    // A view-only deck still shows its keys; they must not offer actions.
     if (!enabled) return;
     const rect = rectsRef.current.find((item) => item.id === id);
     if (!rect) return;
@@ -556,8 +559,6 @@ export function RemoteKeySurface({
   const activate = useCallback((id: string) => activateRef.current(id), []);
 
   const keys = (
-    // box-only keeps every finger's target and location on this one surface:
-    // Android reports later fingers against the first finger's view.
     <View
       testID={testID}
       pointerEvents="box-only"
@@ -626,7 +627,6 @@ export function RemoteKeySurface({
     </View>
   );
   if (!stripEnd?.length) return keys;
-  // Beside the box-only surface, not in it, so these keep their own touches.
   return (
     <View pointerEvents="box-none" style={styles.surface}>
       {keys}

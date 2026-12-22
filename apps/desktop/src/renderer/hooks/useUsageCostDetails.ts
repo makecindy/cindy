@@ -7,18 +7,26 @@ import {
   isDataOwnerPushCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 
-/** Details are read only while visible, from the task's owning computer. */
+interface UsageCostDetailsSnapshot {
+  key: string;
+  rows: UsageCostRow[] | null;
+  recordedTaskTokens?: number;
+}
+
+const usageCostDetailsCache = createOwnerScopedLruCache<string, UsageCostDetailsSnapshot>(64);
+
 export function useUsageCostDetails(
   sessionId: string | undefined,
   visible: boolean,
   clientId?: string,
 ) {
-  const [snapshot, setSnapshot] = useState<{ key: string; rows: UsageCostRow[] | null } | null>(
-    null,
-  );
   const key = `${sessionId ?? ''}/${clientId ?? ''}`;
+  const ownerForCache = getDataOwnerGeneration();
+  const cachedSnapshot = sessionId ? usageCostDetailsCache.get(key, ownerForCache) ?? null : null;
+  const [snapshot, setSnapshot] = useState<UsageCostDetailsSnapshot | null>(() => cachedSnapshot);
   useEffect(() => {
     if (!sessionId || !visible) return;
     let cancelled = false,
@@ -32,22 +40,33 @@ export function useUsageCostDetails(
           includeBreakdown: true,
           ...(clientId ? { clientId } : {}),
         });
-        if (!cancelled && version === request && isDataOwnerGenerationCurrent(owner))
-          setSnapshot({
+        if (!cancelled && version === request && isDataOwnerGenerationCurrent(owner)) {
+          const next: UsageCostDetailsSnapshot = {
             key,
             rows: Array.isArray(result.costBreakdown)
               ? normalizeUsageCostRows(result.costBreakdown)
               : null,
-          });
+            recordedTaskTokens: result.recordedTaskTokens,
+          };
+          usageCostDetailsCache.set(key, next, owner);
+          setSnapshot(next);
+        }
       } catch {
-        if (!cancelled && version === request && isDataOwnerGenerationCurrent(owner))
-          setSnapshot({ key, rows: null });
+        if (!cancelled && version === request && isDataOwnerGenerationCurrent(owner)) {
+          const existing = usageCostDetailsCache.get(key, owner);
+          if (!existing) setSnapshot({ key, rows: null });
+        }
       }
     };
     const unsubscribe = window.electronAPI.onUsageMessageTurnCost?.((payload, ownerStamp) => {
       if (!deviceId && payload.sessionId === sessionId && isDataOwnerPushCurrent(ownerStamp))
         void read();
     });
+    const unsubscribeSpend = !clientId && !deviceId
+      ? window.electronAPI.maker?.usage?.onTodaySpendChanged?.((_payload, ownerStamp) => {
+          if (isDataOwnerPushCurrent(ownerStamp)) void read();
+        })
+      : undefined;
     const unsubscribeRemote = deviceId
       ? window.electronAPI.deviceLink?.onRemotePush?.((push, stamp) => {
           if (
@@ -63,8 +82,9 @@ export function useUsageCostDetails(
     return () => {
       cancelled = true;
       unsubscribe?.();
+      unsubscribeSpend?.();
       unsubscribeRemote?.();
     };
   }, [sessionId, clientId, visible, key]);
-  return snapshot?.key === key ? snapshot.rows : undefined;
+  return snapshot?.key === key ? snapshot : (cachedSnapshot ?? undefined);
 }
