@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "Reading file from your computer",
+    "downloading": "Downloading file",
+    "ready": "Ready to share",
+    "sharing": "Opening sharing…",
+    "interrupted": "Download interrupted",
+    "failed": "Download failed",
+    "foregroundHint": "You can leave this page. Keep Cindy in the foreground until the download finishes.",
+    "interruptedHint": "Cindy went into the background. Start the download again from Files or the preview.",
+    "finishCurrent": "Share or remove the current export before starting another.",
+    "collapse": "Minimize",
+    "expand": "Show file export controls",
+    "share": "Share file",
+    "discard": "Remove"
+  },
   "browser": {
     "shareAll": "Share / Save All",
     "showAll": "Show All Files",

@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "컴퓨터에서 파일 읽는 중",
+    "downloading": "파일 다운로드 중",
+    "ready": "공유할 수 있음",
+    "sharing": "공유 여는 중…",
+    "interrupted": "다운로드가 중단됨",
+    "failed": "다운로드 실패",
+    "foregroundHint": "이 페이지에서 나가도 됩니다. 완료될 때까지 Cindy를 화면에 띄워 두세요.",
+    "interruptedHint": "Cindy가 백그라운드로 이동했습니다. 파일 목록이나 미리보기에서 다시 다운로드하세요.",
+    "finishCurrent": "다른 파일을 받기 전에 현재 내보내기를 공유하거나 삭제하세요.",
+    "collapse": "접기",
+    "expand": "파일 내보내기 조작 표시",
+    "share": "파일 공유",
+    "discard": "제거"
+  },
   "browser": {
     "shareAll": "모두 공유 / 저장",
     "showAll": "모든 파일 보기",

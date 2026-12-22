@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   downloadRemoteMediaAsDataUri,
   downloadRemoteMediaShareTemp,
+  prepareRemoteMediaShareTemp,
   withDownloadedRemoteMediaFile,
   retainRemoteFilePreview,
   createExpoRemoteMediaDiskCacheIO,
@@ -14,6 +15,8 @@ const io = vi.hoisted(() => ({
   sizes: new Map<string, number>(),
   copying: new Set<string>(),
   copied: new Set<string>(),
+  directories: new Set<string>(),
+  removeDirectory: vi.fn(),
   download: vi.fn(),
   remove: vi.fn(),
   move: vi.fn(),
@@ -41,7 +44,15 @@ vi.mock('expo-file-system', () => ({
     constructor(parent: { uri: string } | string, name: string) {
       this.uri = `${typeof parent === 'string' ? parent : parent.uri}/${name}`;
     }
-    create() {}
+    create() { io.directories.add(this.uri); }
+    get exists() { return io.directories.has(this.uri); }
+    delete() {
+      io.directories.delete(this.uri);
+      for (const path of io.sizes.keys()) {
+        if (path.startsWith(this.uri + '/')) io.sizes.delete(path);
+      }
+      io.removeDirectory(this.uri);
+    }
     list() { return []; }
   },
   File: class {
@@ -78,6 +89,8 @@ beforeEach(() => {
   clearPeerMedia();
   io.copying.clear();
   io.copied.clear();
+  io.directories.clear();
+  io.removeDirectory.mockClear();
   io.remove.mockClear();
   io.move.mockClear();
   io.download.mockReset().mockImplementation(async (_url, target) => {
@@ -162,6 +175,29 @@ describe('bounded temporary media downloads', () => {
     expect(io.cancel).toHaveBeenCalled();
     expect(io.deleteAsync).toHaveBeenCalled();
     expect(io.remove).toHaveBeenCalledOnce();
+  });
+
+  it('removes only the owned temporary directory and can discard a prepared export once', async () => {
+    const first = await prepareRemoteMediaShareTemp('file:///peer/first.pdf', 'application/pdf', 'first.pdf');
+    const second = await prepareRemoteMediaShareTemp('file:///peer/second.pdf', 'application/pdf', 'second.pdf');
+    expect(first?.uri).not.toBe(second?.uri);
+    expect(io.sizes.has(first!.uri)).toBe(true);
+    first!.discard();
+    first!.discard();
+    expect(io.sizes.has(first!.uri)).toBe(false);
+    expect(io.sizes.has(second!.uri)).toBe(true);
+    expect(io.removeDirectory).toHaveBeenCalledExactlyOnceWith(first!.uri.slice(0, first!.uri.lastIndexOf('/')));
+  });
+
+  it('cleans the owned folder when Android aborts while the original file is being copied', async () => {
+    const controller = new AbortController();
+    const result = prepareRemoteMediaShareTemp('file:///peer/source.pdf', 'application/pdf', 'copy.pdf', controller.signal);
+    const copy = [...io.copying][0]!;
+    expect(copy).toMatch(/\/copy\.pdf$/);
+    controller.abort();
+    expect(await result).toBeNull();
+    expect(io.sizes.has(copy)).toBe(false);
+    expect(io.removeDirectory).toHaveBeenCalledExactlyOnceWith(copy.slice(0, copy.lastIndexOf('/')));
   });
 
   it('keeps a preview copy alive after transport staging expires, until its owner releases it', async () => {

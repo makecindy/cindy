@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "Datei wird vom Computer gelesen",
+    "downloading": "Datei wird heruntergeladen",
+    "ready": "Bereit zum Teilen",
+    "sharing": "Teilen wird geöffnet…",
+    "interrupted": "Download unterbrochen",
+    "failed": "Download fehlgeschlagen",
+    "foregroundHint": "Du kannst diese Seite verlassen. Lass Cindy bis zum Ende des Downloads im Vordergrund.",
+    "interruptedHint": "Cindy ist in den Hintergrund gewechselt. Starte den Download in der Dateiliste oder Vorschau erneut.",
+    "finishCurrent": "Teile oder entferne den aktuellen Export, bevor du einen weiteren startest.",
+    "collapse": "Minimieren",
+    "expand": "Steuerelemente für den Dateiexport anzeigen",
+    "share": "Datei teilen",
+    "discard": "Entfernen"
+  },
   "browser": {
     "shareAll": "Alle teilen / sichern",
     "showAll": "Alle Dateien anzeigen",

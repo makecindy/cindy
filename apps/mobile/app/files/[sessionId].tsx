@@ -73,6 +73,7 @@ import {
 import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { FileTransferBusyNotice } from '@/session/FileTransferBusyNotice';
+import { useAndroidFileExport } from '@/session/AndroidFileExportHost';
 import {
   getCachedListingSync,
   loadAllFilesIndex,
@@ -111,7 +112,7 @@ import {
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
-import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
+import { downloadRemoteMediaShareTemp, prepareRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
 import type { FileBrowserSearchMatch, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionStore';
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
@@ -162,6 +163,7 @@ function RemoteFileBrowserContent() {
   const fileWindow = useAdaptiveWindow();
   const screenWidth = fileWindow.width - fileWindow.insets.left - fileWindow.insets.right;
   const auth = useAuth();
+  const androidExport = useAndroidFileExport();
   const { connectionEpoch, connectionIssue, getPresenceAvailability, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
   const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
@@ -529,48 +531,81 @@ function RemoteFileBrowserContent() {
   }, [stopExportRun]);
   useFocusEffect(useCallback(() => cancelExport, [cancelExport]));
 
+  const resolveShareSource = useCallback(async (
+    item: FileBrowserGridItem,
+    signal: AbortSignal,
+    onProgress?: (loaded: number, total: number) => void,
+    options?: { isCancelled?: () => boolean; originalImage?: boolean },
+  ) => {
+    const originalImage = item.thumb === 'image' && options?.originalImage;
+    if (item.thumb === 'image' && !originalImage) {
+      const resolved = await resolveFileMedia(
+        {
+          kind: 'image',
+          url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
+          previewable: false,
+        },
+        { signal },
+      );
+      return { url: resolved.url, mime: resolved.mimeType };
+    }
+    const url = await exportRemoteFileToUrl(
+      {
+        maker,
+        deviceId,
+        openLink,
+        presignGet,
+        deleteOssObject: (key) => {
+          void auth.apiFetch('/api/device-link/media', {
+            baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
+          }).catch(() => undefined);
+        },
+        isCancelled: options?.isCancelled ?? (() => signal.aborted),
+        onProgress,
+        ...(originalImage ? { stream: false, skipCache: true } : {}),
+      },
+      workdir,
+      item.relPath,
+      item.mtimeMs,
+    );
+    return { url, mime: shareMimeForFileName(item.name) };
+  }, [absolutePathOf, auth, deviceId, maker, openLink, presignGet, resolveFileMedia, workdir]);
+
   const shareItem = useCallback((item: FileBrowserGridItem) => {
     setContextItem(null);
     if (item.kind !== 'file') return;
+    if (androidExport) {
+      const absPath = absolutePathOf(item.relPath);
+      const outcome = androidExport.start({
+        deviceId,
+        key: JSON.stringify([deviceId, sessionId, absPath, item.mtimeMs, item.sizeBytes]),
+        name: item.name,
+        unversioned: item.mtimeMs <= 0,
+        prepare: async (signal, reportProgress) => {
+          if (signal.aborted) return null;
+          const { url, mime } = await resolveShareSource(
+            item, signal, (loaded, total) => reportProgress('remote', loaded, total), { originalImage: true },
+          );
+          reportProgress('local', 0, 0);
+          const file = await prepareRemoteMediaShareTemp(
+            url, mime, item.name, signal, (loaded, total) => reportProgress('local', loaded, total),
+          );
+          return file ? { ...file, mime } : null;
+        },
+      });
+      if (outcome === 'busy') showNotice(t('files.background.finishCurrent'));
+      if (outcome === 'blocked') showNotice(t('files.browser.downloadFailed'));
+      return;
+    }
     stopExportRun();
     const run = { cancelled: false, abort: new AbortController() };
     exportRunRef.current = run;
     setExporting(true);
     void (async () => {
       try {
-        let url: string;
-        let mime: string;
-        if (item.thumb === 'image') {
-          const resolved = await resolveFileMedia(
-            {
-              kind: 'image',
-              url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
-              previewable: false,
-            },
-            { signal: run.abort.signal },
-          );
-          url = resolved.url;
-          mime = resolved.mimeType;
-        } else {
-          url = await exportRemoteFileToUrl(
-            {
-              maker,
-              deviceId,
-              openLink,
-              presignGet,
-              deleteOssObject: (key) => {
-                void auth.apiFetch('/api/device-link/media', {
-                  baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
-                }).catch(() => undefined);
-              },
-              isCancelled: () => unmountedRef.current || run.cancelled,
-            },
-            workdir,
-            item.relPath,
-            item.mtimeMs,
-          );
-          mime = shareMimeForFileName(item.name);
-        }
+        const { url, mime } = await resolveShareSource(
+          item, run.abort.signal, undefined, { isCancelled: () => unmountedRef.current || run.cancelled },
+        );
         const localUri = await downloadRemoteMediaShareTemp(url, mime, item.name, run.abort.signal);
         if (run.cancelled) return;
         if (!localUri) throw new Error(t('files.browser.downloadFailed'));
@@ -586,7 +621,7 @@ function RemoteFileBrowserContent() {
         }
       }
     })();
-  }, [absolutePathOf, auth, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
+  }, [absolutePathOf, androidExport, deviceId, resolveShareSource, sessionId, showNotice, stopExportRun, t]);
 
   const lightboxActions = useMemo((): readonly ImageLightboxAction[] => [
     {

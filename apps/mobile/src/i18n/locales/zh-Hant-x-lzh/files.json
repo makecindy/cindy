@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "方自電腦讀取",
+    "downloading": "方下載",
+    "ready": "可分享",
+    "sharing": "方啟分享…",
+    "interrupted": "下載已斷",
+    "failed": "下載未成",
+    "foregroundHint": "可離此頁。下載未畢，Cindy 須留在前景。",
+    "interruptedHint": "Cindy 已入背景。由檔案清單或預覽頁重試。",
+    "finishCurrent": "先分享或移除此檔，再下載他件。",
+    "collapse": "收合",
+    "expand": "展開匯出控制項",
+    "share": "分享檔案",
+    "discard": "移除"
+  },
   "browser": {
     "shareAll": "盡享或存",
     "showAll": "觀諸文卷",

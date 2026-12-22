@@ -89,7 +89,8 @@ import { ImageLightbox } from '@/session/ImageLightbox';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
-import { downloadRemoteMediaShareTemp, retainRemoteFilePreview } from '@/session/remoteMediaDiskCacheExpo';
+import { downloadRemoteMediaShareTemp, prepareRemoteMediaShareTemp, retainRemoteFilePreview } from '@/session/remoteMediaDiskCacheExpo';
+import { useAndroidFileExport } from '@/session/AndroidFileExportHost';
 import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionStore';
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -121,6 +122,8 @@ interface SiblingListing {
 
 interface ExportToUrlOptions {
   stream?: boolean;
+  skipCache?: boolean;
+  continueInApp?: boolean;
   onProgress?: (uploaded: number, total: number) => void;
   isCancelled?: () => boolean;
 }
@@ -130,13 +133,18 @@ interface ExportToMediaOptions extends ExportToUrlOptions {
   mediaKind?: 'video' | 'audio';
   playback?: boolean;
   videoCompat?: FilePeerVideoCompat;
-  skipCache?: boolean;
 }
 type ExportToMedia = (
   relPath: string,
   mtimeMs: number,
   options?: ExportToMediaOptions,
 ) => Promise<ExportedRemoteFile>;
+
+type VideoShareSource = {
+  media: ExportedRemoteFile;
+  mtimeMs: number;
+  sizeBytes: number;
+};
 
 function isResolvedMediaStillUsable(media: ExportedRemoteFile | null): boolean {
   if (!media) return false;
@@ -216,6 +224,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const pageWidth = measuredPageWidth ?? Math.max(1, previewWindow.width - previewWindow.insets.left - previewWindow.insets.right);
   const { openLink } = useDeviceLinkActions();
   const { apiFetch } = useAuth();
+  const androidExport = useAndroidFileExport();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
   const knownSession = useMemo(
@@ -448,13 +457,16 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const exportToUrl = useCallback(
     (relPath: string, mtimeMs: number, options?: ExportToUrlOptions): Promise<string> => {
       const stream = options?.stream ?? true;
-      const isCancelled = () => unmountedRef.current || options?.isCancelled?.() === true;
+      const isCancelled = () => (!options?.continueInApp && unmountedRef.current) || options?.isCancelled?.() === true;
       if (singleAbsPath || sshMediaContext) {
         const absPath =
           singleAbsPath ??
           `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
         return fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream, isCancelled, deleteOssObject: deleteResourceOssObject },
+          {
+            maker, deviceId, openLink, presignGet, stream, isCancelled,
+            skipCache: options?.skipCache, onProgress: options?.onProgress, deleteOssObject: deleteResourceOssObject,
+          },
           absPath,
           sshMediaContext,
         );
@@ -467,6 +479,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           presignGet,
           stream,
           isCancelled,
+          skipCache: options?.skipCache,
           onProgress: options?.onProgress,
           deleteOssObject: deleteResourceOssObject,
         },
@@ -583,15 +596,49 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   }, []);
   useFocusEffect(useCallback(() => cancelExport, [cancelExport]));
 
-  const downloadAndShare = useCallback(async (item: FileBrowserGridItem, preview?: ExportedRemoteFile) => {
+  const downloadAndShare = useCallback(async (item: FileBrowserGridItem, preview?: VideoShareSource) => {
+    const media = preview?.media;
+    if (androidExport) {
+      const outcome = androidExport.start({
+        deviceId,
+        key: JSON.stringify([deviceId, sessionId, absolutePathOf(item.relPath), item.mtimeMs, item.sizeBytes]),
+        name: item.name,
+        unversioned: item.mtimeMs <= 0,
+        prepare: async (signal, reportProgress) => {
+          if (signal.aborted) return null;
+          const matching = item.mtimeMs > 0 && preview?.mtimeMs === item.mtimeMs && preview.sizeBytes === item.sizeBytes;
+          const release = matching && media?.isAvailable?.() ? media.protectLocalFile?.() : undefined;
+          try {
+            const url = media && release ? media.url : await exportToUrl(item.relPath, item.mtimeMs, {
+              stream: false,
+              continueInApp: true,
+              skipCache: item.thumb === 'image' || item.mtimeMs <= 0 || Boolean(preview && !matching),
+              isCancelled: () => signal.aborted,
+              onProgress: (loaded, total) => reportProgress('remote', loaded, total),
+            });
+            const mime = shareMimeForFileName(item.name);
+            reportProgress('local', 0, 0);
+            const file = await prepareRemoteMediaShareTemp(
+              url, mime, item.name, signal, (loaded, total) => reportProgress('local', loaded, total),
+            );
+            return file ? { ...file, mime } : null;
+          } finally {
+            release?.();
+          }
+        },
+      });
+      if (outcome === 'busy') showNotice(t('files.background.finishCurrent'));
+      if (outcome === 'blocked') showNotice(t('files.preview.downloadFailed'));
+      return;
+    }
     if (busyLabel) return;
     const run = { cancelled: false, abort: new AbortController() };
     exportRunRef.current = run;
     setBusyLabel(t('files.preview.exporting'));
     let release: (() => void) | undefined;
     try {
-      if (preview?.isAvailable?.()) release = preview.protectLocalFile?.();
-      const url = preview && release ? preview.url : await exportToUrl(item.relPath, item.mtimeMs, {
+      if (media?.isAvailable?.()) release = media.protectLocalFile?.();
+      const url = media && release ? media.url : await exportToUrl(item.relPath, item.mtimeMs, {
         stream: false,
         isCancelled: () => run.cancelled,
       });
@@ -611,7 +658,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
         setBusyLabel(null);
       }
     }
-  }, [busyLabel, exportToUrl, showNotice, t]);
+  }, [absolutePathOf, androidExport, busyLabel, deviceId, exportToUrl, sessionId, showNotice, t]);
 
   const copyPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));
@@ -918,7 +965,7 @@ function FilePreviewPage({
   presignGet(ossKey: string): Promise<MobileRemoteMediaPresignResult>;
   deleteResourceOssObject(ossKey: string): void;
   sshMediaContext: RemoteMediaSshContext | null;
-  onDownload(preview?: ExportedRemoteFile): void;
+  onDownload(preview?: VideoShareSource): void;
   onHtmlPanChange?: (key: string, wants: boolean) => void;
   onMarkdownPagerChange?: (key: string, wants: boolean) => void;
   onMarkdownPageSwipe?: (key: string, direction: 'previous' | 'next') => void;
@@ -942,7 +989,7 @@ function FilePreviewPage({
     paddingRight: insets.right,
   };
   const [videoChrome, setVideoChrome] = useState(true);
-  const shareSource = useRef<ExportedRemoteFile | undefined>(undefined);
+  const shareSource = useRef<VideoShareSource | undefined>(undefined);
   const avKind = avKindFor(item.relPath);
   let content;
   if (item.thumb === 'image') {
@@ -1043,7 +1090,7 @@ function AvPreviewPage({
   exportToMedia: ExportToMedia;
   item: FileBrowserGridItem;
   kind: 'video' | 'audio';
-  shareSource: React.RefObject<ExportedRemoteFile | undefined>;
+  shareSource: React.RefObject<VideoShareSource | undefined>;
   onControlsVisible(visible: boolean): void;
   onDownload(): void;
   visible: boolean;
@@ -1063,6 +1110,7 @@ function AvPreviewPage({
   const skipCacheNextRef = useRef(false);
   const retryPhaseRef = useRef<'initial' | 'replayed' | 'refreshed_url'>('initial');
   const resolvedAtRef = useRef(0);
+  const shareVersionRef = useRef<Pick<VideoShareSource, 'mtimeMs' | 'sizeBytes'> | null>(null);
   const releaseSourceRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => releaseSourceRef.current?.(), []);
   const retryFetch = useCallback((forceRefresh = false) => {
@@ -1143,6 +1191,7 @@ function AvPreviewPage({
         }
         completed = true;
         resolvedAtRef.current = Date.now();
+        shareVersionRef.current = { mtimeMs: item.mtimeMs, sizeBytes: item.sizeBytes };
         if (skipCache || retryPhaseRef.current !== 'refreshed_url') {
           retryPhaseRef.current = 'initial';
         }
@@ -1168,8 +1217,9 @@ function AvPreviewPage({
   }, [active, exportToMedia, item.mtimeMs, item.relPath, item.sizeBytes, kind, requestEpoch, workdir]);
 
   useLayoutEffect(() => {
-    if (!visible || !resolved || kind !== 'video' || videoCompatForPlatform(item.relPath, Platform.OS)) return;
-    shareSource.current = resolved;
+    const version = shareVersionRef.current;
+    if (!visible || !resolved || !version || kind !== 'video' || videoCompatForPlatform(item.relPath, Platform.OS)) return;
+    shareSource.current = { media: resolved, ...version };
     return () => { shareSource.current = undefined; };
   }, [visible, resolved, kind, item.relPath, shareSource]);
   const url = resolved?.url ?? null;

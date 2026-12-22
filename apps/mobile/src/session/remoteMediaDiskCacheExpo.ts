@@ -119,6 +119,17 @@ export async function downloadRemoteMediaShareTemp(
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<string | null> {
+  return (await prepareRemoteMediaShareTemp(url, mimeType, fileName, signal, onProgress))?.uri ?? null;
+}
+
+export async function prepareRemoteMediaShareTemp(
+  url: string,
+  mimeType: string,
+  fileName?: string,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ uri: string; discard: () => void } | null> {
+  let discard = () => {};
   try {
     if (signal?.aborted) return null;
     const dir = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
@@ -126,20 +137,29 @@ export async function downloadRemoteMediaShareTemp(
     const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const safeName = fileName?.replace(/[\\/:*?"<>|]/g, "_").trim();
     let target: File;
+    let sub: Directory | undefined;
     if (safeName) {
-      const sub = new Directory(dir, unique);
+      sub = new Directory(dir, unique);
       sub.create({ intermediates: true, idempotent: true });
       target = new File(sub, safeName);
     } else {
       target = new File(dir, `share-${unique}.${extOfMime(mimeType)}`);
     }
+    let discarded = false;
+    discard = () => {
+      if (discarded) return;
+      discarded = true;
+      try { if (target.exists) target.delete(); } catch { }
+      try { if (sub?.exists) sub.delete(); } catch { }
+    };
     const file = await copyRemoteFile(url, target, signal, undefined, onProgress);
-    if (signal?.aborted) {
-      if (file.exists) file.delete();
+    if (signal?.aborted || !file.exists) {
+      discard();
       return null;
     }
-    return file.exists ? file.uri : null;
+    return { uri: file.uri, discard };
   } catch {
+    discard();
     return null;
   } finally {
     if (url.startsWith('file://')) releasePeerMedia(url);

@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "コンピューターからファイルを取得中",
+    "downloading": "ファイルをダウンロード中",
+    "ready": "共有できます",
+    "sharing": "共有を開いています…",
+    "interrupted": "ダウンロードが中断されました",
+    "failed": "ダウンロードできませんでした",
+    "foregroundHint": "この画面を離れても続行できます。完了するまで Cindy を前面に表示してください。",
+    "interruptedHint": "Cindy がバックグラウンドになりました。ファイル一覧またはプレビューからやり直してください。",
+    "finishCurrent": "現在のエクスポートを共有または削除してから、次のダウンロードを開始してください。",
+    "collapse": "折りたたむ",
+    "expand": "ファイルのエクスポート操作を表示",
+    "share": "ファイルを共有",
+    "discard": "削除"
+  },
   "browser": {
     "shareAll": "すべて共有・保存",
     "showAll": "すべてのファイルを表示",
