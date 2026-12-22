@@ -62,6 +62,7 @@ export function createProviderModelRefreshCoordinator(
       scopeGeneration: number;
       providerGeneration: number;
       forced: boolean;
+      retryFailed: boolean;
       retired(): boolean;
     }
   >();
@@ -282,7 +283,7 @@ export function createProviderModelRefreshCoordinator(
       if (!force || existing.forced) {
         return existing.promise.catch(error => {
           if (!existing.retired() || (providerGenerations.get(providerId) ?? 0) !== providerGeneration) throw error;
-          return refresh(providerId, force, false, retryFailed, execution);
+          return refresh(providerId, force, false, retryFailed || existing.retryFailed, execution);
         });
       }
       const pendingFollowUp = forcedFollowUp.get(providerId);
@@ -358,6 +359,7 @@ export function createProviderModelRefreshCoordinator(
       scopeGeneration: generation,
       providerGeneration,
       forced: force,
+      retryFailed,
       retired,
     });
     return flight;

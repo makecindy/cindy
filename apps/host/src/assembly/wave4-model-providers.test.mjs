@@ -799,18 +799,18 @@ async function codexFixture(t, authenticated = true, views = false) {
   const rpc = { list: async () => ({ data: [item('fresh')], nextCursor: null }) };
   const host = {
     ensureStarted: async () => { await rpc.start?.(); return {}; },
-    request(method, params) {
+    request(method, params, account) {
       assert.equal(method, 'model/list');
       assert.equal(params.includeHidden, false);
-      return rpc.list(params);
+      return rpc.list(params, account);
     },
   };
   const agent = Object.assign(Object.create(CodexAgent.prototype), {
-    hosts: new Map(), getHost: async () => host,
+    hosts: new Map(), getHost: async (_tier, _mode, options) => ({ ...host, request: (method, params) => host.request(method, params, options?.providerId) }),
     deps: { onCodexLocalModelsListed: createCodexLocalModelSink(() => assert.fail('unguarded write')) },
     async acquireHostOperation(get) {
       const target = await get();
-      this.hosts.set(target.key, host);
+      this.hosts.set(target.key, target.host);
       return { ...target, release() {} };
     },
   });
@@ -832,8 +832,8 @@ async function codexFixture(t, authenticated = true, views = false) {
     id, name: 'Fixture', auth: { method: 'oauth', native: 'codex' },
     runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: 'old-model', name: 'Old Model' }] } },
   });
-  const login = workspace => {
-    const home = f.providerConfig.codexAccounts.codexAccountHome(id);
+  const login = (workspace, account = id) => {
+    const home = f.providerConfig.codexAccounts.codexAccountHome(account);
     fs.mkdirSync(home, { recursive: true });
     const claims = Buffer.from(JSON.stringify({ sub: 'subject', email: 'test@example.invalid' })).toString('base64url');
     const auth = JSON.stringify({ tokens: { access_token: 'fixture', id_token: 'e30.' + claims + '.sig', account_id: workspace } });
@@ -1360,3 +1360,204 @@ test('disabling a standalone Codex account during a manual refresh keeps the req
   assert.deepEqual((await f.run()).result, { ok: true });
   assert.deepEqual(await f.read(), ['manual']);
 });
+
+async function takeoverFixture(t, held = 4) {
+  const f = await codexFixture(t, true, true);
+  const second = 'openai-87654321';
+  await createCustomProvider({
+    id: second, name: 'Second', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: 'old-model', name: 'Old Model' }] } },
+  });
+  f.login('second-account', second);
+  await f.f.providerConfig.list({ migrate: false });
+  const sent = [];
+  let wake = Promise.withResolvers();
+  f.rpc.list = (_params, id) => {
+    const gate = Promise.withResolvers();
+    const query = { id, reply: name => gate.resolve({ data: [f.item(name)] }), fail: () => gate.reject(new Error('offline')) };
+    sent.push(query);
+    if (sent.length > held) query.reply('later');
+    wake.resolve();
+    wake = Promise.withResolvers();
+    return gate.promise;
+  };
+  t.after(() => { afterListed = undefined; for (const query of sent) query.reply('cleanup'); });
+  const reached = async count => { while (sent.length < count) await wake.promise; };
+  const answer = (from, to, name) => { for (const query of sent.slice(from, to)) query.reply(name); };
+  const count = id => sent.filter(query => query.id === id).length;
+  const models = async id => (await getCustomProvider(id)).runtimes.codex.models.map(m => m.id);
+  const other = await f.f.open('second-picker'), third = await f.f.open('third-picker');
+  const first = f.win.call(auto, ['model-selector-open']);
+  await reached(2);
+  const { second: waiting } = await joinPending({ other });
+  const takeOver = async () => {
+    assert.equal((await f.win.retire()).status, 200);
+    answer(0, 2, 'closed-window');
+    await reached(4);
+    assert.notEqual((await first).status, 200);
+    assert.deepEqual([count(f.id), count(second)], [2, 2]);
+    assert.deepEqual([await models(f.id), await models(second)], [['old-model'], ['old-model']]);
+  };
+  return { ...f, second, sent, reached, answer, count, models, other, third, first, waiting, takeOver };
+}
+
+for (const outcome of ['success', 'failure']) {
+  test('a window taking over two standalone Codex queries shares them and keeps its cooldown after ' + outcome, { timeout: 15000 }, async t => {
+    const f = await takeoverFixture(t);
+    await f.takeOver();
+    const { second: joined } = await joinPending({ other: f.third });
+    if (outcome === 'success') f.answer(2, 4, 'taken-over');
+    else for (const query of f.sent.slice(2, 4)) query.fail();
+    await f.waiting;
+    assert.equal((await joined).status, 200);
+    assert.deepEqual([f.count(f.id), f.count(f.second)], [2, 2]);
+    await f.third.run(auto, ['providers-open']);
+    await f.other.run(auto, ['model-selector-open']);
+    assert.deepEqual([f.count(f.id), f.count(f.second)], [2, 2]);
+    const kept = outcome === 'success' ? ['taken-over'] : ['old-model'];
+    assert.deepEqual([await f.models(f.id), await f.models(f.second)], [kept, kept]);
+    await f.third.run(auto, ['network-restored']);
+    const total = outcome === 'success' ? 2 : 3;
+    assert.deepEqual([f.count(f.id), f.count(f.second)], [total, total]);
+    if (outcome === 'failure') assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['later'], ['later']]);
+  });
+}
+
+test('a manual refresh replaces only its own account after another window takes over both', { timeout: 15000 }, async t => {
+  const f = await takeoverFixture(t, 5);
+  await f.takeOver();
+  const manual = f.third.call(rediscover, [f.id]);
+  await f.reached(5);
+  f.answer(2, 4, 'taken-over');
+  assert.equal((await f.waiting).status, 200);
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['old-model'], ['taken-over']]);
+  f.answer(4, 5, 'manual');
+  assert.deepEqual((await manual).result, { ok: true });
+  assert.deepEqual(await f.models(f.id), ['manual']);
+  await f.third.run(auto, ['providers-open']);
+  assert.equal(f.count(f.second), 2);
+  assert.deepEqual(await f.models(f.second), ['taken-over']);
+});
+
+test('a failed manual refresh after a takeover lets the next window query only that account again', { timeout: 15000 }, async t => {
+  const f = await takeoverFixture(t, 5);
+  await f.takeOver();
+  const manual = f.third.call(rediscover, [f.id]);
+  await f.reached(5);
+  f.answer(2, 4, 'taken-over');
+  assert.equal((await f.waiting).status, 200);
+  f.sent[4].fail();
+  assert.notEqual((await manual).status, 200);
+  await f.third.run(auto, ['model-selector-open']);
+  await f.third.run(auto, ['providers-open']);
+  assert.deepEqual([f.count(f.id), f.count(f.second)], [4, 2]);
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['later'], ['taken-over']]);
+});
+
+test('a manual refresh started before the takeover keeps its account while the other account is taken over', { timeout: 15000 }, async t => {
+  const f = await takeoverFixture(t);
+  const manual = f.third.call(rediscover, [f.id]);
+  await f.reached(3);
+  assert.equal((await f.win.retire()).status, 200);
+  f.answer(0, 2, 'closed-window');
+  await f.reached(4);
+  assert.deepEqual([f.count(f.id), f.count(f.second)], [2, 2]);
+  f.answer(3, 4, 'taken-over');
+  assert.equal((await f.waiting).status, 200);
+  f.answer(2, 3, 'manual');
+  assert.deepEqual((await manual).result, { ok: true });
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['manual'], ['taken-over']]);
+  await f.other.run(auto, ['providers-open']);
+  assert.equal(f.count(f.second), 2);
+});
+
+for (const state of ['suspended', 'pooled', 'replaced login']) {
+  test('a taken over standalone Codex query is discarded for an account that is ' + state + ' without affecting the other account', { timeout: 15000 }, async t => {
+    const f = await takeoverFixture(t);
+    t.after(() => setProviderDisabled(f.id, false));
+    await f.takeOver();
+    if (state === 'suspended') setProviderDisabled(f.id, true);
+    if (state === 'pooled') f.pool();
+    if (state === 'replaced login') relogin(f);
+    f.answer(2, 4, 'taken-over');
+    assert.equal((await f.waiting).status, 200);
+    assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['old-model'], ['taken-over']]);
+    if (state === 'suspended') setProviderDisabled(f.id, false);
+    if (state === 'pooled') fs.rmSync(f.poolFile);
+    await f.third.run(auto, ['model-selector-open']);
+    await f.third.run(auto, ['providers-open']);
+    assert.deepEqual([f.count(f.id), f.count(f.second)], [3, 2]);
+    assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['later'], ['taken-over']]);
+  });
+}
+
+test('a taken over standalone Codex query stores nothing after the Cindy account changes', { timeout: 15000 }, async t => {
+  const f = await takeoverFixture(t);
+  await f.takeOver();
+  f.f.login('other');
+  f.answer(2, 4, 'taken-over');
+  assert.notEqual((await f.waiting).status, 200);
+  f.f.login('fixture');
+  assert.deepEqual([f.count(f.id), f.count(f.second)], [2, 2]);
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['old-model'], ['old-model']]);
+});
+
+test('standalone Codex queries pass through two closing windows once each and keep the last cooldown', { timeout: 15000 }, async t => {
+  const f = await takeoverFixture(t, 6);
+  await f.takeOver();
+  const { second: last } = await joinPending({ other: f.third });
+  assert.equal((await f.other.retire()).status, 200);
+  f.answer(2, 4, 'closed-window');
+  await f.reached(6);
+  assert.notEqual((await f.waiting).status, 200);
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['old-model'], ['old-model']]);
+  f.answer(4, 6, 'last-window');
+  assert.equal((await last).status, 200);
+  await f.third.run(auto, ['providers-open']);
+  assert.deepEqual([f.count(f.id), f.count(f.second)], [3, 3]);
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['last-window'], ['last-window']]);
+});
+
+test('closing every window during a standalone Codex takeover stores nothing and a new window queries once', { timeout: 15000 }, async t => {
+  const f = await takeoverFixture(t);
+  await f.takeOver();
+  assert.equal((await f.other.retire()).status, 200);
+  f.answer(2, 4, 'closed-window');
+  assert.notEqual((await f.waiting).status, 200);
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['old-model'], ['old-model']]);
+  await f.third.run(auto, ['model-selector-open']);
+  await f.third.run(auto, ['providers-open']);
+  assert.deepEqual([f.count(f.id), f.count(f.second)], [3, 3]);
+  assert.deepEqual([await f.models(f.id), await f.models(f.second)], [['later'], ['later']]);
+});
+
+for (const replacement of ['waiting window', 'manual refresh']) {
+  test('a closed window network retry of a failed standalone Codex query is continued by the ' + replacement, { timeout: 15000 }, async t => {
+    const f = await codexFixture(t, true, true);
+    const other = await f.f.open('second-picker'), third = await f.f.open('third-picker');
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    t.after(() => { afterListed = undefined; release.resolve(); });
+    f.rpc.list = async () => { throw new Error('offline'); };
+    await f.win.run(auto, ['model-selector-open']);
+    await other.run(auto, ['model-selector-open']);
+    assert.equal(f.calls.length, 1);
+    f.rpc.list = async () => {
+      if (f.calls.length > 2) return { data: [f.item('latest')] };
+      started.resolve();
+      await release.promise;
+      return { data: [f.item('closed-window')] };
+    };
+    const retry = f.win.call(auto, ['network-restored']);
+    await started.promise;
+    const { second: waiting } = await joinPending({ other });
+    if (replacement === 'manual refresh') assert.deepEqual(await third.run(rediscover, [f.id]), { ok: true });
+    assert.equal((await f.win.retire()).status, 200);
+    release.resolve();
+    assert.notEqual((await retry).status, 200);
+    assert.deepEqual((await waiting).result, { ok: true });
+    assert.equal(f.calls.length, 3);
+    assert.deepEqual(await f.read(), ['latest']);
+    if (replacement === 'waiting window') await other.run(auto, ['model-selector-open']);
+    assert.equal(f.calls.length, 3);
+  });
+}

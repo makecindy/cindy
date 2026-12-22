@@ -106,6 +106,8 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
         },
         claimStandaloneCodex(id) {
           if (active.get(id) !== standalone.get(id)) throw new Error('Provider refresh superseded');
+          const retired = active.get(id)?.signal;
+          if (retired) refreshing.delete(retired);
           const child = claim(id, signal);
           markRefreshing(id);
           return child;
