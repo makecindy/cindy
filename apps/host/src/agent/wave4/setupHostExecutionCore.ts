@@ -1,4 +1,6 @@
+import { setupProfileSnapshot } from './setupProfileSettingsCore.js';
 import { parseSetupSnapshot } from '@cindy/device-link';
+import type { SetupApplyDeps } from '../../../../desktop/src/main/setup-migration/apply.js';
 import { claimSetupApplyWriter, type SetupWriterBinding } from '../../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
 import type { SetupMigrationService } from '../../../../desktop/src/main/setup-migration/service.js';
 export { SETUP_HOST_EXECUTION_CHANNEL } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
@@ -34,12 +36,14 @@ function unsupported(): never {
   return throwIpcError('PRECONDITION_FAILED', 'Original window cannot hand migration to this service');
 }
 
-export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Promise<SetupMigrationApplyResponse> {
+export async function runSetupHostExecution(
+  ports: SetupHostExecutionPorts & Pick<SetupApplyDeps, 'findSkill'>,
+): Promise<SetupMigrationApplyResponse> {
   const { planId } = ports;
   ports.admission();
-  const capabilities = await ports.window({ action: 'capabilities' });
+  const capabilities = await ports.window({ action: 'capabilities', maxVersion: SETUP_HOST_EXECUTION_VERSION });
   const version = capabilities?.setupHostExecution;
-  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 3 && version !== 2 && version !== 1) unsupported();
+  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 5 && version !== 4 && version !== 3 && version !== 2 && version !== 1) unsupported();
   ports.admission();
   const offered = await ports.window({ action: 'handoff', planId, version,
     selection: SETUP_HOST_EXECUTION_SELECTION, root: ports.root, profile: ports.profile });
@@ -48,7 +52,7 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
       typeof name !== 'string' || !Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length ||
       keys.some(key => !isSetupHostExecutionKey(key)) || typeof continues !== 'boolean' ||
       (continues && version === 1) || (ports.source !== undefined && deviceId !== ports.source)) expired();
-  const snapshot = parseSetupSnapshot(offered!.snapshot);
+  const snapshot = setupProfileSnapshot(parseSetupSnapshot(offered!.snapshot));
   ports.accept?.(continues);
   const lease = await claimSetupApplyWriter(ports.root, ports.binding, token, ports.admission);
   const current = () => { ports.admission(); lease.assertCurrent(); };
@@ -79,15 +83,33 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
         };
       });
     const local = { planId: plan.planId };
-    const accepted = (keys as string[]).every(key => {
-      const skill = plan.skills.find(item => item.key === key);
-      if (skill) return isSetupHostSkill(skill, version);
-      return plan.settings.some(item => item.key === key) && isSetupHostSettingsKey(key, version);
-    });
-    if (!accepted) expired();
-    const applied = await service.apply({ planId: plan.planId, keys: [...keys], approvedPluginKeys: [] }, ports.senderId,
+    const planned: string[] = [];
+    const satisfied = new Set<string>();
+    for (const key of keys as string[]) {
+      if (isSetupHostSettingsKey(key, version)) {
+        if (plan.settings.some(item => item.key === key)) planned.push(key);
+        continue;
+      }
+      const skills = plan.skills.filter(item => item.key === key);
+      if (skills.length !== 1) expired();
+      const skill = skills[0];
+      if (isSetupHostSkill(skill, version)) {
+        planned.push(key);
+        continue;
+      }
+      const origin = snapshot.skills.find(item => item.name === skill.name)?.origin;
+      if (version < 3 || skill.state !== 'present' || !skill.catalogScope || !skill.version ||
+          (origin !== 'installed' && origin !== 'published')) expired();
+      current();
+      const installed = await ports.findSkill(skill.name).catch(() => null);
+      current();
+      if (!installed || installed.catalogScope !== skill.catalogScope || installed.version !== skill.version ||
+          installed.enabled !== skill.enabledOnSource) expired();
+      satisfied.add(key);
+    }
+    const applied = await service.apply({ planId: plan.planId, keys: planned, approvedPluginKeys: [] }, ports.senderId,
       async () => false, progress);
-    const idle = (keys as string[]).filter(key => isSetupHostSettingsKey(key, version) &&
+    const idle = (keys as string[]).filter(key => (satisfied.has(key) || isSetupHostSettingsKey(key, version)) &&
       !applied.results.some(result => result.key === key));
     answer = { ...applied, results: [...applied.results, ...idle.map(key => ({ key, outcome: 'skipped' as const }))] };
     await delivery;

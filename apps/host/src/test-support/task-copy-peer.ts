@@ -1,18 +1,40 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { mock } from 'node:test';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
+import { createArrivalQueue } from './taskArrivalQueue.js';
 import { taskCopyHost } from './taskCopyHost.js';
-import { captureLinkLogs, startCopyLink } from './taskCopyLive.js';
+import { captureLinkLogs, copyMaintenance, startCopyLink } from './taskCopyLive.js';
 
-const [url] = process.argv.slice(2);
+const [url, mode] = process.argv.slice(2);
 if (!process.send || !url) throw new Error('relay url missing');
 const steps: Array<() => unknown> = [];
 const context = { after: (step: () => unknown) => { steps.push(step); }, mock } as unknown as TestContext;
 let link: Awaited<ReturnType<typeof startCopyLink>> | undefined;
-const f = await taskCopyHost(context, {}, { deviceId: 'peer', remote: 'self', taskLink: () => link });
+const sent: string[] = [];
+let failEnqueue: 'before' | 'after' | undefined;
+let arrival: ReturnType<typeof createArrivalQueue> | undefined;
+process.env.CINDY_HOST_DEVICE_NAME = 'Peer Host';
+const f = await taskCopyHost(context, {}, { deviceId: 'peer', remote: 'self', taskLink: () => link,
+  ...(mode === 'arrival' && { queue: (raw, lease) => {
+    const queue = createArrivalQueue(raw, sent, { profile: lease.profile, current: () => lease });
+    arrival = queue;
+    steps.push(() => queue.dispose());
+    const enqueue = queue.enqueue;
+    queue.enqueue = (async (...args: Parameters<typeof enqueue>) => {
+      const when = failEnqueue;
+      failEnqueue = undefined;
+      if (when === 'before') throw new Error('synthetic enqueue failure');
+      const result = await enqueue(...args);
+      if (when === 'after') throw new Error('synthetic lost enqueue reply');
+      return result;
+    }) as typeof enqueue;
+    return queue;
+  } }) });
 captureLinkLogs(path.join(f.profile, 'logs'));
-link = await startCopyLink(step => { steps.push(step); }, f.profile, 'peer', url, f.state);
+const maintenance = copyMaintenance();
+link = await startCopyLink(step => { steps.push(step); }, f.profile, 'peer', url, f.state, undefined, maintenance.drain);
 let rollback = false;
 const tx = f.client.tx.bind(f.client);
 f.client.tx = (async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
@@ -24,14 +46,34 @@ f.client.tx = (async (name: string, input: unknown, transfer?: unknown[], check?
   return tx(name, input, transfer, check);
 }) as typeof f.client.tx;
 
-process.on('message', (message: { op: string; id?: string }) => {
+process.on('message', async (message: { op: string; id?: string }) => {
   if (message.op === 'rollback-next-import') rollback = true;
+  if (message.op === 'maintain') maintenance.begin();
+  if (message.op === 'resume') maintenance.end();
+  if (message.op === 'project') {
+    const project = path.join(f.root, 'existing-project');
+    await fs.mkdir(project);
+    await fs.writeFile(path.join(project, 'note.md'), 'kept');
+    f.raw.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(project, 1);
+    process.send!({ op: message.op, project });
+    return;
+  }
+  if (message.op === 'fail-before' || message.op === 'fail-after') failEnqueue = message.op === 'fail-before' ? 'before' : 'after';
+  if (message.op === 'tamper') {
+    f.raw.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(message.id);
+    f.raw.prepare('UPDATE messages SET rewind_at = 1 WHERE session_id = ? AND client_id = ?').run(message.id, 'task-move-continue:' + message.id);
+  }
   if (message.op === 'inspect') {
     const record = message.id ? migrationScope().readIncoming(message.id) : null;
     const rows = f.raw.prepare(`SELECT s.id, s.working_dir AS workingDir,
-      (SELECT group_concat(m.content, ' ') FROM messages m WHERE m.session_id = s.id) AS content
+      (SELECT group_concat(content, ' ') FROM (SELECT m.content FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at, m.id)) AS content,
+      (SELECT json_group_array(m.client_id) FROM messages m WHERE m.session_id = s.id) AS clients
       FROM sessions s WHERE s.agent_kind = 'acp'`).all();
-    process.send!({ op: message.op, rows, stage: record?.stage ?? null, commitPending: record?.commitPending ?? null });
+    process.send!({ op: message.op, rows, stage: record?.stage ?? null, commitPending: record?.commitPending ?? null,
+      move: record?.move ?? null, prompt: record?.copyProof?.prompt ?? null, sent,
+      modes: f.raw.prepare('SELECT permission_mode AS permissionMode, plan_mode_enabled AS planMode FROM sessions WHERE id = ?').get(message.id ?? ''),
+      dispatched: (({ permissionMode, planMode }) => ({ permissionMode, planMode }))(arrival?.maker.sessions.get(message.id)?.options ?? {}),
+      profile: f.profile, media: f.raw.prepare("SELECT hash FROM media_refs WHERE ref_id = ? AND ref_kind = 'session-attachment'").pluck().all(message.id ?? '') });
     return;
   }
   process.send!({ op: message.op });

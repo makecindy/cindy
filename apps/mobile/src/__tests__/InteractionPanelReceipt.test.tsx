@@ -840,9 +840,14 @@ it('keeps multiple selections and the free answer when moving back, remounting, 
   expect(readAskUserDraft(requestId)).toBeNull();
 });
 
-it.each(['option-first', 'supplement-first'])('submits an async single-select option with a supplement (%s)', async (order) => {
+it.each([
+  ['async', 'option-first'],
+  ['async', 'supplement-first'],
+  ['blocking', 'option-first'],
+  ['blocking', 'supplement-first'],
+] as const)('submits a %s single-select option with a supplement (%s)', async (delivery, order) => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, delivery: 'async',
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}),
     questions: [{ id: 'color', question: 'Color?', options: [{ label: 'Blue' }] }],
   } }]);
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
@@ -861,9 +866,9 @@ it.each(['option-first', 'supplement-first'])('submits an async single-select op
   });
 });
 
-it('restores an async single-select draft after changing questions and lets the user deselect before submitting', async () => {
+it.each(['async', 'blocking'] as const)('restores a %s single-select draft after changing questions and lets the user deselect before submitting', async (delivery) => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, delivery: 'async', questions: [
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}), questions: [
       { id: 'color', question: 'Color?', options: [{ label: 'Blue' }] },
       { id: 'shape', question: 'Shape?' },
     ],
@@ -892,13 +897,13 @@ it('restores an async single-select draft after changing questions and lets the 
   });
 });
 
-it.each(['blocking', 'constrained-async'])('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
-  const constrained = mode === 'constrained-async';
+it.each(['constrained-blocking', 'constrained-async'] as const)('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
+  const isAsync = mode === 'constrained-async';
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, ...(constrained ? { delivery: 'async' } : {}),
+    kind: 'ask_user_question', requestId, ...(isAsync ? { delivery: 'async' } : {}),
     questions: [{
       id: 'color', question: 'Color?', options: [{ label: 'Blue' }],
-      ...(constrained ? { answerConstraints: { required: true } } : {}),
+      answerConstraints: { required: true },
     }],
   } }]);
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
@@ -948,6 +953,32 @@ it('reads recommended options without markers and keeps original labels through 
     expect(resolveInteraction).not.toHaveBeenCalled();
     await say(second);
     expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({ answers: { one: single, two: JSON.stringify([first, second]) } });
+  } finally {
+    await act(async () => mobileVoiceCallStore.reset());
+  }
+});
+
+it('merges prefilled custom supplement when speaking a single-select option during a voice call', async () => {
+  const single = 'Blue (Recommended)';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [
+      { id: 'one', question: 'Color?', options: [{ label: single }, { label: 'Green' }] },
+    ],
+  } }]);
+  mobileVoiceCallStore.setTargetAndSnapshot(
+    { deviceId: 'd1', sessionId: 's1', deviceName: 'Desktop', botId: 'bot', botName: 'Bot' },
+    { ...mobileVoiceCallStore.getState().snapshot, phase: 'listening' },
+  );
+  try {
+    resolveInteraction.mockResolvedValue({ accepted: true });
+    await act(async () => root.render(<Harness />));
+    await click('interaction.ask.showCustomButton');
+    await type('interaction.ask.customInput', '  attach comment link  ');
+    const say = (text: string) => act(async () => { mobileVoiceCallStore.getQuestionTarget('d1', 's1')!.receive(text); });
+    await say('Blue');
+    expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({
+      answers: { one: JSON.stringify([single, 'attach comment link']) },
+    });
   } finally {
     await act(async () => mobileVoiceCallStore.reset());
   }
@@ -1328,6 +1359,31 @@ it('companion permission shows the whole input when no single field leads, never
   } }]);
   await act(async () => root.render(<Harness companion />));
   expect(host.textContent).toContain(tail);
+});
+
+it.each([false, true])('serializes the permission input once per request while the card re-renders (companion: %s)', async (companion) => {
+  const input = { file_path: 'a.ts', content: 'x'.repeat(200_000) + 'first-tail' };
+  const replaced = { file_path: 'a.ts', content: 'y'.repeat(200_000) + 'second-tail' };
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'perm-evidence-once', toolName: 'Write', input,
+  } }]);
+  const stringify = vi.spyOn(JSON, 'stringify');
+  const serializations = (value: unknown) => stringify.mock.calls.filter(([argument]) => argument === value).length;
+  try {
+    await act(async () => root.render(<Harness companion={companion} />));
+    for (let render = 0; render < 3; render += 1) await act(async () => root.render(<Harness companion={companion} />));
+    expect(serializations(input), 'JSON.stringify calls on the permission input').toBe(1);
+    await act(async () => remoteSessionStore.setPendingInteractions('s1', [{ request: {
+      kind: 'permission', requestId: 'perm-evidence-once', toolName: 'Write', input: replaced,
+    } }]));
+    expect(serializations(replaced), 'JSON.stringify calls on the replaced input').toBe(1);
+    if (companion) {
+      await click('interaction.permission.detailsButton');
+      expect(host.textContent?.includes('second-tail'), 'details show the replaced input').toBe(true);
+    }
+  } finally {
+    stringify.mockRestore();
+  }
 });
 
 it('stacks teammate card buttons one per row once any label would wrap at equal width', async () => {

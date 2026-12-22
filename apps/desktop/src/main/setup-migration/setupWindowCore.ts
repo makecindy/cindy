@@ -102,7 +102,7 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
     const inflight = new Set<Promise<unknown>>();
     const root = native.executionRoot!();
     const handoff = createSetupWindowHandoff({
-      fence, request,
+      fence, request, deferToDesktop: keys => reserved.deferToDesktop(keys),
       binding: { owner: dataOwner, profile: root, instance: port.instance, document: document.id },
       current: () => { if (!open) expired(); verify(); },
       sameRoot(hostRoot, hostProfile) {
@@ -132,11 +132,14 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
       verify();
       const reply = await port.call(document, { ticket, planId: request.planId, deviceId: request.deviceId });
       await close();
-      const response = reply as SetupMigrationApplyResponse;
-      if (!handoff.offer || !handoff.results || !isDeepStrictEqual(response?.results, handoff.results)) {
+      const receipt = reply as SetupMigrationApplyResponse;
+      if (!handoff.offer || !handoff.results || !isDeepStrictEqual(receipt?.results, handoff.results)) {
         throw createIpcError('RESULT_UNKNOWN', 'Migration result could not be confirmed');
       }
       fence.settled(handoff.offer);
+      const response = handoff.skipped.length ? {
+        ...receipt, results: [...receipt.results, ...handoff.skipped.map(key => ({ key, outcome: 'skipped' as const }))],
+      } : receipt;
       const settled = async () => {
         if (!Array.isArray(response.checklist)) return response;
         const checklist = await native.service.refreshChecklist(response.checklist).catch(() => response.checklist);

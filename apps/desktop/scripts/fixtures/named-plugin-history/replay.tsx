@@ -89,6 +89,7 @@ function Replay() {
           <MessageStream
             sessionId={sessionId} agentKind={agentKind} ownerDeviceId={null}
             historyLoaded workingDir="/fixture" isSessionStreaming={!completed}
+            isPlanTurnWorking={false}
             messages={resultArrived && agentKind !== 'pi' ? [liveResult] : []}
           />
         </div>

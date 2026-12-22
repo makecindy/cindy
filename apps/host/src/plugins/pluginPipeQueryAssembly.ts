@@ -2,6 +2,15 @@ import { createTaskPermissionBinding } from './pluginTaskPermissionCore.js';
 import type { PluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
 import { preparePluginTaskCreation, type HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import {
+  listHostPluginTaskModels,
+  openHostPluginTask,
+  preparePluginTaskArchive,
+  preparePluginTaskModelChange,
+  readHostPluginTaskRoute,
+  type HostPluginTaskControlPorts,
+  type HostPluginTaskWindow,
+} from './pluginTaskControlsCore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -39,12 +48,15 @@ import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/plu
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import type { PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
+import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
   taskOrigins?: PluginTaskOrigins;
   canRecover?(): boolean;
   ownerId: string;
   execution(): HostPluginTaskExecutionPorts | undefined;
+  taskControls?(): HostPluginTaskControlPorts | undefined;
+  taskWindow?(): HostPluginTaskWindow | undefined;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
@@ -53,6 +65,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   setSessionHidden(input: SetSessionHiddenInput): Promise<boolean>;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
+  hostRequests: HostPluginHostRequestPorts;
 }
 
 type StoredPluginTaskRun = PluginTaskRun & {
@@ -297,6 +310,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
             ne(sessions.source, 'bot'),
             ne(sessions.source, 'review'),
             or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+            isNull(sessions.orcaRemoteLead),
           ),
         )
         .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));
@@ -382,14 +396,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     ) {
       return null;
     }
-    const resolvedConfig: PluginTaskRoute = {
-      agentKind: row.agentKind as PluginTaskRoute['agentKind'],
-      providerId: row.providerId ?? '',
-      model: row.model,
-      effort: row.effort,
-      fastMode: row.fastMode,
-      ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
-    };
+    const resolvedConfig = await readHostPluginTaskRoute(taskId, row, deps.taskControls?.()?.runtime, check);
     const revisionConfig = {
       agentKind: resolvedConfig.agentKind,
       providerId: resolvedConfig.providerId,
@@ -499,6 +506,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     availableGhosts: deps.availableGhosts,
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
+    hostRequests: createHostPluginHostRequests(deps.hostRequests),
     observe: {
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
@@ -762,6 +770,55 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           if (view.hidden !== hidden) throw new PluginTaskError('REVISION_CONFLICT', 'Task visibility changed', true);
           return view;
         });
+      },
+      async models(_pluginId, assertAuthorized) {
+        const { check } = captureTaskDb(assertAuthorized);
+        const result = await listHostPluginTaskModels(deps.modelRouteSources(), check);
+        check();
+        return result;
+      },
+      canSetModel: () => Boolean(deps.taskControls?.()?.runtime),
+      setModel(pluginId, request, assertWritable) {
+        const control = deps.taskControls?.()?.runtime;
+        if (!control) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          if (deps.taskControls?.()?.runtime !== control) throw new PluginTaskError('PERMISSION_DENIED', 'Task runtime changed');
+        });
+        const run = preparePluginTaskModelChange({
+          pluginId, request, client, check, control, modelRouteSources: deps.modelRouteSources,
+          readSession: id => readPluginTaskSession(client, id, check),
+        });
+        return serializeWrite(run);
+      },
+      canOpen: () => Boolean(deps.taskWindow?.()),
+      async open(pluginId, taskId, assertAuthorized) {
+        const window = deps.taskWindow?.();
+        if (!window) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+        const { client, check } = captureTaskDb(assertAuthorized);
+        return openHostPluginTask({
+          pluginId, taskId, check, window,
+          getTask: async (owner, id) => (await readOwnedTask(client, owner, id, check)).view,
+        });
+      },
+      canArchive: () => Boolean(deps.taskControls?.()?.archive && availableExecution()?.tasks),
+      archive(pluginId, taskId, assertWritable) {
+        const archive = deps.taskControls?.()?.archive;
+        const execution = deps.execution();
+        if (!archive || !execution?.tasks) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+        const admit = execution.capture();
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          admit();
+          if (deps.execution() !== execution || deps.taskControls?.()?.archive !== archive) {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Task owner changed');
+          }
+        });
+        const run = preparePluginTaskArchive({
+          pluginId, taskId, client, check, archive, tasks: execution.tasks,
+          readSession: id => readPluginTaskSession(client, id, check),
+        });
+        return serializeWrite(run);
       },
     },
   });

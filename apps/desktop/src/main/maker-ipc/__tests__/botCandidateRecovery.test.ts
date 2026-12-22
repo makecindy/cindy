@@ -5,7 +5,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause,
+  isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -700,6 +700,10 @@ describe('model group failure handling', () => {
     ['a prefixed startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
     ['a startup with a prompt too long for any source', { reason: 'LAZY_CREATE_FAILED', message: 'prompt too long' }, null],
     ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
+    ['an unreadable buddy work directory at startup', { reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] 伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限' }, null],
+    ['an unreadable buddy work directory with English errno text', { reason: 'LAZY_CREATE_FAILED',
+      message: "LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] EACCES: permission denied, stat '/x/workspace'" }, null],
     ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
     ['a restarted remote agent that did not recover', { reason: 'remote_agent_restarted' }, 'model'],
@@ -1585,3 +1589,25 @@ it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', '
     expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
   },
 );
+
+it('classifies connection-unreachable, billing depletion, and revoked-key errors as connection failures', () => {
+  for (const signals of [
+    { reason: 'LAZY_CREATE_FAILED', message: '[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out' },
+    { reason: 'turn-failed', message: 'fetch failed: getaddrinfo ENOTFOUND api.openai.com' },
+    { reason: 'turn-failed', message: 'connect ECONNREFUSED 127.0.0.1:7890' },
+    { reason: 'turn-failed', message: 'TLS handshake timeout connecting to upstream' },
+    { reason: 'turn-failed', message: 'You exceeded your current quota, please check your plan and billing details' },
+    { reason: 'turn-failed', message: 'Billing hard limit has been reached' },
+    { reason: 'turn-failed', message: 'API key has been revoked' },
+  ]) {
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+  }
+  expect(modelGroupFailureScope({ reason: 'turn-failed', codexErrorInfo: 'sessionBudgetExceeded', message: 'spending limit reached' })).toBeNull();
+  for (const localGateMessage of [
+    '[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown and the target window cannot be verified to retain it',
+    '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] target window unverified',
+  ]) {
+    expect(modelGroupFailureScope({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+    expect(modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+  }
+});
