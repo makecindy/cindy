@@ -657,6 +657,8 @@ test('a shared share runtime serves every document without being started, stoppe
   await f.a.retire();
   await f.b.retire();
   assert.equal(f.service.active(), false);
+  assert.equal(f.service.receivedShares.state(), 'unavailable');
+  assert.throws(() => f.service.receivedShares.snapshot(), /no longer available/);
   assert.deepEqual(f.service.receivedShares.list(), []);
   assert.equal(f.service.receivedShares.requests.find('a'), null);
   assert.equal(f.share.guest?.state(), 'confirmed');
@@ -815,14 +817,21 @@ test('catalog requests and reads follow the current share runtime generation', a
 test('received commands read the pinned generation and a generation change voids their reply', async t => {
   const f = await fixture(t, true, true, 'linkless');
   assert.match(JSON.stringify(await f.a.command({ action: 'received-snapshot' })), /owner-mac-a/);
-  f.upstream.reply({ rows: ['a'] });
+  f.upstream.reply({ rows: ['a'] }, { rows: ['a'] });
   assert.match(JSON.stringify(await f.a.command({ action: 'received' })), /owner-mac-a/);
   await f.share.guest!.requests.refreshAfterCurrent('settle');
-  f.state.reply = () => {
+  assert.equal(f.upstream.hits, 3);
+  assert.equal(f.share.guest!.state(), 'confirmed');
+  f.state.reply = async () => {
     f.state.reply = undefined;
+    f.upstream.reply({ rows: ['a'] });
     f.swap(f.generationRuntime());
+    await f.share.guest!.refresh('boot');
+    assert.equal(f.share.guest!.state(), 'confirmed');
   };
-  await assert.rejects(f.b.command({ action: 'received-snapshot' }));
+  await assert.rejects(f.b.command({ action: 'received-snapshot' }), /PRECONDITION_FAILED|owner_scope_changed|409/);
+  assert.match(JSON.stringify(await f.b.command({ action: 'received-snapshot' })), /owner-mac-a/);
+  f.swap(null);
   await assert.rejects(f.b.command({ action: 'received-snapshot' }), /no longer available/);
 });
 

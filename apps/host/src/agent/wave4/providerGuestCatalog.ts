@@ -314,7 +314,7 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
 
   return {
     receivedShares: {
-      state() { deliver(); return view()?.state() ?? 'unavailable'; },
+      state() { deliver(); return running ? view()?.state() ?? 'unavailable' : 'unavailable'; },
       snapshot(recovery?: Parameters<GuestCatalogShares['snapshot']>[0]) {
         deliver();
         if (!running) refused();
