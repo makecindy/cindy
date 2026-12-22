@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-18T04:16:47.000Z",
+  "updatedAt": "2026-12-19T21:42:59.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -4459,6 +4459,24 @@
       ],
       "nativeApi": "google-generative-ai",
       "modelRef": "google/gemini-4-hydrogen"
+    },
+    {
+      "id": "google-gemini-api/gemini-helium",
+      "name": "Gemini Helium",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "google-gemini-api",
+          "modelId": "gemini-helium",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "google-generative-ai",
+      "modelRef": "google/gemini-helium"
     },
     {
       "id": "google-gemini-api/gemini-3.8-flash",
@@ -19471,11 +19489,12 @@
       ],
       "defaults": {
         "name": "Gemini Helium",
-        "description": "Google Gemini Helium — cost-efficient Gemini model with reference pricing matching Gemini 4 Hydrogen",
+        "description": "Google Gemini Helium — speed- and cost-efficient Gemini model for high-volume workloads, parallel subagents and everyday coding and agentic tasks",
         "group": "google",
         "contextWindow": 1048576,
         "maxOutputTokens": 65536,
         "efforts": [
+          "minimal",
           "low",
           "medium",
           "high",
@@ -19492,7 +19511,8 @@
           "output": [
             "text"
           ]
-        }
+        },
+        "officialDocs": "https://ai.google.dev/gemini-api/docs/models/gemini-helium"
       },
       "referencePriceGroups": [
         {
@@ -19504,11 +19524,37 @@
               "inputPerMtok": 1.5,
               "outputPerMtok": 7.5,
               "cacheReadPerMtok": 0.075,
-              "effectiveFrom": "2026-11-12",
+              "effectiveFrom": "2026-12-18",
               "source": {
                 "kind": "provider-official",
                 "url": "https://ai.google.dev/gemini-api/docs/pricing",
-                "verifiedAt": "2026-12-19"
+                "verifiedAt": "2026-12-20"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 0.75,
+              "outputPerMtok": 3.75,
+              "cacheReadPerMtok": 0.0375,
+              "effectiveFrom": "2026-12-18",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ai.google.dev/gemini-api/docs/pricing",
+                "verifiedAt": "2026-12-20"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "priority",
+              "inputPerMtok": 2.7,
+              "outputPerMtok": 13.5,
+              "cacheReadPerMtok": 0.135,
+              "effectiveFrom": "2026-12-18",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ai.google.dev/gemini-api/docs/pricing",
+                "verifiedAt": "2026-12-20"
               }
             }
           ]

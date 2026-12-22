@@ -1653,6 +1653,8 @@ import {
   readPiNativeCompatOverride,
   recordPiNativeCompatOverride,
 } from '../maker-host/pi-native-compat-overrides-store.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogleAiUltra, logoutPiGoogleAiUltra } from '../maker-host/pi-google-ai-ultra.desktop.js';
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
@@ -1871,6 +1873,7 @@ import { desktopModelGroupHandlers, registerModelGroupPendingSelection, register
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
+import { recordRouteSourceFailure } from '../model-groups/sourceCooldown.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
   bindModelGroupSession,
@@ -2141,7 +2144,13 @@ import {
   shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
-import { isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause } from './botCandidateRecovery.js';
+import {
+  isConnectionUnreachableError,
+  isRemoteLocationUnavailableError,
+  modelGroupFailureCooldown,
+  modelGroupFailureScope,
+  modelGroupSwitchCause,
+} from './botCandidateRecovery.js';
 import { readInterruptedTurnAutoResumeSettings } from '../maker-host/interrupted-turn-auto-resume-store.js';
 import { latchStartupInterruptedResumeMarker } from '../maker-host/startupInterruptedResume.js';
 
@@ -5486,7 +5495,7 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
     try {
       const [title, preview] = await Promise.all([
         titleRead,
-        readSessionNotificationPreview(sessionId, false).catch(() => undefined),
+        readSessionNotificationPreview(sessionId, false, true).catch(() => undefined),
       ]);
       if (isSessionNotificationsMutedSync(sessionId)) return;
       sendMobileSessionNotify({
@@ -5498,6 +5507,7 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
         generation,
         ...(preview?.teammateBotId ? { teammateBotId: preview.teammateBotId } : {}),
         ...(preview?.teammateAvatar ? { teammateAvatar: preview.teammateAvatar } : {}),
+        ...(preview?.linkToTeammate === false ? { linkToTeammate: false } : {}),
       });
     } catch (err) {
       log.warn('[input-handoff] owner push failed (non-fatal)', err);
@@ -9098,7 +9108,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let readPendingModelGroupTarget: ((sessionId: string) => ReturnType<typeof projectPendingModelGroupTarget>) | null = null;
   const projectTaskModelGroupBinding = (
     sessionId: string,
-    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
+    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null; sdkSessionId?: string | null },
   ) => {
     const deviceLink = getDeviceLinkInvokeContext();
     if (deviceLink?.sharedTask) return undefined;
@@ -9116,7 +9126,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
-        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId, target.sdkSessionId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
         includeRemoteAlignmentTarget: !deviceLink,
       });
@@ -9968,7 +9978,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
     requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
-    scanLocalCli: () => scanLocalCliAuth(createLocalCliScanDeps()),
+    scanLocalCli: async includeLocalPi => {
+      const detections = await scanLocalCliAuth(createLocalCliScanDeps());
+      if (includeLocalPi && !cloudManagementExecution() && hasLocalPiGoogleAiUltraLogin()) {
+        detections.push({ cli: 'pi-cli', providerId: PI_GOOGLE_AI_ULTRA_PROVIDER,
+          installed: true, loggedIn: true, sharedWithCindy: false });
+      }
+      return detections;
+    },
     setModelsDisabled: (providerId, modelIds, disabled) =>
       setModelsDisabled(providerId, modelIds, disabled),
     setProviderDisabled: (providerId, disabled) => setProviderDisabled(providerId, disabled),
@@ -10123,6 +10140,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isCurrent = () => {
         try { cloudExecution?.assertCurrent(); return originalIsCurrent(); } catch { return false; }
       };
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        if (cloudExecution || method === 'device') return { ok: false, reason: 'login_unsupported' };
+        const result = await loginPiGoogleAiUltra(isCurrent, onBrowserUrl, method);
+        if (!result.ok) return result;
+        return { ...result, afterCommit: async () => {
+          await result.afterCommit?.();
+          if (isCurrent()) broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+        } };
+      }
+      if (method === 'local') return { ok: false, reason: 'login_unsupported' };
       if (subscriptionAccountKind(providerId)) {
         const result = await loginSubscriptionAccount(providerId, isCurrent, {
           method,
@@ -10272,6 +10299,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     storeCustomProviderKey,
     removeCustomProviderKey,
     oauthLogout: async (providerId) => {
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) { logoutPiGoogleAiUltra(); return; }
       if (subscriptionAccountKind(providerId)) { logoutSubscriptionAccount(providerId); await syncSubscriptionAccountUsage(providerId); return; }
       if (isCodexAccountProvider(providerId)) { await logoutCodexAccount(providerId); return; }
       if (!logoutGenericOAuth(storedCustomProviderId(providerId))) {
@@ -10279,6 +10307,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     oauthCancel: (providerId) => {
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) { cancelPiGoogleAiUltraLogin(); return; }
       if (subscriptionAccountKind(providerId)) { cancelSubscriptionAccountLogin(providerId); return; }
       if (isCodexAccountProvider(providerId)) cancelCodexAccountLogin(providerId);
       else cancelGenericOAuthLogin(storedCustomProviderId(providerId));
@@ -11442,7 +11471,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
     const modelGroupStart = o.modelGroupStart;
     delete o.modelGroupStart;
-    if (o.id && typeof modelGroupStart === 'string') modelGroupSessionStart.attach(o.id, modelGroupStart);
+    if (o.id && typeof modelGroupStart === 'string') {
+      modelGroupSessionStart.attach(
+        o.id,
+        modelGroupStart,
+        o.providerId && o.model
+          ? {
+              agentKind: makerToDbEngineKind(o.agentKind),
+              model: o.model,
+              providerId: o.providerId,
+              agentDeviceId: o.agentDeviceId ?? null,
+            }
+          : undefined,
+      );
+    }
     assertAccess?.();
     await applyPersistedCindyMakeMarker(o, readSessionSource);
     assertAccess?.();
@@ -13295,7 +13337,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     stop: (id, check) => remoteWorkerHost.stopOwnedRuntime(id, check),
     runtimeIdentity: id => maker.getSession(id) ?? undefined,
     isRuntimeAlive: id => !!maker.getSession(id) || hasPendingRemoteStart(id),
-    publishArchive: id => broadcastSessionPatched(id, { status: 'archived' }),
+    publishArchive: broadcastSessionPatched,
   });
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, remoteWorkerHost);
 
@@ -18028,6 +18070,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return ensured.missingModel ? { sessionId: ensured.sessionId, missingModel: true } : ensured.sessionId;
       },
       observeClearBoundary: (sessionId, clearedAtMs) => {
+        agentHandoffPending.sealClearBoundary(sessionId);
         inputCoordinator.observeClearBoundary(sessionId, clearedAtMs);
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
@@ -22253,7 +22296,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const current = { agentKind: 'pi', model, providerId, agentDeviceId: null, effort: null, fastMode: false } as const;
     const binding = await activeModelGroupBinding(sessionId, row);
     if (binding) {
-      const offer = await readModelGroupRecoveryOffer(sessionId, { current, scheduled: true, accountUnavailable: true, visited: new Set(),
+      const offer = await readModelGroupRecoveryOffer(sessionId, { current, scheduled: true, localOnly: true, accountUnavailable: true, visited: new Set(),
         recordUnavailable: () => {}, ...('fromBotProfile' in binding || 'fromScheduledBaseline' in binding ? { overrideSelection: binding.selection } : {}) });
       if (!offer || offer.agentDeviceId) return null;
       return { agentKind: dbToMakerEngineKind(offer.agentKind), model: offer.model, providerId: offer.providerId,
@@ -22376,6 +22419,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         releaseLocalProviderGroup: releaseRoutedLocalProviderGroup,
         releaseForeignProviderGroup,
         ...modelGroupSwitchNotes,
+        onSwitchCandidateFailed: (target, error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          const cooldown = modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message });
+          if (!cooldown) return;
+          recordRouteSourceFailure(activeOwnerScopeKey(), target, cooldown.kind, {
+            ...(cooldown.providerWide ? { providerWide: true } : {}),
+          });
+        },
         commitRoutePick: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
       },
@@ -22418,14 +22469,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...recovery,
         ...(readOnlyLocal ? { readOnlyLocal } : {}),
         ...('fromBotProfile' in binding || fromScheduledBaseline ? { overrideSelection: binding.selection } : {}),
-        recordUnavailable: (candidate) => recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
-          ...current,
-          agentKind: dbToMakerEngineKind(candidate.agentKind),
-          providerId: candidate.providerId,
-          model: candidate.model,
-          agentDeviceId: candidate.agentDeviceId ?? null,
-          accountId: candidate.accountId,
-        }),
+        recordUnavailable: (candidate) => {
+          recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
+            ...current,
+            agentKind: dbToMakerEngineKind(candidate.agentKind),
+            providerId: candidate.providerId,
+            model: candidate.model,
+            agentDeviceId: candidate.agentDeviceId ?? null,
+            accountId: candidate.accountId,
+          });
+          if (recovery.manual || recovery.excludeCurrentModel) return;
+          const scope = activeOwnerScopeKey();
+          if (recovery.unavailableDeviceId) {
+            recordRouteSourceFailure(scope, { agentDeviceId: recovery.unavailableDeviceId }, 'device');
+          } else if (recovery.connectionUnreachable) {
+            recordRouteSourceFailure(scope, candidate, 'connection', { providerWide: true });
+          } else if (recovery.accountUnavailable) {
+            recordRouteSourceFailure(scope, candidate, 'connection');
+          } else {
+            recordRouteSourceFailure(scope, candidate, 'model');
+          }
+        },
         current: {
           agentKind: makerToDbEngineKind(current.agentKind),
           providerId: currentProviderId,
@@ -22504,6 +22568,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentSwitchDeps,
     performSessionAgentSwitch,
     releaseProviderGroup: releaseForeignProviderGroup,
+    onCandidateFailed: (failed, error) => {
+      const cooldown = modelGroupFailureCooldown(error);
+      if (!cooldown) return;
+      recordRouteSourceFailure(activeOwnerScopeKey(), {
+        agentKind: makerToDbEngineKind(failed.agentKind),
+        providerId: failed.providerId,
+        model: failed.model,
+        agentDeviceId: failed.agentDeviceId,
+        accountId: failed.accountId,
+      }, cooldown.kind, { ...(cooldown.providerWide ? { providerWide: true } : {}) });
+    },
     runtimeSelectionRequiresModelWindowConfirmation: (result) => runtimeSelectionRequiresModelWindowConfirmation(result),
     log,
   });
@@ -22548,6 +22623,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       {
         retrySameSource: false,
         accountUnavailable,
+        ...(isConnectionUnreachableError(normalizedSignals) ? { connectionUnreachable: true as const } : {}),
         hasImages: false,
         ...(scope === 'safety-refusal' ? { excludeCurrentModel: true as const } : {}),
         ...(normalizedSignals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
