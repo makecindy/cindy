@@ -78,24 +78,51 @@ fn h264_video_queue_status<T>(
     }
 }
 
-fn h264_video_queue_should_request_keyframe(
-    status: H264VideoQueueStatus,
-    was_full: &mut bool,
-) -> bool {
-    match status {
-        H264VideoQueueStatus::Sent => {
-            *was_full = false;
-            false
+#[derive(Default)]
+struct H264VideoQueueRecovery {
+    pending_keyframe: bool,
+    last_request: Option<std::time::Instant>,
+}
+
+impl H264VideoQueueRecovery {
+    fn request_if_allowed(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .last_request
+            .is_some_and(|last| now.saturating_duration_since(last) < RTCP_KEYFRAME_MIN_INTERVAL)
+        {
+            return false;
         }
-        H264VideoQueueStatus::Full => {
-            if *was_full {
+        self.last_request = Some(now);
+        true
+    }
+
+    fn on_queue_result(
+        &mut self,
+        status: H264VideoQueueStatus,
+        keyframe: bool,
+        now: std::time::Instant,
+    ) -> bool {
+        match status {
+            H264VideoQueueStatus::Closed => false,
+            H264VideoQueueStatus::Sent if keyframe => {
+                self.pending_keyframe = false;
+                self.last_request = None;
                 false
-            } else {
-                *was_full = true;
-                true
+            }
+            H264VideoQueueStatus::Sent => false,
+            H264VideoQueueStatus::Full => {
+                self.pending_keyframe = true;
+                self.request_if_allowed(now)
             }
         }
-        H264VideoQueueStatus::Closed => false,
+    }
+
+    fn request_when_capacity_available(
+        &mut self,
+        capacity: usize,
+        now: std::time::Instant,
+    ) -> bool {
+        self.pending_keyframe && capacity > 0 && self.request_if_allowed(now)
     }
 }
 
@@ -1972,7 +1999,7 @@ impl MediaHost {
                             );
                             let mut timed_out = false;
                             let mut framer = H264StreamFramer::new();
-                            let mut video_queue_was_full = false;
+                            let mut video_queue_recovery = H264VideoQueueRecovery::default();
                             let mut buf = vec![0u8; 64 * 1024];
                             let interaction_started = input_order.lock().await.interaction_started.clone();
                             let mut tick = tokio::time::interval(Duration::from_millis(16));
@@ -1990,6 +2017,15 @@ impl MediaHost {
                                         if startup.timed_out(now, hidden) {
                                             timed_out = true;
                                             break;
+                                        }
+                                        if !hidden
+                                            && video_queue_recovery
+                                                .request_when_capacity_available(
+                                                    video_tx.capacity(),
+                                                    now,
+                                                )
+                                        {
+                                            send_h264_child_cmd(&stdin_slot, b"k").await;
                                         }
                                         let bg = background.load(Ordering::Relaxed);
                                         let CaptureActivity { interacting, draining, refresh } =
@@ -2041,6 +2077,7 @@ impl MediaHost {
                                                 }
                                             }
                                             let duration = Duration::from_millis(u64::from(pkt.duration_ms));
+                                            let keyframe = pkt.keyframe;
                                             let queue_status = h264_video_queue_status(video_tx.try_send((
                                                 pkt.payload,
                                                 duration,
@@ -2049,9 +2086,10 @@ impl MediaHost {
                                             if queue_status == H264VideoQueueStatus::Closed {
                                                 break 'capture;
                                             }
-                                            if h264_video_queue_should_request_keyframe(
+                                            if video_queue_recovery.on_queue_result(
                                                 queue_status,
-                                                &mut video_queue_was_full,
+                                                keyframe,
+                                                std::time::Instant::now(),
                                             ) {
                                                 send_h264_child_cmd(&stdin_slot, b"k").await;
                                             }
@@ -2704,27 +2742,56 @@ mod tests {
     }
 
     #[test]
-    fn h264_video_queue_requests_once_until_it_recovers() {
-        let mut was_full = false;
-        assert!(h264_video_queue_should_request_keyframe(
+    fn h264_video_queue_retries_after_a_dropped_idr() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let start = std::time::Instant::now();
+        let mut recovery = H264VideoQueueRecovery::default();
+        let frame = || (vec![1u8], Duration::from_millis(16), false);
+
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(frame())),
+            H264VideoQueueStatus::Sent
+        );
+        assert!(recovery.on_queue_result(H264VideoQueueStatus::Full, false, start));
+        assert!(!recovery.on_queue_result(
             H264VideoQueueStatus::Full,
-            &mut was_full
+            true,
+            start + Duration::from_millis(1)
         ));
-        assert!(!h264_video_queue_should_request_keyframe(
-            H264VideoQueueStatus::Full,
-            &mut was_full
+        assert!(!recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + Duration::from_millis(599)
         ));
-        assert!(!h264_video_queue_should_request_keyframe(
+
+        rx.try_recv().unwrap();
+        assert!(recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + RTCP_KEYFRAME_MIN_INTERVAL
+        ));
+        assert!(!recovery.on_queue_result(
             H264VideoQueueStatus::Sent,
-            &mut was_full
+            true,
+            start + RTCP_KEYFRAME_MIN_INTERVAL
         ));
-        assert!(h264_video_queue_should_request_keyframe(
-            H264VideoQueueStatus::Full,
-            &mut was_full
+        assert!(!recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + RTCP_KEYFRAME_MIN_INTERVAL + Duration::from_secs(1)
         ));
-        assert!(!h264_video_queue_should_request_keyframe(
-            H264VideoQueueStatus::Closed,
-            &mut was_full
+    }
+
+    #[test]
+    fn h264_video_queue_keeps_recovery_pending_after_a_p_frame() {
+        let mut recovery = H264VideoQueueRecovery::default();
+        let start = std::time::Instant::now();
+        assert!(recovery.on_queue_result(H264VideoQueueStatus::Full, false, start));
+        assert!(!recovery.on_queue_result(
+            H264VideoQueueStatus::Sent,
+            false,
+            start + Duration::from_millis(1)
+        ));
+        assert!(recovery.request_when_capacity_available(
+            1,
+            start + RTCP_KEYFRAME_MIN_INTERVAL
         ));
     }
 
