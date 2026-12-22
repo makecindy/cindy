@@ -118,6 +118,20 @@ describe('SkillHub agent host adapter', () => {
       ok: true, skills: [{ name: 'release-notes', is_creator: false, can_manage: true }],
     });
   });
+  it.each([
+    { visible_slugs: ['engineering'] },
+    { visible_slugs: ['engineering'], audience_hint: { members: ['Taylor'] } },
+    { visible_slugs: [] },
+  ])('rejects a legacy audience before lookup or confirmation for %o', async (selectors) => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    expect(await f.execute({ action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared', ...selectors,
+    } }, f.context)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: expect.stringContaining('audience_hint') });
+    expect(f.getInfo).not.toHaveBeenCalled();
+    expect(f.confirmTeamPublish).not.toHaveBeenCalled();
+    expect(f.publish).not.toHaveBeenCalled();
+  });
   it('publishes a team Skill with the audience the user confirmed on the card', async () => {
     const f = fixture();
     f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['PUBLIC', 'DEPARTMENT_SCOPED'], readOnlyReason: null });

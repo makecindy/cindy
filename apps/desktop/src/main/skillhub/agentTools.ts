@@ -109,6 +109,9 @@ export function createSkillhubAgentTools(deps: {
 
       const input = request.input;
       if (requestSignal?.aborted) return changed();
+      if (input.mode === 'create' && input.visible_slugs !== undefined) {
+        return fail('INVALID_ARGS', 'visible_slugs is no longer supported. For shared visibility, use audience_hint with the intended department names, members or emails and confirm the exact audience before publishing.');
+      }
       publishTask = beginSkillPublishTask(context.sessionId);
       const signal = requestSignal ? AbortSignal.any([publishTask.signal, requestSignal]) : publishTask.signal;
       if (!path.isAbsolute(input.path) || input.path.includes('\0')) return fail('INVALID_ARGS', 'path must be an absolute local Skill folder.');
