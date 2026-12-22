@@ -436,6 +436,30 @@ test('relay may open after an offline executor failed to acknowledge revoke', as
   assert.ok(f.calls.includes('pair'));
 });
 
+for (const valid of [true, false]) {
+  test('failed replacement registration with ' + (valid ? 'valid' : 'denied') + ' previous route', async t => {
+    const f = await fixture(t);
+    const previous = await f.allocate();
+    const failed = randomUUID();
+    f.ports.authorize = async () => ({ generation: failed, expiresAt: Date.now() + 60_000 });
+    f.scope.openUsage = check => {
+      const store = f.open(check);
+      store.registerDirectReceiptRoute = async () => {
+        f.state.target = valid;
+        throw new Error('registration failed');
+      };
+      return store;
+    };
+    f.calls.length = 0;
+    assert.equal(await f.direct.allocate(peer, request), null);
+    assert.deepEqual(f.calls.filter(call => call.startsWith('revoke-') || call === 'pair'),
+      valid ? ['revoke-' + failed] : ['revoke-' + failed, 'pair']);
+    assert.deepEqual(f.active().map(route => route.generation), [previous]);
+    const restored = await f.start().state.journal.restore(f.active()[0]!);
+    assert.equal(restored?.generation, valid ? previous : undefined);
+  });
+}
+
 test('failed retirement retries only the old generation after a new allocation', async t => {
   const f = await fixture(t);
   const old = await f.allocate();
@@ -447,8 +471,11 @@ test('failed retirement retries only the old generation after a new allocation',
   f.calls.length = 0;
   await f.assembly.retryRetired();
   await f.assembly.retryRetired();
-  assert.deepEqual(f.calls, ['revoke-' + old, 'pair']);
+  assert.deepEqual(f.calls, ['revoke-' + old]);
   assert.equal(f.active()[0]?.generation, current);
+  await f.direct.release(peer, release(current));
+  assert.deepEqual(f.calls.filter(call => call.startsWith('revoke-') || call === 'pair'),
+    ['revoke-' + old, 'revoke-' + current, 'pair']);
 });
 
 test('a precommit grant cannot be delivered while the executor is replaced', async t => {
