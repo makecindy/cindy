@@ -5,17 +5,10 @@ export function readFrontmatterString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 }
 
-export function normalizeFrontmatterVersion(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed || undefined;
-  }
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || Object.is(value, -0)) {
-    return undefined;
-  }
-  const text = String(value);
+function normalizeMajorMinorText(text: string): string | undefined {
   if (!PLAIN_DECIMAL_RE.test(text)) return undefined;
   const [majorStr, minorStr] = text.split('.');
+  if (majorStr.length > 1 && majorStr.startsWith('0')) return undefined;
   const major = Number(majorStr);
   if (!Number.isSafeInteger(major)) return undefined;
   if (minorStr === undefined) return `${major}.0.0`;
@@ -23,6 +16,18 @@ export function normalizeFrontmatterVersion(value: unknown): string | undefined 
   const minor = Number(minorStr);
   if (!Number.isSafeInteger(minor)) return undefined;
   return `${major}.${minor}.0`;
+}
+
+export function normalizeFrontmatterVersion(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    return PLAIN_DECIMAL_RE.test(trimmed) ? normalizeMajorMinorText(trimmed) : trimmed;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || Object.is(value, -0)) {
+    return undefined;
+  }
+  return normalizeMajorMinorText(String(value));
 }
 
 function coerceComparableVersion(value: unknown): string {

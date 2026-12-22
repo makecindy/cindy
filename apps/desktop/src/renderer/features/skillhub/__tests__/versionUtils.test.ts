@@ -67,11 +67,14 @@ describe('SkillHub legacy version compatibility', () => {
 });
 
 describe('frontmatter normalization', () => {
-  it('normalizes trimmed strings and finite non-negative numeric versions to x.y.z', () => {
+  it('normalizes trimmed strings and finite non-negative numeric versions to x.y.z consistently', () => {
     expect(normalizeFrontmatterVersion(' 2.1.3 ')).toBe('2.1.3');
     expect(normalizeFrontmatterVersion(1.0)).toBe('1.0.0');
+    expect(normalizeFrontmatterVersion('1.0')).toBe('1.0.0');
     expect(normalizeFrontmatterVersion(2)).toBe('2.0.0');
+    expect(normalizeFrontmatterVersion('2')).toBe('2.0.0');
     expect(normalizeFrontmatterVersion(1.2)).toBe('1.2.0');
+    expect(normalizeFrontmatterVersion('1.2')).toBe('1.2.0');
     expect(normalizeFrontmatterVersion(0)).toBe('0.0.0');
     expect(normalizeFrontmatterVersion(0.1)).toBe('0.1.0');
   });
@@ -152,9 +155,13 @@ describe('publish version defaults', () => {
     expect(pickDefaultVersion(1e21, '1.0.0')).toBe('1.0.1');
   });
 
-  it('falls back to defaultVersion for non-x.y.z or unsafe dotted strings', () => {
+  it('keeps quoted and unquoted major.minor versions consistent and falls back for invalid dotted strings', () => {
     expect(pickDefaultVersion('1.0', undefined)).toBe('1.0.0');
-    expect(pickDefaultVersion('2', undefined)).toBe('1.0.0');
+    expect(pickDefaultVersion('1.2', undefined)).toBe('1.2.0');
+    expect(pickDefaultVersion('1.2', '1.0.0')).toBe('1.2.0');
+    expect(pickDefaultVersion('2', undefined)).toBe('2.0.0');
+    expect(pickDefaultVersion('1.05', undefined)).toBe('1.0.0');
+    expect(pickDefaultVersion('01.2', undefined)).toBe('1.0.0');
     expect(pickDefaultVersion('2..0', undefined)).toBe('1.0.0');
     expect(pickDefaultVersion('2.0.-1', undefined)).toBe('1.0.0');
     expect(pickDefaultVersion('9007199254740993.0.0', undefined)).toBe('1.0.0');
