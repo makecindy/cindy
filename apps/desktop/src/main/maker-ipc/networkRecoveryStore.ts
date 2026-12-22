@@ -44,6 +44,25 @@ function readRecoveryBatch(value: unknown): NetworkRecoverySnapshot['batch'] {
   };
 }
 
+export interface SavedRemoteWorkerRecovery {
+  workerId: string;
+  teamId: string;
+  leadSessionId: string;
+  clientId: string;
+  dispatchAt: number;
+  pendingReport: boolean;
+}
+
+function readRemoteWorkerRecovery(value: unknown): SavedRemoteWorkerRecovery | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const data = value as Partial<SavedRemoteWorkerRecovery>;
+  const { workerId, teamId, leadSessionId, clientId, dispatchAt, pendingReport } = data;
+  return typeof workerId === 'string' && !!workerId && typeof teamId === 'string' && !!teamId &&
+    typeof leadSessionId === 'string' && !!leadSessionId && typeof clientId === 'string' && !!clientId &&
+    typeof dispatchAt === 'number' && Number.isFinite(dispatchAt) && dispatchAt > 0 && typeof pendingReport === 'boolean'
+    ? { workerId, teamId, leadSessionId, clientId, dispatchAt, pendingReport } : undefined;
+}
+
 export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   id: string;
   sessionId: string;
@@ -57,6 +76,7 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   startupInterruptedAt?: number;
   remoteRead?: RemoteRunReadCheckpoint;
   endedRemoteRun?: RemoteRunReadCheckpoint;
+  remoteWorker?: SavedRemoteWorkerRecovery;
   autoResumeStoppedAt?: number;
 }
 
@@ -121,7 +141,8 @@ export function createNetworkRecoveryStore(options: {
           ) {
             continue;
           }
-          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, remoteWorker: rawWorker, ...wait } = v;
+          const remoteWorker = (v.remoteRead || v.endedRemoteRun) ? readRemoteWorkerRecovery(rawWorker) : undefined;
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, {
@@ -130,6 +151,7 @@ export function createNetworkRecoveryStore(options: {
             writable: true,
             value: {
               ...wait,
+              ...(remoteWorker ? { remoteWorker } : {}),
               ...(undispatchedQueueHead === true && v.kind === 'queue-head' && v.startupInterruptedAt === undefined
                 ? { undispatchedQueueHead: true } : {}),
               item: sanitizeQueuedMessageForPersistence(v.item),
@@ -163,11 +185,15 @@ export function createNetworkRecoveryStore(options: {
         file.updateAtomic((current) => {
           if (!isCurrent()) return { waits: current.value.waits };
           saved = true;
+          const previous = current.value.waits[value.sessionId];
+          const delivered = previous?.id === value.id && previous.remoteWorker?.pendingReport === false &&
+            previous.remoteWorker.clientId === value.remoteWorker?.clientId;
           return {
             waits: {
               ...current.value.waits,
               [value.sessionId]: {
                 ...value,
+                ...(delivered ? { remoteWorker: previous.remoteWorker } : {}),
                 item: sanitizeQueuedMessageForPersistence(value.item),
               },
             },

@@ -103,6 +103,7 @@ export interface FinishSessionTerminalEventDeps {
     data: unknown,
     agentMeta: unknown,
   ) => boolean;
+  readonly deferEndedRemoteWorkerTerminal?: (sessionId: string, terminal: OrcaSuppressedTerminal) => boolean;
   readonly stashProviderGroupHeldWorkerTerminal?: (
     sessionId: string,
     holdId: number,
@@ -629,8 +630,10 @@ export function finishSessionTerminalEvent(
           });
         });
       }
-      if (providerGroupHeldWorkerTerminal) {
-      } else {
+      if (!providerGroupHeldWorkerTerminal && !deps.deferEndedRemoteWorkerTerminal?.(session.id, {
+        status: workerTerminalStatus, finalText: workerTerminalFinalText,
+        diagnostic: workerTerminalDiagnostic, capture: workerTerminalCapture,
+      })) {
         deps.orcaTeamServiceForEvents?.noteWorkerProductTerminal(workerTerminalCapture);
         void (async () => {
           try {

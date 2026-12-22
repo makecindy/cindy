@@ -2042,6 +2042,21 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  it('defers only Worker terminal reporting for the ended-remote error and its paired done', async () => {
+    const h = harness();
+    const defer = vi.fn(() => true);
+    Object.assign(h.deps, { deferEndedRemoteWorkerTerminal: defer });
+    h.emit(event('error', { reason: 'remote_agent_run_ended', message: 'Original remote run ended' }, { sessionTurnGeneration: 4 }));
+    h.deps.autoResumeBookkeeping.consumeFailedTurnCompletionTail.mockReturnValue(true);
+    h.emit(event('done', {}, { sessionTurnGeneration: 4 }));
+    await microtasks();
+    expect(defer).toHaveBeenCalledOnce();
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    expect(h.deps.orcaTeamServiceForEvents.noteWorkerProductTerminal).not.toHaveBeenCalled();
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalled();
+    await h.dispose();
+  });
+
   it.each(['failed', 'interrupted'])(
     'seals a Codex %s done without a preceding error as failed',
     async (status) => {

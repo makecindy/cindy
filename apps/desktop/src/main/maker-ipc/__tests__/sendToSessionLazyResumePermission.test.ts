@@ -442,7 +442,7 @@ describe('keyed script dispatch', () => {
       settleTaskActionInput: async () => {}, notePluginTaskLifecycle: noop, saveCancelledInputDelivery,
       welcomeDispatchReceipts: { settle: noop }, discardQueuedAttachmentOwnership: noop,
       orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback: noop },
-      settleUndispatchedInterruptedAutoResume: noop, finalizeUndispatchedClaimedRetry: noop,
+      settleUndispatchedInterruptedAutoResume: noop, finalizeUndispatchedClaimedRetry: noop, finishRemoteWorkerTerminal: noop,
       schedulerQueuedPromptDiscardWatchers: new Map(), schedulerQueuedPromptPreparations: new Map(),
     });
     const coordinator = new AgentInputCoordinator({
