@@ -6,6 +6,8 @@ import { ghostPreviewUrlAllowed, type InstalledGhost } from '../../shared/ghost.
 import type { PluginPageFetchResult } from '@cindy/device-link';
 
 const compress = promisify(gzip);
+const CHUNK_BYTES = 48 * 1024;
+const RETAINED_BYTES = 64 * 1024 * 1024;
 
 interface PreviewResponse {
   cacheable?: boolean;
@@ -15,17 +17,21 @@ interface PreviewResponse {
   redirectedUrl?: string;
 }
 
+interface StoredResponse extends PreviewResponse {
+  id: string;
+  sha256?: string;
+  encoding?: 'gzip';
+  unsentOffsets: Set<number>;
+}
+
 export type MobilePreviewReader = (
   url: string,
   assertCurrent: () => void,
 ) => Promise<PreviewResponse>;
 export class MobilePluginPreview {
-  private readonly responses = new Map<
-    string,
-    PreviewResponse & { id: string; size: number; sha256?: string; encoding?: 'gzip' }
-  >();
+  private readonly responses = new Map<string, StoredResponse>();
   private readonly pending = new Map<string, Promise<void>>();
-  private totalBytes = 0;
+  private retainedBytes = 0;
   constructor(
     private readonly entry: string,
     private readonly read: MobilePreviewReader,
@@ -59,13 +65,10 @@ export class MobilePluginPreview {
         (!previous || input.revalidate === true || (previous.encoding && input.acceptGzip !== true))) {
       let work = this.pending.get(url.href);
       if (!work) {
-        if (this.pending.size >= 4 || (!previous && this.responses.size + this.pending.size >= 128))
-          throw new Error('PREVIEW_BUSY');
         work = (async () => {
           const response = await this.read(url.href, assertCurrent);
           assertCurrent();
           const size = response.bytes.byteLength;
-          if (size > 8 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
           const sha256 = response.cacheable && response.status === 200 && input.revalidate === true
             ? createHash('sha256').update(response.bytes).digest('hex') : undefined;
           let bytes = response.bytes;
@@ -80,10 +83,9 @@ export class MobilePluginPreview {
               bytes = compressed;
             }
           }
-          const total = this.totalBytes - (previous?.size ?? 0) + size;
-          if (total > 64 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
-          this.responses.set(url.href, { ...response, bytes, encoding, size, sha256, id: randomUUID() });
-          this.totalBytes = total;
+          const unsentOffsets = new Set([0]);
+          for (let at = CHUNK_BYTES; at < bytes.byteLength; at += CHUNK_BYTES) unsentOffsets.add(at);
+          this.store(url.href, { ...response, bytes, encoding, sha256, id: randomUUID(), unsentOffsets });
         })();
         this.pending.set(url.href, work);
       }
@@ -103,10 +105,14 @@ export class MobilePluginPreview {
     )
       throw new Error('PREVIEW_CHANGED');
     if (offset === 0 && response.sha256 && input.ifSha256 === response.sha256 && input.revalidate === true) {
+      response.unsentOffsets.clear();
       return { status: response.status, mime: response.mime, revision: response.id,
         sha256: response.sha256, notModified: true, transferSize: 0, base64: '' };
     }
-    const end = Math.min(offset + 48 * 1024, response.bytes.byteLength);
+    const end = Math.min(offset + CHUNK_BYTES, response.bytes.byteLength);
+    response.unsentOffsets.delete(offset);
+    this.responses.delete(url.href);
+    this.responses.set(url.href, response);
     return {
       mime: response.mime,
       status: response.status,
@@ -118,6 +124,21 @@ export class MobilePluginPreview {
       ...(response.redirectedUrl ? { redirectedUrl: response.redirectedUrl } : {}),
       ...(end < response.bytes.byteLength ? { nextOffset: end } : {}),
     };
+  }
+
+  private store(url: string, response: StoredResponse): void {
+    this.release(url);
+    this.responses.set(url, response);
+    this.retainedBytes += response.bytes.byteLength;
+    for (const [key, { unsentOffsets }] of this.responses) {
+      if (this.retainedBytes <= RETAINED_BYTES) return;
+      if (!unsentOffsets.size) this.release(key);
+    }
+  }
+
+  private release(url: string): void {
+    this.retainedBytes -= this.responses.get(url)?.bytes.byteLength ?? 0;
+    this.responses.delete(url);
   }
 }
 
@@ -160,7 +181,6 @@ export async function readMobilePreview(
         assertCurrent();
         if (part.done) break;
         size += part.value.byteLength;
-        if (size > 8 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
         parts.push(part.value);
       }
     } finally {

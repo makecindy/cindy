@@ -73,6 +73,48 @@ describe('mobile preview resource tunnel', () => {
   });
 });
 
+describe('preview size', () => {
+  const ghost = { manifest: { preview: { hosts: ['127.0.0.1'] } } } as InstalledGhost;
+  const origin = 'http://127.0.0.1:8020/';
+  const megabyte = 1024 * 1024;
+  const serve = (size: number) => vi.fn(async () => ({
+    status: 200, mime: 'application/octet-stream', bytes: new Uint8Array(size),
+  }));
+
+  it('serves hundreds of modules requested at once and again after a reload', async () => {
+    const read = serve(20);
+    const preview = new MobilePluginPreview(origin, read);
+    const load = () => Promise.all(Array.from({ length: 400 }, (_, index) =>
+      preview.fetch(ghost, { url: origin + index + '.js', offset: 0, revalidate: true, acceptGzip: true }, () => {})));
+    expect((await load()).every((part) => part.status === 200 && part.nextOffset === undefined)).toBe(true);
+    expect((await load()).every((part) => part.status === 200)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(800);
+  });
+
+  it('reads one resource past the former file limit in full', async () => {
+    const response = await readMobilePreview(origin, () => {}, async () => new Response(new Uint8Array(9 * megabyte)));
+    expect(response.bytes.byteLength).toBe(9 * megabyte);
+  });
+
+  it('drops delivered bytes under memory pressure and keeps an unfinished transfer', async () => {
+    const read = serve(30 * megabyte);
+    const preview = new MobilePluginPreview(origin, read);
+    const start = (name: string) => preview.fetch(ghost, { url: origin + name, offset: 0 }, () => {});
+    const next = (name: string, part: Awaited<ReturnType<typeof start>>) =>
+      preview.fetch(ghost, { url: origin + name, offset: part.nextOffset, revision: part.revision }, () => {});
+    const unfinished = await start('unfinished.glb');
+    let part = await start('finished.glb');
+    const { revision } = part;
+    while (part.nextOffset !== undefined) part = await next('finished.glb', part);
+    await start('third.glb');
+    await expect(preview.fetch(ghost, { url: origin + 'finished.glb', offset: 0, revision }, () => {}))
+      .rejects.toThrow('PREVIEW_CHANGED');
+    expect((await next('unfinished.glb', unfinished)).revision).toBe(unfinished.revision);
+    expect((await start('finished.glb')).status).toBe(200);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe('conditional phone preview reads', () => {
   const ghost = { manifest: { preview: { hosts: ['127.0.0.1'] } } } as InstalledGhost;
   const url = 'http://127.0.0.1:8020/app.js';
