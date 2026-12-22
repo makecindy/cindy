@@ -353,6 +353,31 @@ describe("CIS startup and health contract", () => {
       resolveInstanceConfig(["--cloud-instance", "--no-sandbox"], env, "linux"),
     ).toThrow();
   });
+  it("refuses to start an instance that was also pointed at a Host API", () => {
+    for (const authProtocol of ["instance-v1", "resource-v1"]) {
+      for (const value of ["http://127.0.0.1:9", " http://127.0.0.1:9 "]) {
+        expect(() =>
+          resolveInstanceConfig(
+            ["--cloud-instance"],
+            { ...env, CINDY_POD_AUTH_PROTOCOL: authProtocol, CINDY_HOST_API: value },
+            "linux",
+          ),
+        ).toThrow("INSTANCE_OVERRIDE_FORBIDDEN");
+      }
+    }
+    for (const value of ["", "  ", undefined]) {
+      expect(
+        resolveInstanceConfig(
+          ["--cloud-instance"],
+          { ...env, CINDY_HOST_API: value },
+          "linux",
+        ),
+      ).toMatchObject(config);
+    }
+    expect(
+      resolveInstanceConfig([], { ...env, CINDY_HOST_API: "http://127.0.0.1:9" }, "linux"),
+    ).toBeNull();
+  });
   it("allows explicitly migrated resource profiles without a bootstrap mount", () => {
     const migrated = {
       ...env,
