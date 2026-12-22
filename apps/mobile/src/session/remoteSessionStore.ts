@@ -1055,6 +1055,13 @@ setRemoteSessionStoreSizeSource(() => {
     previewSubscriberCount: previewSubscribers,
   };
 });
+export function countRemoteSessionStoreSubscribers(): number {
+  let count = subs.size + homeStatusSubs.size + sessionCatalogSubs.size;
+  for (const perSession of [sessionMessageSubs, sessionRunningSubs, sessionUsageSubs, sessionMessagePreviewSubs]) {
+    for (const listeners of perSession.values()) count += listeners.size;
+  }
+  return count;
+}
 const pendingMessagePreviewSessionIds = new Set<string>();
 const pendingRunningSubSessionIds = new Set<string>();
 const pendingUsageSubSessionIds = new Set<string>();

@@ -1,10 +1,10 @@
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { projectHistoryView, type HistoryViewPage, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setStructuredDiagnosticSink } from '../debug/structuredDiagnosticEvents';
-import { clearRemoteHistoryViews, countDetachedRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
-  mountRemoteHistoryView } from '../session/remoteHistoryViews';
+import { clearRemoteHistoryViews, countHeldHistoryMessages, countRemoteHistoryHolders, findRemoteHistoryView,
+  getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import { clearComposerDraft, saveComposerDraft } from '../session/composerDraftStore';
 import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '../session/companionReplyQuote';
@@ -167,15 +167,36 @@ describe('history reentry', () => {
     expect(entry.resets).toBe(1);
   });
 
-  it('counts only windows no screen is using', async () => {
-    const shown = getRemoteHistoryView('d', 'shown', reader());
-    mount(shown);
+  it('counts the screens using history, the windows nobody uses and every message they hold', async () => {
+    const [message] = projectHistoryView(page().items.flatMap(item => item.type === 'messages' ? item.messages : []), false)
+      .flatMap(item => item.type === 'messages' ? item.messages : []);
+    const work = (key: string): HistoryWorkSummary => ({
+      key, firstMessageId: key, lastMessageId: key, startedAtMs: 1, endedAtMs: 2, isStreaming: false,
+      messageCount: 3, toolCount: 1, revision: 'r1',
+    });
+    const source = { ...reader(), readHistoryView: vi.fn(async (): Promise<HistoryViewPage<RemoteMessage>> => ({
+      version: 1, hasMore: false, nextCursor: null, items: [
+        { type: 'messages', key: 'a', messages: [message!, message!] },
+        { type: 'work', key: 'open', summary: work('open'), children: [{ type: 'messages', key: 'b', messages: [message!] }] },
+        { type: 'work', key: 'folded', summary: work('folded') },
+      ],
+    })), readWorkDetails: vi.fn(async () => ({
+      version: 1 as const, messages: [message!, message!, message!], hasMore: false, nextCursor: null,
+    })) };
+    const shown = getRemoteHistoryView('d', 'shown', source);
+    mount(shown, source);
+    mount(shown, source);
+    await shown.view.refresh();
+    expect(countHeldHistoryMessages()).toBe(3);
+    await shown.view.loadDetails(work('folded'), { allowCollapsed: true });
+    expect(countHeldHistoryMessages()).toBe(6);
     const left = getRemoteHistoryView('d', 'left', reader());
     const release = mount(left);
     await left.view.refresh();
-    expect(countDetachedRemoteHistoryViews()).toBe(0);
+    expect(countRemoteHistoryHolders()).toEqual({ historyConsumerCount: 3, detachedCount: 0 });
     release();
-    expect(countDetachedRemoteHistoryViews()).toBe(1);
+    expect(countRemoteHistoryHolders()).toEqual({ historyConsumerCount: 2, detachedCount: 1 });
+    expect(countHeldHistoryMessages()).toBe(7);
   });
 
   it('does not register abandoned renders', () => {

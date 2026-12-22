@@ -48,7 +48,7 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
         identity,
         itemCount,
         clearedAtMs: stillShown ? before.clearedAtMs : clearedAtMs,
-        resets: before && !snapshot.items.length ? before.resets : resets,
+        resets: stillShown && !snapshot.items.length ? before.resets : resets,
       };
       return;
     }

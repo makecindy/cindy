@@ -1,19 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { JsHeapSnapshot } from '@/debug/jankMetrics';
 import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 import { createHistoryPressureMonitor } from './historyMemoryPressure';
 
-const counts = () => ({ residentCount: 0, detachedCount: 0 });
+const held = vi.hoisted(() => ({ detachedCount: 0, reads: 0 }));
+vi.mock('@/debug/runtimePressure', () => ({
+  readHeapContext: (heap: JsHeapSnapshot) => {
+    held.reads += 1;
+    return { heapSizeMiBTotal: heap.heapMb, detachedCount: held.detachedCount };
+  },
+}));
+const heapOf = (usedMb: number): JsHeapSnapshot => ({ usedMb, heapMb: usedMb + 100 });
+
+beforeEach(() => { Object.assign(held, { detachedCount: 0, reads: 0 }); });
 
 it('releases on sustained pressure or a very high sample, even with upload off, and limits churn', () => {
   let now = 0;
   let used = 1100;
-  const read = vi.fn(() => used);
-  let detachedCount = 3;
+  const read = vi.fn(() => heapOf(used));
   const release = vi.fn(() => {
-    detachedCount = 0;
+    held.detachedCount = 0;
     return { messageCacheMiBTotal: 13, evictedCount: 2 };
   });
-  const monitor = createHistoryPressureMonitor(release, () => ({ residentCount: 2, detachedCount }), read, () => now);
+  const monitor = createHistoryPressureMonitor(release, read, () => now);
   monitor.resume();
   now = 29000;
   monitor.sample();
@@ -24,6 +33,7 @@ it('releases on sustained pressure or a very high sample, even with upload off, 
   now = 60000;
   monitor.sample();
   expect(release).toHaveBeenCalledTimes(1);
+  expect(held.reads).toBe(1);
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   try {
@@ -31,14 +41,14 @@ it('releases on sustained pressure or a very high sample, even with upload off, 
     monitor.resume();
     expect(release).toHaveBeenCalledTimes(1);
     used = 1650;
-    detachedCount = 4;
+    held.detachedCount = 4;
     now += 30000;
     monitor.sample();
     expect(release).toHaveBeenCalledTimes(2);
     expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       code: 'MOBILE_HEAP_HIGH', meta: expect.objectContaining({
         heapMiBTotal: 1650, evictedCount: 2, messageCacheMiBTotal: 13, foregroundElapsedMs: 30000,
-        residentCount: 2, detachedCount: 4,
+        heapSizeMiBTotal: 1750, detachedCount: 4,
       }),
     }));
   } finally {
@@ -48,9 +58,9 @@ it('releases on sustained pressure or a very high sample, even with upload off, 
 
 it('shares the release cooldown across Android trims and heap samples without requiring a heap reading', () => {
   let now = 0;
-  const read = vi.fn(() => 1600);
+  const read = vi.fn(() => heapOf(1600));
   const release = vi.fn(() => ({ messageCacheMiBTotal: 1, evictedCount: 1 }));
-  const monitor = createHistoryPressureMonitor(release, counts, read, () => now);
+  const monitor = createHistoryPressureMonitor(release, read, () => now);
   monitor.trim();
   monitor.trim();
   expect(read).not.toHaveBeenCalled();
@@ -69,8 +79,7 @@ describe('heap growth', () => {
   let now = 0;
   let used = 0;
   const open = (run = { growthReported: false }) => createHistoryPressureMonitor(
-    () => ({ messageCacheMiBTotal: 0, evictedCount: 0 }),
-    () => ({ residentCount: 3, detachedCount: 5 }), () => used, () => now, run,
+    () => ({ messageCacheMiBTotal: 0, evictedCount: 0 }), () => used ? heapOf(used) : null, () => now, run,
   );
   function hold(monitor: ReturnType<typeof open>, minutes: number, reading: (index: number) => number) {
     for (let index = 0; index < minutes * 2; index += 1) {
@@ -97,6 +106,7 @@ describe('heap growth', () => {
   it('reports once per app run when even the lowest reading has climbed', () => {
     const run = { growthReported: false };
     const monitor = open(run);
+    held.detachedCount = 5;
     monitor.resume();
     for (const task of ['a', 'b', 'a']) monitor.taskOpened(task);
     hold(monitor, 5, () => 520);
@@ -107,7 +117,7 @@ describe('heap growth', () => {
       code: 'MOBILE_HEAP_GROWTH',
       meta: {
         appState: 'active', heapGrowthMiBTotal: 440, heapMiBTotal: 740, foregroundElapsedMs: 600_000,
-        residentCount: 3, detachedCount: 5, openedTaskCount: 2,
+        heapSizeMiBTotal: 1_080, detachedCount: 5, openedTaskCount: 2,
       },
     }));
     hold(monitor, 20, (index) => 1_000 + index);

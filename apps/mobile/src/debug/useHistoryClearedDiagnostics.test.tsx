@@ -142,6 +142,19 @@ it('keeps watching once the content after a reset has arrived', () => {
   expect(native.health).toHaveBeenCalledTimes(1);
 });
 
+it('keeps watching after a reset when the messages come from outside the history window', () => {
+  show();
+  show({ resets: 2 });
+  show({ resets: 2, messageCount: 0 });
+  vi.advanceTimersByTime(1_000);
+  show({ resets: 2 });
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).not.toHaveBeenCalled();
+  show({ resets: 2, messageCount: 0 });
+  vi.advanceTimersByTime(3_000);
+  expect(native.health).toHaveBeenCalledTimes(1);
+});
+
 it('counts the history window first and falls back to the messages kept on screen', () => {
   show({ messageCount: 3, snapshot: filled });
   show({ messageCount: 3 });

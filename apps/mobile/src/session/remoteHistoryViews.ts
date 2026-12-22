@@ -1,4 +1,4 @@
-import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
@@ -48,9 +48,23 @@ function evictView(key: string) {
   if (views.delete(key)) evictionListeners.forEach(listener => listener(key));
 }
 
-export function countDetachedRemoteHistoryViews(): number {
+export function countRemoteHistoryHolders(): { historyConsumerCount: number; detachedCount: number } {
+  let historyConsumerCount = 0;
+  let detachedCount = 0;
+  for (const { consumers } of views.values()) {
+    historyConsumerCount += consumers;
+    if (!consumers) detachedCount += 1;
+  }
+  return { historyConsumerCount, detachedCount };
+}
+
+export function countHeldHistoryMessages(): number {
   let count = 0;
-  for (const entry of views.values()) if (!entry.consumers) count += 1;
+  for (const { view } of views.values()) {
+    const { items, details } = view.getSnapshot();
+    for (const item of historyViewLeaves(items)) if (item.type === 'messages') count += item.messages.length;
+    for (const { messages } of details.values()) count += messages.length;
+  }
   return count;
 }
 

@@ -97,6 +97,7 @@ vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { releaseIdleMessageCaches: trim.release },
+  countRemoteSessionStoreSubscribers: () => 5,
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
     <div data-store-gate={String(enabled)}>{children}</div>,
 }));
@@ -322,7 +323,9 @@ describe('resident five-task message lists outside route lifetimes', () => {
     const sink = vi.fn();
     let usedBytes = 100 * 1024 * 1024;
     const reported = () => sink.mock.calls.map(([event]) => ({ code: event.code, meta: event.meta }));
-    vi.stubGlobal('HermesInternal', { getInstrumentedStats: () => ({ js_allocatedBytes: usedBytes, js_heapSize: usedBytes }) });
+    vi.stubGlobal('HermesInternal', { getInstrumentedStats: () => ({
+      js_allocatedBytes: usedBytes, js_heapSize: usedBytes + 200 * 1024 * 1024, js_externalBytes: 30 * 1024 * 1024,
+    }) });
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
     setStructuredDiagnosticSink(sink);
     try {
@@ -336,13 +339,14 @@ describe('resident five-task message lists outside route lifetimes', () => {
       await act(async () => vi.advanceTimersByTime(300_000));
       expect(reported()).toEqual([{ code: 'MOBILE_HEAP_GROWTH', meta: {
         appState: 'active', heapGrowthMiBTotal: 800, heapMiBTotal: 900, foregroundElapsedMs: 300_000,
-        residentCount: 2, detachedCount: 1, openedTaskCount: 1,
+        openedTaskCount: 1, heapSizeMiBTotal: 1_100, externalMiBTotal: 30,
+        historyConsumerCount: 1, detachedCount: 1, historyMessageCount: 2, storeSubscriberCount: 5,
       } }]);
       sink.mockClear();
       usedBytes = 1_600 * 1024 * 1024;
       await act(async () => vi.advanceTimersByTime(30_000));
       expect(reported()).toEqual([{ code: 'MOBILE_HEAP_HIGH', meta: expect.objectContaining({
-        heapMiBTotal: 1_600, residentCount: 2, detachedCount: 1,
+        heapMiBTotal: 1_600, heapSizeMiBTotal: 1_800, historyConsumerCount: 1, detachedCount: 1, historyMessageCount: 2,
       }) }]);
       expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
       active();

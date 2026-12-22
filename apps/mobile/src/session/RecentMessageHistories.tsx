@@ -9,7 +9,7 @@ import { useTheme } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
-import { countDetachedRemoteHistoryViews, releaseDetachedRemoteHistoryViews, subscribeHistoryEvictions } from './remoteHistoryViews';
+import { releaseDetachedRemoteHistoryViews, subscribeHistoryEvictions } from './remoteHistoryViews';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
@@ -132,16 +132,13 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const host = useRef<ViewInstance>(null);
   const namespace = useId();
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
-  const residentCount = useRef(0);
   useEffect(() => {
     const release = () => {
       releaseDetachedRemoteHistoryViews();
       releaseAndroidIdleMemoryCaches();
       return remoteSessionStore.releaseIdleMessageCaches();
     };
-    const monitor = createHistoryPressureMonitor(release, () => ({
-      residentCount: residentCount.current, detachedCount: countDetachedRemoteHistoryViews(),
-    }));
+    const monitor = createHistoryPressureMonitor(release);
     const unsubscribeTasks = subscribeRecentTasks(() => {
       const task = getRecentTasks().at(-1);
       if (task) monitor.taskOpened(recentTaskKey(task.params));
@@ -174,7 +171,6 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   }, []);
   const tasks = useSyncExternalStore(subscribeRecentTasks, getRecentTasks, getRecentTasks);
   const [entries, setEntries] = useState<Map<string, Entry>>(() => new Map());
-  residentCount.current = entries.size;
   const segments = useSegments() as string[];
   const sheetParams = useGlobalSearchParams<{ sideChat?: string; sideChatParentId?: string; deviceId?: string }>();
   const coveredTaskKey = sheetParams.sideChat === '1' && sheetParams.sideChatParentId
