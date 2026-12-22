@@ -144,6 +144,82 @@ describe('ghostCardStore', () => {
     },
   );
 
+  describe.each(['full', 'targeted'] as const)('overlapping snapshots with the %s read settling first', first => {
+    const older = { actionId: 'save', clickId: 'firstclick1', label: 'Saving', phase: 'unconfirmed' } as const;
+    const newer = { ...older, clickId: 'nextclick1', phase: 'pending' } as const;
+    const connected = (connection: number): HostConnectionState =>
+      ({ status: 'connected', connection, recovery: connection, reason: connection === 1 ? 'initial' : 'history-lost' });
+
+    function overlap(recovering = false) {
+      const full = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+      const targeted = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+      const snapshot = vi.fn();
+      if (recovering) snapshot.mockResolvedValueOnce({});
+      snapshot.mockReturnValueOnce(full.promise).mockReturnValueOnce(targeted.promise).mockResolvedValue({});
+      const host = attachPendingHost(snapshot);
+      setDataOwnerGeneration('account', 1);
+      subscribeGhostCards(vi.fn());
+      host.connectionChanged(connected(1));
+      if (recovering) {
+        host.publish({ callId: 'card', pending: older });
+        host.connectionChanged({ status: 'disconnected', connection: 1, recovery: 1 });
+        host.connectionChanged(connected(2));
+      }
+      const refresh = refreshGhostCardPending('card');
+      expect(snapshot).toHaveBeenCalledTimes(recovering ? 3 : 2);
+      const settle = async (finishFull: () => void, finishTargeted: () => void) => {
+        const steps = first === 'full' ? [finishFull, finishTargeted] : [finishTargeted, finishFull];
+        for (const step of steps) {
+          step();
+          await new Promise(resolve => setTimeout(resolve));
+        }
+        return refresh;
+      };
+      return { ...host, full, targeted, settle };
+    }
+
+    it.each([false, true])('keeps the later read over the older view (recovering: %s)', async recovering => {
+      const { full, targeted, settle } = overlap(recovering);
+      expect(await settle(() => full.resolve({ card: older, other: older }), () => targeted.resolve({ card: newer }))).toBe(true);
+      expect(getGhostCardPending('card')).toEqual(newer);
+      expect(getGhostCardPending('other')).toEqual(older);
+    });
+
+    it('keeps the later lock when the recovery read predates it', async () => {
+      const { full, targeted, settle } = overlap(true);
+      expect(await settle(() => full.resolve({}), () => targeted.resolve({ card: newer }))).toBe(true);
+      expect(getGhostCardPending('card')).toEqual(newer);
+    });
+
+    it.each([{ ...newer, phase: 'rejected' as const }, null])('keeps a live push over both reads (%o)', async pending => {
+      const { full, publish, targeted, settle } = overlap();
+      publish({ callId: 'card', pending });
+      await settle(() => full.resolve({ card: older }), () => targeted.resolve({ card: newer }));
+      expect(getGhostCardPending('card')).toEqual(pending);
+    });
+
+    it.each(['full', 'targeted'] as const)('uses the surviving view when the %s read fails', async failed => {
+      const { full, targeted, settle } = overlap();
+      const error = new Error('unavailable');
+      expect(await settle(
+        () => failed === 'full' ? full.reject(error) : full.resolve({ card: older }),
+        () => failed === 'targeted' ? targeted.reject(error) : targeted.resolve({ card: newer }),
+      )).toBe(failed === 'full');
+      expect(getGhostCardPending('card')).toEqual(failed === 'full' ? newer : older);
+    });
+
+    it.each(['account change', 'reconnect'] as const)('drops both reads after %s', async change => {
+      const { connectionChanged, full, targeted, settle } = overlap();
+      if (change === 'account change') setDataOwnerGeneration('next', 2);
+      else {
+        connectionChanged({ status: 'disconnected', connection: 1, recovery: 1 });
+        connectionChanged(connected(2));
+      }
+      expect(await settle(() => full.resolve({ card: older }), () => targeted.resolve({ card: newer }))).toBe(false);
+      expect(getGhostCardPending('card')).toBeNull();
+    });
+  });
+
   it.each(['rejected', 'unconfirmed'] as const)('ignores legacy locks and old %s records on a failed retry', async phase => {
     const view = { actionId: 'save', clickId: 'previous1', label: 'Saving', phase };
     (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {

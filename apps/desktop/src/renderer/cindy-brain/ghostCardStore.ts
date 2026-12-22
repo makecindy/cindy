@@ -57,7 +57,7 @@ let unsubscribePendingConnection: (() => void) | undefined;
 const loadedSessions = new Set<string>();
 const localPending = new Map<string, GhostCardPendingView>();
 const localReportSeq = new Map<string, number>();
-const pendingSnapshotPushes = new Set<Set<string>>();
+const pendingSnapshotReads = new Set<Set<string>>();
 
 const localViews = new Map<string, number>();
 const viewedIds = new Map<string, Set<string>>();
@@ -274,13 +274,13 @@ function ensureSubscribed(): void {
   let connected: HostConnectionState | undefined;
   unsubscribePendingConnection = host?.onStateChanged(state => {
     if (state.status !== 'connected') {
-      if (connected) pendingSnapshotPushes.clear();
+      if (connected) pendingSnapshotReads.clear();
       return;
     }
     if (connected?.connection === state.connection && connected.recovery === state.recovery) return;
     connected = state;
     if (state.connection > 1 || state.recovery > 1) {
-      pendingSnapshotPushes.clear();
+      pendingSnapshotReads.clear();
       void refreshGhostCardPending(undefined, true);
     }
   });
@@ -291,32 +291,32 @@ export async function refreshGhostCardPending(targetCallId?: string, reconcileMi
   const ghosts = window.electronAPI?.ghosts;
   if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
   const owner = getDataOwnerGeneration();
-  const pushed = new Set<string>();
-  pendingSnapshotPushes.add(pushed);
+  const superseded = new Set<string>();
+  pendingSnapshotReads.add(superseded);
   try {
     const views = await ghosts.getCardPendingSnapshot();
-    if (!pendingSnapshotPushes.has(pushed) || !isDataOwnerGenerationCurrent(owner) || !views) return false;
+    if (!pendingSnapshotReads.has(superseded) || !isDataOwnerGenerationCurrent(owner) || !views) return false;
     if (targetCallId !== undefined) {
       const view = views[targetCallId];
       if (!view?.label || !isGhostCardPendingLocking(view)) return false;
-      if (!pushed.has(targetCallId)) ingestCardPending(targetCallId, view);
+      if (!superseded.has(targetCallId) && storeCardPending(targetCallId, view, superseded)) bump();
       return true;
     }
     let changed = false;
     if (reconcileMissing) {
       for (const callId of localPending.keys()) {
-        if (!pushed.has(callId) && !Object.hasOwn(views, callId) && storeCardPending(callId, null)) changed = true;
+        if (!superseded.has(callId) && !Object.hasOwn(views, callId) && storeCardPending(callId, null, superseded)) changed = true;
       }
     }
     for (const [callId, view] of Object.entries(views)) {
-      if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
+      if (!superseded.has(callId) && storeCardPending(callId, view, superseded)) changed = true;
     }
     if (changed) bump();
     return changed;
   } catch {
     return false;
   } finally {
-    pendingSnapshotPushes.delete(pushed);
+    pendingSnapshotReads.delete(superseded);
   }
 }
 
@@ -324,8 +324,11 @@ export function ingestCardPending(callId: string, pending: GhostCardPendingView 
   if (storeCardPending(callId, pending)) bump();
 }
 
-function storeCardPending(callId: string, pending: GhostCardPendingView | null): boolean {
-  for (const pushed of pendingSnapshotPushes) pushed.add(callId);
+function storeCardPending(callId: string, pending: GhostCardPendingView | null, sourceRead?: Set<string>): boolean {
+  for (const read of pendingSnapshotReads) {
+    if (read === sourceRead) break;
+    read.add(callId);
+  }
   if (!pending) return localPending.delete(callId);
   if (localPending.get(callId)?.clickId !== pending.clickId)
     localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
@@ -584,7 +587,7 @@ export function __resetGhostCardStoreForTest(): void {
   unsubscribePendingConnection?.();
   unsubscribePendingConnection = undefined;
   loadedSessions.clear();
-  pendingSnapshotPushes.clear();
+  pendingSnapshotReads.clear();
   localPending.clear();
   localReportSeq.clear();
   unsupportedRemoteHosts.clear();
