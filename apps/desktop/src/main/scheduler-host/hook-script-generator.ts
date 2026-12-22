@@ -242,7 +242,7 @@ async function withHookScript(
     ? path.resolve(workspace || deps.fallbackDir, previous)
     : null;
   const staysInFallback = input.keepCurrentLocation && previousTarget !== null &&
-    path.relative(deps.fallbackDir, path.dirname(previousTarget)) === '';
+    path.relative(deps.fallbackDir, path.dirname(previousTarget)) === '' && !(await isMissing(previousTarget));
   const project = staysInFallback ? undefined : workspace;
   const root = path.resolve(project || deps.fallbackDir);
   const generatedDir = project ? path.join(root, 'scripts', 'schedule-checks') : root;

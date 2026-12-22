@@ -988,8 +988,11 @@ describe('hook installation ownership and admission', () => {
       expect(readdirSync(f.workingDir)).toEqual([]);
     });
 
-    it('recreates a deleted script in the project', async () => {
-      const f = setup(path.join(root, 'other', 'scripts', 'schedule-checks'));
+    it.each([
+      ['another project', ['other', 'scripts', 'schedule-checks']],
+      ['the app data directory', ['fallback']],
+    ] as const)('recreates a script deleted from %s in the project', async (_place, location) => {
+      const f = setup(path.join(root, ...location));
       unlinkSync(f.previous);
 
       const result = await installHookScript(f.deps, { ...f.input, scheduleName: 'check', script: 'process.exit(0)' });
