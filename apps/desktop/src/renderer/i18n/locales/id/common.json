@@ -9859,6 +9859,7 @@
         "back": "Kembali ke pintasan papan ketik",
         "retry": "Coba lagi",
         "layout": {
+          "bindingSummary": "Pemetaan tombol",
           "title": "Kontrol",
           "description": "Klik kontrol untuk mengubah fungsinya. Saat tombol kontroler ditekan, kontrol yang sesuai di gambar akan menyala.",
           "clickToEdit": "Klik untuk mengatur",
