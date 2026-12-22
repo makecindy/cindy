@@ -1,6 +1,6 @@
 import { ArrowUpRight, ChevronRight, CornerDownRight, ListTodo } from 'lucide-react-native';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useTranslation } from 'react-i18next';
 import type {
   BotGroupLiveTaskItem,
@@ -30,7 +30,7 @@ export function BotGroupLiveTaskCard({
   hostDeviceId?: string;
 }) {
   const { t } = useTranslation();
-  const router = useRouter();
+  const push = useGuardedPush();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const title = task.title || t('groupChat.task.untitled');
@@ -40,7 +40,7 @@ export function BotGroupLiveTaskCard({
   const canOpen = Boolean(task.openable && targetDeviceId);
   const open = () => {
     if (!canOpen) return;
-    router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: task.taskId, deviceId: targetDeviceId } });
+    push({ pathname: '/sessions/[sessionId]', params: { sessionId: task.taskId, deviceId: targetDeviceId } });
   };
   const body = (
     <>
@@ -85,7 +85,7 @@ function BotGroupPrivateTaskEntry({
   hostDeviceId?: string;
 }) {
   const { t } = useTranslation();
-  const router = useRouter();
+  const push = useGuardedPush();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const deviceId = taskRef.deviceId || hostDeviceId || undefined;
@@ -98,7 +98,7 @@ function BotGroupPrivateTaskEntry({
       : null;
   const open = () => {
     if (!deviceId) return;
-    router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskRef.taskId, deviceId } });
+    push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskRef.taskId, deviceId } });
   };
   return (
     <Pressable
