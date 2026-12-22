@@ -1265,13 +1265,15 @@ function isRecoveryCheck(command: string): boolean {
 
 function recoveryOperation(value: unknown): ReplayEntry['recovery'] {
   const content = asRecord(parseJsonObjectString(value));
-  const input = asRecord(content?.input);
-  if (!input || typeof content?.toolName !== 'string') return;
-  const tool = content.toolName.toLowerCase();
+  if (!content) return;
+  const input = asRecord(content.input) ?? {};
+  const tool = typeof content.toolName === 'string' ? content.toolName.toLowerCase() : '';
+  const kind = typeof content.acpKind === 'string' ? content.acpKind.trim().toLowerCase() : '';
   if (tool === 'update_plan' && Array.isArray(input.plan)) return 'plan';
-  if (FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return 'edit';
-  if (!COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
-  if (isRecoveryCheck(commandTextOf(input))) return 'check';
+  if (kind ? ['edit', 'move', 'delete'].includes(kind) : FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return 'edit';
+  if (kind ? kind !== 'execute' : !COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
+  const title = content.title ?? (kind === 'execute' ? content.toolName : undefined);
+  if (isRecoveryCheck(commandTextOf(input, { title }))) return 'check';
 }
 
 function overflowRecoveryIndexes(entries: ReplayEntry[]): number[] {

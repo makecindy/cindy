@@ -99,6 +99,28 @@ describe('context overflow recovery', () => {
     expect(history).toContain('3 passed');
   });
 
+  it('keeps an ACP edit after verification even when the display title replaces the tool name', () => {
+    const change = tool('acp-edit', 'Edit cart.ts', {}, 'Applied quantity fix');
+    change[0]!.content = { toolName: 'Edit cart.ts', acpKind: 'edit', acpLocations: [{ path: 'cart.ts' }] };
+    const history = replay(recover([...edit, ...verify, ...change]).handoff);
+    expect(history).toMatch(/3 passed[\s\S]*Edit cart\.ts[\s\S]*Applied quantity fix/);
+  });
+
+  it.each([undefined, 'Run vitest cart'])('accepts ACP execute with an optional explicit title: %s', title => {
+    const run = tool('acp-test', 'Run vitest cart', {}, { isError: true, fullText: 'Failed boundary case' });
+    run[0]!.content = { toolName: 'Run vitest cart', acpKind: 'execute', title };
+    const history = replay(recover([...edit, ...verify, ...run]).handoff);
+    expect(history).toMatch(/Run vitest cart[\s\S]*Failed boundary case/);
+  });
+
+  it('does not promote an ACP read titled Edit over a file change', () => {
+    const read = tool('acp-read', 'Edit', {}, 'Just a preview');
+    read[0]!.content = { toolName: 'Edit', acpKind: 'read', input: { path: 'file.md' } };
+    const history = replay(recover([...edit, ...verify, ...read]).handoff);
+    expect(history).toContain('Updated cart.ts');
+    expect(history).toContain('3 passed');
+  });
+
   it('does not promote evidence with ambiguous IDs, missing results or an intervening user correction', () => {
     const correction = { role: 'user', content: 'Forget the cart. Work on delivery instead.', createdAt: 0 };
     const other = tool('check', 'Bash', { command: 'echo other' }, 'other');
