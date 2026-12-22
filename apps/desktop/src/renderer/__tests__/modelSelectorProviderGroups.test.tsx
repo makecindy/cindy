@@ -474,6 +474,44 @@ describe('model selector display identity during switches', () => {
     expect(trigger().title).not.toContain(props.modelId);
   });
 
+  it('falls back to the pending member route only while all its sources are off', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const currentSelection = { agentKind: 'codex' as const, model: props.modelId, providerId: 'openai', effort: 'high', fastMode: false };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={currentSelection} modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Codex · GPT-6 · OpenAI');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false], 'chat'));
+    expectPreview('GPT-5.4');
+  });
+
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
     providersRef.providers = [{ ...provider, models: { codex: [...provider.models.codex,
       { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['high'] }] } }];
