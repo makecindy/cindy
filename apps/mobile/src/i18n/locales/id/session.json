@@ -675,6 +675,7 @@
     "copyFailed": "Gagal menyalin",
     "deleteConfirmTitle": "Hapus tugas?",
     "deleteConfirmBody": "Tindakan ini tidak bisa dibatalkan.",
+    "deleteCollabHint": "Menghapus tugas kolaborasi tidak otomatis mengakhiri kolaborasi. Jika kolaborasi masih berlangsung, periksa dulu apakah perlu diakhiri.",
     "archiveScheduleConfirmTitle": "Arsipkan tugas?",
     "archiveScheduleConfirmBody_one": "Otomasi tertaut {{names}} akan tetap berjalan dan memulihkan tugas ini.",
     "archiveScheduleConfirmBody_other": "Otomasi tertaut {{names}} akan tetap berjalan dan memulihkan tugas ini.",

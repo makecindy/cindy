@@ -16217,7 +16217,7 @@
         "reactions": "Reacciones con emojis",
         "reactionsHint": "Reaccionar automáticamente a los mensajes con un emoji.",
         "progressCard": "Tarjeta de progreso",
-        "progressCardHint": "Desactívala para ocultar el progreso y recibir el resultado en un mensaje nuevo al terminar la tarea.",
+        "progressCardHint": "Desactívala para ocultar el progreso. La respuesta suele llegar en un mensaje nuevo al terminar la tarea. Antes de hacer una pregunta o pedir confirmación, aún es posible que se envíe parte del texto de la respuesta.",
         "saveFailed": "No se pudo guardar. Inténtalo de nuevo."
       },
       "externalNote": "Tras la vinculación, Telegram y Feishu/Lark solo aceptan mensajes privados del propietario. Los grupos siguen la configuración de participación de cada plataforma y los permisos de herramientas de {{name}}. Las tareas separadas comparten archivos y memoria.",
@@ -21744,6 +21744,7 @@
       "confirmDelete": {
         "title": "Eliminar tarea",
         "description": "¿Eliminar esta tarea? Esta acción no se puede deshacer.",
+        "collaborationHint": "Eliminar una tarea colaborativa no detiene automáticamente la colaboración. Si la colaboración sigue en curso, comprueba primero si es necesario detenerla.",
         "dirtyWorktreeWarning": "El worktree de esta tarea tiene cambios sin commit; se guardarán como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
         "gitOperationWorktreeWarning": "El worktree de esta tarea tiene una operación de Git en curso o conflictos sin resolver; este estado se guardará como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
         "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta tarea; cualquier cambio sin confirmar quedará protegido antes de eliminar.",
@@ -23299,7 +23300,7 @@
         "manually": "Manualmente",
         "session": "Tarea",
         "silentRun": "Ejecución silenciosa",
-        "silentRunTooltip": "Si está activada, las ejecuciones correctas no notifican de forma predeterminada. Si el prompt de la tarea pide avisar en ciertas condiciones, la IA avisará cuando se cumplan. Los fallos y errores se siguen notificando.",
+        "silentRunTooltip": "En las ejecuciones silenciosas, los resultados correctos no se notifican ni se envían automáticamente a Feishu, WeCom o grupos de forma predeterminada. Si el prompt de la tarea pide avisar en ciertas condiciones, la IA puede solicitar una notificación. Los fallos se siguen notificando según los ajustes de notificación; el mismo error puede no volver a notificarse hasta que se resuelva.",
         "finishSendToFeishu": "Enviar a FeishuBot al finalizar",
         "finishSendToWecomGroup": "Enviar resultado al grupo de WeCom",
         "configWecomGroup": "Configurar notificaciones del grupo de WeCom",
