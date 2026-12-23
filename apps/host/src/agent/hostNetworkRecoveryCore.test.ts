@@ -810,3 +810,61 @@ test('a stopped startup record from an earlier turn does not block a new Host wa
   assert.equal(sentCount(f, 'interrupted at startup'), 0, 'the stopped startup input is not revived');
   assert.equal(f.saved().length, 0);
 });
+
+async function anotherDesktopTurnDuringHold(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.advance(1_000);
+  getCurrentDbClientSnapshot()!.client.drizzle.update(sessions).set({ activeTurnStartedAt: f.clock.now() }).where(eq(sessions.id, SID)).run();
+  f.rebuild();
+  await release(f, true);
+  f.state.recovery!.notifyConnectivityConfirmed();
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(60_000);
+}
+
+test('queue-head: a wait dropped because the desktop ran another turn during the hold leaves the input queued and visible, and the user continues it by hand exactly once', async t => {
+  const f = await fixture(t);
+  await f.coordinator.ensureQueueRestored(SID);
+  await f.dropSend('continue by hand');
+  const old = f.saved()[0];
+  assert.equal(old?.kind, 'queue-head');
+  await takeThenHold(f);
+  await anotherDesktopTurnDuringHold(f);
+  assert.equal(sentCount(f, 'continue by hand'), 1, 'the dropped wait is not continued automatically');
+  assert.equal(f.saved().length, 0);
+  assert.equal(f.waiting(), false);
+
+  await f.coordinator.ensureQueueRestored(SID);
+  const shown = f.coordinator.getProjection(SID);
+  assert.deepEqual(shown.pendingQueue.map(entry => entry.clientId), [old.item.clientId], 'the input is still in the queue the user sees');
+  assert.equal(shown.queuePaused, true, 'the queue waits for the user instead of draining by itself');
+  assert.equal(shown.networkRecoveryWait ?? null, null, 'nothing claims to be waiting for the network');
+
+  f.coordinator.resume(SID);
+  await f.settle();
+  assert.equal(sentCount(f, 'continue by hand'), 2, 'continuing by hand sends it once');
+  assert.deepEqual(f.coordinator.getProjection(SID).pendingQueue, []);
+  f.coordinator.resume(SID);
+  await f.settle();
+  assert.equal(sentCount(f, 'continue by hand'), 2, 'and only once');
+  assert.equal(f.saved().length, 0);
+});
+
+test('active-turn: a wait dropped because the desktop ran another turn during the hold does not leave the session waiting for the network', async t => {
+  const f = await fixture(t);
+  await f.send('active turn');
+  await f.fail(NETWORK_ERROR);
+  f.coordinator.resumeModelGroupNetworkWait(SID, item('input-0', 'active turn'), { message: NETWORK_ERROR });
+  await f.settle();
+  assert.equal(f.saved()[0]?.kind, 'active-turn');
+  await takeThenHold(f);
+  await anotherDesktopTurnDuringHold(f);
+  assert.equal(sentCount(f, 'active turn'), 1, 'the dropped wait is not continued automatically');
+  assert.equal(f.saved().length, 0, 'no saved wait is left for a restart to show as waiting');
+  assert.equal(f.waiting(), false);
+  await f.coordinator.ensureQueueRestored(SID);
+  const shown = f.coordinator.getProjection(SID);
+  assert.equal(shown.networkRecoveryWait ?? null, null, 'the session does not keep showing a network wait');
+  assert.equal(shown.queuePaused, false, 'the composer is free for the next message');
+  await f.send('next message');
+  assert.equal(sentCount(f, 'next message'), 1, 'the user can send the next message right away');
+});
