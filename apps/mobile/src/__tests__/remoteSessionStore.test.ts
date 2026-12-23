@@ -2960,6 +2960,10 @@ describe('remoteSessionStore', () => {
         data: { toolUseId: 'subagent-tool-mobile', toolName: 'Read', input: {} },
         agentMeta: { parentUuid: 'toolu_parent_1' },
       });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'final', blockId: 'empty-think-mobile', text: '   ', durationMs: 0 },
+      });
       expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
     } finally {
       vi.useRealTimers();

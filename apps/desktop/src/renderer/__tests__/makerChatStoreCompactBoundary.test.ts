@@ -239,4 +239,96 @@ describe('handleStreamEvent compact boundary identity', () => {
     expect(afterSubagentTool.agentStatus.status).toBe('Compacting...');
     expect(afterSubagentTool.agentStatus.manualCompact).toBe(true);
   });
+
+  it('keeps Compacting status when text, thinking, or tool_use events are rejected or ignored as replays', () => {
+    const compactingWithHistory = {
+      ...EMPTY_SESSION_STATE,
+      isStreaming: true,
+      agentStatus: {
+        ...EMPTY_SESSION_STATE.agentStatus,
+        status: 'Compacting...',
+        isRunning: true,
+        manualCompact: true,
+      },
+      messages: [
+        {
+          clientId: 'existing-think',
+          role: 'thinking' as const,
+          content: 'done thinking',
+          isStreaming: false,
+        },
+        {
+          clientId: 'plan-row',
+          role: 'tool_use' as const,
+          toolUseId: 'plan-1',
+          toolName: 'update_plan',
+          content: 'plan',
+          terminalPlanSnapshot: true,
+          isStreaming: false,
+        },
+        {
+          clientId: 'completed-assistant',
+          role: 'assistant' as const,
+          content: 'already done',
+          isStreaming: false,
+        },
+      ],
+    };
+
+    const afterCompletedSnapshot = handleStreamEvent(compactingWithHistory, {
+      sessionId: SESSION_ID,
+      type: 'text',
+      persistId: 'completed-assistant',
+      data: { text: 'already done', isFinal: false, isFullText: true },
+    });
+    expect(afterCompletedSnapshot.agentStatus.status).toBe('Compacting...');
+    expect(afterCompletedSnapshot.agentStatus.manualCompact).toBe(true);
+
+    const afterTruncatedSnapshot = handleStreamEvent(compactingWithHistory, {
+      sessionId: SESSION_ID,
+      type: 'text',
+      persistId: 'truncated-assistant',
+      data: { text: 'partial', isFinal: false, isFullText: true, __deviceLinkTruncated: true },
+    });
+    expect(afterTruncatedSnapshot.agentStatus.status).toBe('Compacting...');
+    expect(afterTruncatedSnapshot.agentStatus.manualCompact).toBe(true);
+
+    const afterDuplicateFinal = handleStreamEvent(compactingWithHistory, {
+      sessionId: SESSION_ID,
+      type: 'text',
+      persistId: 'completed-assistant',
+      data: { text: 'already done', isFinal: true },
+    });
+    expect(afterDuplicateFinal.agentStatus.status).toBe('Compacting...');
+    expect(afterDuplicateFinal.agentStatus.manualCompact).toBe(true);
+
+    const afterDuplicateThinkStart = handleStreamEvent(compactingWithHistory, {
+      sessionId: SESSION_ID,
+      type: 'thinking',
+      data: { stage: 'start', blockId: 'existing-think', startedAt: Date.now() },
+    });
+    expect(afterDuplicateThinkStart.agentStatus.status).toBe('Compacting...');
+
+    const afterOrphanThinkDelta = handleStreamEvent(compactingWithHistory, {
+      sessionId: SESSION_ID,
+      type: 'thinking',
+      data: { stage: 'delta', blockId: 'missing-think', text: 'chunk' },
+    });
+    expect(afterOrphanThinkDelta.agentStatus.status).toBe('Compacting...');
+
+    const afterOmittedThink = handleStreamEvent(compactingWithHistory, {
+      sessionId: SESSION_ID,
+      type: 'thinking',
+      data: { stage: 'final', blockId: 'omitted-think', text: '', durationMs: 0 },
+    });
+    expect(afterOmittedThink.agentStatus.status).toBe('Compacting...');
+
+    const afterIgnoredPlanSnapshot = handleStreamEvent(compactingWithHistory, {
+      sessionId: SESSION_ID,
+      type: 'tool_use',
+      data: { toolUseId: 'plan-1', toolName: 'update_plan', input: { plan: [] }, runtimeActivity: 'snapshot' },
+    });
+    expect(afterIgnoredPlanSnapshot.agentStatus.status).toBe('Compacting...');
+    expect(afterIgnoredPlanSnapshot.agentStatus.manualCompact).toBe(true);
+  });
 });

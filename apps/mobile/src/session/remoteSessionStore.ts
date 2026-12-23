@@ -6478,17 +6478,22 @@ export const remoteSessionStore = {
     const reconnectCleared = !!hasRetryRecoveryOutput && clearSessionReconnectAttempt(sessionId);
     const isSubagentProgressEvent = Boolean(readString(event.agentMeta, 'parentUuid'));
     const stateSourceAllowed = sessionStateWriteAllowed(sessionId, deviceId);
+    const thinkingStage = type === 'thinking' ? readString(event.data, 'stage') : null;
+    const isActiveThinkingEvent =
+      type === 'thinking'
+      && (
+        thinkingStage === 'start'
+        || ((thinkingStage === 'delta' || thinkingStage === 'final') && Boolean(readString(event.data, 'text')?.trim()))
+      );
     const compactingFallbackStatus = !stateSourceAllowed
       ? null
       : type === 'compact_boundary'
         ? 'Thinking...'
         : event.turnScope === 'background' || isSubagentProgressEvent
           ? null
-          : type === 'thinking'
+          : isActiveThinkingEvent
             ? 'Thinking...'
-            : type === 'tool_use'
-              ? 'Working...'
-              : null;
+            : null;
     const compactingCleared =
       compactingFallbackStatus !== null
       && clearSessionCompactingStatus(sessionId, compactingFallbackStatus);
@@ -6497,13 +6502,24 @@ export const remoteSessionStore = {
       if (!fullMessageWriteAllowed) {
         const textData = isRecord(event.data) ? event.data : null;
         const hasVisibleText = typeof textData?.text === 'string' && textData.text.length > 0;
-        const snapshotTruncated = readRemoteTextSnapshot(event)?.truncated === true;
+        const snapshot = readRemoteTextSnapshot(event);
+        const snapshotTruncated = snapshot?.truncated === true;
+        const completedRowReplay = Boolean(
+          snapshot
+          && persistId
+          && (messages.get(sessionId) ?? []).some((message) => (
+            (message.clientId === persistId || message.id === persistId)
+            && message.role === 'assistant'
+            && message.agentMeta?.isStreaming !== true
+          )),
+        );
         const listTextCompactingCleared =
           stateSourceAllowed
           && event.turnScope !== 'background'
           && !isSubagentProgressEvent
           && hasVisibleText
           && !snapshotTruncated
+          && !completedRowReplay
           && !isForeignDeviceBlockedByPendingAssembly(sessionId, deviceId)
           && clearSessionCompactingStatus(sessionId, 'Generating...');
         if (reconnectCleared || listTextCompactingCleared) emit();
@@ -6631,8 +6647,12 @@ export const remoteSessionStore = {
       return;
     }
     if (type === 'tool_use') {
+      const canClearToolCompacting =
+        stateSourceAllowed && event.turnScope !== 'background' && !isSubagentProgressEvent;
       if (!fullMessageWriteAllowed) {
-        if (reconnectCleared || compactingCleared) emit();
+        const toolCompactingCleared =
+          canClearToolCompacting && clearSessionCompactingStatus(sessionId, 'Working...');
+        if (reconnectCleared || toolCompactingCleared) emit();
         return;
       }
       const streamingChanged = finalizeRemoteStreamingMessages(
@@ -6640,11 +6660,15 @@ export const remoteSessionStore = {
         isRecord(event.agentMeta) ? event.agentMeta : null,
       );
       const livePlan = applyLivePlanToolUseMessage(sessionId, event, persistId);
+      const toolCompactingCleared =
+        canClearToolCompacting
+        && (!livePlan.handled || livePlan.changed)
+        && clearSessionCompactingStatus(sessionId, 'Working...');
       if (livePlan.handled) {
-        if (textFlushed || streamingChanged || livePlan.changed || reconnectCleared || compactingCleared) emit();
+        if (textFlushed || streamingChanged || livePlan.changed || reconnectCleared || toolCompactingCleared) emit();
         return;
       }
-      if (textFlushed || streamingChanged || reconnectCleared || compactingCleared) emit();
+      if (textFlushed || streamingChanged || reconnectCleared || toolCompactingCleared) emit();
       return;
     }
     if (type === 'agent_task_update') {
