@@ -59,6 +59,7 @@ import { canBrowsePhotoLibraryDirectly } from './photoLibraryPolicy';
 import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
 import { useIncomingShareComposer } from './useIncomingShareComposer';
+import { useRecentPhotosPrefetch } from './useRecentPhotosPrefetch';
 import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
 import { incomingShareSlotOrder } from './mobileLocalAttachmentUpload';
 import type {
@@ -207,6 +208,7 @@ export function BotGroupComposer({
   const pasteAllowedRef = useRef(attachmentsSupported);
   pasteAllowedRef.current = attachmentsSupported;
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
+  useRecentPhotosPrefetch();
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
   const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
