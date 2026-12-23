@@ -5945,6 +5945,31 @@ describe('main group timeline unread divider', () => {
     expect(row('msg204')?.textContent).toContain('groupChat.thread.replyCount(count=1)');
   });
 
+  it('drops deleted or outdated reply previews from topic posts after the group returns to standard mode', async () => {
+    const reply = (id: string, text: string) => ({ id, authorKind: 'user' as const, authorBotId: 'u-leo', authorName: 'Leo', isSelf: false, text, attachments: [], createdAt: 5_000 });
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    readingRows[0] = { ...readingRows[0]!, entryMode: 'topic', replyCount: 2, threadPreview: { replies: [reply('r-old', 'Older reply'), reply('r-new', 'Newest reply')] } };
+    readingRows[1] = { ...readingRows[1]!, entryMode: 'topic', replyCount: 1, threadPreview: { replies: [reply('r-other', 'Another topic')] } };
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta: { shares: {}, readSeq: '200' } });
+    const data = (messageUpdates: BotGroupRemoteChatData['messages']) => group({
+      serverBacked: true, supportsTopicMode: true, chatMode: 'standard',
+      messages: rows(1101, 100), messageUpdates, hasMoreBefore: true, pageOldestSequence: 1101,
+    });
+    const row = (id: string) => inReadingTimeline('botGroup.row.' + id);
+    const summaries = (id: string) => Array.from(row(id)?.querySelectorAll('[data-testid="botGroup.topicCard.latestReply.summary"]') ?? [], line => line.textContent);
+    await render(data([]), 'ready', undefined, '');
+    expect(summaries('msg201')).toEqual(['Older reply', 'Newest reply']);
+    expect(summaries('msg202')).toEqual(['Another topic']);
+
+    await render(data([message('r-new', 0, { threadRootId: 'msg201', deleted: true }), { ...readingRows[1]!, threadPreview: undefined }]), 'ready', undefined, '');
+    expect(summaries('msg201')).toEqual(['Older reply']);
+    expect(row('msg201')?.textContent).not.toContain('Newest reply');
+    expect(summaries('msg202')).toEqual([]);
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),

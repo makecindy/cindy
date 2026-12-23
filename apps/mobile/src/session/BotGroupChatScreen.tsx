@@ -465,7 +465,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             ...(message.serverSequence && !replacement.serverSequence ? { serverSequence: message.serverSequence } : {}),
             ...(message.threadShare?.status === 'available' && replacement.threadShare?.status === 'loading'
               ? { threadShare: message.threadShare } : {}),
-            ...(latestGroup.chatMode !== 'topic' && message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
+            ...((replacement.entryMode ?? latestGroup.chatMode) !== 'topic' && message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
               ? { threadPreview: message.threadPreview } : {}),
           };
           if (JSON.stringify(candidate) !== JSON.stringify(current)) {
@@ -473,7 +473,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             changed = true;
           }
         }
-        if (latestGroup.chatMode === 'topic' && deletedIds.size && current.threadPreview?.replies.some(reply => deletedIds.has(reply.id))) {
+        if (deletedIds.size && current.threadPreview?.replies.some(reply => deletedIds.has(reply.id))) {
           const replies = current.threadPreview.replies.filter(reply => !deletedIds.has(reply.id));
           current = { ...current, threadPreview: replies.length ? { ...current.threadPreview, replies } : undefined };
           changed = true;
