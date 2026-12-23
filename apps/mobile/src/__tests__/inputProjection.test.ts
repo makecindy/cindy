@@ -546,6 +546,8 @@ describe('inputProjection', () => {
     expect(text).toContain('131064');
     expect(text).toContain('131072');
     expect(text).toContain(i18n.t('session.tail.outputLimitReasoning'));
+    expect(text).toContain('先完成第一步');
+    expect(text).not.toMatch(/降低推理强度|压缩对话记录/);
     expect(normalizeInputProjection({ error: 'other error' }).outputLimit).toBeNull();
   });
 
@@ -553,9 +555,10 @@ describe('inputProjection', () => {
     const projection = normalizeInputProjection({
       sessionId: 'output-limit', error: 'Pi reached the model output limit.', errorReason: 'output-limit',
     });
-    expect(localizeAgentError(projection.errorReason, projection.toolLoop ?? null)).toBe(
-      i18n.t('session.tail.outputLimit'),
-    );
+    const text = localizeAgentError(projection.errorReason, projection.toolLoop ?? null);
+    expect(text).toBe(i18n.t('session.tail.outputLimit'));
+    expect(text).toContain('分段回答');
+    expect(text).not.toMatch(/降低推理强度|压缩对话记录/);
   });
 
   it('localizes incomplete execution without exposing the host cell diagnostic', () => {
