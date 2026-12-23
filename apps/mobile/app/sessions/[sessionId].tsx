@@ -42,7 +42,7 @@ import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
 import { useSessionHistorySearch } from '@/session/useSessionHistorySearch';
 import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnostics';
-import { useHistoryClearedDiagnostics } from '@/debug/useHistoryClearedDiagnostics';
+import { displayedHistory, useHistoryClearedDiagnostics } from '@/debug/useHistoryClearedDiagnostics';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
@@ -2531,11 +2531,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || connectionEpochRecoverySyncPending
     || presenceRecoverySyncPending;
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
-  useHistoryClearedDiagnostics({
+  useHistoryClearedDiagnostics(displayedHistory({
     identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
     messageCount: messages.length,
-    clearedAtMs, resets: historyView.resets, snapshot: historyView.snapshot,
-  });
+    clearedAtMs, resets: historyView.resets, tail: historyView.snapshot,
+    section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
+  }));
   const canonicalShareRedirect = useRef<string | null>(null);
   const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
     canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);

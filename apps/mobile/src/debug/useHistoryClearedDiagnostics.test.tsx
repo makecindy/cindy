@@ -2,7 +2,7 @@
 import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { useHistoryClearedDiagnostics } from './useHistoryClearedDiagnostics';
+import { displayedHistory, useHistoryClearedDiagnostics } from './useHistoryClearedDiagnostics';
 
 const native = vi.hoisted(() => ({
   focused: true,
@@ -205,4 +205,32 @@ it('reports a list that vanished under another page only after it is visible aga
   expect(native.health).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
   expect(native.health).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ previousItemCount: 12, durationMs: 3_000 }));
+});
+
+it('watches the detached section shown after jumping to an older question, not the live tail behind it', () => {
+  const section = {};
+  const unavailable = { ready: false, stale: false, error: new Error('[UNSUPPORTED_CAPABILITY] unavailable'), items: [] };
+  const base = { identity: 'a', messageCount: 12, clearedAtMs: 100, resets: 1, tail: filled };
+  const watch = (snapshot: typeof filled | typeof unavailable) => show(displayedHistory({ ...base, section: { view: section, snapshot } }));
+  show(displayedHistory({ ...base, section: null }));
+  watch(filled);
+  watch(unavailable);
+  vi.advanceTimersByTime(3_000);
+  expect(native.health).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'unavailable', previousItemCount: 12 }));
+});
+
+it('treats opening, switching or leaving a detached section as a new list, not as a disappearance', () => {
+  const [one, two] = [{}, {}];
+  const base = { identity: 'a', messageCount: 12, clearedAtMs: 100, resets: 1, tail: filled };
+  const section = (view: object, snapshot = filled) => displayedHistory({ ...base, section: { view, snapshot } });
+  expect(section(one).identity).toBe(section(one).identity);
+  expect(section(one).identity).not.toBe(section(two).identity);
+  expect(section(one).identity).not.toBe(displayedHistory({ ...base, section: null }).identity);
+  expect(displayedHistory({ ...base, section: { view: one, snapshot: null } })).toMatchObject({ identity: 'a', snapshot: filled });
+  show(displayedHistory({ ...base, section: null }));
+  show(section(one));
+  show(section(two));
+  show(displayedHistory({ ...base, section: null }));
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).not.toHaveBeenCalled();
 });

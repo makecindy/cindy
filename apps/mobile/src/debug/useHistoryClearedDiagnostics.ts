@@ -20,6 +20,23 @@ function emptyReason({ ready, stale, error }: VisibleHistory['snapshot']): strin
   return error ? 'failed' : 'loading';
 }
 
+const sectionIds = new WeakMap<object, number>();
+let nextSectionId = 0;
+
+export function displayedHistory({ identity, messageCount, resets, clearedAtMs, tail, section }: {
+  identity: string;
+  messageCount: number;
+  clearedAtMs: number | null;
+  resets: number;
+  tail: VisibleHistory['snapshot'];
+  section: { view: object; snapshot: VisibleHistory['snapshot'] | null } | null;
+}): VisibleHistory {
+  if (!section?.snapshot) return { identity, messageCount, clearedAtMs, resets, snapshot: tail };
+  let id = sectionIds.get(section.view);
+  if (id === undefined) sectionIds.set(section.view, id = ++nextSectionId);
+  return { identity: `${identity}:section${id}`, messageCount: 0, clearedAtMs, resets, snapshot: section.snapshot };
+}
+
 export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
   const latest = useRef(history);
   latest.current = history;
