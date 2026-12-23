@@ -666,7 +666,7 @@ function formatReference(reference: AgentInputReference): string {
       'Resolution: the host already resolved this exact stable Bot ID. Do not list Bots, search chat history, or inspect another task runtime merely to identify or locate it.',
       ...(snapshot
         ? [
-            `Host status: availability=${snapshot.availability}; activity=${snapshot.activity}; active_tracked_tasks=${snapshot.activeDelegations}.`,
+            `Host status: availability=${snapshot.availability}; activity=${snapshot.activity}.`,
             ...(snapshot.reason ? [`Host note: ${quotedMetadata(snapshot.reason)}`] : []),
           ]
         : [
