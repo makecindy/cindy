@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -65,7 +66,7 @@ describe('playAgentIslandSoundWithAfplay', () => {
     playAgentIslandSoundWithAfplay({ type: 'builtin', id: 'startup-chime' });
     expect(h.spawn).toHaveBeenCalledWith(
       '/usr/bin/afplay',
-      ['-v', '0.58', '/tmp/XDMaker.app/Contents/Resources/tools/agent-island/sounds/startup-chime.mp3'],
+      ['-v', '0.58', join('/tmp/XDMaker.app/Contents/Resources', 'tools', 'agent-island', 'sounds', 'startup-chime.mp3')],
       { stdio: 'ignore' },
     );
   });
