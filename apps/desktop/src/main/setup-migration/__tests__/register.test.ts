@@ -445,6 +445,29 @@ describe('setup migration Skill scans', () => {
     expect(await read([{ ...market, scope: 'project' }], 'market')).toBeUndefined();
   });
 
+  it.each(['market', 'team'] as const)('checks every registered copy from the %s catalog before comparing switches', async (catalogScope) => {
+    const copy = (name: string, cindyEnabled: boolean) => ({
+      name, scope: 'global', kind: 'skill', absolutePath: '/tmp/' + name, cindyEnabled,
+      registrySkillName: 'notes', registryEntry: { version: '1.0.0', catalogScope },
+    });
+    const off = copy('notes', false);
+    const on = copy('notes-b', true);
+    const read = async (skills: object[], enabled: boolean) => {
+      h.scanAllSkills.mockResolvedValueOnce({ skills, sources: [] });
+      return (await deps().localSkills([{ name: 'notes', catalogScope, enabled }])).get('notes');
+    };
+    expect(await read([off, on], true)).toEqual({ enabled: true });
+    expect(await read([on, off], true)).toEqual({ enabled: true });
+    expect(await read([on, off], false)).toEqual({ enabled: true });
+    expect(await read([off, on], false)).toEqual({ enabled: true });
+    expect(await read([off, { ...on, cindyEnabled: false }], false)).toEqual({ enabled: false });
+    expect(await read([off, { ...on, cindyEnabled: undefined }], true)).toEqual({ enabled: true });
+    expect(await read([off, { ...on, builtIn: true }], true)).toEqual({ enabled: false });
+    expect(await read([off, { ...on, kind: 'command' }], true)).toEqual({ enabled: false });
+    const other = { ...on, registryEntry: { ...on.registryEntry, catalogScope: catalogScope === 'market' ? 'team' : 'market' } };
+    expect(await read([other, off, { ...on, cindyEnabled: false }], true)).toEqual({ enabled: false });
+  });
+
   it('shares host reads within one checklist pass without caching stale results across refreshes', async () => {
     h.scanAllSkills.mockClear();
     h.marketListSources.mockClear();

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { buildRegistry, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { acquireHostAdmission } from '../../../../packages/maker-core/src/handover-gate.js';
-import { activeOwnerScopeKey, commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
+import {
+  activeOwnerScopeKey, commitVolatileAppSession, LOCAL_DATA_OWNER_ID, ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.js';
 import { writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import {
   getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
@@ -367,6 +370,71 @@ test('an auto-titled task opens with the draft title and asks for a title after 
   // real-wait: lets the title port finish after the session read settles.
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.titles.length, 1);
+});
+
+test('a create without a route honors an unmigrated legacy pin without mutating preference files', async t => {
+  const f = await setup(t);
+  const cindyPath = ownerScopedUserDataPath('ghost-cindy-prefs.json');
+  const errandPath = ownerScopedUserDataPath('ghost-errand-prefs.json');
+  const legacyJson = JSON.stringify({ overrides: { [PLUGIN]: { 'text.oneshot': 'cat:xd:codex:gpt-5.4' } } });
+  const errandJson = JSON.stringify({ errand: { [PLUGIN]: { permissionMode: 'auto' } } });
+  await fs.mkdir(path.dirname(cindyPath), { recursive: true });
+  await fs.writeFile(cindyPath, legacyJson);
+  await fs.writeFile(errandPath, errandJson);
+
+  const created = f.created(await f.create());
+  assert.deepEqual(
+    [created.agentKind, created.model, created.providerId, created.permissionMode],
+    ['codex', 'gpt-5.4', 'xd', 'auto'],
+  );
+  assert.equal(await fs.readFile(cindyPath, 'utf8'), legacyJson);
+  assert.equal(await fs.readFile(errandPath, 'utf8'), errandJson);
+  assert.deepEqual(f.aux.reported, []);
+
+  let changed = false;
+  const migratedErrandJson = JSON.stringify({
+    errand: { [PLUGIN]: { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.4', permissionMode: 'auto' } },
+  });
+  f.admitting(body => {
+    if (!changed) {
+      changed = true;
+      fsSync.writeFileSync(errandPath, migratedErrandJson);
+      fsSync.rmSync(cindyPath);
+    }
+    return body;
+  });
+  const seamlesslyMigrated = f.created(await f.create());
+  assert.deepEqual(
+    [seamlesslyMigrated.agentKind, seamlesslyMigrated.model, seamlesslyMigrated.providerId, seamlesslyMigrated.permissionMode],
+    ['codex', 'gpt-5.4', 'xd', 'auto'],
+  );
+
+  await fs.writeFile(cindyPath, legacyJson);
+  await fs.writeFile(errandPath, errandJson);
+  let mutated = false;
+  f.admitting(body => {
+    if (!mutated) {
+      mutated = true;
+      fsSync.writeFileSync(
+        cindyPath,
+        JSON.stringify({ overrides: { [PLUGIN]: { 'text.oneshot': 'cat:xd:claude-code:claude-sonnet-4-6' } } }),
+      );
+    }
+    return body;
+  });
+  f.refused(await f.create(), 'PERMISSION_DENIED');
+
+  f.admitting(undefined);
+  await fs.writeFile(cindyPath, legacyJson);
+  await fs.writeFile(errandPath, errandJson);
+  f.hidePreferences();
+  const hidden = f.created(await f.create());
+  assert.deepEqual(
+    [hidden.agentKind, hidden.model, hidden.providerId, hidden.permissionMode],
+    ['codex', 'gpt-5.4-mini', 'xd', 'ask'],
+  );
+  assert.equal(await fs.readFile(cindyPath, 'utf8'), legacyJson);
+  assert.equal(await fs.readFile(errandPath, 'utf8'), errandJson);
 });
 
 test('a Host without the default route, title or model ports keeps refusing those creates', async t => {
