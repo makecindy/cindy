@@ -13,7 +13,7 @@ import { parseBotGroupAttachmentLinkHref } from '@cindy/maker-shared/botGroupCha
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
-import { resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
+import { attachmentFileForShare, resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
 import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
@@ -9688,7 +9688,7 @@ export function messageAttachmentPages(
       resolve: (signal, force) => entry.preparedAudioSource && !force
         ? Promise.resolve(entry.preparedAudioSource)
         : resolveAttachmentPreviewSource(entry, resolve, signal, force, videoCompat),
-      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : undefined,
+      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : attachmentFileForShare(entry, resolve),
     })];
   });
 }
@@ -9887,7 +9887,7 @@ function MessagePayloadModalContent({
                   false,
                   undefined,
                 )
-            : undefined
+            : attachmentFileForShare(payload, onResolveRemoteMedia)
         }
       />
     );
@@ -10482,7 +10482,8 @@ function FilePayloadBody({
     try {
       const resolved = await onResolveRemoteMedia({ kind: 'file', url: sourcePath, previewable: false }, { front: true });
       if (!valid()) return;
-      const localUri = resolved.url.startsWith('file://') ? resolved.url : await downloadRemoteMediaShareTemp(resolved.url, resolved.mimeType, payload.title);
+      const release = resolved.protectLocalFile?.();
+      const localUri = await downloadRemoteMediaShareTemp(resolved.url, resolved.mimeType, payload.title).finally(() => release?.());
       if (!valid()) return;
       if (!localUri) throw new Error('download failed');
       const sharing = await import('expo-sharing');

@@ -121,6 +121,7 @@ interface SiblingListing {
 
 interface ExportToUrlOptions {
   stream?: boolean;
+  latest?: boolean;
   onProgress?: (uploaded: number, total: number) => void;
   isCancelled?: () => boolean;
 }
@@ -454,7 +455,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           singleAbsPath ??
           `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
         return fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream, isCancelled, deleteOssObject: deleteResourceOssObject },
+          { maker, deviceId, openLink, presignGet, stream, latest: options?.latest, isCancelled, deleteOssObject: deleteResourceOssObject },
           absPath,
           sshMediaContext,
         );
@@ -466,6 +467,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           openLink,
           presignGet,
           stream,
+          latest: options?.latest,
           isCancelled,
           onProgress: options?.onProgress,
           deleteOssObject: deleteResourceOssObject,
@@ -593,6 +595,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
       if (preview?.isAvailable?.()) release = preview.protectLocalFile?.();
       const url = preview && release ? preview.url : await exportToUrl(item.relPath, item.mtimeMs, {
         stream: false,
+        latest: true,
         isCancelled: () => run.cancelled,
       });
       const mime = shareMimeForFileName(item.name);

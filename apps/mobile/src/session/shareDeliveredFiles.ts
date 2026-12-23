@@ -89,7 +89,7 @@ export async function shareDeliveredFiles(
       progress(index);
       const onProgress = (loaded: number, total: number) =>
         progress(index, total > 0 ? Math.min(1, loaded / total) : undefined);
-      const resolved = await resolve({ kind: 'file', url: file.url, previewable: false }, { signal, front: true });
+      const resolved = await resolve({ kind: 'file', url: file.url, previewable: false }, { signal, front: true, onProgress });
       mimeType = resolved.mimeType;
       let release: (() => void) | undefined;
       try {

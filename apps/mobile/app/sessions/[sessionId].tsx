@@ -12509,13 +12509,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       let url: string;
       if (target.relPath === null || sshContext) {
         url = await fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream: false, deleteOssObject },
+          { maker, deviceId, openLink, presignGet, stream: false, latest: true, deleteOssObject },
           target.absPath,
           sshContext,
         );
       } else {
         url = await exportRemoteFileToUrl(
-          { maker, deviceId, openLink, presignGet, deleteOssObject },
+          { maker, deviceId, openLink, presignGet, latest: true, deleteOssObject },
           workdir,
           target.relPath,
           0,

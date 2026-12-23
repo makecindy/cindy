@@ -15,7 +15,7 @@ export interface RemoteMediaRequest {
 }
 
 function requestKeyOf(media: RemoteMediaRequest, source: string): string {
-  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
+  const prefix = `${media.kind === 'file' ? 'file\u0000' : ''}${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
   return (media.adaptivePlayback ? 'adaptive\u0000' : '') + prefix + source;
 }
 
@@ -23,6 +23,7 @@ export interface RemoteMediaResolveHooks {
   imageOpen?: MessageImageOpen;
   diskChecked?: boolean;
   onLocalCopy(media: MobileResolvedRemoteMedia): void;
+  onProgress(loaded: number, total: number): void;
 }
 
 export interface RemoteMediaResolveQueueDeps {
@@ -53,6 +54,7 @@ export interface RemoteMediaRequestOptions {
   forceRefresh?: boolean;
   cachedOnly?: boolean;
   imageOpen?: MessageImageOpen;
+  onProgress?(loaded: number, total: number): void;
 }
 
 export interface RemoteMediaResolveQueue {
@@ -76,6 +78,7 @@ interface QueueEntry {
     onAbort?: () => void;
     cachedOnly?: boolean;
     imageOpen?: MessageImageOpen;
+    onProgress?(loaded: number, total: number): void;
   }>;
   inFlight: boolean;
   diskPending?: boolean;
@@ -222,7 +225,12 @@ export function createRemoteMediaResolveQueue(
       void deps.resolve(
         entry.media,
         entry.skipCache ? { skipCache: true } : undefined,
-        { imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local) },
+        {
+          imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local),
+          onProgress: (loaded, total) => {
+            for (const waiter of entry.waiters) waiter.onProgress?.(loaded, total);
+          },
+        },
       )
         .then((resolved) => {
           if (keyOf(entry.media) !== key) {
@@ -341,7 +349,7 @@ export function createRemoteMediaResolveQueue(
       if (preview || (opts.front && media.kind === 'image' && inFlightCount >= maxConcurrent)) probeDisk(key, entry);
 
       if (imageOpen && entry.inFlight) imageOpen.details.cache = 'shared';
-      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly };
+      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly, onProgress: opts.onProgress };
       if (opts.signal) {
         waiter.onAbort = () => {
           const current = entries.get(key);
@@ -353,7 +361,7 @@ export function createRemoteMediaResolveQueue(
               waiter.reject(abortError());
               return;
             }
-            if (media.kind !== 'image' || !media.thumbnail) return;
+            if (media.kind !== 'file' && (media.kind !== 'image' || !media.thumbnail)) return;
           }
           const idx = current.waiters.indexOf(waiter);
           if (idx >= 0) current.waiters.splice(idx, 1);

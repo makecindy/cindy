@@ -1,6 +1,6 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { AuthContextValue } from '@/auth/AuthContext';
-import { PEER_FILE_DISK_RESERVE_BYTES } from '@/device-link/peerFileRegistry';
+import { PEER_FILE_DISK_RESERVE_BYTES, protectPeerMedia } from '@/device-link/peerFileRegistry';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { canShareLightboxImage } from './imageLightboxModel';
 import type { NormalizedToolMedia } from './messageNormalize';
@@ -94,7 +94,7 @@ export function createCachedRemoteMediaQueue(
     }
   };
   const pendingDiskStores = new Map<string, Promise<unknown>>();
-  const deleteObject = (media: MobileResolvedRemoteMedia) => {
+  const deleteObject = (media: Pick<MobileResolvedRemoteMedia, 'ossKey'>) => {
     if (!media.ossKey) return;
     const doDelete = (): void => {
       void current().apiFetch('/api/device-link/media', {
@@ -122,7 +122,7 @@ export function createCachedRemoteMediaQueue(
   };
 
   const queue = createRemoteMediaResolveQueue({
-    shouldRevalidate: isMutableImage,
+    shouldRevalidate: media => media.kind === 'file' || isMutableImage(media),
     sourceKey: url => String(getMobileAuthOwner().generation) + '\u0000' + current().diskSource(url),
     lookupDiskImage: async media => {
       if (isMutableImage(media)) return null;
@@ -153,6 +153,17 @@ export function createCachedRemoteMediaQueue(
         if (hit) return hit;
       }
       const imageOpen = hooks?.imageOpen;
+      let viaCloud = false;
+      let cloudKey = '';
+      const fileOptions = media.kind === 'file' ? {
+        stream: false,
+        latest: true,
+        onFileExportStart: () => { viaCloud = true; },
+        onOssKey: (key: string) => { cloudKey = key; },
+        onProgress: (loaded: number, total: number) => hooks?.onProgress(viaCloud ? loaded / 2 : loaded, total),
+        onDownloadProgress: (loaded: number, total: number) =>
+          hooks?.onProgress(viaCloud ? (total + loaded) / 2 : loaded, total),
+      } : {};
       let retainedImage = false;
       const retainImage = diskCache && (async (image: MobileResolvedRemoteMedia, source: string) => {
         const revision = mutable
@@ -200,9 +211,16 @@ export function createCachedRemoteMediaQueue(
         ...(media.adaptivePlayback ? { adaptivePlayback: true } : {}),
         ...(mutable ? { revalidate: true } : {}),
         ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
+        ...fileOptions,
+      }).catch((error: unknown) => {
+        if (cloudKey && isMobileAuthOwnerCurrent(owner)) deleteObject({ ossKey: cloudKey });
+        throw error;
       });
       try { assertCurrent(); }
       catch (error) { resolved.closeUnusedStream?.(); throw error; }
+      if (media.kind === 'file' && !resolved.protectLocalFile && resolved.url.startsWith('file://')) {
+        return { ...resolved, protectLocalFile: () => protectPeerMedia(resolved.url) };
+      }
       const inline = resolved.inlineBase64;
       if (inline && diskCache) {
         if (mutable && resolved.previewable) {
