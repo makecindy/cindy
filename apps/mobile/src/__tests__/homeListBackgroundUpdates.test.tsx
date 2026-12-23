@@ -97,5 +97,5 @@ it('saves a snapshot that already includes background updates still waiting to p
   const marker = new Map([['mac-1', { hasActiveFollowUp: true }]]);
   remoteSessionStore.updateWithHomeList(() => getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, marker));
   expect(getHomeViewSession().read(HOME_SCHEDULE_INDEX_KEY, () => new Map())).not.toBe(marker);
-  expect(collectHomeListSnapshot().scheduleIndex.get('mac-1')).toEqual({ hasActiveFollowUp: true });
+  expect(collectHomeListSnapshot().scheduleIndex?.get('mac-1')).toEqual({ hasActiveFollowUp: true });
 });
