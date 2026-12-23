@@ -80,17 +80,28 @@ export class SlackUploadAuthorizer {
       resolve = done;
     });
     const lifetime = new AbortController();
-    let deliverLink: ((address: string) => void) | undefined;
+    let deliverLink: ((address: string | null) => void) | undefined;
     let accepted = false;
     let confirmed = false;
     let opening = false;
     let begun = false;
+    let refreshing: Promise<string | null> | undefined;
     let reason: SlackUploadConsentResult = 'cancelled';
     const release = () => {
       if (lifetime.signal.aborted) return;
       lifetime.abort();
       if (accepted && url && manager.snapshot().pendingBind?.authorizeUrl === url)
         manager.cancelPendingBind();
+      if (accepted && refreshing) {
+        // A replacement link may still be on its way; withdraw it once it exists.
+        deliverLink?.(null);
+        void refreshing
+          .catch(() => {})
+          .then(() => {
+            const bind = manager.snapshot().pendingBind;
+            if (bind && authorizeAddress(bind.authorizeUrl, teamId)) manager.cancelPendingBind();
+          });
+      }
       resolve(false);
     };
     const cancel = (cause: CancelCause) => {
@@ -148,7 +159,6 @@ export class SlackUploadAuthorizer {
         deliverLink = undefined;
       }
     };
-    let refreshing: Promise<string | null> | undefined;
     const address = async () => {
       url = pendingAddress();
       if (url && manager.renewPendingBind(url)) return url;

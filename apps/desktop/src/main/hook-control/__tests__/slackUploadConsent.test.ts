@@ -178,7 +178,7 @@ function consent() {
   const link = (serial: number) =>
     `https://slack.com/oauth/v2/authorize?state=private-${serial}&team=T1&user_scope=files:write`;
   let issued = 0;
-  const server = { refuse: false, granted: false };
+  const server = { refuse: false, granted: false, hold: undefined as Promise<void> | undefined };
   const update = (state: BindUpdatePayload['state'], extra: Partial<BindUpdatePayload> = {}) =>
     authorizer.onUpdate({
       state,
@@ -209,6 +209,7 @@ function consent() {
         };
       if (server.refuse) return { ok: false as const, error: { code: 'INTERNAL', message: 'down' } };
       if (server.granted) return { ok: true as const, result: { status: 'already_authorized' } };
+      await server.hold;
       issued += 1;
       const authorizeUrl = link(issued);
       view.pendingBind = {
@@ -419,6 +420,24 @@ describe('Slack upload authorization survives a dead link or attempt', () => {
     expect(h.card()).toBeUndefined();
     expect(h.manager.cancelPendingBind).toHaveBeenCalledOnce();
     expect(h.events).toEqual(['cancelled_by_idle', 'result_expired']);
+  });
+
+  it('withdraws a replacement link that arrives after the authorization was cancelled', async () => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    h.expire();
+    let release!: () => void;
+    h.server.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.click();
+    await vi.waitFor(() => expect(h.events).toContain('link_requested'));
+    h.authorizer.cancel();
+    expect(await h.done).toBe('unavailable');
+    expect(h.manager.cancelPendingBind).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(h.manager.cancelPendingBind).toHaveBeenCalledOnce());
+    expect(h.manager.snapshot().pendingBind).toBeNull();
   });
 
   it('does not blame the user when the Slack connection drops', async () => {
