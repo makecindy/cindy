@@ -495,11 +495,11 @@ test('actual layer reporter keeps visible keycap and chart marks separate from t
   }
 });
 
-test('PR closure shares only the PR client CI group and cannot execute PR code', () => {
+test('PR closure uses the standard closed event and shares only the PR client CI group without checkout', () => {
   const readWorkflow = name => matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8'));
   const ci = readWorkflow('ci.yml');
   const cleanup = readWorkflow('cancel-closed-pr-ci.yml');
-  assert.deepEqual(cleanup.on, { pull_request_target: { types: ['closed'] } });
+  assert.deepEqual(cleanup.on, { pull_request: { types: ['closed'] } });
   assert.deepEqual(cleanup.permissions, {});
   assert.equal(ci.concurrency.group, 'client-ci-${{ github.event.pull_request.number || github.ref }}');
   assert.equal(cleanup.concurrency.group, "client-ci-${{ github.run_attempt == 1 && github.event.number || format('close-replay-{0}', github.run_id) }}");
