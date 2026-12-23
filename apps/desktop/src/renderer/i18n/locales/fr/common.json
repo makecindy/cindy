@@ -5173,7 +5173,12 @@
           "saved": "Estimation du prix API enregistrée",
           "invalid": "Saisissez des prix d'entrée et de sortie valides et non négatifs",
           "loadFailed": "Impossible de charger l'estimation de prix. Veuillez réessayer.",
-          "saveFailed": "Impossible d'enregistrer l'estimation de prix. Veuillez réessayer."
+          "saveFailed": "Impossible d'enregistrer l'estimation de prix. Veuillez réessayer.",
+          "timeOfUse": "Tarification horaire (heures pleines/creuses)",
+          "peakRates": "Tarifs heures pleines",
+          "offPeakRates": "Tarifs heures creuses",
+          "deepseekScheduleNote": "Heure de Pékin (UTC+8) : lun–ven 09:00–12:00 et 14:00–18:00 en heures pleines (hors jours fériés légaux en Chine) ; le reste en heures creuses. Estimation locale uniquement ; la facturation réelle suit celle du fournisseur.",
+          "invalidTimeOfUse": "Saisissez des prix d’entrée et de sortie valides et non négatifs pour les heures pleines et creuses"
         },
         "advanced": {
           "open": "Paramètres avancés",

@@ -5037,7 +5037,12 @@
           "saved": "API 估價已儲存",
           "invalid": "請輸入有效且不小於 0 的輸入、輸出價格",
           "loadFailed": "API 估價載入失敗，請重試",
-          "saveFailed": "API 估價儲存失敗，請重試"
+          "saveFailed": "API 估價儲存失敗，請重試",
+          "timeOfUse": "分時計價（峰谷單價）",
+          "peakRates": "高峰時段單價",
+          "offPeakRates": "低谷時段單價",
+          "deepseekScheduleNote": "依北京時間（UTC+8），週一至週五 09:00–12:00、14:00–18:00 為高峰（中國法定節假日除外），其餘時間為低谷。僅供用戶端估算，實際扣款以供應商帳單為準。",
+          "invalidTimeOfUse": "請輸入有效且不小於 0 的高峰與低谷輸入、輸出價格"
         },
         "advanced": {
           "open": "進階設定",
