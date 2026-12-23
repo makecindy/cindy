@@ -203,7 +203,7 @@ function isVisibleSessionListPreviewRow(row: MessageRow): boolean {
  * 可见 user/assistant 落库后立刻刷新侧栏 preview,不等 turn-done / 全量 reseed。
  * 只广播当前仍是该会话最近可见消息的那一行:改写旧回复不得盖住已经更新的预览。
  */
-async function maybeBroadcastSessionListPreview(
+export async function maybeBroadcastSessionListPreview(
   sessionId: string,
   row: MessageRow,
   ownerScope?: DataOwnerBroadcastScope | null,
