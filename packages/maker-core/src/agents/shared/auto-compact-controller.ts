@@ -160,6 +160,11 @@ export class AutoCompactController {
     });
   }
 
+  onUserInputAccepted(): void {
+    this.lastCompactedPreTokens = null;
+    this.awaitingPostCompactUsage = false;
+  }
+
   markNeedsRollover(reason: string): void {
     this.fired = false;
     this.rolloverLatched = true;

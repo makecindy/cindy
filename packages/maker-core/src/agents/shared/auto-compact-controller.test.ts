@@ -256,6 +256,22 @@ describe('AutoCompactController', () => {
     controller.onUsageUpdate(380_000, 400_000);
     expect(controller.shouldCompactNow()).toBe(true);
   });
+
+  it('invalidates deferred convergence measurement when new user input is accepted', () => {
+    const controller = makeController(() => 80);
+
+    controller.onUsageUpdate(340_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary();
+    controller.onUserInputAccepted();
+    controller.onUsageUpdate(330_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+
+    controller.onCompactBoundary();
+    controller.onUserInputAccepted();
+    controller.onUsageUpdate(335_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+  });
 });
 
 describe('isDeterministicHostCompactFailure', () => {

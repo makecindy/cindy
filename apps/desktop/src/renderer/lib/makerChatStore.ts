@@ -7370,12 +7370,24 @@ export function handleStreamEvent(
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
-      const clientId = boundaryId
-        ? `compact:${boundaryId}`
-        : `compact:fallback:${compactBoundaryFingerprint(data as unknown as Record<string, unknown>)}`;
       const stateWithoutCompacting = clearCompactingAgentStatus(state, 'Thinking...');
-      if (stateWithoutCompacting.messages.some((message) => message.clientId === clientId)) {
-        return stateWithoutCompacting;
+      let clientId: string;
+      if (boundaryId) {
+        clientId = `compact:${boundaryId}`;
+        if (stateWithoutCompacting.messages.some((message) => message.clientId === clientId)) {
+          return stateWithoutCompacting;
+        }
+      } else {
+        const fingerprint = compactBoundaryFingerprint(data as unknown as Record<string, unknown>);
+        const fallbackPrefix = `compact:fallback:${fingerprint}`;
+        if (hasTrailingFallbackCompactBoundary(stateWithoutCompacting.messages, fallbackPrefix)) {
+          return stateWithoutCompacting;
+        }
+        const priorCount = countFallbackCompactBoundaries(
+          stateWithoutCompacting.messages,
+          fallbackPrefix,
+        );
+        clientId = priorCount === 0 ? fallbackPrefix : `${fallbackPrefix}:${priorCount + 1}`;
       }
       const nextState =
         event.turnScope === 'background'
@@ -7402,6 +7414,38 @@ export function handleStreamEvent(
     default:
       return state;
   }
+}
+
+function matchesFallbackCompactClientId(clientId: string, fallbackPrefix: string): boolean {
+  return clientId === fallbackPrefix || clientId.startsWith(`${fallbackPrefix}:`);
+}
+
+function hasTrailingFallbackCompactBoundary(
+  messages: readonly ChatMessage[],
+  fallbackPrefix: string,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.systemCardType !== 'compact') return false;
+    if (matchesFallbackCompactClientId(message.clientId, fallbackPrefix)) return true;
+  }
+  return false;
+}
+
+function countFallbackCompactBoundaries(
+  messages: readonly ChatMessage[],
+  fallbackPrefix: string,
+): number {
+  let count = 0;
+  for (const message of messages) {
+    if (
+      message.systemCardType === 'compact' &&
+      matchesFallbackCompactClientId(message.clientId, fallbackPrefix)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function clearCompactingAgentStatus(

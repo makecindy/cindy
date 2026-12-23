@@ -103,7 +103,7 @@ describe('handleStreamEvent compact boundary identity', () => {
     expect(afterBackground.messages.at(-1)?.systemCardType).toBe('compact');
   });
 
-  it('deduplicates repeated compact_boundary events without boundaryId by payload fingerprint', () => {
+  it('deduplicates repeated compact_boundary events without boundaryId only within the same compaction cycle', () => {
     const payload = {
       sessionId: SESSION_ID,
       type: 'compact_boundary' as const,
@@ -115,14 +115,33 @@ describe('handleStreamEvent compact boundary identity', () => {
       },
     };
     const first = handleStreamEvent(EMPTY_SESSION_STATE, payload);
-    const replayed = handleStreamEvent(first, payload);
-    const distinct = handleStreamEvent(replayed, {
-      ...payload,
-      data: { ...payload.data, preTokens: 340_000 },
-    });
+    const replayedSameCycle = handleStreamEvent(first, payload);
+    expect(replayedSameCycle.messages.filter((m) => m.systemCardType === 'compact')).toHaveLength(1);
 
-    expect(replayed.messages.filter((m) => m.systemCardType === 'compact')).toHaveLength(1);
-    expect(distinct.messages.filter((m) => m.systemCardType === 'compact')).toHaveLength(2);
+    const nextTurnStreaming = {
+      ...replayedSameCycle,
+      messages: [
+        ...replayedSameCycle.messages,
+        {
+          clientId: 'next-turn-stream',
+          role: 'assistant' as const,
+          content: '继续回答',
+          isStreaming: true,
+        },
+      ],
+      streamingClientId: 'next-turn-stream',
+      isStreaming: true,
+    };
+    const secondCycle = handleStreamEvent(nextTurnStreaming, payload);
+    const replayedSecondCycle = handleStreamEvent(secondCycle, payload);
+
+    const dividers = replayedSecondCycle.messages.filter((m) => m.systemCardType === 'compact');
+    expect(dividers).toHaveLength(2);
+    expect(dividers[0]?.clientId).not.toBe(dividers[1]?.clientId);
+    expect(
+      replayedSecondCycle.messages.find((m) => m.clientId === 'next-turn-stream'),
+    ).toMatchObject({ isStreaming: false });
+    expect(replayedSecondCycle.streamingClientId).toBeNull();
   });
 
   it('clears stuck Compacting status on compact_boundary and foreground output events', () => {
