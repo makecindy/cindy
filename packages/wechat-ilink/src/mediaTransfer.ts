@@ -1,7 +1,7 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 
 import type { FetchLike } from "./apiClient.js";
-import { WechatIlinkError } from "./errors.js";
+import { isRetryableHttpStatus, WechatIlinkError } from "./errors.js";
 import {
   aes128EcbPaddedSize,
   decryptAes128Ecb,
@@ -138,7 +138,7 @@ export async function downloadWechatMedia(
     throw new WechatIlinkError(
       "HTTP_ERROR",
       `iLink media download failed with HTTP ${response.status}.`,
-      response.status >= 500,
+      isRetryableHttpStatus(response.status),
     );
   }
   const encrypted = await readBoundedBytes(
