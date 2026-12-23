@@ -77,9 +77,9 @@ async function invoke(_deviceId: string, channel: string, args: any[]): Promise<
   const active = topics.filter(topic => topic.status === 'active');
   if (channel === 'local-db:bots:get') return { id: 'writer', dmThreadsSupported: true, canonicalSessionId: 'chat',
     sessions: active.map(topic => ({ id: topic.id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'chat', rootClientId: topic.client } })) };
-  if (channel === 'local-db:bots:dm-thread:list') return active.map(topic => ({ sessionId: topic.id, rootSessionId: 'chat', rootClientId: topic.client,
-    replyCount: topic.rows.length, lastReplyAt: topic.rows.length ? Date.parse(topic.updatedAt) : null,
-    lastAssistantAt: topic.rows.length ? Date.parse(topic.updatedAt) : null, createdAt: 1 }));
+  if (channel === 'local-db:bots:dm-thread:list') return active.filter(topic => topic.rows.length).map(topic => ({ sessionId: topic.id,
+    rootSessionId: 'chat', rootClientId: topic.client, replyCount: topic.rows.length, lastReplyAt: Date.parse(topic.updatedAt),
+    lastAssistantAt: Date.parse(topic.updatedAt), createdAt: 1 }));
   if (channel === 'local-db:bots:dm-thread:ensure') {
     const client = args[0].rootClientId as string;
     topics.push({ id: `topic-${client}`, client, title: '发布清单', updatedAt: '2026-12-23T08:00:00.000Z', status: 'active', rows: [] });

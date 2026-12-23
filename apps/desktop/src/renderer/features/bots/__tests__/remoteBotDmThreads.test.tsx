@@ -28,11 +28,12 @@ vi.mock('../BotGroupTimelineItem', () => ({
 }));
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { RemoteBotDmThreadHost } from '../RemoteBotDmThreadHost';
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
 
-interface Topic { id: string; root: string; client: string; status?: string }
+interface Topic { id: string; root: string; client: string; status?: string; replies?: number; title?: string }
 const remote = {
   supported: true as boolean | undefined,
   canonical: 'chat',
@@ -48,7 +49,7 @@ const reopened = new Set<(event: { deviceId: string }) => void>();
 const pushes = new Set<(push: { deviceId: string; channel: string; payload: unknown }, stamp: unknown) => void>();
 const count = (channel: string) => calls.filter(call => call.channel === channel).length;
 const session = (topic: Topic) => ({
-  id: topic.id, title: `Title ${topic.client}`, source: 'bot', status: topic.status ?? 'active', updatedAt: '2026-12-20T08:00:00.000Z',
+  id: topic.id, title: topic.title ?? `Title ${topic.client}`, source: 'bot', status: topic.status ?? 'active', updatedAt: '2026-12-20T08:00:00.000Z',
 });
 
 async function invoke(target: string, channel: string, args: unknown[]) {
@@ -60,12 +61,13 @@ async function invoke(target: string, channel: string, args: unknown[]) {
       id: topic.id, role: 'thread', status: topic.status ?? 'active', threadRoot: { rootSessionId: topic.root, rootClientId: topic.client },
     }))],
   };
-  if (channel === 'local-db:bots:dm-thread:list') return remote.topics.filter(topic => topic.root === 'chat' && (topic.status ?? 'active') === 'active')
-    .map(topic => ({ sessionId: topic.id, rootSessionId: topic.root, rootClientId: topic.client, replyCount: 2, lastReplyAt: 5, lastAssistantAt: 5, createdAt: 1 }));
+  if (channel === 'local-db:bots:dm-thread:list') return remote.topics
+    .filter(topic => topic.root === 'chat' && (topic.status ?? 'active') === 'active' && topic.replies !== 0)
+    .map(topic => ({ sessionId: topic.id, rootSessionId: topic.root, rootClientId: topic.client, replyCount: topic.replies ?? 2, lastReplyAt: 5, lastAssistantAt: 5, createdAt: 1 }));
   if (channel === 'local-db:bots:dm-thread:ensure') {
     const { rootSessionId, rootClientId } = args[0] as { rootSessionId: string; rootClientId: string };
     const id = `${device}-made-${++remote.created}`;
-    remote.topics.push({ id, root: rootSessionId, client: rootClientId });
+    remote.topics.push({ id, root: rootSessionId, client: rootClientId, replies: 0 });
     return { ok: true, sessionId: id, created: true };
   }
   if (channel === 'local-db:sessions:get') {
@@ -94,7 +96,12 @@ const tree = (online: boolean, target: string) => (
   <RemoteBotDmThreadHost key={target} bot={{ id: 'writer', name: 'Writer', deviceId: target }} deviceId={target}
     deviceName="Office" rootSessionId="chat" online={online}><Chat /></RemoteBotDmThreadHost>
 );
+const claimChat = (target: string) => {
+  remoteProjectsStore.markCompanionSessionOrigin(target, 'chat');
+  remoteProjectsStore.mergeDeviceSessions(target, 'Office', [session({ id: 'chat', root: '', client: 'main' }) as Session]);
+};
 function mount(search = '') {
+  claimChat(device);
   let show!: (props: { online: boolean; target: string }) => void;
   const Page = () => {
     const [props, setProps] = useState({ online: true, target: device });
@@ -144,7 +151,70 @@ describe('companion topics on another computer', () => {
     expect(await screen.findByText('Original m1')).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId('url').textContent).toBe(`?thread=${device}-made-1`));
     expect(remoteProjectsStore.getSessionDeviceId(`${device}-made-1`)).toBe(device);
+    remote.topics[0]!.replies = 2;
+    act(() => { window.dispatchEvent(new Event('focus')); });
     expect(await screen.findByText('open 2')).toBeTruthy();
+  });
+
+  it('opens a topic that has no replies yet instead of creating another one', async () => {
+    const id = `${device}-quiet`;
+    remote.topics = [{ id, root: 'chat', client: 'm1', replies: 0 }];
+    mount();
+    fireEvent.click(await screen.findByText('start'));
+    await screen.findByLabelText(`task ${id}`);
+    expect(count('local-db:bots:dm-thread:ensure')).toBe(0);
+  });
+
+  it('keeps reading the same topic when its original message is pressed after a failed open', async () => {
+    mount();
+    const start = await screen.findByText('start');
+    remote.failSessionRead = true;
+    fireEvent.click(start);
+    await screen.findByText('bots.retry');
+    remote.topics[0]!.status = 'archived';
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    fireEvent.click(screen.getByText('start'));
+    await screen.findByText('bots.retry');
+    expect(count('local-db:bots:dm-thread:ensure')).toBe(1);
+  });
+
+  it('follows topic titles while the list stays open', async () => {
+    remote.topics = [{ id: `${device}-named`, root: 'chat', client: 'm1' }];
+    mount();
+    fireEvent.click(await screen.findByText('topics'));
+    await screen.findByText('Title m1');
+    remote.topics[0]!.title = 'Renamed';
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(await screen.findByText('Renamed')).toBeTruthy();
+  });
+
+  it('leaves a topic unclaimed when the companion moved away before it was read', async () => {
+    const id = `${device}-moved`;
+    const next = `${device}-next`;
+    remote.topics = [{ id, root: 'chat', client: 'm1' }];
+    mount();
+    const start = await screen.findByText('open 2');
+    let release = () => {};
+    remote.gate = new Promise<void>(resolve => { release = resolve; });
+    fireEvent.click(start);
+    claimChat(next);
+    remoteProjectsStore.markCompanionSessionOrigin(next, id);
+    remoteProjectsStore.mergeDeviceSessions(next, 'Next', [session(remote.topics[0]!) as Session]);
+    await act(async () => { release(); });
+    await screen.findByText('bots.retry');
+    expect(remoteProjectsStore.getSessionDeviceId(id)).toBe(next);
+  });
+
+  it('claims nothing for a topic that was closed before it finished opening', async () => {
+    const id = `${device}-closed`;
+    remote.topics = [{ id, root: 'chat', client: 'm1' }];
+    mount();
+    const start = await screen.findByText('open 2');
+    remote.failSessionRead = true;
+    fireEvent.click(start);
+    await screen.findByText('bots.retry');
+    fireEvent.click(screen.getByLabelText('bots.close'));
+    expect(remoteProjectsStore.canRebindCompanionSessionOrigin(id, `${device}-next`)).toBe(true);
   });
 
   it('lists the companion computer topics and opens one without creating it', async () => {
@@ -191,7 +261,14 @@ describe('companion topics on another computer', () => {
     expect(screen.queryByText('topics')).toBeNull();
     expect(screen.queryByText('open 2')).toBeNull();
 
+    remote.failSessionRead = true;
+    const checks = count('local-db:sessions:get');
     view.setOnline(true);
+    await waitFor(() => expect(count('local-db:sessions:get')).toBe(checks + 1));
+    await act(async () => {});
+    expect(composer().disabled).toBe(true);
+    remote.failSessionRead = false;
+    act(() => { window.dispatchEvent(new Event('focus')); });
     await waitFor(() => expect(composer().disabled).toBe(false));
     expect(composer().value).toBe('not sent yet');
   });
@@ -265,6 +342,7 @@ describe('companion topics on another computer', () => {
     await screen.findByLabelText(`task ${id}`);
     expect(count('local-db:bots:dm-thread:ensure')).toBe(0);
     remote.topics = [];
+    claimChat(`${device}-other`);
     view.switchTo(`${device}-other`);
     await screen.findByText('start');
     expect(screen.queryByRole('complementary')).toBeNull();

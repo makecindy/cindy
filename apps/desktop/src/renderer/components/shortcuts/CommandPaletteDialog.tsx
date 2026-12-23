@@ -691,7 +691,7 @@ function CommandPaletteContent({
     if (commandsOnly) return [];
     const merged = new Map<string, Session>();
     const add = (session: Session) => {
-      if (session.status === 'deleted' || !isTaskListSession(session)) return;
+      if (session.status === 'deleted' || session.companion?.role === 'thread' || !isTaskListSession(session)) return;
       if (!merged.has(session.id)) merged.set(session.id, session);
     };
     for (const session of localSessions) add(session);

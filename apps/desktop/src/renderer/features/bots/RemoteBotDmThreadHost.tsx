@@ -41,6 +41,7 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
   const [open, setOpen] = useState<OpenTopic | null>(null);
   const [indexOpen, setIndexOpen] = useState(false);
   const [readVersion, setReadVersion] = useState(0);
+  const [verified, setVerified] = useState(false);
   const { data, read, refresh } = useRemoteBotDmThreads({
     deviceId, botId: bot.id, rootSessionId, online, shown, browsing: indexOpen || open !== null,
   });
@@ -86,12 +87,12 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
       const topic = (await read())?.topics.find(row => row.sessionId === sessionId
         && row.rootSessionId === root.rootSessionId && row.rootClientId === root.rootClientId);
       if (!isCurrent()) return;
-      const ready = topic ? await hydrateRemoteBotDmTopic(deviceId, deviceName, topic.sessionId, isCurrent) : false;
+      const ready = topic ? await hydrateRemoteBotDmTopic(deviceId, deviceName, topic.sessionId, rootSessionId, isCurrent) : false;
       if (!isCurrent()) return;
-      if (ready) setLink(sessionId);
+      if (ready) { setLink(sessionId); setVerified(true); }
       show(ready ? 'ready' : 'failed', t('bots.dmThread.openFailed'));
     })().catch(() => show('failed', t('bots.dmThread.openFailed')));
-  }, [bot.id, deviceId, deviceName, read, setLink, t]);
+  }, [bot.id, deviceId, deviceName, read, rootSessionId, setLink, t]);
 
   const close = useCallback(() => {
     attempt.current += 1;
@@ -118,31 +119,38 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
     if (topic) openTopic(topic, topic.sessionId);
   }, [data, openTopic]);
 
+  const listed = Boolean(open && data?.topics.some(topic => topic.sessionId === open.sessionId
+    && topic.rootSessionId === open.rootSessionId && topic.rootClientId === open.rootClientId));
   const readySessionId = open?.phase === 'ready' ? open.sessionId : null;
-  const reconnectSessionId = useRef<string | null>(null);
+  const verifying = useRef<number | null>(null);
+  useEffect(() => { if (!data) setVerified(false); }, [data]);
   useEffect(() => {
-    if (!connected) { reconnectSessionId.current = readySessionId; return; }
-    const sessionId = reconnectSessionId.current;
-    reconnectSessionId.current = null;
-    if (!sessionId || sessionId !== readySessionId) return;
     const request = attempt.current;
+    if (!data || !listed || !readySessionId || verified || verifying.current === request) return;
+    verifying.current = request;
     const owner = getDataOwnerGeneration();
-    void hydrateRemoteBotDmTopic(deviceId, deviceName, sessionId,
-      () => request === attempt.current && isDataOwnerGenerationCurrent(owner)).catch(() => undefined);
-  }, [connected, deviceId, deviceName, readySessionId]);
+    const isCurrent = () => request === attempt.current && isDataOwnerGenerationCurrent(owner);
+    void hydrateRemoteBotDmTopic(deviceId, deviceName, readySessionId, rootSessionId, isCurrent)
+      .then(ready => { if (ready && isCurrent()) setVerified(true); })
+      .catch(() => undefined)
+      .finally(() => { if (verifying.current === request) verifying.current = null; });
+  }, [data, deviceId, deviceName, listed, readySessionId, rootSessionId, verified]);
 
-  const topicIds = data?.topics.map(topic => topic.sessionId).sort().join('\n') ?? '';
   const [details, setDetails] = useState<ReadonlyMap<string, Session> | null>();
+  const readingDetails = useRef<object | null>(null);
+  useEffect(() => () => { readingDetails.current = null; }, [connected, indexOpen]);
   useEffect(() => {
-    if (!indexOpen || !connected) return;
-    let current = true;
+    if (!indexOpen || !data || readingDetails.current) return;
+    const request = {};
+    readingDetails.current = request;
     const owner = getDataOwnerGeneration();
-    const publish = (value: ReadonlyMap<string, Session> | null) => {
-      if (current && isDataOwnerGenerationCurrent(owner)) setDetails(value);
+    const finish = (value: ReadonlyMap<string, Session> | null) => {
+      if (readingDetails.current !== request) return;
+      readingDetails.current = null;
+      if (isDataOwnerGenerationCurrent(owner)) setDetails(previous => value ?? previous ?? null);
     };
-    void readRemoteBotDmTopicSessions(deviceId, topicIds ? topicIds.split('\n') : []).then(publish, () => publish(null));
-    return () => { current = false; };
-  }, [connected, deviceId, indexOpen, topicIds]);
+    void readRemoteBotDmTopicSessions(deviceId, data.topics.map(topic => topic.sessionId)).then(finish, () => finish(null));
+  }, [data, deviceId, indexOpen]);
   const toggleIndex = useCallback(() => {
     setDetails(undefined);
     setIndexOpen(previous => !previous);
@@ -164,10 +172,11 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
     isUnread: thread => getBotLastReadAt(botDmThreadReadKey(thread.sessionId)) !== null && isBotDmThreadUnread(thread),
     openThread: (rootClientId) => {
       if (openRootClientId === rootClientId && open?.phase !== 'failed') { setIndexOpen(false); return; }
-      openTopic({ rootSessionId, rootClientId }, data.threads.get(rootClientId)?.sessionId ?? null);
+      const known = data.topics.find(topic => topic.rootSessionId === rootSessionId && topic.rootClientId === rootClientId);
+      openTopic({ rootSessionId, rootClientId }, known?.sessionId ?? (openRootClientId === rootClientId ? open?.sessionId ?? null : null));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  }, [bot, data, open?.phase, openRootClientId, openTopic, readVersion, rootSessionId, toggleIndex]);
+  }, [bot, data, open?.phase, open?.sessionId, openRootClientId, openTopic, readVersion, rootSessionId, toggleIndex]);
 
   return (
     <BotDmThreadsProvider value={value}>
@@ -190,7 +199,7 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
             visible={shown}
             bot={bot}
             deviceId={deviceId}
-            readOnly={!data?.topics.some(topic => topic.sessionId === open.sessionId)}
+            readOnly={!listed || !verified}
             rootSessionId={open.rootSessionId}
             sidebarSessionId={rootSessionId}
             rootClientId={open.rootClientId}

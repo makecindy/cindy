@@ -62,29 +62,28 @@ export async function readRemoteBotDmTopicSessions(deviceId: string, sessionIds:
 }
 
 export async function hydrateRemoteBotDmTopic(
-  deviceId: string, deviceName: string, sessionId: string, isCurrent: () => boolean,
+  deviceId: string, deviceName: string, sessionId: string, chatSessionId: string, isCurrent: () => boolean,
 ): Promise<boolean> {
-  const previousOrigin = remoteProjectsStore.getSessionDeviceId(sessionId);
-  const needsRebind = remoteProjectsStore.hasLocalCompanionSessionOrigin(sessionId)
-    || Boolean(previousOrigin && previousOrigin !== deviceId);
-  if (needsRebind && !remoteProjectsStore.canRebindCompanionSessionOrigin(sessionId, deviceId)) return false;
-  if (!needsRebind) remoteProjectsStore.pinSessionOrigin(deviceId, sessionId);
-  const read = remoteProjectsStore.captureSessionRead(deviceId, sessionId);
+  const store = remoteProjectsStore;
+  const previousOrigin = store.getSessionDeviceId(sessionId);
+  const wasLocal = store.hasLocalCompanionSessionOrigin(sessionId);
+  const read = store.captureSessionRead(deviceId, sessionId);
   const fetched = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [sessionId]) as Session | null;
-  if (!isCurrent()) return false;
-  const mirror = remoteProjectsStore.getDeviceSessions(deviceId).find(row => row.id === sessionId);
+  if (!isCurrent() || store.hasLocalCompanionSessionOrigin(chatSessionId) || store.getSessionDeviceId(chatSessionId) !== deviceId) return false;
+  const origin = store.getSessionDeviceId(sessionId);
+  const isLocal = store.hasLocalCompanionSessionOrigin(sessionId);
+  if ((origin !== previousOrigin && origin !== deviceId) || (isLocal && !wasLocal)) return false;
+  const mirror = store.getDeviceSessions(deviceId).find(row => row.id === sessionId);
   const fresh = read();
   const session = fresh ? fetched : mirror;
   if (session?.id !== sessionId || session.source !== 'bot' || session.status !== 'active'
     || (!fresh && session.deviceLinkConnectionStatus !== 'connected')) return false;
   const name = mirror?.deviceLinkDeviceName ?? deviceName;
-  if (needsRebind) {
-    return fresh && remoteProjectsStore.getSessionDeviceId(sessionId) === previousOrigin
-      && remoteProjectsStore.rebindCompanionSessionOrigin(deviceId, name, read.mergeActivity(session), { merge: true });
+  if (isLocal || (origin && origin !== deviceId)) {
+    return fresh && store.rebindCompanionSessionOrigin(deviceId, name, read.mergeActivity(session), { merge: true });
   }
-  if (remoteProjectsStore.hasLocalCompanionSessionOrigin(sessionId)) return false;
-  remoteProjectsStore.markCompanionSessionOrigin(deviceId, sessionId);
-  if (fresh) remoteProjectsStore.mergeDeviceSessions(deviceId, name, [read.mergeActivity(session)]);
+  store.markCompanionSessionOrigin(deviceId, sessionId);
+  if (fresh) store.mergeDeviceSessions(deviceId, name, [read.mergeActivity(session)]);
   return true;
 }
 
