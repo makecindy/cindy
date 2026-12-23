@@ -17,7 +17,7 @@ function fitShareName(stem: string, extension: string, suffix: string): string {
   const encoder = new TextEncoder();
   if (encoder.encode(full).length <= MAX_SHARE_NAME_BYTES) return full;
 
-  const budget = MAX_SHARE_NAME_BYTES - suffix.length; // The generated suffix is ASCII.
+  const budget = MAX_SHARE_NAME_BYTES - suffix.length;
   const prefix = (text: string, room: number) => {
     let end = 0;
     for (const point of text) {
