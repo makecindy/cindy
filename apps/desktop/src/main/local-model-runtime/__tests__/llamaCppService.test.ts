@@ -59,7 +59,11 @@ vi.mock('../llamaCppDownloads.js', async (importOriginal) => ({
   resolveLlamaCppRelease: mocks.release,
 }));
 import { LlamaCppResumeReadError } from '../llamaCppDownloads.js';
-import { createLlamaCppService, managedModelId } from '../llamaCppService.js';
+import {
+  createLlamaCppService,
+  managedModelId,
+  type LlamaCppRuntimeHost,
+} from '../llamaCppService.js';
 import { windowsTarBin } from '../windowsTarBin.js';
 
 const downloadPorts = { fetch: vi.fn<typeof fetch>(), transfer: vi.fn() };
@@ -1433,5 +1437,138 @@ describe('managed llama.cpp model lifecycle', () => {
     await expect(service.install(downloadPorts)).rejects.toThrow('DOWNLOAD_CHECKSUM');
     expect((await service.snapshot()).installed).toBe(false);
     expect(await readdir(path.join(root, 'llamacpp-runtime'))).toEqual([]);
+  });
+});
+
+describe('managed llama.cpp native architecture replacement', () => {
+  const tar = process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar';
+  const binaryName = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const armHost = (binaryArch: LlamaCppRuntimeHost['binaryArch']): LlamaCppRuntimeHost => ({
+    platform: 'win32',
+    arch: () => 'arm64',
+    binaryArch,
+  });
+  const x64UntilReplaced = vi.fn(async (binary: string) =>
+    binary.includes('b100-install-old') ? 'x64' : 'arm64',
+  );
+  async function seedEmulatedRuntime() {
+    const runtime = path.join(root, 'llamacpp-runtime');
+    await mkdir(path.join(runtime, 'b100-install-old'), { recursive: true });
+    await writeFile(path.join(runtime, 'b100-install-old', binaryName), 'x64 stub');
+    await writeFile(
+      path.join(runtime, 'current.json'),
+      JSON.stringify({ binary: path.join('b100-install-old', binaryName), version: 'b100' }),
+    );
+    const id = managedModelId('owner/model', 'model.gguf');
+    await mkdir(path.join(runtime, 'models', id), { recursive: true });
+    await writeFile(path.join(runtime, 'models', id, 'model.gguf'), 'GGUF');
+    await writeFile(
+      path.join(runtime, 'models', id, 'model.json'),
+      JSON.stringify({ id, repo: 'owner/model', file: 'model.gguf', size: 4 }),
+    );
+    const source = path.join(root, 'arm64-source');
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(source, binaryName), 'arm64 stub');
+    mocks.release.mockResolvedValue({
+      name: 'runtime.tar',
+      version: 'b200',
+      size: 10,
+      backend: 'cuda',
+    });
+    mocks.download.mockImplementation(async (_asset, dest) => {
+      execFileSync(tar, ['-cf', dest, '-C', source, binaryName]);
+    });
+    return { runtime, id };
+  }
+  beforeEach(() => {
+    x64UntilReplaced.mockClear();
+  });
+
+  it('offers and performs an ARM64 replacement that keeps downloaded models', async () => {
+    const { runtime, id } = await seedEmulatedRuntime();
+    const service = createLlamaCppService(root, undefined, undefined, undefined, undefined,
+      armHost(x64UntilReplaced));
+    expect(await service.snapshot()).toMatchObject({
+      installed: true,
+      version: 'b100',
+      runtimeUpgrade: 'nativeArch',
+    });
+    await service.snapshot();
+    expect(x64UntilReplaced).toHaveBeenCalledTimes(1);
+
+    await service.install(downloadPorts);
+    expect(mocks.release).toHaveBeenCalledWith(expect.anything(), downloadPorts, {
+      platform: process.platform,
+      arch: 'arm64',
+    });
+    const manifest = JSON.parse(await readFile(path.join(runtime, 'current.json'), 'utf8'));
+    expect(manifest).toMatchObject({ version: 'b200', backend: 'cuda' });
+    expect(await readFile(path.join(runtime, manifest.binary), 'utf8')).toBe('arm64 stub');
+    const entries = await readdir(runtime);
+    expect(entries).not.toContain('b100-install-old');
+    expect(entries.filter((name) => name.startsWith('b200-install-'))).toHaveLength(1);
+    expect(await readFile(path.join(runtime, 'models', id, 'model.gguf'), 'utf8')).toBe('GGUF');
+    const after = await service.snapshot();
+    expect(after.runtimeUpgrade).toBeUndefined();
+    expect(after.models.map((model) => model.id)).toEqual([id]);
+
+    await service.install(downloadPorts);
+    expect(mocks.release).toHaveBeenCalledTimes(1);
+    expect(mocks.download).toHaveBeenCalledTimes(1);
+    await service.dispose();
+  });
+
+  it.each<[string, LlamaCppRuntimeHost]>([
+    ['an x64 host', { platform: 'win32', arch: () => 'x64', binaryArch: async () => 'x64' }],
+    ['macOS', { platform: 'darwin', arch: () => 'arm64', binaryArch: async () => 'x64' }],
+    ['an ARM64 runtime', armHost(async () => 'arm64')],
+    ['an unreadable binary', armHost(async () => {
+      throw Object.assign(new Error('read failed'), { code: 'EACCES' });
+    })],
+  ])('leaves the installed runtime alone on %s', async (_label, host) => {
+    const { runtime } = await seedEmulatedRuntime();
+    const service = createLlamaCppService(root, undefined, undefined, undefined, undefined, host);
+    expect((await service.snapshot()).runtimeUpgrade).toBeUndefined();
+    await service.install(downloadPorts);
+    expect(mocks.release).not.toHaveBeenCalled();
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(await readdir(runtime)).toContain('b100-install-old');
+    await service.dispose();
+  });
+
+  it('keeps the old server for requests during the download and stops it before switching', async () => {
+    const { runtime } = await seedEmulatedRuntime();
+    const children: Array<EventEmitter & { kill: ReturnType<typeof vi.fn> }> = [];
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        kill: vi.fn(() => {
+          child.emit('exit');
+          return true;
+        }),
+      });
+      children.push(child);
+      return child;
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ status: 'ok' })));
+    mocks.probeOwner.mockResolvedValue('ended');
+    const service = createLlamaCppService(root, undefined, undefined, undefined, undefined,
+      armHost(x64UntilReplaced));
+    await service.start();
+    expect(mocks.spawn.mock.calls[0]![2].cwd).toContain('b100-install-old');
+    const source = path.join(root, 'arm64-source');
+    mocks.download.mockImplementation(async (_asset, dest) => {
+      await service.start();
+      expect(mocks.spawn).toHaveBeenCalledTimes(1);
+      expect(children[0]!.kill).not.toHaveBeenCalled();
+      execFileSync(tar, ['-cf', dest, '-C', source, binaryName]);
+    });
+    await service.install(downloadPorts);
+    expect(children[0]!.kill).toHaveBeenCalledOnce();
+    expect((await service.snapshot()).running).toBe(false);
+    await service.start();
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.spawn.mock.calls[1]![2].cwd).toContain(`${path.sep}b200-install-`);
+    expect(await readdir(runtime)).not.toContain('b100-install-old');
+    await service.dispose();
   });
 });

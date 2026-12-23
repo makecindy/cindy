@@ -4601,7 +4601,11 @@
         "manageRuntime": "Gerir serviço",
         "restartHint": "Após descarregar modelos ou alterar o contexto, utilize Gerir serviço para reiniciar e aplicar as alterações. O reinício interrompe a geração em curso.",
         "applyModels": "Utilizar modelos descarregados",
-        "startOnUse": "Inicia quando necessário"
+        "startOnUse": "Inicia quando necessário",
+        "nativeArch": {
+          "description": "Este computador tem um processador ARM64, mas o llama.cpp instalado é a versão x64, que é executada na CPU através da emulação do sistema. Mude para a versão ARM64 para utilizar a aceleração por GPU quando for detetada uma GPU compatível. Os modelos transferidos são mantidos. Qualquer geração em curso é interrompida quando a mudança terminar.",
+          "action": "Mudar para a versão ARM64"
+        }
       },
       "catalogRecovery": {
         "pending": "As definições do modelo ainda não estão prontas. Aguarde um momento e volte a carregar os modelos.",

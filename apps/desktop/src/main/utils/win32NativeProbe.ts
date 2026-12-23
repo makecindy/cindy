@@ -8,6 +8,8 @@ export const PROCESS_COMMAND_LINE_INFORMATION = 60;
 export const MAX_PATH_CHARS = 260;
 
 const ERROR_INVALID_PARAMETER = 87;
+const IMAGE_FILE_MACHINE_ARM64 = 0xaa64;
+const MACHINE_ATTRIBUTES_USER_ENABLED = 0x1;
 const MAX_WINDOWS_PID = 0xffffffff;
 const INITIAL_COMMAND_LINE_BUFFER_BYTES = 8 * 1024;
 const MAX_COMMAND_LINE_BUFFER_BYTES = 1024 * 1024;
@@ -82,6 +84,7 @@ export interface Win32NativeProbe {
   listLogicalDriveRoots(): string[] | null;
   listProcesses(options?: ListWin32ProcessesOptions): Win32NativeProcessInfo[] | null;
   readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
+  readNativeMachine(): number | null;
 }
 
 interface LoadedWin32Api {
@@ -99,6 +102,9 @@ interface LoadedWin32Api {
   queryFullProcessImageNameW: Win32NativeCall;
   getProcessMemoryInfo: Win32NativeCall | null;
   ntQueryInformationProcess: Win32NativeCall | null;
+  getCurrentProcess: Win32NativeCall;
+  isWow64Process2: Win32NativeCall | null;
+  getMachineTypeAttributes: Win32NativeCall | null;
   closeHandle: Win32NativeCall;
 }
 
@@ -285,6 +291,18 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
   } catch {
     ntQueryInformationProcess = null;
   }
+  let isWow64Process2: Win32NativeCall | null = null;
+  try {
+    isWow64Process2 = kernel32.func('int IsWow64Process2(intptr_t, void *, void *)');
+  } catch {
+    isWow64Process2 = null;
+  }
+  let getMachineTypeAttributes: Win32NativeCall | null = null;
+  try {
+    getMachineTypeAttributes = kernel32.func('int32_t GetMachineTypeAttributes(uint16_t, void *)');
+  } catch {
+    getMachineTypeAttributes = null;
+  }
   return {
     pointerSize,
     layouts: getWin32StructLayouts(pointerSize),
@@ -306,6 +324,9 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     ),
     getProcessMemoryInfo,
     ntQueryInformationProcess,
+    getCurrentProcess: kernel32.func('intptr_t GetCurrentProcess()'),
+    isWow64Process2,
+    getMachineTypeAttributes,
     closeHandle: kernel32.func('int CloseHandle(intptr_t)'),
   };
 }
@@ -618,6 +639,38 @@ export function createWin32NativeProbe(
         return { status: 'fallback' };
       }
     },
+
+    readNativeMachine(): number | null {
+      const native = getApi();
+      if (!native) return null;
+      let reported: number | null = null;
+      if (native.isWow64Process2) {
+        try {
+          const processMachine = Buffer.alloc(2);
+          const nativeMachine = Buffer.alloc(2);
+          if (
+            Number(
+              native.isWow64Process2(native.getCurrentProcess(), processMachine, nativeMachine),
+            ) !== 0
+          ) {
+            reported = nativeMachine.readUInt16LE(0) || null;
+          }
+        } catch {
+          reported = null;
+        }
+      }
+      if (reported === IMAGE_FILE_MACHINE_ARM64 || !native.getMachineTypeAttributes) return reported;
+      try {
+        const attributes = Buffer.alloc(4);
+        const status = Number(native.getMachineTypeAttributes(IMAGE_FILE_MACHINE_ARM64, attributes));
+        if (status === 0 && (attributes.readUInt32LE(0) & MACHINE_ATTRIBUTES_USER_ENABLED) !== 0) {
+          return IMAGE_FILE_MACHINE_ARM64;
+        }
+      } catch {
+        return reported;
+      }
+      return reported;
+    },
   };
 }
 
@@ -635,4 +688,8 @@ export function listWin32ProcessesNative(
 
 export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessIdentityResult {
   return defaultWin32NativeProbe.readProcessIdentity(pid);
+}
+
+export function readWin32NativeMachine(): number | null {
+  return defaultWin32NativeProbe.readNativeMachine();
 }

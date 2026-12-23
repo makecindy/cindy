@@ -49,6 +49,7 @@ import {
 import { detectLocalConnectPresets } from './localConnectDetect.js';
 import { installOfficialSidecar } from './ollamaInstall.js';
 import { supportsManagedOllamaInstall } from './ollamaRelease.js';
+import { localRuntimeArch } from './runtimeArch.js';
 import { probeOllamaStatus, startOfficialOllamaApp } from './ollamaRuntime.js';
 import {
   ensureManagedOllamaProvider,
@@ -183,7 +184,7 @@ export class PullAbortedError extends Error {
 
 export function createLocalModelService(deps: LocalModelServiceDeps = {}): LocalModelService {
   const platform = deps.platform ?? process.platform;
-  const arch = (deps.arch ?? process.arch) as NodeJS.Architecture;
+  const arch = (deps.arch ?? localRuntimeArch()) as NodeJS.Architecture;
   const fetchImpl = deps.fetchImpl ?? ((url, init) => fetch(url, init));
   const streamPull = deps.streamPull ?? streamOllamaPull;
   const deleteModel = deps.deleteModel ?? ((name: string) => deleteOllamaModel(fetchImpl, name));

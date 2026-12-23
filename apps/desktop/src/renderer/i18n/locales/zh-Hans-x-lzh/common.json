@@ -4471,7 +4471,11 @@
         "manageRuntime": "理服务",
         "restartHint": "取下模型或改上下文后，于「理服务」中重启以套其变更。重启将断方生之内容。",
         "applyModels": "用已取模型",
-        "startOnUse": "需时方启"
+        "startOnUse": "需时方启",
+        "nativeArch": {
+          "description": "此机用 ARM64 处理器，而所装 llama.cpp 乃 x64 版，唯经系统转译于 CPU 上运行。易为 ARM64 版，遇相容之显卡则借其加速。已下之模型皆存，换毕之时，进行中之生成将止。",
+          "action": "易为 ARM64 版"
+        }
       },
       "catalogRecovery": {
         "pending": "模型之设尚未就绪，请稍后重载模型。",
