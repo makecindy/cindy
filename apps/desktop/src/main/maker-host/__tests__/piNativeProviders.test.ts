@@ -90,7 +90,7 @@ it('projects manual levels, automatic levels and a binary Pi toggle from the act
     const manual = resolve();
     expect(manual[0]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' } });
     expect(manual[1].reasoning).toBe(false);
-    expect(manual[3].reasoning).toBe(false);
+    expect(manual[3]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: null, high: 'high' } });
     setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
     expect(resolve()).toEqual(automatic);
   } finally {
