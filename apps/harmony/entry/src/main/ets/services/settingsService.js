@@ -258,6 +258,48 @@ export class SettingsService {
       }));
   }
 
+  createProviderSharePicker() {
+    let seq = 0;
+    let activeToken = 0;
+    let disposed = false;
+    const stale = (empty) => ({ current: false, ...empty, error: '' });
+    const isCurrent = (token, owner, epoch) =>
+      !disposed && token === seq && this.app.session?.id === owner && this.app.authEpoch === epoch;
+    const cancel = () => { seq += 1; const was = activeToken !== 0; activeToken = 0; return was; };
+    const dispose = () => { disposed = true; return cancel(); };
+    const run = async (empty, task) => {
+      const token = ++seq;
+      const owner = this.app.session?.id;
+      const epoch = this.app.authEpoch;
+      activeToken = token;
+      const current = () => isCurrent(token, owner, epoch);
+      try {
+        const out = await task(current);
+        return out && current() ? { current: true, ...out, error: '' } : stale(empty);
+      } catch (err) {
+        return current() ? { current: true, ...empty, error: String(err?.message || '') } : stale(empty);
+      } finally {
+        if (activeToken === token) activeToken = 0;
+      }
+    };
+    const load = (deviceId) => (disposed
+      ? Promise.resolve(stale({ providers: [] }))
+      : run({ providers: [] }, async () => ({ providers: await this.listShareableProviders(deviceId) })));
+    const createLink = (deviceId, providerId, effects) => (disposed || activeToken !== 0 || !deviceId
+      ? Promise.resolve(stale({ link: '' }))
+      : run({ link: '' }, async (current) => {
+        const res = await this.createProviderShareLink(deviceId, providerId);
+        if (!current()) return null;
+        effects?.onLink?.(res.link);
+        if (effects?.copyLink) await effects.copyLink(res.link);
+        if (!current()) return null;
+        effects?.onCopied?.();
+        if (effects?.refresh) await effects.refresh();
+        return current() ? { link: res.link } : null;
+      }));
+    return { load, createLink, cancel, dispose };
+  }
+
   async createProviderShareLink(deviceId, providerId) {
     const reply = await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
       { action: 'manage-share', command: { action: 'create-link', providerId } },

@@ -20,6 +20,7 @@ import {
   ProviderShareGroup,
   ProviderShareItem,
   ProviderShareMember,
+  ProviderSharePicker,
   ProviderShareRequest,
   SettingsService,
   ShareableProvider,
@@ -527,10 +528,18 @@ export struct ProviderSharesSheet {
   @State private providers: ShareableProvider[] = [];
   @State private createdLink: string = '';
   @State private failure: string = '';
+  private picker?: ProviderSharePicker;
+
+  private ensurePicker(): ProviderSharePicker | undefined {
+    if (!this.picker && this.service) this.picker = this.service.createProviderSharePicker();
+    return this.picker;
+  }
 
   aboutToAppear(): void {
     this.loadList();
   }
+
+  aboutToDisappear(): void { this.picker?.dispose(); this.picker = undefined; }
 
   private async loadList(): Promise<void> {
     if (!this.service) return;
@@ -553,7 +562,8 @@ export struct ProviderSharesSheet {
   }
 
   private async openPick(group: ProviderShareGroup): Promise<void> {
-    if (!this.service) return;
+    const picker = this.ensurePicker();
+    if (!picker) return;
     this.pickDeviceId = group.deviceId;
     this.pickDeviceName = group.deviceName;
     this.providers = [];
@@ -561,30 +571,27 @@ export struct ProviderSharesSheet {
     this.subpage = 'pick';
     this.busy = true;
     this.failure = '';
-    try {
-      this.providers = await this.service.listShareableProviders(group.deviceId);
-    } catch (e) {
-      this.failure = (e as Error).message || '';
-    } finally {
-      this.busy = false;
-    }
+    const res = await picker.load(group.deviceId);
+    if (!res.current) return;
+    this.providers = res.providers;
+    this.failure = res.error;
+    this.busy = false;
   }
 
   private async createLink(providerId: string): Promise<void> {
-    if (!this.service || this.busy || !this.pickDeviceId) return;
+    const picker = this.ensurePicker();
+    if (!picker || this.busy || !this.pickDeviceId) return;
     this.busy = true;
     this.failure = '';
-    try {
-      const res = await this.service.createProviderShareLink(this.pickDeviceId, providerId);
-      this.createdLink = res.link;
-      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, res.link));
-      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.copied') });
-      await this.loadList();
-    } catch (e) {
-      this.failure = (e as Error).message || '';
-    } finally {
-      this.busy = false;
-    }
+    const res = await picker.createLink(this.pickDeviceId, providerId, {
+      onLink: (link: string) => { this.createdLink = link; },
+      copyLink: (link: string) => pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, link)),
+      onCopied: () => { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.copied') }); },
+      refresh: () => this.loadList(),
+    });
+    if (!res.current) return;
+    if (res.error) this.failure = res.error;
+    this.busy = false;
   }
 
   private async decideRequest(req: ProviderShareRequest, decision: 'approve' | 'reject'): Promise<void> {
@@ -620,7 +627,15 @@ export struct ProviderSharesSheet {
       Row({ space: 8 }) {
         if (this.subpage !== 'list') {
           IconAction({ icon: $r('sys.symbol.chevron_left'), label: $r('app.string.back'), controlId: 'pshare-back',
-            onTap: () => { this.subpage = 'list'; this.failure = ''; } })
+            onTap: () => {
+              if (this.subpage === 'pick') {
+                if (this.picker?.cancel()) this.busy = false;
+                this.providers = [];
+                this.createdLink = '';
+              }
+              this.subpage = 'list';
+              this.failure = '';
+            } })
         }
         Text(
           this.subpage === 'detail' ? (this.selectedShare?.providerName || $r('app.string.provider_shares_title')) :
