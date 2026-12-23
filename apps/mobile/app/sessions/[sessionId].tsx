@@ -4688,6 +4688,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const pushRefresh = notificationResponse !== null
         && syncedNotificationResponseRef.current !== notificationResponse;
       let usedHistoryView = false;
+      const replacement = options.replaceMessages ? remoteSessionStore.trackMessageReplacement(deviceId, sessionId) : null;
       if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
@@ -4719,15 +4720,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
           const readPage = () => retryRead(() => listMessagesWithPayloadRetry(
-          (limit) => runSessionMessagesSnapshotSingleFlight(
-            snapshotScope,
-            limit,
-            { kind: 'detail', generation: messageAuthority.generation },
-            () => maker.listMessages(sessionId, { limit }),
-          ),
-          isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
-        ));
-          if (options.replaceMessages) {
+            (limit) => {
+              replacement?.begin();
+              return runSessionMessagesSnapshotSingleFlight(
+                snapshotScope,
+                limit,
+                { kind: 'detail', generation: messageAuthority.generation },
+                () => maker.listMessages(sessionId, { limit }),
+              );
+            },
+            isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
+          ));
+          if (replacement) {
             return readReplacementCoveringSends({
               baseline: storedMessagesAtStart,
               storedRows: () => remoteSessionStore.getMessages(sessionId),
@@ -4751,10 +4755,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             messageWindowReconciledRef.current = true;
             return;
           }
-          const historyPage: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const rows: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const historyPage = replacement ? replacement.reconcile(rows) : rows;
           const moreBeyondWindow = shouldKeepOlderMessagesAffordance(history);
-          if (options.replaceMessages) {
+          if (replacement) {
             remoteSessionStore.setMessages(sessionId, historyPage, { authority: messageAuthority });
+            replacement.release();
           } else {
             remoteSessionStore.setLatestMessageWindow(sessionId, historyPage, {
               authority: messageAuthority,
@@ -4776,7 +4782,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ));
           }
         },
-      });
+      }).finally(() => replacement?.release());
       const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void | boolean) => {
         const startedAt = Date.now();
         return runConnectionScopedSessionMetadataRead(() => retryRead(read), isCurrent, (value) => {

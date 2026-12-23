@@ -94,6 +94,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
   });
   const store = {
     captureSessionMessageAuthority: () => ({ generation: 1 }),
+    trackMessageReplacement: remoteSessionStore.trackMessageReplacement,
     isSessionMessageAuthorityCurrent: () => true,
     upsertDeviceSession: vi.fn(),
     getSessionDeviceId: vi.fn((): string | undefined => undefined),
@@ -538,6 +539,19 @@ describe('production session recovery callbacks', () => {
     expect(f.store.setLatestMessageWindow).toHaveBeenCalledOnce();
     expect(f.store.markSessionMessagesSynced).toHaveBeenCalledOnce();
     expect(f.state.synced).not.toBeNull();
+  });
+
+  it('keeps a deletion received during a manual raw window read without a second request', async () => {
+    const { coordinator, maker, store, state } = fixture();
+    const kept = { id: 'kept', clientId: 'live' };
+    maker.listMessages.mockImplementationOnce(async () => {
+      remoteSessionStore.removeMessages('s1', ['deleted'], 'd1');
+      return { ...page, messages: [{ id: 'old', clientId: 'deleted' }, kept] };
+    });
+    await coordinator.request({ reason: 'manual', replaceMessages: true });
+    expect(maker.listMessages).toHaveBeenCalledOnce();
+    expect(store.setMessages).toHaveBeenCalledOnce();
+    expect(state.rows).toEqual([kept]);
   });
 
   it.each(['raw', 'outline'] as const)('confirms %s after replacing a ready cache with an old latest request pending', async (source) => {
