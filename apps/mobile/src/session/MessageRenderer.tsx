@@ -6286,13 +6286,16 @@ function ProjectedToolInputButton({
   const styles = useThemedStyles(makeStyles);
   const [status, setStatus] = useState<'error' | 'idle' | 'loading'>('idle');
   const requestSeqRef = useRef(0);
+  const pendingRef = useRef(false);
 
   useEffect(() => () => {
     requestSeqRef.current += 1;
+    pendingRef.current = false;
   }, []);
 
   const openFullInput = useCallback(() => {
-    if (!actions.onLoadToolInput || !actions.onOpenPayload || status === 'loading') return;
+    if (!actions.onLoadToolInput || !actions.onOpenPayload || pendingRef.current) return;
+    pendingRef.current = true;
     const requestSeq = requestSeqRef.current + 1;
     requestSeqRef.current = requestSeq;
     setStatus('loading');
@@ -6305,8 +6308,10 @@ function ProjectedToolInputButton({
       ));
     }).catch(() => {
       if (requestSeqRef.current === requestSeq) setStatus('error');
+    }).finally(() => {
+      if (requestSeqRef.current === requestSeq) pendingRef.current = false;
     });
-  }, [actions, projection, status, t]);
+  }, [actions, projection, t]);
 
   const label = status === 'loading'
     ? t('message.renderer.loadingToolInput')
