@@ -1167,7 +1167,7 @@ describe('Home list sync wiring', () => {
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       homeCacheUserId: 'test-owner', rememberHomeFollowUps, scheduleHomeListSnapshotPersist: vi.fn(),
-      setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
+      setScheduleIndexInBackground: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));
     run('dev', ['s1']);
@@ -1184,7 +1184,7 @@ describe('Home list sync wiring', () => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     expect(refresh.indexOf('const pendingSeq = markHomeScheduleIndexDirty(deviceId);'))
       .toBeLessThan(refresh.indexOf("if (!screenFocusedRef.current || AppState.currentState !== 'active') return;"));
-    const apply = refresh.slice(refresh.indexOf('setScheduleIndex((current) => replaceSessionScheduleIndexEntries('));
+    const apply = refresh.slice(refresh.indexOf('setScheduleIndexInBackground((current) => replaceSessionScheduleIndexEntries('));
     expect(apply).toMatch(/if \(homeScheduleIndexDirtyRef\.current\.get\(deviceId\) === pendingSeq\) \{\s*homeScheduleIndexDirtyRef\.current\.delete\(deviceId\);/);
     const hydrate = source.slice(source.indexOf('const hydrateDeviceSessionsOnce = useCallback('), source.indexOf('const hydrateDeviceSessions = useCallback('));
     expect(hydrate.indexOf('markHomeScheduleIndexDirty(device.deviceId);'))

@@ -961,6 +961,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         source: session.source,
       }, options) ?? null,
     onMarkedRead: (sessionId, runIds) => {
+      remoteSessionStore.flushHomeList();
       setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
     },
     getCachedUnreadRunIds: (sessionId) => scheduleIndexRef.current.get(sessionId)?.unreadRunIds ?? [],
@@ -1078,6 +1079,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [rawDeviceConnectionStates, unresponsiveDevices]);
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
+  const setScheduleIndexInBackground = useCallback((update: (current: Map<string, RemoteSessionScheduleInfo>) => Map<string, RemoteSessionScheduleInfo>) => {
+    const generation = homeAccountGenerationRef.current;
+    remoteSessionStore.updateWithHomeList(() => {
+      if (homeAccountGenerationRef.current === generation) setScheduleIndex(update);
+    });
+  }, []);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
 
   useLayoutEffect(() => {
@@ -1224,7 +1231,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     for (const deviceId of idSet) invalidateScheduleIndexForDevice(deviceId);
     remoteScheduleEventStore.invalidateDeviceMirrors([...idSet]);
     remoteSessionStore.markDevicesOffline([...idSet]);
-    setScheduleIndex((current) => invalidateRunningSessionScheduleEntries(current, sessionIds));
+    setScheduleIndexInBackground((current) => invalidateRunningSessionScheduleEntries(current, sessionIds));
   }, []);
 
   const softInvalidateDeviceMirror = useCallback((deviceId: string) => {
@@ -1406,7 +1413,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
         reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
         const followUps = rememberHomeFollowUps(homeCacheUserId, deviceId, nextIndex);
-        setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
+        setScheduleIndexInBackground((current) => replaceSessionScheduleIndexEntries(
           current,
           [...sessionIds, ...followUps.endedSessionIds],
           applyRemoteScheduleTimingsToIndex(nextIndex, timings),
@@ -1420,7 +1427,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       })
       .catch(() => {
       });
-  }, [accountGeneration, homeCacheUserId, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, requestedListFilter]);
+  }, [accountGeneration, homeCacheUserId, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, requestedListFilter, setScheduleIndexInBackground]);
 
   const hydrateDeviceSessionsOnce = useCallback((
     device: DeviceView,
@@ -1508,7 +1515,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (requestedListFilter !== 'archived' && cacheScopeAtStart === getColdStartScope()) {
         putColdStartValue('directories', device.deviceId, buildRecentWorkspaceOptions(nextSessions, device.deviceId, 6, remoteProjectAliasesSnapshot()));
       }
-      remoteSessionStore.batch(() => {
+      remoteSessionStore.updateInBackground(() => remoteSessionStore.batch(() => {
         remoteSessionStore.setDeviceSessions(
           device.deviceId,
           device.name,
@@ -1522,7 +1529,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             activeSessionSnapshotEpoch,
           );
         }
-      });
+      }));
       markHomeScheduleIndexDirty(device.deviceId);
       scheduleIndexDeferRegistryRef.current.schedule(device.deviceId, () => {
         void (async () => {
@@ -1573,14 +1580,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       ) {
         return { failure: null, offline: false, superseded: true };
       }
-      if (remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+      if (remoteSessionStore.updateInBackground(() => remoteSessionStore.applyDeviceTeammateTaskEnrichment(
         device.deviceId,
         device.name,
         enriched,
         carriedTeammateIds,
         enrichmentMembershipEpoch,
         enrichmentMutationEpoch,
-      )) {
+      ))) {
         scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
       }
       return { failure: null, offline: false, superseded: false };
@@ -2164,7 +2171,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const sessionIds = remoteSessionStore.getSessions()
       .filter((session) => !!session.deviceLinkDeviceId && invalidatedDeviceIds.has(session.deviceLinkDeviceId))
       .map((session) => session.id);
-    setScheduleIndex((current) => invalidateRunningSessionScheduleEntries(current, sessionIds));
+    setScheduleIndexInBackground((current) => invalidateRunningSessionScheduleEntries(current, sessionIds));
   }, [scheduleMirrorInvalidations]);
 
   useEffect(() => remoteScheduleEventStore.subscribe(() => {
@@ -2188,7 +2195,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), deviceId);
       if (snapshot.scheduleTimings.size > 0 && sessionIds.length > 0) {
         const deviceSessionSet = new Set(sessionIds);
-        setScheduleIndex((current) => applyRemoteScheduleTimingsToIndex(
+        setScheduleIndexInBackground((current) => applyRemoteScheduleTimingsToIndex(
           current,
           snapshot.scheduleTimings,
           deviceSessionSet,
@@ -2364,7 +2371,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       deviceRosterState,
       devices.length,
     );
-    remoteSessionStore.batch(() => {
+    remoteSessionStore.updateInBackground(() => remoteSessionStore.batch(() => {
       if (policy.publishIdentity) {
         remoteSessionStore.setDeviceIdentity(devices.map((device) => ({ deviceId: device.deviceId, name: device.name })));
       }
@@ -2381,7 +2388,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         );
       }
       if (policy.publishSearchModels) remoteSessionStore.setConversationSearchDeviceModels(deviceModels);
-    });
+    }));
   }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceModels, deviceRosterState, devices,
     directoryAuthoritative, directoryBudgetObservedExpired, screenFocused]);
 

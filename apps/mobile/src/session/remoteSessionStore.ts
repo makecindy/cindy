@@ -2084,6 +2084,40 @@ let conversationSearchDeviceModels: readonly {
   state: string;
 }[] = [];
 
+const HOME_LIST_BACKGROUND_WINDOW_MS = 200;
+const homeListSubs = new Set<() => void>();
+let homeListUpdates: (() => void)[] = [];
+let homeListPublishTimer: ReturnType<typeof setTimeout> | null = null;
+let publishedHomeSessions = homeSessions;
+let publishedHomeStatusVersion = homeStatusVersion;
+let backgroundUpdateDepth = 0;
+
+function publishHomeList(): void {
+  if (homeListPublishTimer !== null) {
+    clearTimeout(homeListPublishTimer);
+    homeListPublishTimer = null;
+  }
+  publishedHomeSessions = homeSessions;
+  publishedHomeStatusVersion = homeStatusVersion;
+  const updates = homeListUpdates;
+  homeListUpdates = [];
+  for (const update of updates) update();
+  for (const sub of homeListSubs) sub();
+}
+
+function publishHomeListSoon(): void {
+  homeListPublishTimer ??= setTimeout(publishHomeList, HOME_LIST_BACKGROUND_WINDOW_MS);
+}
+
+function updateInBackground<T>(work: () => T): T {
+  backgroundUpdateDepth += 1;
+  try {
+    return work();
+  } finally {
+    backgroundUpdateDepth -= 1;
+  }
+}
+
 function emitNow(): void {
   if (runningActivityEmitTimer !== null) {
     clearTimeout(runningActivityEmitTimer);
@@ -2117,6 +2151,8 @@ function emitNow(): void {
   for (const sub of subs) sub();
   if (notifyHomeStatus) {
     for (const sub of homeStatusSubs) sub();
+    if (backgroundUpdateDepth > 0) publishHomeListSoon();
+    else publishHomeList();
   }
   if (notifySessionCatalog) {
     for (const sub of sessionCatalogSubs) sub();
@@ -4077,6 +4113,19 @@ export const remoteSessionStore = {
     return batch(work);
   },
 
+  updateInBackground<T>(work: () => T): T {
+    return updateInBackground(work);
+  },
+
+  updateWithHomeList(update: () => void): void {
+    homeListUpdates.push(update);
+    publishHomeListSoon();
+  },
+
+  flushHomeList(): void {
+    if (homeListPublishTimer !== null) publishHomeList();
+  },
+
   setPendingTitlePreview(sessionId: string, title: string): void {
     const next = title.trim();
     if (!sessionId || !next) return;
@@ -6002,9 +6051,13 @@ export const remoteSessionStore = {
   },
 
   applyRemotePush(deviceId: string, channel: string, payload: unknown, connectionEpoch?: number): void {
+    updateInBackground(() => this.applyRemotePushPayload(deviceId, channel, payload, connectionEpoch));
+  },
+
+  applyRemotePushPayload(deviceId: string, channel: string, payload: unknown, connectionEpoch?: number): void {
     if (channel === SESSION_SYNC_CHANNEL) {
       consumeRemoteSessionSync(payload, {
-        applyEvent: (event) => this.applyRemotePush(deviceId, 'maker:event', {
+        applyEvent: (event) => this.applyRemotePushPayload(deviceId, 'maker:event', {
           ...event, ...(isRecord(payload) && payload.listMessage === true ? { listMessage: true } : {}),
         }),
         invalidateHistory: (sessionId) => {
@@ -6848,6 +6901,7 @@ export const remoteSessionStore = {
     }
     terminalActivityBurstCount = 0;
     lastTerminalActivityEmitAt = Number.NEGATIVE_INFINITY;
+    homeListUpdates = [];
     clearAllInteractionDrafts();
     clearRemoteHistoryViews();
     deviceSessionListMutationEpochFloor = ++nextDeviceSessionListMutationEpoch;
@@ -7278,6 +7332,11 @@ export const remoteSessionStore = {
   subscribe(cb: () => void): () => void {
     subs.add(cb);
     return () => subs.delete(cb);
+  },
+
+  subscribeHomeList(cb: () => void): () => void {
+    homeListSubs.add(cb);
+    return () => homeListSubs.delete(cb);
   },
 
   subscribeHomeStatus(cb: () => void): () => void {
@@ -7886,9 +7945,12 @@ export function useLinkedSession(sessionId: string | undefined, deviceId: string
   return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
+const readPublishedHomeSessions = () => publishedHomeSessions;
+const readPublishedHomeStatusVersion = () => publishedHomeStatusVersion;
+
 export function useRemoteHomeSessions(): RemoteSession[] {
   return usePausableRemoteSessionStoreSnapshot(
-    'home-sessions', remoteSessionStore.getHomeSessions, remoteSessionStore.subscribeHomeStatus,
+    'home-sessions', readPublishedHomeSessions, remoteSessionStore.subscribeHomeList,
   );
 }
 
@@ -8159,8 +8221,8 @@ export function useRemoteMessageVersion(enabled = true): number {
 export function useRemoteHomeStatusVersion(): number {
   return usePausableRemoteSessionStoreSnapshot(
     'home-status-version',
-    remoteSessionStore.getHomeStatusVersion,
-    remoteSessionStore.subscribeHomeStatus,
+    readPublishedHomeStatusVersion,
+    remoteSessionStore.subscribeHomeList,
   );
 }
 

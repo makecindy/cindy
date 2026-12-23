@@ -35,7 +35,7 @@ const source = ts.createSourceFile('HomeSurface.tsx', readFileSync('src/session/
 const callbacks = new Map<string, string>();
 function collect(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
-    && ['refreshDeviceScheduleIndex', 'hydrateDeviceSessionsOnce', 'hydrateDeviceSessions', 'loadHome', 'startSilentHomeSync', 'commitDisplayOrder'].includes(node.name.getText(source))) {
+    && ['setScheduleIndexInBackground', 'refreshDeviceScheduleIndex', 'hydrateDeviceSessionsOnce', 'hydrateDeviceSessions', 'loadHome', 'startSilentHomeSync', 'commitDisplayOrder'].includes(node.name.getText(source))) {
     callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
@@ -154,7 +154,7 @@ async function boot(preferencesReady = true, savedList?: string) {
       followed.set(device, sessionIds);
       scheduleIndexes.invalidateScheduleIndexForDevice(device);
       refreshDeviceScheduleIndex(device, scheduleIndexes.scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), device));
-      await advance();
+      await advance(200);
     },
     inbox: () => Object.fromEntries(buildInboxHomeSections(
       buildMobileHomePresentation({ sessions: remoteSessionStore.getHomeSessions(), scheduleIndex }),
