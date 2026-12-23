@@ -326,7 +326,6 @@ export class WindowsDisplayModesManager {
           if (encodeWindowsModeId(saved.width, saved.height) === modeId) {
             beforeChange();
             await this.execChange(binary, restoreArgs(saved));
-            this.savedRestore.delete(displayId);
             return;
           }
           this.savedRestore.delete(displayId);

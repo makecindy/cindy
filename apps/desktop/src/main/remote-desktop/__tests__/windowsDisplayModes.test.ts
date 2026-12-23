@@ -380,6 +380,7 @@ describe('windowsDisplayModesCore', () => {
     allowTargetFailure = false;
     await manager.set('disp-1', currentRect, '192001080', vi.fn(), { temporary: true });
     await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
+    manager.clearSaved('disp-1');
     await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
     expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(1);
   });
@@ -418,6 +419,7 @@ describe('windowsDisplayModesCore', () => {
       '0',
       '0',
     ]);
+    manager.clearSaved('disp-1');
     await expect(
       manager.set('disp-1', null, '384002160', vi.fn(), { restoringOriginal: true }),
     ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
@@ -527,6 +529,122 @@ describe('windowsDisplayModesCore', () => {
     ).resolves.toMatchObject({ display: { width: 1920, height: 1080 } });
     expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
     expect(calls.filter((args) => args[0] === '--display-mode' && args[1] === currentDevice)).toHaveLength(0);
+  });
+
+  it('keeps the restore snapshot until post-validation and terminates a replacement device retry', async () => {
+    let rect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    let currentDevice = '\\\\.\\DISPLAY1';
+    const calls: string[][] = [];
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      calls.push(args);
+      if (args[0] === '--display-modes') {
+        const value = JSON.parse(modesJson(rect.width, rect.height)) as Record<string, unknown>;
+        value.device = currentDevice;
+        return { stdout: JSON.stringify(value) };
+      }
+      if (args[0] === '--display-mode' && args[2] === '192001080') {
+        rect = { x: 0, y: 0, width: 1920, height: 1080 };
+        return { stdout: 'ready\n' };
+      }
+      if (args[0] === '--display-mode-restore') {
+        currentDevice = '\\\\.\\DISPLAY2';
+        return { stdout: 'ready\n' };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+    const controller = new RemoteDesktopController({
+      authorized: () => true,
+      capabilities: async () => ({
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'win32',
+        displayModes: true,
+        displays: [{ id: '1', name: 'Display 2', width: rect.width, height: rect.height }],
+      }),
+      frame: async () => null,
+      startInput: async () => {},
+      input: async () => true,
+      stopInput: () => {},
+      stopVideo: () => {},
+      offer: async () => 'answer',
+      changed: () => {},
+      displayModes: (id) => manager.read(id, rect),
+      displayPresent: async () => true,
+      resolution: async (id, modeId, beforeChange, expected) => {
+        await manager.set(id, rect, modeId, beforeChange, { temporary: Boolean(expected) });
+        if (expected) await waitForWindowsDisplayRect(() => rect, expected, beforeChange);
+      },
+      restoreResolution: async (id, modeId, beforeChange, expected) => {
+        await manager.set(id, rect, modeId, beforeChange, { restoringOriginal: true });
+        await waitForWindowsDisplayRect(() => rect, expected, beforeChange, {
+          attempts: 1,
+          intervalMs: 0,
+        });
+        manager.clearSaved(id);
+      },
+    });
+
+    const started = (await controller.request('peer', {
+      op: 'start',
+      displayId: '1',
+      control: true,
+    })) as { lease: string };
+    await controller.request('peer', {
+      op: 'resolution',
+      lease: started.lease,
+      modeId: '192001080',
+      temporary: true,
+      control: true,
+    });
+
+    await expect(controller.stopAndRestore()).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
+    await expect(
+      controller.request('peer', { op: 'start', displayId: '1', control: true }),
+    ).resolves.toMatchObject({ display: { width: 1920, height: 1080 } });
+
+    expect(calls.filter((args) => args[1] === '\\\\.\\DISPLAY2')).toHaveLength(0);
+    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(1);
+  });
+
+  it('retains the snapshot for a same-device post-validation retry', async () => {
+    let rect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    let restoreCalls = 0;
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      if (args[0] === '--display-modes') return { stdout: modesJson(rect.width, rect.height) };
+      if (args[0] === '--display-mode' && args[2] === '192001080') {
+        rect = { x: 0, y: 0, width: 1920, height: 1080 };
+        return { stdout: 'ready\n' };
+      }
+      if (args[0] === '--display-mode-restore') {
+        restoreCalls += 1;
+        if (restoreCalls === 2) rect = { x: 0, y: 0, width: 3840, height: 2160 };
+        return { stdout: 'ready\n' };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+    const beforeChange = vi.fn();
+    await manager.set('disp-1', rect, '192001080', beforeChange, { temporary: true });
+
+    await expect(
+      (async () => {
+        await manager.set('disp-1', rect, '384002160', beforeChange, { restoringOriginal: true });
+        await waitForWindowsDisplayRect(() => rect, { width: 3840, height: 2160 }, beforeChange, {
+          attempts: 1,
+          intervalMs: 0,
+        });
+      })(),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
+
+    await manager.set('disp-1', rect, '384002160', beforeChange, { restoringOriginal: true });
+    await waitForWindowsDisplayRect(() => rect, { width: 3840, height: 2160 }, beforeChange, {
+      attempts: 1,
+      intervalMs: 0,
+    });
+    manager.clearSaved('disp-1');
+    expect(restoreCalls).toBe(2);
   });
 
   it('rejects a second temporary switch after a device change and preserves the replacement device', async () => {
