@@ -589,6 +589,23 @@ export function catalogReferenceModelKey(modelId: string, registry: ModelRegistr
   return findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
 }
 
+export function catalogModelReferencePriceQuote(
+  providerId: string,
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: { at?: string | Date } = {},
+): ModelPriceQuote | undefined {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  if (!normalized || normalized === 'unknown') return undefined;
+  const resolvedModelId = findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
+  const match =
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at: options.at, priceGroup: 'global' }) ??
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at: options.at, currency: 'USD' }) ??
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at: options.at });
+  if (!match) return undefined;
+  return quoteFromResolvedReferencePrice(providerId, normalized, match, options);
+}
+
 export function resolveCatalogModelReferencePrice(
   modelId: string,
   registry: ModelRegistry | null | undefined,

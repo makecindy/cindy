@@ -128,6 +128,7 @@ describe('Session assertUserInputSupported lifecycle hook', () => {
     const stub = createStubHandle('codex', 'deepseek-v4-pro');
     stub.setTurnRunning(true);
     const beforeProviderStart = vi.fn(async () => {});
+    const onProviderDispatch = vi.fn(() => { expect(stub.steered).toHaveLength(0); });
     const session = new Session({
       id: 'sess-steer-guard',
       agentKind: 'codex',
@@ -155,14 +156,16 @@ describe('Session assertUserInputSupported lifecycle hook', () => {
     };
 
     await expect(
-      session.steer(imageMessage, { beforeProviderStart }),
+      session.steer(imageMessage, { beforeProviderStart, onProviderDispatch }),
     ).rejects.toThrow('[MODEL_IMAGE_INPUT_UNSUPPORTED] disabled');
     expect(beforeProviderStart).not.toHaveBeenCalled();
+    expect(onProviderDispatch).not.toHaveBeenCalled();
     expect(stub.steered).toHaveLength(0);
     expect(session.isTurnRunning()).toBe(true);
 
-    await session.steer('plain text follow-up', { beforeProviderStart });
+    await session.steer('plain text follow-up', { beforeProviderStart, onProviderDispatch });
     expect(beforeProviderStart).toHaveBeenCalledTimes(1);
+    expect(onProviderDispatch).toHaveBeenCalledTimes(1);
     expect(stub.steered).toHaveLength(1);
   });
 });

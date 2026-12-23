@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "全部分享 / 儲存",
+    "showAll": "查看所有檔案",
     "titleFallback": "遠端檔案",
     "workdirSuffix": " · 工作目錄",
     "footerOnline": "已連線 · 即時同步",
@@ -101,6 +103,9 @@
     "downloadFailed": "下載失敗",
     "fetchingVideo": "正在從電腦取回影片…",
     "fetchingAudio": "正在從電腦取回音訊…",
+    "pauseVideo": "暫停影片",
+    "fullscreenVideo": "全螢幕播放",
+    "videoControls": "顯示或隱藏播放控制項",
     "videoBuffering": "正在緩衝…",
     "videoBufferingPercent": "正在緩衝 {{percent}}%",
     "fetchAvFailed": "取回失敗：{{detail}}",
@@ -116,6 +121,7 @@
     "readFailed": "讀取失敗",
     "truncated2mb": "檔案超過 2 MB，僅顯示前 2 MB 內容",
     "truncatedLines": "僅顯示前 {{lines}} 行",
+    "truncatedLongLines": "過長的行僅顯示前 {{limit}} 個字元",
     "htmlUpdateMobile": "請更新手機版 Cindy 後預覽網頁，仍可切換到原始碼查看。",
     "htmlUpdateDesktop": "請更新所連接電腦上的 Cindy 後預覽網頁。",
     "htmlSnapshotTooLarge": "資料夾過大，請將網頁及其資源放到較小的資料夾後重試。",

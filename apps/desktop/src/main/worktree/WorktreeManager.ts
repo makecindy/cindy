@@ -67,7 +67,8 @@ import {
 import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
-import { listRecycleRecords } from './recycleJournal';
+import { listRecycleRecords, readRecycleRecord, writeRecycleRecord } from './recycleJournal';
+import { isPendingReservationRecycle } from './recycleRecordCore';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
@@ -621,6 +622,40 @@ async function hasInheritedSparseCheckout(
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 const CHECKOUT_TIMEOUT_MS = 120_000;
 
+async function hasPromisorRemote(baseRepo: string, signal?: AbortSignal): Promise<boolean> {
+  const options = { signal, timeoutMs: CHECKOUT_TIMEOUT_MS, repairSafeDirectory: false };
+  try {
+    const { stdout } = await gitExec(
+      ['config', '--name-only', '--get-regexp', '^(extensions[.]partialclone|remote[.].*[.]promisor)$'],
+      baseRepo,
+      options,
+    );
+    return Boolean(stdout.trim());
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.aborted && !error.timedOut
+      && !error.cleanupUnconfirmed && !error.stderr.trim()) return false;
+    throw error;
+  }
+}
+
+async function needsBatchCheckout(worktreePath: string, deadlineAtMs: number, signal?: AbortSignal): Promise<boolean> {
+  const options = {
+    signal,
+    deadlineAtMs,
+    repairSafeDirectory: false,
+    extraEnv: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+  };
+  try {
+    const missing = await gitExec(['rev-list', '--objects', '--quiet', '--no-walk', '--missing=print', 'HEAD'], worktreePath, options);
+    if (!missing.stdout.trim()) return false;
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.cause?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      || error.cleanupUnconfirmed || error.aborted || error.timedOut) throw error;
+  }
+  const { stdout } = await gitExec(['--list-cmds=builtins'], worktreePath, options);
+  return stdout.split(/\r?\n/).includes('hook');
+}
+
 function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts, skipHook = false) {
   const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
   return gitExec(skipHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
@@ -936,6 +971,23 @@ async function readRecoverableCreatedBranchTip(
   return { safe: tip === origin.sourceCommit, tip };
 }
 
+async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
+  const ref = `refs/heads/${branch}`;
+  const { stdout } = await gitExec([
+    'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
+  ], baseRepo);
+  if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
+  await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
+  return true;
+}
+
+async function withdrawUnclaimedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
+  if (!tip || origin.preexisted) return true;
+  if (!safe || !(await deleteUnclaimedBranch(origin.baseRepo, origin.branch, tip))) return false;
+  return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
+}
+
 async function assertActivationBranchRecoverable(current: WorktreeMeta): Promise<void> {
   const { safe, tip } = await readRecoverableCreatedBranchTip(activationBranchOrigin(current));
   if (!tip) return;
@@ -977,6 +1029,7 @@ interface CreatedBranchOrigin {
 }
 
 async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  if (!origin.sourceRef) return withdrawUnclaimedBranch(origin);
   const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
   if (!safe) return false;
@@ -1642,7 +1695,12 @@ async function createWorktreeInner(
       await refreshSelectedDefaultSource(baseRepo, sourceBranch);
     }
 
-    const taken = await timed('collect taken names', () => getTakenNames(baseRepo));
+    const [taken, partialClone] = await Promise.all([
+      timed('collect taken names', () => getTakenNames(baseRepo)),
+      options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
+        ? hasPromisorRemote(baseRepo, signal)
+        : false,
+    ]);
     const requestedName = shouldGenerateName ? generateUniqueName(taken) : req.name;
     const nameError = validateWorktreeName(requestedName);
     if (nameError) {
@@ -1791,7 +1849,7 @@ async function createWorktreeInner(
           ? {
               baseRepo,
               branch,
-              preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
+              preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
               sourceCommit: await revParseCommit(baseRepo, checkoutSource),
             }
           : undefined);
@@ -1887,11 +1945,14 @@ async function createWorktreeInner(
         releaseRepoQueue();
         let requireCompleteCheckout = true;
         try {
-          const sparse = resolvedSparseProfile
-            ? true
-            : await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
+          const partialDeadline = performance.now() + CHECKOUT_TIMEOUT_MS;
+          const [sparse, batchPartialCheckout] = await Promise.all([
+            resolvedSparseProfile ? true : hasInheritedSparseCheckout(baseRepo, worktreePath, signal),
+            partialClone && needsBatchCheckout(worktreePath, partialDeadline, signal),
+          ]);
           requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
           if (requireCompleteCheckout) {
+            const remainingPartialMs = partialDeadline - performance.now();
             const gitOptions: GitExecOpts = {
               disableAutoMaintenance: true,
               timeoutMs: CHECKOUT_TIMEOUT_MS,
@@ -1907,7 +1968,8 @@ async function createWorktreeInner(
                   gitOptions,
                   () => { snap.checkoutIncomplete = false; },
                 );
-              } else if (sparse) {
+              } else if (sparse || batchPartialCheckout) {
+                if (!sparse) gitOptions.deadlineAtMs = performance.now() + remainingPartialMs;
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
                 await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {
@@ -2473,6 +2535,8 @@ async function removeWorktreeForSessionInner(
   }
   if (meta.pendingCommit) {
     if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
+    const record = options.preserveDirty ? null : await readRecycleRecord(meta.path);
+    const pending = isPendingReservationRecycle(record, meta) ? record : null;
     const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
     if (hasValidReservation) {
       await releaseCheckout(meta, () => assertWrite?.());
@@ -2493,7 +2557,15 @@ async function removeWorktreeForSessionInner(
     ) {
       await withdrawCreatedBranch(activationBranchOrigin(meta)).catch(() => undefined);
     }
-    await forgetReservationRef(meta, () => assertWrite?.()).catch(() => undefined);
+    if (pending && !(await isWorktreeDirectoryAbsentOnDisk(meta.path))) {
+      throw new Error('The reserved project directory changed');
+    }
+    await forgetReservationRef(meta, () => assertWrite?.()).catch(error => {
+      if (pending) throw error;
+    });
+    if (pending) {
+      await writeRecycleRecord({ ...pending, phase: 'removed', reason: undefined }, undefined, assertWrite);
+    }
     await store.del(sessionId, meta, undefined, assertWrite);
     return null;
   }
@@ -2917,11 +2989,7 @@ export async function discardPrecreatedWorktree(
   let branchDeleted = false;
   if (branchTipToDelete) {
     try {
-      await gitExec(
-        ['update-ref', '-d', `refs/heads/${meta.branch}`, branchTipToDelete],
-        meta.baseRepo,
-      );
-      branchDeleted = true;
+      branchDeleted = await deleteUnclaimedBranch(meta.baseRepo, meta.branch, branchTipToDelete);
     } catch (err) {
       log.warn(
         `[worktree] discarded pre-created directory but preserved branch ${meta.branch}:`,

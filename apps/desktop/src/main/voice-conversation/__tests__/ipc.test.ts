@@ -24,7 +24,10 @@ const h = vi.hoisted(() => ({
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
 }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ queryOne: h.queryOne }) }));
+vi.mock('../../localDb/client/current.js', () => {
+  const snapshot = { client: { queryOne: h.queryOne } };
+  return { getDbClient: () => snapshot.client, getCurrentDbClientSnapshot: () => snapshot };
+});
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (name: string, fn: Handler) => h.handlers.set(name, fn),
@@ -99,22 +102,27 @@ vi.mock('../semanticExit.js', async (importOriginal) => ({
   classifyVoiceExit: vi.fn(async () => false),
 }));
 
-vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
-  async start() {}
-  async end() {}
-  async submit() { return true; }
-  async promote() { return true; }
-  nativeContext() { return 'Cindy'; }
-  beginNativeTurn() {}
-  nativeTurn() { return true; }
-  async nativeHandoff() { return true; }
-  nativeInterrupt() {}
-} }));
+vi.mock('../dialogue.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../dialogue.js')>(),
+  CompanionCallDialogue: vi.fn().mockImplementation(() => ({
+    async start() {},
+    async end() {},
+    async submit() { return true; },
+    async promote() { return true; },
+    nativeContext() { return 'Cindy'; },
+    beginNativeTurn() {},
+    nativeTurn() { return true; },
+    async nativeHandoff() { return true; },
+    nativeInterrupt() {},
+  })),
+}));
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import { runAssistantReplyHook, type AssistantReplyHookDeps } from '../../cindy-brain/assistantReplyHook.js';
 import { VoiceConversationService } from '../service.js';
+import { CompanionCallDialogue } from '../dialogue.js';
+import { hasVoiceConversationLease } from '../lease.js';
 import {
   configureDesktopRemoteVoiceTransport,
   getRemoteVoiceCallBridge,
@@ -182,6 +190,48 @@ const startInput = () => ({
   voice: 'alloy',
 });
 const start = () => call('start', startInput());
+
+it('only reports a valid local realtime-only binding as incompatible with speech at startup', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const binding = {
+    role: 'canonical', source: 'bot', hiddenAt: null, archivedAt: null, botStatus: 'active',
+    agentKind: 'acp', providerId: 'plugin-engine:test', model: 'chosen',
+  };
+  for (const [row, code] of [
+    [binding, 'VOICE_MODEL_UNAVAILABLE'],
+    [{ ...binding, remoteHostId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, providerId: ' ' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, role: 'task' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentDeviceId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentKind: 'codex', model: '' }, 'PRECONDITION_FAILED'],
+    [null, 'PRECONDITION_FAILED'],
+  ] as const) {
+    vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
+    h.queryOne.mockResolvedValueOnce(row);
+    await expect(start()).rejects.toThrow(`[${code}]`);
+    expect(hasVoiceConversationLease()).toBe(false);
+  }
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
+  h.queryOne.mockRejectedValueOnce(new Error('call_model_unavailable'));
+  await expect(start()).rejects.toThrow('[PRECONDITION_FAILED]');
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+});
+
+it('reports a speech turn refused by a realtime-only companion with the model-unavailable code', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const submit = vi.fn(async () => {
+    throw new actual.CompanionSpeechUnsupportedError();
+  });
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(() => ({
+    async start() {},
+    async end() {},
+    submit,
+  }) as never);
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+  await expect(call('submit-turn', 'call', 'u1', '你好', false)).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+  expect(submit).toHaveBeenCalledWith('u1', '你好', false, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+});
 
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });

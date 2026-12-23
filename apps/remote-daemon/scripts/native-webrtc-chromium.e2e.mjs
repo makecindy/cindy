@@ -299,6 +299,7 @@ try {
       createDataChannel(...args) {
         const dc = super.createDataChannel(...args);
         if (args[0] === 'input-v1') window.__cindyDc = dc;
+        if (args[0] === 'input-move-v1') window.__cindyMove = dc;
         return dc;
       }
     };
@@ -412,6 +413,13 @@ try {
   assert.equal(mediaHbReply.ok, true);
   assert.equal(mediaHbReply.result.controlling, true);
 
+  await page.evaluate(() => {
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 700, after: 10, events: [{ kind: 'move', x: 0.35, y: 0.65 }],
+    }));
+  });
+  await waitUntil(() => receivedInputs.some(e => e.kind === 'move' && e.x === 0.35), 'fast pointer movement');
+
   desktopV1.prepareForAppUpgrade('1.1.0');
   await new Promise((r) => setTimeout(r, 30));
   desktopV1.disconnect();
@@ -449,6 +457,17 @@ try {
     receivedInputs.some((ev) => ev.kind === 'key' && ev.code === 'KeyA'),
     'input sent during Cindy upgrade must arrive at daemon',
   );
+
+  await page.evaluate(() => {
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 701, after: 10, events: [{ kind: 'move', x: 0.45, y: 0.55 }],
+    }));
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 702, after: 11, events: [{ kind: 'move', x: 0.55, y: 0.45 }],
+    }));
+  });
+  await waitUntil(() => receivedInputs.some(e => e.x === 0.55), 'movement after reliable input');
+  assert.ok(!receivedInputs.some(e => e.x === 0.45), 'stale pointer movement must be ignored');
 
   await request([{ op: 'stop', lease }]);
   await page.goto('about:blank');

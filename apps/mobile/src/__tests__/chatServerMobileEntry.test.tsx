@@ -15,8 +15,8 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   foreground: new Set<(state: string) => void>(),
   put: vi.fn(async (..._args: unknown[]) => {}),
-  bgWorkBudgetMs: 25_000,
-  bgWorkBegin: vi.fn(async (maxMs: number) => ({ budgetMs: Math.min(maxMs, h.bgWorkBudgetMs), end: h.bgWorkEnd })),
+  backgroundBudgetMs: 25_000,
+  bgWorkBegin: vi.fn(async (maxMs: number) => ({ budgetMs: Math.min(maxMs, h.backgroundBudgetMs), end: h.bgWorkEnd })),
   bgWorkEnd: vi.fn(),
 }));
 vi.mock('@/notifications/backgroundWork', () => ({
@@ -67,11 +67,13 @@ import { createDurableOutbox } from '@/session/durableOutbox';
 import { enqueueChatMessage } from '@/chat/chatOutbox';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
+import { useChatClient } from '@/chat/useChatServer';
 import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
@@ -106,7 +108,7 @@ beforeEach(async () => {
   await clearRemoteResourceCache(); h.auth.user.id = 'owner';
   await mobileDurableOutbox.activate(''); h.disk.clear(); h.history.clear(); setMobileAuthOwner('owner');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
-  vi.clearAllMocks(); h.foreground.clear(); showChat = false; threadRootId = undefined; h.auth.accountGeneration = 1; h.legacy.items = []; h.targets = []; h.legacy.isOnline.mockReturnValue(false);
+  vi.clearAllMocks(); h.foreground.clear(); h.backgroundBudgetMs = 25_000; showChat = false; threadRootId = undefined; h.auth.accountGeneration = 1; h.legacy.items = []; h.targets = []; h.legacy.isOnline.mockReturnValue(false);
   h.put.mockImplementation(async () => {});
   vi.stubGlobal('WebSocket', class { close() {} });
   h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
@@ -922,6 +924,118 @@ it('lists and opens an existing joined server group with all computers and the r
   await act(async () => { await send({ text: 'hello', clientId: 'fixture-operation', mentions: { all: false, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'fixture-operation', content: [{ type: 'text', text: 'hello' }], mentions: [] } }));
 });
+it('skips chat re-renders when outbox rows change for other rooms or accounts', async () => {
+  showChat = true;
+  let renders = 0;
+  function OutboxProbe() { renders += 1; chat = useBotGroupChat(host, id, threadRootId); return null; }
+  await render(OutboxProbe);
+  expect(chat.state).toMatchObject({ kind: 'ready', group: { id } });
+  const account = getMobileAuthOwner().accountKey;
+  const rendersBefore = renders;
+  const pendingBefore = chat.pending;
+  await act(async () => {
+    await mobileDurableOutbox.activate('stranger-account');
+    await enqueueChatMessage(mobileDurableOutbox, 'stranger-account', 'unrelated-room',
+      { clientId: 'stranger-send', text: 'queued elsewhere', mentions: { all: false, botIds: [] } }, 0);
+    await mobileDurableOutbox.activate(account);
+    await enqueueChatMessage(mobileDurableOutbox, account, 'unrelated-room',
+      { clientId: 'other-room-send', text: 'queued in another room', mentions: { all: false, botIds: [] } }, 0);
+  });
+  expect(renders).toBe(rendersBefore);
+  expect(chat.pending).toBe(pendingBefore);
+  expect(chat.pending).toHaveLength(0);
+});
+it('delivers a group message whose saved row lands after the app already left', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  try {
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id,
+        { clientId: 'left-with-the-user', text: 'sent while leaving', mentions: { all: false, botIds: [] } }, 0);
+    });
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(h.appState).toBe('background');
+    expect(posts()).toHaveLength(1);
+  } finally {
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('keeps a queued group message unsent in the background when its window never opened', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await enqueueChatMessage(mobileDurableOutbox, account, id,
+      { clientId: 'no-window', text: 'waits for the foreground', mentions: { all: false, botIds: [] } }, 0);
+    h.appState = 'background';
+    await render(Bridge);
+    for (let tick = 0; tick < 10; tick++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(posts()).toHaveLength(0);
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts()).toHaveLength(1);
+  } finally {
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('does not retry a background chat send after its window closes', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  h.backgroundBudgetMs = 60;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  let rejectPosts = true;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST' && rejectPosts) {
+      throw Object.assign(new Error('TRY_LATER'), { status: 503 });
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id,
+        { clientId: 'background-failure', text: 'fails once', mentions: { all: false, botIds: [] } }, 0);
+    });
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts()).toHaveLength(1);
+    // real-wait: 窗口到期是投递路径里的真实定时器；只能真的等过 60ms 预算才能观察到「没有下一次」。
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
+    expect(posts()).toHaveLength(1);
+    rejectPosts = false;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    for (let tick = 0; tick < 20 && posts().length === 1; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts().length).toBeGreaterThan(1);
+  } finally {
+    h.backgroundBudgetMs = 25_000;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
 it('keeps the account owner label when quoting from a direct phone entry', async () => {
   const botId = '00000000-0000-4000-8000-000000000003';
   const owner = { id: self, kind: 'human', state: 'joined', name: 'Nickname A', ownerActorId: self, ownerName: '', role: 'member', avatar: null };
@@ -3086,6 +3200,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       expect(memberReads).toBe(1);
       expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
 
+      h.backgroundBudgetMs = 0;
       holdNextMembers = true;
       await act(async () => {
         await enqueueChatMessage(mobileDurableOutbox, account, id, {
@@ -3117,6 +3232,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       });
       expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
     } finally {
+      h.backgroundBudgetMs = 25_000;
       h.appState = 'active';
       releaseMembers?.();
     }
@@ -3394,5 +3510,49 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     h.focused = false;
     await render();
     await expect(chat.act('stop')).rejects.toThrow('OWNER_CHANGED');
+  });
+
+  it('evicts idle group history caches under memory pressure while keeping the mounted group room intact', async () => {
+    const idleRoomId = '00000000-0000-4000-8000-000000000799';
+    const idleRoom = { ...room, id: idleRoomId, name: 'Idle Group' };
+    const members = [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }];
+    const activeMsg = { id: '00000000-0000-4000-8000-000000000791', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Active msg' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    const idleMsg = { id: '00000000-0000-4000-8000-000000000792', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Idle msg' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path === `/v1/conversations/${id}/snapshot`) return { room, members, messages: [activeMsg], cursor: '1' };
+      if (path === `/v1/conversations/${idleRoomId}/snapshot`) return { room: idleRoom, members, messages: [idleMsg], cursor: '1' };
+      if (path.includes('/messages?')) return path.includes(id) ? [activeMsg] : [idleMsg];
+      if (path.endsWith('/plans') || path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+      return [];
+    });
+
+    let activeRoomId = idleRoomId;
+    let clientApi!: ReturnType<typeof useChatClient>;
+    function SwitchingProbe() {
+      clientApi = useChatClient();
+      chat = useBotGroupChat(host, activeRoomId);
+      return null;
+    }
+
+    await render(SwitchingProbe);
+    await flushChatMessageCache();
+    expect(peekChatMessages(idleRoomId)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(idleRoomId)).toBeDefined();
+
+    activeRoomId = id;
+    await render(SwitchingProbe);
+    await flushChatMessageCache();
+    expect(peekChatMessages(id)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(id)).toBeDefined();
+
+    runMemoryPressureReleasers();
+
+    expect(peekChatMessages(id)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(id)).toBeDefined();
+    expect(peekChatMessages(idleRoomId)).toBeNull();
+    expect(clientApi.client.peekSnapshot(idleRoomId)).toBeUndefined();
+    expect(chat.state.kind).toBe('ready');
   });
 });

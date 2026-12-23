@@ -4,9 +4,13 @@ import {
   applyMacWindowBackdrop,
   configureMacPrivacyMask,
   inspectMacWindowFullscreen,
+  openMacAwaySignal,
   refreshMacSidebarGeometry,
   setMacSidebarWidth,
 } from '../macosDesktopBlur';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../logger', () => ({ createLogger: () => ({ warn }) }));
 
 const windowFixture = () => {
   const handle = Buffer.alloc(8);
@@ -187,6 +191,44 @@ describe('Mac desktop blur application', () => {
 
     first.isDestroyed.mockReturnValue(true);
     expect(inspectMacWindowFullscreen(win, () => native, 'darwin')).toBeNull();
+  });
+
+  it.each([
+    ['EMFILE', 'EMFILE'],
+    ['private-diagnostic', 'NATIVE_CALL_FAILED'],
+  ])('retains only a safe diagnostic when the native away signal throws %s', (code, expectedCode) => {
+    warn.mockClear();
+    const native = {
+      apply: vi.fn(),
+      setSidebar: vi.fn(),
+      openAwaySignal: vi.fn(() => {
+        throw Object.assign(new Error('cannot open /Users/private-name/fixture'), { code });
+      }),
+    };
+
+    expect(openMacAwaySignal(() => native, 'darwin')).toBeNull();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Native away lock signal unavailable', {
+      stage: 'openAwaySignal',
+      code: expectedCode,
+    });
+  });
+
+  it('distinguishes an unavailable native away signal method from an empty result', () => {
+    warn.mockClear();
+    const native = { apply: vi.fn(), setSidebar: vi.fn() };
+
+    expect(openMacAwaySignal(() => native, 'darwin')).toBeNull();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Native away lock signal unavailable', {
+      stage: 'openAwaySignal',
+      code: 'API_UNAVAILABLE',
+    });
+
+    warn.mockClear();
+    expect(openMacAwaySignal(() => ({ ...native, openAwaySignal: () => null }), 'darwin')).toBeNull();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Native away lock signal unavailable', {
+      stage: 'openAwaySignal',
+      code: 'NO_SIGNAL',
+    });
   });
 
   it('forwards native handle for privacy mask configuration and fails closed when unavailable', () => {

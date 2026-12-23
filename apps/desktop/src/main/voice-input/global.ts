@@ -36,7 +36,7 @@ import {
 } from '../security/trustedAppRenderer.js';
 import {
   canGlobalVoiceInputOverlayStartDictation,
-  onVoiceInputReady,
+  onVoiceInputReadinessChanged,
   prewarmVoiceInputProvider,
 } from './index.js';
 import {
@@ -499,7 +499,17 @@ export function prewarmGlobalVoiceInputOverlay(): void {
   });
 }
 
-function prewarmGlobalVoiceInputOverlayAfterReady(): void {
+function handleOverlayReadinessChange(ready: boolean): void {
+  if (!ready) {
+    if (process.platform !== 'darwin' || !(registeredAccelerator ?? registeredNativeShortcutLabel)) return;
+    overlayPrewarmAttempt += 1;
+    overlayPrewarmSkippedUntilReady = true;
+    const window = getOverlayWindow();
+    if (window && !pendingOverlayStart && !overlayPresentationActive && !overlayPasteTargetPromise && !window.isVisible()) {
+      destroyOverlayWindow();
+    }
+    return;
+  }
   if (!overlayPrewarmSkippedUntilReady) return;
   overlayPrewarmSkippedUntilReady = false;
   setImmediate(() => prewarmGlobalVoiceInputOverlay());
@@ -911,7 +921,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     });
   }
 
-  onVoiceInputReady(prewarmGlobalVoiceInputOverlayAfterReady);
+  onVoiceInputReadinessChanged(handleOverlayReadinessChange);
 
   app.on('browser-window-focus', () => {
     void recoverPendingNativeShortcutRegistration();
@@ -2026,7 +2036,11 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
   if (window.isVisible()) {
     window.hide();
   }
-  setOverlayIdlePresentationState(window);
+  if (process.platform === 'darwin' && overlayPrewarmSkippedUntilReady && !preservePasteTarget) {
+    destroyOverlayWindow();
+  } else {
+    setOverlayIdlePresentationState(window);
+  }
   if (shouldRestorePasteTarget && targetForFocusRestore?.processName) {
     void focusMacPasteTarget(targetForFocusRestore).catch((error) => {
       log.debug('focus restore after overlay close failed (ignored)', {
@@ -2039,6 +2053,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
 }
 
 function destroyOverlayWindow(): void {
+  overlayPrewarmAttempt += 1;
   const window = getOverlayWindow();
   waylandPortalHoldController.reset();
   overlayWindow = null;

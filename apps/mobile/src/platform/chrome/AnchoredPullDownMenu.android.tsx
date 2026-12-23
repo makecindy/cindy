@@ -14,7 +14,7 @@ import {
   width,
   testID as nativeTestID,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { Fragment, isValidElement, useEffect, useState, type ComponentProps } from "react";
+import { Fragment, isValidElement, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import {
   Pressable,
   StyleSheet,
@@ -154,8 +154,11 @@ export function AnchoredPullDownMenu({
   const controlled = controlledOpen !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlled ? controlledOpen : uncontrolledOpen;
+  const acceptsActions = useRef(open);
+  useLayoutEffect(() => { acceptsActions.current = open; }, [open]);
   useNativeSheetPresentation({ kind: "action-menu", name: "anchored-pull-down", visible: trackPresentation && open });
   const setOpen = (next: boolean) => {
+    acceptsActions.current = next;
     if (controlled) onOpenChange?.(next);
     else setUncontrolledOpen(next);
   };
@@ -179,7 +182,7 @@ export function AnchoredPullDownMenu({
   };
   const back = () => setPath((current) => current.slice(0, -1));
   const choose = (action: NativePullDownAction) => {
-    if (disabled || action.disabled) return;
+    if (!open || !acceptsActions.current || disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       setPath((current) => [...current, action.id]);
       return;

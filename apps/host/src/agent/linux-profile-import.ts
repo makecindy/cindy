@@ -243,6 +243,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
   };
   await assertRoots();
   const recordIdentity = await maybeIdentity(recordPath);
+  let manifestKey = recordIdentity?.key;
   let record: Publication;
   if (recordIdentity) {
     if (!recordIdentity.stat.isFile() || recordIdentity.stat.nlink !== 1n || recordIdentity.stat.size > 1024n * 1024n) return refuse();
@@ -286,7 +287,11 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
       if (Buffer.byteLength(text) > 1024 * 1024) return refuse();
       const temporary = join(stage, '.publication');
       const file = await open(temporary, 'wx', 0o600);
-      try { await file.writeFile(text); await file.sync(); } finally { await file.close(); }
+      try {
+        await file.writeFile(text);
+        await file.sync();
+        manifestKey = physicalKey(await file.stat({ bigint: true }));
+      } finally { await file.close(); }
       await syncDirectory(stage);
       await syncDirectory(dirname(stage));
       await assertRoots();
@@ -322,6 +327,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     if (Buffer.byteLength(text) > 1024 * 1024) return refuse();
     const temp = join(stage, fenceRecord);
     writeFileSync(temp, text, { flag: 'wx', mode: 0o600, flush: true });
+    manifestKey = physicalKey(lstatSync(temp, { bigint: true }));
     renameSync(temp, recordPath);
     syncDir(target);
     syncDir(stage);
@@ -429,13 +435,14 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     syncDir(stage);
     persist({ ...record, entries: replaceEntry(record.entries, next), pendingFence: undefined });
   }
-  function finish() {
+  function finish(published?: (manifest: { key: string; text: string }) => void) {
     check();
     assertSourceUnadopted();
     for (const entry of record.entries) {
       if (/^cindy-.+\.db\.migration-runtime\.json$/.test(entry.name)) assertSidecar(join(target, entry.name), entry);
     }
     if (checkedStage()) rmdirSync(stage);
+    if (manifestKey) published?.({ key: manifestKey, text: JSON.stringify(record) });
   }
   return { files: expected, publishManifest, finish };
 }

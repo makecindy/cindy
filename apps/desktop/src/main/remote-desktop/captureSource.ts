@@ -1,3 +1,18 @@
+export function desktopDisplayList(
+  displays: readonly { id: number; label?: string; size: { width: number; height: number } }[],
+  primaryId: number | undefined,
+) {
+  const ordered = [...displays];
+  const index = ordered.findIndex(display => display.id === primaryId);
+  if (index > 0) ordered.unshift(...ordered.splice(index, 1));
+  return ordered.map((display, i) => ({
+    id: String(display.id),
+    name: display.label?.trim() || `Display ${i + 1}`,
+    width: display.size.width,
+    height: display.size.height,
+  }));
+}
+
 export async function enumerateDesktopSources<T>(
   enumerate: () => Promise<T>,
   timeoutMs: number,

@@ -233,6 +233,11 @@ describe('ErrorMessageCard', () => {
       'acp-auth-required',
       'chat.subscriptionAccountError.licenseRequired',
     ],
+    [
+      'The current model source is unavailable.',
+      'provider_auth_or_access',
+      'chat.subscriptionAccountError.sourceUnavailable',
+    ],
   ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {
     render(createElement(ErrorMessageCard, { message: raw, reason }));
     expect(screen.getByText(expectedKey)).toBeTruthy();

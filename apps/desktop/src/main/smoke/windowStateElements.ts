@@ -4,7 +4,8 @@ export interface SmokeElement {
   label?: string;
 }
 
-const MARKDOWN_ROW = /^\s*- \[(\d+)\] (AX\w+)(?:\s+(?:\(([^)]*)\)|"([^"]*)"|= "([^"]*)"))?/;
+const WINDOWS_ROLES: Record<string, string> = { Edit: 'AXTextArea', Button: 'AXButton' };
+const MARKDOWN_ROW = /^\s*- \[(\d+)\] (\w+)(?:\s+(?:\(([^)]*)\)|"([^"]*)"|= "([^"]*)"))?/;
 
 export function windowStateElements(data: unknown): SmokeElement[] {
   const state = data as { elements?: unknown; tree_markdown?: unknown; snapshot_id?: unknown } | null | undefined;
@@ -15,7 +16,7 @@ export function windowStateElements(data: unknown): SmokeElement[] {
       if (!match) continue;
       rows.push({
         element_token: `${state.snapshot_id}:${match[1]}`,
-        role: match[2],
+        role: WINDOWS_ROLES[match[2]] ?? match[2],
         label: match[3] ?? match[4] ?? match[5],
       });
     }

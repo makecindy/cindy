@@ -244,6 +244,35 @@ describe('SshAccessSetting (this computer)', () => {
     expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.sshAccess.sessionsEnded {"count":3}');
   });
 
+  it.each([true, false])('reads the attached setting after a mutation without replaying it (lost=%s)', async lost => {
+    const { api } = stubApi(base);
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    await renderSetting();
+    const committed = { ...base, setting: false, enabled: false, customized: true };
+    api.read.mockResolvedValueOnce(committed);
+    if (lost) api.setEnabled.mockRejectedValueOnce(new Error('reply lost'));
+    const toggle = screen.getByRole('switch', { name: 'settings.remoteControl.sshAccess.title' });
+    fireEvent.click(toggle);
+    await act(async () => {});
+    expect(api.setEnabled).toHaveBeenCalledExactlyOnceWith(false);
+    expect(api.read).toHaveBeenCalledTimes(2);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText('settings.defaults.customizedBadge')).toBeTruthy();
+  });
+
+  it('does not dispatch a readback after the settings document unmounts', async () => {
+    const { api } = stubApi(base);
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const view = await renderSetting();
+    const result = Promise.withResolvers<typeof base>();
+    api.setEnabled.mockImplementationOnce(() => result.promise);
+    fireEvent.click(screen.getByRole('switch', { name: 'settings.remoteControl.sshAccess.title' }));
+    view.unmount();
+    await act(async () => { result.resolve(base); });
+    expect(api.setEnabled).toHaveBeenCalledOnce();
+    expect(api.read).toHaveBeenCalledOnce();
+  });
+
   it('reads once per burst of change notices while a read is in flight', async () => {
     let finish!: () => void;
     const { api, notify } = stubApi(base);

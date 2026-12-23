@@ -119,6 +119,7 @@ type MobileVoiceControllerOptions = {
   onStateChanged?: (state: VoiceInputState) => void;
   onError?: (message: string) => void;
   onRetainedFailedAudio?: (audio: RetainedFailedVoiceAudio) => void;
+  onRefinementOverdue?: (refinedText: Promise<string | undefined>) => void;
   onReadyForStartCue?: () => void;
   onReadyForEndCue?: () => void;
   recordHistory?: (text: string) => string | null | void | Promise<string | null | void>;
@@ -186,7 +187,7 @@ export function createMobileVoiceControllerSession(
     })
     : options.refiner ?? undefined;
   const maybeWarmManagedRefinerPromptCache = (): void => {
-    if (managedRefinerWarmed || !startedSuccessfully) return;
+    if (managedRefinerWarmed || !startedSuccessfully || !voiceInsertion) return;
     if (currentRunPhase() !== 'running') return;
     if (hybridAsr) {
       const status = hybridAsr.getStatus();
@@ -517,6 +518,7 @@ export function createMobileVoiceControllerSession(
       },
       onDraftChanged(text, segment, source: VoiceInputDraftSource) {
         publishText(text, [segment.id], source === 'partial' ? 'deferred' : 'immediate');
+        maybeWarmManagedRefinerPromptCache();
         const trimmed = text.trim();
         const status = hybridAsr?.getStatus();
         const activeSource = status ? status.activeSource : 'cloud';
@@ -584,6 +586,7 @@ export function createMobileVoiceControllerSession(
         }
         return applied;
       },
+      onRefinementOverdue: options.onRefinementOverdue,
       isRangeUserTouched(range) {
         if (range.userTouched || voiceInsertionTouched) return true;
         if (!voiceInsertion) return false;
@@ -759,6 +762,9 @@ export function createMobileVoiceControllerSession(
         ...audioLevels.summary(),
         hasTranscript: Boolean(voiceInsertion),
       });
+      if (runPhase === 'stopping' && voiceInsertion && stopOptions?.refinementDeadlineMs !== 0) {
+        controller.prepareStopRefinement();
+      }
       if (!stopAudio && !audioStopping) await audioOpening?.catch(() => undefined);
       await stopNativeCapture();
       if (leadingZeroPending && leadingZeroPcmMs > 0) finishLeadingZeroScan(false);

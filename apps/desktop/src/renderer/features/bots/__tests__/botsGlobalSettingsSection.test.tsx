@@ -49,14 +49,25 @@ vi.mock('../botStore', () => ({
 }));
 
 import { BotsGlobalSettingsSection } from '../BotsGlobalSettingsSection';
+import {
+  BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY,
+  _resetBotPendingTaskOpenTargetPreferenceForTests,
+  getBotPendingTaskOpenTarget,
+} from '../useBotPendingTaskOpenTargetPreference';
 
 beforeEach(() => {
   mocks.setBotGlobalModelChain.mockClear();
   mocks.resetBotGlobalModelChain.mockReset();
   mocks.customized = true;
+  _resetBotPendingTaskOpenTargetPreferenceForTests();
+  localStorage.removeItem(BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY);
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  _resetBotPendingTaskOpenTargetPreferenceForTests();
+  localStorage.removeItem(BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY);
+});
 
 describe('设置 › 伙伴', () => {
   it('不再摆没人消费的通知开关', () => {
@@ -94,5 +105,76 @@ describe('设置 › 伙伴', () => {
     expect(screen.queryByText('model-chain-editor')).toBeNull();
     expect(screen.queryByText('restore-default')).toBeNull();
     expect(mocks.setBotGlobalModelChain).not.toHaveBeenCalled();
+  });
+
+  it('persists and syncs the default left-click open target for buddy pending tasks', () => {
+    localStorage.removeItem('bots.sidebar.pendingTaskOpenTarget');
+    render(<BotsGlobalSettingsSection />);
+
+    const splitOption = screen.getByRole('radio', { name: 'bots.globalSettings.pendingTaskOpenTarget.options.split' });
+    const mainOption = screen.getByRole('radio', { name: 'bots.globalSettings.pendingTaskOpenTarget.options.main' });
+    expect(splitOption.getAttribute('aria-checked')).toBe('true');
+    expect(mainOption.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(mainOption);
+    expect(localStorage.getItem('bots.sidebar.pendingTaskOpenTarget')).toBe('main');
+    expect(mainOption.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(splitOption);
+    expect(localStorage.getItem('bots.sidebar.pendingTaskOpenTarget')).toBeNull();
+    expect(splitOption.getAttribute('aria-checked')).toBe('true');
+
+    localStorage.setItem('bots.sidebar.pendingTaskOpenTarget', 'main');
+    fireEvent(window, new StorageEvent('storage', { key: 'bots.sidebar.pendingTaskOpenTarget', newValue: 'main' }));
+    expect(mainOption.getAttribute('aria-checked')).toBe('true');
+
+    localStorage.removeItem('bots.sidebar.pendingTaskOpenTarget');
+    fireEvent(window, new StorageEvent('storage', { key: 'bots.sidebar.pendingTaskOpenTarget', newValue: null }));
+    expect(splitOption.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('preserves the in-memory open target when localStorage writes throw while reads succeed', () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    try {
+      render(<BotsGlobalSettingsSection />);
+      const splitOption = screen.getByRole('radio', { name: 'bots.globalSettings.pendingTaskOpenTarget.options.split' });
+      const mainOption = screen.getByRole('radio', { name: 'bots.globalSettings.pendingTaskOpenTarget.options.main' });
+      expect(splitOption.getAttribute('aria-checked')).toBe('true');
+
+      fireEvent.click(mainOption);
+      expect(localStorage.getItem(BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY)).toBeNull();
+      expect(getBotPendingTaskOpenTarget()).toBe('main');
+      expect(mainOption.getAttribute('aria-checked')).toBe('true');
+      expect(splitOption.getAttribute('aria-checked')).toBe('false');
+
+      fireEvent(window, new StorageEvent('storage', { key: 'unrelated.key', newValue: 'x' }));
+      expect(getBotPendingTaskOpenTarget()).toBe('main');
+      expect(mainOption.getAttribute('aria-checked')).toBe('true');
+
+      fireEvent(window, new StorageEvent('storage', { key: BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY, newValue: null }));
+      expect(getBotPendingTaskOpenTarget()).toBe('split');
+      expect(splitOption.getAttribute('aria-checked')).toBe('true');
+
+      setItemSpy.mockRestore();
+      fireEvent.click(mainOption);
+      expect(localStorage.getItem(BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY)).toBe('main');
+      expect(mainOption.getAttribute('aria-checked')).toBe('true');
+
+      const removeItemSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+        throw new DOMException('SecurityError', 'SecurityError');
+      });
+      try {
+        fireEvent.click(splitOption);
+        expect(localStorage.getItem(BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY)).toBe('main');
+        expect(getBotPendingTaskOpenTarget()).toBe('split');
+        expect(splitOption.getAttribute('aria-checked')).toBe('true');
+      } finally {
+        removeItemSpy.mockRestore();
+      }
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });

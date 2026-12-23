@@ -184,6 +184,7 @@ export function createHostPackageFilePeer(options: {
       uploads.delete(ref.ticket);
     },
     stop,
+    activeCount: () => active.size + pending.size,
     async drain() { await Promise.allSettled(pending); },
   };
 }

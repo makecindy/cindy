@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, DeviceLinkClient, DeviceLinkError, providerShareHostPeer } from '@cindy/device-link';
-import { DeviceLinkRevocationError } from '@cindy/maker-shared/device-link-revocation';
+import {
+  DEVICE_LINK_REVOCATION_COUNTS_V1, DeviceLinkRevocationError, deviceLinkRevocationKey, shareHostRevocationTarget, type DeviceLinkCloseEpochs,
+} from '@cindy/maker-shared/device-link-revocation';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.ts';
+import { createDesktopOwnedSettings } from '../device-link/desktop-owned-settings.ts';
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { publishProviderShareAuthorityObservation } from '../../../desktop/src/main/device-link/providerShareListContinuity.ts';
@@ -20,8 +24,9 @@ const CLOSES = {
   'share setting': ['share', 'a'],
 } as const;
 
-async function confirmed(t: TestContext, settingsAuthority: 'desktop' | 'host' = 'desktop') {
-  const f = await shareDirectoryFixture(t, settingsAuthority);
+async function confirmed(t: TestContext, settingsAuthority: 'desktop' | 'host' = 'desktop',
+  options?: Parameters<typeof shareDirectoryFixture>[3]) {
+  const f = await shareDirectoryFixture(t, settingsAuthority, undefined, options);
   f.list.reply({ rows: ROWS });
   f.received.guest.start();
   await until(() => f.received.guest.state() === 'confirmed');
@@ -206,7 +211,10 @@ test('a read in flight is not delivered after a newer refusal, a list change, a 
       assert.notEqual(f.received.guest.accessEpoch('a'), epoch);
     },
     async 'a setting close'(f) { await f.closeSetting(CLOSES['share setting']); },
-    async 'a scoped close'(f) { await f.scopedClose('a', 'desk', 'peer-closed'); },
+    async 'a scoped close'(f) {
+      await f.scopedClose('a', 'desk', 'peer-closed');
+      await f.drain();
+    },
   };
   for (const [label, event] of Object.entries(events)) {
     await t.test(label, async t => {
@@ -216,11 +224,13 @@ test('a read in flight is not delivered after a newer refusal, a list change, a 
       const hits = f.list.hits;
       f.hosts['a@desk']!.state.behaviour = 'hold';
       const old = f.read('a');
+      const oldRejected = label === 'a newer refusal of the same share'
+        ? assert.rejects(old, UNAVAILABLE)
+        : assert.rejects(old);
       await until(() => f.hosts['a@desk']!.held() === 1);
       await event(f);
       f.hosts['a@desk']!.finish();
-      if (label === 'a newer refusal of the same share') await assert.rejects(old, UNAVAILABLE);
-      else await assert.rejects(old);
+      await oldRejected;
       await f.drain();
       f.hosts['a@desk']!.state.behaviour = 'catalog';
       if (label === 'a setting close') await assert.rejects(f.read('a'), DeviceLinkRevocationError);
@@ -409,4 +419,37 @@ test('a read in flight when the list layer holds its share back without moving t
   await assert.rejects(f.read('a'), { code: 'ACCESS_REVOKED', message: SHARE_UNAVAILABLE });
   await f.drain();
   assert.deepEqual([f.list.hits, f.invoked, f.opened(), f.received.guest.accessEpoch('a')], [1, ['a@desk maker:provider:list'], opened, epoch]);
+});
+
+test('an injected Desktop settings reader is the one reader for device and share checks and sees the link\'s own peer close epochs', { timeout: 20_000 }, async t => {
+  let attached = 0;
+  let epochs: (() => DeviceLinkCloseEpochs) | undefined;
+  let injected: Pick<ReturnType<typeof createDesktopOwnedSettings>, 'capture' | 'assertCurrent'> | undefined;
+  const f = await confirmed(t, 'desktop', {
+    desktopSettings(store, closeEpochs, profile) {
+      attached++;
+      epochs = closeEpochs;
+      const reader = createDesktopOwnedSettings(store, {
+        profileDir: profile, ownerId: activeOwnerScopeKey, closeEpochs,
+        evidence: () => ({ format: DEVICE_LINK_REVOCATION_COUNTS_V1, counts: { [deviceLinkRevocationKey(['owner'])]: 1 } }),
+      });
+      injected = { capture: reader.capture, assertCurrent: reader.assertCurrent };
+      return { store: reader.store, settings: injected };
+    },
+  });
+  if (!f.trusted) return;
+  assert.equal(attached, 1);
+  assert.equal(f.link.settingsRevocation?.capture, injected!.capture);
+  assert.equal(f.link.settingsRevocation?.assertCurrent, injected!.assertCurrent);
+  const target = shareHostRevocationTarget({ shareId: 'a', hostDeviceId: 'desk' });
+  const key = deviceLinkRevocationKey(target);
+  assert.deepEqual(await f.read('a'), ok);
+  const before = epochs!().get(key) ?? 0;
+  const stale = f.link.settingsRevocation!.capture(target);
+  assert.equal(stale.state, 'current');
+  await f.scopedClose('a', 'desk', 'peer-closed');
+  assert.equal(epochs!().get(key), before + 1);
+  assert.throws(() => f.link.settingsRevocation!.assertCurrent(stale));
+  assert.deepEqual(await f.read('a'), ok);
+  assert.deepEqual([f.invoked.length, attached], [2, 1]);
 });

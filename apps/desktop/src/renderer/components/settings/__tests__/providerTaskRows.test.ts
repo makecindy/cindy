@@ -430,7 +430,10 @@ describe('provider tasks in use', () => {
     { name: 'a completed retry', endedAt: 400, running: false, expected: 'idle' },
     { name: 'a running retry', endedAt: 100, running: true, expected: 'running' },
     { name: 'an unresolved precheck', endedAt: 100, running: true, preRunBlocked: true as const, expected: 'error' },
-    { name: 'an already-read credential failure', endedAt: 400, running: false, read: true, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'error' },
+    { name: 'an unread execution failure', endedAt: 200, running: false, expected: 'error' },
+    { name: 'a read execution failure', endedAt: 200, running: false, read: true, expected: 'idle' },
+    { name: 'an unread credential failure', endedAt: 400, running: false, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'error' },
+    { name: 'a read credential failure', endedAt: 400, running: false, read: true, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'idle' },
   ])('uses current task status after $name without clearing unread failures', ({ endedAt, running, preRunBlocked, read, errorMsg, expected }) => {
     const failure = {
       hasUnreadFailedRun: !read, hasUnreadRun: !read,
@@ -445,19 +448,35 @@ describe('provider tasks in use', () => {
     expect(failure.hasUnreadFailedRun).toBe(!read);
   });
 
-  it('prefers live running work to historical attention and preserves current errors', () => {
+  it.each([
+    { name: 'a read error', attention: false, expected: 'idle' },
+    { name: 'an unread error', attention: true, expected: 'error' },
+    { name: 'a read error with a separate error reminder', attention: false, ownAttention: 'error' as const, expected: 'error' },
+    { name: 'a read error with an unread non-failed run', attention: false, hasUnreadRun: true, expected: 'idle' },
+    { name: 'a read error with an unread completion', attention: false, ownAttention: 'done' as const, expected: 'idle' },
+  ])('shows $expected for $name', ({ attention, ownAttention, hasUnreadRun, expected }) => {
     const currentError = {
-      sessionId: 'current-error', phase: 'error' as const, compactDetail: '', attention: false,
+      sessionId: 'current-error', phase: 'error' as const, compactDetail: '', attention,
       startedAtMs: 300, lastActivityAtMs: 400, currentActionSummary: null, turnGeneration: null,
       gracefulStopState: 'none' as const, source: 'live', workflow: null,
     };
-    const rows = rankProviderTasks([task('retry'), task('current-error'), task('worktree-failed')],
-      new Set(['retry']), new Map([['current-error', currentError]]), new Map([['retry', 'error']]), new Map(),
+    const rows = rankProviderTasks(
+      [task('current-error')], new Set(), new Map([['current-error', currentError]]),
+      new Map(ownAttention ? [['current-error', ownAttention]] : []),
+      new Map(hasUnreadRun ? [['current-error', { hasUnreadRun, hasUnreadFailedRun: false }]] : []),
+    );
+    expect(rows[0]?.status).toBe(expected);
+    expect(providerTaskSummary(rows).status).toBe(expected);
+  });
+
+  it('prefers running work to its historical error and preserves worktree failures', () => {
+    const rows = rankProviderTasks([task('retry'), task('worktree-failed')],
+      new Set(['retry']), new Map(), new Map([['retry', 'error']]), new Map(),
       new Map([['worktree-failed', { pendingIssueConfirm: false, worktreeStatus: 'failed' }]]));
     expect(rows.map(row => [row.session.id, row.status])).toEqual([
-      ['retry', 'running'], ['current-error', 'error'], ['worktree-failed', 'error'],
+      ['retry', 'running'], ['worktree-failed', 'error'],
     ]);
-    expect(providerTaskSummary(rows).counts).toMatchObject({ running: 1, error: 2 });
+    expect(providerTaskSummary(rows).counts).toMatchObject({ running: 1, error: 1 });
   });
 
   it.each([

@@ -8,6 +8,7 @@ import { ContextSheet } from '@/session/ContextSheet.ios';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
+import { selectHitClearsThumbCentre } from '@/session/contextSheetModel';
 
 const native = vi.hoisted(() => ({ onClosed: undefined as (() => void) | undefined }));
 vi.mock('@/session/ContextSheet', async () => import('@/session/ContextSheet.ios'));
@@ -27,10 +28,10 @@ vi.mock('@expo/ui/swift-ui', () => ({
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({ disabled: () => null, foregroundStyle: () => null, frame: () => null }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, style }: any) => <div data-style={JSON.stringify(style)}>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Pressable: ({ children, onPress, disabled, testID }: any) =>
-    <button disabled={disabled} onClick={onPress} data-testid={testID}>{children}</button>,
+  Pressable: ({ children, onPress, disabled, style, testID }: any) =>
+    <button disabled={disabled} onClick={onPress} data-style={JSON.stringify(typeof style === 'function' ? style({ pressed: false }) : style)} data-testid={testID}>{children}</button>,
   ActivityIndicator: () => null,
 }));
 vi.mock('expo-image', () => ({ Image: () => null }));
@@ -39,18 +40,25 @@ vi.mock('@/components/AppText', () => ({ Text: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/theme', () => ({
   fontWeight: {}, iconSize: {}, iconStroke: {}, lineHeight: {}, radius: {}, spacing: {}, typeScale: {},
-  useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}),
+  useTheme: () => ({ colors: {} }), useThemedStyles: (make: (colors: any) => any) => make({}),
 }));
 vi.mock('@/session/mobileImageAttachment', () => ({ buildMobileImageAttachmentCandidate: vi.fn() }));
-vi.mock('@/session/useContextSheetMediaAssets', () => ({
-  useContextSheetMediaAssets: () => ({ status: 'ready', assets: [
+const library = vi.hoisted(() => {
+  const photos = [
     { id: 'screenshot', uri: 'ph://screenshot', filename: 'screen.png' },
     { id: 'other', uri: 'ph://other', filename: 'other.png' },
-  ] }),
+  ];
+  return { photos, media: { status: 'ready', assets: photos } };
+});
+vi.mock('@/session/useContextSheetMediaAssets', () => ({
+  useContextSheetMediaAssets: () => library.media,
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanups: (() => void)[] = [];
-afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); });
+afterEach(() => {
+  cleanups.splice(0).forEach(cleanup => cleanup());
+  library.media = { status: 'ready', assets: library.photos };
+});
 
 type AddAssets = React.ComponentProps<typeof ContextSheetMediaAddButton>['onAddAssets'];
 
@@ -87,6 +95,8 @@ function mount(addAssets: AddAssets, remainingSlots: () => number, onLimitReache
     pick: (id: string) => tap(`contextSheet.mediaSelect.${id}`),
     addPicked: () => tap('addPhotos'),
     canAddPicked: () => host.querySelector('[data-testid="addPhotos"]') !== null,
+    element: (testID: string) => host.querySelector(`[data-testid="${testID}"]`),
+    styleOf: (target: Element | null) => JSON.parse(target?.getAttribute('data-style') ?? '[]'),
   };
 }
 
@@ -202,4 +212,51 @@ it('stops picking at the last attachment slot and shows the limit error', () => 
   screen.addPicked();
   expect(screen.bindings.enqueueUploads).toHaveBeenCalledExactlyOnceWith(
     [expect.objectContaining({ sourceId: 'screenshot' })], expect.anything());
+});
+
+it('keeps the centre of a thumbnail outside the select-ring hit area', () => {
+  const screen = setup();
+  const thumb = screen.element('contextSheet.mediaThumb.screenshot');
+  const thumbSize = screen.styleOf(thumb?.parentElement ?? null).find((entry: any) => typeof entry?.width === 'number').width;
+  const hit = screen.styleOf(screen.element('contextSheet.mediaSelect.screenshot')).find((entry: any) => entry?.position === 'absolute');
+  expect(hit.right).toBe(0);
+  expect(hit.top).toBe(0);
+  expect(hit.height).toBe(hit.width);
+  expect(thumbSize - hit.right - hit.width).toBeGreaterThan(thumbSize / 2);
+  expect(hit.top + hit.height).toBeLessThan(thumbSize / 2);
+  expect(selectHitClearsThumbCentre(thumbSize, hit.width)).toBe(true);
+});
+
+it('drops only the picked photos that a library refresh removed, and frees their slots', () => {
+  const screen = setup(18);
+  screen.pick('screenshot');
+  screen.pick('other');
+  library.media = { status: 'ready', assets: [
+    { id: 'added', uri: 'ph://added', filename: 'added.png' }, library.photos[1],
+  ] };
+  screen.render(true);
+  screen.pick('added');
+  screen.addPicked();
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => item.sourceId)).toEqual(['other', 'added']);
+});
+
+it.each([
+  ['every picked photo was removed', { status: 'ready', assets: [] }],
+  ['photo access was revoked', { status: 'denied', assets: library.photos }],
+  ['the library became unavailable', { status: 'unavailable', assets: library.photos }],
+])('hides the add button when %s', (_label, media) => {
+  const screen = setup();
+  screen.pick('other');
+  library.media = media;
+  screen.render(true);
+  expect(screen.canAddPicked()).toBe(false);
+});
+
+it('keeps picked photos while the library is still loading', () => {
+  const screen = setup();
+  screen.pick('other');
+  library.media = { status: 'loading', assets: [] };
+  screen.render(true);
+  expect(screen.canAddPicked()).toBe(true);
 });
