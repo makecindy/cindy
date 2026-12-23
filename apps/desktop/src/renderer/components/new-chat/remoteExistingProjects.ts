@@ -2,6 +2,7 @@ import { extractDisplayName } from '@/features/cc-agent/lib/projectGrouping';
 import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { readDeviceLinkRecentWorkdirs, type RecentWorkdirRow } from '@/features/device-link/remoteRecentWorkdirs';
 import type { Session } from '@/lib/ccAgent.types';
 
 export interface ExistingRemoteProject {
@@ -22,23 +23,6 @@ function toProjects(paths: readonly string[]): ExistingRemoteProject[] {
   });
 }
 
-interface RecentWorkdirRow {
-  path: string;
-  lastUsedAt: string;
-  exists?: boolean;
-}
-
-function isRecentWorkdirRow(value: unknown): value is RecentWorkdirRow {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    typeof row.path === 'string' &&
-    row.path.length > 0 &&
-    typeof row.lastUsedAt === 'string' &&
-    (row.exists === undefined || typeof row.exists === 'boolean')
-  );
-}
-
 interface RecentProjectsSnapshot {
   epoch: number;
   rows?: ExistingRemoteProject[];
@@ -56,8 +40,16 @@ export function recentProjectsSnapshot(deviceId: string): RecentProjectsSnapshot
   const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
   let entry = devices.get(deviceId);
   if (!entry || entry.epoch !== epoch) {
-    entry = { epoch, revision: 0 };
+    const seeded = remoteProjectsStore.getRecentWorkdirs().get(deviceId);
+    entry = {
+      epoch,
+      revision: 0,
+      ...(seeded ? { rows: recentWorkdirsToProjects(seeded) } : {}),
+    };
     devices.set(deviceId, entry);
+  } else if (!entry.rows && entry.revision === 0) {
+    const seeded = remoteProjectsStore.getRecentWorkdirs().get(deviceId);
+    if (seeded) entry.rows = recentWorkdirsToProjects(seeded);
   }
   return entry;
 }
@@ -80,8 +72,8 @@ export function sshExistingProjects(
   for (const s of sessions) {
     if (s.remoteHostId !== hostId) continue;
     if (s.workspaceKind !== 'project') continue;
-    const dir = s.workingDir?.trim();
-    if (!dir || seen.has(dir)) continue;
+    const dir = s.workingDir;
+    if (!dir?.trim() || seen.has(dir)) continue;
     seen.add(dir);
     dirs.push(dir);
   }
@@ -94,14 +86,7 @@ export async function loadDeviceLinkExistingProjects(
   const snapshot = recentProjectsSnapshot(deviceId);
   const revision = ++snapshot.revision;
   try {
-    const rows: unknown = await window.electronAPI.deviceLink.invoke(
-      deviceId,
-      'local-db:recent-workdirs:list',
-      [],
-    );
-    if (!Array.isArray(rows) || !rows.every(isRecentWorkdirRow)) {
-      throw new Error('Invalid recent workdirs response');
-    }
+    const rows = await readDeviceLinkRecentWorkdirs(deviceId);
     const projects = recentWorkdirsToProjects(rows);
     if (revision === snapshot.revision) snapshot.rows = projects;
     return projects;

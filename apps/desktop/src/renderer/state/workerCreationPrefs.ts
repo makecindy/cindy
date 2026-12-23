@@ -1,6 +1,7 @@
+import { PLUGIN_ENGINE_DEFAULT_MODEL, listedPluginEngine } from '../../shared/pluginEngines';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { Effort } from '@/lib/userPreferences.types';
-import type { ActivePluginEngine } from '@/lib/pluginEngineSelection';
+import type { ActivePluginEngine, PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_ORCA_WORKER_AGENT,
   DEFAULT_ORCA_WORKER_EFFORT,
@@ -37,6 +38,7 @@ export interface WorkerModelSelection extends WorkerAgentPrefs {
   agent: WorkerAgentKind;
   agentDeviceId: string | null;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export interface WorkerPluginEngineSelection {
@@ -46,11 +48,13 @@ export interface WorkerPluginEngineSelection {
   effort?: string;
   agentDeviceId: string | null;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export interface WorkerModelGroupSelection {
   kind: 'model-group';
   modelGroup: string;
+  routeTaskEffort?: string | null;
 }
 
 export type WorkerSavedModelRoute =
@@ -124,6 +128,7 @@ export function leadModelDefaultFromSession(
 
 export function leadDefaultFromDraft(draft: {
   pluginEngine: ActivePluginEngine | null;
+  restrictedPluginEngine?: PluginEngineChoice | null;
   agent: WorkerAgentKind;
   model?: string | null;
   effort?: string | null;
@@ -133,16 +138,24 @@ export function leadDefaultFromDraft(draft: {
   agentDeviceId?: string | null;
 }): { model: WorkerLeadModelDefault | null; agentDeviceId: string | null } {
   const modelGroup = draft.modelGroup ? { modelGroup: draft.modelGroup } : {};
-  if (draft.pluginEngine) {
+  const pluginEngine = listedPluginEngine(draft.pluginEngine);
+  if (pluginEngine) {
     return {
       model: {
         agent: 'acp',
-        model: draft.pluginEngine.modelId,
-        providerId: draft.pluginEngine.engine.providerId,
-        effort: draft.pluginEngine.effort ?? '',
+        model: pluginEngine.modelId,
+        providerId: pluginEngine.engine.providerId,
+        effort: pluginEngine.effort ?? '',
         ...modelGroup,
       },
-      agentDeviceId: draft.pluginEngine.engine.deviceId ?? null,
+      agentDeviceId: pluginEngine.engine.deviceId ?? null,
+    };
+  }
+  if (draft.restrictedPluginEngine) {
+    const { providerId, deviceId } = draft.restrictedPluginEngine;
+    return {
+      model: { agent: 'acp', model: PLUGIN_ENGINE_DEFAULT_MODEL, providerId, effort: '', ...modelGroup },
+      agentDeviceId: deviceId ?? null,
     };
   }
   const model = draft.model?.trim() ?? '';
@@ -219,6 +232,11 @@ export function workerRoleOwnerKey(ownerId: string | null): string {
   return JSON.stringify(scopedOwner(ownerId));
 }
 
+export function persistentWorkerRoleOwnerKey(ownerId: string | null): string | null {
+  const scope = scopedOwner(ownerId);
+  return scope[0] === 'v2' ? JSON.stringify(scope) : null;
+}
+
 export function workerPermissionOverride(
   prefs: WorkerCreationPrefs, ownerId: string | null,
 ): OrcaWorkerPermissionMode | null {
@@ -265,6 +283,7 @@ export function workerRoleMemory(
 export interface WorkerRoleSubmission {
   role: string;
   task?: string;
+  preserveTask?: boolean;
   permission?: OrcaWorkerPermissionMode;
   model?: { scope: string; selection: WorkerSavedModelRoute };
 }
@@ -290,8 +309,8 @@ export function rememberWorkerRoleSubmission(
   const modelSelectionByHost = submission.model
     ? { ...previous?.modelSelectionByHost, [submission.model.scope]: submission.model.selection }
     : previous?.modelSelectionByHost;
-  const task =
-    submission.task !== undefined
+  const task = submission.preserveTask ? previous?.task
+    : submission.task !== undefined
     && submission.task.trim() !== ''
     && submission.task.length <= MAX_REMEMBERED_WORKER_TASK_LENGTH
       ? submission.task
@@ -342,10 +361,11 @@ function localModelScope(ownerId: string | null): string {
 
 function toRemoteRouteFields(
   route: WorkerSavedModelRoute | undefined,
-): Pick<OrcaWorkerRoles['roles'][number], 'model' | 'pluginEngine' | 'modelGroup'> {
+): Pick<OrcaWorkerRoles['roles'][number], 'model' | 'pluginEngine' | 'modelGroup' | 'routeTaskEffort'> {
   if (!route) return {};
   if (isWorkerPluginEngineSelection(route)) {
     const pluginEngine: OrcaWorkerRolePluginEngine = {
+      ...storedRouteTaskEffort(route),
       providerId: route.providerId,
       model: route.model,
       agentDeviceId: route.agentDeviceId,
@@ -355,7 +375,7 @@ function toRemoteRouteFields(
     return { pluginEngine };
   }
   if (isWorkerModelGroupSelection(route)) {
-    return { modelGroup: route.modelGroup };
+    return { modelGroup: route.modelGroup, ...storedRouteTaskEffort(route) };
   }
   return { model: route };
 }
@@ -364,6 +384,7 @@ function fromRemoteRouteFields(fields: {
   model?: OrcaWorkerRoles['roles'][number]['model'];
   pluginEngine?: OrcaWorkerRolePluginEngine;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }): WorkerSavedModelRoute | undefined {
   if (fields.pluginEngine) {
     return {
@@ -373,10 +394,11 @@ function fromRemoteRouteFields(fields: {
       agentDeviceId: fields.pluginEngine.agentDeviceId,
       ...(fields.pluginEngine.effort ? { effort: fields.pluginEngine.effort } : {}),
       ...(fields.pluginEngine.modelGroup ? { modelGroup: fields.pluginEngine.modelGroup } : {}),
+      ...storedRouteTaskEffort(fields.pluginEngine),
     };
   }
   if (fields.model) return fields.model;
-  if (fields.modelGroup) return { kind: 'model-group', modelGroup: fields.modelGroup };
+  if (fields.modelGroup) return { kind: 'model-group', modelGroup: fields.modelGroup, ...storedRouteTaskEffort(fields) };
   return undefined;
 }
 
@@ -460,6 +482,7 @@ export function applyWorkerRolesMutation(
     model: choice.route ?? undefined,
     pluginEngine: choice.pluginEngine ?? undefined,
     modelGroup: choice.modelGroup ?? undefined,
+    routeTaskEffort: choice.routeTaskEffort,
   });
   let modelSelectionByHost = remembered.modelSelectionByHost;
   if (nextRoute) {
@@ -665,6 +688,12 @@ function readRolesByOwner(value: unknown): { rolesByOwner?: Record<string, Worke
   return Object.keys(rolesByOwner).length > 0 ? { rolesByOwner } : {};
 }
 
+function storedRouteTaskEffort(raw: { modelGroup?: unknown; routeTaskEffort?: unknown }): { routeTaskEffort?: string | null } {
+  const effort = raw.routeTaskEffort;
+  return raw.modelGroup && (effort === null || typeof effort === 'string' && effort.length <= 32)
+    ? { routeTaskEffort: effort } : {};
+}
+
 function readModelSelections(value: unknown): Record<string, WorkerSavedModelRoute> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).flatMap<[string, WorkerSavedModelRoute]>(([host, selection]) => {
@@ -672,7 +701,7 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
     const raw = selection as Record<string, unknown>;
     if (raw.kind === 'model-group') {
       if (typeof raw.modelGroup !== 'string' || !raw.modelGroup.trim()) return [];
-      return [[host, { kind: 'model-group' as const, modelGroup: raw.modelGroup.trim() }]];
+      return [[host, { kind: 'model-group' as const, modelGroup: raw.modelGroup.trim(), ...storedRouteTaskEffort(raw) }]];
     }
     if (raw.agent === 'acp') {
       if (
@@ -691,6 +720,7 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
         agentDeviceId: raw.agentDeviceId,
         ...(effort ? { effort } : {}),
         ...(modelGroup ? { modelGroup } : {}),
+        ...storedRouteTaskEffort(raw),
       }]];
     }
     const item = selection as Partial<WorkerModelSelection>;
@@ -711,17 +741,20 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
       fast: (item.fast === 'ultrafast' ? 'ultrafast' : item.fast === true),
       providerId: item.providerId,
       ...(modelGroup ? { modelGroup } : {}),
+      ...storedRouteTaskEffort(raw),
     }]];
   }));
 }
 
-export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
+export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): boolean {
   try {
     const migrated = migrateStoredScopes(prefs);
-    if (!migrated) return;
+    if (!migrated) return false;
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated.prefs));
     window.dispatchEvent(new Event(CHANGE_EVENT));
+    return true;
   } catch {
+    return false;
   }
 }
 

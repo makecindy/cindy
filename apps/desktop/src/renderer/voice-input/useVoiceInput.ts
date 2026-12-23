@@ -60,6 +60,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
+import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
   buildBaseVoiceInputRefinementContext,
@@ -106,9 +107,7 @@ function getVoiceInputBridge() {
 
 type VisibleTextChangePayload = {
   runId: string;
-  visibleDraft?: string;
-  submittedText?: string;
-  refinedText?: string;
+  textChars: number;
   segmentIds: string[];
   reason: string;
   source?: VoiceInputDraftSource;
@@ -233,6 +232,7 @@ export type UseVoiceInputOptions = {
   onMicrophonePermissionRequired?: (error: string) => void | Promise<void>;
   shouldApplyToEditor?: () => boolean;
   getDraftStorageKey?: () => string | undefined;
+  onTranscriptLanded?: () => void;
 };
 
 export type VoiceInputTextTarget = {
@@ -280,6 +280,7 @@ export function useVoiceInput(
   const startAttemptIdRef = useRef(0);
   const startReadyRef = useRef<StartReadyState | null>(null);
   const ownedRunIdRef = useRef<string | null>(null);
+  const pendingStartRunRef = useRef<PendingVoiceInputRun | null>(null);
   const eventAdmissionRevokedRef = useRef(false);
   const transcriptLandedRef = useRef(false);
   const stopInFlightRef = useRef(false);
@@ -633,7 +634,9 @@ export function useVoiceInput(
     if (stateRef.current !== 'listening') return;
     log.warn('microphone capture interrupted:', message);
     invalidateStartAttempt();
-    const runId = runIdRef.current;
+    const runId = ownedRunIdRef.current ?? runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     ownedRunIdRef.current = null;
     resolveStopCompletion();
@@ -650,6 +653,7 @@ export function useVoiceInput(
 
     try {
       if (runId) await window.electronAPI.voiceInput.cancel({ runId });
+      else if (pendingRun) await pendingRun.cancel();
     } finally {
       await restoreSystemAudioForRecording();
       commitUsageStats();
@@ -665,27 +669,6 @@ export function useVoiceInput(
     setVoiceState,
     stopEngine,
   ]);
-
-  const readEditorSnapshot = useCallback(() => {
-    const target = optionsRef.current?.textTarget;
-    if (target) {
-      const range = target.getSelection();
-      return { inputValue: target.getText(), selectionStart: range.from, selectionEnd: range.to };
-    }
-    const current = editorRef.current;
-    if (!current || current.isDestroyed) {
-      return {
-        inputValue: '',
-        selectionStart: 0,
-        selectionEnd: 0,
-      };
-    }
-    return {
-      inputValue: current.state.doc.textContent,
-      selectionStart: current.state.selection.from,
-      selectionEnd: current.state.selection.to,
-    };
-  }, []);
 
   const readEditorSelectionRange = useCallback((): EditorTextRange | null => {
     if (optionsRef.current?.textTarget) return optionsRef.current.textTarget.getSelection();
@@ -1139,12 +1122,8 @@ export function useVoiceInput(
   ), [t]);
 
   const recordVisibleTextChanged = useCallback((payload: VisibleTextChangePayload) => {
-    log.debug('visible_text_changed', {
-      at: Date.now(),
-      ...payload,
-      ...readEditorSnapshot(),
-    });
-  }, [readEditorSnapshot]);
+    log.debug('visible_text_changed', { at: Date.now(), ...payload });
+  }, []);
 
   const insertSubmittedText = useCallback((
     text: string,
@@ -1234,7 +1213,7 @@ export function useVoiceInput(
     if (!segmentId) {
       log.debug('refinement skipped: missing segment id', {
         runId: event.runId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1242,7 +1221,7 @@ export function useVoiceInput(
       log.debug('refinement skipped: submitted range missing', {
         runId: event.runId,
         segmentId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1250,7 +1229,7 @@ export function useVoiceInput(
       log.debug('refinement skipped: editor unavailable', {
         runId: event.runId,
         segmentId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1260,9 +1239,10 @@ export function useVoiceInput(
       log.debug('refinement skipped: submitted range out of bounds', {
         runId: event.runId,
         segmentId,
-        range,
+        start: range.start,
+        end: range.end,
         docSize: state.doc.content.size,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1272,9 +1252,9 @@ export function useVoiceInput(
     if (currentText !== range.submittedText && currentText !== basedOnText) {
       log.debug('refinement skipped: submitted range changed', {
         segmentId,
-        currentText,
-        expectedText: range.submittedText,
-        refinedText: event.text,
+        currentChars: currentText.length,
+        expectedChars: range.submittedText.length,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1560,7 +1540,7 @@ export function useVoiceInput(
           setDraftSource(event.source);
           recordVisibleTextChanged({
             runId: event.runId,
-            visibleDraft: event.text,
+            textChars: event.text.length,
             segmentIds: [event.segment.id],
             reason: event.source === 'stable' ? 'asr_stable' : 'asr_partial',
             source: event.source,
@@ -1574,6 +1554,7 @@ export function useVoiceInput(
             const range = insertSubmittedText(event.text);
             transcriptLandedRef.current = Boolean(range);
             if (range) {
+              if (event.text.trim()) optionsRef.current?.onTranscriptLanded?.();
               audioAccumulatorRef.current.clear();
               clearRetainedFailedAudio();
               const rawTranscriptText = event.segment.basedOnText ?? event.text;
@@ -1627,7 +1608,7 @@ export function useVoiceInput(
               });
               recordVisibleTextChanged({
                 runId: event.runId,
-                submittedText: event.text,
+                textChars: event.text.length,
                 segmentIds: [event.segment.id],
                 reason: 'submitted',
               });
@@ -1677,7 +1658,7 @@ export function useVoiceInput(
           if (applyRefinedText(event)) {
             recordVisibleTextChanged({
               runId: event.runId,
-              refinedText: event.text,
+              textChars: event.text.length,
               segmentIds: event.range.segmentIds,
               reason: 'refined',
             });
@@ -1776,6 +1757,8 @@ export function useVoiceInput(
       resolveStopCompletion();
       invalidateStartAttempt();
       const ownedRunId = ownedRunIdRef.current ?? runIdRef.current;
+      const pendingRun = pendingStartRunRef.current;
+      pendingStartRunRef.current = null;
       ownedRunIdRef.current = null;
       runIdRef.current = null;
       commitUsageStats();
@@ -1785,6 +1768,7 @@ export function useVoiceInput(
       void stopEngine();
       void restoreSystemAudioForRecording();
       if (ownedRunId) void window.electronAPI.voiceInput.cancel({ runId: ownedRunId });
+      else if (pendingRun) void pendingRun.cancel().catch(() => undefined);
       clearInlineErrorDismissTimer();
     };
   }, [
@@ -1901,6 +1885,7 @@ export function useVoiceInput(
     createStartReadyState(attemptId);
     runIdRef.current = null;
     ownedRunIdRef.current = null;
+    pendingStartRunRef.current = null;
     submittedRangesRef.current.clear();
     preRefinedUndoRef.current = null;
     fieldUndoStateRef.current = null;
@@ -2078,25 +2063,27 @@ export function useVoiceInput(
         ok: false as const,
         error: startError instanceof Error ? startError.message : String(startError),
       }));
+    const pendingRun = trackPendingVoiceInputRun(startResultPromise, (runId) =>
+      window.electronAPI.voiceInput.cancel({ runId }),
+    );
+    pendingStartRunRef.current = pendingRun;
+    const cancelPendingRun = () => {
+      if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
+      return pendingRun.cancel();
+    };
 
     const captureStart = await capturePromise;
     if (!isActiveStartAttempt(attemptId)) {
       resolveStartReadyState(attemptId, { ok: false, error: 'Voice input start was cancelled.' });
-      void startResultPromise.then((result) => {
-        if (result.ok) void window.electronAPI.voiceInput.cancel({ runId: result.runId });
-      });
+      void cancelPendingRun().catch(() => undefined);
       return;
     }
     if (!captureStart.ok) {
       if (captureStart.cancelled) {
-        log.debug('microphone start cancelled by power release');
+        log.debug('microphone start cancelled');
         resolveStartReadyState(attemptId, { ok: false, error: captureStart.error });
         invalidateStartAttempt();
-        void startResultPromise.then((result) => {
-          if (result.ok) {
-            void window.electronAPI.voiceInput.cancel({ runId: result.runId });
-          }
-        });
+        void cancelPendingRun().catch(() => undefined);
         await restoreSystemAudioForRecording();
         setVoiceState('idle');
         restoreEditorFocusAfterVoiceInput();
@@ -2105,11 +2092,7 @@ export function useVoiceInput(
       log.warn('microphone start failed:', captureStart.error);
       resolveStartReadyState(attemptId, { ok: false, error: captureStart.error });
       invalidateStartAttempt();
-      void startResultPromise.then((result) => {
-        if (result.ok) {
-          void window.electronAPI.voiceInput.cancel({ runId: result.runId });
-        }
-      });
+      void cancelPendingRun().catch(() => undefined);
       await restoreSystemAudioForRecording();
       setDraftText('');
       setDraftSource(null);
@@ -2126,11 +2109,7 @@ export function useVoiceInput(
     }
     if (!isActiveStartAttempt(attemptId)) {
       resolveStartReadyState(attemptId, { ok: false, error: 'Voice input start was cancelled.' });
-      void startResultPromise.then((result) => {
-        if (result.ok) {
-          void window.electronAPI.voiceInput.cancel({ runId: result.runId });
-        }
-      });
+      void cancelPendingRun().catch(() => undefined);
       await stopEngine();
       await restoreSystemAudioForRecording();
       draftDisplayRangeRef.current = null;
@@ -2142,10 +2121,11 @@ export function useVoiceInput(
     const result = await startResultPromise;
     if (!isActiveStartAttempt(attemptId)) {
       resolveStartReadyState(attemptId, { ok: false, error: result.ok ? 'Voice input start was cancelled.' : result.error });
-      if (result.ok) await window.electronAPI.voiceInput.cancel({ runId: result.runId });
+      await cancelPendingRun().catch(() => undefined);
       return;
     }
     if (!result.ok) {
+      if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
       resolveStartReadyState(attemptId, result);
       await stopEngine();
       await restoreSystemAudioForRecording();
@@ -2159,6 +2139,8 @@ export function useVoiceInput(
       return;
     }
 
+    pendingRun.claim();
+    if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
     runIdRef.current = result.runId;
     ownedRunIdRef.current = result.runId;
     transcriptLandedRef.current = false;
@@ -2257,6 +2239,8 @@ export function useVoiceInput(
 
   const cancel = useCallback(async () => {
     const runId = ownedRunIdRef.current ?? runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     const audioOwner = systemAudioMuteOwnerRef.current;
     invalidateStartAttempt();
     ownedRunIdRef.current = null;
@@ -2271,6 +2255,7 @@ export function useVoiceInput(
     await stopEngine();
     try {
       if (runId) await window.electronAPI.voiceInput.cancel({ runId });
+      else if (pendingRun) await pendingRun.cancel();
     } catch {
       log.warn('voice input cancel failed after local cancellation');
     } finally {
@@ -2477,6 +2462,7 @@ export function useVoiceInput(
     createStartReadyState(attemptId);
     runIdRef.current = null;
     ownedRunIdRef.current = null;
+    pendingStartRunRef.current = null;
     submittedRangesRef.current.clear();
     lastRefinementRef.current = null;
     lastSubmittedTextRef.current = '';

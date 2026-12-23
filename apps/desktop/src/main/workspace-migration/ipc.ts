@@ -11,11 +11,14 @@ import type {
 } from '../../shared/workspaceMigration.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
+  type WorkspaceMaintenanceCheck,
   cancelWorkspaceMove,
   previewWorkspaceMove,
   requestWorkspaceMove,
   workspaceMoveStatus,
 } from './service.js';
+
+import { getWorkspaceMigrationStartupProgress } from './startupState.js';
 
 const GRANT_TTL_MS = 15 * 60 * 1000;
 const MAX_CANDIDATE_SUFFIX = 99;
@@ -42,6 +45,7 @@ export interface WorkspaceMigrationIpcDeps {
   selectTargetParentDirectory(): Promise<string | null>;
   relaunch(botId: string): void;
   now?: () => number;
+  bindMaintenance?: WorkspaceMaintenanceCheck;
 }
 
 function requireBotId(raw: unknown): string {
@@ -81,7 +85,7 @@ const KNOWN_PREVIEW_ERRORS = new Set([
   'WORKSPACE_CHANGED',
 ]);
 
-export function createWorkspaceMigrationIpcHandlers(deps: WorkspaceMigrationIpcDeps) {
+export function createWorkspaceMigrationCommands(deps: WorkspaceMigrationIpcDeps) {
   const grants = new Map<string, TargetGrant>();
   const now = () => (deps.now ?? Date.now)();
 
@@ -125,6 +129,10 @@ export function createWorkspaceMigrationIpcHandlers(deps: WorkspaceMigrationIpcD
   };
 
   return {
+    startupProgress() {
+      const owner = deps.captureOwner();
+      return owner && deps.isOwnerCurrent(owner) ? getWorkspaceMigrationStartupProgress(owner.ownerRoot) : null;
+    },
     async getStatus(rawBotId: unknown): Promise<WorkspaceMigrationStatus> {
       const botId = requireBotId(rawBotId);
       const owner = captureReadyOwner();
@@ -216,9 +224,8 @@ export function createWorkspaceMigrationIpcHandlers(deps: WorkspaceMigrationIpcD
       await deps.assertLocalBuddy(botId);
       assertOwnerCurrent(owner);
       grants.delete(input.grantId);
-      await requestWorkspaceMove(owner.ownerRoot, botId, grant.target, () =>
-        assertOwnerCurrent(owner),
-      );
+      await requestWorkspaceMove(owner.ownerRoot, botId, grant.target,
+        () => assertOwnerCurrent(owner), undefined, deps.bindMaintenance);
       const status = await toPublicStatus(owner, botId);
       const relaunching = input.restartNow && status.phase === 'pending';
       if (relaunching) {

@@ -1,6 +1,8 @@
 import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 
 import {
+  UPSTREAM_SERVER_ERROR_REASON,
+  REQUEST_BUDGET_EXCEEDED_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
@@ -13,6 +15,7 @@ import {
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
 import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
+import { unwrapCindyCallTool } from './cindy-call-tool.js';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -422,6 +425,8 @@ export interface CodexTranslateContext {
   log: TranslatorLog;
   background?: boolean;
   approvalDenialReason?: string;
+  observedUpstreamServerError?: boolean;
+  observedRequestBudgetExceeded?: boolean;
   previousCompactionModelRejection?: CodexDownshiftModelRejection;
   onSamplingAttemptFailed?: () => void;
   onCapacityRetry?: (info: { errorStatus?: number; turnId?: string }) => void;
@@ -792,11 +797,33 @@ export function isCodexModelUnavailableError(
   return hasModelRejection(message, status) || hasModelRejection(details, status);
 }
 
+export function codexErrorHttpStatus(info: CodexErrorInput['codexErrorInfo']): unknown {
+  const tag = codexErrorInfoTag(info);
+  const httpInfo = info && typeof info === 'object' &&
+    (tag === 'httpConnectionFailed' || tag === 'responseStreamConnectionFailed' ||
+      tag === 'responseStreamDisconnected' || tag === 'responseTooManyFailedAttempts')
+    ? Object.values(info)[0] as { httpStatusCode?: unknown } | undefined : undefined;
+  return httpInfo?.httpStatusCode;
+}
+
 export function classifyCodexError(
   error: CodexErrorInput | null | undefined,
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
+  observedUpstreamServerError = false,
+  observedRequestBudgetExceeded = false,
 ): ClassifiedCodexError {
+  if (observedRequestBudgetExceeded) {
+    const message = 'This request exceeds the available budget.';
+    const reason = REQUEST_BUDGET_EXCEEDED_REASON;
+    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, errorStatus: 429, willRetry: false } };
+  }
   const errorInfoTag = codexErrorInfoTag(error?.codexErrorInfo);
+  if (observedUpstreamServerError && (!errorInfoTag || errorInfoTag === 'other')
+    && !error?.additionalDetails && error?.message === 'stream disconnected before completion: The response stream failed before completion.') {
+    const message = 'The upstream model service returned a server error.';
+    const reason = UPSTREAM_SERVER_ERROR_REASON;
+    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason } };
+  }
   const accountDenial = codexAccountAccessDenial(error);
   if (accountDenial) {
     const message = JSON.stringify({ error: { code: 'ACCOUNT_SHARING_ACCESS_DENIED', message: accountDenial.message } });
@@ -830,12 +857,7 @@ export function classifyCodexError(
     /\bauthentication_(?:error|failed)\b|\binvalid[\s_-]*api[\s_-]*key\b|\bapi key not valid\b/i.test(
       rawMessage,
     );
-  const info = error?.codexErrorInfo;
-  const httpInfo = info && typeof info === 'object' &&
-    (errorInfoTag === 'httpConnectionFailed' || errorInfoTag === 'responseStreamConnectionFailed' ||
-      errorInfoTag === 'responseStreamDisconnected' || errorInfoTag === 'responseTooManyFailedAttempts')
-    ? Object.values(info)[0] as { httpStatusCode?: unknown } | undefined : undefined;
-  const gatewayStatus = httpInfo?.httpStatusCode;
+  const gatewayStatus = codexErrorHttpStatus(error?.codexErrorInfo);
   const upstreamStatus = gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
     ? gatewayStatus : undefined;
   const safeMessage = redactSensitiveText(rawMessage);
@@ -904,7 +926,8 @@ export function translateErrorNotification(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection);
+  const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection, !params.willRetry && ctx.observedUpstreamServerError,
+    !params.willRetry && ctx.observedRequestBudgetExceeded);
   const safeMessage = classified.message;
   const errorStatus = classified.errorStatus;
   const isCapacityError = classified.isCapacityError;
@@ -980,7 +1003,7 @@ export function translateErrorNotification(
       return;
     }
   }
-  if (!params.willRetry && !isCapacityError) {
+  if (!params.willRetry && !isCapacityError && !ctx.observedRequestBudgetExceeded) {
     const progress = ctx.tryTakeOverTerminalRateLimit?.();
     if (progress) {
       queue.push({
@@ -1808,7 +1831,9 @@ function handleMcpToolCall(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const toolName = `mcp:${item.server}:${item.tool}`;
+  const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
+  const toolName = unwrapped ? `mcp:cindy:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
+  const input = unwrapped?.args ?? (item.arguments as Record<string, unknown>) ?? {};
 
   if (phase === 'started') {
     if (ctx.rt.emittedToolUse.has(item.id)) return;
@@ -1818,7 +1843,7 @@ function handleMcpToolCall(
       data: {
         toolUseId: item.id,
         toolName,
-        input: (item.arguments as Record<string, unknown>) ?? {},
+        input,
       },
       source: 'codex',
     });
@@ -1830,7 +1855,7 @@ function handleMcpToolCall(
       ctx.rt.emittedToolUse.add(item.id);
       queue.push({
         type: 'tool_use',
-        data: { toolUseId: item.id, toolName, input: (item.arguments as Record<string, unknown>) ?? {} },
+        data: { toolUseId: item.id, toolName, input },
         source: 'codex',
       });
     }
@@ -1840,7 +1865,9 @@ function handleMcpToolCall(
   ctx.rt.emittedToolUse.delete(item.id);
   const isError = item.status === 'failed' || !!item.error;
   let fullText = '';
-  if (item.error?.message) {
+  if (isError && ctx.approvalDenialReason) {
+    fullText = ctx.approvalDenialReason;
+  } else if (item.error?.message) {
     fullText = item.error.message;
   } else if (item.result) {
     fullText = mcpToolCallResultToFullText(item.result);

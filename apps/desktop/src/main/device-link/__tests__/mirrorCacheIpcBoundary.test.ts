@@ -119,6 +119,7 @@ vi.mock('../index', () => ({
   rejoinThisDevice: vi.fn(),
   openRemoteLink: vi.fn(),
   closeRemoteLink: vi.fn(),
+  getRemoteLinkCloseEpoch: () => 0,
   remoteInvoke: vi.fn(),
   providerShareHostInvoke: vi.fn(),
   remoteSubscribe: vi.fn(),

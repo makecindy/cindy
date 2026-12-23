@@ -17,7 +17,7 @@ const FIXTURE_IMAGE_B =
   'data:image/svg+xml;utf8,' +
   encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" rx="16" fill="#14532d"/><circle cx="72" cy="72" r="32" fill="#4ade80"/><text x="122" y="80" font-family="sans-serif" font-size="22" font-weight="700" fill="#dcfce7">MARK-B</text><text x="24" y="146" font-family="sans-serif" font-size="16" fill="#bbf7d0">Layout screenshot B</text></svg>');
 
-function Fixture({ question, voice, multi, form = false, speakerFiltered = false, withdrawn = false, free = false, preview = false, asyncImages = false }: {
+function Fixture({ question, voice, multi, form = false, speakerFiltered = false, withdrawn = false, free = false, preview = false, asyncImages = false, asyncRemote = false }: {
   question: string;
   voice?: boolean;
   multi?: boolean;
@@ -27,6 +27,7 @@ function Fixture({ question, voice, multi, form = false, speakerFiltered = false
   free?: boolean;
   preview?: boolean;
   asyncImages?: boolean;
+  asyncRemote?: boolean;
 }) {
   const [receipt, setReceipt] = useState<{ answers: Record<string, string>; images?: string[] } | null>(null);
   const [draft, setDraft] = useState<AskUserDraft | null>(() =>
@@ -84,7 +85,7 @@ function Fixture({ question, voice, multi, form = false, speakerFiltered = false
     <AskUserQuestionPrompt sessionId="question-evidence" workingDir="/project"
       allowImageAttachments={asyncImages}
       voiceBridge={voice ? bridge : undefined}
-      pending={{ requestId: 'review', ...(withdrawn ? { delivery: 'async' as const, withdrawalReason: '已从日志确认登录恢复，无需再次确认。' } : asyncImages ? { delivery: 'async' as const } : {}), questions: form ? [
+      pending={{ requestId: 'review', delivery: withdrawn || asyncImages || asyncRemote ? 'async' : undefined, ...(withdrawn ? { withdrawalReason: '已从日志确认登录恢复，无需再次确认。' } : {}), questions: form ? [
         { id: 'name', header: '确认原型', question: 'Name', answerConstraints: { required: true, minLength: 3, maxLength: 5 } },
         { id: 'kind', header: '确认原型', question: 'Kind', options: [{ label: 'Personal' }, { label: 'Other' }],
           answerConstraints: { required: true, choices: ['Personal', 'Other'] } },
@@ -107,10 +108,69 @@ function Fixture({ question, voice, multi, form = false, speakerFiltered = false
       ] : [
         { label: '可以，按这版实现' }, { label: '还需要调整' },
       ] }] }}
-      onAnswer={form || preview || asyncImages ? (_id, answers, attachments?: AttachedFile[]) => setReceipt({ answers, ...(attachments?.length ? { images: attachments.map((item) => item.name) } : {}) }) : forbid('answer question')}
+      onAnswer={form || preview || asyncImages || asyncRemote ? (_id, answers, attachments?: AttachedFile[]) => setReceipt({ answers, ...(attachments?.length ? { images: attachments.map((item) => item.name) } : {}) }) : forbid('answer question')}
       draft={draft} onDraftChange={setDraft} viewerState={viewerState} onViewerStateChange={setViewerState} />
     {receipt && <output data-testid="mcp-form-receipt">{JSON.stringify(form ? receipt.answers : receipt)}</output>}
   </main>;
+}
+
+function BlockingMultiComposeFixture() {
+  const [viewerState, setViewerState] = useState<AskUserViewerState>('expanded');
+  const [draft, setDraft] = useState<AskUserDraft | null>(null);
+  const [receipt, setReceipt] = useState<Record<string, string> | null>(null);
+  const questions = [
+    {
+      id: 'send',
+      header: '发送确认',
+      question: '是否按调整后的草稿发送评论和消息？',
+      options: [
+        { label: '同时发送：先发评论再私聊通知 (Recommended)' },
+        { label: '只发评论，先不私聊' },
+      ],
+    },
+    {
+      id: 'quota',
+      header: '顺手修复',
+      question: '过期状态判断这块，要不要顺手一起修？',
+      options: [
+        { label: '顺手现在就修 (Recommended)' },
+        { label: '先记成跟进项，以后再处理' },
+      ],
+    },
+  ];
+  return (
+    <main className="mx-auto flex w-full max-w-[740px] min-w-0 flex-col gap-4 p-4">
+      {!receipt ? (
+        <AskUserQuestionPrompt
+          sessionId="question-evidence"
+          workingDir="/project"
+          allowImageAttachments
+          pending={{ requestId: 'blocking-multi-compose', questions }}
+          onAnswer={(_id, answers) => setReceipt(answers)}
+          draft={draft}
+          onDraftChange={setDraft}
+          viewerState={viewerState}
+          onViewerStateChange={setViewerState}
+        />
+      ) : (
+        <>
+          <AskUserQuestionBubble
+            sessionId="question-evidence"
+            message={{
+              clientId: 'blocking-multi-answered',
+              role: 'ask_user',
+              content: '',
+              isStreaming: false,
+              askUserStatus: 'answered',
+              askUserQuestions: questions,
+              askUserAnswers: receipt,
+            }}
+          />
+          <output data-testid="mcp-form-receipt" className="sr-only">{JSON.stringify(receipt)}</output>
+        </>
+      )}
+    </main>
+  );
 }
 
 function MultiStepUnlabeledFixture() {
@@ -286,7 +346,7 @@ void mountPage({
         : { status: 'unique', candidates: [href.startsWith('/') ? href : '/project/' + href], kind: 'file' },
     ])),
   },
-  render: (ctx) => ctx.case === 'multi-step-unlabeled' ? <MultiStepUnlabeledFixture /> : ctx.case.startsWith('async-queue-') ? <AsyncQueueMultiFixture narrow={ctx.case === 'async-queue-narrow'} /> : ctx.case === 'history-followup' ? <HistoryFollowUpFixture /> : ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
+  render: (ctx) => ctx.case === 'blocking-multi-compose' || ctx.case === 'blocking-back-supplement' ? <BlockingMultiComposeFixture /> : ctx.case === 'multi-step-unlabeled' ? <MultiStepUnlabeledFixture /> : ctx.case.startsWith('async-queue-') ? <AsyncQueueMultiFixture narrow={ctx.case === 'async-queue-narrow'} /> : ctx.case === 'history-followup' ? <HistoryFollowUpFixture /> : ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
     clientId: 'question-history', role: 'ask_user', content: '', timestamp: Date.now(),
     askUserStatus: 'expired', askUserQuestions: [{ question: String(ctx.data.question) }],
   } as ChatMessage} /></main> : ctx.case === 'answered-images' ? <main className="mx-auto flex w-full max-w-[720px] flex-col gap-3 p-4">
@@ -303,5 +363,5 @@ void mountPage({
       askUserImages: [{ url: FIXTURE_IMAGE_B, mimeType: 'image/svg+xml', originalName: 'layout-b.png' }],
     }} />
   </main> : <Fixture question={String(ctx.data.question)} voice={ctx.data.voice === true} multi={ctx.data.multi === true}
-    speakerFiltered={ctx.data.speakerFiltered === true} withdrawn={ctx.data.withdrawn === true} form={ctx.data.form === true} free={ctx.data.free === true} preview={ctx.data.preview === true} asyncImages={ctx.data.asyncImages === true} />,
+    speakerFiltered={ctx.data.speakerFiltered === true} withdrawn={ctx.data.withdrawn === true} form={ctx.data.form === true} free={ctx.data.free === true} preview={ctx.data.preview === true} asyncImages={ctx.data.asyncImages === true} asyncRemote={ctx.data.asyncRemote === true} />,
 });

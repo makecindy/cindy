@@ -14,6 +14,11 @@ import {
   ProjectIcon,
   useAutomaticProjectIcon,
 } from '@/session/ProjectIcon';
+import { useProjectPickerIconSpecs, type ProjectPickerNativeIconSpec } from '@/session/ProjectPickerIcon';
+import {
+  refreshRemoteProjectAliases,
+  setRemoteProjectAliasesAccount,
+} from '@/session/remoteProjectAliases';
 import {
   createProjectIconDiskCache,
   MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS,
@@ -31,7 +36,12 @@ vi.mock('react-native', () => ({
   View: ({ children }: { children?: unknown }) => createElement('div', null, children as any),
   Text: ({ children }: { children?: unknown }) => createElement('span', null, children as any),
 }));
-vi.mock('lucide-react-native', () => ({ Folder: () => null }));
+vi.mock('lucide-react-native', () => ({ Folder: () => null, Icon: () => null }));
+vi.mock('react-native-svg', () => ({
+  Defs: () => null,
+  LinearGradient: () => null,
+  Stop: () => null,
+}));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: unknown }) => createElement('span', null, children as any) }));
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: { textPrimary: '#111111' }, mode: 'light' }),
@@ -251,5 +261,95 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     await second.render();
     expect(invokeMock).toHaveBeenCalledTimes(2);
     expect(second.latest()?.result?.image).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.png$/);
+  });
+
+  it('caps concurrent automatic project icon fetches per device to 2', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const releases: Array<() => void> = [];
+    invokeMock.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      active -= 1;
+      return { image: null, source: 'local', kind: 'local', candidate: false };
+    });
+    const probes = [1, 2, 3, 4, 5].map((n) => mountHook(`local:/repo/p-${n}`, 'mac-1'));
+    await act(async () => {
+      for (const probe of probes) await probe.render();
+    });
+    expect(maxActive).toBe(2);
+    expect(releases).toHaveLength(2);
+    while (releases.length > 0) {
+      await act(async () => {
+        releases.shift()!();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+    expect(maxActive).toBe(2);
+    expect(invokeMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('prefetches cold-start automatic icons in useProjectPickerIconSpecs and upgrades matching rows to host', async () => {
+    setRemoteProjectAliasesAccount('picker-user', 1);
+    setMobileAuthOwner('picker-user');
+    await refreshRemoteProjectAliases('mac-picker', async () => ({
+      aliases: [],
+      icons: {},
+      platform: 'darwin',
+      settingsSupported: true,
+      settingsVersion: 4,
+      ownerStamp: { dataOwnerId: 'picker-user', ownerGeneration: 1 },
+    }));
+    let resolveAlpha!: (value: AutomaticProjectIcon) => void;
+    invokeMock.mockImplementation((_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== PROJECT_AUTO_ICON_CHANNEL) return Promise.resolve(null);
+      const req = args[0] as { projectKey?: string };
+      if (req.projectKey === 'local:/repo/alpha') {
+        return new Promise<AutomaticProjectIcon>((resolve) => { resolveAlpha = resolve; });
+      }
+      return Promise.resolve({ image: null, source: 'local', kind: 'local', candidate: false });
+    });
+
+    const workspaces = [
+      { workingDir: '/repo/alpha', title: 'Alpha' },
+      { workingDir: '/repo/beta', title: 'Beta' },
+    ];
+    let latestSpecs: readonly ProjectPickerNativeIconSpec[] = [];
+    let renderCount = 0;
+    function Harness() {
+      renderCount += 1;
+      latestSpecs = useProjectPickerIconSpecs('mac-picker', workspaces, true);
+      return null;
+    }
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+    expect(latestSpecs.map((s) => s.kind)).toEqual(['letters', 'letters']);
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        'mac-picker',
+        PROJECT_AUTO_ICON_CHANNEL,
+        [expect.objectContaining({ projectKey: 'local:/repo/alpha' })],
+      );
+      expect(resolveAlpha).toBeTypeOf('function');
+    });
+    const rendersBeforeImage = renderCount;
+    await act(async () => {
+      resolveAlpha({
+        image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+bW9sAAAAASUVORK5CYII=',
+        source: 'local',
+        kind: 'local',
+        candidate: false,
+      });
+    });
+    await vi.waitFor(() => {
+      expect(latestSpecs.map((s) => s.kind)).toEqual(['host', 'letters']);
+    });
+    expect(renderCount).toBeGreaterThan(rendersBeforeImage);
   });
 });

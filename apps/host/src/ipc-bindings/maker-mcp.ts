@@ -85,7 +85,7 @@ export interface MakerMcpDeps {
   ): Promise<{ chain: BotModelRoute[]; followsCindyDefault: boolean }>;
   pickModelGroupRoute?: (
     groupId: string,
-    options: { dryRun: boolean },
+    options: { dryRun: boolean; context?: { effort: string } },
   ) => Promise<HostBotModelGroupPick | null>;
   getPendingSwitchIntent?: (sessionId: string) => HostPendingSwitchIntentView | undefined;
   getBotLiveSession?: (sessionId: string) => { agentKind: EngineKind; model?: string | null } | undefined;
@@ -105,6 +105,7 @@ export interface MakerMcpDeps {
 export function createHostMcpHarnessRefresher(deps: {
   getCodexRefresher(): ((reason: string) => Promise<unknown>) | null;
   getMcpRuntime(): { invalidatePiEnvironment(): void } | null;
+  syncLiveSessionsMcp?: (reason: string) => Promise<unknown>;
   isOwnerCurrent(ingress: HostIpcOwnerStamp): boolean;
 }): (ingressOwner: HostIpcOwnerStamp) => Promise<void> {
   return async (ingressOwner: HostIpcOwnerStamp): Promise<void> => {
@@ -120,6 +121,9 @@ export function createHostMcpHarnessRefresher(deps: {
         && deps.isOwnerCurrent(ingressOwner)
       ) {
         targetMcpRuntime.invalidatePiEnvironment();
+      }
+      if (deps.isOwnerCurrent(ingressOwner)) {
+        await deps.syncLiveSessionsMcp?.('custom-mcp').catch(() => {});
       }
     }
   };
@@ -317,7 +321,7 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
   ): Promise<{ agentKind: EngineKind; agentDeviceId?: string | null; remoteHostId?: string } | null> => {
     let route;
     try {
-      route = await reconciler.preview(sessionId, draftChain);
+      route = await reconciler.preview(sessionId, draftChain, 'mcp-catalog');
     } catch (error) {
       if (error instanceof Error && error.message.includes('owner changed')) {
         throwIpcError('OWNER_CHANGED', error.message);

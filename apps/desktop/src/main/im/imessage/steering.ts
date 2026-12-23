@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import { createOverrideSettingsFile } from '../../maker-host/override-settings-file';
 import { createLogger } from '../../logger';
 

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { buildBotReferenceHref, projectAgentFacingText } from '@cindy/maker-shared/agent-input-projection';
 import piSystemPrompt from '../../../../../../apps/desktop/src/main/maker-host/pi-system-prompt.md?raw';
 
 import { createXdtHelperMcpServer } from '../../../../../lizi-mcps/src/lizi_xdtHelperMcpServer.js';
@@ -58,6 +59,7 @@ function recordingLogger(entries: Array<{ message: string; ctx?: Record<string, 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
     let b = '';
+    req.setEncoding('utf8');
     req.on('data', (c) => { b += c; });
     req.on('end', () => resolve(b));
   });
@@ -167,6 +169,39 @@ function latestToolResultContent(request: Record<string, unknown>): string {
 
 function scriptedAnthropicTurn(requestBody: string): string {
   const toolResultCount = countToolResults(requestBody);
+  const misplacedKey = /retry buddy reply after (args2|args_level)/.exec(requestBody)?.[1];
+  if (misplacedKey) {
+    const entry = { server: 'cindy_helper', tool: 'call_tool' };
+    if (toolResultCount === 0) return anthropicToolTurn(1, 'cindy_mcp_list_tools', entry);
+    const reply = { target_session_id: 'buddy-reference-fixture-0', message: 'ok' };
+    if (toolResultCount === 1) return anthropicToolTurn(2, 'cindy_mcp_call_tool', {
+      ...entry, args: { name: 'send_to_session', [misplacedKey]: misplacedKey === 'args2' ? reply : null },
+    });
+    if (toolResultCount === 2 && latestToolResultContent(JSON.parse(requestBody)).includes('args.args')) {
+      return anthropicToolTurn(3, 'cindy_mcp_call_tool', {
+        ...entry, args: { name: 'send_to_session', args: reply },
+      });
+    }
+    return anthropicTextTurn(toolResultCount + 1, 'Finished.');
+  }
+  if (requestBody.includes('buddy-reference-fixture')) {
+    const request = JSON.parse(requestBody);
+    const userText = (request.messages as Array<{ role: string; content: unknown }>).
+      filter(message => message.role === 'user').flatMap(message => typeof message.content === 'string'
+        ? [message.content] : Array.isArray(message.content)
+          ? message.content.filter(block => block.type === 'text').map(block => block.text as string) : []).join('\n');
+    if (userText.includes('Only report their status.')) return anthropicTextTurn(1, 'The buddies are idle.');
+    if (toolResultCount === 0) return anthropicToolTurn(1, 'cindy_mcp_list_tools', {
+      server: 'cindy_helper', tool: 'call_tool',
+    });
+    const calls = [...userText.matchAll(/server="cindy_helper", tool="call_tool", and args=(\{[^\n]+\}\}) once/g)]
+      .map(match => JSON.parse(match[1]));
+    const next = calls[toolResultCount - 1];
+    return next ? anthropicToolTurn(toolResultCount + 1, 'cindy_mcp_call_tool', {
+      server: 'cindy_helper', tool: 'call_tool',
+      args: { ...next, args: { ...next.args, message: 'Isolated fixture greeting' } },
+    }) : anthropicTextTurn(toolResultCount + 1, 'Fixture delivery finished.');
+  }
   if (requestBody.includes('hand off simulator QR directly')) {
     return toolResultCount === 0
       ? anthropicToolTurn(1, 'request_input_handoff', { purpose: 'Scan to sign in', image: 'simulator-qr.png' })
@@ -188,6 +223,13 @@ function scriptedAnthropicTurn(requestBody: string): string {
     ];
     const step = calls[toolResultCount];
     return step ? anthropicToolTurn(toolResultCount + 1, step.name, step.input) : anthropicTextTurn(toolResultCount + 1, 'Controls verified');
+  }
+  if (requestBody.includes('call the calendar plugin without the gateway')) {
+    return toolResultCount === 0
+      ? anthropicToolTurn(1, 'mcp__cindy__ghost_call', {
+        ghost_id: 'calendar', tool: 'call_tool', args: { name: 'list_calendars', args: { include_hidden: false } },
+      })
+      : anthropicTextTurn(2, 'Calendars listed directly');
   }
   if (requestBody.includes('correct plugin gateway arguments')) {
     const request = JSON.parse(requestBody) as { system?: Array<{ text?: string }> };
@@ -412,6 +454,8 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   let agentHome = '';
   const orcaCalls: Array<Record<string, unknown>> = [];
   const controlCalls: Array<Record<string, unknown>> = [];
+  const buddyWireCalls: unknown[] = [];
+  const buddyReferenceDeliveries: Array<{ targetSessionId: string; message: string }> = [];
   const handoffCalls: Array<Record<string, unknown>> = [];
   const pluginWireCalls: Array<{ name: string; arguments: unknown }> = [];
   let controlSize = 16;
@@ -663,7 +707,13 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         return;
       }
       if (req.url?.includes('/controls')) {
-        const server = createXdtHelperMcpServer({ inputHandoff: {
+        const server = createXdtHelperMcpServer({
+          sendToSession: async input => {
+            if (!input.targetSessionId?.startsWith('buddy-reference-fixture-')) throw new Error('Unexpected fixture recipient');
+            buddyReferenceDeliveries.push({ targetSessionId: input.targetSessionId, message: input.message });
+            return { ok: true, targetSessionId: input.targetSessionId, agentKind: 'pi', wakeKind: 'queued',
+              targetTitle: null, targetLastUserSendAt: null };
+          }, inputHandoff: {
           start: async () => ({ ok: true, requestId: 'window-handoff' }),
           startImage: async (_context, input) => {
             handoffCalls.push({ ...input });
@@ -681,7 +731,11 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         res.on('close', () => { void transport.close(); void server.close(); });
         await server.connect(transport);
         const body = await readBody(req);
-        await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
+        const rpc = body ? JSON.parse(body) : undefined;
+        if (rpc?.method === 'tools/call' && rpc.params?.arguments?.name === 'send_to_session') {
+          buddyWireCalls.push(rpc.params.arguments);
+        }
+        await transport.handleRequest(req, res, rpc);
         return;
       }
       const isPlugins = req.url?.includes('/plugins') ?? false;
@@ -843,6 +897,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     bridgeMode:
         | 'plugins' | 'controls' | 'local' | 'orca' | 'local-multi' | 'bot-memory' | 'remote' | 'remote-sse' | 'remote-paginated' | 'remote-failures' | 'recovery' = 'local',
     logger: Logger = noopLogger,
+    overrides: Partial<AgentDeps> = {},
   ): AgentDeps {
     return {
       auth: {
@@ -1048,6 +1103,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
           },
         };
       },
+      ...overrides,
     };
   }
 
@@ -1059,13 +1115,14 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     prompt = 'call the echo tool',
     localHostOnly: boolean | 'native' = false,
     sessionId = `mcp-itest-${permissionMode}`,
+    overrides: Partial<AgentDeps> = {},
   ): Promise<{
     events: AgentEvent[];
     permissionAsked: boolean;
     requestBodies: string[];
     requests: Array<Record<string, unknown>>;
   }> {
-    const agent = new PiAgent(buildDeps(bridgeMode));
+    const agent = new PiAgent(buildDeps(bridgeMode, noopLogger, overrides));
     const cwd = mkdtempSync(path.join(tmpdir(), 'pi-mcp-cwd-'));
     const requestStart = modelRequests.length;
     const requestBodyStart = modelRequestBodies.length;
@@ -1139,6 +1196,71 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     }
   });
 
+  it('gates direct ghost_call with one snapshot scan and preserves gateway fallback', { timeout: 120_000 }, async () => {
+    const approvals: string[] = [];
+    pluginWireCalls.length = 0;
+    const zeroSpy = vi.fn(() => ({ prompt: '', visibleCount: 0 }));
+    const zero = await runOneTurn('ask', async req => { if (req.kind === 'permission') approvals.push(req.toolName); return { kind: 'permission', behavior: 'allow' }; }, 'plugins', 'correct plugin gateway arguments', false, 'direct-ghost-zero', { getGhostRosterSnapshot: zeroSpy });
+    expect(zeroSpy).toHaveBeenCalledTimes(1);
+    const zeroTools = (zero.requests[0]?.tools ?? []) as Array<{ name?: string }>;
+    expect(zeroTools.some((tool) => tool.name === 'mcp__cindy__ghost_call')).toBe(false);
+    expect(pluginWireCalls.some((call: any) => call.tool === 'ghost_call' || call.name === 'ghost_call')).toBe(true);
+    expect(approvals).toContain('mcp__cindy__ghost_call');
+    const oneSpy = vi.fn(() => ({ prompt: 'WORKDIR_GHOST_ROSTER_CANARY', visibleCount: 1 }));
+    const one = await runOneTurn('ask', async () => ({ kind: 'permission', behavior: 'allow' }), 'plugins', 'call the calendar plugin without the gateway', false, 'direct-ghost-one', { getGhostRosterSnapshot: oneSpy });
+    expect(oneSpy).toHaveBeenCalledTimes(1);
+    const oneTools = (one.requests[0]?.tools ?? []) as Array<{ name?: string }>;
+    expect(oneTools.some((tool) => tool.name === 'mcp__cindy__ghost_call')).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(oneTools), 'utf8')).toBeGreaterThan(Buffer.byteLength(JSON.stringify(zeroTools), 'utf8'));
+  });
+
+  it('fails open to direct ghost_call when roster snapshot throws', { timeout: 120_000 }, async () => {
+    const diagnostics: Array<{ message: string; ctx?: Record<string, unknown> }> = [];
+    const throwingSpy = vi.fn(() => {
+      const cause = Object.assign(new Error('sensitive path C:\\Users\\alice\\private\\project'), { code: 'ENOENT' });
+      throw Object.assign(new AggregateError([cause], 'sensitive aggregate C:\\Users\\alice\\private\\project'), { code: 'EACCES' });
+    });
+    const result = await runOneTurn('ask', async () => ({ kind: 'permission', behavior: 'allow' }), 'plugins', 'call the calendar plugin without the gateway', false, 'direct-ghost-throw', {
+      getGhostRosterSnapshot: throwingSpy,
+      logger: recordingLogger(diagnostics),
+    });
+    expect(result.events.some((event) => event.type === 'done')).toBe(true);
+    const tools = (result.requests[0]?.tools ?? []) as Array<{ name?: string }>;
+    expect(tools.some((tool) => tool.name === 'mcp__cindy__ghost_call')).toBe(true);
+    const warning = diagnostics.find(entry => entry.message.startsWith('pi ghost roster snapshot failed'));
+    expect(warning?.ctx).toMatchObject({ errorName: 'AggregateError', errorCode: 'EACCES' });
+    expect(JSON.stringify(warning?.ctx)).toContain('ENOENT');
+    expect(JSON.stringify(warning?.ctx)).not.toContain('C:\\Users\\alice\\private\\project');
+  });
+
+  it('fails open to direct ghost_call when installation scan is incomplete', { timeout: 120_000 }, async () => {
+    const result = await runOneTurn('ask', async () => ({ kind: 'permission', behavior: 'allow' }), 'plugins', 'call the calendar plugin without the gateway', false, 'direct-ghost-incomplete', {
+      getGhostRosterSnapshot: () => ({ prompt: '', visibleCount: null }),
+    });
+    const tools = (result.requests[0]?.tools ?? []) as Array<{ name?: string }>;
+    expect(tools.some(tool => tool.name === 'mcp__cindy__ghost_call')).toBe(true);
+  });
+
+  it('calls plugin tools directly through mcp__cindy__ghost_call with the gateway permission identity', { timeout: 90_000 }, async () => {
+    pluginWireCalls.length = 0;
+    const approvals: Array<{ toolName: string; input: unknown }> = [];
+    const { requests } = await runOneTurn('ask', async request => {
+      if (request.kind === 'permission') approvals.push({ toolName: request.toolName, input: request.input });
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'plugins', 'call the calendar plugin without the gateway', false, 'plugin-direct-ghost-call');
+    const call = { ghost_id: 'calendar', tool: 'call_tool', args: { name: 'list_calendars', args: { include_hidden: false } } };
+    const toolNames = (requests[0].tools as Array<{ name: string }>).map(tool => tool.name);
+    expect(toolNames).toContain('mcp__cindy__ghost_call');
+    const system = (requests[0].system as Array<{ text?: string }>).map(part => part.text ?? '').join('\n');
+    const promptedTool = system.match(/When the top-level tool (\S+) is available, call plugin tools with it directly/)?.[1];
+    expect(toolNames).toContain(promptedTool);
+    expect(system).not.toContain('not top-level Pi tools');
+    expect(pluginWireCalls).toEqual([{ name: 'ghost_call', arguments: call }]);
+    expect(approvals).toEqual([{ toolName: 'mcp__cindy__ghost_call', input: call }]);
+    expect(latestToolResultContent(requests.at(-1)!)).toContain('CALENDARS[primary]');
+    expect(requests).toHaveLength(2);
+  });
+
   it('registers and removes an HTTP server through the native tool catalog', { timeout: 30_000 }, async () => {
     const packageRoot = path.join(agentHome, 'catalog-user-package');
     mkdirSync(packageRoot, { recursive: true });
@@ -1167,6 +1289,53 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
       expect(await handle.callNativeToolCatalog!('unregisterMcpServer', ['catalog_native'])).toBeNull();
       expect(await handle.callNativeToolCatalog!('getActiveTools', [])).not.toContain('mcp__catalog_native__echo');
     } finally { await handle.close(); }
+  });
+
+  it.each([1, 2, 0])('executes projected buddy calls through real Pi with a scripted model (%s recipients)', { timeout: 90_000 }, async recipients => {
+    buddyReferenceDeliveries.length = 0;
+    const count = recipients || 2;
+    const chips = Array.from({ length: count }, (_, index) => {
+      const botId = `buddy-reference-fixture-${index}`;
+      return { botId, href: buildBotReferenceHref(botId) };
+    });
+    const text = chips.map(chip => `[Buddy](${chip.href})`).join(' ') +
+      (recipients ? ' Send each buddy a short greeting.' : ' Only report their status.');
+    const agentReferences = chips.map(chip => {
+      const wire = `[Buddy](${chip.href})`;
+      return { kind: 'bot' as const, start: text.indexOf(wire), end: text.indexOf(wire) + wire.length,
+        ...chip, name: 'Fixture buddy', hostSnapshot: { availability: 'ready' as const, activity: 'idle' as const,
+          activeDelegations: 0, mainSessionId: chip.botId } };
+    });
+    const prompt = projectAgentFacingText({ text, agentReferences, sendToSession: { agentKind: 'pi', supportsRemote: false } });
+    const approvals: string[] = [];
+    const { requests } = await runOneTurn('ask', async request => {
+      if (request.kind === 'permission') approvals.push(request.toolName);
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'controls', prompt, false, `buddy-reference-fixture-caller-${recipients}`);
+    expect(buddyReferenceDeliveries).toEqual(chips.slice(0, recipients).map(chip => ({
+      targetSessionId: chip.botId, message: 'Isolated fixture greeting',
+    })));
+    expect(approvals).toEqual(Array.from({ length: recipients }, () => 'mcp__cindy_helper__call_tool'));
+    if (recipients) expect(latestToolResultContent(requests.at(-1)!)).toContain('queued');
+  });
+
+  it.each([
+    ['args2', 'ask'], ['args2', 'bypassPermissions'], ['args_level', 'ask'],
+  ] as const)('delivers only the corrected buddy reply after %s (%s)', { timeout: 90_000 }, async (key, mode) => {
+    buddyReferenceDeliveries.length = 0;
+    buddyWireCalls.length = 0;
+    const approvals: unknown[] = [];
+    const { requests } = await runOneTurn(mode, async request => {
+      if (request.kind === 'permission') approvals.push(request.input);
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'controls', 'retry buddy reply after ' + key, false, 'buddy-retry-' + key + '-' + mode);
+    const corrected = { name: 'send_to_session', args: { target_session_id: 'buddy-reference-fixture-0', message: 'ok' } };
+    expect(latestToolResultContent(requests[2])).toMatch(/send_to_session.*args[.]args/);
+    expect(latestToolResultContent(requests[2])).toContain(`Received args.${key} instead of args.args.`);
+    expect(buddyWireCalls).toEqual([corrected]);
+    expect(approvals).toEqual(mode === 'ask' ? [corrected] : []);
+    expect(buddyReferenceDeliveries).toEqual([{ targetSessionId: 'buddy-reference-fixture-0', message: 'ok' }]);
+    expect(latestToolResultContent(requests.at(-1)!)).toContain('queued');
   });
 
   it('discovers and calls Cindy controls through the real Pi gateway', { timeout: 90_000 }, async () => {

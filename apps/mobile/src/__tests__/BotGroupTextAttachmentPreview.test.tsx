@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { openBrowserAsync } from 'expo-web-browser';
+import { Alert } from 'react-native';
 import { writeClipboardText } from '@/session/messageActions';
-import { withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
+import { downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
+import { NativePreviewModal } from '@/session/NativePreviewModal';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import {
   BotGroupTextAttachmentPreview,
   botGroupTextAttachmentPreviewKind,
@@ -18,10 +21,12 @@ const nativeList = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
 vi.mock('@/platform/chrome', () => ({
-  NativePullDownMenu: ({ children }: any) => children,
-  usesNativePullDownMenu: () => false,
+  NativePullDownMenu: ({ children, actions, onAction }: { children: React.ReactNode; actions: { id: string; title: string; disabled?: boolean }[]; onAction(id: string): void }) =>
+    createElement('div', null, children, ...actions.map(({ id, title, disabled }) =>
+      createElement('button', { key: id, 'aria-label': title, disabled, onClick: () => onAction(id) }))),
+  usesNativePullDownMenu: () => true,
 }));
-vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ withDownloadedRemoteMediaFile: vi.fn() }));
+vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ withDownloadedRemoteMediaFile: vi.fn(), downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['ExternalLink','X','Copy','Search','WrapText','ListOrdered','ChevronLeft','ChevronRight','Ellipsis'].map(key => [key, () => null])));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -45,7 +50,8 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('@/session/HtmlFileReader', async () => {
   const React = await import('react');
   return {
-    HtmlFileReader: ({ html, javaScriptEnabled, testID }: any) => React.createElement('div', {
+    HtmlFileReader: ({ html, javaScriptEnabled, testID, onFailure }: any) => React.createElement('div', {
+      onClick: () => onFailure(),
       'data-testid': testID,
       'data-javascript-enabled': String(javaScriptEnabled),
     }, html),
@@ -54,7 +60,8 @@ vi.mock('@/session/HtmlFileReader', async () => {
 vi.mock('@/session/MarkdownFileReader', async () => {
   const React = await import('react');
   return {
-    MarkdownFileReader: ({ markdown, imageSources, testID }: any) => React.createElement('div', {
+    MarkdownFileReader: ({ markdown, imageSources, testID, onFailure }: any) => React.createElement('div', {
+      onClick: () => onFailure(),
       'data-testid': testID,
       'data-image-source-count': String(imageSources?.size ?? 'missing'),
     }, markdown),
@@ -79,7 +86,13 @@ vi.mock('react-native', async () => {
   }, children);
   return {
     Alert: { alert: vi.fn() },
-    ScrollView: render('div'),
+    Platform: { OS: 'android' },
+    ScrollView: ({ children, testID, horizontal, contentContainerStyle }: any) => React.createElement('div', {
+      'data-testid': testID,
+      'data-scroll-axis': horizontal ? 'horizontal' : 'vertical',
+      'data-content-flex-grow': contentContainerStyle?.flexGrow,
+      'data-content-flex': contentContainerStyle?.flex,
+    }, children),
     TextInput: render('input'),
     ActivityIndicator: render('span'),
     FlatList: React.forwardRef((props: any, ref) => {
@@ -113,6 +126,8 @@ beforeEach(() => {
   downloadState.text = '';
   downloadState.tooLargeCount = 0;
   downloadState.failedCount = 0;
+  vi.mocked(Alert.alert).mockClear();
+  vi.mocked(downloadRemoteMediaShareTemp).mockReset();
   vi.mocked(openBrowserAsync).mockClear();
   vi.mocked(withDownloadedRemoteMediaFile).mockReset().mockImplementation(async (
     _url,
@@ -177,6 +192,93 @@ describe('bot-group text attachment preview kinds', () => {
 });
 
 describe('BotGroupTextAttachmentPreview', () => {
+  it.each([
+    ['html', 'report.html', 'Html'],
+    ['markdown', 'notes.md', 'Markdown'],
+  ] as const)('reopens a fresh %s reader only after manual retry', async (kind, fileName, reader) => {
+    const { container, resolve } = await renderPreview(kind, fileName, 'Report');
+    const selector = `[data-testid="groupChat.server.attachment${reader}Preview"]`;
+    const first = container.querySelector<HTMLElement>(selector)!;
+    act(() => first.click());
+    expect(container.querySelector(selector)).toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!.click());
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(selector)?.textContent).toBe('Report');
+    expect(container.querySelector(selector)).not.toBe(first);
+  });
+
+  it('keeps the timeline covered during a failed text preview and until the last preview closes', async () => {
+    downloadState.failedCount = 1;
+    expect(hasActiveNativeModal()).toBe(false);
+    const { container, onClose } = await renderPreview('markdown', 'notes.md', '');
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.failed"]')).not.toBeNull();
+    expect(hasActiveNativeModal()).toBe(true);
+    const other = createRoot(document.createElement('div'));
+    try {
+      act(() => other.render(<NativePreviewModal visible />));
+      act(() => root!.render(null));
+      expect(hasActiveNativeModal()).toBe(true);
+      act(() => other.render(<NativePreviewModal visible={false} />));
+      expect(hasActiveNativeModal()).toBe(false);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      act(() => other.unmount());
+    }
+  });
+
+  it.each(['resolve', 'reject', 'abort'] as const)('unlocks sharing when a retried preview cancels pending share preparation (%s)', async outcome => {
+    const { shareAsync } = await import('expo-sharing');
+    const nativeShare = vi.mocked(shareAsync).mockReset().mockResolvedValue(undefined);
+    let finish!: () => void;
+    vi.mocked(downloadRemoteMediaShareTemp)
+      .mockImplementationOnce(() => new Promise<string | null>((resolve, reject) => {
+        finish = () => outcome === 'reject' ? reject(new Error('cancelled')) : resolve(outcome === 'abort' ? null : 'file:///cache/stale.md');
+      }))
+      .mockResolvedValueOnce('file:///cache/new.md');
+    downloadState.failedCount = 1;
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    const share = () => container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    await act(async () => share().click());
+    expect(share().disabled).toBe(true);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!.click());
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentMarkdownPreview"]')?.textContent).toBe('# Notes');
+    expect(vi.mocked(downloadRemoteMediaShareTemp).mock.calls[0]![3]?.aborted).toBe(true);
+    expect(share().disabled).toBe(true);
+    await act(async () => finish());
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(nativeShare).not.toHaveBeenCalled();
+    expect(share().disabled).toBe(false);
+    await act(async () => share().click());
+    expect(nativeShare).toHaveBeenCalledExactlyOnceWith('file:///cache/new.md', { mimeType: 'application/octet-stream' });
+  });
+
+  it('starts just one share for two presses before the disabled state commits', async () => {
+    const { shareAsync } = await import('expo-sharing');
+    const nativeShare = vi.mocked(shareAsync).mockReset().mockResolvedValue(undefined);
+    vi.mocked(downloadRemoteMediaShareTemp).mockResolvedValue('file:///cache/notes.md');
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    const share = container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    await act(async () => { share.click(); share.click(); });
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledTimes(1);
+    expect(nativeShare).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the timeline covered by a share error even if the preview closes first', async () => {
+    vi.mocked(downloadRemoteMediaShareTemp).mockRejectedValueOnce(new Error('download unavailable'));
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    const share = container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    expect(share).not.toBeNull();
+    await act(async () => share.click());
+
+    const [title, , buttons] = vi.mocked(Alert.alert).mock.calls[0]!;
+    expect(title).toBe('groupChat.server.attachmentFailed');
+    act(() => root!.render(null));
+    expect(hasActiveNativeModal()).toBe(true);
+    buttons?.[0]?.onPress?.();
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
   it('renders HTML with JavaScript disabled after resolving a fresh HTTPS attachment', async () => {
     const { container, resolve } = await renderPreview('html', 'report.html', '<script>steal()</script><p>Report</p>');
     const reader = container.querySelector('[data-testid="groupChat.server.attachmentHtmlPreview"]');
@@ -256,6 +358,21 @@ describe('BotGroupTextAttachmentPreview', () => {
     const { container } = await renderPreview('json', 'empty.json', '');
     expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.empty"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.failed"]')).toBeNull();
+  });
+
+  it('keeps the retry and browser fallback reachable together in a scrollable error view', async () => {
+    downloadState.tooLargeCount = 1;
+    const { container } = await renderPreview('markdown', 'notes.md', 'body');
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!;
+    const outside = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewOpenOutside"]')!;
+    const scroller = retry.closest('[data-scroll-axis="vertical"]');
+    expect(scroller).not.toBeNull();
+    expect(scroller?.contains(outside)).toBe(true);
+    expect(scroller?.textContent).toContain('groupChat.server.attachmentPreviewTooLarge');
+    expect(scroller?.getAttribute('data-content-flex-grow')).toBe('1');
+    expect(scroller?.hasAttribute('data-content-flex')).toBe(false);
+    await act(async () => retry.click());
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentMarkdownPreview"]')).not.toBeNull();
   });
 
   it('renews the attachment URL before opening the browser fallback', async () => {

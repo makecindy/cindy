@@ -12,7 +12,7 @@ import {
 import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/handoffWorkingDir.js';
 import { admitDispatchedPluginEngineTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
-import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
@@ -52,6 +52,12 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
     request.onWriteStarted();
   };
   const openWorker = createOrcaRemoteWorkerSessionOpener({
+    readLocalDraftDefault: () => undefined,
+    async readVisibleLocalModels(agent) {
+      const catalog = await request.readModels({ agent, snapshotOnly: true, omitLocations: true });
+      return catalog[agent === 'claude-code' ? 'claude_code' : agent] ?? [];
+    },
+    discoverVisibleLocalModels: null,
     openSession: (options, commit) => openSession({
       ...options,
       async admitRuntime(id, selection) {
@@ -87,7 +93,9 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Choose this computer for the Worker Agent');
       try {
         if (selection.fastMode) throw new Error('Plugin engines do not support Fast');
-        const admitted = admitDispatchedPluginEngineTarget(selection, listPluginEngineViews(), readModelDisableOverrides());
+        const engines = await listPluginEngineViewsForAdmission(selection.providerId);
+        assertWrite();
+        const admitted = admitDispatchedPluginEngineTarget(selection, engines, readModelDisableOverrides());
         if (admitted.permissionMode !== selection.permissionMode)
           throw new Error('The selected plugin engine does not support the Worker permission mode');
         return { ...selection, model: admitted.model, effort: admitted.effort, fastMode: false };
@@ -137,11 +145,9 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       }
       return openWorker(input, lead);
     },
-    async closeRuntime(id) {
+    async closeRuntime(id, origin) {
       assertWrite();
-      await ports.input.stop(id);
-      assertWrite();
-      await ports.input.closeRuntime(id);
+      await ports.input.archiveWorkerRuntime(id, origin, assertWrite);
     },
     async writeRemoteLead(sessionId, lead) {
       assertWrite();

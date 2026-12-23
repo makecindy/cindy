@@ -8,6 +8,7 @@ import type {
   HomeListSortBy,
   HomeStatusFilter,
 } from "@/session/homeListPriority";
+import type { HomeFooterHintPreferences } from "@/session/homeFooterHints";
 import type { HomeProjectOrder } from "@/session/homeProjectOrder";
 import { canBrowseMobileHomeDevice, type MobileHomeDeviceFilterItem } from "@/session/mobileHome";
 import {
@@ -96,7 +97,7 @@ export function openHomeRemoteCollection(
   });
 }
 
-export interface HomeDisplayMenuState {
+export interface HomeDisplayMenuState extends HomeFooterHintPreferences {
   groupByProject: boolean;
   groupDevice?: boolean;
   hasDeviceGroups?: boolean;
@@ -119,7 +120,7 @@ export interface HomeDisplayMenuState {
   taskInfoFields: readonly HomeTaskInfoField[];
 }
 
-export type HomeDisplayPatch = Partial<Omit<HomeDisplayMenuState, "taskInfoFields">> & {
+export type HomeDisplayPatch = Partial<Omit<HomeDisplayMenuState, "taskInfoFields" | keyof HomeFooterHintPreferences>> & {
   taskInfoFields?: HomeTaskInfoField[];
 };
 
@@ -325,6 +326,12 @@ export function buildHomeDisplayPullDownActions(input: {
       : []),
   ];
 
+  const teammateValue = state.teammateFilter === "none"
+    ? t(`${MENU}.summaryNone`)
+    : Array.isArray(state.teammateFilter) && state.teammateFilter.length > 0
+      ? t(`${MENU}.filterSelectedTeammates`, { count: state.teammateFilter.length })
+      : t(`${MENU}.filterAnySource`);
+
   const filter = submenu(
     "filter",
     t(`${MENU}.filterHeading`),
@@ -337,12 +344,9 @@ export function buildHomeDisplayPullDownActions(input: {
         ]),
         section("filter.projects.list", projectRows),
       ]),
-      submenu("filter.teammates", t(`${MENU}.filterTeammatesHeading`),
-        !state.teammateFilter || state.teammateFilter === "all" ? t(`${MENU}.filterAnySource`)
-          : state.teammateFilter === "none" ? t(`${MENU}.filterHideAllTeammates`)
-          : t(`${MENU}.filterSelectedTeammates`, { count: state.teammateFilter.length }), "person.2", [
+      submenu("filter.teammates", t(`${MENU}.filterTeammatesHeading`), teammateValue, "person.2", [
         section("filter.teammates.allGroup", [
-          checkable("filter.teammates.all", t(`${MENU}.filterAnySource`), !state.teammateFilter || state.teammateFilter === "all"),
+          checkable("filter.teammates.all", t(`${MENU}.filterAnySource`), state.teammateFilter === "all"),
         ]),
         ...(teammateRows.length > 0 ? [section("filter.teammates.list", teammateRows)] : []),
       ]),
@@ -376,11 +380,14 @@ export function buildHomeDisplayPullDownActions(input: {
     ],
   );
 
+  const offersInboxClearedHint = inboxMode && state.inboxClearedHintHidden !== undefined;
   const hideSummary = [
     state.hideAutomations ? t(`${MENU}.hideOptions.automations`) : null,
     state.hideIm ? t(`${MENU}.hideOptions.im`) : null,
     state.hideTaskCreated ? t(`${MENU}.hideOptions.taskCreated`) : null,
     state.teammateFilter === "none" ? t(`${MENU}.hideOptions.teammates`) : null,
+    state.taskSuggestionFooterDismissed ? t(`${MENU}.hideOptions.taskSuggestions`) : null,
+    offersInboxClearedHint && state.inboxClearedHintHidden ? t(`${MENU}.hideOptions.inboxClearedHint`) : null,
   ].filter(Boolean).join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`);
 
   const hide = submenu(
@@ -393,6 +400,12 @@ export function buildHomeDisplayPullDownActions(input: {
       checkable("hide.im", t(`${MENU}.hideOptions.im`), state.hideIm === true, true),
       checkable("hide.taskCreated", t(`${MENU}.hideOptions.taskCreated`), state.hideTaskCreated === true, true),
       checkable("hide.teammates", t(`${MENU}.hideOptions.teammates`), state.teammateFilter === "none", true),
+      ...(state.taskSuggestionFooterDismissed === undefined ? [] : [
+        checkable("hide.taskSuggestions", t(`${MENU}.hideOptions.taskSuggestions`), state.taskSuggestionFooterDismissed, true),
+      ]),
+      ...(offersInboxClearedHint ? [
+        checkable("hide.inboxClearedHint", t(`${MENU}.hideOptions.inboxClearedHint`), state.inboxClearedHintHidden === true, true),
+      ] : []),
     ],
   );
 
@@ -463,6 +476,19 @@ export function buildHomeDisplayPullDownActions(input: {
       ]),
     ]),
   ];
+}
+
+export function homeFooterHintActionPatch(
+  id: string,
+  state: HomeDisplayMenuState,
+): HomeFooterHintPreferences | null {
+  if (id === "hide.taskSuggestions" && state.taskSuggestionFooterDismissed !== undefined) {
+    return { taskSuggestionFooterDismissed: !state.taskSuggestionFooterDismissed };
+  }
+  if (id === "hide.inboxClearedHint" && state.taskListMode === "inbox" && state.inboxClearedHintHidden !== undefined) {
+    return { inboxClearedHintHidden: !state.inboxClearedHintHidden };
+  }
+  return null;
 }
 
 export function homeDisplayActionPatch(

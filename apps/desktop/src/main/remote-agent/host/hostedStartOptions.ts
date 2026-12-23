@@ -1,4 +1,4 @@
-import { LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
+import { LOCAL_AGENT_CLIENT, type AgentSessionHandle, type StartSessionOptions } from '@cindy/maker-core';
 import type { RemoteAgentKind } from '@cindy/device-link';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import type { HostedStartInput } from './runHost.js';
@@ -22,6 +22,16 @@ export function hostedContextWindowBudget(
   return settled === null ? {} : { contextWindowBudget: settled };
 }
 
+export async function startHostedAfterFastPolicy(
+  input: HostedStartInput,
+  bindFastPolicy: (providerId: string, sessionId: string) => Promise<void>,
+  start: () => Promise<AgentSessionHandle>,
+): Promise<AgentSessionHandle> {
+  if (input.groupProviderId) await bindFastPolicy(input.groupProviderId, input.hostSessionId);
+  input.assertStartupCurrent?.();
+  return start();
+}
+
 export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): StartSessionOptions {
   const { options, workspace } = input;
   const client = options.localApplication;
@@ -36,9 +46,11 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
       storageDirectory: input.localApplicationStorage,
     } } : {}),
     sessionId: input.hostSessionId,
+    ...(input.startupSignal ? { startupSignal: input.startupSignal } : {}),
     ...(input.confirmRuntimeSelection ? { confirmHostedRuntimeSelection: true } : {}),
     workingDir: input.shadowDir,
     model: options.model,
+    ...(!input.guest && options.subscriptionReservePercent ? { subscriptionReservePercent: options.subscriptionReservePercent } : {}),
     ...(options.providerId !== undefined ? { providerId: options.providerId } : {}),
     ...(options.effort ? { effort: options.effort as StartSessionOptions['effort'] } : {}),
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
@@ -58,11 +70,15 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     ...(options.displayReasoning ? { displayReasoning: options.displayReasoning as StartSessionOptions['displayReasoning'] } : {}),
     ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
     ...(options.codexHistoryHasProductPrompt !== undefined ? { codexHistoryHasProductPrompt: options.codexHistoryHasProductPrompt } : {}),
-    ...(options.vendorOptions ? { vendorOptions: { ...options.vendorOptions } } : {}),
+    ...(options.vendorOptions || options.requireNativeResume ? { vendorOptions: {
+      ...options.vendorOptions,
+      ...(options.requireNativeResume ? { _cindyRequireNativeResume: true } : {}),
+    } } : {}),
     extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
     writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
     deviceHosted: {
       ...workspace,
+      ...(options.acpSkillsAllowed === true ? { acpSkillsAllowed: true } : {}),
       workingDir: input.virtualWorkspace ? input.shadowDir : workspace.workingDir,
       pathPlatform: input.virtualWorkspace ? process.platform : workspace.platform,
       extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
@@ -80,7 +96,14 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
         ? { guestProvider: { ...input.guestProvider, modelIds: [...input.guestProvider.modelIds] } }
         : {}),
       ...(input.controllerManagedSkills
-        ? { controllerManagedSkills: { claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots] } }
+        ? {
+            controllerManagedSkills: {
+              claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots],
+              ...(input.controllerManagedSkills.hostedManagedSkillDirs
+                ? { hostedManagedSkillDirs: [...input.controllerManagedSkills.hostedManagedSkillDirs] }
+                : {}),
+            },
+          }
         : {}),
       ...(input.onClaudeConfigDir ? { onClaudeConfigDir: input.onClaudeConfigDir } : {}),
     },

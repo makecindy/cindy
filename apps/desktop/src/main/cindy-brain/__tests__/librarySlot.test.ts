@@ -1787,6 +1787,47 @@ describe('GhostLibrarySlot', () => {
     expect(syncAgentReadonlyExtraDir).toHaveBeenCalledWith(GHOST_ID, null);
   });
 
+  it.each([
+    ['SQL disposal fails', 'SQL close failed'],
+    ['the hold retires after vault invalidation', 'Library hold expired'],
+    ['extra-dir revocation fails', 'extra-dir revoke failed'],
+  ])('a successor maintenance hold revokes the old extra-dir grant when %s', async (failure, message) => {
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const opened = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+    expect(opened).toMatchObject({ ok: true, authorizedReadonly: true });
+    const sql = createSqlService.mock.results[0].value as LibrarySqlService;
+    const vault = createVault.mock.results[0].value as LibraryVault;
+    let generation = 1;
+    const assertHeld = (expected: number) => () => {
+      if (generation !== expected) throw new Error('Library hold expired');
+    };
+    syncAgentReadonlyExtraDir.mockClear();
+    if (failure === 'SQL disposal fails') {
+      vi.spyOn(sql, 'disposeStrict').mockRejectedValueOnce(new Error(message));
+    } else if (failure === 'the hold retires after vault invalidation') {
+      const invalidate = vault.invalidateStrict.bind(vault);
+      vi.spyOn(vault, 'invalidateStrict').mockImplementationOnce(async () => {
+        await invalidate();
+        generation = 2;
+      });
+    } else {
+      syncAgentReadonlyExtraDir.mockRejectedValueOnce(new Error(message));
+    }
+
+    await expect(slot.closeForMaintenance(GHOST_ID, undefined, assertHeld(1))).rejects.toThrow(message);
+    expect(slot['sessions'].has(GHOST_ID)).toBe(false);
+    expect(slot['extraDirGrant']).toEqual({ ghostId: GHOST_ID, root });
+    generation = 2;
+    syncAgentReadonlyExtraDir.mockClear();
+
+    await slot.closeForMaintenance(GHOST_ID, undefined, assertHeld(2));
+    expect(syncAgentReadonlyExtraDir).toHaveBeenCalledExactlyOnceWith(GHOST_ID, null);
+    expect(slot['extraDirGrant']).toBeNull();
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true });
+    expect(createSqlService).toHaveBeenCalledTimes(2);
+    expect(createVault).toHaveBeenCalledTimes(2);
+  });
+
   it('bind generation 变了:握手换身份,extraDirs 同步新根不留旧根', async () => {
     await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
     const defaultRoot = path.join(defaultRootBase, GHOST_ID);

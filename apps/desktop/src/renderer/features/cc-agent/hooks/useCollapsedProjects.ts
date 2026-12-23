@@ -1,3 +1,4 @@
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createLogger } from '@/lib/logger';
 import { readSidebarOwnerStorage, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
@@ -19,7 +20,7 @@ type Stored = Record<string, StoredEntry>;
 function storedProjectKeyForIdentity(
   stored: Stored,
   projectKeyOrWorkingDir: string,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): string | null {
   const projectKey = normalizeProjectKey(projectKeyOrWorkingDir);
   if (!projectKey) return null;
@@ -41,7 +42,7 @@ interface UseCollapsedProjectsReturn {
   isAllCollapsed: boolean;
 }
 
-function loadFromStorage(ownerId: string | null, localPlatform: string): Stored {
+function loadFromStorage(ownerId: string | null, localPlatform: ProjectKeyComparisonScope): Stored {
   try {
     const raw = readSidebarOwnerStorage(STORAGE_KEY, ownerId);
     if (!raw) return {};
@@ -85,7 +86,7 @@ function writeToStorage(next: Stored, ownerId: string | null): void {
 export function useCollapsedProjects(
   activeWorkingDirs: readonly string[],
   ownerId: string | null,
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): UseCollapsedProjectsReturn {
   const [stored, setStored] = useState<Stored>(() => loadFromStorage(ownerId, localPlatform));
   const loadedOwnerRef = useRef(ownerId);

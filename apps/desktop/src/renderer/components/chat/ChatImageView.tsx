@@ -1,3 +1,4 @@
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
 import {
   resolveUserImageTileGeometry,
@@ -6,7 +7,7 @@ import {
 } from '@cindy/maker-shared/user-image-strip';
 import { CHAT_FOCUS_CLASS } from './chatChrome';
 import { useId, useRef, useState } from 'react';
-import { Box, Copy, FolderOpen } from 'lucide-react';
+import { Box, Copy, FolderOpen, Maximize2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
@@ -18,7 +19,9 @@ import {
   DropdownMenuItem,
 } from '@/components/ui/dropdown-menu';
 import { extractIpcError } from '@/utils/ipcError';
+import { useMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { ImageLightbox } from './ImageLightbox';
+import { MediaSidebarAction } from './MediaSidebarAction';
 import type { GalleryOccurrence } from './ImageGalleryContext';
 import { useImageClipboard } from './useImageClipboard';
 import { ModelLightbox } from './ModelLightbox';
@@ -26,7 +29,11 @@ import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatLoadingImage } from './ChatLoadingImage';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
-import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import {
+  isRemoteMediaUrl,
+  toRemoteMediaManualRetryUrl,
+  toRemoteMediaPreviewUrl,
+} from '../../../shared/remoteMediaUrl';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import type { ToolMediaModelFile } from './AgentActionRow';
 
@@ -50,12 +57,14 @@ function rememberTileSize(src: string, size: UserImageNaturalSize): void {
 
 interface ChatImageViewProps {
   src: string;
+  recoverImage?: () => Promise<boolean>;
+  resolveImage?: () => Promise<string>;
   filename: string;
   variant: ChatImageVariant;
   modelFile?: ToolMediaModelFile;
   sessionId?: string;
   annotationSourceUrl?: string;
-  annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationStrokes?: AnnotationMark[];
   galleryOccurrence?: GalleryOccurrence;
   tileHeight?: number;
 }
@@ -80,6 +89,8 @@ const VARIANT_STYLES: Record<
 
 export function ChatImageView({
   src,
+  recoverImage,
+  resolveImage,
   filename,
   variant,
   modelFile,
@@ -90,8 +101,9 @@ export function ChatImageView({
   tileHeight,
 }: ChatImageViewProps) {
   const { t } = useTranslation();
+  const { preference: previewPreference } = useMediaPreviewOpenPreference();
   const displaySrc = useRemoteMediaUrl(src, sessionId);
-  const [lightboxOpen, setLightboxOpen] = useState<'image' | 'model' | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState<{ kind: 'image' | 'model'; src?: string; forceModal?: boolean } | null>(null);
   const previewTriggerRef = useRef<HTMLImageElement>(null);
   const longImageHintId = useId();
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number } | null>(null);
@@ -121,21 +133,29 @@ export function ChatImageView({
     setLightboxOpen(null);
     previewTriggerRef.current?.focus({ preventScroll: true });
   };
-  const { errored, onLoadError } = useRemoteMediaErrorRetry(displaySrc);
-  const localFailure = useImageLoadFailure(displaySrc);
   const remote = isRemoteMediaUrl(displaySrc);
+  const { errored, onLoadError, retry: retryRemote, manualRetryToken } = useRemoteMediaErrorRetry(displaySrc);
+  const localFailure = useImageLoadFailure(remote ? undefined : displaySrc);
+  const recoveryAttempted = useRef(false);
+  const recoveryInFlight = useRef(false);
+  function retryLocalImage() {
+    if (!recoverImage || recoveryInFlight.current) return;
+    recoveryInFlight.current = true;
+    void recoverImage().then(recovered => { if (recovered) localFailure.retry(); }, () => undefined)
+      .finally(() => { recoveryInFlight.current = false; });
+  }
   const imageStatus = remote ? (errored ? 'unavailable' : null) : localFailure.status;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
-  const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(displaySrc);
+  const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(displaySrc, resolveImage);
 
   if (imageStatus) {
     const placeholder = (
       <ImageMissingPlaceholder
         filename={filename}
         status={imageStatus}
-        onRetry={!remote && localFailure.canRetry ? localFailure.retry : undefined}
+        onRetry={remote ? retryRemote : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
         compact={tile}
       />
     );
@@ -147,6 +167,11 @@ export function ChatImageView({
   }
 
   const { style, className } = VARIANT_STYLES[variant];
+  const previewSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : displaySrc;
+  const inlineSrc =
+    remote && manualRetryToken
+      ? toRemoteMediaManualRetryUrl(previewSrc, manualRetryToken)
+      : previewSrc;
   const tileImageStyle: React.CSSProperties | undefined = tileGeometry
     ? {
         position: 'absolute', inset: 0, width: '100%', height: '100%',
@@ -211,7 +236,7 @@ export function ChatImageView({
       >
         <ChatLoadingImage
           ref={previewTriggerRef}
-          src={displaySrc}
+          src={inlineSrc}
           alt={filename}
           placeholderClassName={tile ? 'absolute inset-0' : undefined}
           style={tileImageStyle ?? (longImage ? {
@@ -221,6 +246,7 @@ export function ChatImageView({
           } : style)}
           aria-describedby={describedBy}
           onLoad={(event) => {
+            recoveryAttempted.current = false;
             const image = event.currentTarget;
             if (!image.isConnected) return;
             const size = { width: image.naturalWidth, height: image.naturalHeight };
@@ -242,7 +268,9 @@ export function ChatImageView({
           data-gallery-src={displaySrc}
           onClick={() => {
             const next = opensModelViewer(modelFile) ? 'model' : 'image';
-            setLightboxOpen(next);
+            if (resolveImage) {
+              void resolveImage().then(resolved => setLightboxOpen({ kind: next, src: resolved }), () => undefined);
+            } else setLightboxOpen({ kind: next });
           }}
           onContextMenu={(e) => {
             if (!showMenu) return;
@@ -250,7 +278,12 @@ export function ChatImageView({
             e.stopPropagation();
             setMenuPos({ x: e.clientX, y: e.clientY });
           }}
-          onError={remote ? onLoadError : localFailure.onError}
+          onError={remote ? onLoadError : () => {
+            localFailure.onError();
+            if (!recoverImage || recoveryAttempted.current) return;
+            recoveryAttempted.current = true;
+            retryLocalImage();
+          }}
         />
         {longImage && (
           <span
@@ -277,9 +310,23 @@ export function ChatImageView({
         >
           <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
-            <DownloadImageMenuItem src={displaySrc} />
+            <DownloadImageMenuItem src={displaySrc} resolveSrc={resolveImage} />
             {modelFile ? (
               <>
+                {opensModelViewer(modelFile) &&
+                  (previewPreference === 'sidebar' ? (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setMenuPos(null);
+                        setLightboxOpen({ kind: 'model', forceModal: true });
+                      }}
+                    >
+                      <Maximize2 className="mr-2 h-4 w-4" />
+                      {t('chat.markdownRenderer.openInPopupPreview')}
+                    </DropdownMenuItem>
+                  ) : (
+                    <MediaSidebarAction menuItem kind="model" src={modelFile.url} poster={displaySrc} sessionId={sessionId} />
+                  ))}
                 <DropdownMenuItem
                   disabled={modelPending !== null}
                   onSelect={(e) => {
@@ -311,6 +358,24 @@ export function ChatImageView({
               </>
             ) : (
               <>
+                {previewPreference === 'sidebar' ? (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setMenuPos(null);
+                      if (resolveImage) {
+                        void resolveImage().then(
+                          (resolved) => setLightboxOpen({ kind: 'image', src: resolved, forceModal: true }),
+                          () => undefined,
+                        );
+                      } else setLightboxOpen({ kind: 'image', forceModal: true });
+                    }}
+                  >
+                    <Maximize2 className="mr-2 h-4 w-4" />
+                    {t('chat.markdownRenderer.openInPopupPreview')}
+                  </DropdownMenuItem>
+                ) : (
+                  <MediaSidebarAction menuItem kind="image" src={displaySrc} filename={filename} sessionId={sessionId} resolveSrc={resolveImage} />
+                )}
                 {canCopy && (
                   <DropdownMenuItem onClick={handleCopyImage}>
                     <Copy className="mr-2 h-4 w-4" />
@@ -328,29 +393,36 @@ export function ChatImageView({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      {lightboxOpen === 'image' &&
+      {lightboxOpen?.kind === 'image' &&
         (annotationSourceUrl && annotationStrokes?.length && displaySrc === src ? (
           <ImageLightbox
             filename={filename}
+            sessionId={sessionId}
             src={annotationSourceUrl}
             initialStrokes={annotationStrokes}
             annotationFallbackSrc={displaySrc}
             galleryOccurrence={galleryOccurrence}
             enableGallery
+            forceModal={lightboxOpen.forceModal}
             onClose={closePreview}
           />
         ) : (
           <ImageLightbox
             filename={filename}
-            src={displaySrc}
+            sessionId={sessionId}
+            src={lightboxOpen.src ?? displaySrc}
+            resolveOpeningSource={recoverImage ? resolveImage : undefined}
             galleryOccurrence={galleryOccurrence}
             enableGallery
+            forceModal={lightboxOpen.forceModal}
             onClose={closePreview}
           />
         ))}
-      {lightboxOpen === 'model' && modelFile && (
+      {lightboxOpen?.kind === 'model' && modelFile && (
         <ModelLightbox
+          sessionId={sessionId}
           source={{ kind: 'blob', url: modelFile.url, poster: displaySrc }}
+          forceModal={lightboxOpen.forceModal}
           onClose={closePreview}
         />
       )}

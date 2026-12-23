@@ -11,11 +11,16 @@ import { useTranslation } from 'react-i18next';
 import type { MessageRenderTodoItem } from '@cindy/maker-shared/message-render';
 
 import { Tip } from '@/components/ui/tooltip';
+import { isAppInteractionLocked } from '@/lib/appInteractionLock';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { cn } from '@/lib/utils';
 
 export type TodoItem = MessageRenderTodoItem;
 
 type FlyoutOpenMode = 'closed' | 'hover' | 'pinned';
+
+const MODAL_OVERLAY_SELECTOR =
+  '[role="dialog"][aria-modal="true"]:not([hidden]):not([aria-hidden="true"]), [role="alertdialog"]:not([hidden]):not([aria-hidden="true"])';
 
 function ProgressRing({
   progress,
@@ -83,19 +88,33 @@ function PlanInProgressIcon({
       data-inline-plan-step-active={variant === 'inline' ? 'true' : undefined}
       data-plan-step-light={animated ? 'breathing' : 'steady'}
     >
-      <span
+      <Circle
+        size={18}
+        strokeWidth={1.5}
         aria-hidden="true"
+        focusable="false"
         data-plan-step-ring="true"
-        className="box-border size-[16.125px] rounded-full border-[1.125px] border-current"
+        className="shrink-0"
       />
       <span
         aria-hidden="true"
         data-plan-step-light-dot="true"
         className={cn(
-          'absolute inset-0 m-auto box-border size-1.5 rounded-full border-[3px] border-current',
+          'pointer-events-none absolute inset-0 inline-flex items-center justify-center',
           animated && 'plan-step-light-breathing',
         )}
-      />
+      >
+        <svg
+          width={18}
+          height={18}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+          className="shrink-0"
+        >
+          <circle cx="12" cy="12" r="4" fill="currentColor" />
+        </svg>
+      </span>
     </span>
   );
 }
@@ -236,7 +255,19 @@ export const TodoListCard = memo(function TodoListCard({
       setOpenMode('closed');
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenMode('closed');
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        isAppInteractionLocked() ||
+        hasOpenLightboxLayer() ||
+        document.querySelector(MODAL_OVERLAY_SELECTOR) !== null
+      ) return;
+      event.preventDefault();
+      setOpenMode('closed');
     };
 
     document.addEventListener('pointerdown', handlePointerDownOutside, true);

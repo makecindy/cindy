@@ -1,6 +1,7 @@
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
@@ -16,8 +17,11 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
+import { startMobileStructuredDiagnostics } from '@/debug/mobileStructuredDiagnostics';
+import { StructuredDiagnosticsBridge } from '@/debug/StructuredDiagnosticsBridge';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
@@ -26,6 +30,7 @@ import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
 import { ShortcutsForegroundBridge, ShortcutsRuntimeBridge } from '@/shortcuts/ShortcutsBridge';
 import { HandheldModeBridge } from '@/handheld/HandheldModeBridge';
+import { DeferredStartupMount } from '@/session/useDeferredStartupMount';
 import {
   DarkTheme as NavigationDarkTheme,
   DefaultTheme as NavigationLightTheme,
@@ -48,6 +53,7 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import {
   clearQrAddAccountSession,
@@ -62,10 +68,9 @@ import {
   MobileLoginHandoffProvider,
   useLoginHandoff,
 } from '@/auth/MobileLoginHandoffContext';
-import {
-  DeviceLinkProvider,
-  useDeviceLink,
-} from '@/device-link/DeviceLinkContext';
+import { DeviceLinkProvider } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { PushNotificationsBridge } from '@/notifications/PushNotificationsBridge';
 import { NotificationActionBridge } from '@/notifications/NotificationActionBridge';
 import { useLockedLaunchGate } from '@/notifications/lockedLaunchGate';
@@ -85,6 +90,7 @@ import {
 } from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
+import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import {
   StartupSplashOverlay,
   useStartupSplash,
@@ -104,7 +110,11 @@ import {
 } from '@/update/forcedUpdateStore';
 import { useForcedUpdateRecheck } from '@/update/useForcedUpdateRecheck';
 import { useResumeUpdateCheck } from '@/update/useResumeUpdateCheck';
-import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
+import { DEDICATED_TESTFLIGHT_VERSION } from '@/update/testFlightUpdate';
+import {
+  openTestFlightUpdate,
+  useTestFlightUpdatePrompt,
+} from '@/update/useTestFlightUpdatePrompt';
 import {
   markStartupOtaLaunchSuccess,
   useStartupOtaGate,
@@ -124,8 +134,9 @@ import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskIn
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
-import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { getHomeDeviceDirectoryScopeKey, prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
+import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -142,6 +153,20 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
   const { instant, run: switchFromTaskList, finish: finishTaskListSwitch } = useTaskListTransition();
   const sessionHeaderShown = Platform.OS === 'ios'
     && (windowGeometry.barEdge !== 'none' || !sessionPaneLayout(windowGeometry).persistent);
+  const iosSearchScreenHeaderOptions = useMemo(
+    () =>
+      Platform.OS === 'ios'
+        ? {
+            headerShown: true,
+            headerTransparent: false,
+            headerShadowVisible: false,
+            headerBackVisible: false,
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.textPrimary,
+          }
+        : undefined,
+    [colors.surface, colors.textPrimary],
+  );
   return useMemo(() => (
     <TaskListTransitionContext.Provider value={switchFromTaskList}><SharedTaskListProvider key={accountGeneration}><Stack
       key={accountGeneration}
@@ -163,12 +188,19 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         headerBackVisible: false,
         headerStyle: { backgroundColor: 'transparent' },
       }} />
+      <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
         animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
       })} />
       <Stack.Screen
         name="add-account"
         options={{ animation: 'fade', gestureEnabled: false }}
+      />
+      <Stack.Screen
+        name="onboarding"
+        options={{ animation: 'none', gestureEnabled: false, headerShown: false }}
       />
       <Stack.Screen
         name="incoming-share"
@@ -178,7 +210,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         }}
       />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
-  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
+  ), [accountGeneration, sessionHeaderShown, iosSearchScreenHeaderOptions, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
 
 function NavigationGate() {
@@ -189,6 +221,7 @@ function NavigationGate() {
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  const mobileOnboardingState = useMobileOnboardingState(auth.user?.id ?? null);
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
   const { releaseSplash, splashActive, nativeBridgeActive, splashStatusBarStyle } = useStartupSplash();
@@ -217,7 +250,9 @@ function NavigationGate() {
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
-      prefetchCachedHomeListState(auth.user.id);
+      const owner = getMobileAuthOwner();
+      const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : auth.user.id;
+      prefetchCachedHomeListState(auth.user.id, scopeKey);
       prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
@@ -264,6 +299,27 @@ function NavigationGate() {
     }
   }, [auth.initialized, auth.isAuthenticated, pendingQrLogin, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
 
+  useEffect(() => {
+    if (!auth.initialized || !auth.isAuthenticated || mobileOnboardingState === 'loading') return;
+    const inOnboarding = segments.join('/') === 'onboarding';
+    const blockedByIntent = Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin);
+    if (mobileOnboardingState === 'eligible' && !inOnboarding && !blockedByIntent) {
+      dismissStackToRoot(router);
+      router.replace('/onboarding');
+    } else if (mobileOnboardingState !== 'eligible' && inOnboarding) {
+      router.replace('/');
+    }
+  }, [
+    auth.initialized,
+    auth.isAuthenticated,
+    mobileOnboardingState,
+    pendingQrLogin,
+    pendingRelayJoin,
+    pendingSharedTaskInvitation,
+    router,
+    segments,
+  ]);
+
   const wasOnAddAccountRef = useRef(false);
   useEffect(() => {
     const onAddAccount = segments[0] === 'add-account';
@@ -307,7 +363,9 @@ function NavigationGate() {
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
-      <ShortcutsForegroundBridge />
+      <DeferredStartupMount waitForSplash={false}>
+        <ShortcutsForegroundBridge />
+      </DeferredStartupMount>
       {Platform.OS === 'android' ? (
         <StatusBar style={statusBarStyle} />
       ) : null}
@@ -317,7 +375,9 @@ function NavigationGate() {
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
-        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        <OwnedSharedTasksProvider>
+          <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        </OwnedSharedTasksProvider>
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
@@ -360,12 +420,8 @@ function AuthHandoffBridge() {
 
 function PrecreatedWorktreeRecoveryBridge() {
   const auth = useAuth();
-  const {
-    status: deviceLinkStatus,
-    connectionEpoch,
-    openLink,
-    invoke,
-  } = useDeviceLink();
+  const { openLink, invoke } = useDeviceLinkActions();
+  const { status: deviceLinkStatus, connectionEpoch } = useDeviceLinkPeerConnection();
   const inFlightRef = useRef<{
     accountId: string;
     promise: Promise<void>;
@@ -449,6 +505,21 @@ function PrecreatedWorktreeRecoveryBridge() {
   return null;
 }
 
+function DeferredStartupBridges() {
+  return (
+    <DeferredStartupMount>
+      <CarPlayCompanionBridge />
+      <WatchVoiceBridge />
+      <RemoteHistoryPrefetchBridge />
+      <CloudComputerEntryPrefetchBridge />
+      <UsageWidgetBridge />
+      <AgentActivityBridge />
+      <ShortcutsRuntimeBridge />
+      <HandheldModeBridge />
+    </DeferredStartupMount>
+  );
+}
+
 function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   const otaReady = useStartupOtaGate(channel);
   const credentialsReadable = useLockedLaunchGate();
@@ -471,17 +542,12 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
       <PushNotificationsBridge />
       <DeviceLinkProvider>
         <NotificationActionBridge />
-        <CarPlayCompanionBridge />
-        <WatchVoiceBridge />
         <TaskBadgeBridge />
         <PeerFileTransport />
         <PrecreatedWorktreeRecoveryBridge />
         <MobileOutboxBridge />
-        <RemoteHistoryPrefetchBridge />
-        <UsageWidgetBridge />
-        <AgentActivityBridge />
-        <ShortcutsRuntimeBridge />
-        <HandheldModeBridge />
+        <StructuredDiagnosticsBridge />
+        <DeferredStartupBridges />
         <RootErrorBoundary fallback={renderErrorFallback}>
           <NavigationGate />
         </RootErrorBoundary>
@@ -500,6 +566,7 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
+  useEffect(() => startMobileStructuredDiagnostics(), []);
   useEffect(() => startHistoryDiskBackgroundFlush({ beginWork: beginBackgroundWork }), []);
   useEffect(() => {
     noteRootCommitted();
@@ -567,6 +634,7 @@ function RootLayout() {
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />
+                <MobileVoiceOverlayHost />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>
@@ -626,8 +694,17 @@ function ForcedUpdateGateContent({ target }: { target: ForcedUpdateTarget }) {
   const { t } = useTranslation();
   useForcedUpdateRecheck();
   const notes = target.releaseNotes?.trim();
+  const isTestFlight = target.source === 'testflight';
+  const testFlightVersionLabel = target.buildNumber
+    ? (target.version && target.version !== DEDICATED_TESTFLIGHT_VERSION
+        ? `${target.version} (${target.buildNumber})`
+        : target.buildNumber)
+    : target.version;
+  const body = isTestFlight
+    ? t('update.testFlightAvailableBody', { version: testFlightVersionLabel })
+    : t('update.bundleAvailableBody');
   const subtitle = [
-    t('update.bundleAvailableBody'),
+    body,
     notes ? t('update.releaseNotes', { notes }) : '',
   ].join('');
   return (
@@ -635,7 +712,18 @@ function ForcedUpdateGateContent({ target }: { target: ForcedUpdateTarget }) {
       title={t('update.forcedTitle')}
       subtitle={subtitle}
       actionLabel={t('update.goUpdate')}
-      onAction={() => openBundleInstall(target)}
+      onAction={() => {
+        if (isTestFlight) {
+          void openTestFlightUpdate({
+            tfVersion: DEDICATED_TESTFLIGHT_VERSION,
+            buildNumber: target.buildNumber ?? '',
+            formalVersion: target.version,
+            testflightUrl: target.installUrl,
+          });
+          return;
+        }
+        openBundleInstall(target);
+      }}
     />
   );
 }

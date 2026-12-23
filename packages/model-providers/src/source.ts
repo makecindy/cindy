@@ -8,12 +8,21 @@ import {
 import type { AgentKind, Catalog, Provider, ProviderPreset } from "./types.js";
 
 export const CATALOG_API_PATH =
-  "/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1";
+  "/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1";
 export const CATALOG_CFG_PATH = "/cfg/providers.json";
 
 export const DEFAULT_REMOTE_CATALOG_BUDGET_MS = 15_000;
 
 const PI_RUNTIME_METADATA_CATALOG_VERSION = 3;
+
+export interface CatalogRemoteEtag {
+  url: string;
+  etag: string;
+}
+
+export type ConditionalFetchTextResult =
+  | { status: "ok"; text: string; etag?: string | null }
+  | { status: "not-modified"; etag?: string | null };
 
 export interface CatalogSourceConfig {
   url?: string;
@@ -23,10 +32,16 @@ export interface CatalogSourceConfig {
   remoteBudgetMs?: number;
   now?: () => number;
   disableFetch?: boolean;
+  conditionalEtag?: CatalogRemoteEtag | null;
 }
 
 export interface CatalogIO {
   fetchText?: (url: string, timeoutMs: number) => Promise<string>;
+  fetchConditionalText?: (
+    url: string,
+    timeoutMs: number,
+    options?: { ifNoneMatch?: string | null },
+  ) => Promise<ConditionalFetchTextResult>;
   readFile?: (path: string) => Promise<string | null>;
   readCache?: (scope: string) => Promise<string | null>;
   writeCache?: (scope: string, text: string) => Promise<string | void>;
@@ -50,9 +65,12 @@ const ALL_XD_MEDIA_KINDS: readonly CatalogXdMediaKind[] = [
 export interface CatalogLoadResult {
   catalog: Catalog;
   authorityCatalog: Catalog | null;
+  publishedPresets?: Catalog['presets'];
   source: CatalogLoadSource;
   capabilityEvidence: CatalogCapabilityEvidence;
   unverifiedXdMediaKinds: readonly CatalogXdMediaKind[];
+  notModified?: true;
+  remoteEtag?: CatalogRemoteEtag | null;
 }
 
 function unverifiedXdMediaKindsForPrimary(
@@ -79,6 +97,7 @@ export function resolveCatalogUrl(cfg: CatalogSourceConfig): string | null {
         url.searchParams.set("registryMedia", "1");
         url.searchParams.set("registryLocalRuntimes", "1");
         url.searchParams.set("registryRecommendedAgents", "1");
+        url.searchParams.set("registryClaude56", "1");
         return url.toString();
       }
     } catch {
@@ -89,6 +108,102 @@ export function resolveCatalogUrl(cfg: CatalogSourceConfig): string | null {
     return trimTrailingSlashes(cfg.baseUrl.trim()) + CATALOG_API_PATH;
   }
   return null;
+}
+
+function isCatalogApiUrl(rawUrl: string): boolean {
+  try {
+    return new URL(rawUrl).pathname.endsWith("/api/model-catalog/catalog");
+  } catch {
+    return false;
+  }
+}
+
+function stripCatalogQueryParam(rawUrl: string, param: string): string {
+  const queryIndex = rawUrl.indexOf("?");
+  if (queryIndex < 0) return rawUrl;
+  const hashIndex = rawUrl.indexOf("#", queryIndex);
+  const query =
+    hashIndex >= 0
+      ? rawUrl.slice(queryIndex + 1, hashIndex)
+      : rawUrl.slice(queryIndex + 1);
+  const suffix = hashIndex >= 0 ? rawUrl.slice(hashIndex) : "";
+  const kept = query
+    .split("&")
+    .filter((entry) => entry.length > 0 && entry.split("=", 1)[0] !== param);
+  const prefix = rawUrl.slice(0, queryIndex);
+  return kept.length > 0
+    ? `${prefix}?${kept.join("&")}${suffix}`
+    : `${prefix}${suffix}`;
+}
+
+function priorCapabilityCacheUrls(sourceUrl: string): string[] {
+  if (!isCatalogApiUrl(sourceUrl)) return [];
+  const beforeClaude56 = stripCatalogQueryParam(sourceUrl, "registryClaude56");
+  const beforeRecommendedAgents = stripCatalogQueryParam(
+    beforeClaude56,
+    "registryRecommendedAgents",
+  );
+  return [...new Set([beforeClaude56, beforeRecommendedAgents])].filter(
+    (candidate) => candidate !== sourceUrl,
+  );
+}
+
+function replaceCatalogQueryParam(
+  rawUrl: string,
+  param: string,
+  fromValue: string,
+  toValue: string,
+): string {
+  const queryIndex = rawUrl.indexOf("?");
+  if (queryIndex < 0) return rawUrl;
+  const hashIndex = rawUrl.indexOf("#", queryIndex);
+  const query =
+    hashIndex >= 0
+      ? rawUrl.slice(queryIndex + 1, hashIndex)
+      : rawUrl.slice(queryIndex + 1);
+  const suffix = hashIndex >= 0 ? rawUrl.slice(hashIndex) : "";
+  const updated = query
+    .split("&")
+    .map((entry) =>
+      entry === `${param}=${fromValue}` ? `${param}=${toValue}` : entry,
+    );
+  return `${rawUrl.slice(0, queryIndex)}?${updated.join("&")}${suffix}`;
+}
+
+function offlineFallbackCacheUrls(sourceUrl: string, remoteUrl: string): string[] {
+  if (!isCatalogApiUrl(sourceUrl)) {
+    return [...new Set([sourceUrl, remoteUrl])];
+  }
+  const currentCandidates = [
+    sourceUrl,
+    remoteUrl,
+    replaceCatalogQueryParam(sourceUrl, "registrySchemaVersion", "6", "5"),
+    replaceCatalogQueryParam(remoteUrl, "registrySchemaVersion", "6", "5"),
+  ];
+  const priorBase = [
+    ...priorCapabilityCacheUrls(sourceUrl),
+    ...priorCapabilityCacheUrls(remoteUrl),
+  ];
+  const priorCandidates = [
+    ...priorBase,
+    ...priorBase.map((candidate) =>
+      replaceCatalogQueryParam(candidate, "registrySchemaVersion", "6", "5"),
+    ),
+  ];
+  return [...new Set([...currentCandidates, ...priorCandidates])];
+}
+
+function isStrictlyNewerFallbackCatalog(
+  current: Catalog,
+  candidate: Catalog,
+): boolean {
+  if (!candidate.modelRegistry) return false;
+  if (!current.modelRegistry) return true;
+  const relation = compareModelRegistryRevisions(
+    current.modelRegistry,
+    candidate.modelRegistry,
+  );
+  return relation === "older" || relation === "invalid-incoming";
 }
 
 export function resolveFallbackCatalogUrl(
@@ -499,7 +614,22 @@ export async function loadCatalogWithSource(
 
   const url = resolveCatalogUrl(cfg);
   const fallbackUrl = resolveFallbackCatalogUrl(cfg);
-  if (!cfg.disableFetch && io.fetchText) {
+  const fetchRemote = async (
+    targetUrl: string,
+    timeoutMs: number,
+    ifNoneMatch?: string | null,
+  ): Promise<ConditionalFetchTextResult> => {
+    if (io.fetchConditionalText) {
+      return io.fetchConditionalText(
+        targetUrl,
+        timeoutMs,
+        ifNoneMatch ? { ifNoneMatch } : undefined,
+      );
+    }
+    const text = await io.fetchText!(targetUrl, timeoutMs);
+    return { status: "ok", text };
+  };
+  if (!cfg.disableFetch && (io.fetchConditionalText || io.fetchText)) {
     const remoteSources = cfg.url?.trim()
       ? url
         ? [{ url, allowLegacyModelMeta: false }]
@@ -524,7 +654,41 @@ export async function loadCatalogWithSource(
       const remainingMs = Math.max(0, deadline - now());
       if (remainingMs > 0) {
         try {
-          let text = await io.fetchText(remoteUrl, remainingMs);
+          const conditionalTag =
+            !allowLegacyModelMeta &&
+            cfg.conditionalEtag?.url === remoteUrl &&
+            cfg.conditionalEtag.etag.trim()
+              ? cfg.conditionalEtag.etag.trim()
+              : null;
+          let response = await fetchRemote(
+            remoteUrl,
+            remainingMs,
+            conditionalTag,
+          );
+          if (response.status === "not-modified") {
+            if (!conditionalTag) {
+              throw new Error("unexpected 304 without conditional ETag");
+            }
+            const nextEtag =
+              typeof response.etag === "string" && response.etag.trim()
+                ? response.etag.trim()
+                : conditionalTag;
+            log(io, "info", "remote catalog not modified", { url: logUrl });
+            return {
+              catalog: BUNDLED_CATALOG,
+              authorityCatalog: null,
+              source: "remote",
+              capabilityEvidence: "current",
+              unverifiedXdMediaKinds: [],
+              notModified: true,
+              remoteEtag: { url: remoteUrl, etag: nextEtag },
+            };
+          }
+          let text = response.text;
+          let responseEtag =
+            typeof response.etag === "string" && response.etag.trim()
+              ? response.etag.trim()
+              : null;
           let parsed = parseRemoteCatalog(text, allowLegacyModelMeta);
           if (new URL(remoteUrl).searchParams.get('registrySchemaVersion') === '6' &&
               (parsed.modelRegistry?.schemaVersion ?? 0) < 6) {
@@ -533,15 +697,25 @@ export async function loadCatalogWithSource(
             remoteUrl = legacyUrl.toString();
             const retryBudget = Math.max(0, deadline - now());
             if (!retryBudget) throw new Error('catalog negotiation budget exhausted');
-            text = await io.fetchText(remoteUrl, retryBudget);
+            response = await fetchRemote(remoteUrl, retryBudget);
+            if (response.status === "not-modified") {
+              throw new Error("unexpected 304 during schema negotiation");
+            }
+            text = response.text;
+            responseEtag =
+              typeof response.etag === "string" && response.etag.trim()
+                ? response.etag.trim()
+                : null;
             parsed = parseRemoteCatalog(text, allowLegacyModelMeta);
           }
           let capabilityEvidence: CatalogCapabilityEvidence =
             allowLegacyModelMeta ? "fallback" : "current";
           let cacheText = allowLegacyModelMeta ? JSON.stringify(parsed) : text;
           const remoteRegistryUpdatedAt = registryUpdatedAt(parsed);
+          let preservedFromPriorCapability = false;
           if (io.readCache) {
-            for (const cacheUrl of new Set([remoteUrl, source.url])) {
+            const currentCacheUrls = new Set([remoteUrl, source.url]);
+            for (const cacheUrl of currentCacheUrls) {
               try {
                 const cachedText = await io.readCache(cacheUrl);
                 if (cachedText !== null) {
@@ -570,19 +744,59 @@ export async function loadCatalogWithSource(
                   }
                 }
               } catch (err) {
+                const cacheLogUrl = catalogUrlForLog(cacheUrl);
                 log(
                   io,
                   "warn",
                   "cached catalog could not be compared with remote snapshot",
                   {
-                    url: logUrl,
-                    err: remoteErrorForLog(err, remoteUrl, logUrl),
+                    url: cacheLogUrl,
+                    err: remoteErrorForLog(err, cacheUrl, cacheLogUrl),
+                  },
+                );
+              }
+            }
+            for (const cacheUrl of offlineFallbackCacheUrls(source.url, remoteUrl)) {
+              if (currentCacheUrls.has(cacheUrl)) continue;
+              try {
+                const cachedText = await io.readCache(cacheUrl);
+                if (cachedText !== null) {
+                  const cached = parseRemoteCatalog(
+                    cachedText,
+                    allowLegacyModelMeta,
+                  );
+                  if (isStrictlyNewerFallbackCatalog(parsed, cached)) {
+                    parsed = cached;
+                    cacheText = JSON.stringify(cached);
+                    capabilityEvidence = "fallback";
+                    preservedFromPriorCapability = true;
+                    log(
+                      io,
+                      "warn",
+                      "remote catalog registry is older than prior-capability LKG; preserving complete newer snapshot",
+                      {
+                        url: logUrl,
+                        remoteUpdatedAt: remoteRegistryUpdatedAt,
+                        cachedUpdatedAt: registryUpdatedAt(cached),
+                      },
+                    );
+                  }
+                }
+              } catch (err) {
+                const cacheLogUrl = catalogUrlForLog(cacheUrl);
+                log(
+                  io,
+                  "warn",
+                  "prior-capability cached catalog could not be compared with remote snapshot",
+                  {
+                    url: cacheLogUrl,
+                    err: remoteErrorForLog(err, cacheUrl, cacheLogUrl),
                   },
                 );
               }
             }
           }
-          if (io.writeCache) {
+          if (io.writeCache && !preservedFromPriorCapability) {
             try {
               const committedText = await io.writeCache(remoteUrl, cacheText);
               if (typeof committedText === "string") {
@@ -625,12 +839,17 @@ export async function loadCatalogWithSource(
           return {
             catalog: mergeWithBundled(parsed),
             authorityCatalog: allowLegacyModelMeta ? null : parsed,
+            ...(allowLegacyModelMeta ? { publishedPresets: parsed.presets } : {}),
             source: "remote",
             capabilityEvidence,
             unverifiedXdMediaKinds:
               capabilityEvidence === "current"
                 ? unverifiedXdMediaKindsForPrimary(parsed)
                 : ALL_XD_MEDIA_KINDS,
+            remoteEtag:
+              responseEtag && capabilityEvidence === "current" && !allowLegacyModelMeta
+                ? { url: remoteUrl, etag: responseEtag }
+                : null,
           };
         } catch (err) {
           log(io, "warn", "remote catalog read/parse failed, trying fallback", {
@@ -649,31 +868,39 @@ export async function loadCatalogWithSource(
         );
       }
       if (io.readCache) {
-        const previousCapability = source.url.replace('&registryRecommendedAgents=1', '');
-        for (const cacheUrl of new Set([source.url, remoteUrl, previousCapability,
-          source.url.replace('registrySchemaVersion=6', 'registrySchemaVersion=5'),
-          previousCapability.replace('registrySchemaVersion=6', 'registrySchemaVersion=5')])) {
+        let best: Catalog | null = null;
+        for (const cacheUrl of offlineFallbackCacheUrls(source.url, remoteUrl)) {
           try {
             const cached = await io.readCache(cacheUrl);
             if (cached !== null) {
               const parsed = parseRemoteCatalog(cached, allowLegacyModelMeta);
-              log(io, "info", "loaded last-known-good catalog snapshot", {
-                url: logUrl,
-              });
-              return {
-                catalog: mergeWithBundled(parsed),
-                authorityCatalog: allowLegacyModelMeta ? null : parsed,
-                source: "cache",
-                capabilityEvidence: "fallback",
-                unverifiedXdMediaKinds: ALL_XD_MEDIA_KINDS,
-              };
+              if (
+                best === null ||
+                isStrictlyNewerFallbackCatalog(best, parsed)
+              ) {
+                best = parsed;
+              }
             }
           } catch (err) {
+            const cacheLogUrl = catalogUrlForLog(cacheUrl);
             log(io, "warn", "cached catalog read/parse failed, trying fallback", {
-              url: logUrl,
-              err: remoteErrorForLog(err, remoteUrl, logUrl),
+              url: cacheLogUrl,
+              err: remoteErrorForLog(err, cacheUrl, cacheLogUrl),
             });
           }
+        }
+        if (best !== null) {
+          log(io, "info", "loaded last-known-good catalog snapshot", {
+            url: logUrl,
+          });
+          return {
+            catalog: mergeWithBundled(best),
+            authorityCatalog: allowLegacyModelMeta ? null : best,
+            ...(allowLegacyModelMeta ? { publishedPresets: best.presets } : {}),
+            source: "cache",
+            capabilityEvidence: "fallback",
+            unverifiedXdMediaKinds: ALL_XD_MEDIA_KINDS,
+          };
         }
       }
     }

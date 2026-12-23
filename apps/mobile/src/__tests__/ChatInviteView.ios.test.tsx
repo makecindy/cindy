@@ -35,9 +35,9 @@ const button = (name: string) => host.querySelector(`[data-testid="chatInvite.${
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); vi.clearAllMocks(); h.scale = 1; h.input = null; h.geometry = [];
   host = document.createElement('div'); root = createRoot(host);
-  props = { visible: true, title: '', input: false, model: { phase: 'preview', owner: 'owner', input: '', manual: true,
+  props = { visible: true, title: '', input: false, model: { phase: 'preview', owner: 'owner', input: '', note: '', manual: true,
     preview: { groupId: 'group', name: 'Support', inviterName: 'Lin', memberCount: 8, joined: false },
-    close: vi.fn(), closed: vi.fn(), edit: vi.fn(), setInput: vi.fn(), read: vi.fn(), retry: vi.fn(), accept: vi.fn() },
+    close: vi.fn(), closed: vi.fn(), edit: vi.fn(), setInput: vi.fn(), setNote: vi.fn(), read: vi.fn(), retry: vi.fn(), accept: vi.fn(), withdraw: vi.fn() },
     primary: { label: 'Join', disabled: false, busy: false, onPress: vi.fn() } };
 });
 afterEach(() => act(() => root.unmount()));

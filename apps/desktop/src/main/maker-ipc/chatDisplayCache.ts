@@ -5,16 +5,19 @@ import { z } from 'zod';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
 const schema = z.intersection(z.object({ owner: z.object({ dataOwnerId: z.string().min(1), generation: z.number().int() }),
   key: z.string().max(250).refine(key => key === 'groups' || key === 'cloud-homes' || key.startsWith('companion:')) }),
   z.discriminatedUnion('action', [z.object({ action: z.literal('read') }),
     z.object({ action: z.literal('write'), value: z.unknown() }), z.object({ action: z.literal('remove') })]));
 const MAX_BYTES = 8 * 1024 * 1024;
-export function accessChatDisplayCache(input: unknown): unknown {
+export function accessChatDisplayCache(input: unknown, readRequestOwner?: () => DataOwnerPushStamp): unknown {
   const request = schema.parse(input);
   const active = getActiveAppSession();
-  if (isAppSessionBoundaryPending() || active.dataOwnerId !== request.owner.dataOwnerId || active.generation !== request.owner.generation)
+  const requestOwner = readRequestOwner ? readRequestOwner() : { dataOwnerId: active.dataOwnerId, ownerGeneration: active.generation };
+  if (isAppSessionBoundaryPending() || active.dataOwnerId !== request.owner.dataOwnerId
+    || requestOwner.dataOwnerId !== request.owner.dataOwnerId || requestOwner.ownerGeneration !== request.owner.generation)
     throw new Error('OWNER_CHANGED');
   const digest = createHash('sha256').update(JSON.stringify([getClientEndpoint('chatApiBaseUrl'), request.key])).digest('hex');
   const root = ownerScopedUserDataPath('chat-display');

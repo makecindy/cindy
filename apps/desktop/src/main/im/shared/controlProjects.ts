@@ -29,9 +29,9 @@ async function readCatalog(): Promise<ControlProjectCatalog | null> {
 }
 
 function attachableSessionPredicate() {
-  return or(
-    isNull(sessions.orcaRole),
-    ne(sessions.orcaRole, 'worker'),
+  return and(
+    or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+    isNull(sessions.orcaRemoteLead),
   );
 }
 

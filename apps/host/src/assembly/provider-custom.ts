@@ -9,7 +9,12 @@ export type HostProviderCustomAssemblyPorts = Omit<ProviderCustomDeps, 'assertWr
   providerSettingsQueues: ProviderSettingsQueues;
 };
 
-export const providerCustomFamily: HostFamilyAssembly = {
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly providerCustom: HostProviderCustomAssemblyPorts; }
+}
+
+export const providerCustomFamily = {
+  ports: { providerCustom: 'lazy' },
   family: 'provider-custom',
   resultFields: {},
   bind: (ctx) => {
@@ -17,6 +22,7 @@ export const providerCustomFamily: HostFamilyAssembly = {
     return providerCustomIpcBindings(
       { ...(ports as HostProviderCustomAssemblyPorts), assertWritable: () => ctx.assertWritable() },
       ports?.providerSettingsQueues ?? createProviderSettingsQueues(),
+      (caller, receipt, id, agent) => ctx.providerDocument(caller).diagnostics.consumeListingReceipt(caller, receipt, id, agent),
     );
   },
   replyChannels: [
@@ -24,4 +30,4 @@ export const providerCustomFamily: HostFamilyAssembly = {
     'maker:provider:custom:update',
   ],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
-};
+} satisfies HostFamilyAssembly;

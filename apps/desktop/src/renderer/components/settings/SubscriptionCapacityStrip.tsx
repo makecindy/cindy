@@ -1,5 +1,12 @@
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import {
+  parsePluginQuotaWindowLabel,
+  type PluginQuotaModelRef,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import {
   capacityPlanLabel,
   formatCapacityMoney,
@@ -42,52 +49,37 @@ function estimateTooltip(
   });
 }
 
-function estimateValueText(
+function estimateValue(
   estimate: SubscriptionCapacityEstimate,
   locale: string | undefined,
   t: ReturnType<typeof useTranslation>['t'],
-): { text: string; ready: boolean } {
+) {
   if (estimate.status === 'ready' && estimate.fullUsd !== null) {
     const full = formatCapacityMoney(estimate.fullUsd, locale);
-    const remaining =
-      estimate.remainingUsd !== null
-        ? formatCapacityMoney(estimate.remainingUsd, locale)
-        : null;
-    const tokens =
-      estimate.fullTokens !== null && estimate.fullTokens > 0
-        ? formatCapacityTokens(estimate.fullTokens)
-        : null;
-    if (remaining && tokens) {
-      return {
-        ready: true,
-        text: t('subscriptionAccounts.capacity.readyFull', { full, remaining, tokens }),
-      };
-    }
-    if (tokens) {
-      return {
-        ready: true,
-        text: t('subscriptionAccounts.capacity.readyTokens', { full, tokens }),
-      };
-    }
-    if (remaining) {
-      return {
-        ready: true,
-        text: t('subscriptionAccounts.capacity.readyRemaining', { full, remaining }),
-      };
-    }
-    return { ready: true, text: full };
+    const total = estimate.fullTokens !== null && estimate.fullTokens > 0
+      ? t('subscriptionAccounts.capacity.totalWithTokens', { full, tokens: formatCapacityTokens(estimate.fullTokens) })
+      : t('subscriptionAccounts.capacity.totalAmount', { full });
+    return (
+      <span className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5">
+        {estimate.remainingUsd !== null && (
+          <span className="font-medium text-[var(--text-primary)]">
+            {t('subscriptionAccounts.capacity.remainingAmount', {
+              remaining: formatCapacityMoney(estimate.remainingUsd, locale),
+            })}
+          </span>
+        )}
+        <span>{total}</span>
+      </span>
+    );
   }
   const current = Math.round(estimate.observedDeltaPercent);
-  return {
-    ready: false,
-    text:
-      current > 0
-        ? t('subscriptionAccounts.capacity.warmingProgress', {
-            current,
-            target: estimate.requiredDeltaPercent,
-          })
-        : t('subscriptionAccounts.capacity.warmingEmpty'),
-  };
+  return (
+    <span className="text-[var(--text-tertiary)]">
+      {current > 0
+        ? t('subscriptionAccounts.capacity.warmingProgress', { current, target: estimate.requiredDeltaPercent })
+        : t('subscriptionAccounts.capacity.warmingEmpty')}
+    </span>
+  );
 }
 
 export function SubscriptionCapacityStrip({
@@ -110,84 +102,94 @@ export function SubscriptionCapacityStrip({
         ? 'menubar.fact.windowCapacity'
         : 'subscriptionAccounts.capacity.weeklyLabel';
 
-  if (!multi) {
-    const value = estimateValueText(primary, locale, t);
-    return (
-      <div
-        data-testid="subscription-account-capacity"
-        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 pb-2 pt-0.5 text-12 tabular-nums text-[var(--text-secondary)]"
-      >
-        <span className="inline-flex items-center gap-1.5 text-[var(--text-tertiary)]">
-          <span>{t(labelKey)}</span>
-          <Tip text={estimateTooltip(primary, t)}>
-            <span
-              tabIndex={0}
-              aria-label={estimateTooltip(primary, t)}
-              className="inline-flex cursor-help items-center text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] rounded"
-            >
-              <Info size={12} aria-hidden="true" />
-            </span>
-          </Tip>
-        </span>
-        <span className={value.ready ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]'}>
-          {value.text}
-        </span>
-      </div>
-    );
-  }
-
   return (
     <div
       data-testid="subscription-account-capacity"
       className="space-y-1 px-4 pb-2 pt-0.5 text-12 tabular-nums text-[var(--text-secondary)]"
     >
-      <div className="text-[var(--text-tertiary)]">{t(labelKey)}</div>
-      <div className="space-y-1">
-        {primaryList.map((estimate) => {
-          const value = estimateValueText(estimate, locale, t);
-          const tipText = estimateTooltip(estimate, t);
-          return (
-            <div key={estimate.poolKey} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
-              <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                <span>{estimate.poolLabel ?? estimate.poolKey}</span>
-                <Tip text={tipText}>
-                  <span
-                    tabIndex={0}
-                    aria-label={tipText}
-                    className="inline-flex cursor-help items-center text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] rounded"
-                  >
-                    <Info size={12} aria-hidden="true" />
-                  </span>
-                </Tip>
-              </span>
-              <span className={value.ready ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]'}>
-                {value.text}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+      {multi && <div>{t(labelKey)}</div>}
+      {primaryList.map((estimate) => {
+        const tipText = estimateTooltip(estimate, t);
+        return (
+          <div key={estimate.poolKey} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span>{multi ? estimate.poolLabel ?? estimate.poolKey : t(labelKey)}</span>
+              <Tip text={tipText}>
+                <span
+                  tabIndex={0}
+                  aria-label={tipText}
+                  className="inline-flex cursor-help items-center text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] rounded"
+                >
+                  <Info size={12} aria-hidden="true" />
+                </span>
+              </Tip>
+            </span>
+            {estimateValue(estimate, locale, t)}
+          </div>
+        );
+      })}
     </div>
   );
+}
+
+function isGoogleGeminiModelId(id: string): boolean {
+  const normalized = id.trim();
+  if (!normalized) return false;
+  return normalized.toLowerCase() === 'gemini'
+    || /^gemini(?:-|$)/i.test(normalized)
+    || modelBrand({ id: normalized })?.key === 'google';
+}
+
+function hasNamedOrScopedPluginPool(windows: readonly PluginQuotaWindow[] | undefined): boolean {
+  return (windows ?? []).some(
+    (window) => Array.isArray(window.models) || Boolean(parsePluginQuotaWindowLabel(window.label).groupName),
+  );
+}
+
+function geminiModelRefFromPluginWindows(windows: readonly PluginQuotaWindow[] | undefined): PluginQuotaModelRef | null {
+  for (const window of windows ?? []) {
+    const match = window.models?.find(isGoogleGeminiModelId);
+    if (match) return { id: match };
+    if (/\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label).groupName ?? '')) {
+      return { id: window.models?.find((id) => id.trim()) ?? 'gemini', displayName: 'Gemini' };
+    }
+  }
+  return null;
+}
+
+export function settingsAccountQuotaModel(
+  accounts: readonly SubscriptionAccountView[],
+  account: SubscriptionAccountView,
+  family: string,
+  providerName?: string,
+): PluginQuotaModelRef | null {
+  if (!isAntigravityProviderId(family, providerName)) return null;
+  if (!accounts.some((entry) => hasNamedOrScopedPluginPool(entry.usage?.plugin?.windows))) return null;
+  return geminiModelRefFromPluginWindows(account.usage?.plugin?.windows) ?? { id: 'gemini', displayName: 'Gemini' };
 }
 
 export function computeSettingsAccountsPool(
   accounts: readonly SubscriptionAccountView[],
   family: string,
   nowMs: number,
+  providerName?: string,
 ): WeightedQuotaPoolResult | null {
   const active = accounts.filter((account) => !account.paused);
   if (active.length < 2) return null;
   const computed = computeWeightedQuotaPool(
-    active.map((account, index) => ({
-      id: account.id,
-      dedupeKey: account.accountKey,
-      name: account.label || account.identity || `#${index + 1}`,
-      family,
-      plan: capacityPlanLabel(family, account),
-      capacity: account.capacity,
-      usage: account.usage,
-    })),
+    active.map((account, index) => {
+      const model = settingsAccountQuotaModel(accounts, account, family, providerName);
+      return {
+        id: account.id,
+        dedupeKey: account.accountKey,
+        name: account.label || account.identity || `#${index + 1}`,
+        family,
+        plan: capacityPlanLabel(family, account),
+        capacity: account.capacity,
+        usage: account.usage,
+        ...(model ? { model } : {}),
+      };
+    }),
     nowMs,
   );
   return computed.measuredMemberCount >= 2 && computed.usableNowPercent !== null ? computed : null;

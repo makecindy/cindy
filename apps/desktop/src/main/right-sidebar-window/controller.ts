@@ -19,6 +19,7 @@ import type { SupportedLocale } from '../../shared/locale.js';
 import type { RsbWindowSettings } from './settings-store.js';
 
 import { sendToLiveWindow } from '../sendToLiveWindow.js';
+import { broadcastWindowHiddenState } from '../windowHiddenBroadcast.js';
 
 export function broadcastRsbWindowState(windows: BrowserWindow[], state: Parameters<RsbWindowControllerDeps['broadcastState']>[0]): void {
   for (const win of windows) {
@@ -121,6 +122,7 @@ export class RsbWindowController {
   private knownContexts = new Map<string, RsbWindowContext>();
   private pendingDetachedTabHandoff: RsbWindowTabHandoff | null = null;
   private deferredCommands = new Map<string, RsbWindowCommand[]>();
+  private returning = false;
   private locale: SupportedLocale | null = null;
 
   constructor(private readonly deps: RsbWindowControllerDeps) {}
@@ -241,9 +243,15 @@ export class RsbWindowController {
     } else {
       this.pendingDetachedTabHandoff = null;
       this.sendTabHandoffToAttachedHost(handoff);
-      this.flushDeferredCommandsToAttachedHost();
       this.disposeCachedWindow();
+      this.flushDeferredCommandsToAttachedHost();
     }
+    return this.getState();
+  }
+
+  setReturning(returning: boolean): RsbWindowState {
+    this.returning = returning;
+    if (!returning) this.flushDeferredCommandsToDetachedHost();
     return this.getState();
   }
 
@@ -382,26 +390,43 @@ export class RsbWindowController {
       return 'routed';
     }
     const hostSessionId = commandHostSessionId(command);
+    const remotePreview = command.type === 'open-web-browser' && command.pluginPreview?.remoteCard !== undefined;
+    const holdPreview = (): RsbWindowCommandRouteResult | undefined => {
+      if (!this.returning || command.type !== 'open-web-browser' || !command.pluginPreview) return;
+      if (remotePreview) return 'stale-context';
+      this.enqueueDeferredCommand(command);
+      return 'queued';
+    };
+    const held = holdPreview();
+    if (held) return held;
+    const canDispatch = () => this.canDispatchCommand(command) && (!remotePreview ||
+      (this.lastReportedContext?.available === true && this.lastReportedContext.sessionId === hostSessionId));
+    if (remotePreview && !canDispatch()) return 'stale-context';
     if (!allowOpen) {
       const windowReady =
         this.winRef &&
         !this.winRef.isDestroyed() &&
         this.presentationReady &&
         this.visible;
-      if (windowReady && this.canDispatchCommand(command)) {
+      if (windowReady && canDispatch()) {
+        if (remotePreview) this.submitHostContext();
         this.deps.sendToWindow(this.winRef!, this.deps.commandChannel, command);
         return 'routed';
       }
+      if (remotePreview) return 'stale-context';
       this.enqueueDeferredCommand(command);
       return 'queued';
     }
-    const adopted = this.adoptHostSession(hostSessionId);
+    const adopted = remotePreview ? undefined : this.adoptHostSession(hostSessionId);
     if (adopted) await adopted;
+    if (!this.deps.settings.read().detached) return 'attached';
+    const heldAfterAdopt = holdPreview();
+    if (heldAfterAdopt) return heldAfterAdopt;
     if (!this.stillOwnsHost(hostSessionId)) {
       this.enqueueDeferredCommand(command);
       return 'queued';
     }
-    if (!this.canDispatchCommand(command)) {
+    if (!canDispatch()) {
       this.enqueueDeferredCommand(command);
       if (allowOpen && hostSessionId && this.pinnedSessionId === hostSessionId) {
         if (!this.isOpen() || !this.presentationReady) {
@@ -419,6 +444,7 @@ export class RsbWindowController {
 
     if (allowOpen && (!this.isOpen() || !this.presentationReady)) {
       const holdPin =
+        !remotePreview &&
         Boolean(hostSessionId) &&
         this.lastContext?.available &&
         this.lastContext.sessionId === hostSessionId &&
@@ -429,14 +455,16 @@ export class RsbWindowController {
       } catch (err) {
         if (holdPin && this.pinnedSessionId === hostSessionId) this.clearPinnedSession();
         if (!this.deps.settings.read().detached) return 'attached';
-        if (!this.canDispatchCommand(command)) return 'stale-context';
+        if (!canDispatch()) return 'stale-context';
         throw err;
       }
       if (holdPin && this.pinnedSessionId === hostSessionId) this.clearPinnedSession();
     }
 
     if (!this.deps.settings.read().detached) return 'attached';
-    if (!this.canDispatchCommand(command)) return 'stale-context';
+    const heldBeforeDelivery = holdPreview();
+    if (heldBeforeDelivery) return heldBeforeDelivery;
+    if (!canDispatch() || (remotePreview && !this.visible)) return 'stale-context';
     const windowReady = this.winRef && !this.winRef.isDestroyed() && this.presentationReady;
     if (!windowReady) {
       if (!allowOpen) {
@@ -448,6 +476,7 @@ export class RsbWindowController {
 
     const win = this.winRef;
     if (!win || win.isDestroyed()) return 'stale-context';
+    if (remotePreview) this.submitHostContext();
     this.deps.sendToWindow(win, this.deps.commandChannel, command);
     return 'routed';
   }
@@ -570,6 +599,7 @@ export class RsbWindowController {
     } else {
       win.showInactive();
     }
+    broadcastWindowHiddenState(win);
     this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible: true });
     this.flushDeferredCommandsToDetachedHost();
     if (this.lastContext) this.rememberLastHostSession(this.lastContext);
@@ -584,6 +614,7 @@ export class RsbWindowController {
     this.visible = false;
     this.deps.onWindowHidden?.(win);
     if (win.isVisible()) win.hide();
+    broadcastWindowHiddenState(win);
     try {
       this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible: false });
     } catch {
@@ -626,6 +657,7 @@ export class RsbWindowController {
     this.rendererReady = false;
     this.presentationReady = false;
     this.visible = false;
+    this.returning = false;
     this.pendingOpen = false;
     this.pendingOpenShouldFocus = true;
     this.openFallbackExtended = false;
@@ -718,10 +750,12 @@ export class RsbWindowController {
       this.visible = false;
       this.deps.onWindowHidden?.(win);
       win.hide();
+      broadcastWindowHiddenState(win);
     }
     win.webContents.setBackgroundThrottling(false);
     this.rendererReady = false;
     this.presentationReady = false;
+    this.returning = false;
     if (shouldRestore) {
       this.scheduleOpenFallback(win);
       return;
@@ -1101,28 +1135,31 @@ export class RsbWindowController {
     isHostAlive: () => boolean,
     send: (command: RsbWindowCommand) => void,
     sessionId = this.lastContext?.available ? this.lastContext.sessionId : null,
+    canSend: (command: RsbWindowCommand) => boolean = () => true,
   ): void {
     if (!sessionId) return;
     const queue = this.deferredCommands.get(sessionId);
     if (!queue || queue.length === 0) return;
     this.deferredCommands.delete(sessionId);
+    const remaining: RsbWindowCommand[] = [];
     for (let i = 0; i < queue.length; i += 1) {
       if (!isHostAlive()) {
-        const remainder = queue.slice(i);
-        const requeued = this.deferredCommands.get(sessionId);
-        this.deferredCommands.set(
-          sessionId,
-          requeued ? [...remainder, ...requeued] : remainder,
-        );
-        return;
+        remaining.push(...queue.slice(i));
+        break;
       }
-      send(queue[i]);
+      const command = queue[i];
+      if (canSend(command)) send(command);
+      else remaining.push(command);
+    }
+    if (remaining.length > 0) {
+      this.deferredCommands.set(sessionId, [...remaining, ...(this.deferredCommands.get(sessionId) ?? [])]);
     }
   }
 
   private flushDeferredCommandsToDetachedHost(): void {
     if (
       !this.deps.settings.read().detached ||
+      this.returning ||
       !this.presentationReady ||
       !this.visible ||
       !this.winRef ||
@@ -1149,11 +1186,16 @@ export class RsbWindowController {
     const focusedSessionId =
       sessionId ??
       (this.lastReportedContext?.available ? this.lastReportedContext.sessionId : null);
-    this.flushDeferredCommands(
-      () => !main.isDestroyed(),
-      (command) => this.deps.sendToWindow(main, this.deps.commandChannel, command),
-      focusedSessionId,
-    );
+    const sessions = sessionId ? [sessionId] : [...this.deferredCommands.keys()];
+    for (const targetSessionId of sessions) {
+      this.flushDeferredCommands(
+        () => !main.isDestroyed(),
+        (command) => this.deps.sendToWindow(main, this.deps.commandChannel, command),
+        targetSessionId,
+        (command) => targetSessionId === focusedSessionId ||
+          (command.type === 'open-web-browser' && Boolean(command.pluginPreview) && !command.pluginPreview?.remoteCard),
+      );
+    }
   }
 
   private broadcast(opts: { userClose?: boolean } = {}): void {

@@ -123,10 +123,27 @@ async function compileModules(entries) {
 /** 拷贝产品资产到 demo assets/ 并产出 { file, sha256, width?, height? } 叶子组。 */
 const ASSET_DIR = join(demoDir, 'assets');
 mkdirSync(ASSET_DIR, { recursive: true });
-function pngDims(absPath) {
+function imageDims(absPath) {
   const buf = readFileSync(absPath);
-  if (buf.readUInt32BE(0) !== 0x89504e47) throw new Error(`非 PNG:${absPath}`);
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  if (buf.readUInt32BE(0) === 0x89504e47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), kind: 'PNG IHDR' };
+  }
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8X') {
+      const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return { width, height, kind: 'WEBP VP8X' };
+    }
+    if (chunk === 'VP8 ') {
+      return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff, kind: 'WEBP VP8' };
+    }
+    if (chunk === 'VP8L') {
+      const bits = buf.readUInt32LE(21);
+      return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff), kind: 'WEBP VP8L' };
+    }
+  }
+  throw new Error(`Unsupported image format:${absPath}`);
 }
 function assetLeaf(srcRelRepo, destName, { dims = true } = {}) {
   const abs = R(srcRelRepo);
@@ -136,9 +153,9 @@ function assetLeaf(srcRelRepo, destName, { dims = true } = {}) {
     sha256: leaf(fileHash(abs), srcRelRepo, '源文件 sha256(asset-sha 绑定期望值)'),
   };
   if (dims) {
-    const { width, height } = pngDims(abs);
-    out.width = leaf(width, srcRelRepo, 'PNG IHDR width');
-    out.height = leaf(height, srcRelRepo, 'PNG IHDR height');
+    const { width, height, kind } = imageDims(abs);
+    out.width = leaf(width, srcRelRepo, `${kind} width`);
+    out.height = leaf(height, srcRelRepo, `${kind} height`);
   }
   return out;
 }
@@ -453,7 +470,7 @@ const desk = await (async () => {
   /* 品牌位图资产(逐字节拷贝;hero-mask.svg 是 alpha mask 资产) */
   const ASSETS = 'apps/desktop/src/renderer/assets/login';
   const assets = {
-    hero: assetLeaf(`${ASSETS}/hero.png`, 'desk-hero.png'),
+    hero: assetLeaf(`${ASSETS}/hero.webp`, 'desk-hero.webp'),
     heroMask: assetLeaf(`${ASSETS}/hero-mask.svg`, 'desk-hero-mask.svg', { dims: false }),
     sloganLight: assetLeaf(`${ASSETS}/slogan.png`, 'desk-slogan-light.png'),
     sloganDark: assetLeaf(`${ASSETS}/slogan-dark.png`, 'desk-slogan-dark.png'),
@@ -716,8 +733,8 @@ const mobile = await (async () => {
     sloganDark: assetLeaf(`${ASSETS}/login-slogan-dark@2x.png`, 'mob-slogan-dark.png'),
     wordmarkLight: assetLeaf(`${ASSETS}/login-wordmark@2x.png`, 'mob-wordmark-light.png'),
     wordmarkDark: assetLeaf(`${ASSETS}/login-wordmark-dark@2x.png`, 'mob-wordmark-dark.png'),
-    heroPadPortrait: assetLeaf(`${ASSETS}/login-hero-pad-portrait.png`, 'mob-hero-pad-portrait.png'),
-    heroPadLandscape: assetLeaf(`${ASSETS}/login-hero-pad-landscape.png`, 'mob-hero-pad-landscape.png'),
+    heroPadPortrait: assetLeaf(`${ASSETS}/login-hero-pad-portrait.webp`, 'mob-hero-pad-portrait.webp'),
+    heroPadLandscape: assetLeaf(`${ASSETS}/login-hero-pad-landscape.webp`, 'mob-hero-pad-landscape.webp'),
   };
 
   /* 帧预设期望几何:resolveLoginSurface(产品真公式)预计算(oracle = 源码本身)。

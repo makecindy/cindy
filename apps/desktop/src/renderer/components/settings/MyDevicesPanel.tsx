@@ -1,3 +1,4 @@
+import { UnattendedServiceSetting } from './UnattendedServiceSetting';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
@@ -54,6 +55,8 @@ import {
   type DeviceIconEditorTarget,
 } from '@/features/remote-device/DeviceIconEditorDialog';
 import { DeviceManagementCards } from '@/features/remote-device/DeviceManagementCards';
+import { DeviceInstanceLabel } from '@/features/remote-device/DeviceInstanceLabel';
+import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
 
 function hardwareLabel(deviceInfo: DeviceLinkDeviceInfo | null | undefined): string | null {
   const label = deviceInfo?.modelLabel?.trim() || deviceInfo?.cpuLabel?.trim();
@@ -97,6 +100,7 @@ export interface MyDevicesCloudSlot {
   remoteDesktopReady(deviceId: string): boolean;
   remoteActionsReady?(deviceId: string): boolean;
   hideUniversalActions?(deviceId: string): boolean;
+  hostUpdateComputerId?(deviceId: string): string | null;
   status(
     deviceId: string,
   ): {
@@ -322,6 +326,7 @@ function MyDevicesPanelBody({
 
   const self = (s.devices ?? []).find((d) => d.isSelf);
   const selfName = self ? selfDeviceName(self) : '';
+  const selfSuffix = self ? deviceInstanceSuffixes(s.devices ?? []).get(self.deviceId) : undefined;
   const allOthers = (s.devices ?? []).filter((d) => !d.isSelf).sort(compareDevicesByName);
   const cloudDevices = cloud ? allOthers.filter((d) => cloud.isManaged(d.deviceId)) : [];
   const others = cloud ? allOthers.filter((d) => !cloud.isManaged(d.deviceId)) : allOthers;
@@ -560,9 +565,12 @@ function MyDevicesPanelBody({
                   </button>
                 </div>
               ) : (
-                <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                  {selfName || t('settings.devices.thisDevice')}
-                </span>
+                <DeviceInstanceLabel
+                  name={selfName || t('settings.devices.thisDevice')}
+                  suffix={selfSuffix}
+                  development={self ? isDevelopmentDevice(self) : false}
+                  className="text-13 font-medium text-[var(--text-primary)]"
+                />
               )}
               <span className="text-11 text-[var(--text-tertiary)]">
                 {self
@@ -626,6 +634,9 @@ function MyDevicesPanelBody({
               />
             </ControlRow>
           </div>
+          {variant === 'self' && selfSettings && (
+            <UnattendedServiceSetting enabled={s.enabled} online={s.linkStatus === 'online' && !activeConnectionIssue} />
+          )}
           <LocalNetworkPermission />
           {s.enabled && selfSettings && <div className="mt-3">{selfSettings}</div>}
         </li>
@@ -819,6 +830,7 @@ function MyDevicesPanelBody({
                                   deviceName: title,
                                   appVersion: d.appVersion,
                                   platform: d.platform,
+                                  cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                                 })
                               }
                               className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"

@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { createHostIpcProxy } from '../../../../main/host-ipc-proxy';
+import { findHostIpcEntry, hostIpcFingerprint, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL } from '@cindy/maker-shared/host-ipc-registry';
+import { registerClientDesktopCommands } from '../../../../main/commands/clientIpc';
+import { matchWindowSlashCommandName } from '../../../lib/navigationCommands';
+import { startReviewOnDevice } from '../../../lib/startReviewOnDevice';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
@@ -8,7 +14,12 @@ import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../..
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   new URL('../CCAgentSessionView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
+const reviewPageEffects: string[] = [];
 function visit(node: ts.Node) {
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect' &&
+      node.arguments[0]?.getText(source).includes('reviewPageRef')) {
+    reviewPageEffects.push(node.getText(source));
+  }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const call = node.initializer as ts.CallExpression;
     if (call.expression.getText(source) === 'useCallback') {
@@ -71,6 +82,175 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
   const handleSend = bind('handleSend');
   return { create, send, release, environment, handleSend, bind };
 }
+
+function clearHarness(remoteDeviceId?: string) {
+  const h = harness('codex', remoteDeviceId);
+  const clearSession = vi.fn(async (_id: string) => {});
+  const executeDesktopCommand = vi.fn();
+  const accepted = vi.fn();
+  const env = h.environment;
+  const catalog = [{ kind: 'desktop', name: 'clear' }];
+  Object.assign(env, {
+    allCommandsRef: { current: catalog }, makerChatStore: { clearSession },
+    dataOwnerId: 'sender', dataOwnerGeneration: 1,
+    isDataOwnerGenerationCurrent: (owner: { dataOwnerId: string; generation: number }) =>
+      owner.dataOwnerId === 'sender' && owner.generation === 1,
+    getStickySessionDeviceId: () => remoteDeviceId,
+    dispatchDeferredUiAssignment: async () => {},
+  });
+  env.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
+  vi.stubGlobal('window', env.window);
+  const submit = (message = '/clear') => h.handleSend(message, 'chosen-model', 'medium', 'ask', [], [], { onDeferredAccepted: accepted });
+  return { ...h, submit, clearSession, executeDesktopCommand, accepted, catalog };
+}
+
+it.each(['stay', 'discovery', 'accepted'])('starts one clear on the submitting task (switch=%s)', async switchAt => {
+  const h = clearHarness();
+  h.environment.allCommandsRef.current = [];
+  h.environment.getHelpCommandsSnapshot = async () => {
+    if (switchAt === 'discovery') h.environment.sessionRef.current = { id: 'other' };
+    return h.catalog;
+  };
+  h.accepted.mockImplementation(() => {
+    expect(h.clearSession).toHaveBeenCalledWith('cold');
+    if (switchAt === 'accepted') h.environment.sessionRef.current = { id: 'other' };
+  });
+  await expect(h.submit()).resolves.toBe(true);
+  expect(h.accepted).toHaveBeenCalledOnce();
+  expect(h.clearSession).toHaveBeenCalledOnce();
+  expect(h.executeDesktopCommand).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it('handles a multiline /clear argument as part of the desktop command', async () => {
+  const h = clearHarness();
+  await expect(h.submit('/CLEAR\n\nNext draft')).resolves.toBe(true);
+  expect(h.clearSession).toHaveBeenCalledExactlyOnceWith('cold');
+  expect(h.accepted).toHaveBeenCalledOnce();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it.each(['skill', 'desktop', 'unavailable'])('reports the dispatched kind of a refused /clear placeholder (%s)', async kind => {
+  const h = harness('pi');
+  const env = h.environment;
+  const placeholder = { kind: 'desktop', name: 'clear' };
+  const skill = { kind: 'agent-skill', source: 'skill', name: 'clear', scope: 'repo', runtimeStatus: 'loaded', runtimeCommandName: 'skill:clear' };
+  const clearSession = vi.fn().mockRejectedValue(new Error('unavailable'));
+  Object.assign(env, {
+    allCommandsRef: { current: [placeholder] }, makerChatStore: { clearSession },
+    loadAllCommands: async (...args: any[]) => {
+      if (kind === 'unavailable') return [{ ...skill, runtimeStatus: 'discovered', runtimeCommandName: undefined }];
+      args[2].onPiRuntimeStatus('loaded');
+      return [kind === 'skill' ? skill : placeholder];
+    },
+    dataOwnerId: 'sender', dataOwnerGeneration: 1,
+    isDataOwnerGenerationCurrent: () => true, getStickySessionDeviceId: () => undefined,
+  });
+  h.create.mockRejectedValue(new Error('runtime unavailable'));
+  const resolved = vi.fn();
+  const sent = h.handleSend('/clear old prompt', 'chosen-model', 'medium', 'ask', [], [], { onLocalClearResolved: resolved });
+  if (kind === 'unavailable') await expect(sent).rejects.toThrow('runtime unavailable');
+  else await expect(sent).resolves.toBe(false);
+  if (kind === 'unavailable') expect(resolved).not.toHaveBeenCalled();
+  else expect(resolved).toHaveBeenCalledExactlyOnceWith(kind === 'desktop');
+  expect(clearSession).toHaveBeenCalledTimes(kind === 'desktop' ? 1 : 0);
+  if (kind === 'skill') expect(h.send.mock.calls[0][0]).toBe('/skill:clear old prompt');
+  else expect(h.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { kind: 'desktop', message: 'Newer draft\n\n/clear old prompt', cleared: false, sent: 'Newer draft\n\n/clear old prompt' },
+  { kind: 'skill', message: 'Newer draft\n\n/clear old prompt', cleared: false, sent: 'Newer draft\n\n/clear old prompt' },
+  { kind: 'desktop', message: '/clear old prompt\n\nNewer draft', cleared: true, sent: undefined },
+  { kind: 'skill', message: '/clear old prompt\n\nNewer draft', cleared: false, sent: '/skill:clear old prompt\n\nNewer draft' },
+])('routes combined text by its leading command only ($kind, $message)', async ({ kind, message, cleared, sent }) => {
+  const h = harness('pi');
+  const clearSession = vi.fn(async () => {});
+  const skill = { kind: 'agent-skill', source: 'skill', name: 'clear', scope: 'repo', runtimeStatus: 'loaded', runtimeCommandName: 'skill:clear' };
+  Object.assign(h.environment, {
+    allCommandsRef: { current: [{ kind: 'desktop', name: 'clear' }] }, makerChatStore: { clearSession },
+    loadAllCommands: async (...args: any[]) => {
+      args[2].onPiRuntimeStatus('loaded');
+      return [kind === 'skill' ? skill : { kind: 'desktop', name: 'clear' }];
+    },
+    dataOwnerId: 'sender', dataOwnerGeneration: 1, isDataOwnerGenerationCurrent: () => true,
+    getStickySessionDeviceId: () => undefined, dispatchDeferredUiAssignment: async () => {},
+  });
+  h.send.mockResolvedValue(true);
+  await expect(h.handleSend(message, 'chosen-model', 'medium', 'ask', [], [], {})).resolves.toBe(true);
+  expect(clearSession).toHaveBeenCalledTimes(cleared ? 1 : 0);
+  expect(h.send.mock.calls[0]?.[0]).toBe(sent);
+});
+
+it.each(['codex', 'pi'])('accepts a send deferred for a working directory exactly once (%s)', async agentKind => {
+  const h = harness(agentKind);
+  const env = h.environment;
+  const message = agentKind === 'pi' ? '/clear old prompt' : 'Plain message';
+  const skill = { kind: 'agent-skill', source: 'skill', name: 'clear', scope: 'repo', runtimeStatus: 'loaded', runtimeCommandName: 'skill:clear' };
+  env.session.workingDir = null;
+  Object.assign(env, {
+    allCommandsRef: { current: [{ kind: 'desktop', name: 'clear' }] },
+    loadAllCommands: async (...args: any[]) => {
+      args[2].onPiRuntimeStatus('loaded');
+      return [skill];
+    },
+    pendingSendRef: { current: null }, setFolderPickerOpen: vi.fn(), refreshServerSession: vi.fn(),
+    dispatchDeferredUiAssignment: async () => {}, log: { warn: vi.fn(), error: vi.fn() },
+  });
+  const accepted = vi.fn();
+  const resolved = vi.fn();
+  await expect(h.handleSend(message, 'chosen-model', 'medium', 'ask', [], [], { onDeferredAccepted: accepted, onLocalClearResolved: resolved })).resolves.toBe(false);
+  expect(resolved).toHaveBeenLastCalledWith(false);
+  expect(env.setFolderPickerOpen).toHaveBeenCalledWith(true);
+  expect(accepted).not.toHaveBeenCalled();
+  h.send.mockResolvedValue(true);
+  h.release();
+  const change = h.bind('handleWorkingDirChange');
+  change('/selected-project');
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  change('/selected-project');
+  await Promise.resolve();
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.send.mock.calls[0][0]).toBe(agentKind === 'pi' ? '/skill:clear old prompt' : message);
+  expect(accepted).toHaveBeenCalledOnce();
+});
+
+it.each(['owner', 'origin'])('rejects a local clear if the %s changes during command discovery', async change => {
+  const h = clearHarness();
+  h.environment.allCommandsRef.current = [];
+  h.environment.getHelpCommandsSnapshot = async () => {
+    if (change === 'owner') h.environment.isDataOwnerGenerationCurrent = () => false;
+    else h.environment.getStickySessionDeviceId = () => 'peer';
+    return h.catalog;
+  };
+  await expect(h.submit()).resolves.toBe(false);
+  expect(h.clearSession).not.toHaveBeenCalled();
+  expect(h.executeDesktopCommand).not.toHaveBeenCalled();
+  expect(h.accepted).not.toHaveBeenCalled();
+});
+
+it('keeps a failed clear unaccepted and reports it without dispatching a second time', async () => {
+  const h = clearHarness();
+  h.clearSession.mockRejectedValueOnce(new Error('unavailable'));
+  await expect(h.submit()).resolves.toBe(false);
+  expect(h.environment.toast.error).toHaveBeenCalledOnce();
+  expect(h.accepted).not.toHaveBeenCalled();
+  expect(h.executeDesktopCommand).not.toHaveBeenCalled();
+});
+
+it.each(['readOnly', 'agent', 'device', 'ssh'])('preserves the %s boundary for /clear', async origin => {
+  const h = clearHarness(origin === 'device' ? 'peer' : undefined);
+  if (origin === 'readOnly') h.environment.readOnly = true;
+  if (origin === 'agent') h.environment.allCommandsRef.current = [{ kind: 'agent-skill', name: 'clear' }];
+  if (origin === 'ssh') {
+    h.environment.isRemoteSession = true;
+    h.environment.session.remoteHostId = 'ssh';
+  }
+  await h.submit();
+  expect(h.clearSession).not.toHaveBeenCalled();
+  expect(h.executeDesktopCommand).toHaveBeenCalledTimes(origin === 'device' || origin === 'ssh' ? 1 : 0);
+  expect(h.send).toHaveBeenCalledTimes(origin === 'agent' ? 1 : 0);
+});
 
 it.each(['queue', 'steer'])('waits beyond the retry budget before sending a cold skill (%s)', async deliveryMode => {
   vi.useFakeTimers();
@@ -217,6 +397,7 @@ it('waits for a cold skill before saving a queue edit and rebases its metadata',
     queueComposerEditSavingRef: { current: false }, queueComposerEditCleanupRef: { current: null },
     rebaseQueueComposerEditContentAfterSlashCommandRewrite, updateQueueItemContent: update,
     clearComposerDraftAndNotify: vi.fn(), isCurrentQueueComposerEdit: () => false,
+    hasComposerVoiceDictation: () => false,
   });
   const submission = h.bind('submitQueueComposerEdit')('queued', {
     text: '/demo hello', pastedTextRanges: [{ start: 6, end: 11 }], agentReferences: [], slashCommandRanges: [],
@@ -253,4 +434,95 @@ it.each([undefined, 'controlled-device'])('resumes directory selection with the 
   expect(h.create.mock.calls[0]).toEqual(remoteDeviceId
     ? [remoteDeviceId, 'maker:session:prewarm', ['cold', createOpts]]
     : ['cold', createOpts]);
+});
+
+it('invalidates a pending review on task or owner change without losing the live Host connection', () => {
+  const effects: { dependencies?: unknown[]; dispose?: () => void }[] = [];
+  const reviewPageRef = { current: { connected: true } };
+  let effectIndex = 0;
+  let reportState: (state: { status: string; connection?: number }) => void = () => {};
+  const stop = vi.fn();
+  const subscribe = vi.fn((listener: typeof reportState) => { reportState = listener; return stop; });
+  const scope = {
+    sessionId: 'first', dataOwnerGeneration: 1, remoteDeviceId: undefined,
+    reviewPageRef, setCommandConnection: vi.fn(),
+    window: { electronAPI: { hostClientMode: true, hostConnection: { onStateChanged: subscribe } } },
+    useLayoutEffect(effect: () => (() => void) | undefined, dependencies: unknown[]) {
+      const index = effectIndex++;
+      const previous = effects[index];
+      if (previous?.dependencies?.every((value, position) => value === dependencies[position])) return;
+      previous?.dispose?.();
+      effects[index] = { dependencies, dispose: effect() };
+    },
+  };
+  const script = ts.transpileModule(reviewPageEffects.join(';'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const render = () => { effectIndex = 0; runInNewContext(script, scope); };
+  render();
+  reportState({ status: 'connected', connection: 1 });
+  const first = reviewPageRef.current;
+  scope.sessionId = 'second';
+  render();
+  expect(reviewPageRef.current).not.toBe(first);
+  const second = reviewPageRef.current;
+  scope.dataOwnerGeneration++;
+  render();
+  expect(reviewPageRef.current).not.toBe(second);
+  expect(reviewPageRef.current.connected).toBe(true);
+  expect(subscribe).toHaveBeenCalledOnce();
+  expect(stop).not.toHaveBeenCalled();
+  reportState({ status: 'reconnecting' });
+  expect(reviewPageRef.current.connected).toBe(false);
+});
+
+it.each([true, false])('routes /review on the same page across Host reconnections (offered=%s)', async offered => {
+  const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
+  let available: boolean | null = offered ? null : true;
+  const entry = findHostIpcEntry('maker:review:start')!;
+  const proxy = createHostIpcProxy({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'host', applyAuthState() {},
+    readOwner: () => ({ dataOwnerId: 'fixture', ownerGeneration: 1, canEnterApp: true }), fetch: async url => {
+      expect(new URL(String(url)).pathname).toBe(HOST_IPC_MANIFEST_PATH);
+      if (available === null) return new Response(null, { status: 503 });
+      return Response.json({ protocol: HOST_IPC_PROTOCOL, instanceId: 'host',
+        entries: available ? [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] : [] });
+    } });
+  registerClientDesktopCommands({ handle: (key, fn) => { handlers.set(key, fn); } },
+    () => null, () => {}, () => proxy.supports(entry));
+  const h = harness('codex');
+  const review = vi.fn().mockResolvedValue(undefined);
+  const api = { hostClientMode: true, maker: { startReview: review, listDesktopCommands: async () =>
+    handlers.get('maker:list-desktop-commands')!({} as IpcMainInvokeEvent) } };
+  vi.stubGlobal('window', { electronAPI: api });
+  const read = (agent: 'codex', dir: string, options: Parameters<typeof slash.loadAllCommands>[2]) =>
+    slash.loadAllCommands(agent, dir, { ...options, skipAgentCommands: true, skipAgentSkills: true });
+  const catalog = await read('codex', '/project', {});
+  expect(catalog.some(cmd => cmd.name === 'review')).toBe(!offered);
+  Object.assign(h.environment, { window, allCommandsRef: { current: catalog }, startReviewOnDevice, matchWindowSlashCommandName,
+    loadAllCommands: read, getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
+    reviewPageRef: { current: { connected: true } }, agentDeviceId: null, rightSidebarDeviceLinkDeviceId: null, dispatchDeferredUiAssignment: async () => {} });
+  const captureReviewAction = vi.fn<(sourceSessionId: string) => string | null>(() => 'original-click');
+  const submit = () => h.handleSend('/review', 'chosen-model', 'medium', 'ask', [], [], { captureReviewAction });
+  available = offered;
+  proxy.invalidate();
+  await submit();
+  await submit();
+  expect(h.send.mock.calls.map(call => call[0])).toEqual(offered ? [] : ['/review', '/review']);
+  expect(h.environment.setAllCommands.mock.lastCall[0].some((cmd: slash.UnifiedCommand) => cmd.name === 'review')).toBe(offered);
+  expect(review.mock.calls).toEqual(offered ? Array(2).fill([{ sourceSessionId: 'cold', reviewActionId: 'original-click' }]) : []);
+  expect(captureReviewAction.mock.calls).toEqual(offered ? [['cold'], ['cold']] : []);
+  available = null;
+  proxy.invalidate();
+  await expect(submit()).resolves.toBe(false);
+  available = offered;
+  h.environment.isDataOwnerGenerationCurrent = () => false;
+  await expect(submit()).resolves.toBe(false);
+  expect(captureReviewAction).toHaveBeenCalledTimes(offered ? 2 : 0);
+  if (offered) {
+    h.environment.isDataOwnerGenerationCurrent = () => true;
+    captureReviewAction.mockReturnValueOnce(null);
+    await expect(submit()).resolves.toBe(false);
+  }
+  expect(h.send).toHaveBeenCalledTimes(offered ? 0 : 2);
+  expect(review).toHaveBeenCalledTimes(offered ? 2 : 0);
 });

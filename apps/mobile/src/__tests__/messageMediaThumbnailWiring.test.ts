@@ -113,7 +113,9 @@ describe('mobile message media thumbnail wiring', () => {
     expect(pendingBranch).toContain('<FileChip');
     expect(pendingBranch).toContain('<MarkdownBody');
     expect(pendingBranch).not.toContain('onOpenPayload=');
-    expect(pending.indexOf('<AttachmentThumbStrip')).toBeLessThan(pending.indexOf('{hasBody || (item.replyQuote && renderReplyQuote) ?'));
+    const attachmentStrip = pending.indexOf('<AttachmentThumbStrip');
+    expect(attachmentStrip).toBeGreaterThanOrEqual(0);
+    expect(attachmentStrip).toBeLessThan(pending.indexOf('{activeEdit || hasBody || (item.replyQuote && renderReplyQuote) ?'));
     expect(pending).toContain('item.fileNames.map(renderFile)');
     expect(pending).not.toContain('height: 72');
     expect(pending).not.toContain('contentFit="cover"');
@@ -124,9 +126,9 @@ describe('mobile message media thumbnail wiring', () => {
       rendererSource.indexOf('function MarkdownBody'),
       rendererSource.indexOf('function renderInline'),
     );
-    expect(markdownBody).toContain('const openMarkdownMedia = useMemo(() => onOpenPayload');
-    expect(markdownBody).toContain(': undefined, [onOpenPayload]);');
-    const mediaCallbackStart = markdownBody.indexOf('const openMarkdownMedia');
+    expect(markdownBody).toContain('const openMarkdownMedia = onOpenPayload ? openVideo : undefined;');
+    expect(markdownBody).toContain('onOpenMedia: openMarkdownMedia,');
+    const mediaCallbackStart = markdownBody.indexOf('const openVideo = useStableCallback(');
     const mediaCallbackEnd = markdownBody.indexOf(
       'const sessionLinkTitles = useMarkdownSessionLinkTitles(text);',
       mediaCallbackStart,
@@ -220,7 +222,9 @@ describe('mobile message media thumbnail wiring', () => {
     expect(rendererSource.includes('p.payload.galleryImageSlot === n.payload.galleryImageSlot')).toBe(true);
     expect(rendererSource).toContain('lightboxImagesRef');
     expect(rendererSource).toContain('onClose={closePayload}');
-    expect(lightboxSource).toContain('scrollToOffset');
+    expect(lightboxSource).toContain('usePreviewPager(listRef, activeIndex, width, true)');
+    expect(lightboxSource).toContain('onContentSizeChange={pager.onContentSizeChange}');
+    expect(lightboxSource).toContain('pager.accepts(event.nativeEvent)');
     expect(cachedQueueSource).toContain('pendingDiskStores.get(media.ossKey)');
     expect(cachedQueueSource).toContain('const deleteObject');
     const queueSource = readTextLf(resolve(process.cwd(), 'src/session/remoteMediaResolveQueue.ts'), 'utf8');
@@ -233,9 +237,10 @@ describe('mobile message media thumbnail wiring', () => {
     expect(screenSource).not.toContain('createRemoteMediaDiskCache(');
     expect(groupMediaSource).not.toContain('createRemoteMediaDiskCache(');
     expect(cachedQueueSource).toContain("const diskSource = (media.thumbnail ? 'thumb\\u0000' : '') + bareDiskSource;");
-    expect(cachedQueueSource).toContain('diskCache.lookup(diskSource)');
-    expect(cachedQueueSource).toContain('media.thumbnail ? await diskCache.lookup(bareDiskSource)');
-    expect(cachedQueueSource).toContain('diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)');
+    expect(cachedQueueSource).toContain('lookupImage(diskCache, diskSource, media.thumbnail ? bareDiskSource : undefined)');
+    expect(cachedQueueSource).toContain('media.thumbnail ? await lookupImage(diskCache, bareDiskSource)');
+    expect(cachedQueueSource).toContain('const targetDiskSource = resolved.preview ? diskSource : bareDiskSource;');
+    expect(cachedQueueSource).toContain('diskCache.store(targetDiskSource, resolved.url, resolved.mimeType, resolved.size, revision)');
     expect(screenSource).toContain('deviceIdRef.current');
     expect(screenSource).toContain('useLayoutEffect(() => {\n    remoteMediaDepsRef.current = { auth, maker };');
     expect(screenSource).toContain('useLayoutEffect(() => {\n    deviceIdRef.current = deviceId;');

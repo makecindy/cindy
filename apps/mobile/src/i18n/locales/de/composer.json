@@ -15,7 +15,10 @@
     "removeFailed": "Fehlgeschlagenen Anhang {{name}} entfernen",
     "cancelUpload": "Hochladen von {{name}} abbrechen",
     "uploadFailed": "{{name}} · Hochladen fehlgeschlagen",
-    "uploadInProgressHint": "Hochladen läuft. Wenn du diese Unterhaltung verlässt, die App wechselst oder den Bildschirm sperrst, wird das Hochladen unterbrochen.",
+    "preparing": "Wird vorbereitet…",
+    "uploadingPercent": "Wird hochgeladen {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Wird verarbeitet…",
     "collapsedBadge": "{{count}} Anhänge, zum Aufklappen tippen",
     "imageNotAnnotatable": "Dieses Bild kann nicht mit Anmerkungen versehen oder weitergeleitet werden.",
     "downloadOriginalFailed": "Das Originalbild konnte nicht heruntergeladen werden. Versuch es später erneut (HTTP {{status}}).",
@@ -34,7 +37,7 @@
     "mediaFetchCancelled": "Abruf des entfernten Mediums abgebrochen",
     "fileMenu": {
       "openBrowser": "Dateimanager öffnen",
-      "sendToSession": "An Sitzung senden",
+      "sendToSession": "An Aufgabe senden",
       "copyPath": "Pfad kopieren",
       "quickPreview": "Schnellvorschau",
       "revealInBrowser": "Im Dateimanager anzeigen",
@@ -127,5 +130,27 @@
     "noMatches": "Keine passenden Ziele",
     "clearSearch": "Suche löschen",
     "loadingDevices": "Computer werden geladen…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Loslassen zum Senden",
+    "releaseToCancel": "Loslassen zum Abbrechen",
+    "releaseToEdit": "Loslassen zum Bearbeiten",
+    "secondsLeft": "Noch {{seconds}} s",
+    "tapToSend": "Wenn du fertig bist, tippe auf „Senden“",
+    "minimize": "Einklappen",
+    "expand": "Ausklappen",
+    "listeningInComposer": "Höre zu …",
+    "tapLimitReached": "{{seconds}} s erreicht. Tippe auf „Senden“",
+    "cancel": "Abbrechen",
+    "edit": "Bearbeiten",
+    "send": "Senden",
+    "listening": "Hört zu",
+    "preparing": "Spracherkennung wird vorbereitet…",
+    "accessibilityAction": "Zum Sprechen gedrückt halten",
+    "notice": {
+      "micDenied": "Erlaube zuerst den Mikrofonzugriff",
+      "unsupported": "Spracherkennung auf dem Gerät ist hier nicht verfügbar",
+      "failed": "Zuhören konnte nicht starten. Halte erneut gedrückt"
+    }
   }
 }

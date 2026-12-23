@@ -1,9 +1,10 @@
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
-import { BotStartedTasksFooter, type BotStartedTask } from './BotStartedTasks';
+import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { BotLearningFooter } from '@/features/bots/BotLearningFooter';
+import { MemoryReadsFooter } from '@/components/memory/MemoryReadsFooter';
 import { BotStarterOptions } from '@/features/bots/BotStarterOptions';
 import { stripStarterOptionList } from '../../../shared/botStarterOptions';
 import { BotSessionTaskResultCard } from '@/features/bots/BotSessionTaskResultCard';
@@ -104,6 +105,7 @@ export function assistantDisplayContent(content: string, botStarterOptions?: rea
 }
 
 interface AssistantMessageProps {
+  messageSnapshot?: object;
   pluginUi: PluginUiMessageCandidates;
   workingDir: string;
   allowPrivilegedLinks?: boolean;
@@ -123,10 +125,12 @@ interface AssistantMessageProps {
   simplifiedBotConversation?: boolean;
   failedSamplingAttempt?: boolean;
   botLearning?: unknown;
+  memoryReads?: unknown;
   botStarterOptions?: string[];
   starterOptionsLocked?: boolean;
   botTaskResults?: BotCollaborationMeta[];
   botStartedTasks?: readonly BotStartedTask[];
+  replyAccess?: readonly ReplyAccessPrompt[];
   turnMoney?: RegionalMoney;
   turnCostUsd?: number;
   turnCostIsEstimate?: boolean;
@@ -140,6 +144,7 @@ interface AssistantMessageProps {
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  messageSnapshot,
   pluginUi,
   workingDir,
   allowPrivilegedLinks = true,
@@ -160,7 +165,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   simplifiedBotConversation = false,
   botTaskResults,
   botStartedTasks,
+  replyAccess,
   botLearning,
+  memoryReads,
   botStarterOptions,
   starterOptionsLocked,
   turnMoney,
@@ -175,7 +182,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   ghostReplyPending,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
-  const [hovered, setHovered] = useState(false);
   const renderCardEntry = useSyncExternalStore(subscribeGhostCards, () =>
     messageClientId ? getGhostCardEntry(messageClientId) : undefined,
   );
@@ -189,8 +195,15 @@ export const AssistantMessage = memo(function AssistantMessage({
     pluginEngineTask ? null : makerKind,
     currentSessionId ? originDeviceId(sessionFileOrigin) : undefined,
   );
+  const remoteDeviceId = originDeviceId(sessionFileOrigin) ?? null;
   const isRemote = Boolean(remoteHostId);
-  const sharedGuest = isSharedTaskPeer(originDeviceId(sessionFileOrigin) ?? '');
+  const sharedGuest = isSharedTaskPeer(remoteDeviceId ?? '');
+  const learningSurface = sharedGuest
+    ? 'task-readonly'
+    : simplifiedBotConversation
+      ? 'teammate'
+      : 'task';
+  const memoryTargetDeviceId = sharedGuest ? null : remoteDeviceId;
   const forkSupported =
     !isRemote && (pluginEngineTask || !agentKind || (capabilities?.fork?.supported ?? true));
   const handleFork = useForkAtMessage({
@@ -253,7 +266,6 @@ export const AssistantMessage = memo(function AssistantMessage({
       copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
-      hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
       readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
         ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
@@ -282,9 +294,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   return (
     <div
       data-selection-quote-scope=""
-      className={cn('flex w-full flex-col items-start gap-1.5', botBubble && 'group/message chat-bubble-layout')}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', botBubble && 'chat-bubble-layout')}
       onCopy={handleAssistantCopy}
     >
       <ChatBubble
@@ -325,6 +335,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             />
           ) : (
             <MarkdownRenderer
+              messageSnapshot={!isStreaming && messageSnapshot && !hasRichAnswer(content) ? messageSnapshot : undefined}
               renderRichAnswers
               workingDir={workingDir}
               content={displayContent}
@@ -357,8 +368,9 @@ export const AssistantMessage = memo(function AssistantMessage({
             {t('chat.ghostHook.processing')}
           </div>
         )}
-        {!sharedGuest && botStartedTasks?.length ? (
-          <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} />
+        {!sharedGuest && (botStartedTasks?.length || replyAccess) ? (
+          <BotStartedTasksFooter tasks={botStartedTasks ?? []} replyAccess={replyAccess}
+            hostSessionId={currentSessionId} messageClientId={messageClientId} />
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
       </ChatBubble>
@@ -368,7 +380,24 @@ export const AssistantMessage = memo(function AssistantMessage({
       ) : null}
       {simplifiedBotConversation && !isStreaming && content.trim() && botStarterOptions?.length
         ? <BotStarterOptions options={botStarterOptions} locked={starterOptionsLocked === true} /> : null}
-      {simplifiedBotConversation && !isStreaming && content.trim() && <BotLearningFooter receipts={botLearning} />}
+      {!isStreaming && content.trim()
+        && (simplifiedBotConversation || (Array.isArray(botLearning) && botLearning.length > 0)) && (
+        <BotLearningFooter
+          receipts={botLearning}
+          surface={learningSurface}
+          task={workingDir ? { workingDir, remoteHostId } : undefined}
+          remoteDeviceId={memoryTargetDeviceId}
+        />
+      )}
+      {!isStreaming && content.trim() && Array.isArray(memoryReads) && memoryReads.length > 0 && (
+        <MemoryReadsFooter
+          reads={memoryReads}
+          surface={learningSurface}
+          task={workingDir ? { workingDir, remoteHostId } : undefined}
+          remoteDeviceId={memoryTargetDeviceId}
+          compactTop={Array.isArray(botLearning) && botLearning.length > 0}
+        />
+      )}
       {simplifiedBotConversation && !isStreaming && botTaskResults?.length ? (
         <div className="w-full max-w-[560px] min-w-0" data-bot-task-results>
           {botTaskResults.map(card => <BotSessionTaskResultCard key={botTaskResultKey(card)}

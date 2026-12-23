@@ -24,6 +24,7 @@ import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { SessionStatusIcon } from '../SessionStatusIcon';
 import {
   queueOfflineInboxComplete,
   queueOfflineSessionArchive,
@@ -31,9 +32,10 @@ import {
 } from '@/features/device-link/offlineInboxIntentsStore';
 
 import { TASK_INFO_KEY, type TaskInfoField } from '../../hooks/helpers/sidebarFilterCore';
+import { applyLocalProjectInfoSnapshot } from '../../hooks/useProjectInfo';
 import { SessionCard } from '../SessionCard';
 import type { Session } from '@/lib/ccAgent.types';
-import { SessionItem } from '../SessionItem';
+import { isNestedSessionRowAction, SessionItem } from '../SessionItem';
 import { useMarkActiveTaskUnpinned } from '../../lib/scrollIntoNearestView';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
@@ -187,9 +189,12 @@ vi.mock('@/hooks/useSessionPausedQueue', () => ({
 }));
 
 vi.mock('@/lib/sessionAttentionStore', () => ({
+  getSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   useSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   getSessionAttentionKinds: () => mocks.attentionKindBySession,
   subscribeSessionAttention: () => () => undefined,
+  markSessionUnread: vi.fn(() => true),
+  releaseManualUnreadHold: vi.fn(),
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -222,7 +227,10 @@ function scheduleForCase(id: string, status: 'active' | 'paused') {
   };
 }
 
-function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
+function renderCase(
+  caseId: string,
+  { variant, ...overrides }: Record<string, unknown> & { variant?: 'list' | 'text' | 'card' } = {},
+) {
   const visualCase = sessionCardVisualCases.find((item) => item.id === caseId);
   if (!visualCase) throw new Error(`Missing visual case: ${caseId}`);
   if (visualCase.boundSchedule) {
@@ -231,26 +239,27 @@ function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
     ]);
   }
 
-  return render(
-    createElement(
-      'div',
-      { 'data-testid': 'visual-case', style: { width: 118 } },
-      createElement(SessionCard, {
-        session: visualCase.session,
-        isActive: visualCase.isActive ?? false,
-        isRunning: visualCase.isRunning ?? false,
-        isAttached: visualCase.isAttached ?? false,
-        hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
-        isSelected: visualCase.isSelected ?? false,
-        onClick: vi.fn(),
-        onAction: vi.fn(),
-        onRename: vi.fn(),
-        onTogglePin: vi.fn(),
-        projectOptions: [],
-        ...overrides,
-      }),
-    ),
-  );
+  const props = {
+    session: visualCase.session,
+    isActive: visualCase.isActive ?? false,
+    isRunning: visualCase.isRunning ?? false,
+    isAttached: visualCase.isAttached ?? false,
+    hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
+    isSelected: visualCase.isSelected ?? false,
+    onClick: vi.fn(),
+    onAction: vi.fn(),
+    onRename: vi.fn(),
+    onTogglePin: vi.fn(),
+    projectOptions: [],
+    ...overrides,
+  };
+  return render(createElement(
+    'div',
+    { 'data-testid': 'visual-case', style: { width: 118 } },
+    variant === 'text'
+      ? createElement(SessionItem, props)
+      : createElement(SessionCard, { ...props, variant }),
+  ));
 }
 
 function withTaskInfoFields(fields: readonly TaskInfoField[], fn: () => void): void {
@@ -301,6 +310,24 @@ describe('SessionCard visual cases', () => {
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
     } else {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
+  it('distinguishes row content and buttons from elements outside the row', () => {
+    const { container } = render(createElement('div', { role: 'button' },
+      createElement('span', null, 'Task title'),
+      createElement('button', null, createElement('span', null, 'Task action')),
+    ));
+    const row = container.firstElementChild!;
+    const outside = document.createElement('div');
+    document.body.append(outside);
+    try {
+      expect(isNestedSessionRowAction(row, row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task title'), row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task action'), row)).toBe(true);
+      expect(isNestedSessionRowAction(outside, row)).toBe(true);
+    } finally {
+      outside.remove();
     }
   });
 
@@ -479,6 +506,33 @@ describe('SessionCard visual cases', () => {
     expect(onAction).not.toHaveBeenCalled();
     expect(onRename).not.toHaveBeenCalled();
     expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it.each(['list', 'text', 'card'] as const)('keeps the %s row tooltip out of the open task menu', async (variant) => {
+    vi.useFakeTimers();
+    try {
+      const view = renderCase('short-idle-cc', { variant });
+      const row = sessionRowEl();
+      fireEvent.pointerOver(row);
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('tooltip')).toBeTruthy();
+
+      await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(sessionRowEl()).toBe(row);
+
+      view.unmount();
+      renderCase('short-idle-cc', { variant });
+      const nextRow = sessionRowEl();
+      fireEvent.pointerOver(nextRow);
+      fireEvent.contextMenu(nextRow, { button: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses ordinary running and awaiting preview text in shared navigation rows', () => {
@@ -1245,7 +1299,7 @@ describe('SessionCard visual cases', () => {
     try {
       localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
       act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
-      for (const variant of ['card', 'list']) {
+      for (const variant of ['card', 'list'] as const) {
         for (const isRunning of [true, false]) {
           const view = renderCase('running-loading', { variant, isRunning });
           expect(view.container.querySelectorAll('[data-sidebar-right-status="running"]'))
@@ -1687,14 +1741,44 @@ describe('SessionCard visual cases', () => {
       );
 
     it.each(['text', 'list', 'card'] as const)(
-      '%s: 沿用收件箱显示（默认无项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
+      '%s: hovering project settings opened from the task menu does not show the row tooltip',
+      async (variant) => {
+        const { container } = renderVariant(variant);
+        act(() => applyLocalProjectInfoSnapshot({
+          aliases: [],
+          icons: {},
+          platform: 'darwin',
+          settingsVersion: 6,
+          ownerStamp: { dataOwnerId: null, ownerGeneration: 0 },
+        }));
+        const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        fireEvent.pointerOver(row);
+        expect(screen.getByRole('tooltip').textContent).toContain('Cindy');
+
+        fireEvent.contextMenu(row);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('menuitem', { name: 'projectSettings.title' }));
+        });
+        const dialog = screen.getByRole('dialog', { name: 'projectSettings.title' });
+        expect(row.contains(dialog)).toBe(false);
+
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+        fireEvent.pointerOver(within(dialog).getByRole('textbox', { name: 'projectSettings.name' }));
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 收件箱置顶行默认显示项目图标、无项目名与自动化标识，且不显示稍后处理／完成按钮',
       (variant) => {
         mocks.boundSchedulesBySession.set(pinnedProjectTask.id, [
           scheduleForCase(pinnedProjectTask.id, 'active'),
         ]);
-        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
+        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true, pinnedRow: true });
 
-        expect(container.querySelector('[data-project-monogram]')).toBeNull();
+        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
         expect(container.querySelector('[data-project-source]')).toBeNull();
         expect(container.querySelector('.lucide-timer')).toBeNull();
         expect(screen.queryByRole('button', { name: '查看自动化任务' })).toBeNull();
@@ -1906,8 +1990,9 @@ describe('SessionCard visual cases', () => {
           sourceLabel: 'Cindy',
           inboxMode: false,
           isRunning: true,
+          pinnedRow: true,
         });
-        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).not.toBeNull();
         expect(defaultRunningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
         defaultRunningView.unmount();
 
@@ -1954,5 +2039,176 @@ describe('SessionCard visual cases', () => {
         });
       },
     );
+
+    it.each(['text', 'list'] as const)(
+      '%s: emphasizes title while running or unread and drops emphasis once read and idle',
+      (variant) => {
+        const readTitleClass = (overrides: Record<string, unknown>, attentionKind?: 'done' | 'awaiting' | 'error') => {
+          mocks.attentionKindBySession.clear();
+          if (attentionKind) mocks.attentionKindBySession.set(pinnedProjectTask.id, attentionKind);
+          const view = renderVariant(variant, overrides);
+          const ellipsis = view.container.querySelector<HTMLElement>('.sidebar-title-marquee__ellipsis')!;
+          const track = view.container.querySelector<HTMLElement>('.sidebar-title-marquee__track')!;
+          const classes = { ellipsis: ellipsis.className, track: track.className };
+          view.unmount();
+          return classes;
+        };
+
+        const runningInactive = readTitleClass({ isActive: false, isRunning: true, hasAttentionNotification: false });
+        expect(runningInactive.ellipsis).toContain('font-semibold');
+        expect(runningInactive.track).toContain('font-semibold');
+
+        const runningActive = readTitleClass({ isActive: true, isRunning: true, hasAttentionNotification: false });
+        expect(runningActive.ellipsis).toContain('font-semibold');
+        expect(runningActive.track).toContain('font-semibold');
+
+        for (const kind of ['done', 'awaiting', 'error'] as const) {
+          const unread = readTitleClass({ isActive: false, isRunning: false, hasAttentionNotification: true }, kind);
+          expect(unread.ellipsis).toContain('font-semibold');
+          expect(unread.track).toContain('font-semibold');
+        }
+
+        const readActive = readTitleClass({ isActive: true, isRunning: false, hasAttentionNotification: false });
+        expect(readActive.ellipsis).not.toContain('font-semibold');
+        expect(readActive.track).not.toContain('font-semibold');
+
+        const readInactive = readTitleClass({ isActive: false, isRunning: false, hasAttentionNotification: false });
+        expect(readInactive.ellipsis).not.toContain('font-semibold');
+        expect(readInactive.track).not.toContain('font-semibold');
+      },
+    );
+  });
+});
+
+describe('pinned card attention dot accessible name', () => {
+  const base = sessionCardVisualCases.find((item) => item.id === 'attention-dot')!.session;
+  const pinned: Session = { ...base, pinnedAt: '2026-01-01T00:00:00.000Z' };
+  const names = {
+    done: 'ccAgent.sidebar.status.done',
+    awaiting: 'ccAgent.sidebar.status.needsAttention',
+    error: 'ccAgent.sidebar.status.error',
+  } as const;
+  const kinds = ['done', 'awaiting', 'error'] as const;
+  const draw = (variant: 'list' | 'card', session: Session, attention: boolean, isRunning = false) =>
+    render(createElement(SessionCard, {
+      session, variant, isActive: false, isRunning, isAttached: false,
+      hasAttentionNotification: attention, isSelected: false,
+      onClick: vi.fn(), onAction: vi.fn(), onRename: vi.fn(), onTogglePin: vi.fn(), projectOptions: [],
+    }));
+  const exposedNames = () => kinds.flatMap((kind) => [
+    ...screen.queryAllByText(names[kind]).filter((node) => !node.closest('[aria-hidden="true"]')),
+    ...screen.queryAllByLabelText(names[kind]),
+  ].map(() => kind));
+
+  beforeEach(() => { mocks.attentionKindBySession.clear(); mocks.translate = undefined; });
+  afterEach(cleanup);
+
+  it.each(kinds)('names the %s dot once, matching the list row', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    draw('list', pinned, true);
+    expect(exposedNames()).toEqual([kind]);
+    cleanup();
+    draw('card', pinned, true);
+    expect(exposedNames()).toEqual([kind]);
+    expect(screen.queryAllByRole('button', { name: new RegExp(names[kind].replace(/\./g, '\\.')) })).toHaveLength(1);
+  });
+
+  it('keeps a single state name while the pinned task is running', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'done');
+    draw('card', pinned, true, true);
+    expect(exposedNames()).toEqual(['done']);
+  });
+
+  it('shows an interrupted pinned task as failed rather than completed', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'done');
+    const session: Session = {
+      ...pinned, status: 'active', activeTurnStartedAt: 1000, lastTurnEndedAt: 500, interruptedTurnStartedAt: 1000,
+    };
+    const card = draw('card', session, true);
+    expect(exposedNames()).toEqual(['error']);
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-error)]"]')).not.toBeNull();
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-done)]"]')).toBeNull();
+  });
+
+  it('adds no state name to a pinned card without a dot', () => {
+    draw('card', pinned, false);
+    expect(exposedNames()).toEqual([]);
+  });
+
+  const page = (phase: 'needs-interaction' | 'completed' | 'error'): Session => ({
+    ...pinned, source: 'plugin-page', pluginPageActivityPhase: phase,
+  });
+  const awaitingRows = (count: number) => screen.queryAllByRole('button', {
+    name: (name) => name.split(names.awaiting).length - 1 === count,
+  });
+
+  it.each(['done', 'awaiting'] as const)('says the generic plugin page wait once when the unread kind is %s', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    draw('card', page('needs-interaction'), true);
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(awaitingRows(1)).toHaveLength(1);
+    expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
+  });
+
+  it('keeps only the failure name when an unread failure outranks the page wait', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'error');
+    draw('card', page('needs-interaction'), true);
+    expect(exposedNames()).toEqual(['error']);
+  });
+
+  it('keeps the dot name beside a specific plugin page wait', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'awaiting');
+    mocks.pendingPluginSetupSessionIds.add(pinned.id);
+    draw('card', page('needs-interaction'), true);
+    expect(screen.getByText('等待插件设置')).toBeTruthy();
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(screen.getByText(names.awaiting).closest('.sr-only')).not.toBeNull();
+  });
+
+  it.each([['completed', 'done'], ['error', 'error']] as const)(
+    'keeps the %s plugin page dot name',
+    (phase, kind) => {
+      mocks.attentionKindBySession.set(pinned.id, kind);
+      draw('card', page(phase), true);
+      expect(exposedNames()).toEqual([kind]);
+    },
+  );
+
+  it.each(kinds)('names the %s dot only in the pinned section for an unpinned child', (kind) => {
+    mocks.attentionKindBySession.set(base.id, kind);
+    const session = { ...base, pinnedAt: null };
+    for (const pinnedRow of [false, true]) {
+      const card = renderCase('attention-dot', { variant: 'card', session, pinnedRow });
+      expect(card.container.querySelector(`[class*="bg-[var(--card-status-${kind})]"]`)).not.toBeNull();
+      expect(exposedNames()).toEqual(pinnedRow ? [kind] : []);
+      expect(screen.queryAllByRole('button', { name: (name) => name.includes(names[kind]) })).toHaveLength(pinnedRow ? 1 : 0);
+      cleanup();
+    }
+  });
+
+  it('announces interruption over a stale completion only when the pinned project child has a dot', () => {
+    const session: Session = {
+      ...base, pinnedAt: null, status: 'active', activeTurnStartedAt: 1000, lastTurnEndedAt: 500, interruptedTurnStartedAt: 1000,
+    };
+    const props = { variant: 'card' as const, session, pinnedRow: true };
+    renderCase('attention-dot', { ...props, hasAttentionNotification: false });
+    expect(exposedNames()).toEqual([]);
+    cleanup();
+    mocks.attentionKindBySession.set(base.id, 'done');
+    const card = renderCase('attention-dot', props);
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-error)]"]')).not.toBeNull();
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-done)]"]')).toBeNull();
+    expect(exposedNames()).toEqual(['error']);
+  });
+
+  it('leaves unpinned cards and the shared rail icon unchanged', () => {
+    mocks.attentionKindBySession.set(base.id, 'error');
+    draw('card', { ...base, pinnedAt: null }, true);
+    expect(exposedNames()).toEqual([]);
+    cleanup();
+    render(createElement(SessionStatusIcon, {
+      session: pinned, isRunning: false, isAttached: false, hasAttentionNotification: true, isActive: false,
+    }));
+    expect(exposedNames()).toEqual([]);
   });
 });

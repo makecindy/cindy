@@ -19,6 +19,7 @@ export interface PiSubagentUsage {
 export interface PiSubagentUsageSegment extends PiSubagentUsage {
   id: string;
   model?: string;
+  requestedAt?: number;
 }
 
 export interface PiSubagentProgress {
@@ -57,7 +58,16 @@ function readUsageSegments(value: unknown): PiSubagentUsageSegment[] | undefined
     const usage = readUsage(raw);
     if (!id || !usage) continue;
     const model = readString(raw.model, 200);
-    segments.push({ id, ...usage, ...(model ? { model } : {}) });
+    const requestedAt =
+      typeof raw.requestedAt === 'number' && Number.isFinite(raw.requestedAt) && raw.requestedAt > 0
+        ? raw.requestedAt
+        : undefined;
+    segments.push({
+      id,
+      ...usage,
+      ...(model ? { model } : {}),
+      ...(requestedAt !== undefined ? { requestedAt } : {}),
+    });
   }
   return segments.length > 0 ? segments : undefined;
 }
@@ -118,6 +128,8 @@ export function parsePiSubagentProgress(partialResult: unknown): PiSubagentProgr
       ...(title ? { title } : {}),
       ...(description ? { description } : {}),
       ...(summary ? { summary } : {}),
+      ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
+        ? { observedThinking: raw.observedThinking } : {}),
       ...(model ? { model } : {}),
       ...(usage ? { usage } : {}),
     },

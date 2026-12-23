@@ -1,3 +1,4 @@
+import { DockedSidebarChromeSpacer } from '@/components/layout/DockedSidebarChromeSpacer';
 import {
   memo,
   Suspense,
@@ -23,7 +24,7 @@ import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { TabBar, TabStrip, TabTitleLabel, type PopoutWindowOption } from './TabBar';
 import { EmptyState } from './EmptyState';
-import { getTabKind, hydrateTabState } from './registry';
+import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import {
   addOrFocusSingletonTab,
   addTab,
@@ -71,6 +72,7 @@ import { moveTabToGroup } from './moveTab';
 import {
   DEFAULT_TAB_GROUP,
   getGroupActiveTabId,
+  getTabGroup,
   setGroupActiveTabId,
   tabGroupOf,
   subscribeTabGroups,
@@ -560,8 +562,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [activeGlobalTabId, activeTabId, deviceLinkDeviceId, groupId, installedGhosts, pinnedTabs, remoteHostId, sessionId, soloMode, tabs],
   );
 
-  const revealContextRef = useRef({ activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds });
-  revealContextRef.current = { activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds };
+  const revealContextRef = useRef({ activeGlobalTabId, pinnedTabs, hostedTabIds });
+  revealContextRef.current = { activeGlobalTabId, pinnedTabs, hostedTabIds };
   useEffect(() => {
     if (!sessionId) return undefined;
     return subscribeRevealSessionTab((targetSessionId, tabId) => {
@@ -573,7 +575,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         }
         return;
       }
-      if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
+      if (getTabGroup(tabId) !== groupId || isTabPoppedOut(tabId)) return;
       setGroupActiveTabId(groupId, sessionId, tabId);
       const activeGlobal = context.activeGlobalTabId;
       if (activeGlobal && context.pinnedTabs.some((tab) => tab.id === activeGlobal)) {
@@ -698,9 +700,16 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     return off;
   }, [handleCycleTab, isPrimaryGroup, sessionId, soloMode]);
 
+  const activeTab = useMemo(
+    () => (activeTabId ? tabs.find((tab) => tab.id === activeTabId) ?? null : null),
+    [activeTabId, tabs],
+  );
   const handleDetachActiveTab = useMemo(
-    () => (onDetachTab && activeTabId ? () => onDetachTab(activeTabId) : undefined),
-    [activeTabId, onDetachTab],
+    () =>
+      onDetachTab && activeTab && isTabKindDetachable(activeTab.kind)
+        ? () => onDetachTab(activeTab.id)
+        : undefined,
+    [activeTab, onDetachTab],
   );
 
   const retainedHosts = useRetainedBrowserTabHosts(
@@ -719,15 +728,18 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       {unifiedTopbar ? (
         <div
           data-testid="right-sidebar-unified-topbar"
-          className="relative flex h-[46px] shrink-0 flex-none items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2"
+          className={`relative flex shrink-0 flex-none items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2 ${
+            soloMode ? 'h-[46px]' : 'min-h-[46px] flex-wrap'
+          }`}
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         >
+          <DockedSidebarChromeSpacer maximized={isMaximized} />
           {topbarLeading}
           {!isFullscreen && railChromeActionsHitHole && (
             <div
               aria-hidden
               data-testid="right-sidebar-rail-chrome-actions-hit-hole"
-              className="absolute left-0 top-0 h-full"
+              className="absolute left-0 top-0 h-[46px]"
               style={
                 {
                   width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
@@ -740,7 +752,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             <div
               aria-hidden
               data-testid="right-sidebar-rail-chrome-actions-spacer"
-              className="h-full shrink-0"
+              className="h-[45px] max-w-full shrink-0"
               style={
                 {
                   width: railChromeActionsSpacerWidth,
@@ -753,7 +765,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             <div
               aria-hidden
               data-testid="right-sidebar-left-chrome-actions-spacer"
-              className="h-full shrink-0"
+              className="h-[45px] max-w-full shrink-0"
               style={
                 {
                   width: leftChromeActionsSpacerWidth,
@@ -779,12 +791,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             groupId={groupId}
             onMoveTab={soloMode ? undefined : handleMoveTab}
             onGlobalTabSelected={soloMode ? handleGlobalTabSelected : undefined}
+            className={soloMode ? undefined : 'min-h-[45px] basis-16'}
             pillVariant="chip"
             addButtonWrapperClassName="h-[30px]"
           />
           <div
             data-testid="right-sidebar-topbar-actions"
-            className="flex h-full shrink-0 items-center gap-0.5"
+            className="ml-auto flex min-h-8 shrink-0 items-center gap-0.5"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
             {handleDetachActiveTab && (

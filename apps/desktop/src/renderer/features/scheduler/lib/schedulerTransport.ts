@@ -91,16 +91,36 @@ export function createScheduleOnDevice(
   );
 }
 
+const REMOTE_CLEARABLE_KEYS = [
+  'targetSessionId', 'modelGroup', 'model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort',
+] as const;
+
 export function updateScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
   patch: UpdateScheduleInput,
+  initial?: Pick<Schedule, (typeof REMOTE_CLEARABLE_KEYS)[number] | 'fastMode'>,
 ): Promise<Schedule> {
+  const clearAgentDevice = patch.modelAgentDeviceId === '' && patch.agentDeviceId === undefined
+    && Object.prototype.hasOwnProperty.call(patch, 'agentDeviceId') && (!patch.targetSessionId || patch.persistentSession);
+  const clears = REMOTE_CLEARABLE_KEYS.filter((key) =>
+    Object.prototype.hasOwnProperty.call(patch, key) && patch[key] === undefined
+    && (initial ? initial[key] !== undefined : key === 'targetSessionId' || key === 'modelGroup'));
+  const clearSpeed = initial?.fastMode && clears.includes('model') && patch.modelAgentKind === undefined
+    && Object.prototype.hasOwnProperty.call(patch, 'fastMode') && patch.fastMode === undefined;
+  const remotePatch = clearAgentDevice || clears.length
+    ? {
+        ...patch,
+        ...(clearAgentDevice ? { agentDeviceId: null } : {}),
+        ...(clearSpeed ? { fastMode: false } : {}),
+        ...Object.fromEntries(clears.map((key) => [key, null])),
+      }
+    : patch;
   return routeDeviceCall(
     deviceId,
     () => window.electronAPI.maker.schedule.update(scheduleId, patch) as Promise<Schedule>,
     'maker:schedule:update',
-    [scheduleId, patch],
+    [scheduleId, remotePatch],
   );
 }
 
@@ -119,10 +139,10 @@ export async function deleteScheduleOnDevice(
 export async function pauseScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
-): Promise<void> {
-  await routeDeviceCall(
+): Promise<Schedule> {
+  return routeDeviceCall(
     deviceId,
-    () => window.electronAPI.maker.schedule.pause(scheduleId),
+    async () => (await window.electronAPI.maker.schedule.pause(scheduleId)) as Schedule,
     'maker:schedule:pause',
     [scheduleId],
   );
@@ -131,12 +151,15 @@ export async function pauseScheduleOnDevice(
 export async function resumeScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
+  expected?: Schedule,
 ): Promise<void> {
   await routeDeviceCall(
     deviceId,
-    () => window.electronAPI.maker.schedule.resume(scheduleId),
+    () => expected
+      ? window.electronAPI.maker.schedule.resume(scheduleId, expected)
+      : window.electronAPI.maker.schedule.resume(scheduleId),
     'maker:schedule:resume',
-    [scheduleId],
+    expected ? [scheduleId, expected] : [scheduleId],
   );
 }
 

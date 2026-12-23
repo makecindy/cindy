@@ -2,9 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import {
+  appearanceSnapshot,
+  applyAppearancePatch,
+  resetAppearanceFields,
+  updateAppearanceOverrides,
+} from './appearanceSettingsCore.ts';
 import { coerceLayout } from '../../desktop/src/shared/layoutTree.ts';
-import { normalizeAppearanceSettings } from '../../desktop/src/shared/appearanceSettings.ts';
-import { normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
+import { appShortcutOverridesOf, normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
 import { normalizeVoiceInputDataSnapshot } from '../../desktop/src/shared/voiceInputData.ts';
 
 const FILE_NAMES = {
@@ -119,13 +124,14 @@ export function readProfileSettings(input) {
   sources.voiceInput = { status: voiceFile.status, file: paths.voiceInputData };
 
   const layout = coerceLayout(layoutFile.value).layout;
+  const appearance = appearanceSnapshot(input.dataDir, appearanceFile.value);
 
   return {
-    appearance: normalizeAppearanceSettings(appearanceFile.value),
+    appearance,
     layout,
     analytics: normalizeAnalytics(analyticsFile.value),
     appShortcuts: {
-      overrides: normalizeAppShortcutOverrides(shortcutsFile.value, platform),
+      overrides: normalizeAppShortcutOverrides(appShortcutOverridesOf(shortcutsFile.value), platform),
       platform,
     },
     sidebar: normalizeSidebar(sidebarFile.value),
@@ -141,13 +147,19 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(temporary, file);
 }
 
-export function writeAppearanceSettingsPatch(input, patch) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  const current = readJsonFile(paths.appearance);
-  const merged = { ...(current.value && typeof current.value === 'object' ? current.value : {}), ...patch };
-  const normalized = normalizeAppearanceSettings(merged);
-  writeJsonAtomic(paths.appearance, normalized);
-  return normalized;
+export async function writeAppearanceSettingsPatch(input, patch, assertWritable = () => {}) {
+  const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
+  return applyAppearancePatch(input.dataDir, file, patch, assertWritable, readJsonFile, writeJsonAtomic);
+}
+
+export async function resetAppearanceSettingsFields(input, rawFields, assertWritable = () => {}) {
+  const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
+  return resetAppearanceFields(input.dataDir, file, rawFields, assertWritable, writeJsonAtomic);
+}
+
+export async function updateAppearanceSettingsAtomic(input, updater, assertWritable = () => {}, publishLocked) {
+  const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
+  return updateAppearanceOverrides(input.dataDir, file, assertWritable, writeJsonAtomic, updater, publishLocked);
 }
 
 export function writeLayout(input, layout) {
@@ -156,21 +168,4 @@ export function writeLayout(input, layout) {
   if (coerced.fallback) throw new Error(`invalid layout: ${coerced.reason ?? 'unknown reason'}`);
   writeJsonAtomic(paths.layout, coerced.layout);
   return coerced.layout;
-}
-
-export function writeSidebarSettings(input, value) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  if (!paths.sidebar) throw new Error('sidebar settings require an active account');
-  const normalized = normalizeSidebar(value);
-  writeJsonAtomic(paths.sidebar, normalized);
-  return normalized;
-}
-
-export function writeAppShortcutOverrides(input, overrides, platform = process.platform) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  writeJsonAtomic(paths.shortcuts, overrides ?? {});
-  return {
-    overrides: normalizeAppShortcutOverrides(overrides, platform),
-    platform,
-  };
 }

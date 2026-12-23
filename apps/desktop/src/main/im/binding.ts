@@ -7,6 +7,7 @@ import type {
   IdentityKey,
 } from '@cindy/im';
 
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { getDbClient } from '../localDb/client/current';
 import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFlight';
 import { imBindings } from '../localDb/schema';
@@ -38,17 +39,7 @@ export class SqliteBindingStore implements BindingStore<string> {
       const rows = dbClient ? await dbClient.drizzle.select().from(imBindings) : await readSnapshot!();
       const { winnersByTarget, staleIdentities } = selectBindingWinners(rows);
 
-      this.forward.clear();
-      this.reverse.clear();
-      this.attachCardIds.clear();
-      for (const [sessionId, winner] of winnersByTarget) {
-        const k = keyOf(winner.identity);
-        this.forward.set(k, sessionId);
-        this.reverse.set(sessionId, winner.identity);
-        if (winner.cardMessageId) {
-          this.attachCardIds.set(k, winner.cardMessageId);
-        }
-      }
+      this.installSnapshot(winnersByTarget);
       if (dbClient && staleIdentities.length > 0) {
         await dbClient.tx('im.deleteBindings', {
           identities: staleIdentities.map((identity) => ({
@@ -66,6 +57,64 @@ export class SqliteBindingStore implements BindingStore<string> {
             ? ` (removed ${staleIdentities.length} stale takeover(s))`
             : ''),
       );
+    });
+  }
+
+  reloadFromSnapshot(read: () => ReturnType<typeof selectBindingWinners>): Promise<void> {
+    return this.enqueueMutation(async () => {
+      this.installSnapshot(read().winnersByTarget);
+      this.preloaded = true;
+    });
+  }
+
+  private installSnapshot(winners: ReturnType<typeof selectBindingWinners>['winnersByTarget']): void {
+    this.forward.clear();
+    this.reverse.clear();
+    this.attachCardIds.clear();
+    for (const [sessionId, winner] of winners) {
+      const key = keyOf(winner.identity);
+      this.forward.set(key, sessionId);
+      this.reverse.set(sessionId, winner.identity);
+      if (winner.cardMessageId) this.attachCardIds.set(key, winner.cardMessageId);
+    }
+  }
+
+  revokeTarget(target: string, commit: () => IdentityKey | null): Promise<IdentityKey | null> {
+    return this.enqueueMutation(async () => {
+      invalidateSessionGetFlight(target);
+      let removed: IdentityKey | null;
+      try {
+        removed = commit();
+      } finally {
+        invalidateSessionGetFlight(target);
+      }
+
+      const indexed = this.reverse.get(target);
+      if (indexed) {
+        const key = keyOf(indexed);
+        this.forward.delete(key);
+        this.attachCardIds.delete(key);
+        this.reverse.delete(target);
+      }
+      const detached = indexed ?? removed;
+      if (detached) this.emit({ identity: detached, value: null, prevValue: target });
+      return removed;
+    });
+  }
+
+  retargetSession(previousTarget: string, nextTarget: string): Promise<boolean> {
+    if (!previousTarget || !nextTarget || previousTarget === nextTarget) return Promise.resolve(false);
+    return this.enqueueMutation(async () => {
+      invalidateSessionGetFlight(previousTarget);
+      invalidateSessionGetFlight(nextTarget);
+      const identity = this.reverse.get(previousTarget);
+      if (!identity) return false;
+      const key = keyOf(identity);
+      this.forward.set(key, nextTarget);
+      this.reverse.delete(previousTarget);
+      this.reverse.set(nextTarget, identity);
+      this.emit({ identity, value: nextTarget, prevValue: previousTarget });
+      return true;
     });
   }
 
@@ -193,6 +242,7 @@ export class SqliteBindingStore implements BindingStore<string> {
   detachIfTarget(
     identity: IdentityKey,
     expectedTargetSessionId?: string,
+    assertCurrent?: () => void,
   ): Promise<boolean> {
     return this.enqueueMutation(async () => {
       const k = keyOf(identity);
@@ -210,12 +260,16 @@ export class SqliteBindingStore implements BindingStore<string> {
         );
         return false;
       }
-      const db = getDbClient().drizzle;
+      const db = drizzleForWrite(getDbClient(), assertCurrent);
       invalidateSessionGetFlight(oldSessionId);
       try {
-        await db
-          .delete(imBindings)
-          .where(eq(imBindings.targetSessionId, oldSessionId));
+        const deletion = db.delete(imBindings).where(eq(imBindings.targetSessionId, oldSessionId));
+        if (assertCurrent) {
+          assertCurrent();
+          await deletion.run();
+        } else {
+          await deletion;
+        }
       } finally {
         invalidateSessionGetFlight(oldSessionId);
       }
@@ -284,6 +338,7 @@ export const bindingStore = new SqliteBindingStore();
 export async function executeDetach(
   identity: IdentityKey,
   source: `${string}-slash` | 'desktop-revoke',
+  assertCurrent?: () => void,
 ): Promise<{ wasAttached: boolean; targetSessionId: string | null }> {
   const targetSessionId = bindingStore.get(identity);
   if (!targetSessionId) {
@@ -291,7 +346,7 @@ export async function executeDetach(
   }
 
   try {
-    const detached = await bindingStore.detachIfTarget(identity, targetSessionId);
+    const detached = await bindingStore.detachIfTarget(identity, targetSessionId, assertCurrent);
     if (!detached) {
       return { wasAttached: false, targetSessionId: null };
     }

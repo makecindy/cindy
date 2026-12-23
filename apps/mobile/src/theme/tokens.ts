@@ -1,6 +1,18 @@
 export type ThemeMode = 'light' | 'dark';
 
 export interface ThemeColors {
+  projectIconSoftPeach: string;
+  projectIconSoftApricot: string;
+  projectIconSoftButter: string;
+  projectIconSoftLime: string;
+  projectIconSoftMint: string;
+  projectIconSoftAqua: string;
+  projectIconSoftSky: string;
+  projectIconSoftPeriwinkle: string;
+  projectIconSoftLilac: string;
+  projectIconSoftOrchid: string;
+  projectIconSoftSakura: string;
+  projectIconSoftRosy: string;
   taskTagRed: string;
   taskTagOrange: string;
   taskTagYellow: string;
@@ -53,6 +65,8 @@ export interface ThemeColors {
   borderStrong: string;
   textPrimary: string;
   groupMentionText: string;
+  groupMentionSelfBackground: string;
+  groupMentionSelfForeground: string;
   textSecondary: string;
   textTertiary: string;
   textPlaceholder: string;
@@ -67,6 +81,9 @@ export interface ThemeColors {
   taskDone: string;
   toolError: string;
   statusRecording: string;
+  voiceOverlayShadow: string;
+  voiceRecordingChip: string;
+  voiceRecordingChipBorder: string;
   statusAccent: string;
   warningFg: string;
   quotaBarWarn: string;
@@ -241,6 +258,18 @@ export const loginPalettes: Record<ThemeMode, LoginSkinColors> = {
 
 export const lightColors: ThemeColors = {
   surface: '#F9F9F6',
+  projectIconSoftPeach: '#f49876',
+  projectIconSoftApricot: '#ef9c3e',
+  projectIconSoftButter: '#d5aa1a',
+  projectIconSoftLime: '#88be37',
+  projectIconSoftMint: '#55c38c',
+  projectIconSoftAqua: '#3cbebe',
+  projectIconSoftSky: '#63b8e9',
+  projectIconSoftPeriwinkle: '#9baced',
+  projectIconSoftLilac: '#bba0e9',
+  projectIconSoftOrchid: '#d69adf',
+  projectIconSoftSakura: '#ed91b9',
+  projectIconSoftRosy: '#f0949d',
   taskTagRed: '#ed615f',
   taskTagOrange: '#eea34e',
   taskTagYellow: '#e5c744',
@@ -292,6 +321,8 @@ export const lightColors: ThemeColors = {
   borderStrong: '#858581',
   textPrimary: '#0F0F0F',
   groupMentionText: '#1D4ED8',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#4D4D4A',
   textTertiary: '#686864',
   textPlaceholder: '#858581',
@@ -306,6 +337,9 @@ export const lightColors: ThemeColors = {
   taskDone: '#0F0F0F',
   toolError: '#0F0F0F',
   statusRecording: '#D91F37',
+  voiceOverlayShadow: 'rgba(0, 0, 0, 0.08)',
+  voiceRecordingChip: 'rgba(217, 31, 55, 0.09)',
+  voiceRecordingChipBorder: 'rgba(217, 31, 55, 0.30)',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
@@ -341,6 +375,18 @@ export const lightColors: ThemeColors = {
 
 export const darkColors: ThemeColors = {
   surface: '#121212',
+  projectIconSoftPeach: '#fab79e',
+  projectIconSoftApricot: '#f9cf9f',
+  projectIconSoftButter: '#f5e2a3',
+  projectIconSoftLime: '#d2ebad',
+  projectIconSoftMint: '#b0e8cc',
+  projectIconSoftAqua: '#aeeaea',
+  projectIconSoftSky: '#a3d7f5',
+  projectIconSoftPeriwinkle: '#a4b4f4',
+  projectIconSoftLilac: '#c2a8f0',
+  projectIconSoftOrchid: '#e2adeb',
+  projectIconSoftSakura: '#f5a3c7',
+  projectIconSoftRosy: '#f6a2ab',
   taskTagRed: '#ed615f',
   taskTagOrange: '#eea34e',
   taskTagYellow: '#e5c744',
@@ -391,6 +437,8 @@ export const darkColors: ThemeColors = {
   borderStrong: '#8A8A8A',
   textPrimary: '#EDEDED',
   groupMentionText: '#93C5FD',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#BDBDBD',
   textTertiary: '#999999',
   textPlaceholder: '#757575',
@@ -405,6 +453,9 @@ export const darkColors: ThemeColors = {
   taskDone: '#EDEDED',
   toolError: '#EDEDED',
   statusRecording: '#D91F37',
+  voiceOverlayShadow: 'rgba(0, 0, 0, 0.35)',
+  voiceRecordingChip: 'rgba(217, 31, 55, 0.16)',
+  voiceRecordingChipBorder: 'rgba(217, 31, 55, 0.42)',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
@@ -441,6 +492,11 @@ export const darkColors: ThemeColors = {
 export const palettes: Record<ThemeMode, ThemeColors> = {
   light: lightColors,
   dark: darkColors,
+};
+
+export const androidWallpaperBlurTint: Record<ThemeMode, string> = {
+  light: '#F9F9F9',
+  dark: '#191919',
 };
 
 const accessibleStatusInks = {
@@ -694,6 +750,7 @@ export const textStyles = {
 } as const;
 
 export const iconSize = {
+  xxs: 10,
   xs: 12,
   sm: 14,
   md: 16,
@@ -816,4 +873,107 @@ export const navigationChrome = {
     light: '#FFFFFCB3',
     dark: '#1E1E1EB3',
   },
+} as const;
+
+export const projectIconGradientStops = {
+  'light': {
+    'gradient-sunset': [
+      '#ff7a1a',
+      '#ff2d87'
+    ],
+    'gradient-glow': [
+      '#ffa64d',
+      '#ff5c8a',
+      '#c86bff'
+    ],
+    'gradient-grape': [
+      '#7b3dff',
+      '#ff4fa8'
+    ],
+    'gradient-ocean': [
+      '#2563ff',
+      '#12c8a0'
+    ],
+    'gradient-forest': [
+      '#1f6f6a',
+      '#8fd16a'
+    ],
+    'gradient-lime': [
+      '#9ccf00',
+      '#0fb989'
+    ],
+    'gradient-rainbow': [
+      '#ff4d6d',
+      '#ffb02e',
+      '#2ecf8b',
+      '#3a7bff'
+    ],
+    'gradient-holo': [
+      '#2fd3f5',
+      '#8a7dff',
+      '#ff6fd8',
+      '#ffb84d'
+    ],
+    'gradient-polar': [
+      '#1fd17a',
+      '#1fb6ff',
+      '#6a5cff',
+      '#e04dff'
+    ],
+    'gradient-tropic': [
+      '#ff4f7b',
+      '#ffc61a',
+      '#16c9a0'
+    ]
+  },
+  'dark': {
+    'gradient-sunset': [
+      '#ff7a1a',
+      '#ff2d87'
+    ],
+    'gradient-glow': [
+      '#ffa64d',
+      '#ff5c8a',
+      '#c86bff'
+    ],
+    'gradient-grape': [
+      '#8e5cff',
+      '#ff5fb2'
+    ],
+    'gradient-ocean': [
+      '#4a82ff',
+      '#1fd3ab'
+    ],
+    'gradient-forest': [
+      '#3fa596',
+      '#a6e07f'
+    ],
+    'gradient-lime': [
+      '#b6e000',
+      '#19d39b'
+    ],
+    'gradient-rainbow': [
+      '#ff5c7a',
+      '#ffbb40',
+      '#3ad897',
+      '#5a8fff'
+    ],
+    'gradient-holo': [
+      '#4fdcf8',
+      '#9d92ff',
+      '#ff85de',
+      '#ffc266'
+    ],
+    'gradient-polar': [
+      '#2fdc88',
+      '#33c0ff',
+      '#8478ff',
+      '#e86bff'
+    ],
+    'gradient-tropic': [
+      '#ff6a8e',
+      '#ffd040',
+      '#24d6ad'
+    ]
+  }
 } as const;

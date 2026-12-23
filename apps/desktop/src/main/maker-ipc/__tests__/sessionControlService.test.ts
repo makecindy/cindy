@@ -34,6 +34,8 @@ function deferred<T>() {
 it('reads the current live ACP task and a persisted child through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
+    readQueueBlock: async id => id === 'child'
+      ? { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } : undefined,
     readAcpTask: async id => ['parent', 'child'].includes(id) ? {
       model: 'saved', effort: 'high', permissionMode: 'ask',
       providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
@@ -43,7 +45,8 @@ it('reads the current live ACP task and a persisted child through get_session_ru
       phase: id === 'parent' ? 'running' : 'completed', source: id === 'parent' ? 'live' : 'persisted',
     }),
     live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model' } : undefined,
-    readControl: async () => ({ runtimeGeneration: 4, fallbackEnabled: true }),
+    readControl: async id => ({ runtimeGeneration: 4, fallbackEnabled: true,
+      ...(id === 'parent' ? { contextTokens: 49152 } : {}) }),
     ownerGuard: () => () => true, readOther: service.getSessionRuntime,
   });
   const server = createXdtHelperMcpServer({ sessionControl: { ...service, getSessionRuntime } },
@@ -55,19 +58,47 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   }
   try {
     expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
-      turn_generation: 3, generation: 4, fallback_enabled: true, baseline: { model: 'saved' },
+      turn_generation: 3, generation: 4, context_tokens: 49152, fallback_enabled: true, baseline: { model: 'saved' },
       effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
-    expect(await query('child')).toMatchObject({ ok: true, phase: 'completed', source: 'persisted',
+    const child = await query('child');
+    expect(child).toMatchObject({ ok: true, queue_block: { queuedMessageId: 'first' }, phase: 'completed', source: 'persisted',
       turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
+    expect(child).not.toHaveProperty('context_tokens');
     expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   } finally {
     await server.close();
   }
 });
 
+it.each(['codex', 'acp'] as const)('reads the %s queue head after slow activity resolution', async kind => {
+  const { deps, service } = setup();
+  const waiting = deferred<void>();
+  const release = deferred<void>();
+  const activity = await deps.getSessionActivitySnapshot();
+  const readActivity = async () => { waiting.resolve(); await release.promise; return activity; };
+  let blocked = true;
+  const readQueueBlock = async () => blocked
+    ? { code: 'NOT_FOUND', queuedMessageId: 'A', nextAction: 'list_session_queue' } as const : undefined;
+  deps.getSessionActivitySnapshot.mockImplementation(readActivity);
+  Object.assign(deps, { readQueueBlock });
+  const read = createLocalSessionRuntimeReader({
+    readAcpTask: async () => kind === 'acp' ? { model: 'test', permissionMode: 'ask' } : null,
+    readActivity, readQueueBlock, live: () => undefined, readControl: async () => ({ runtimeGeneration: 0, fallbackEnabled: false }),
+    ownerGuard: () => () => true, readOther: service.getSessionRuntime,
+  });
+  const pending = read({ targetSessionId: 'target' });
+  await waiting.promise;
+  blocked = false;
+  release.resolve();
+  const result = await pending;
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.runtime.queueBlock).toBeUndefined();
+});
+
 it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
+    readQueueBlock: async () => undefined,
     readAcpTask: async (id) => (id === 'remote-acp' ? {
       model: 'gemini-4-neon',
       effort: 'high',
@@ -205,6 +236,7 @@ function setup(opts?: {
     getLiveSession,
     getSessionActivitySnapshot: vi.fn(async () => activity),
     setSessionPermissionMode: vi.fn(async ({ beforeMutation }: { sessionId: string; mode: string; beforeMutation?: () => Promise<void> }) => { await beforeMutation?.(); return true; }),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: vi.fn(async () => ({
       ...activity,
       runtimeGeneration: 0,
@@ -402,7 +434,7 @@ describe('session control domain service', () => {
     },
   );
 
-  it('lets a plugin release the stop point while a session caller must own the queue', async () => {
+  it('lets a plugin resume paused messages while a session caller must own the queue', async () => {
     const { deps, service } = setup({ queueItem: item() });
     expect(await service.releaseQueueHold({ targetSessionId: 'target', callerSessionId: 'other' }))
       .toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
@@ -410,6 +442,10 @@ describe('session control domain service', () => {
     expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
       .toMatchObject({ ok: true, released: true });
     expect(deps.releaseQueueHold).toHaveBeenCalledWith('target', { assertAuthorized: expect.any(Function) });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
+      .toMatchObject({ ok: true, released: true });
+    expect(deps.releaseQueueHold)
+      .toHaveBeenLastCalledWith('target', { assertAuthorized: expect.any(Function) }, 'queued-1');
   });
 
   it('rechecks plugin installation after the queue read and before mutation', async () => {
@@ -649,6 +685,17 @@ describe('session control domain service', () => {
     expect(result).toMatchObject(generation === 0 ? { ok: true, permissionMode: 'bypassPermissions', generation: 0 } : { ok: false, errorCode: 'CONFLICT' });
     expect(deps.setSessionRuntime).not.toHaveBeenCalled();
     expect(deps.setSessionPermissionMode).toHaveBeenCalledTimes(generation === 0 ? 1 : 0);
+  });
+
+  it.each([false, true])('keeps the local app in control during a permission edit (mixed=%s)', async mixed => {
+    const { deps, service } = setup();
+    const owned = { ...await deps.getSessionRuntimeDetails(), localAppToolPolicy: 'native' as const };
+    deps.getSessionRuntimeDetails.mockResolvedValue(owned);
+    const patch = { permissionMode: 'auto' as const, ...(mixed && { model: 'next' }) };
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('rejects admitted self permission changes without partial writes (mixed=%s)', async mixed => {
@@ -986,28 +1033,50 @@ describe('session control domain service', () => {
     ['a model change', { model: 'gemini-next' }],
     ['a permission-mode change', { permissionMode: 'auto' as const }],
     ['a mixed harness and permission-mode change', { harness: 'claude-code' as const, model: 'claude-opus-5-5', permissionMode: 'auto' as const }],
-  ])('reports a plugin-engine task as unsupported, not missing, for %s', async (_label, patch) => {
-    const { deps, service } = setup({ pluginEngine: true });
-    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('plugin engine') });
-    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
-    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
-  });
-
-  it.each([
     ['an explicit built-in harness switch', { harness: 'claude-code' as const, model: 'claude-opus-5-5', agentDeviceId: null }],
     ['a custom route modelGroup switch', { modelGroup: 'route-expert' }],
-  ])('allows switching a plugin-engine task off ACP via %s', async (_label, patch) => {
+  ])('allows plugin-engine task runtime updates for %s while keeping builtinSourceOnly blocked', async (_label, patch) => {
     const { deps, service } = setup({ pluginEngine: true });
     await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, builtinSourceOnly: true, patch }))
       .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
     expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
+
     await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
+      .resolves.toMatchObject({ ok: true, status: 'applied' });
+    const { permissionMode, ...runtimePatch } = patch as { permissionMode?: string } & Record<string, unknown>;
+    if (Object.keys(runtimePatch).length > 0) {
+      expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+        targetSessionId: 'target',
+        expectedGeneration: 0,
+        patch: runtimePatch,
+      }));
+    }
+    if (permissionMode !== undefined) {
+      expect(deps.setSessionPermissionMode).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'target',
+        mode: permissionMode,
+      }));
+    }
+  });
+
+  it('allows switching a built-in task to harness="acp" unless builtinSourceOnly is set', async () => {
+    const { deps, service } = setup({ pluginEngine: false });
+    const acpPatch = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-neon',
+    };
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, builtinSourceOnly: true, patch: acpPatch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch: acpPatch }))
       .resolves.toMatchObject({ ok: true, status: 'applied' });
     expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
       targetSessionId: 'target',
       expectedGeneration: 0,
-      patch,
+      patch: acpPatch,
     }));
   });
 

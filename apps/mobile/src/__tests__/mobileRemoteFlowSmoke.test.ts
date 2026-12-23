@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { DeviceLinkError, type DeviceView } from '@cindy/device-link';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
@@ -40,6 +40,7 @@ import {
   DEFAULT_NEW_SESSION_DRAFT,
 } from '@/session/newSession';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { captureRemoteInputStop } from '@/session/remoteInputStop';
 import { resolveMobileRemoteMedia } from '@/session/remoteMedia';
 import { buildRewindPreviewState, isCommitReadyRewindState } from '@/session/rewindPreview';
 import { buildContextUsageCreateOpts, summarizeContextUsage } from '@/session/sessionControls';
@@ -160,6 +161,80 @@ function agentCapabilities(agentKind: string) {
     ],
   };
 }
+
+describe('mobile remote stop', () => {
+  afterEach(() => remoteSessionStore.clear());
+
+  const project = (clearBoundaryMs: unknown) => remoteSessionStore.applyRemotePush(
+    DEVICE_ID, 'maker:input:projection', { sessionId: SESSION_ID, pendingQueue: [], clearBoundaryMs }, 1,
+  );
+  const queueOptions = { keepQueue: true, pauseQueue: true };
+
+  it.each([null, 0, 100])('keeps the clicked boundary %s when a clear overtakes a sent stop', async (boundary) => {
+    project(boundary);
+    let deliver!: () => void;
+    const gate = new Promise<void>(resolve => { deliver = resolve; });
+    const receive = vi.fn();
+    const invoke = vi.fn(async (deviceId, channel, args) => {
+      await gate;
+      return receive(deviceId, channel, args);
+    });
+    const { input } = createMobileMakerTransport({ deviceId: DEVICE_ID, invoke: invoke as RemoteInvoke });
+    const sent = captureRemoteInputStop(input, DEVICE_ID, SESSION_ID, queueOptions)();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(receive).not.toHaveBeenCalled();
+    project(200);
+    deliver();
+    await sent;
+    expect(receive).toHaveBeenCalledExactlyOnceWith(DEVICE_ID, 'maker:input:stop', [SESSION_ID, {
+      keepQueue: true, pauseQueue: true, expectedClearBoundaryMs: boundary, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/),
+    }]);
+  });
+
+  it('keeps the original boundary when an edit requests a stop after waiting for rewind', async () => {
+    const invoke = vi.fn().mockResolvedValue({});
+    const { input } = createMobileMakerTransport({ deviceId: DEVICE_ID, invoke });
+    const source = { deviceId: DEVICE_ID, connectionEpoch: 1 };
+    const epoch = remoteSessionStore.captureInputProjectionAuthorityEpoch(SESSION_ID);
+    remoteSessionStore.setInputProjectionIfCurrent(SESSION_ID, { sessionId: SESSION_ID, clearBoundaryMs: 100 }, epoch, { source });
+    const stop = captureRemoteInputStop(input, DEVICE_ID, SESSION_ID);
+    project(200);
+    await stop();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(DEVICE_ID, 'maker:input:stop', [
+      SESSION_ID, expect.objectContaining({ expectedClearBoundaryMs: 100 }),
+    ]);
+  });
+
+  it('omits an unknown boundary even when the first projection arrives before dispatch', async () => {
+    const invoke = vi.fn().mockResolvedValue({});
+    const { input } = createMobileMakerTransport({ deviceId: DEVICE_ID, invoke });
+    remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Host', [session()]);
+    remoteSessionStore.applyRemotePush(DEVICE_ID, 'maker:input:projection', { sessionId: SESSION_ID });
+    const stop = captureRemoteInputStop(input, DEVICE_ID, SESSION_ID, queueOptions);
+    project(200);
+    await stop();
+    expect(invoke.mock.calls[0][2][1]).not.toHaveProperty('expectedClearBoundaryMs');
+  });
+
+  it('uses only valid evidence for this device and session, keeping the most recent clear', () => {
+    const read = () => remoteSessionStore.getInputClearBoundary(DEVICE_ID, SESSION_ID);
+    const row = (clearedAt: string | null) => remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Host', [session({ clearedAt })]);
+    row('invalid');
+    project(-1);
+    expect(read()).toBeUndefined();
+    row(null);
+    expect(read()).toBeNull();
+    row(new Date(100).toISOString());
+    project(null);
+    expect(read()).toBe(100);
+    project(200);
+    project(100);
+    remoteSessionStore.setInputProjectionOptimistically(SESSION_ID, { sessionId: SESSION_ID, clearBoundaryMs: 300 });
+    expect(read()).toBe(200);
+    expect(remoteSessionStore.getInputClearBoundary('other-host', SESSION_ID)).toBeUndefined();
+    expect(remoteSessionStore.getInputClearBoundary(DEVICE_ID, 'other-session')).toBeUndefined();
+  });
+});
 
 describe('mobile remote-control headless UI flow smoke', () => {
   it('covers dev-login follow-up flow from device list to session send and permission resolve', async () => {

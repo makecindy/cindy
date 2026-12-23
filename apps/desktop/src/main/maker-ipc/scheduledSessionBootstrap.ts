@@ -11,19 +11,27 @@ type CreateResult = ReturnType<Maker['createSession']>;
 export type ScheduledSessionStarter = (
   options: CreateOpts,
   assertAccess: () => void,
+  inheritDesktopPrompt?: boolean,
 ) => Promise<{ session: Awaited<CreateResult> }>;
 
 export type ScheduledSessionBootstrap = (
   options: CreateOpts,
   signal?: AbortSignal,
   assertOwner?: () => void,
+  inheritDesktopPrompt?: boolean,
 ) => CreateResult;
+
+export class ScheduledOwnerChangedError extends Error {
+  constructor() {
+    super('Scheduled session owner changed');
+  }
+}
 
 export function captureScheduledOwnerGuard(): () => void {
   const ownerScope = captureDataOwnerBroadcastScope();
   return () => {
     if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) {
-      throw new Error('Scheduled session owner changed');
+      throw new ScheduledOwnerChangedError();
     }
   };
 }
@@ -32,7 +40,7 @@ export function createScheduledSessionBootstrap(
   bootstrapSession: ScheduledSessionStarter,
   prepareFreshAccount?: (options: CreateOpts, assertCurrent: () => void) => Promise<boolean>,
 ): ScheduledSessionBootstrap {
-  return async (createOpts, signal, assertOwner = captureScheduledOwnerGuard()) => {
+  return async (createOpts, signal, assertOwner = captureScheduledOwnerGuard(), inheritDesktopPrompt) => {
     const assertCurrent = () => {
       signal?.throwIfAborted();
       assertOwner();
@@ -42,16 +50,20 @@ export function createScheduledSessionBootstrap(
       preserveStartupStoppedError: !!prepareFreshAccount && !createOpts.resumeSessionId };
     await prepareFreshAccount?.(prepared, assertCurrent);
     assertCurrent();
+    const start = () => inheritDesktopPrompt
+      ? bootstrapSession(prepared, assertCurrent, true)
+      : bootstrapSession(prepared, assertCurrent);
     let result: Awaited<ReturnType<ScheduledSessionStarter>>;
     try {
-      result = await bootstrapSession(prepared, assertCurrent);
+      result = await start();
     } catch (error) {
       if (!(error instanceof AgentStartupStoppedError) || !prepareFreshAccount) throw error;
       assertCurrent();
       if (!await prepareFreshAccount(prepared, assertCurrent)) throw error.cause;
       assertCurrent();
+      if (inheritDesktopPrompt) prepared.userPrompt = createOpts.userPrompt;
       try {
-        result = await bootstrapSession(prepared, assertCurrent);
+        result = await start();
       } catch (retryError) {
         throw retryError instanceof AgentStartupStoppedError ? retryError.cause : retryError;
       }

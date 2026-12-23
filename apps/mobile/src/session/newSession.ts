@@ -1,7 +1,15 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { composerSlashInvocationName, leadingSlashInvocation } from '@cindy/maker-shared/composer-palette';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { buildComposerPaletteCacheKey } from './composerPaletteCache';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { isSharedTaskPeer, type PresenceSnapshot } from '@cindy/device-link';
+import {
+  compareDevicesByName,
+  isCindyApp,
+  isControllableDevice,
+  isMobilePlatform,
+} from '@cindy/maker-shared/device-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { modelNeedsReselection } from './modelReselection';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
@@ -23,7 +31,7 @@ import type {
 } from '@/device-link/mobileMakerTransport';
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import type { MobileModelOption } from './agentCapabilities';
-import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
+import { isCindyAutoModelId, providerCatalogId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
 import type { RemoteSession } from './types';
@@ -61,6 +69,7 @@ export interface NewSessionDraft {
   agentDeviceId?: string | null;
   pluginEngine?: NewSessionPluginEngine | null;
   modelGroup?: NewSessionDraftModelGroup | null;
+  voiceDictation?: true;
 }
 
 export interface NewSessionModelGroupSelection {
@@ -204,6 +213,7 @@ export function resolvePermissionModeForNewSessionAgent(
 }
 
 export interface NewSessionStoredPreferences {
+  worktreeModeByProject?: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode>;
   agentKind: NewSessionAgentKind | null;
   device: NewSessionDeviceOption | null;
   workspaceKind: NewSessionWorkspaceKind | null;
@@ -251,6 +261,67 @@ export function parseNewSessionDeviceOptions(
     ...readNewSessionDeviceOptionsParam(value),
     ...(fallback ? [fallback] : []),
   ]);
+}
+
+export function mergeLiveNewSessionDeviceOptions(input: {
+  routeOptions: readonly NewSessionDeviceOption[];
+  presenceSnapshots: readonly PresenceSnapshot[];
+  revokedDeviceIds?: ReadonlySet<string>;
+  selfDeviceId?: string | null;
+  pinnedDeviceIds?: readonly (string | null | undefined)[];
+}): NewSessionDeviceOption[] {
+  const pinned = new Set<string>();
+  for (const id of input.pinnedDeviceIds ?? []) {
+    const trimmed = id?.trim();
+    if (trimmed) pinned.add(trimmed);
+  }
+  const revoked = input.revokedDeviceIds ?? new Set<string>();
+  const selfId = input.selfDeviceId?.trim() || null;
+  const snapshotsById = new Map<string, PresenceSnapshot>();
+  for (const snap of input.presenceSnapshots) {
+    const id = snap.deviceId.trim();
+    if (id) snapshotsById.set(id, snap);
+  }
+  const isControllablePeer = (snap: PresenceSnapshot): boolean => {
+    const id = snap.deviceId.trim();
+    if (!id || id === selfId || isSharedTaskPeer(id)) return false;
+    return isCindyApp(snap.app) && !isMobilePlatform(snap.platform || null);
+  };
+  const isLiveControllable = (snap: PresenceSnapshot): boolean => {
+    const id = snap.deviceId.trim();
+    if (!isControllablePeer(snap) || revoked.has(id)) return false;
+    return isControllableDevice({
+      deviceId: id,
+      name: snap.deviceName,
+      platform: snap.platform || null,
+      app: snap.app,
+      online: snap.online,
+      remoteControlEnabled: snap.remoteControlEnabled,
+      busy: snap.busy,
+      lastSeenAt: null,
+      isSelf: false,
+    });
+  };
+  const merged: NewSessionDeviceOption[] = [];
+  const seen = new Set<string>();
+  for (const option of normalizeNewSessionDeviceOptions(input.routeOptions)) {
+    const id = option.deviceId;
+    const snap = snapshotsById.get(id);
+    if (revoked.has(id) && !pinned.has(id)) continue;
+    if (snap && !isLiveControllable(snap) && !pinned.has(id)) continue;
+    const liveName = snap?.deviceName?.trim();
+    const resolvedName = liveName && liveName !== id ? liveName : option.name;
+    merged.push({ deviceId: id, name: deviceDisplayName(id, resolvedName) });
+    seen.add(id);
+  }
+  const additions: NewSessionDeviceOption[] = [];
+  for (const [id, snap] of snapshotsById) {
+    if (seen.has(id)) continue;
+    if (!isLiveControllable(snap) && !(pinned.has(id) && isControllablePeer(snap))) continue;
+    additions.push({ deviceId: id, name: deviceDisplayName(id, snap.deviceName) });
+  }
+  additions.sort(compareDevicesByName);
+  return normalizeNewSessionDeviceOptions([...merged, ...additions]);
 }
 
 export function normalizeNewSessionAgentKind(value: unknown): NewSessionAgentKind | null {
@@ -451,7 +522,7 @@ export function buildRecentWorkspaceOptions(
     if (deviceId && session.deviceLinkDeviceId && session.deviceLinkDeviceId !== deviceId) continue;
     if (session.status === 'deleted') continue;
     if (session.workspaceKind !== 'project') continue;
-    if (session.orcaRole === 'worker') continue;
+    if (!isTaskListSession(session)) continue;
     const rawWorkingDir = sessionProjectDirectory(session)?.trim();
     if (!rawWorkingDir || isTeammateProjectPath(rawWorkingDir)) continue;
     const workingDir = collapseWorktreeDirForGrouping(rawWorkingDir);
@@ -550,6 +621,25 @@ function isNewSessionDefaultForAgent(
   return model.newSessionDefault?.includes(agentKind) === true;
 }
 
+function isFallbackOnlyDefaultProvider(provider: ProviderView | null | undefined): boolean {
+  if (!provider) return false;
+  return provider.auth ? providerCatalogId(provider) === 'xai' : provider.id === 'xai';
+}
+
+function pickPreferredDefaultModelRow(
+  modelRows: readonly ProviderModelRow[],
+  agentKind?: NewSessionAgentKind,
+): ProviderModelRow | undefined {
+  if (modelRows.length === 0) return undefined;
+  const preferredRows = modelRows.filter((row) => !isFallbackOnlyDefaultProvider(row.provider));
+  const pool = preferredRows.length > 0 ? preferredRows : modelRows;
+  if (agentKind) {
+    const marked = pool.find((row) => isNewSessionDefaultForAgent(row.model, agentKind));
+    if (marked) return marked;
+  }
+  return pool[0];
+}
+
 function pickRegionalNewSessionDefault<T extends NewSessionDefaultModel>(
   models: readonly T[],
   agentKind: NewSessionAgentKind,
@@ -619,7 +709,10 @@ export function resolveRecentModelAndProvider(
     );
     if (defaultSourceId) return { model: recent.model, providerId: defaultSourceId };
   }
-  const top = modelRows[0];
+  const top = pickPreferredDefaultModelRow(modelRows);
+  if (top && recent.model.trim() && isFallbackOnlyDefaultProvider(top.provider) && top.provider.id !== recent.providerId) {
+    return recent;
+  }
   if (top) return { model: top.model.id, providerId: top.provider.id };
   return { model: '', providerId: null };
 }
@@ -796,6 +889,21 @@ export function hostDraftRuntimeFromDefaults(
   return { agentKind, model, effort, providerId };
 }
 
+export type RememberedEffortLookup = (
+  agentKind: NewSessionAgentKind,
+  providerId: string | null,
+  model: string,
+) => string | undefined;
+
+function preferRememberedEffort(
+  model: { efforts: readonly string[] } | undefined,
+  remembered: string | undefined,
+  fallback: string,
+): string {
+  if (!remembered || !model) return remembered ?? fallback;
+  return model.efforts.includes(remembered) ? remembered : fallback;
+}
+
 export function pickAgentDefaultRuntime(args: {
   agentKind: NewSessionAgentKind;
   hostRuntime: NewSessionRuntime | null;
@@ -805,6 +913,7 @@ export function pickAgentDefaultRuntime(args: {
   catalogReady: boolean;
   visibilityOverrides?: Record<string, boolean> | null;
   flatModels?: readonly MobileModelOption[];
+  getRememberedEffort?: RememberedEffortLookup;
 }): NewSessionRuntime {
   const { agentKind, modelRows, currentEffort, catalogReady } = args;
   let flatModel: MobileModelOption | undefined;
@@ -822,8 +931,7 @@ export function pickAgentDefaultRuntime(args: {
       args.visibilityOverrides,
     ));
   } else if (catalogReady && modelRows[0]) {
-    const chosenRow = modelRows.find((row) => isNewSessionDefaultForAgent(row.model, agentKind))
-      ?? modelRows[0];
+    const chosenRow = pickPreferredDefaultModelRow(modelRows, agentKind)!;
     model = chosenRow.model.id;
     providerId = chosenRow.provider.id;
   } else if (args.flatModels?.length) {
@@ -835,11 +943,17 @@ export function pickAgentDefaultRuntime(args: {
     providerId = null;
   }
   const sectionModel = catalogReady ? findSectionModelRow(modelRows, model, providerId)?.model : undefined;
+  if (!sectionModel && !flatModel && model) {
+    flatModel = args.flatModels?.find((option) => option.id === model);
+  }
+  const rememberedEffort = model ? args.getRememberedEffort?.(agentKind, providerId, model) : undefined;
   const effort = sectionModel
-    ? reconcileEffortForModel(sectionModel, baseEffort)
+    ? reconcileEffortForModel(sectionModel, preferRememberedEffort(sectionModel, rememberedEffort, baseEffort))
     : flatModel
-      ? reconcileEffortForModel(flatModel, baseEffort)
-      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId) ? '' : baseEffort;
+      ? reconcileEffortForModel(flatModel, preferRememberedEffort(flatModel, rememberedEffort, baseEffort))
+      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId)
+        ? ''
+        : (rememberedEffort ?? baseEffort);
   return { agentKind, model, effort, providerId };
 }
 
@@ -912,6 +1026,7 @@ export function resolveNewSessionAutoDefault(input: {
   providersUnsupported?: boolean;
   availableModels?: readonly MobileModelOption[];
   currentEffort: string;
+  getRememberedEffort?: RememberedEffortLookup;
 }): { patch: Partial<NewSessionDraft>; appliedDeviceId: string; source: 'host-default' | 'catalog-default' } | null {
   const {
     userTouched,
@@ -940,35 +1055,40 @@ export function resolveNewSessionAutoDefault(input: {
       input.visibilityOverrides,
     );
     const sectionModel = findSectionModelRow(modelRows, model, providerId)?.model;
+    const flatModel = sectionModel
+      ? undefined
+      : input.availableModels?.find((option) => option.id === model);
+    const capabilityModel = sectionModel ?? flatModel;
+    const rememberedEffort = input.getRememberedEffort?.(rowsAgentKind, providerId, model);
+    const fallbackEffort = recent.effort || currentEffort;
     return {
       appliedDeviceId: selectedDeviceId,
       source: 'host-default',
       patch: {
         model,
-        effort: sectionModel
-          ? reconcileEffortForModel(sectionModel, recent.effort || currentEffort)
-          : recent.effort || currentEffort,
+        effort: capabilityModel
+          ? reconcileEffortForModel(capabilityModel, preferRememberedEffort(capabilityModel, rememberedEffort, fallbackEffort))
+          : (rememberedEffort ?? fallbackEffort),
         providerId,
       },
     };
   }
   if (!catalogReady && !providersUnsupported) return null;
-  const providerRow = modelRows.length > 0
-    ? modelRows.find((row) => isNewSessionDefaultForAgent(row.model, rowsAgentKind))
-      ?? modelRows[0]
-    : undefined;
+  const providerRow = pickPreferredDefaultModelRow(modelRows, rowsAgentKind);
   const flatDefault = providerRow
     ? undefined
     : providersUnsupported ? pickRegionalNewSessionDefault(availableModels, rowsAgentKind) : undefined;
   const defaultModel = providerRow?.model ?? flatDefault;
   if (!defaultModel) return null;
+  const providerId = providerRow ? providerRow.provider.id : null;
+  const rememberedEffort = input.getRememberedEffort?.(rowsAgentKind, providerId, defaultModel.id);
   return {
     appliedDeviceId: selectedDeviceId,
     source: 'catalog-default',
     patch: {
       model: defaultModel.id,
-      effort: reconcileEffortForModel(defaultModel, currentEffort),
-      providerId: providerRow ? providerRow.provider.id : null,
+      effort: reconcileEffortForModel(defaultModel, preferRememberedEffort(defaultModel, rememberedEffort, currentEffort)),
+      providerId,
     },
   };
 }

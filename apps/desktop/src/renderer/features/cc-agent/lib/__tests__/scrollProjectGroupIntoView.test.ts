@@ -5,7 +5,7 @@ import { SIDEBAR_TOP_FADE_PX, scrollProjectGroupIntoView } from '../scrollIntoNe
 const VIEW_TOP = 100;
 const VIEW_HEIGHT = 400;
 
-function setup(groupTop: number, groupHeight: number, scrollTop = 1000) {
+function setup(groupTop: number, groupHeight: number, scrollTop = 1000, scrollPaddingTop = 0) {
   const container = document.createElement('div');
   const group = document.createElement('div');
   const header = document.createElement('div');
@@ -17,6 +17,7 @@ function setup(groupTop: number, groupHeight: number, scrollTop = 1000) {
   group.getBoundingClientRect = () => rect(groupTop, groupHeight);
   header.getBoundingClientRect = () => rect(groupTop, 28);
   container.scrollTop = scrollTop;
+  container.style.scrollPaddingTop = `${scrollPaddingTop}px`;
   const scrollTo = vi.fn();
   container.scrollTo = scrollTo as unknown as HTMLElement['scrollTo'];
   scrollProjectGroupIntoView(container, group);
@@ -29,6 +30,10 @@ describe('scrollProjectGroupIntoView', () => {
     expect(setup(VIEW_TOP - 600, 900)).toBe(1000 - 600 - SIDEBAR_TOP_FADE_PX);
     expect(setup(VIEW_TOP + 700, 900)).toBe(1000 + 700 - SIDEBAR_TOP_FADE_PX);
     expect(setup(VIEW_TOP + 40, 900)).toBeUndefined();
+  });
+
+  it('positions the group header below the pinned Search row and the top fade', () => {
+    expect(setup(VIEW_TOP - 600, 900, 1000, 32)).toBe(1000 - 600 - 32 - SIDEBAR_TOP_FADE_PX);
   });
 
   it('keeps nearest behaviour for a group that fits, leaving room for the top fade', () => {

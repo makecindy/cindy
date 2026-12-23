@@ -5,16 +5,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { capturePlanCard, createPlanCommandGate, planChannels } from '../../desktop/src/main/maker-ipc/botGroupPlanCommandCore.ts';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 
 import { createHostServer } from './server.mjs';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.ts';
 import {
   HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, hostIpcResultFields, mergeHostIpcBindings,
 } from './ipc-bindings/index.ts';
@@ -197,7 +200,7 @@ test('admission runs in order and the handler only runs for an admitted call', {
   const documents = [];
   let owner = OWNER;
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
-    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push(ctx.callerDocument); return [{ id: `${id}-child` }]; } } });
+    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push({ document: ctx.callerDocument, native: ctx.nativeHostInstance }); return [{ id: `${id}-child` }]; } } });
   const webAuth = createWebAuth();
   const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
   const request = await serve(t, { ipcRoute: route, webAuth });
@@ -231,8 +234,8 @@ test('admission runs in order and the handler only runs for an admitted call', {
 
   const ok = await call(pinned());
   assert.deepEqual([ok.status, ok.body], [200, { ok: true, result: [{ id: 'parent-child' }] }]);
-  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19' }))).status, 200);
-  assert.deepEqual(documents, [undefined, 'doc_a-19']);
+  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19', 'x-cindy-native-host-instance': 'host-a' }))).status, 200);
+  assert.deepEqual(documents, [{ document: undefined, native: undefined }, { document: 'doc_a-19', native: undefined }]);
 
   const paused = await serve(t, { ipcRoute: route, isOwnerReady: () => false });
   assert.deepEqual((await paused(hostIpcPath(CHANNEL), { headers: pinned(), body: { args: ['p'], owner: OWNER } })).body,
@@ -418,31 +421,13 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
-  agentResourceSettings: { isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  subscriptionPoolQuota: { readUsage: async () => undefined, isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  pluginAuthor: {
-    fetch: async () => ({}),
-    pluginBaseUrl: () => '',
-    authBaseUrl: () => '',
-    clientVersion: () => '0.0.0',
-    ownerKey: () => null,
-    isOwnerCurrent: () => true,
+  memoryEntries: {
+    getManager: () => null,
+    profileHold: () => null,
+    readOwnerStamp: () => OWNER,
     isOwnerBoundaryPending: () => false,
-  },
-  providerCatalog: {
-    listPresets: () => [],
-    getModelRegistry: () => ({}),
-    scanLocalCli: async () => [],
-    getPendingClaudeStartupProbe: () => undefined,
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-  },
-  agentBinaries: {
-    piKernel: () => ({ state: async () => ({}), check: async () => ({}), install: async () => ({}) }),
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-    assertWritable: () => {},
     profileHoldGeneration: () => 0,
+    assertWritable: () => {},
   },
 };
 
@@ -460,6 +445,99 @@ test('Host bindings mirror the registry families, and the production table binds
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
+  const routeChannels = route => route({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }).manifest().entries.map(entry => entry.channel);
+  const internal = HOST_IPC_NATIVE_INTERNAL_ENTRIES.map(entry => entry.channel);
+  assert.ok(internal.length > 0 && internal.every(channel => !findHostIpcEntry(channel)));
+  assert.deepEqual(routeChannels(createSkillhubHostIpcRoute).filter(channel => !findHostIpcEntry(channel)).sort(), [...internal].sort());
+  assert.deepEqual(routeChannels(createHostIpcRoute).filter(channel => internal.includes(channel)), []);
+  const misdeclared = { family: 'native-probe', resultFields: {}, bind: () => ({}), nativeInternal: () => ({ [CHANNEL]: () => [] }) };
+  assert.throws(() => createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext(), [...HOST_FAMILY_ASSEMBLY, misdeclared]),
+    /not a native internal entry/);
+});
+
+test('production plan writes require a live authenticated native document', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { createPlanFixture } = await import('./assembly/wave4-group-rooms.fixture.ts');
+  const f = await createPlanFixture(t);
+  const a = await f.window('main'), b = await f.window('secondary');
+  await Promise.all([a.start(), b.start()]);
+  const manifest = await a.manifest();
+  assert.equal(manifest.status, 200);
+  const { entries } = await manifest.json();
+  for (const [action, channel] of Object.entries(planChannels)) {
+    const input = { groupId: f.groupId, planId: f.planId, ...(action === 'edit' && { action: 'remove', position: 1 }) };
+    const entry = findHostIpcEntry(channel);
+    assert.ok(entry.nativeOnly && entry.documentScope === 'connection' && entry.access === 'write');
+    assert.deepEqual(entries.find(item => item.channel === channel), { channel, fingerprint: hostIpcFingerprint(entry) });
+    const before = f.calls.length;
+    assert.equal((await a.post(channel, { args: [input] }, a.doc.id, '')).status, 403);
+    assert.equal((await f.device(channel, a.headers, { args: [input] })).status, 403);
+    assert.equal(f.calls.length, before);
+    const result = await (action === 'edit' ? b : a).room(channel, input);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.body.result, { ok: true });
+    assert.equal(f.writes.at(-1).action, action === 'edit' ? 'remove' : action);
+  }
+  assert.equal(f.writes.length, 5);
+});
+
+test('explicit plan fixture negotiates the HTTP manifest before sending any of the five writes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const groupId = randomUUID(), planId = randomUUID();
+  const entries = Object.values(planChannels).map(channel => ({
+    channel, contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
+    params: [{ type: 'json' }], result: { type: 'json' },
+  }));
+  const expected = Object.fromEntries(entries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
+  const accepted = [];
+  let writable = true;
+  const bindings = Object.fromEntries(entries.map(entry => [entry.channel, async ([input]) => {
+    accepted.push([entry.channel, input.operationId]);
+    return { ok: true };
+  }]));
+  const senders = new Map(entries.map(entry => [entry.channel, entry]));
+  const makeRoute = (selected) => createHostIpcRoute({
+    entries: selected, instanceId: 'host-a', readOwnerStamp: () => OWNER,
+    assertWritable: () => assert.ok(writable),
+    bindings: Object.fromEntries(selected.map(entry => [entry.channel, bindings[entry.channel]])),
+  });
+  const call = await serve(t, { ipcRoute: makeRoute(entries) });
+  const partial = await serve(t, { ipcRoute: makeRoute(entries.filter(entry => entry.channel !== planChannels.edit)) });
+  const gate = createPlanCommandGate(expected, {
+    captureAttachment: () => () => true,
+    captureScope: () => ({ writable: () => writable, canDeliver: () => true }),
+    read: async () => ({ id: planId, revision: 1, status: 'proposed', creator_id: 'creator', steps: [], source_message_id: 'source' }),
+    authorize: async () => ({}),
+    cleanup: () => ({ room: () => undefined, current: () => true }),
+    post: async (_room, _plan, body, _actor, beforeDispatch) => {
+      beforeDispatch();
+      const channel = body.action === 'remove' ? planChannels.edit : planChannels[body.action];
+      const reply = await call(hostIpcPath(channel), {
+        headers: pinned({ 'x-cindy-ipc-contract': hostIpcFingerprint(senders.get(channel)) }),
+        body: { owner: OWNER, args: [body] },
+      });
+      assert.equal(reply.status, 200);
+    },
+  });
+  const ticket = gate.attach('host-a');
+  const command = selection => capturePlanCard(ticket, { groupId, planId, revision: 1 }, selection)();
+  const negotiate = async request => {
+    const { body } = await request('/control/ipc-manifest', { headers: pinned() });
+    return gate.negotiate(ticket, body.instanceId, new Map(body.entries.map(e => [e.channel, e.fingerprint])));
+  };
+  assert.equal(await negotiate(partial), false);
+  for (const [action, channel] of Object.entries(planChannels)) {
+    await assert.rejects(gate.invoke(channel, command(action === 'edit' ? { action: 'remove', position: 0 } : { action })), /UNSUPPORTED_CAPABILITY/);
+  }
+  assert.deepEqual(accepted, []);
+  assert.equal(await negotiate(call), true);
+  for (const [action, channel] of Object.entries(planChannels)) {
+    const input = command(action === 'edit' ? { action: 'remove', position: 0 } : { action });
+    assert.equal((await gate.invoke(channel, input)).status, 'committed');
+    assert.deepEqual(accepted.at(-1), [channel, input.operationId]);
+  }
+  writable = false;
+  await assert.rejects(gate.invoke(planChannels.start, command({ action: 'start' })), /PRECONDITION_FAILED/);
+  assert.equal(accepted.length, 5);
 });
 
 test('createHostIpcBindings serves a manifest family with the ctx main.ts built, and its result fields join the table', { timeout: TEST_TIMEOUT_MS }, async () => {
@@ -478,7 +556,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   assert.equal(bound.length, 1);
   assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
   assert.deepEqual(Object.keys(table).sort(),
-    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx)), 'assembly-probe:get'].sort());
+    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, HOST_FAMILY_ASSEMBLY)), 'assembly-probe:get'].sort());
   runtime.owner = 'owner-probe-b';
   assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
 

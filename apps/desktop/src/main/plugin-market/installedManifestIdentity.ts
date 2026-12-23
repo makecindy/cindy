@@ -62,9 +62,19 @@ export function installedIdentityMatchesManifest(
   return identity.legacyManifestDigests.includes(ghostManifestDigest(manifest));
 }
 
+export function installedIdentityMatchesEvidence(
+  identity: InstalledMarketManifestIdentity,
+  evidence: { approvedManifest: GhostManifest; declaredDownloadHosts?: readonly string[] },
+): boolean {
+  const { approvedManifest, declaredDownloadHosts } = evidence;
+  return installedIdentityMatchesManifest(identity, declaredDownloadHosts
+    ? { ...approvedManifest, network: { ...approvedManifest.network, hosts: [...declaredDownloadHosts] } }
+    : approvedManifest);
+}
+
 interface OrganizationInstallationEvidenceInput {
   records: readonly PluginMarketInstallationRecord[];
-  evidence: { packageSha256: string | null; approvedManifest: GhostManifest; legacyMigrated: boolean } | null;
+  evidence: { packageSha256: string | null; approvedManifest: GhostManifest; declaredDownloadHosts?: readonly string[]; legacyMigrated: boolean } | null;
   identity: InstalledMarketManifestIdentity | null;
 }
 
@@ -73,7 +83,7 @@ export function hasVerifiedLegacyMarketInstallation(
 ): boolean {
   const { evidence, identity } = input;
   if (!evidence?.legacyMigrated || evidence.packageSha256 !== null || !identity ||
-      !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return false;
+      !installedIdentityMatchesEvidence(identity, evidence)) return false;
   if (input.records.length !== 1) return false;
   const record = input.records[0]!;
   return record.installed && /^[a-f0-9]{64}$/.test(record.sha256) &&
@@ -96,7 +106,7 @@ function matchesApprovedOrganizationInstallation(
       (record.namespace !== undefined && !isValidPluginNamespace(record.namespace)) ||
       (evidence.packageSha256 !== null && evidence.packageSha256 !== record.sha256) ||
       (evidence.packageSha256 === null && !evidence.legacyMigrated) ||
-      !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return false;
+      !installedIdentityMatchesEvidence(identity, evidence)) return false;
   return verifyInstalledMarketManifest(record, identity) ||
     (record.rawManifestSha256 === undefined && record.manifestDigest === undefined &&
       (evidence.packageSha256 === record.sha256 ||

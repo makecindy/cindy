@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { extractIpcError } from '@/utils/ipcError';
 import type { PluginContributionsApi, PreparedPluginContribution } from '../../../../shared/pluginContributions';
+import type { TFunction } from 'i18next';
 
 const copy = 'settings.ghosts.contribution';
+
+export function contributionBlockerText(t: TFunction, code?: string): string {
+  const fallback = t(`${copy}.errors.PRECONDITION_FAILED`);
+  if (!code || !/^[A-Z][A-Z0-9_]{0,79}$/.test(code)) return fallback;
+  return t(`${copy}.errors.${code}`, { defaultValue: `${fallback} ${t(`${copy}.technicalDetails`)} · ${code}` });
+}
+
 export function contributionErrorKey(error: unknown): string {
   const code = extractIpcError(error)?.code;
   if (code === 'OFFICIAL_PLUGIN_GITHUB_REQUIRED') return `${copy}.unavailable.officialGithubRequired`;

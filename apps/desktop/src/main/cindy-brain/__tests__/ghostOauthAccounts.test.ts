@@ -1,3 +1,4 @@
+import { listReusableAccounts } from '../listReusableAccounts.js';
 import * as http from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -239,10 +240,26 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
   it('does not bind to an incompatible service', async () => {
     const h = setup();
     const secret = h.consumerManifest.network!.secrets![0]!;
-    secret.inject.hosts = ['outside.example.com'];
+    Object.assign(secret.inject, { hosts: ['outside.example.com'] });
     expect(h.mgr.listReusableAccounts(h.consumer, KEY, secret.oauth!)).toEqual([]);
     expect(await h.mgr.reuseAccount(h.consumer, KEY, secret.oauth!, h.selection)).toMatchObject({ ok: false });
     expect(h.mgr.listAccounts(h.consumer, KEY, secret.oauth!)).toEqual([]);
+  });
+
+  it('reuses an account only when every consumer header is covered by a source header', () => {
+    const h = setup();
+    const consumer = h.consumerManifest.network!.secrets![0]!;
+    const source = h.sourceManifest.network!.secrets![0]!;
+    const bearer = { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] };
+    const user = { header: 'X-User-Token', format: '{value}', hosts: ['api.example.com'] };
+    source.inject = [bearer, user];
+    consumer.inject = [{ ...user, header: 'x-user-token' }];
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, consumer.oauth!)).toHaveLength(1);
+    consumer.inject = [bearer, { ...user, format: 'token {value}' }];
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, consumer.oauth!)).toEqual([]);
+    source.inject = bearer;
+    consumer.inject = [bearer, user];
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, consumer.oauth!)).toEqual([]);
   });
 
   it('disconnects only the consumer reference and preserves the original account', async () => {
@@ -300,6 +317,7 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
     const h = setup();
     const ghost = { manifest: h.consumerManifest, enabled: true, approval: { state: 'approved' } };
     const handlers = createAccountReuseIpc({
+      listReusableAccounts, getGhostSavedCredentialManager: () => { throw new Error('Unexpected saved credential access'); },
       assertTrustedAppRendererEvent: (event: { trusted: boolean }) => { if (!event.trusted) throw new Error('UNTRUSTED'); },
       isGhostInstanceId: () => true, requireGhostAvailableForActiveSession: () => {}, findGhostForInstanceId: () => ghost,
       getGhostOauthAccountManager: () => h.mgr, getGhostSetupChangeBus: () => ({ emit() {} }),
@@ -3044,5 +3062,64 @@ describe('identity.avatarPath 头像回填', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(vault.read(GHOST, `${KEY}-avatar-acc-1`)).toBeNull();
     expect([...vault.data.keys()].some((k) => k.includes('-avatar-'))).toBe(false);
+  });
+
+  it('projects expired migration count and stale scopes in one vault read without touching avatars', () => {
+    const vault = memoryVault({
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [
+          {
+            id: 'acc-1',
+            label: 'a@example.com',
+            status: 'connected',
+            createdAt: 1,
+            authScopes: ['scope.a'],
+            authFace: 'full',
+          },
+          {
+            id: 'acc-2',
+            label: 'b@example.com',
+            status: 'expired',
+            expiredReason: 'oauth_client_changed',
+            createdAt: 2,
+          },
+        ],
+      }),
+      [`${KEY}-avatar-acc-1`]: 'avatar-bytes',
+    });
+    const readSpy = vi.spyOn(vault, 'read');
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+      openExternal: vi.fn(),
+    });
+    const manifest = {
+      schemaVersion: 3,
+      id: GHOST,
+      name: 'OAuth Test',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      network: {
+        hosts: ['api.example.com'],
+        secrets: [
+          {
+            key: KEY,
+            label: 'Account',
+            source: 'oauth',
+            oauth: { ...DECL, scopes: ['scope.a', 'scope.b'] },
+          },
+        ],
+      },
+    } as unknown as GhostManifest;
+
+    const projected = mgr.projectSecretStates(GHOST, manifest);
+    expect(projected).toEqual({
+      expiredAccountCount: 1,
+      oauthScopeStale: { secretKey: KEY, missingScopeCount: 1 },
+    });
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(readSpy).toHaveBeenCalledWith(GHOST, `${KEY}-accounts`);
   });
 });

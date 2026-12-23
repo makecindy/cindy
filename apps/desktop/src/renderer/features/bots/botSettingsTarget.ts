@@ -5,6 +5,7 @@ import type { BotLifecycleActionRequest, BotLifecycleActionResult } from '../../
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 import type { BotSkillSummary } from '../../../shared/botSkill';
+import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 import type { BotProfile, BotProfileUpdatePatch } from './botStore';
 
 export type BotCapabilityKind = 'skill' | 'mcp' | 'toolset';
@@ -17,11 +18,20 @@ export type BotCapabilityEntry = {
   cindyOfficial?: boolean;
   missing?: boolean;
 };
+export type BotCapabilityCatalog = Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> & {
+  personalFailed?: boolean;
+  retriedPersonal?: BotCapabilityEntry[];
+};
 
 type Bots = NonNullable<Window['electronAPI']['localDb']>['bots'];
 type VoiceApi = Window['electronAPI']['voiceConversation'];
 type ImConnectionApi = Window['electronAPI']['botImConnection'];
 type WechatApi = Window['electronAPI']['wechatBot'];
+
+export interface BotModelDefaults {
+  modelChain: BotModelRoute[];
+  modelGroups?: ModelGroupsConfig;
+}
 
 export interface BotSettingsTarget {
   kind: 'local' | 'remote';
@@ -36,14 +46,15 @@ export interface BotSettingsTarget {
     retryInvitation(botId: string): Promise<void>;
   };
   lifecycle: { run(request: BotLifecycleActionRequest): Promise<BotLifecycleActionResult> };
-  useDefaultModelChain(): BotModelRoute[];
+  useModelDefaults(): BotModelDefaults;
   useHiddenVendors(): MakerVendor[];
   useRoster(): ReadonlyArray<{ id: string; name: string; status?: string }>;
   memory: Bots['memory'];
   skills: Bots['skills'] | null;
   history: { search(body: { botId: string; query: string; limit: number }): Promise<ConversationSearchResponse> };
   capabilities: {
-    load(bot: BotProfile, modelChain: BotModelRoute[], isCurrent: () => boolean): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>>;
+    load(bot: BotProfile, modelChain: BotModelRoute[], isCurrent: () => boolean): Promise<BotCapabilityCatalog>;
+    loadPersonal?(botId: string): Promise<BotCapabilityEntry[]>;
     watch(bot: BotProfile, refresh: () => void): () => void;
   };
   channels: {

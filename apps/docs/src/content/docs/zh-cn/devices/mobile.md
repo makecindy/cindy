@@ -7,18 +7,100 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
+  - "apps/desktop/src/main/remote-desktop/windowsEditable.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/editable.rs"
+  - "apps/mobile/app/(auth)/login.tsx"
+  - "apps/mobile/app/qr-scan.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/shareDeliveredFiles.ts"
+  - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
+  - "apps/mobile/src/session/ImageLightbox.tsx"
+  - "apps/mobile/src/session/PreviewChrome.tsx"
+  - "apps/mobile/src/session/InlineVideoPlayer.tsx"
+  - "apps/mobile/src/session/VideoDownloadButton.tsx"
+  - "apps/mobile/src/device-link/peerVideoQuality.ts"
+  - "apps/desktop/src/main/device-link/mobileVideoPreview.ts"
+  - "apps/mobile/src/device-link/videoRangeCache.ts"
+  - "apps/mobile/src/plugins/PluginWebPreview.tsx"
+  - "apps/mobile/src/plugins/pluginLocalPreview.ts"
+  - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
+  - "apps/mobile/src/session/ComposerPrButton.tsx"
+  - "apps/mobile/src/session/PromptRecommendation.tsx"
+  - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
+  - "apps/mobile/plugins/watch-voice/**"
+  - "apps/mobile/src/watch-voice/**"
+verified: 2026-12-21
+verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 ---
 
-1. 在电脑上登录 Cindy。点左侧栏底部头像旁的手机图标 **下载 Cindy 移动端**，打开 **远程控制 Cindy**。
-2. 在手机上安装与电脑同一版本的 Cindy。电脑显示「用 Cindy App 扫码」时，用手机上的 Cindy 扫码，在电脑上核对设备名称并点 **允许**。码过期可点 **刷新**。如果显示的是下载码，安装后在手机上登录和电脑相同的账号。
+1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
+2. 在手机上安装与电脑同一版本的 Cindy。电脑显示「用 Cindy App 扫码」时，在手机 Cindy 的登录页点 **继续** 下方的 **扫码登录**，扫描电脑上的二维码，再在电脑上核对设备名称并点 **允许**。码过期可点 **刷新**。如果显示的是下载码，安装后在手机上登录和电脑相同的账号。
 3. 在电脑弹窗底部查看 **允许同账号设备控制本机**。如果显示 **去开启**，点击进入远程连接设置，启用该权限。
 4. 保持电脑在线、Cindy 运行。在手机的设备列表选这台电脑，打开一个已有任务，发一条消息。电脑端同一任务中出现这条消息，即已连通。
 
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
 
+用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
+
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在 iPhone 上继续对话
+
+回复结束后，如果输入框上方出现 ↘，点旁边的文字就能把整条建议填入输入框。长建议只预览一行，点开后可以修改，点发送才会发出。
+
+有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
+
+如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在手机上试玩电脑里的游戏
+
+保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
+
+支持演示的游戏会自动开始演示。点画面或 **开玩** 接手，游玩时点顶部 **推荐** 就能回到演示。没有演示的游戏从封面开始，点 **开玩** 进入游戏。
+
+随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
+
+预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
+
+## 连续查看图片、视频和文稿
+
+点开消息或输入框中的附件。视频在消息里播放时，点下方的**打开预览**。如果顶部显示页码，向左滑看下一项，向右滑回上一项，也可以点文件名两侧的箭头。轻点画面可以重新显示隐藏的操作栏。
+
+放大图片后，拖动会平移图片。先缩回整张图片或退出标注，再滑动翻页。查看 PDF 或 3D 模型时，可以在顶部文件名上左右滑动，保留文档和模型本身的拖动操作。
+
+用 iPhone 在消息里播放 Mac 上的视频时，如果网络较慢，部分 MP4 会先用较小的文件播放。要看原画，点视频下方的**当前为流畅预览，播放原画**。切换后会从头加载，可能需要多等一会儿。要保存原片，直接点**下载视频**，无需先切换画质。
+
+在预览里看视频时，横竖屏切换会保留播放位置。再打开电脑上的同一段视频时，手机会尽量复用已缓存的内容。电脑仍需在线，以便核对文件版本和读取缺少的片段。
+
+## 在手机上收取和分享文件
+
+在普通任务或伙伴对话里说「把这几份 PDF 发给我」。文件卡片会列在回复下方。点文件名即可预览支持的格式。同组多份 PDF 可以左右滑动切换，放大后横拖可查看当前页的其他位置。
+
+点文件右侧的分享按钮可单独保存或转发。要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
+
+如果下载失败，确认运行任务的电脑在线且原文件还在，再点分享按钮重试。伙伴对话里已同步到云端的附件，在电脑离线时也可以打开。
+
+## 在手机上保存群聊附件
+
+点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
+
+如果下载失败，网络恢复后再点一次**导出 / 分享**。如果提示没有权限，请先确认当前账号仍能访问该群和附件。
+
+## 在 Apple Watch 上派活
+
+如果你的 iPhone 版本包含手表 App，先在 iPhone 登录并连上电脑。在配对的 Apple Watch 上打开 Cindy，点 **派个活**，听写一句话或选择快捷短语。确认文字和电脑后点 **发送**。你也可以把「给 Cindy 派个活」加入快捷指令。支持操作按钮的机型可以把它分配给操作按钮。
+
+- 在 **等我回复**、**进行中**、**已完成** 里点任务看简短结论。长文点 **在手机上打开**。如果手机没有直接跳转，打开 iPhone 的多任务界面，点底部的 Cindy 接力入口。
+- 点 **听写** 回复，或点 **继续**、**换个方案**。**停** 会请求停止正在运行的任务。只在看到已发送或已停止后，才算操作成功。
+- 在通知里核对请求。普通单选题可直接点选，低风险的读取请求可以 **允许一次**。发邮件、付款、删除或提示在 iPhone 上查看时，请在手机打开任务，核对完整内容后处理。
+- 打开 **电脑** 查看连接并切换目标。只有支持远程唤醒时才会显示 **唤醒**。离线时显示的可能是缓存，先检查手表网络，并在配对的 iPhone 上打开 Cindy 重新同步。
+- 连接耳机后，可在任务详情朗读结果。在 **晨间简报** 中点 **加入健康数据**，按系统提示选择授权项目。拒绝授权仍能看任务数量。睡眠、静息心率和步数只在手表上显示。

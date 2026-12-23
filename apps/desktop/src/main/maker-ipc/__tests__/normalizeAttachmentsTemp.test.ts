@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildPeerAttachmentRef } from '@cindy/device-link';
 
 const local = { remoteHostId: null, agentDeviceId: null, source: 'desktop', workingDir: '/workspace' };
 const sessionRow = vi.hoisted(() => vi.fn());
@@ -23,9 +24,10 @@ vi.mock('../../cindy-media/blobStore.desktop.js', () => ({
   supportedMime: vi.fn(),
   mimeForExt: vi.fn(),
 }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
+vi.mock('../../cindy-media/recycler.js', () => ({ recycleRolledBackBlob: vi.fn() }));
 vi.mock('../../cindy-media/ledger.js', () => ({
   removeRefById: vi.fn(),
-  deleteZeroRefBlobRecord: vi.fn(),
 }));
 vi.mock('../../cindy-media/ingest.js', () => ({ ingestMedia: vi.fn() }));
 vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({
@@ -73,6 +75,67 @@ afterEach(async () => {
 });
 
 describe('inline attachment temporary files', () => {
+  it('passes the queued source device when normalizing a peer attachment', async () => {
+    const materializeRemoteAttachment = vi.fn(async (_ref: unknown, destination: string) => {
+      await fs.writeFile(destination, 'queued peer attachment');
+    });
+    const normalizer = createAttachmentNormalizer({
+      getTempDir: () => tempRoot.value,
+      imageCacheStore: {
+        resolveSafe: () => ({ absPath: path.join(tempRoot.value, 'queued-peer.txt'), mimeType: 'text/plain' }),
+        copyFromPath: async () => ({ url: 'xdt-image://cache/queued-peer.txt', filename: 'queued-peer.txt' }),
+        removeFile: async () => {},
+      },
+      cindyMediaBlobStore: {
+        resolveSafe: () => { throw new Error('unexpected media blob read'); },
+        mimeForExt: () => 'text/plain',
+        supportedMime: () => false,
+      },
+      cindyMediaLedger: { removeRefById: async () => 0 },
+      ingestMedia: async () => { throw new Error('unexpected media ingest'); },
+      materializeRemoteAttachment,
+      removeRemote: async () => {},
+      isRemoteAttachmentRef,
+      parseRemoteAttachmentRef,
+    });
+    const peerRef = buildPeerAttachmentRef({
+      ticket: '11111111-1111-4111-8111-111111111111',
+      size: 22,
+      sha256: 'a'.repeat(64),
+      mimeType: 'text/plain',
+    });
+    await normalizer.normalizeUserMessage('queued-peer', {
+      type: 'user',
+      content: [{ type: 'file', path: peerRef, mimeType: 'text/plain' }],
+    }, undefined, 'phone-1');
+    await normalizer.materializeQueuedOssAttachmentsDeferred('queued-peer', {
+      files: [{ path: peerRef, mimeType: 'text/plain', category: 'file' }],
+    }, { peerDeviceId: 'phone-1' });
+    await normalizer.materializeDirectSendOssAttachments('direct-peer', {
+      type: 'user',
+      content: [{ type: 'file', path: peerRef, mimeType: 'text/plain' }],
+    }, {}, 'phone-1');
+
+    expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(1,
+      expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
+      expect.any(String),
+      expect.anything(),
+      'phone-1',
+    );
+    expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(2,
+      expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
+      expect.any(String),
+      expect.anything(),
+      'phone-1',
+    );
+    expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(3,
+      expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
+      expect.any(String),
+      expect.anything(),
+      'phone-1',
+    );
+  });
+
   it('binds attachment preparation and deferred cleanup to the captured IO owner', async () => {
     const source = path.join(tempRoot.value, 'captured.png');
     const secondSource = path.join(tempRoot.value, 'captured-second.png');
@@ -90,13 +153,11 @@ describe('inline attachment temporary files', () => {
       },
       cindyMediaBlobStore: {
         resolveSafe: () => ({ hash, absPath: path.join(tempRoot.value, owner, 'blob.png'), mimeType: 'image/png' }),
-        deleteBlobFile: vi.fn(async () => {}),
         mimeForExt: () => 'image/png',
         supportedMime: () => true,
       },
       cindyMediaLedger: {
         removeRefById: vi.fn(async (id) => Number(refs[owner].delete(id))),
-        deleteZeroRefBlobRecord: vi.fn(async () => refs[owner].size === 0),
       },
       ingestMedia: vi.fn(async () => {
         const id = `${owner}-${refs[owner].size}`;
@@ -127,7 +188,6 @@ describe('inline attachment temporary files', () => {
     expect(refs.first.size).toBe(0);
     expect(refs.second.size).toBe(2);
     expect(second.cindyMediaLedger.removeRefById).not.toHaveBeenCalled();
-    expect(second.cindyMediaBlobStore.deleteBlobFile).not.toHaveBeenCalled();
     await next.cleanupBeforeAcceptance?.();
     expect(refs.second.size).toBe(0);
     expect(captureIO).toHaveBeenCalledTimes(2);
@@ -176,7 +236,7 @@ describe('inline attachment temporary files', () => {
     await fs.writeFile(localPath, 'fixture');
     await fs.unlink(localPath);
     await expect(materializeQueuedOssAttachmentsDeferred('local', item)).rejects.toMatchObject({
-      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (source_unavailable)',
     });
     await expect(materializeQueuedOssAttachmentsDeferred('local', { text: localPath })).resolves.toEqual({ item: { text: localPath } });
     await fs.writeFile(localPath, 'repaired');
@@ -221,7 +281,7 @@ describe('inline attachment temporary files', () => {
     try {
       for (const request of [
         () => normalizeUserMessage('task', { type: 'user', content: [file] }),
-        () => materializeQueuedOssAttachmentsDeferred('task', { files: [file] }),
+        () => materializeQueuedOssAttachmentsDeferred('task', { files: [file] }, { reportMissingSource: true }),
       ]) await expect(request()).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED', message: expect.not.stringContaining(source) });
     } finally { access.mockRestore(); }
   });
@@ -241,6 +301,32 @@ describe('inline attachment temporary files', () => {
     vi.mocked(imageCacheStore.resolveSafe).mockReturnValueOnce({ absPath: path.join(tempRoot.value, 'gone.pdf'), mimeType: 'application/pdf' });
     await expect(normalizeUserMessage('task', input, ACCEPTED_ATTACHMENT_REPLAY)).rejects.toMatchObject(failure);
     await expect(materializeQueuedOssAttachmentsDeferred('task', { text: 'keep', files: [block], autoResume: true })).rejects.toMatchObject(failure);
+  });
+
+  it('reports known missing attachment sources to local Desktop enqueue without returning a path', async () => {
+    sessionRow.mockResolvedValue(local);
+    const cachedUrl = 'cindy-media://blobs/missing.png';
+    vi.mocked(cindyMediaBlobStore.resolveSafe).mockReturnValue({
+      absPath: path.join(tempRoot.value, 'private-cache.png'), mimeType: 'image/png', hash: 'a'.repeat(64),
+    });
+    const options = { reportMissingSource: true };
+    for (const [file, name] of [
+      [{ name: 'sample.png', url: cachedUrl, category: 'image', ext: '.png' }, 'sample.png'],
+      [{ name: 'clipboard.png', path: 'clipboard://unavailable' }, 'clipboard.png'],
+      [{ name: 'C:\\private\\sample.png', url: cachedUrl }, ''],
+    ] as const) {
+      await expect(materializeQueuedOssAttachmentsDeferred('task', { text: 'keep', files: [file] }, options))
+        .rejects.toMatchObject({
+          code: 'ATTACHMENT_SOURCE_UNAVAILABLE',
+          message: `[ATTACHMENT_SOURCE_UNAVAILABLE] ${name}`,
+        });
+    }
+    const inline = { name: 'clipboard.png', path: 'clipboard://available', base64: 'aGk=' };
+    await expect(materializeQueuedOssAttachmentsDeferred('task', { files: [inline] }, options))
+      .resolves.toMatchObject({ item: { files: [inline] } });
+    await expect(materializeQueuedOssAttachmentsDeferred('task', {
+      files: [{ ...inline, url: cachedUrl }],
+    }, options)).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
   });
 
   it('keeps a resolved xdt-image URL as the Host-managed image identity', async () => {
@@ -525,6 +611,39 @@ describe('inline attachment temporary files', () => {
     const materialized = await materializeQueuedOssAttachmentsDeferred(
       'queued-annotated-image',
       item,
+    );
+
+    expect(materialized.item).toBe(item);
+    expect(ingestMedia).not.toHaveBeenCalled();
+    expect(downloadToFile).not.toHaveBeenCalled();
+  });
+
+  it('skips remote OSS downloads during enqueue when deferRemoteOssMaterialization is true', async () => {
+    const ossRef = 'oss://bucket/attachments/fast-ack-image.png';
+    const item = {
+      text: 'fast ack image',
+      files: [
+        {
+          id: 'img-1',
+          name: 'fast-ack-image.png',
+          ext: '.png',
+          category: 'image',
+          path: ossRef,
+          url: ossRef,
+          mimeType: 'image/png',
+        },
+      ],
+      persistedContent: JSON.stringify({
+        text: 'fast ack image',
+        images: [{ url: ossRef, originalName: 'fast-ack-image.png', mimeType: 'image/png' }],
+        files: [],
+      }),
+    };
+
+    const materialized = await materializeQueuedOssAttachmentsDeferred(
+      'deferred-oss-session',
+      item,
+      { deferRemoteOssMaterialization: true },
     );
 
     expect(materialized.item).toBe(item);

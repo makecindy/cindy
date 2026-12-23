@@ -1,5 +1,4 @@
-import { ChatResponseError, chatErrorDiagnostic, chatRetryDeadline, rememberUploadRetryDeadline } from './chatServerErrors.js';
-import { ReplyFileUnavailable } from './chatServerReplyAttachments.js';
+import { ChatResponseError, chatErrorDiagnostic, chatRetryDeadline, isPermanentAttachmentUploadError, rememberUploadRetryDeadline } from './chatServerErrors.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -7,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
-import { safeAttachmentFileName } from './chatAttachmentName.js';
+import { foregroundAttachmentName, safeAttachmentFileName } from './chatAttachmentName.js';
 import type { BotGroupAttachment } from '../../shared/botGroupChat.js';
 import type { ChatApi, ChatContentBlock } from './chatServerMigration.js';
 
@@ -15,6 +14,7 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   sourceOffset?: number;
   sourcePaths?: string[];
   sourceUrl?: string;
+  inlineRefKeys?: string[];
   readBytes?: () => Promise<Buffer>;
   assertCurrent?: () => void;
   omitIfUnavailable?: boolean;
@@ -55,6 +55,8 @@ export interface ChatMediaPorts {
   supportedMime(mimeType: string): boolean;
   cacheGeneration(): number;
   captureCacheValidity(): () => void;
+  findForegroundFile?(roomId: string, mediaId: string, size: number): BotGroupAttachment | undefined;
+  persistForegroundFile?(roomId: string, mediaId: string, name: string, mimeType: string, bytes: Buffer, check: () => void): BotGroupAttachment;
   isTransientGetTransportReset(error: unknown): boolean;
   persistentImageCache(endpoint: string, roomId: string, mediaId: string, check: () => void): {
     get(size: number): Promise<{ bytes: Buffer; mimeType: string; url: string } | null>;
@@ -100,7 +102,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         return Buffer.concat(chunks);
       },
     },
-    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void): Promise<ChatContentBlock[]> {
+    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void): Promise<ChatContentBlock[]> {
       const assertCacheCurrent = ports.captureCacheValidity();
       const checkUpload = async () => { check(); await assertCurrent?.(); check(); };
       const results: Array<PromiseSettledResult<ChatContentBlock | null>> = new Array(attachments.length);
@@ -124,7 +126,15 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
         throw failed.reason;
       }
-      return results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+      const blocks: ChatContentBlock[] = [];
+      for (let index = 0; index < results.length; index += 1) {
+        const result = results[index]!;
+        if (result.status === 'fulfilled' && result.value) {
+          onUploaded?.(attachments[index]!, result.value);
+          blocks.push(result.value);
+        }
+      }
+      return blocks;
 
       async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock | null> {
         let stage = 'read';
@@ -190,8 +200,10 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           }
           return { type: 'media', mediaId: upload.id, caption: metadata.name };
         } catch (error) {
-          if (stage === 'read' && attachment.omitIfUnavailable && onFileOmitted && error instanceof ReplyFileUnavailable) {
+          if (onFileOmitted && isPermanentAttachmentUploadError(error)) {
             await checkFile();
+            log?.warn('Chat media attachment omitted', { stage, groupId: roomId,
+              trace: createHash('sha256').update(source).digest('hex').slice(0, 16), durationMs: Date.now() - started, ...chatErrorDiagnostic(error) });
             onFileOmitted();
             return null;
           }
@@ -201,7 +213,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
       }
     },
-    async download(roomId: string, mediaId: string, downloadOptions?: { forceRetry?: boolean }): Promise<BotGroupAttachment> {
+    async download(roomId: string, mediaId: string, downloadOptions?: { forceRetry?: boolean; assertWritable?(): void }): Promise<BotGroupAttachment> {
       check();
       const permanentKey = `${roomId}\n${mediaId}`;
       if (downloadOptions?.forceRetry) {
@@ -251,17 +263,21 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       const parsedSize = Number(media.size);
       if (Number.isFinite(parsedSize) && parsedSize >= 0) mediaSize = parsedSize;
       const isImage = media.type.startsWith('image/') && ports.supportedMime(media.type);
-      const checkDownload = () => { check(); if (isImage) assertCacheCurrent(); };
+      const foreground = downloadOptions?.assertWritable;
+      const checkDownload = () => { check(); foreground?.(); if (isImage) assertCacheCurrent(); };
       checkDownload();
-      const persistent = isImage ? ports.persistentImageCache(endpoint, roomId, mediaId, checkDownload) : null;
+      const persistent = isImage && !foreground ? ports.persistentImageCache(endpoint, roomId, mediaId, checkDownload) : null;
       const key = JSON.stringify([roomId, mediaId, isImage ? generation : null]);
-      if (!cache.has(key)) cache.set(key, (async () => {
+      const load = async (): Promise<BotGroupAttachment> => {
         stage = 'size';
         const size = Number(media.size);
         if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_SIZE) {
           throw Object.assign(new Error('INVALID_MEDIA_SIZE'), { permanent: true });
         }
-        const root = ownerScopedUserDataPath();
+        if (foreground) {
+          const file = ports.findForegroundFile?.(roomId, mediaId, size);
+          if (file) return file;
+        }
         const base = { id: mediaId, name: media.name, mimeType: media.type, size };
         if (isImage) {
           const hit = await persistent?.get(size);
@@ -302,6 +318,13 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           buffer = await downloadBytes();
         }
         checkDownload();
+        if (foreground && ports.persistForegroundFile) {
+          const verified = isImage && sniffMediaMime(buffer, media.type);
+          if (isImage && (typeof verified !== 'string' || !verified.startsWith('image/'))) throw new Error('INVALID_MEDIA_IMAGE');
+          const mimeType = verified || mediaType || 'application/octet-stream';
+          const name = foregroundAttachmentName(media.name);
+          return ports.persistForegroundFile(roomId, mediaId, name, mimeType, buffer, checkDownload);
+        }
         if (isImage) {
           stage = 'cache';
           const stored = await persistent?.put(buffer, media.type);
@@ -310,12 +333,17 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           return { ...base, mimeType: stored.mimeType, category: 'image' as const, url: stored.url, path: null };
         }
         stage = 'write';
-        const dir = path.join(botGroupAttachmentsPath(root, roomId), mediaId);
+        const dir = path.join(botGroupAttachmentsPath(ownerScopedUserDataPath(), roomId), mediaId);
         await fs.mkdir(dir, { recursive: true }); check();
         const file = path.join(dir, safeAttachmentFileName(media.name));
         await fs.writeFile(file, buffer); check();
         return { ...base, category: 'file' as const, url: null, path: file };
-      })().then(value => {
+      };
+      if (foreground) {
+        try { return await load(); }
+        catch (error) { noteFailure(error); throw error; }
+      }
+      if (!cache.has(key)) cache.set(key, load().then(value => {
         if (isImage) cache.delete(key);
         return value;
       }, error => {

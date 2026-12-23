@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { CircleAlert } from 'lucide-react';
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 
 import { AskUserQuestionPrompt } from '@/components/new-chat/AskUserQuestionPrompt';
@@ -11,6 +11,7 @@ import { InputHandoffCard } from '@/features/input-handoff/InputHandoffCard';
 import { makerChatStore } from '@/lib/makerChatStore';
 import * as sessionService from '@/lib/sessionService';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 
 export function BotGroupPendingInteraction({
@@ -22,6 +23,7 @@ export function BotGroupPendingInteraction({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const subscribe = useCallback(
     (listener: () => void) => makerChatStore.subscribeLight(sessionId, listener),
     [sessionId],
@@ -102,15 +104,21 @@ export function BotGroupPendingInteraction({
     light.pendingRemoteDesktopConfirmation !== null;
   if (!waiting) return null;
   return (
-    <div className="flex flex-wrap items-center gap-1.5 text-13 text-[var(--text-secondary)]">
-      <p role="status" className="flex items-center gap-1.5">
-        <CircleAlert size={14} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />
-        {t('bots.groupChat.waitingConfirm', { name: bot.name })}
-      </p>
-      <Button type="button" variant="secondary" tone="quiet" size="sm" compact
-        onClick={() => navigate(standardSessionRoute(sessionId))}>
-        {t('bots.groupChat.progress.viewProcess')}
-      </Button>
-    </div>
+    <ErrorNotice
+      tone="warning"
+      className="max-w-[560px]"
+      message={<span role="status">{t('bots.groupChat.waitingConfirm', { name: bot.name })}</span>}
+      actions={
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          compact
+          onClick={() => viewSession ? viewSession(sessionId, 'local') : navigate(standardSessionRoute(sessionId))}
+        >
+          {t('bots.groupChat.progress.viewProcess')}
+        </Button>
+      }
+    />
   );
 }

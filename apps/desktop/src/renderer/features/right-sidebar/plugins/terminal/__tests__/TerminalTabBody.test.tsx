@@ -26,6 +26,7 @@ const entry = {
   fitAddon: { fit },
   lastSize: { cols: 80, rows: 24 },
   ptyAttached: true,
+  needsHostRestore: false,
   output: undefined as XtermEntry['output'],
 };
 
@@ -47,10 +48,11 @@ vi.mock('../lib/xtermPool', () => ({
   restartXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.restart(params.id),
   attachXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.create(params),
   recoverHostXterm: vi.fn(),
+  restoreHostXterm: vi.fn(),
 }));
 
 import { TerminalTabBody } from '../TerminalTabBody';
-import { detachXterm, getXtermExit, onXtermExit, recoverHostXterm } from '../lib/xtermPool';
+import { detachXterm, getXtermExit, onXtermExit, recoverHostXterm, restoreHostXterm } from '../lib/xtermPool';
 import { markPtyDetached, xtermEntries, type XtermEntry } from '../lib/xtermEntries';
 
 class TestResizeObserver {
@@ -83,7 +85,9 @@ beforeEach(() => {
   vi.mocked(onXtermExit).mockReset();
   vi.mocked(onXtermExit).mockReturnValue(() => undefined);
   entry.ptyAttached = true;
+  entry.needsHostRestore = false;
   entry.output = undefined;
+  vi.mocked(restoreHostXterm).mockReset();
   fit.mockClear();
   resize.mockClear();
   entry.terminal.open.mockClear();
@@ -126,7 +130,43 @@ afterEach(() => {
 });
 
 
+describe('TerminalTabBody terminal capacity', () => {
+  it.each([
+    'TERMINAL_JOB_LIMIT',
+    'Error invoking remote method \'terminal:create\': Error: {"error":"internal_error","message":"TERMINAL_JOB_LIMIT"}',
+  ])('shows a capacity message and retries creation after %s', async (message) => {
+    entry.ptyAttached = false;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    create.mockRejectedValueOnce(new Error(message));
+    render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={makeContext()} active />);
+
+    expect(await screen.findByText(/^rightSidebar\.terminal\.capacityReached/)).toBeTruthy();
+    expect(screen.queryByText(/TERMINAL_JOB_LIMIT/)).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/^rightSidebar\.terminal\.capacityReached/)).toBeNull();
+  });
+});
+
 describe('TerminalTabBody exit display', () => {
+  it('keeps the same tab retryable through repeated capacity errors and clears the hint on success', async () => {
+    entry.ptyAttached = false;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    const limit = new Error("Error invoking remote method 'terminal:create': Error: [TERMINAL_JOB_LIMIT] The Host request failed");
+    create.mockRejectedValueOnce(limit).mockRejectedValueOnce(limit);
+    const ctx = makeContext();
+    render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={ctx} active />);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await screen.findByText('ipcError.TERMINAL_JOB_LIMIT {"detail":""}')).toBeTruthy();
+      expect(ctx.patchState).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    }
+    expect(create.mock.calls.map(([params]) => params.id)).toEqual([ctx.tabId, ctx.tabId, ctx.tabId]);
+    expect(entry.ptyAttached).toBe(true);
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  });
+
   it('offers a non-destructive retry when the reconnect read fails', async () => {
     const ctx = makeContext();
     const exit = { code: 4, signal: null };
@@ -416,5 +456,54 @@ describe('TerminalTabBody remote ownership', () => {
     expect(screen.getByText('rightSidebar.terminal.remoteUnavailableDescription')).toBeTruthy();
     expect(window.electronAPI.terminal.create).not.toHaveBeenCalled();
     expect(entry.terminal.open).not.toHaveBeenCalled();
+  });
+});
+
+describe('TerminalTabBody lost terminal output', () => {
+  const lost = "Error invoking remote method 'terminal:read': Error: [TERMINAL_NOT_FOUND] The Host request failed";
+  const state = { created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'zsh' };
+  const paths = ['recover', 'restore', 'attach replay'] as const;
+
+  async function fail(path: (typeof paths)[number], error: Error) {
+    if (path === 'recover') vi.mocked(recoverHostXterm).mockRejectedValue(error);
+    else entry.ptyAttached = false;
+    if (path === 'restore') {
+      entry.needsHostRestore = true;
+      vi.mocked(restoreHostXterm).mockRejectedValue(error);
+    }
+    if (path === 'attach replay') {
+      vi.mocked(window.electronAPI.terminal.create).mockResolvedValue({
+        shellId: 'zsh', shellDisplayName: 'zsh', replayFailure: { error },
+      } as unknown as TerminalCreateResult);
+    }
+    await act(async () => { render(<TerminalTabBody state={state} ctx={makeContext()} active />); });
+    if (path === 'recover') await act(async () => onRecoverHandler?.({ id: 'terminal-1' }));
+  }
+
+  it.each(paths)('hides the lost-terminal code and keeps restart after %s', async (path) => {
+    vi.mocked(window.electronAPI.terminal.restart).mockResolvedValue({ shellId: 'zsh', shellDisplayName: 'zsh' } as TerminalCreateResult);
+    await fail(path, new Error(lost));
+    expect(screen.getByText('rightSidebar.terminal.restoreFailed {"detail":""}')).toBeTruthy();
+    expect(screen.queryByText(/TERMINAL_NOT_FOUND/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' })));
+    expect(window.electronAPI.terminal.restart).toHaveBeenCalledExactlyOnceWith('terminal-1');
+  });
+
+  it.each(paths.flatMap(path => ['disconnected', 'read failed near TERMINAL_NOT_FOUND'].map(message => [path, message] as const)))(
+    'keeps replay retry after %s fails with %s', async (path, message) => {
+      await fail(path, new Error(message));
+      expect(screen.getByText('rightSidebar.terminal.restoreFailed {"detail":""}')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'commonUi.retry' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'rightSidebar.terminal.restart' })).toBeNull();
+    },
+  );
+
+  it.each(['[TERMINAL_SPAWN_FAILED] demo', '[TERMINAL_NOT_FOUND] demo'])('keeps the start error for %s', async (message) => {
+    entry.ptyAttached = false;
+    vi.mocked(window.electronAPI.terminal.create).mockRejectedValue(new Error(message));
+    await act(async () => { render(<TerminalTabBody state={state} ctx={makeContext()} active />); });
+    expect(screen.getByText(`rightSidebar.terminal.spawnFailed ${JSON.stringify({ detail: message })}`)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'commonUi.retry' })).toBeTruthy();
   });
 });

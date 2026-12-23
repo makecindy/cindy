@@ -26,13 +26,16 @@ export interface SendToWorkerDeps {
   }) => Promise<
     ControlResult<
       {
+        workerId: string;
+        workerSessionId: string;
+        workerLabel?: string;
+        workerRole?: string;
         agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
         wakeKind: 'resumed' | 'already-active' | 'queued' | 'steered';
         targetTitle: string | null;
         targetLastUserSendAt: string | null;
         queuedMessageId?: string;
         steerFallbackReason?: SteerFallbackReason;
-        queueHeld?: boolean;
         supersededFailureNotices?: SupersededFailureNotice[];
       },
       'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'
@@ -45,6 +48,10 @@ export interface SendToWorkerDeps {
   }) => Promise<
     ControlResult<
       {
+        workerId: string;
+        workerSessionId: string;
+        workerLabel?: string;
+        workerRole?: string;
         agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
         queuedMessageId: string;
         stopOutcome:
@@ -95,8 +102,6 @@ const DESCRIPTION =
   '用户在对话里贴的图, 把上下文 <cindy-host-image-references> 里的 uri 原样传入即可。' +
   '没插成时照常直发或排队,排队时附 steer_fallback_reason。' +
   '需要替换 worker 当前任务时改用 interrupt_worker。' +
-  '回执带 queue_held=true 表示目标队列被用户挂了停点(held):本条只是入队,不会自动执行,' +
-  '要先让用户在任务里恢复停点或改用 interrupt_worker。' +
   '失败码: LEAD_NOT_SUPPORTED / NOT_FOUND / ARCHIVED / DELETED / BUSY / AGENT_NOT_READY / DELIVERY_UNKNOWN。' +
   DELIVERY_UNKNOWN_HINT;
 
@@ -176,6 +181,10 @@ export function registerSendToWorkerTool(
 
       return okPayload({
         target_session_id,
+        worker_id: result.workerId,
+        worker_session_id: result.workerSessionId,
+        ...(result.workerLabel ? { worker_label: result.workerLabel } : {}),
+        ...(result.workerRole ? { worker_role: result.workerRole } : {}),
         agent_kind: result.agentKind,
         wake_kind: result.wakeKind === 'steered' ? 'already-active' : result.wakeKind,
         ...(result.wakeKind === 'steered' ? { steered: true } : {}),
@@ -183,7 +192,6 @@ export function registerSendToWorkerTool(
         target_last_user_send_at: result.targetLastUserSendAt,
         ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
         ...(result.steerFallbackReason ? { steer_fallback_reason: result.steerFallbackReason } : {}),
-        ...(result.queueHeld ? { queue_held: true } : {}),
         ...(result.wakeKind === 'queued' && result.queuedMessageId
           ? await describeQueuedMessage(deps, ctx.sessionId, target_session_id, result.queuedMessageId)
           : {}),
@@ -220,6 +228,10 @@ export function registerSendToWorkerTool(
       if (!result.ok) return errorPayload(result.errorCode, result.message);
       return okPayload({
         target_session_id,
+        worker_id: result.workerId,
+        worker_session_id: result.workerSessionId,
+        ...(result.workerLabel ? { worker_label: result.workerLabel } : {}),
+        ...(result.workerRole ? { worker_role: result.workerRole } : {}),
         agent_kind: result.agentKind,
         queued_message_id: result.queuedMessageId,
         stop_outcome: result.stopOutcome,

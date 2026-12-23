@@ -323,6 +323,7 @@ describe('resolveMembers', () => {
   it('reports each member with a state and reason', async () => {
     const directory = createProviderGroupDirectory(deps({
       listReceivedShares: () => [share('s1'), share('s2', { status: 'paused' })],
+      receivedShareRemoved: (shareId) => shareId === 's9',
     }));
     const config: ProviderGroupConfig = {
       strategy: 'expiring',
@@ -343,8 +344,56 @@ describe('resolveMembers', () => {
       ['device:mini:gone', 'mini-name', 'unavailable', 'provider-off'],
       ['device:off:anthropic', 'off-name', 'offline', null],
       ['share:s2:anthropic', 'Magi', 'unavailable', 'share-paused'],
-      ['share:s9:anthropic', '', 'unavailable', 'share-removed'],
+      ['share:s9:anthropic', 'Kai PC', 'unavailable', 'share-removed'],
     ]);
+  });
+
+  describe('a shared computer missing from the confirmed list', () => {
+    const member = (shareId: string, label?: string) => ({
+      key: `share:${shareId}:anthropic`, kind: 'share' as const, agentDeviceId: `share:${shareId}`, providerId: 'anthropic',
+      ...(label ? { label } : {}), limit: 4, weight: 1, paused: false,
+    });
+    const resolveOne = async (overrides: Partial<ProviderGroupDirectoryDeps>, target = member('s7', 'Kai PC')) => {
+      const directory = createProviderGroupDirectory(deps(overrides));
+      const [resolved] = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true, members: [target] });
+      return [resolved!.label, resolved!.state, resolved!.reason ?? null];
+    };
+    const retainedOnly = (rows: ProviderShareReceived[]) =>
+      (options?: { retainUnavailable?: true }) => (options?.retainUnavailable ? rows : []);
+
+    it('shows an unconfirmed or unreadable share as offline under its owner, not as removed', async () => {
+      expect(await resolveOne({ listReceivedShares: retainedOnly([share('s7')]), receivedShareRemoved: () => false }))
+        .toEqual(['Magi', 'offline', null]);
+    });
+
+    it('shows a share as offline under its saved name after an offline start with nothing retained', async () => {
+      expect(await resolveOne({ listReceivedShares: () => [], receivedShareRemoved: () => false }))
+        .toEqual(['Kai PC', 'offline', null]);
+      expect(await resolveOne({ listReceivedShares: () => [] }, member('s7')))
+        .toEqual(['', 'offline', null]);
+    });
+
+    it('shows a share as removed once there is authoritative evidence, even while an old active row is retained', async () => {
+      expect(await resolveOne({ listReceivedShares: retainedOnly([share('s7')]), receivedShareRemoved: (id) => id === 's7' }))
+        .toEqual(['Magi', 'unavailable', 'share-removed']);
+      expect(await resolveOne({ listReceivedShares: () => [], receivedShareRemoved: (id) => id === 's7' }))
+        .toEqual(['Kai PC', 'unavailable', 'share-removed']);
+    });
+
+    it('keeps a retained paused share paused', async () => {
+      expect(await resolveOne({ listReceivedShares: retainedOnly([share('s7', { status: 'paused' })]) }))
+        .toEqual(['Magi', 'unavailable', 'share-paused']);
+    });
+
+    it('keeps the live probe used before waiting or switching unchanged', async () => {
+      const removedNoEvidence = createProviderGroupDirectory(deps({ listReceivedShares: () => [], receivedShareRemoved: () => false }));
+      expect(await removedNoEvidence.probe('share:s7', 'anthropic')).toBe('unavailable');
+      const retained = createProviderGroupDirectory(deps({
+        listReceivedShares: retainedOnly([share('s7')]), receivedShareRemoved: () => true,
+        readDeviceProviders: async () => { throw new Error('unreachable'); },
+      }));
+      expect(await retained.probe('share:s7', 'anthropic')).toBe('offline');
+    });
   });
 
   it('takes the running count a shared computer reports for this account', async () => {
@@ -472,6 +521,52 @@ describe('resolveMembers', () => {
     directory.invalidate('mini');
     await directory.resolveMembers('anthropic', config);
     expect(d.readDeviceProviders).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains catalog reads only for their captured generation', async () => {
+    let generation = 0;
+    const readDeviceProviderCatalog = vi.fn(async () => ({ views: [view('anthropic', String(generation))], stale: false }));
+    const directory = createProviderGroupDirectory(deps({
+      readDeviceProviderCatalog,
+      captureCatalogAccess: () => {
+        const captured = generation;
+        return () => {
+          if (captured !== generation) throw new Error('catalog generation changed');
+        };
+      },
+    }));
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ views: [view('anthropic', '0')], freshRead: true });
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ views: [view('anthropic', '0')], freshRead: false });
+    generation++;
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ views: [view('anthropic', '1')], freshRead: true });
+    expect(readDeviceProviderCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects both waiters on a stale in-flight catalog without evicting its replacement', async () => {
+    let generation = 0;
+    const oldCatalog = Promise.withResolvers<{ views: ProviderView[]; stale: boolean }>();
+    const replacement = { views: [view('anthropic', 'new generation')], stale: false };
+    const readDeviceProviderCatalog = vi.fn(async () => replacement).mockImplementationOnce(() => oldCatalog.promise);
+    const directory = createProviderGroupDirectory(deps({
+      readDeviceProviderCatalog,
+      captureCatalogAccess: () => {
+        const captured = generation;
+        return () => {
+          if (captured !== generation) throw new Error('catalog generation changed');
+        };
+      },
+    }));
+    const pending = Promise.allSettled([directory.readDeviceCatalog('mini'), directory.readDeviceCatalog('mini')]);
+    expect(readDeviceProviderCatalog).toHaveBeenCalledTimes(1);
+    generation++;
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ ...replacement, freshRead: true });
+    oldCatalog.resolve({ views: [view('anthropic', 'old generation')], stale: false });
+    expect(await pending).toEqual([
+      { status: 'rejected', reason: new Error('catalog generation changed') },
+      { status: 'rejected', reason: new Error('catalog generation changed') },
+    ]);
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ ...replacement, freshRead: false });
+    expect(readDeviceProviderCatalog).toHaveBeenCalledTimes(2);
   });
 
   it('reports fresh vs cached reads and a stale reply separately', async () => {

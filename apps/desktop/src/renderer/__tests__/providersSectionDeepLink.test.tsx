@@ -9,6 +9,8 @@ import { SettingsSearchNavigationContext } from '../components/settings/Settings
 import { providersSettings } from '../components/settings/ProvidersSection.settings-search';
 import { SettingsEscapeHarness } from '../components/settings/__tests__/SettingsEscapeHarness';
 import type { ProviderShareReceived } from '@cindy/device-link';
+import { checkHostIpcArgs, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { toast } from '@/lib/toast';
 import type { ProviderView } from '@cindy/model-providers';
 import { AUXILIARY_MODEL_SETTINGS_DEFAULTS } from '../../shared/auxiliaryModelSettings';
 import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../shared/subagentModelSettings';
@@ -59,7 +61,8 @@ vi.mock('@/components/settings/useProviderTasksInUse', () => ({
   },
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
 }));
@@ -99,6 +102,7 @@ vi.mock('@/hooks/useModelAccessStatus', () => ({
 
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: confirmSpy }),
 }));
 
@@ -106,8 +110,8 @@ vi.mock('@/lib/toast', () => ({
   toast: { error: toastError, success: vi.fn() },
 }));
 
-vi.mock('@/lib/customProviders', () => ({
-  deleteCustomProvider: vi.fn(),
+vi.mock('@/lib/customProviders', async (importOriginal) => ({
+  deleteCustomProvider: (await importOriginal<typeof import('@/lib/customProviders')>()).deleteCustomProvider,
   providerViewToCustomProviderConfig: (provider: ProviderView) => ({
     id: provider.id,
     name: provider.name,
@@ -161,8 +165,11 @@ vi.mock('@/features/provider-share/ProviderShareManagePage', () => ({
 import { updateCustomProvider } from '@/lib/customProviders';
 
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import '@/components/settings/ModelGroupsSection';
+import '@/components/settings/OtherModelSettings';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { __testing as localProviderGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
+import { __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 
@@ -230,6 +237,7 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
 }
 
 beforeEach(() => {
+  dataOwnerTesting.reset();
   taskState.rows = [];
   taskState.useAttribution = false;
   routingState.useReal = false;
@@ -239,6 +247,7 @@ beforeEach(() => {
   providerRefetch.mockReset().mockResolvedValue(undefined);
   vi.mocked(useProviderSubscriptionCard).mockReset().mockReturnValue(null);
   confirmSpy.mockReset().mockResolvedValue(true);
+  codexAuthActions.logout.mockReset().mockResolvedValue(undefined);
   codexAuthState.state = { kind: 'unauthenticated' };
   codexAuthState.reconnectCredentialScope = undefined;
   codexAuthState.recoveryCheck = 'idle';
@@ -264,9 +273,11 @@ beforeEach(() => {
       onChanged: vi.fn(() => () => undefined),
     },
     maker: {
-      listProviders: vi.fn(async () => ({ providers: providersState.providers, dataOwnerId: 'owner', ownerGeneration: 1 })),
+      listProviders: vi.fn(async () => ({ providers: providersState.providers, providerOrder: providersState.order, dataOwnerId: 'owner', ownerGeneration: 1 })),
       setProviderPresentation: vi.fn(async () => ({ ok: true })),
       providerOAuthLogout: vi.fn(async () => ({ ok: true })),
+      disconnectCustomProvider: vi.fn(),
+      deleteCustomProvider: vi.fn(),
       onProviderOAuthProgress: vi.fn(() => () => undefined),
       auth: { logout: codexAuthActions.logout },
       scanLocalCli: vi.fn(async () => ({ detections: [] })),
@@ -314,6 +325,30 @@ describe('ProvidersSection — 深链定位', () => {
     expect(row.isConnected).toBe(true);
   });
 
+  it('keeps the pre-confirmation owner when disconnecting a pooled subscription', async () => {
+    const provider = makeProvider('openai', {
+      connected: true, subscriptionAccountPool: 'openai', agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+    });
+    providersState.providers = [provider];
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring', accounts: [{
+        id: 'default', status: 'ready', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account',
+      }],
+    });
+    confirmSpy.mockImplementationOnce(async () => {
+      vi.mocked(window.electronAPI.maker.listProviders).mockResolvedValue({
+        providers: [provider], providerOrder: ['openai'], dataOwnerId: 'next-owner', ownerGeneration: 2,
+      });
+      return true;
+    });
+    renderAt('?tab=providers&connect=openai');
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+    await waitFor(() => expect(codexAuthActions.logout).toHaveBeenCalledExactlyOnceWith(
+      'codex', { dataOwnerId: 'owner', ownerGeneration: 1 },
+    ));
+  });
+
   it('starts adding an account when signing in to an empty subscription pool', async () => {
     providersState.providers = [makeProvider('openai', { removed: false, subscriptionAccountPool: 'openai', agents: ['codex'],
       auth: { method: 'oauth', native: 'codex' } })];
@@ -350,16 +385,20 @@ describe('ProvidersSection — 深链定位', () => {
   });
 
   it.each([
-    ['SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'subscriptionAccounts.providerManagedAuth'],
-    ['SUBSCRIPTION_LOGIN_CANCELLED', null],
-    ['SUBSCRIPTION_ACCOUNT_FAILED', 'subscriptionAccounts.failed'],
-    ['SUBSCRIPTION_ACCOUNT_UNREACHABLE', 'subscriptionAccounts.unreachable'],
-    ['NOT_FOUND', 'subscriptionAccounts.boundUnavailable'],
-  ] as const)('preserves pooled header reconnect feedback for %s', async (code, expectedMessage) => {
+    ['[SUBSCRIPTION_CODEX_PROVIDER_AUTH] managed', 'subscriptionAccounts.providerManagedAuth'],
+    ['[SUBSCRIPTION_LOGIN_CANCELLED] cancelled', null],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_binary_missing', 'settings.connections.codex.toast.binaryMissing'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed', 'subscriptionAccounts.codexLoginUnconfirmed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_failed', 'settings.connections.codex.toast.loginFailed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_failed: fixture-detail', 'subscriptionAccounts.failed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] synthetic sign-in result', 'subscriptionAccounts.failed'],
+    ['[SUBSCRIPTION_ACCOUNT_UNREACHABLE] unreachable', 'subscriptionAccounts.unreachable'],
+    ['[NOT_FOUND] missing', 'subscriptionAccounts.boundUnavailable'],
+  ] as const)('preserves pooled header reconnect feedback for %s', async (message, expectedMessage) => {
     providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     command.mockImplementation(async (input) => {
-      if (input.action === 'login') throw new Error(`[${code}] synthetic sign-in result`);
+      if (input.action === 'login') throw new Error(`Error invoking remote method: Error: ${message}`);
       return { providerId: 'openai', configured: true, strategy: 'expiring',
         accounts: [{ id: 'cindy-owner-member', identity: 'member@example.test', status: 'signed-out',
           paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account' }] };
@@ -374,6 +413,16 @@ describe('ProvidersSection — 深链定位', () => {
     expect((loginButton as HTMLButtonElement).disabled).toBe(false);
     if (expectedMessage) expect(toastError).toHaveBeenCalledExactlyOnceWith(expectedMessage);
     else expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('explains a provider-managed account row on this computer', async () => {
+    providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring',
+      accounts: [{ id: 'cindy-owner-member', identity: 'member@example.test', status: 'signed-out',
+        authIssue: 'codex-provider-managed-auth', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account' }] });
+    renderAt('?tab=providers&connect=openai');
+    expect(await screen.findByText('subscriptionAccounts.providerManagedAuthRow')).toBeTruthy();
   });
 
   it('offers a re-read, not sign-in, when the pool accounts cannot be read', async () => {
@@ -761,21 +810,25 @@ describe('ProvidersSection — 深链定位', () => {
     });
     expect((disconnect as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(disconnect);
-    await waitFor(() => expect(codexAuthActions.logout).toHaveBeenCalled());
+    await waitFor(() => expect(codexAuthActions.logout).toHaveBeenCalledExactlyOnceWith('codex', { dataOwnerId: 'owner', ownerGeneration: 1 }));
+    expect(window.electronAPI.maker.setProviderPresentation).toHaveBeenCalledExactlyOnceWith({
+      action: 'restore', providerId: 'openai', dataOwnerId: 'owner', ownerGeneration: 1,
+    });
     expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
   });
 
-  it.each(['none', 'restore', 'subscription', 'image-key'])('OpenAI deletion disconnects before revoking the legacy image key (failure=%s)', async (failure) => {
+  it.each(['none', 'cancel', 'restore', 'subscription', 'image-key'])('OpenAI deletion disconnects before revoking the legacy image key (failure=%s)', async (failure) => {
     codexAuthState.state = { kind: 'authenticated', authSource: 'oauth' };
     providersState.providers = [makeProvider('openai', {
       name: 'OpenAI', connected: true, agents: ['codex'], models: { codex: [] },
     })];
+    confirmSpy.mockResolvedValueOnce(failure !== 'cancel');
     const events: string[] = [];
     vi.mocked(window.electronAPI.builtinApiKeyRemove).mockImplementationOnce(async () => {
       events.push('image-key');
       if (failure === 'image-key') throw new Error('remove failed');
     });
-    codexAuthActions.logout.mockImplementation(async () => {
+    codexAuthActions.logout.mockImplementationOnce(async () => {
       events.push('subscription');
       if (failure === 'subscription') throw new Error('disconnect failed');
     });
@@ -786,19 +839,82 @@ describe('ProvidersSection — 深链定位', () => {
     renderAt('?tab=providers&connect=openai');
     fireEvent.keyDown(await screen.findByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.custom.deleteAria' }));
+    if (failure === 'cancel') {
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalledOnce());
+      expect(window.electronAPI.maker.setProviderPresentation).not.toHaveBeenCalled();
+      expect(codexAuthActions.logout).not.toHaveBeenCalled();
+      expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
+      return;
+    }
     if (failure !== 'none') {
       await waitFor(() => expect(toastError).toHaveBeenCalledWith('settings.providers.custom.toast.deleteFailed'));
       expect(events).toEqual(failure === 'restore' ? [] : failure === 'subscription' ? ['subscription'] : ['subscription', 'image-key']);
     } else {
-      await waitFor(() => expect(events).toEqual(['subscription', 'image-key', 'hide']));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.providers.custom.toast.deleted'));
+      expect(events).toEqual(['subscription', 'image-key', 'hide']);
+      for (const args of vi.mocked(window.electronAPI.maker.setProviderPresentation).mock.calls) {
+        expect(checkHostIpcArgs(findHostIpcEntry('maker:provider:presentation:set')!, args)).toBeNull();
+      }
+      expect(checkHostIpcArgs(findHostIpcEntry('builtin-api-key-remove')!, vi.mocked(window.electronAPI.builtinApiKeyRemove).mock.calls[0])).toBeNull();
     }
     if (failure === 'restore' || failure === 'subscription') {
       expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
     } else {
       expect(window.electronAPI.builtinApiKeyRemove).toHaveBeenCalledWith(
-        'openai-images', expect.objectContaining({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+        'openai-images', { dataOwnerId: 'owner', ownerGeneration: 1 },
       );
     }
+  });
+
+  it.each([false, true])('disconnects the builtin Gemini key only on confirmation (%s)', async confirmed => {
+    providersState.providers = [makeProvider('gemini', { connected: true, auth: { method: 'apiKey' } })];
+    confirmSpy.mockResolvedValueOnce(confirmed);
+    renderAt('?tab=providers&connect=gemini');
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledOnce());
+    if (confirmed) {
+      await waitFor(() => expect(window.electronAPI.builtinApiKeyRemove).toHaveBeenCalledExactlyOnceWith(
+        'gemini', { dataOwnerId: 'owner', ownerGeneration: 1 },
+      ));
+      expect(window.electronAPI.maker.setProviderPresentation).toHaveBeenCalledExactlyOnceWith({
+        action: 'restore', providerId: 'gemini', dataOwnerId: 'owner', ownerGeneration: 1,
+      });
+    } else {
+      expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
+      expect(window.electronAPI.maker.setProviderPresentation).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['disconnect', 'delete'] as const)('sends only the confirmed owner scope to the custom provider %s bridge', async (action) => {
+    const id = 'fixture-custom';
+    providersState.providers = [makeProvider(id, {
+      source: 'user', connected: true, auth: { method: 'apiKey' },
+      models: { 'claude-code': [{ id: 'test-model', name: 'Test', contextWindow: 100, efforts: [], defaultEffort: null }] },
+    })];
+    const maker = window.electronAPI.maker;
+    const bridge = vi.mocked(action === 'disconnect' ? maker.disconnectCustomProvider : maker.deleteCustomProvider);
+    bridge.mockResolvedValueOnce({ ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 })
+      .mockResolvedValueOnce({ ok: true });
+    confirmSpy.mockResolvedValueOnce(false);
+    renderAt(`?tab=providers&connect=${id}`);
+    async function clickAction() {
+      if (action === 'disconnect') {
+        fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+      } else {
+        fireEvent.keyDown(await screen.findByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.custom.deleteAria' }));
+      }
+    }
+    await clickAction();
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(bridge).not.toHaveBeenCalled();
+    await clickAction();
+    const scope = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    await waitFor(() => expect(bridge.mock.calls).toEqual([
+      [id, scope, { source: 'manual-settings' }],
+      [id, scope, { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' }],
+    ]));
+    expect(confirmSpy).toHaveBeenCalledTimes(3);
   });
 
   it.each([false, true])('busy disconnect retries only after explicit task interruption confirmation (%s)', async (interrupt) => {
@@ -812,7 +928,7 @@ describe('ProvidersSection — 深链定位', () => {
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenCalledTimes(interrupt ? 2 : 1));
     expect(confirmSpy).toHaveBeenLastCalledWith(expect.objectContaining({ description: 'settings.providers.custom.imageGenerationReload.description' }));
-    if (interrupt) expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenLastCalledWith('fixture-oauth', expect.objectContaining({ dataOwnerId: 'owner', ownerGeneration: 1 }), { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' });
+    if (interrupt) expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenLastCalledWith('fixture-oauth', { dataOwnerId: 'owner', ownerGeneration: 1 }, { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' });
   });
 
   it.each(['none', 'managed', 'apiKey', 'oauth'] as const)('unsupported builtin %s has no connection or delete action', async (method) => {
@@ -847,7 +963,7 @@ describe('ProvidersSection — 深链定位', () => {
       await waitFor(() => expect(toastError).toHaveBeenCalledWith('settings.providers.custom.toast.deleteFailed'));
     }
     await waitFor(() => expect(events).toEqual(action === 'delete' ? ['restore', 'oauth-logout', 'remove'] : ['restore', 'oauth-logout']));
-    expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenCalledWith('fixture-oauth', expect.objectContaining({ dataOwnerId: 'owner', ownerGeneration: 1 }), { source: 'manual-settings' });
+    expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenCalledWith('fixture-oauth', { dataOwnerId: 'owner', ownerGeneration: 1 }, { source: 'manual-settings' });
     expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
   });
 
@@ -1184,7 +1300,7 @@ describe('ProvidersSection — 深链定位', () => {
         onChanged: vi.fn(() => () => undefined),
       },
       maker: {
-        listProviders: vi.fn(async () => ({ providers: providersState.providers, dataOwnerId: 'owner', ownerGeneration: 1 })),
+        listProviders: vi.fn(async () => ({ providers: providersState.providers, providerOrder: providersState.order, dataOwnerId: 'owner', ownerGeneration: 1 })),
       setProviderPresentation: vi.fn(async () => ({ ok: true })),
       auth: { logout: codexAuthActions.logout },
       scanLocalCli: vi.fn(async () => ({ detections: [] })),
@@ -1416,7 +1532,7 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     taskState.rows = [{ session: { id: 'received-task', title: 'Received task', agentKind: 'codex',
       agentDeviceId: 'share:share-1', providerId: share.providerId, model: 'default', status: 'active',
       workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as import('@/lib/ccAgent.types').Session,
-      status: 'running', activityAt: '2026-12-04T00:00:00Z' }];
+      agentKind: 'codex', status: 'running', activityAt: '2026-12-04T00:00:00Z', currentModel: { modelName: 'Default' }, filterModel: { modelName: 'Default' } }];
     renderAt('?tab=providers&receivedShare=share-1');
 
     const detail = await screen.findByTestId('provider-share-received-detail');
@@ -1442,7 +1558,7 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     taskState.rows = [{ session: { id: 'grouped-share-task', title: 'Grouped share task', agentKind: 'codex',
       agentDeviceId: 'share:share-1', providerId: share.providerId, model: 'default', status: 'active',
       workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as import('@/lib/ccAgent.types').Session,
-      status: 'running', activityAt: '2026-12-04T00:00:00Z' }];
+      agentKind: 'codex', status: 'running', activityAt: '2026-12-04T00:00:00Z', currentModel: { modelName: 'Default' }, filterModel: { modelName: 'Default' } }];
     try {
       renderAt('?tab=providers&receivedShare=share-1');
       const detail = await screen.findByTestId('provider-share-received-detail');
@@ -1605,7 +1721,7 @@ it('lists providers that plugins offer beside the ordinary ones and falls back w
     taskState.rows = [{
       session: { id: 'plugin-task', title: 'Plugin task', agentKind: 'acp', providerId: dsh.providerId,
         model: 'default', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as unknown as import('@/lib/ccAgent.types').Session,
-      status: 'running', activityAt: '2026-12-04T00:00:00Z',
+      agentKind: 'acp', status: 'running', activityAt: '2026-12-04T00:00:00Z', currentModel: { modelName: 'Default' }, filterModel: { modelName: 'Default' },
     }];
     fireEvent.click(screen.getByTestId('plugin-engine-provider-row'));
     expect(within(screen.getByTestId('plugin-engine-provider-detail')).getByText('DeepSeek Harness')).toBeTruthy();
@@ -1760,7 +1876,7 @@ it('lists my other computer’s shared plugin provider under my shared providers
     taskState.rows = [{ session: { id: 'own-shared-task', title: 'Own shared plugin task', agentKind: 'acp',
       agentDeviceId: 'mac-b', providerId: agy.providerId, model: 'm1', status: 'active',
       workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as unknown as import('@/lib/ccAgent.types').Session,
-      status: 'running', activityAt: '2026-12-04T00:00:00Z' }];
+      agentKind: 'acp', status: 'running', activityAt: '2026-12-04T00:00:00Z', currentModel: { modelName: 'm1' }, filterModel: { modelName: 'm1' } }];
     fireEvent.click(within(owned).getByTestId('own-remote-plugin-engine-row'));
     const detail = await screen.findByTestId('own-remote-plugin-engine-detail');
     expect(within(detail).getByText('XDMacS')).toBeTruthy();
@@ -1940,10 +2056,6 @@ describe('opening the providers page on Smart routing', () => {
   }
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
-    await Promise.all([
-      import('../components/settings/ModelGroupsSection'),
-      import('../components/settings/OtherModelSettings'),
-    ]);
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');
@@ -2048,7 +2160,9 @@ describe('provider tasks in use', () => {
         updatedAt: '2026-12-04T00:00:00Z',
         modelGroupBinding: { selection, routeName: id, autoSwitch: false },
       } as import('@/lib/ccAgent.types').Session,
-      status: 'idle' as const, activityAt: '2026-12-04T00:00:00Z',
+      agentKind: 'cc' as const, status: 'idle' as const, activityAt: '2026-12-04T00:00:00Z',
+      currentModel: { modelName: 'Claude Sonnet 4.6', routing: { routeId: selection.deviceId ? undefined : selection.id } },
+      filterModel: { modelName: 'Claude Sonnet 4.6', routing: {} },
     });
     taskState.rows = [
       makeBoundRow('local task', { type: 'route', id: routeId }),
@@ -2078,7 +2192,7 @@ describe('provider tasks in use', () => {
     providersState.providers = [makeProvider('anthropic', { connected: true, hidden: true })];
     const makeRow = (i: number, status: import('../components/settings/providerTaskRows').ProviderTaskStatus) => ({
       session: { id: `task-${i}`, title: `Fixture task ${i}`, agentKind: 'cc', model: 'claude-sonnet-4-6', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as unknown as import('@/lib/ccAgent.types').Session,
-      status, activityAt: '2026-12-04T00:00:00Z',
+      agentKind: 'cc' as const, status, activityAt: '2026-12-04T00:00:00Z', currentModel: { modelName: 'Claude Sonnet 4.6' }, filterModel: { modelName: 'Claude Sonnet 4.6' },
     });
     taskState.rows = [makeRow(0, 'running'), ...Array.from({ length: 20 }, (_, i) => makeRow(i + 1, 'idle'))];
     let width = 800;

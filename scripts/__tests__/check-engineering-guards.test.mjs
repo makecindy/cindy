@@ -1,9 +1,46 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   evaluateAgainstBaseline,
   scanFileSource,
+  scanRepository,
 } from '../check-engineering-guards.mjs';
+
+test('scanRepository skips ignored files but checks both tracked and untracked source', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root });
+  git('init', '--quiet');
+  mkdirSync(path.join(root, 'packages/generated'), { recursive: true });
+  writeFileSync(path.join(root, '.gitignore'), '/packages/generated/\n');
+
+  const tracked = 'packages/generated/tracked.ts';
+  const untracked = 'packages/untracked file.ts';
+  const ignored = 'packages/generated/ignored.ts';
+  const source = "// Ordinary comment\nimport '../apps/desktop/src/main/logger.js';\n";
+  for (const file of [tracked, untracked, ignored]) {
+    writeFileSync(path.join(root, file), source);
+  }
+  git('add', '--force', '--', tracked);
+
+  const hits = scanRepository(root);
+  for (const rule of ['noOrdinaryComments', 'pkgNoAppImports']) {
+    assert.deepEqual(hits.filter((hit) => hit.rule === rule).map((hit) => hit.file), [tracked, untracked]);
+  }
+});
+
+test('scanRepository scans source files outside a Git worktree', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'packages'));
+  writeFileSync(path.join(root, 'packages/untracked.ts'), "// Ordinary comment\nimport '../apps/desktop/src/main/logger.js';\n");
+
+  assert.deepEqual(scanRepository(root).map((hit) => hit.rule), ['pkgNoAppImports', 'noOrdinaryComments']);
+});
 
 test('pkgNoAppImports blocks runtime package imports and re-exports of apps/desktop or apps/mobile', () => {
   const bad = scanFileSource(
@@ -290,4 +327,99 @@ test('memoCustomComparatorPropCoverage catches omitted destructured props and al
     }, (_prev, next) => next.frozen);`,
   );
   assert.equal(goodIgnored.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
+});
+
+test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlisted B-class files', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/someFeature.ts',
+    `import { dialog } from 'electron';
+    export function ask() { return dialog.showMessageBox({ message: 'confirm?' }); }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 1);
+
+  const allowlisted = scanFileSource(
+    'apps/desktop/src/main/logSupport.ts',
+    `import { dialog } from 'electron';
+    export function ask() { return dialog.showMessageBox({ message: 'error' }); }`,
+  );
+  assert.equal(allowlisted.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
+
+  const syncCall = scanFileSource(
+    'apps/desktop/src/main/bootstrap-electron.ts',
+    `import { dialog } from 'electron';
+    export function fatal() { return dialog.showMessageBoxSync({ message: 'fatal' }); }`,
+  );
+  assert.equal(syncCall.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
+});
+
+test('noSignedBigintInodeComparison blocks relational comparisons of bigint inodes against 0n', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/inodeCheck.ts',
+    `import fs from 'node:fs';
+    export function badChecks(p: string) {
+      const stat = fs.lstatSync(p, { bigint: true });
+      const ino = stat.ino;
+      const file_inode = stat.ino;
+      return stat.ino > 0n && stat.ino <= 0n && 0n < stat?.ino && ino < 0n && file_inode >= 0n;
+    }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noSignedBigintInodeComparison').length, 5);
+
+  const good = scanFileSource(
+    'apps/desktop/src/main/inodeCheck.ts',
+    `import fs from 'node:fs';
+    export function goodChecks(p: string) {
+      const stat = fs.lstatSync(p, { bigint: true });
+      return stat.ino !== 0n && stat.ino === 0n && stat.size > 0n && stat.dev >= 0n;
+    }`,
+  );
+  assert.equal(good.filter((h) => h.rule === 'noSignedBigintInodeComparison').length, 0);
+});
+
+test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destructiveGuard imports, and SUBJECT_SEAL forgery', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/im/custom/adapter.ts',
+    `import { channelForceConfirmToolCall, checkChannelDestructiveToolCall } from '../shared/channelToolPolicy.js';
+    const forged = { [SUBJECT_SEAL]: true, zone: 'self' };
+    export function makePolicy() {
+      return {
+        forceConfirmToolCall: channelForceConfirmToolCall,
+        check: checkChannelDestructiveToolCall,
+        forged,
+      };
+    }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 4);
+
+  const evasionAttempts = scanFileSource(
+    'apps/desktop/src/main/im/custom/evasion.ts',
+    `export { channelForceConfirmToolCall } from '../shared/channelToolPolicy.js';
+    export { checkDestructiveToolCall } from '../../destructiveGuard.js';
+    import * as toolPolicy from '../shared/channelToolPolicy.js';
+    import * as guard from '../../destructiveGuard.js';
+    export function sneaky() {
+      const fn = toolPolicy.channelForceConfirmMutatingToolCall;
+      const check = guard.checkChannelDestructiveToolCall;
+      return { ['forceConfirmToolCall']: fn, check };
+    }`,
+  );
+  assert.equal(evasionAttempts.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 5);
+
+  const allowlistedBridge = scanFileSource(
+    'apps/desktop/src/main/policy/executionPolicyBridgeCore.ts',
+    `import { channelForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
+    export function build() {
+      return { forceConfirmToolCall: channelForceConfirmToolCall };
+    }`,
+  );
+  assert.equal(allowlistedBridge.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
+
+  const goodAdapter = scanFileSource(
+    'apps/desktop/src/main/im/custom/adapter.ts',
+    `import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
+    export function policyFor(id: string) {
+      return resolveImBotTurnPermissionPolicy({ channel: 'generic', isOwner: false, chatKind: 'group', origin: { kind: 'im', channel: 'slack', taskId: id } });
+    }`,
+  );
+  assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
 });

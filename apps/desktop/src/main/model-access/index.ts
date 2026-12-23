@@ -1,9 +1,13 @@
+import { createModelAccessRotate } from './rotateCore.js';
 import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
 import { byokSnapshotSecretIo } from '../secrets/providerSecretStore.js';
+import { createWindowGhostInstallConsentPrompt, republishGhostRoster } from '../cindy-brain/index.js';
+import type { IpcMainInvokeEvent } from 'electron';
 import { registerByokIpc } from './byokIpc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { getPluginMarketService } from '../plugin-market/service.js';
 import { createByokRuntime } from './byokRuntime.js';
 import { broadcastReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
@@ -12,9 +16,12 @@ import { isProviderDisabled } from '@cindy/model-providers';
 import { createLogger } from '../logger.js';
 import * as authManager from '../authManager.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { runByokAction } from './byokAction.js';
 import { isExternalOrganizationByokUser } from './organizationManaged.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
-import { getClientEndpoint } from '../clientEndpointsService.js';
+import { buildOrganizationConsoleUsageUrl } from '../consoleHandoff.js';
+import { createByokGroupQuotaReader } from './byokGroupQuota.js';
+import { getClientEndpoint, getClientEndpointForRealm } from '../clientEndpointsService.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
 import {
@@ -29,7 +36,10 @@ import {
   markXdGatewayModelAccessUnknown,
   setXdGatewayModels,
 } from '../maker-host/active-catalog.js';
-import { clearOpeningGreetingAudioCache } from '../voice-conversation/realtimeSession.js';
+import {
+  clearOpeningGreetingAudioCache,
+  syncOpeningGreetingAudioCacheSignature,
+} from '../voice-conversation/realtimeSession.js';
 import {
   migrateLegacyNamespacedModelDisableOverrides,
   onProviderDisableChange,
@@ -66,6 +76,7 @@ import {
 } from './modelsSyncRefresh.js';
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
 import { hasAuthSessionIdentityChanged } from './authSessionIdentity.js';
+import { desktopAnthropicImageCodec } from '../maker-host/anthropic-image-codec.js';
 import {
   listExecutableMediaModels,
   resetExecutableMediaModelCache,
@@ -174,13 +185,16 @@ export function peekGatewayRealtimeGuide(modelId: string) {
 let lastAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 
 function realtimeGatewaySnapshotSignature(
-  models: readonly Pick<ModelAccessGatewayModel, 'id' | 'mode' | 'availability'>[],
+  models: readonly Pick<
+    ModelAccessGatewayModel,
+    'id' | 'mode' | 'availability' | 'realtimePurpose' | 'realtimeEndpoints'
+  >[],
   defaults: RealtimeVoiceDefaults | null | undefined,
 ): string {
   const ids = models
     .filter((model) => model.mode === 'realtime' && model.availability === 'available')
-    .map((model) => model.id)
-    .sort();
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(({ id, realtimePurpose, realtimeEndpoints }) => [id, realtimePurpose, realtimeEndpoints]);
   return JSON.stringify([ids, defaults?.standard ?? '', defaults?.pro ?? '']);
 }
 
@@ -225,7 +239,14 @@ function applyGatewayModels(
   }
   resetExecutableMediaModelCache();
   if (prevRealtimeSig !== nextRealtimeSig) {
-    clearOpeningGreetingAudioCache();
+    const hasRealtimeModels = models.some(
+      (model) => model.mode === 'realtime' && model.availability === 'available',
+    );
+    if (hasRealtimeModels) {
+      syncOpeningGreetingAudioCacheSignature(nextRealtimeSig);
+    } else {
+      clearOpeningGreetingAudioCache({ includeDisk: false });
+    }
   }
   setXdGatewayModels(models, {
     authoritative: options.authoritative ?? false,
@@ -265,7 +286,7 @@ async function runModelsSync(
           realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
           realtimeGatewaySnapshotSignature(filtered, null)
         ) {
-          clearOpeningGreetingAudioCache();
+          clearOpeningGreetingAudioCache({ includeDisk: false });
         }
         setXdGatewayModels(filtered, {
           authoritative: false,
@@ -290,7 +311,7 @@ async function runModelsSync(
         realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
         realtimeGatewaySnapshotSignature(filtered, null)
       ) {
-        clearOpeningGreetingAudioCache();
+        clearOpeningGreetingAudioCache({ includeDisk: false });
       }
       setXdGatewayModels(filtered, {
         authoritative: false,
@@ -321,6 +342,8 @@ async function runModelsSync(
     const availability = await listExecutableMediaModels([], {
       includeDisabled: true,
       forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: models,
     });
     if (myGen !== authGeneration) return;
     setXdGatewayModels(models);
@@ -378,8 +401,8 @@ let foregroundRefreshListener: (() => void) | null = null;
 let unsubscribeProviderDisable: (() => void) | null = null;
 
 export const BYOK_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
-let lastByokSyncStartedAt = 0;
-type ByokRuntime = ReturnType<typeof createByokRuntime>;
+const BYOK_PICKER_REFRESH_INTERVAL_MS = 60_000;
+let byokRuntime: ReturnType<typeof createByokRuntime> | null = null;
 let byokCodexHostRefreshQueued = false;
 let byokCodexHostRefreshRunning = false;
 
@@ -410,11 +433,9 @@ function scheduleByokCodexHostRefresh(): void {
   })();
 }
 
-function scheduleByokSync(byok: ByokRuntime, force = false): void {
-  const now = Date.now();
-  if (!force && now - lastByokSyncStartedAt < BYOK_FOREGROUND_REFRESH_INTERVAL_MS) return;
-  lastByokSyncStartedAt = now;
-  void byok.sync();
+export function requestByokPickerRefresh(): void {
+  if (isAppSessionBoundaryPending() || authManager.isPassiveSharedUserDataInstance()) return;
+  void byokRuntime?.sync(BYOK_PICKER_REFRESH_INTERVAL_MS).catch(() => undefined);
 }
 
 function getSync(): CredentialsSync {
@@ -533,6 +554,29 @@ export function initModelAccess(): void {
     return sync.getStatus();
   });
   installCindyGatewayKeyRejectionReporter(() => getSync().resyncAfterKeyRejection());
+  const groupQuota = createByokGroupQuotaReader({
+    owner: () => {
+      const { isAuthenticated, mode, user } = authManager.getAuthState();
+      if (mode !== 'cloud' || !isAuthenticated || !user?.id || !isExternalOrganizationByokUser(user)
+        || !authManager.getAccessToken() || isAppSessionBoundaryPending()) return null;
+      const realm = authManager.getActiveAuthRealm();
+      try {
+        const baseUrl = getClientEndpointForRealm(realm, 'modelAccessApiBaseUrl');
+        return baseUrl ? { realm, organizationId: user.orgId, memberId: user.id, baseUrl } : null;
+      } catch {
+        return null;
+      }
+    },
+    fetch: serverApiFetch,
+    consoleUsageUrl: ({ organizationId }) => {
+      try {
+        return buildOrganizationConsoleUsageUrl(getClientEndpointForRealm(authManager.getActiveAuthRealm(), 'authApiBaseUrl'), organizationId);
+      } catch {
+        return Promise.resolve(null);
+      }
+    },
+    onInvalidResponse: () => log.warn('byok.group_quota.invalid_response'),
+  });
   const byok = createByokRuntime(
     broadcastReferenceModelPricing,
     createByokCache(byokSnapshotSecretIo),
@@ -542,8 +586,19 @@ export function initModelAccess(): void {
       log.info('Cindy Auto changed in the enterprise pool directory; refreshing Cindy AI models');
       scheduleModelsSync();
     },
+    () => {
+      if (!authManager.isPassiveSharedUserDataInstance()) {
+        void getPluginMarketService().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
+      }
+    },
+    () => {
+      if (!isAppSessionBoundaryPending() && !authManager.isPassiveSharedUserDataInstance()) {
+        republishGhostRoster({ projectionOnly: true });
+      }
+    },
   );
-  onXdCindyAutoModelsChanged = () => scheduleByokSync(byok, true);
+  byokRuntime = byok;
+  onXdCindyAutoModelsChanged = () => { void byok.sync(); };
 
   const noteAuthState = (
     isAuthenticated: boolean,
@@ -560,17 +615,19 @@ export function initModelAccess(): void {
       authGeneration++;
       accountTier = null;
       applyGatewayModels([], { suppressEmbeddingFallback: true });
+      desktopAnthropicImageCodec.clear();
     }
     lastAuthUserId = isAuthenticated ? (userId ?? lastAuthUserId) : null;
     lastAuthRealm = isAuthenticated ? (realm ?? lastAuthRealm) : null;
     sync.handleAuthChange({ isAuthenticated, userId, realm });
     const user = authManager.getAuthState().user;
+    groupQuota.resetIfOwnerChanged();
     byok.setOwner(isAuthenticated && userId && isExternalOrganizationByokUser(user) ? {
       scope: JSON.stringify([authGeneration, userId, realm, user.orgId]),
       cacheScope: JSON.stringify([userId, realm, user.orgId]),
       organizationId: user.orgId,
     } : null);
-    scheduleByokSync(byok, true);
+    void byok.sync();
   };
 
   authManager.onAuthStateChange((state) => {
@@ -585,7 +642,7 @@ export function initModelAccess(): void {
     noteAuthState(true, initial.user?.id ?? null, authManager.getActiveAuthRealm());
   }
   foregroundRefreshListener = () => {
-    scheduleByokSync(byok);
+    void byok.sync(BYOK_FOREGROUND_REFRESH_INTERVAL_MS);
     if (!lastAuthUserId || getSync().getStatus().state !== 'ok') return;
     if (Date.now() - lastModelsSyncStartedAt < XD_MODELS_FOREGROUND_REFRESH_INTERVAL_MS) return;
     scheduleModelsSync();
@@ -594,9 +651,11 @@ export function initModelAccess(): void {
   ipcMain.handle('model-access:get-status', () => getModelAccessStatus());
   const byokControl = {
     getStatus: () => byok.getStatus(),
-    sync: () => {
-      lastByokSyncStartedAt = Date.now();
-      return byok.sync();
+    readGroupQuota: groupQuota.read,
+    retryBinding: (pluginId: string, event: IpcMainInvokeEvent) => getPluginMarketService().retryByokBinding(pluginId, createWindowGhostInstallConsentPrompt(event.sender)),
+    sync: async () => {
+      const scope = activeOwnerScopeKey();
+      return await byok.sync() && activeOwnerScopeKey() === scope && !isAppSessionBoundaryPending();
     },
   };
   registerByokIpc(ipcMain, byokControl, assertTrustedAppRendererEvent);
@@ -607,16 +666,10 @@ export function initModelAccess(): void {
     }
     return statusWithAccountTier(await sync.retry());
   };
-  const rotate = async (): Promise<ModelAccessStatus> => {
-    if (!getAppCapabilities().canUseCindyGateway) {
-      throwIpcError('PERMISSION_DENIED', 'Cindy AI requires a Cindy account.');
-    }
-    try {
-      return statusWithAccountTier(await sync.rotate());
-    } catch (err) {
-      mapServerError(err);
-    }
-  };
+  const rotate = createModelAccessRotate({
+    canUseGateway: () => getAppCapabilities().canUseCindyGateway,
+    rotate: () => sync.rotate(), statusWithAccountTier, mapServerError,
+  });
   ipcMain.handle('model-access:retry', retry);
   ipcMain.handle('model-access:rotate', rotate);
   cloudControl = {
@@ -624,10 +677,7 @@ export function initModelAccess(): void {
     retry,
     rotate,
     byokStatus: byokControl.getStatus,
-    byokRetry: async () => {
-      await byokControl.sync();
-      return byokControl.getStatus();
-    },
+    byokRetry: () => runByokAction(byokControl, 'retry'),
   };
 }
 
@@ -645,7 +695,7 @@ export function cloudModelAccessControl(): NonNullable<typeof cloudControl> | nu
 export function resetModelAccessForTest(): void {
   unsubscribeProviderDisable?.();
   unsubscribeProviderDisable = null;
-  lastByokSyncStartedAt = 0;
+  byokRuntime = null;
   byokCodexHostRefreshQueued = false;
   if (foregroundRefreshListener) {
     app.removeListener('browser-window-focus', foregroundRefreshListener);

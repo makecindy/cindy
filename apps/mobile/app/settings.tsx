@@ -1,8 +1,8 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   Alert,
   Platform,
@@ -11,6 +11,9 @@ import {
   StyleSheet,
   View,
   useWindowDimensions,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewProps,
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -49,6 +52,8 @@ import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
 import { SETTINGS_CONTENT_MAX_WIDTH, SettingsPaneHeader, SettingsPaneProvider } from '@/settings/SettingsSubpage';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
+import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { floatingTopRow } from '@/platform/windowGeometry';
 import { isPushSupported } from '@/notifications/pushNotifications';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
@@ -66,13 +71,15 @@ import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStor
 import { isHandheldModeSupported, useHandheldSettings } from '@/handheld/handheldMode';
 import { confirmLogout } from '@/session/confirmLogout';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, lineHeight, navigationChrome, spacing, typeScale } from '@/theme/tokens';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
+import { TestFlightUpdateBadge } from '@/update/TestFlightUpdateIndicators';
 import AboutSettingsScreen from './settings/about';
 import AppearanceSettingsScreen from './settings/appearance';
 import ConnectionSettingsScreen from './settings/connection';
+import McpSettingsScreen from './settings/mcp';
 import NotificationSettingsScreen from './settings/notifications';
 import VoiceSettingsScreen from './settings/voice';
 
@@ -89,11 +96,12 @@ const CLASSICAL_SCRIPTS: readonly { locale: ClassicalLocale; key: 'hans' | 'hant
   { locale: 'zh-Hant-x-lzh', key: 'hant' },
 ];
 type ClassicalPicker = 'script' | 'style';
-type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'about';
+type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'mcp' | 'about';
 const CATEGORY_PAGES: Record<SettingsCategory, ComponentType> = {
   about: AboutSettingsScreen,
   appearance: AppearanceSettingsScreen,
   connection: ConnectionSettingsScreen,
+  mcp: McpSettingsScreen,
   notifications: NotificationSettingsScreen,
   voice: VoiceSettingsScreen,
 };
@@ -107,6 +115,7 @@ export default function SettingsScreen() {
   const { colors, mode, preference: themePreference } = useTheme();
   const appWallpaper = useAppWallpaper();
   const { selected: wallpaper, appearance } = appWallpaper;
+  const wallpaperVisible = isWallpaperActive(wallpaper, appearance);
   const router = useRouter();
   const push = useGuardedPush();
   const auth = useAuth();
@@ -126,8 +135,20 @@ export default function SettingsScreen() {
   const [classicalPicker, setClassicalPicker] = useState<ClassicalPicker | null>(null);
   const [classicalPickerSnap, setClassicalPickerSnap] = useState<ContextSheetSnap>('half');
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
+  const menuOffset = useRef(0);
   const paneLayout = useSessionPaneLayout();
   const split = paneLayout.persistent;
+  const windowGeometry = useAdaptiveWindow();
+  const controls = windowGeometry.windowControls;
+  const sidebarRow = split && controls
+    ? floatingTopRow({
+      ...windowGeometry,
+      insets: safeAreaInsets,
+      width: safeAreaInsets.left + paneLayout.sidebarWidth + safeAreaInsets.right,
+      windowControls: { ...controls, height: safeAreaInsets.top + controls.height },
+    }, navigationChrome.target)
+    : null;
+  const splitTopInset = Math.max(floatingVoiceTopInset, (sidebarRow?.top ?? 0) - safeAreaInsets.top);
 
   const deviceName = buildMobileDeviceName({
     constantsDeviceName: Constants.deviceName,
@@ -254,8 +275,8 @@ export default function SettingsScreen() {
 
 
   const openAccountDeletion = useCallback(() => {
-    router.push('/account-deletion');
-  }, [router]);
+    push('/account-deletion');
+  }, [push]);
 
   const openVoiceSettings = useCallback(() => {
     if (split) setSelectedCategory('voice');
@@ -402,19 +423,26 @@ export default function SettingsScreen() {
             {...categoryRow('connection')}
             value={relayName}
           />
+          <ActionInfoRow
+            accessibilityLabel={t('settings.mcp.title')}
+            label={t('settings.mcp.title')}
+            onPress={() => openCategory('mcp')}
+            testID="settings.mcp.row"
+            {...categoryRow('mcp')}
+          />
         </SettingsGroup>
 
         <SettingsGroup footer={t('giftCard.settingsFooter')} testID="settings.sharing" title={t('settings.sharing.title')}>
           <ActionInfoRow
             accessibilityLabel={t('sharedTask.manageSharing')}
             label={t('sharedTask.title')}
-            onPress={() => router.push({ pathname: '/shared-session', params: { mode: 'manage' } })}
+            onPress={() => push({ pathname: '/shared-session', params: { mode: 'manage' } })}
             testID="settings.sharedTasks.row"
           />
           <ActionInfoRow
             accessibilityLabel={t('providerShare.manage.list.title')}
             label={t('providerShare.link.title')}
-            onPress={() => router.push('/provider-shares')}
+            onPress={() => push('/provider-shares')}
             testID="settings.providerShares.row"
           />
           <ActionInfoRow
@@ -432,6 +460,7 @@ export default function SettingsScreen() {
             label={t('settings.aboutCindy.title')}
             onPress={() => openCategory('about')}
             testID="settings.about.row"
+            trailing={<TestFlightUpdateBadge />}
             {...categoryRow('about')}
             value={appVersion}
           />
@@ -474,7 +503,7 @@ export default function SettingsScreen() {
       </>
   );
 
-  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance);
+  const cardFill = wallpaperVisible ? wallpaperRaisedFill(colors.surfaceElevated, mode, appearance) : undefined;
   const sheets = (
     <>
       <SheetModal
@@ -537,17 +566,18 @@ export default function SettingsScreen() {
         <Stack.Screen options={{ headerShown: false }} />
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
-          <View style={[styles.split, floatingVoiceTopInset > 0 && { paddingTop: floatingVoiceTopInset }]}>
+          <View style={[styles.split, splitTopInset > 0 && { paddingTop: splitTopInset }]}>
             <View style={{ width: paneLayout.sidebarWidth }} testID="settings.sidebar">
               <SettingsPaneHeader
                 backTestID="settings.backButton"
+                leadingInset={sidebarRow ? Math.max(spacing.lg, sidebarRow.left - safeAreaInsets.left) : undefined}
                 onBack={() => goBackGuarded(router)}
                 title={t('settings.title')}
                 titleTestID="settings.title"
               />
-              <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.scroll">
+              <SettingsMenuScroll contentContainerStyle={styles.content} offset={menuOffset}>
                 {homeContent}
-              </ScrollView>
+              </SettingsMenuScroll>
             </View>
             <View style={paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider} />
             <View style={styles.detail} testID="settings.detail">
@@ -575,20 +605,50 @@ export default function SettingsScreen() {
       />
 
       <SettingsCardFill.Provider value={cardFill}>
-      <ScrollView
-        {...simpleScrollInsetProps}
+      <SettingsMenuScroll
         contentContainerStyle={[
           styles.content,
           styles.singleColumn,
           floatingVoiceTopInset > 0 && { paddingTop: spacing.lg + floatingVoiceTopInset },
         ]}
-        testID="settings.scroll"
+        offset={menuOffset}
       >
         {homeContent}
-      </ScrollView>
+      </SettingsMenuScroll>
       </SettingsCardFill.Provider>
       {sheets}
     </SafeAreaView>
+  );
+}
+
+function SettingsMenuScroll({ children, contentContainerStyle, offset }: Pick<ScrollViewProps, 'children' | 'contentContainerStyle'> & {
+  offset: { current: number };
+}) {
+  const android = Platform.OS === 'android';
+  const [initialOffset] = useState(() => ({ x: 0, y: offset.current }));
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const rememberScroll = useCallback(({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = nativeEvent.contentOffset.y;
+    if (active.current && Number.isFinite(y)) offset.current = Math.max(0, y);
+  }, [offset]);
+  const onAndroidScroll = android ? rememberScroll : undefined;
+  return (
+    <ScrollView
+      {...simpleScrollInsetProps}
+      contentContainerStyle={contentContainerStyle}
+      contentOffset={android ? initialOffset : undefined}
+      onScroll={onAndroidScroll}
+      onScrollEndDrag={onAndroidScroll}
+      onMomentumScrollEnd={onAndroidScroll}
+      scrollEventThrottle={android ? 32 : undefined}
+      testID="settings.scroll"
+    >
+      {children}
+    </ScrollView>
   );
 }
 

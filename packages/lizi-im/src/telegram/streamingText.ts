@@ -1,4 +1,5 @@
-import type { StreamingTextHandle } from '../types.js';
+import { createSingleFlightFlusher, type SingleFlightFlusher } from '../streamingFlush.js';
+import type { StreamingReplaceOptions, StreamingTextHandle } from '../types.js';
 import {
   createTelegramMessageLifecycle,
   type TelegramFinalIntent,
@@ -68,7 +69,7 @@ export function startTelegramStreaming(
 
 export interface TelegramProgressCarrier {
   readonly messageId: string;
-  replace(fullText: string): void;
+  replace(fullText: string, options?: StreamingReplaceOptions): void;
   flush(): Promise<void>;
   close(): void;
 }
@@ -79,7 +80,7 @@ export function startTelegramProgressCarrier(deps: TelegramProgressDeps): Telegr
     get messageId() {
       return handle.messageId;
     },
-    replace: (fullText) => handle.replace(fullText),
+    replace: (fullText, options) => handle.replace(fullText, options),
     flush: () => handle.flush(),
     close: () => handle.close(),
   };
@@ -95,7 +96,7 @@ export function startTelegramTurnCarrier(deps: TelegramStreamingDeps): TelegramT
     get messageId() {
       return handle.messageId;
     },
-    replace: (fullText) => handle.replace(fullText),
+    replace: (fullText, options) => handle.replace(fullText, options),
     flush: () => handle.flush(),
     close: () => handle.close(),
     finalize: (finalText) => handle.finalize(finalText),
@@ -109,8 +110,8 @@ function finalUnsupported(): never {
 class TelegramStreamingTextHandle implements StreamingTextHandle {
   private buffer = '';
   private flushed = '';
-  private pending: ReturnType<typeof setTimeout> | null = null;
-  private inFlight: Promise<void> | null = null;
+  private plan: StreamingReplaceOptions['plan'];
+  private flushedPlan = false;
   private done = false;
   private finalizing: Promise<void> | null = null;
   private deliveredChunks = 0;
@@ -121,12 +122,22 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
   private readonly lifecycle: TelegramMessageLifecycle;
   private extraImageAbsPaths: string[] = [];
   private messageIdValue = '';
+  private readonly flusher: SingleFlightFlusher;
 
   private constructor(
     private readonly deps: TelegramStreamingDeps,
     lifecycle: TelegramMessageLifecycle,
   ) {
     this.lifecycle = lifecycle;
+    this.flusher = createSingleFlightFlusher({
+      throttleMs: TELEGRAM_UPDATE_THROTTLE_MS,
+      isActive: () => !this.done && this.lifecycle.progressOpen,
+      hasChanges: () =>
+        this.buffer !== this.flushed &&
+        this.buffer.length <= TELEGRAM_PROGRESS_FRAME_MAX_CHARS &&
+        (!isTelegramProgressFrameSilent(this.buffer) || this.clearsFlushedPlan()),
+      run: () => this.flushIntermediate(),
+    });
   }
 
   get messageId(): string {
@@ -164,13 +175,14 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
   append(delta: string): void {
     if (this.done || !this.lifecycle.acceptProgress()) return;
     this.buffer += delta;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
-  replace(fullText: string): void {
+  replace(fullText: string, options?: StreamingReplaceOptions): void {
     if (this.done || !this.lifecycle.acceptProgress()) return;
     this.buffer = fullText;
-    this.scheduleFlush();
+    this.plan = options?.plan;
+    this.flusher.markDirty();
   }
 
   addExtraImageAbsPath(absPath: string): void {
@@ -182,13 +194,12 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
     if (this.done) return;
     this.done = true;
     this.lifecycle.cancel();
-    this.clearPending();
+    this.flusher.cancel();
   }
 
-  async flush(): Promise<void> {
-    if (this.done) return;
-    this.clearPending();
-    await this.flushIntermediate();
+  flush(): Promise<void> {
+    if (this.done) return Promise.resolve();
+    return this.flusher.flush();
   }
 
   async finalize(finalText: string): Promise<void> {
@@ -197,7 +208,7 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
     const intent = this.lifecycle.beginFinal();
     if (!intent) return;
     this.done = true;
-    this.clearPending();
+    this.flusher.cancel();
     this.finalizing = this.finalizeOnce(finalText, intent).finally(() => {
       this.finalizing = null;
     });
@@ -221,12 +232,8 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
   }
 
   private async finalizeOnce(finalText: string, intent: TelegramFinalIntent): Promise<void> {
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
+    const draining = this.flusher.drain();
+    if (draining) await draining;
 
     this.carrierMessageId ??= this.messageIdValue;
     const staleMessageId = this.carrierMessageId;
@@ -350,46 +357,20 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
     }
   }
 
-  private scheduleFlush(): void {
-    if (this.pending || this.done) return;
-    this.pending = setTimeout(() => {
-      this.pending = null;
-      void this.flushIntermediate();
-    }, TELEGRAM_UPDATE_THROTTLE_MS);
+  private clearsFlushedPlan(): boolean {
+    return this.buffer === '' && this.plan === null && this.flushedPlan;
   }
 
   private async flushIntermediate(): Promise<void> {
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
+    const snapshot = this.buffer;
+    const hasPlan = Boolean(this.plan);
+    const next = this.clearsFlushedPlan() ? '…' : snapshot;
+    if (!this.messageIdValue) {
+      this.messageIdValue = await this.deps.send(next);
+    } else {
+      await this.deps.edit(this.messageIdValue, next);
     }
-    if (this.done || !this.lifecycle.progressOpen || this.buffer === this.flushed) return;
-    if (this.buffer.length > TELEGRAM_PROGRESS_FRAME_MAX_CHARS) return;
-    if (isTelegramProgressFrameSilent(this.buffer)) return;
-
-    const next = this.buffer;
-    this.inFlight = (async () => {
-      try {
-        if (!this.lifecycle.progressOpen || this.done) return;
-        if (!this.messageIdValue) {
-          this.messageIdValue = await this.deps.send(next);
-        } else {
-          await this.deps.edit(this.messageIdValue, next);
-        }
-        this.flushed = next;
-      } catch {
-      } finally {
-        this.inFlight = null;
-      }
-    })();
-    await this.inFlight;
-  }
-
-  private clearPending(): void {
-    if (!this.pending) return;
-    clearTimeout(this.pending);
-    this.pending = null;
+    this.flushed = snapshot;
+    this.flushedPlan = hasPlan;
   }
 }

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render } from '@testing-library/react';
 import { createElement, type PropsWithChildren } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
+import { UserMessage } from '@/components/chat/UserMessage';
+import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { PendingQueuePanel } from '@/components/new-chat/PendingQueuePanel';
 import { appendPendingQueueItems } from '@/components/chat/pendingQueueItems';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -11,6 +13,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { stringifyUserContent } from '@/lib/imageRef';
+import { manualQueueMergeRunLengths } from '../../shared/manualQueueMerge';
 import { updateQueuedMessageText } from '../../shared/agentInputQueue';
 
 import {
@@ -53,6 +56,77 @@ function queuedMessage(patch: Partial<QueuedMessage> = {}): QueuedMessage {
     ...patch,
   };
 }
+
+describe('PendingQueueBubble in a companion conversation', () => {
+  const text = 'Summary\nReport details';
+  const origin = {
+    kind: 'session' as const, senderSessionId: 'source-task', senderSessionTitle: 'Release checks',
+    senderMessageClientId: 'source-message', displayText: text,
+  };
+  const group = { groupId: 'group', speakerId: 'speaker' };
+  const entry = queuedMessage({
+    origin, text, persistedContent: text, chatMessage: { ...queuedMessage().chatMessage, content: text },
+  });
+  const props = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, sessionId: 'companion', simplifiedBotConversation: true,
+    index: 0, count: 1, editingClientId: null, steeringClientIds: [], editLocks: [], interactionLocks: [],
+    onEdit: vi.fn(), onMove: vi.fn(), onRemove: vi.fn(),
+  };
+
+  it('opens the source message and keeps the report collapsed when it leaves the queue', async ({ onTestFinished }) => {
+    vi.stubGlobal('electronAPI', { localDb: { sessions: { get: async (id: string) => ({ id, status: 'active' }) } } });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    function Destination() {
+      const jump = useLocation().state?.searchJump;
+      return jump ? createElement('output', null, `${jump.sessionId}/${jump.messageClientId}`) : null;
+    }
+    const view = render(createElement(PendingQueueBubble, { ...props, entry }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(Destination),
+          createElement(Tooltip.Provider, null, createElement(ConfirmDialogProvider, { children }))),
+    });
+    const pill = view.getByRole('button', { name: /Release checks/ });
+    expect(pill.getAttribute('aria-expanded')).toBe('false');
+    expect(view.container.textContent).not.toContain('Report details');
+    expect(view.getAllByText('Release checks')).toHaveLength(1);
+    fireEvent.click(pill);
+    fireEvent.click(view.getByRole('button', { name: i18n.t('chat.botTaskLetter.openTask') }));
+    expect(await view.findByText('source-task/source-message')).toBeTruthy();
+    fireEvent.click(pill);
+    await act(async () => {
+      view.rerender(createElement(UserMessage, {
+        pluginUi: props.pluginUi, sessionId: props.sessionId, simplifiedBotConversation: true,
+        workingDir: '', ...entry.chatMessage, automationOrigin: toMessageAutomationOrigin(entry.origin),
+      }));
+    });
+    expect(view.getByRole('button', { name: /Release checks/ }).getAttribute('aria-expanded')).toBe('false');
+    expect(view.container.textContent).not.toContain('Report details');
+    expect(view.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
+  });
+
+  it.each<[string, Partial<QueuedMessage>]>([
+    ['own message', { origin: undefined }],
+    ['group request', { origin: { ...origin, groupRequest: group } }],
+    ['group thread', { origin: { ...origin, groupThread: group } }],
+    ['plugin', { sourcePlugin: { pluginId: 'plugin' } }],
+    ['plugin on the chat message', { chatMessage: { ...entry.chatMessage, sourcePlugin: { pluginId: 'plugin' } } }],
+    ['plugin reply', { origin: { ...origin, pluginReply: { pluginId: 'plugin' } } }],
+    ['Orca', { origin: { kind: 'orca', senderLabel: 'Worker' } }],
+    ['scheduler', { origin: { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily' } }],
+    ['hook', { origin: { kind: 'scheduler', scheduleId: 'hook:im', scheduleName: 'Hook' } }],
+    ['failed delivery', { remoteDelivery: { state: 'failed' } }],
+    ['pending decision', { chatMessage: { ...entry.chatMessage, askUserStatus: 'pending' } }],
+  ])('keeps the %s body visible', async (_label, patch) => {
+    const view = render(createElement(PendingQueueBubble, { ...props, entry: { ...entry, ...patch } }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(view.container.textContent).toContain('Report details');
+    expect(view.queryByText(i18n.t('chat.botTaskLetter.replied'))).toBeNull();
+    if (patch.remoteDelivery) expect(view.getByText(i18n.t('newChat.remoteOutbox.notSent'))).toBeTruthy();
+  });
+});
 
 describe('PendingQueueBubble after a plugin edit', () => {
   it.each([
@@ -115,6 +189,149 @@ describe('PendingQueueBubble after a plugin edit', () => {
     expect(rendered.getByText('Queue Editor', { exact: true })).toBeTruthy();
     expect(rendered.container.querySelector('[data-pending-queue-message="client-1"]')).toBe(bubble);
     if (withAttachment) expect(rendered.getByText(file.name, { exact: true })).toBeTruthy();
+  });
+
+  it('unwraps queued ghostAgent plugin envelopes in PendingQueueBubble without leaking metadata JSON', async () => {
+    const visibleText = 'Approve plan and proceed';
+    const persistedContent = JSON.stringify({
+      text: visibleText,
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: visibleText,
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    const entry = queuedMessage({
+      text: visibleText,
+      persistedContent,
+      chatMessage: { ...queuedMessage().chatMessage, content: persistedContent },
+      sourcePlugin: { pluginId: 'example-plugin', name: 'Example Plugin' },
+    });
+    expect(getPendingQueueRowPresentation(entry)).toMatchObject({
+      isPlugin: true,
+      displayText: visibleText,
+      rangedSourceText: null,
+    });
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => false,
+      onRemove: () => {},
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.getByText(visibleText, { exact: true })).toBeTruthy();
+    expect(rendered.getByText('Example Plugin', { exact: true })).toBeTruthy();
+    expect(rendered.container.textContent).not.toContain('ghostAgent');
+    expect(rendered.container.textContent).not.toContain('eventJson');
+  });
+});
+
+it('keeps an unsent input and delete visible when only retry is blocked for this route', async () => {
+  const onRetryDelivery = vi.fn();
+  const props: Parameters<typeof PendingQueueBubble>[0] = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
+    index: 0, count: 0, editingClientId: null, steeringClientIds: [],
+    editLocks: [], interactionLocks: [], retainedUnsent: true,
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    onRetryDelivery, onDiscardDelivery: vi.fn(),
+  };
+  const view = render(createElement(PendingQueueBubble, { ...props, hideRetryDelivery: true }), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  await act(async () => {});
+  expect(view.getByText('queued text', { exact: true })).toBeTruthy();
+  expect(view.queryByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeNull();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
+
+  await act(async () => { view.rerender(createElement(PendingQueueBubble, props)); });
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledWith('client-1');
+
+  const entry = queuedMessage({ isPendingEnqueue: true, remoteDelivery: { state: 'unconfirmed' } });
+  view.rerender(createElement(PendingQueueBubble, { ...props, entry, retainedUnsent: false }));
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledTimes(2);
+  expect(onRetryDelivery).toHaveBeenLastCalledWith(entry.clientId);
+});
+
+it('shows a missing working directory only on the blocked message and keeps its edit action', async () => {
+  const entry = queuedMessage();
+  const props = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry, index: 1, count: 2, editingClientId: null, steeringClientIds: [], editLocks: [], interactionLocks: [],
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+  };
+  const row = (missingWorkdirClientId?: string) => createElement(PendingQueueBubble, { ...props, missingWorkdirClientId });
+  const view = render(row('another-message'), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  const queued = i18n.t('newChat.pendingQueue.queued');
+  const blocked = i18n.t('newChat.pendingQueue.workdirMissing');
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
+  view.rerender(row(entry.clientId));
+  expect(view.getByText(entry.text)).toBeTruthy();
+  expect(view.queryByRole('button', { name: queued })).toBeNull();
+  const trigger = view.getByRole('button', { name: blocked });
+  await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+  const edit = view.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+  await act(async () => { fireEvent.click(edit); });
+  expect(props.onEdit).toHaveBeenCalledWith(entry);
+  view.rerender(row());
+  expect(view.queryByRole('button', { name: blocked })).toBeNull();
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
+});
+
+describe('PendingQueueBubble merge actions', () => {
+  it.each([
+    ['text paste', 0], ['paste text', 1], ['paste paste', 0], ['text paste text', 1],
+    ['paste text text', 2], ['text paste text text text', 3], ['text text text', 3], ['text locked text', 1],
+  ] as const)('limits the menu to the compatible suffix of %s', async (pattern, expected) => {
+    const locked = new Set<string>();
+    const queue = pattern.split(' ').map((kind, index) => {
+      const row = queuedMessage({ clientId: String(index) });
+      row.chatMessage.clientId = row.clientId;
+      if (kind === 'locked') locked.add(row.clientId);
+      if (kind === 'paste') row.chatMessage.pastedTextRanges = [{ start: 0, end: 6, display: 'paste' }];
+      return row;
+    });
+    const entry = queue.at(-1)!;
+    const mergeCount = manualQueueMergeRunLengths(queue, locked).get(entry.clientId) ?? 0;
+    expect(mergeCount).toBe(expected);
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry, index: queue.length - 1, count: queue.length, mergeCount, onMerge: vi.fn(),
+      editingClientId: null, steeringClientIds: [], editLocks: [...locked], interactionLocks: [],
+      onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') });
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+    expect(rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeTruthy();
+    expect(Boolean(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.mergePrevious') }))).toBe(expected >= 2);
+    expect(Boolean(rendered.queryByRole('menuitem', {
+      name: i18n.t('newChat.pendingQueue.mergePreviousGroup', { count: mergeCount }),
+    }))).toBe(expected > 2);
   });
 });
 

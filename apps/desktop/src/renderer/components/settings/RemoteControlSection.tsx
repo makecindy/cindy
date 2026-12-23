@@ -8,7 +8,9 @@ import { useDeviceLinkSettings, type DeviceLinkSettings } from '@/hooks/useDevic
 import { MyDevicesPanel } from './MyDevicesPanel';
 import { RelayServicePanel, useSelfHostedRelayState } from './RelayServicePanel';
 import { RemoteDesktopSetting } from './RemoteDesktopSetting';
+import { AiVirtualDisplaySetting } from './AiVirtualDisplaySetting';
 import { RemoteTerminalSetting } from './RemoteTerminalSetting';
+import { RemotePowerControlSetting } from './RemotePowerControlSetting';
 import { SshAccessSetting } from './SshAccessSetting';
 import { useSshDeviceHosts } from './SshDeviceHostRow';
 import { selfDeviceName } from './deviceLabels';
@@ -25,7 +27,7 @@ import {
 import { useCloudComputerEntry } from '@/features/device-link/cloudComputerEntry';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
-import { NetworkProtocolCard } from '@/features/remote-connection-v2/NetworkProtocolCard';
+import { NetworkProtocolCard, networkProtocolErrorMessage } from '@/features/remote-connection-v2/NetworkProtocolCard';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
 import { forgetSeenDevice } from '@/features/remote-device/deviceSeenRegistry';
@@ -85,15 +87,14 @@ function sshSummary(
 export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const { entry, activation } = useSettingsSearchNavigation();
   const { t } = useTranslation();
-  const { mode, dataOwnerId } = useAuth();
+  const { mode, dataOwnerId, isAuthenticated, ownerBoundaryPending } = useAuth();
   const deviceLinkAvailable = mode === 'cloud';
-  const s = useDeviceLinkSettings(deviceLinkAvailable);
+  const relay = useSelfHostedRelayState(deviceLinkAvailable);
+  const s = useDeviceLinkSettings(deviceLinkAvailable, isAuthenticated === true && !ownerBoundaryPending && relay.state?.mode !== 'self-hosted');
   const v2 = useRemoteConnectionV2();
   useEffect(() => {
     const report = (event: Event) => {
-      const code = (event as CustomEvent<{ code: string }>).detail?.code;
-      const known = ['NOT_SIGNED_IN', 'SECURE_STORAGE_UNAVAILABLE', 'PORT_IN_USE', 'START_FAILED', 'FAILED'].includes(code) ? code : 'FAILED';
-      toast.error(t(`settings.remoteControl.relay.errors.${known}`));
+      toast.error(networkProtocolErrorMessage(event, t));
     };
     const rejoined = (event: Event) => {
       const result = (event as CustomEvent<{ result: AgentNetSwitchRejoin }>).detail?.result;
@@ -121,7 +122,6 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const cloudComputerEntry = useCloudComputerEntry();
   const selfDevice = s.devices?.find((device) => device.isSelf);
   const sshHosts = useSshDeviceHosts(deviceLinkAvailable);
-  const relay = useSelfHostedRelayState(deviceLinkAvailable);
   const peerLinks = usePeerLinks(deviceLinkAvailable && (deepLink.devicesOpen || v2.enabled));
   const relayName =
     relay.state?.mode === 'self-hosted' && relay.state.relay?.name
@@ -220,8 +220,13 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
                               devicesOpen={deepLink.devicesOpen}
                               selfSettings={
                                 <div className="flex flex-col gap-2">
-                                  <RemoteDesktopSetting />
-                                  <RemoteTerminalSetting />
+                                  {!window.electronAPI?.unattendedService?.active && (
+                                    <>
+                                      <RemoteDesktopSetting />
+                                      <RemoteTerminalSetting />
+                                    </>
+                                  )}
+                                  <RemotePowerControlSetting />
                                   <SshAccessSetting
                                     selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}
                                     selfDeviceId={selfDevice?.deviceId}
@@ -273,6 +278,8 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
           </>
         ) : null}
 
+        <AiVirtualDisplaySetting />
+
         <CollapsibleSubSection
           id={remoteControlSettings.ssh.targetId}
           title={t(remoteControlSettings.ssh.titleKey)}
@@ -288,6 +295,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
 
         {deviceLinkAvailable ? (
           <NetworkProtocolCard
+            guidance={s.rejoinGuidance}
             v2={v2}
             id={remoteControlSettings.v2.targetId}
             settingId={remoteControlSettings.v2.id}

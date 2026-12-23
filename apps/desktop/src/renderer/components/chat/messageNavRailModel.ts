@@ -1,28 +1,27 @@
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
-import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine, parseOrcaCommunicationContent, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
+import {
+  answeredQuestionPreview,
+  isOwnQuestion,
+  NAV_RAIL_PROMPT_MAX_CHARS,
+  promptPreviewLine,
+  parseOrcaCommunicationContent,
+  resolveUserDisplayText,
+} from '@cindy/maker-shared/message-search';
+import {
+  NAV_RAIL_EXCERPT_MAX_CHARS,
+  normalizeExcerpt,
+  type NavRailEntry,
+} from '../../../shared/messageNavIndex';
 export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-shared/message-search';
-
-export interface NavRailEntry {
-  id: string;
-  sender: Pick<ChatMessage,
-    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'createdAt'
-  >;
-  orcaSource?: 'lead' | 'worker';
-  isOwn: boolean;
-  isAutomation?: boolean;
-  preview: string;
-  attachmentsOnly?: number;
-  answerExcerpt?: string;
-}
+export { NAV_RAIL_EXCERPT_MAX_CHARS, normalizeExcerpt, type NavRailEntry };
 
 export const NAV_RAIL_MIN_ENTRIES = 4;
 
 export const NAV_RAIL_JUMP_TOP_OFFSET_PX = 12;
 
 export const NAV_RAIL_ACTIVE_FUDGE_PX = 40;
-
-export const NAV_RAIL_EXCERPT_MAX_CHARS = 200;
 
 export const NAV_RAIL_BACKFILL_TARGET_ENTRIES = 8;
 
@@ -39,6 +38,22 @@ export function shouldBackfillForNavRail(input: {
   return input.entryCount < NAV_RAIL_BACKFILL_TARGET_ENTRIES;
 }
 
+export function shouldFetchFullNavIndex(input: {
+  navRailEnabled: boolean;
+  simplifiedBotConversation: boolean;
+  sessionId?: string;
+  historyLoaded: boolean;
+  hasUnloadedHistory: boolean;
+}): boolean {
+  return (
+    input.navRailEnabled &&
+    !input.simplifiedBotConversation &&
+    Boolean(input.sessionId) &&
+    input.historyLoaded &&
+    input.hasUnloadedHistory
+  );
+}
+
 export const NAV_RAIL_MIN_GUTTER_PX = 44;
 
 export const NAV_RAIL_TICK_PITCH_PX = 9;
@@ -47,8 +62,325 @@ export const NAV_RAIL_MAX_TICKS = 50;
 
 export const NAV_RAIL_MIN_AVAIL_HEIGHT_PX = NAV_RAIL_MIN_ENTRIES * NAV_RAIL_TICK_PITCH_PX;
 
+export const NAV_RAIL_MAX_HEIGHT_RATIO = 0.7;
+
+export interface NavRailScrollLayout {
+  pitchPx: number;
+  totalHeightPx: number;
+  maxHeightPx: number;
+  scrollable: boolean;
+}
+
+export function planNavRailScrollLayout(
+  entryCount: number,
+  availableHeightPx: number,
+): NavRailScrollLayout {
+  const pitchPx = NAV_RAIL_TICK_PITCH_PX;
+  const totalHeightPx = Math.max(0, entryCount) * pitchPx;
+  const maxHeightPx =
+    availableHeightPx <= 0
+      ? 0
+      : Math.min(
+          availableHeightPx,
+          Math.max(
+            NAV_RAIL_MIN_AVAIL_HEIGHT_PX,
+            Math.floor(availableHeightPx * NAV_RAIL_MAX_HEIGHT_RATIO),
+          ),
+        );
+  return {
+    pitchPx,
+    totalHeightPx,
+    maxHeightPx,
+    scrollable: maxHeightPx > 0 && totalHeightPx > maxHeightPx,
+  };
+}
+
+function navEntryAnswerRequestId(entry: NavRailEntry): string | undefined {
+  return entry.answerRequestId ?? queuedAsyncQuestionReplyRequestId(entry.id) ?? undefined;
+}
+
+function navEntryTimestampMs(entry: NavRailEntry): number {
+  const raw = entry.sender.createdAt;
+  if (!raw) return Number.NaN;
+  return Date.parse(raw);
+}
+
+interface PositionedNavEntry {
+  entry: NavRailEntry;
+  timestampMs: number;
+  anchorBeforePrimaryIdx: number;
+}
+
+function mergeChronologicalNavEntries(
+  primary: readonly NavRailEntry[],
+  secondary: readonly NavRailEntry[],
+  preferSecondaryOnMatch: boolean,
+): NavRailEntry[] {
+  const secondaryById = new Map<string, NavRailEntry>();
+  const secondaryVisibleReplyRequestIds = new Set<string>();
+  for (const entry of secondary) {
+    secondaryById.set(entry.id, entry);
+    const queuedRequestId = queuedAsyncQuestionReplyRequestId(entry.id);
+    if (queuedRequestId) secondaryVisibleReplyRequestIds.add(queuedRequestId);
+  }
+
+  const base: NavRailEntry[] = [];
+  const baseIndexById = new Map<string, number>();
+  const seenIds = new Set<string>();
+  const seenAnswerRequestIds = new Set<string>();
+  for (const entry of primary) {
+    const answerRequestId = navEntryAnswerRequestId(entry);
+    if (
+      answerRequestId &&
+      !queuedAsyncQuestionReplyRequestId(entry.id) &&
+      secondaryVisibleReplyRequestIds.has(answerRequestId)
+    ) {
+      continue;
+    }
+    const resolved = preferSecondaryOnMatch ? (secondaryById.get(entry.id) ?? entry) : entry;
+    baseIndexById.set(entry.id, base.length);
+    seenIds.add(entry.id);
+    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
+    base.push(resolved);
+  }
+
+  const nextMatchedBaseIdx = new Array<number>(secondary.length).fill(base.length);
+  let nextAnchor = base.length;
+  for (let i = secondary.length - 1; i >= 0; i--) {
+    const matched = baseIndexById.get(secondary[i].id);
+    if (matched !== undefined) {
+      nextAnchor = matched;
+    }
+    nextMatchedBaseIdx[i] = nextAnchor;
+  }
+
+  const additions: PositionedNavEntry[] = [];
+  for (let i = 0; i < secondary.length; i++) {
+    const entry = secondary[i];
+    const answerRequestId = navEntryAnswerRequestId(entry);
+    if (seenIds.has(entry.id)) continue;
+    if (answerRequestId && seenAnswerRequestIds.has(answerRequestId)) continue;
+    seenIds.add(entry.id);
+    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
+    additions.push({
+      entry,
+      timestampMs: navEntryTimestampMs(entry),
+      anchorBeforePrimaryIdx: nextMatchedBaseIdx[i],
+    });
+  }
+
+  if (additions.length === 0) return base;
+  if (base.length === 0) return additions.map((item) => item.entry);
+
+  const baseTimestamps = base.map(navEntryTimestampMs);
+  const merged: NavRailEntry[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < base.length && j < additions.length) {
+    const baseMs = baseTimestamps[i];
+    const add = additions[j];
+    const takeAddition =
+      !Number.isNaN(add.timestampMs) && !Number.isNaN(baseMs)
+        ? add.timestampMs < baseMs
+        : i >= add.anchorBeforePrimaryIdx;
+    if (takeAddition) {
+      merged.push(add.entry);
+      j += 1;
+    } else {
+      merged.push(base[i]);
+      i += 1;
+    }
+  }
+  while (i < base.length) {
+    merged.push(base[i]);
+    i += 1;
+  }
+  while (j < additions.length) {
+    merged.push(additions[j].entry);
+    j += 1;
+  }
+  return merged;
+}
+
+export function prependOlderNavIndexPage(
+  olderEntries: readonly NavRailEntry[],
+  existingEntries: readonly NavRailEntry[] | null,
+): NavRailEntry[] {
+  if (!existingEntries || existingEntries.length === 0) return [...olderEntries];
+  if (olderEntries.length === 0) return [...existingEntries];
+  return mergeChronologicalNavEntries(olderEntries, existingEntries, true);
+}
+
+export function mergeNavRailEntries(
+  indexedEntries: readonly NavRailEntry[] | null,
+  loadedEntries: readonly NavRailEntry[],
+  hasUnloadedHistory: boolean,
+): NavRailEntry[] {
+  if (!indexedEntries) return loadedEntries as NavRailEntry[];
+  if (!hasUnloadedHistory) return loadedEntries as NavRailEntry[];
+  if (indexedEntries.length === 0) return loadedEntries as NavRailEntry[];
+  return mergeChronologicalNavEntries(indexedEntries, loadedEntries, true);
+}
+
+export function collectDroppedUnindexedNavRailEntries(
+  indexedEntries: readonly NavRailEntry[] | null,
+  prevLoadedEntries: readonly NavRailEntry[],
+  currentLoadedEntries: readonly NavRailEntry[],
+  removedIds?: ReadonlySet<string>,
+): NavRailEntry[] {
+  if (prevLoadedEntries.length === 0) return [];
+  const currentIds = new Set<string>();
+  const currentAnswerRequestIds = new Set<string>();
+  for (const entry of currentLoadedEntries) {
+    currentIds.add(entry.id);
+    const answerRequestId = navEntryAnswerRequestId(entry);
+    if (answerRequestId) currentAnswerRequestIds.add(answerRequestId);
+  }
+  const indexedIds = indexedEntries ? new Set<string>() : null;
+  const indexedAnswerRequestIds = indexedEntries ? new Set<string>() : null;
+  if (indexedEntries && indexedIds && indexedAnswerRequestIds) {
+    for (const entry of indexedEntries) {
+      indexedIds.add(entry.id);
+      const answerRequestId = navEntryAnswerRequestId(entry);
+      if (answerRequestId) indexedAnswerRequestIds.add(answerRequestId);
+    }
+  }
+  const dropped: NavRailEntry[] = [];
+  for (const entry of prevLoadedEntries) {
+    if (currentIds.has(entry.id)) continue;
+    if (removedIds?.has(entry.id)) continue;
+    if (indexedIds?.has(entry.id)) continue;
+    const answerRequestId = navEntryAnswerRequestId(entry);
+    if (
+      answerRequestId &&
+      (currentAnswerRequestIds.has(answerRequestId) ||
+        indexedAnswerRequestIds?.has(answerRequestId))
+    ) {
+      continue;
+    }
+    dropped.push(entry);
+  }
+  return dropped;
+}
+
+export function appendDroppedNavRailEntries(
+  indexedEntries: readonly NavRailEntry[] | null,
+  droppedEntries: readonly NavRailEntry[],
+): NavRailEntry[] | null {
+  if (!indexedEntries || droppedEntries.length === 0) {
+    return indexedEntries as NavRailEntry[] | null;
+  }
+  const next = mergeChronologicalNavEntries(indexedEntries, droppedEntries, false);
+  if (
+    next.length === indexedEntries.length &&
+    next.every((entry, idx) => entry === indexedEntries[idx])
+  ) {
+    return indexedEntries as NavRailEntry[];
+  }
+  return next;
+}
+
+export interface MountedNavAnchor {
+  index: number;
+  top: number;
+}
+
+export function pickActiveNavIdFromMounted(
+  ids: ReadonlyArray<string>,
+  thresholdTop: number,
+  mounted: readonly MountedNavAnchor[],
+): string | null {
+  if (ids.length === 0 || mounted.length === 0) return null;
+  let found: number | null = null;
+  for (const item of mounted) {
+    if (item.top <= thresholdTop) {
+      found = item.index;
+    } else {
+      break;
+    }
+  }
+  if (found !== null) return ids[found] ?? null;
+  const firstIndex = mounted[0].index;
+  return ids[firstIndex > 0 ? firstIndex - 1 : 0] ?? null;
+}
+
+export function pickVisibleNavRangeFromMounted(
+  ids: ReadonlyArray<string>,
+  viewTop: number,
+  viewBottom: number,
+  mounted: readonly MountedNavAnchor[],
+): NavRailVisibleRange | null {
+  if (ids.length === 0 || mounted.length === 0) return null;
+  let endIndex = -1;
+  for (const item of mounted) {
+    if (item.top < viewBottom) {
+      endIndex = item.index;
+    } else {
+      break;
+    }
+  }
+  const firstMountedIndex = mounted[0].index;
+  if (endIndex < 0) {
+    if (firstMountedIndex > 0) {
+      const prev = firstMountedIndex - 1;
+      return { startIndex: prev, endIndex: prev };
+    }
+    return null;
+  }
+  let startIndex = -1;
+  for (const item of mounted) {
+    if (item.top <= viewTop) {
+      startIndex = item.index;
+    } else {
+      break;
+    }
+  }
+  const resolvedStart =
+    startIndex >= 0 ? startIndex : firstMountedIndex > 0 ? firstMountedIndex - 1 : 0;
+  return { startIndex: Math.min(endIndex, resolvedStart), endIndex };
+}
+
+export function isCollapsedAutomationUserMessage(
+  message: Pick<ChatMessage, 'automationOrigin' | 'hookSource' | 'content'>,
+  orca?: ReturnType<typeof parseOrcaCommunicationContent>,
+): boolean {
+  if (!isRealAutomationOrigin(message.automationOrigin) || message.hookSource) return false;
+  const parsed = orca === undefined ? parseOrcaCommunicationContent(message.content) : orca;
+  return !parsed;
+}
+
+export function collectPrevUserMessageTargets(
+  items: readonly { type: string; message?: ChatMessage }[],
+): { userMessageIds: string[]; previewById: Map<string, string> } {
+  const userMessageIds: string[] = [];
+  const previewById = new Map<string, string>();
+  for (const item of items) {
+    if (item.type !== 'message' || !item.message || item.message.role !== 'user') continue;
+    if (item.message.isSyntheticTrigger || isCollapsedAutomationUserMessage(item.message)) continue;
+    userMessageIds.push(item.message.clientId);
+    previewById.set(item.message.clientId, resolveUserDisplayText(item.message));
+  }
+  return { userMessageIds, previewById };
+}
+
 export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailEntry[] {
+  const visibleReplies = new Map<string, string>();
+  for (const message of messages) {
+    if (
+      message.role !== 'user' ||
+      message.delivery === 'steer' ||
+      message.isSyntheticTrigger ||
+      message.systemCardType ||
+      isCollapsedAutomationUserMessage(message)
+    ) {
+      continue;
+    }
+    const requestId = queuedAsyncQuestionReplyRequestId(message.clientId);
+    if (requestId && !visibleReplies.has(requestId)) visibleReplies.set(requestId, message.clientId);
+  }
+
   const entries: NavRailEntry[] = [];
+  const addedCards = new Set<string>();
   let lastOwnsAnswers = false;
   let lastExcerptSealed = false;
   let pendingAnswers: ChatMessage[] = [];
@@ -86,6 +418,32 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
   };
 
   for (const m of messages) {
+    if (m.role === 'ask_user' && m.askUserStatus === 'answered') {
+      const requestId = m.askUserRequestId;
+      if (requestId && (visibleReplies.has(requestId) || addedCards.has(requestId))) continue;
+      const answer = answeredQuestionPreview(classifyAskUserCard({
+        status: m.askUserStatus,
+        questions: m.askUserQuestions,
+        legacyQuestion: m.content,
+        legacyReply: m.askUserReply,
+        answers: m.askUserAnswers,
+        skippedKeys: m.askUserSkippedKeys,
+        withdrawalReason: m.askUserWithdrawalReason,
+        answeredBy: m.askUserAnsweredBy,
+      }), m.askUserImages?.length ?? 0);
+      if (!answer) continue;
+      closeAnswerTurn();
+      entries.push({
+        id: m.clientId,
+        sender: m,
+        isAnswer: true,
+        ...(requestId ? { answerRequestId: requestId } : {}),
+        ...answer,
+      });
+      if (requestId) addedCards.add(requestId);
+      lastOwnsAnswers = true;
+      continue;
+    }
     if (m.role === 'user') {
       if (m.delivery === 'steer') continue;
       if (m.isSyntheticTrigger || m.systemCardType) {
@@ -93,6 +451,10 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
         continue;
       }
       const orca = parseOrcaCommunicationContent(m.content);
+      if (isCollapsedAutomationUserMessage(m, orca)) {
+        closeAnswerTurn();
+        continue;
+      }
       const isOwn = isOwnQuestion(m, orca);
       let preview = promptPreviewLine(resolveUserDisplayText(m, orca), isOwn);
       const attachmentNames = [
@@ -105,6 +467,8 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
       if (isOwn) preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
       const attachmentCount = (m.images?.length ?? 0) + (m.files?.length ?? 0);
       closeAnswerTurn();
+      const requestId = queuedAsyncQuestionReplyRequestId(m.clientId);
+      if (requestId && visibleReplies.get(requestId) !== m.clientId) continue;
       if (preview || attachmentCount > 0) {
         entries.push({
           id: m.clientId,
@@ -113,7 +477,7 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
           sender: m,
           orcaSource: orca?.orcaSource,
           isOwn,
-          isAutomation: isRealAutomationOrigin(m.automationOrigin),
+          ...(requestId && { isAnswer: true, answerRequestId: requestId }),
         });
         lastOwnsAnswers = true;
       }
@@ -140,20 +504,6 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
     (typeof message.turnCostUsd === 'number' && message.turnCostUsd > 0) ||
     message.turnUsageDetails !== undefined
   );
-}
-
-
-export function normalizeExcerpt(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^>\s?/gm, '')
-    .replace(/^[-+]\s+/gm, '')
-    .replace(/[*`]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
 }
 
 export function nearestOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {
@@ -335,7 +685,6 @@ export function planNavRailTickWidth(input: {
   distance: number | null;
   isActive: boolean;
   inView: boolean;
-  isAutomation?: boolean;
 }): string {
   void input;
   return 'w-[26px]';

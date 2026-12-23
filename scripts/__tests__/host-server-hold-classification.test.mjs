@@ -14,12 +14,20 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
   }
   const classified = {
     'startsWith:/api/': 'service',
+    '/api/ghosts/confirm/resolve': 'service: the original document may answer a pending prompt during desktop hold, never during owner drain',
+    '/api/ghosts/install-consent/resolve': 'service: desktop hold allows only decline or cancellation, owner drain refuses both',
     'startsWith:/api/auth/': 'service',
     'startsWith:/api/relaunch/': 'service',
+    '/api/auth/enter-local': 'refused: the local transition holds a profile write admission lease and re-checks it before every profile read and write',
+    '/api/auth/exit-local': 'refused: same local transition admission as /api/auth/enter-local',
     '/api/auth/logout': 'exception: sign-out updates the shared account vault under its cross-process lock',
+    '/api/sessions/create': 'refused: SSH creation checks write admission before committing; otherwise uses the service creation gate',
+    '/api/input/enqueue': 'refused: the queue checks write admission before accepting input, including SSH input',
+    '/api/im/regional-handover': 'refused: handover mutations and preflight check profile write admission and hold generation (imRegionalHandover); query returns committed receipts while delivery remains current',
     '/logout': 'exception: same sign-out as /api/auth/logout',
-    'startsWith:HOST_IPC_PATH_PREFIX': 'none: the bound IPC channels read only (ipc-bindings)',
+    'startsWith:HOST_IPC_PATH_PREFIX': 'delegated: IPC write admission refuses remote-viewer:host-relay and ghosts:live-screen-view:resolve during hold',
     NATIVE_SKILL_UNINSTALL_PATH: 'exception: only an already-executing native uninstall may settle through an owner drain or hold handoff (other phases 409; skillhub-ipc-route settlement exception)',
+    MODEL_DOCUMENT_CONTROL: 'none: updates only the connected model picker document registry in memory and cancels retired reads',
     '/chat': 'refused: a new task at the entry check before it is created; input to an existing task by the queue',
     '/control/remote': 'refused for enable and Agent-Net on/off; exception for disable and revoke; status reads',
     '/control/telegram': 'refused: every action, list included, refuses with the hold reason (telegram.ts control → assertCurrent → assertWritable)',
@@ -29,11 +37,12 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/control/im-client/telegram': 'refused: same transport gate as /control/telegram, with an additional owner-generation check',
     '/control/im-client/feishu': 'refused: same transport gate as /control/feishu, with an additional owner-generation check',
     '/control/im-client/discord': 'refused: same transport gate as /control/discord, with an additional owner-generation check',
+    '/control/maintenance-restart': 'refused: maintenance control requires writable control for the pinned instance and verified receipt',
     '/control/stop': 'exception: stopping finishes accepted work (queue drain, usage, error rows)',
     '/control/attachment': 'none', HOST_IPC_MANIFEST_PATH: 'none', '/control/platform': 'none',
     '/web/pair': 'none', '/web/session': 'none', '/events': 'none', '/health': 'none', '/me': 'none',
     '/plugins': 'none', '/sessions': 'none', 'startsWith:/sessions/': 'none', 'endsWith:/messages': 'none',
-    '/connect': 'none', '/connect.js': 'none', '/': 'none', '/shim.js': 'none', 'startsWith:/assets/': 'none',
+    '/connect': 'none', '/connect.js': 'none', '/': 'none', '/boot.js': 'none', '/shim.js': 'none', 'startsWith:/assets/': 'none',
   };
   assert.deepEqual([...found].filter(path => !(path in classified)).sort(), [], 'paths server.mjs answers that are not classified');
   assert.deepEqual(Object.keys(classified).filter(path => !found.has(path)).sort(), [], 'classified paths server.mjs no longer answers');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -13,13 +13,17 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
-import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { snapshotRefForSession } from '../../../desktop/src/main/worktree/dirty.js';
-import { newRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { captureWorktreeContent } from '../../../desktop/src/main/worktree/contentSnapshot.js';
+import { newRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { createHostWorkingDirectory } from '../agent/working-directory.js';
+import { isPackagedWorktreeClient } from '../agent/worktree-restore.js';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -29,6 +33,40 @@ import { gitWorktreeIpcBindings } from './git-worktree.js';
 
 const CHANNEL = 'worktree:restore-status';
 const OWNER = 'restore-a';
+
+test('only the registered client matching the observed process and startup mutex may hold the restore lock', async t => {
+  const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restore-lock-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const pid = 123;
+  const registry = path.join(profile, '.dev-instances');
+  fs.mkdirSync(registry);
+  const identity = { startedAtMs: 1234, executablePath: path.join(profile, 'bin', 'Cindy.exe') };
+  const record = {
+    schemaVersion: 1, pid, runtime: 'client', worktreeLeaseProtocol: 1, state: 'starting', userDataDir: profile,
+    rootDir: path.join(profile, 'bin', 'resources', 'app.asar'), processIdentity: identity,
+  };
+  const write = (fields: object) => fs.writeFileSync(path.join(registry, `${pid}.json`), JSON.stringify({ ...record, ...fields }));
+  const check = () => isPackagedWorktreeClient(profile, pid, async () => identity);
+  assert.equal(await check(), false);
+  write({});
+  assert.equal(await check(), true);
+  assert.equal(await isPackagedWorktreeClient(profile, pid, async () => null), false);
+  for (const overrides of [
+    { runtime: 'embedded' }, { userDataDir: path.join(profile, 'elsewhere') },
+    { processIdentity: { ...identity, startedAtMs: 1233 } }, { worktreeLeaseProtocol: undefined },
+  ]) {
+    write(overrides);
+    assert.equal(await check(), false);
+  }
+  const dev = { ...identity, executablePath: path.join(profile, 'bin', 'CindyDev.exe') };
+  write({ processIdentity: dev });
+  assert.equal(await isPackagedWorktreeClient(profile, pid, async () => dev), false);
+  write({});
+  assert.equal(await isPackagedWorktreeClient(profile, pid, async () => {
+    write({ runtime: 'embedded' });
+    return identity;
+  }), false);
+});
 
 function fingerprint(root: string, directory = root): Array<{ name: string; value: string | null; modified: bigint }> {
   return fs.readdirSync(directory).sort().flatMap(name => {
@@ -41,7 +79,7 @@ function fingerprint(root: string, directory = root): Array<{ name: string; valu
   });
 }
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, writable = false, nestedSession?: 'live' | 'missing' | 'archived') {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restore-status-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -60,25 +98,41 @@ async function fixture(context: TestContext) {
   git('worktree', 'add', '-b', 'cindy/live', live);
   git('branch', 'xdt/missing');
   configureUserDataDir(profile);
+  configureAppDataDir(root);
 
-  const db = new Database(path.join(profile, 'fixture.sqlite'));
+  const db = new Database(path.join(profile, 'cindy-fixture.db'));
   t.after(() => db.close());
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
-  const add = (id: string, checkout: string, project = repo, remote: string | null = null) => db.prepare(
+  const add = (id: string, checkout: string, project = repo, remote: string | null = null, status = 'active') => db.prepare(
     'INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path, remote_host_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(id, 'maker', 'active', 'project', checkout, project, checkout, remote);
-  add('live', live);
-  add('missing', missing);
-  add('ssh', missing, repo, 'fixture-remote');
+  ).run(id, 'maker', status, 'project', checkout, project, checkout, remote);
+  if (nestedSession) {
+    const project = path.join(repo, 'packages', 'nested');
+    fs.mkdirSync(project, { recursive: true });
+    if (nestedSession === 'archived') {
+      git('branch', 'cindy/nested');
+      add('nested', path.join(repo, '.cindy-worktrees', 'nested'), project, null, 'archived');
+    } else {
+      add(nestedSession, nestedSession === 'live' ? live : missing, project, null, nestedSession === 'live' ? 'active' : 'archived');
+    }
+  } else {
+    add('live', live);
+    add('missing', missing);
+    add('ssh', missing, repo, 'fixture-remote');
+  }
   const bindPath = (id: string, value: string | null) => db.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(value, id);
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, OWNER);
   t.after(() => clearCurrentDbClient(client));
   let owner = { dataOwnerId: OWNER, ownerGeneration: 1, canEnterApp: true };
   const lifecycle = createHostWorktreeLifecycle(profile);
-  const bindings = gitWorktreeIpcBindings({ getWorktree: () => lifecycle,
+  let holdGeneration = 0;
+  let changeAtRead = false;
+  const bindings = gitWorktreeIpcBindings({
+    assertWritable: () => { assert.ok(writable); if (changeAtRead) { holdGeneration++; changeAtRead = false; } },
+    profileHoldGeneration: () => holdGeneration, getWorktree: () => lifecycle,
     isOwnerCurrent: current => current.dataOwnerId === owner.dataOwnerId && current.ownerGeneration === owner.ownerGeneration,
     isOwnerBoundaryPending: () => false });
   const instanceId = 'restore-status-fixture';
@@ -86,7 +140,7 @@ async function fixture(context: TestContext) {
   const outcomes: string[] = [];
   const ipcRoute = createHostIpcRoute({
     instanceId, bindings, entries: HOST_IPC_FAMILIES['git-worktree'], readOwnerStamp: () => owner,
-    assertWritable: () => assert.fail('held profile admitted a write'), log: event => outcomes.push(event.outcome),
+    assertWritable: () => { if (!writable) assert.fail('held profile admitted a write'); }, log: event => outcomes.push(event.outcome),
   });
   const server = createHostServer({ instanceId, token, probe: () => ({}), isOwnerReady: () => true,
     ipcRoute, webAuth: createWebAuth(), events: createEventHub(), getAuthState: () => owner });
@@ -109,10 +163,13 @@ async function fixture(context: TestContext) {
     },
   });
   const contract = findHostIpcEntry(CHANNEL)!;
+  const restore = (id: unknown) => proxy.invoke(findHostIpcEntry('worktree:restore-for-session')!, [id]);
   const invoke = (id: unknown) => proxy.invoke(contract, [id]);
-  const meta = (id: string, checkout: string) => ({
+  const branchSync = (branch: string, baseRepo = repo) => proxy.invoke(findHostIpcEntry('worktree:branch-sync-status')!, [{ baseRepo, branch }]);
+  const gitContext = (workdir: string) => proxy.invoke(findHostIpcEntry('git-context:get')!, [workdir]);
+  const meta = (id: string, checkout: string, branch = id === 'live' ? 'cindy/live' : 'xdt/missing') => ({
     sessionId: id, name: path.basename(checkout), path: checkout, baseRepo: repo,
-    branch: id === 'live' ? 'cindy/live' : 'xdt/missing', sourceBranch: 'main', createdAt: '2026-12-07T00:00:00.000Z',
+    branch, sourceBranch: 'main', createdAt: '2026-12-07T00:00:00.000Z',
   });
   const registry = path.join(profile, 'worktrees.json');
   const writeRegistry = () => fs.writeFileSync(registry, JSON.stringify({ worktrees: {
@@ -121,8 +178,10 @@ async function fixture(context: TestContext) {
   const record = await newRecycleRecord(meta('missing', missing));
   const saved = { ...record, phase: 'removed',
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
-  return { root, repo, profile, journal, live, missing, git, invoke, bindPath, add, registry, writeRegistry, saved, client,
-    routeResult: () => received, outcomes,
+  const remove = (id: string) => db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, remove, registry, writeRegistry, saved, client,
+    routeResult: () => received, outcomes, branchSync, gitContext, meta, lifecycle, owner: () => owner,
+    snapshot: () => getCurrentDbClientSnapshot()!,
     changes: () => db.prepare('SELECT total_changes()').pluck().get(),
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
     replaceDb: () => setCurrentDbClient(client, OWNER) };
@@ -398,3 +457,313 @@ test('an unrelated null registry entry does not hide the session checkout', asyn
   assert.deepEqual(await f.invoke('live'), { state: 'present', worktreePath: f.live, hasSnapshot: false });
   assert.deepEqual(fingerprint(f.root), before);
 });
+
+test('local client restores an archived task and its untracked bytes through the writable Host route', async t => {
+  const f = await fixture(t, true);
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'restore-fixture', updatedAt: Date.now(),
+  }));
+  f.git('config', 'core.autocrlf', 'false');
+  const checkout = path.join(f.repo, '.cindy-worktrees', 'archived');
+  const branch = 'cindy/archived';
+  const id = 'archived';
+  f.git('worktree', 'add', '-b', branch, checkout);
+  f.add(id, checkout, f.repo, null, 'archived');
+  const bytes = Buffer.from('saved draft\r\nsecond line\n');
+  fs.writeFileSync(path.join(checkout, 'draft16139.txt'), bytes);
+  const record = await newRecycleRecord({ sessionId: id, name: 'archived', baseRepo: f.repo, branch,
+    path: checkout, sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: OWNER } });
+  record.snapshot = await captureWorktreeContent(checkout, 'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(),
+    { includeUntracked: true, captureConflictState: true });
+  f.git('worktree', 'remove', '--force', checkout);
+  record.phase = 'removed';
+  await writeRecycleRecord(record);
+  assert.equal(fs.existsSync(checkout), false);
+  assert.equal(fs.existsSync(f.registry), false);
+  assert.deepEqual(await f.invoke(id), { state: 'restorable', worktreePath: checkout, hasSnapshot: true });
+
+  assert.deepEqual(await f.restore('another-account'), { ok: false, reason: 'no-worktree' });
+  assert.deepEqual(await f.restore('ssh'), { ok: false, reason: 'no-worktree' });
+  assert.equal(fs.existsSync(checkout), false);
+  const journalPath = path.join(f.journal, record.id + '.json');
+  const originalJournal = fs.readFileSync(journalPath);
+  fs.writeFileSync(journalPath, JSON.stringify({ ...record, meta: { ...record.meta, ownerStamp: { dataOwnerId: 'another-account' } } }));
+  const foreignJournal = fs.readFileSync(journalPath);
+  await assert.rejects(f.restore(id), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(fs.readFileSync(journalPath), foreignJournal);
+  assert.equal(fs.existsSync(checkout), false);
+  fs.writeFileSync(journalPath, originalJournal);
+  f.changeHoldDuringRestore();
+  await assert.rejects(f.restore(id), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.existsSync(checkout), false);
+  assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
+  const emptyDb = path.join(f.profile, 'cindy-unused.db');
+  fs.writeFileSync(emptyDb, '');
+  fs.writeFileSync(emptyDb + '-journal', '');
+  const snapshot = record.snapshot;
+  const checkRefs = () => {
+    assert.equal(f.git('rev-parse', snapshot.ref), snapshot.commit);
+    assert.equal(f.git('rev-parse', 'refs/heads/' + branch), snapshot.head);
+  };
+  await assert.rejects(f.restore(id), { code: 'WORKTREE_REFERENCES_UNVERIFIED' });
+  assert.equal(fs.existsSync(checkout), false);
+  assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
+  checkRefs();
+
+  fs.unlinkSync(emptyDb + '-journal');
+  const occupied = path.join(f.root, 'other-checkout');
+  f.git('worktree', 'add', occupied, branch);
+  assert.deepEqual(await f.restore(id), { ok: false, reason: 'git-error' });
+  checkRefs();
+  f.git('worktree', 'remove', occupied);
+  f.add('borrower', checkout);
+  await assert.rejects(f.restore(id), { code: 'WORKTREE_IN_USE' });
+  assert.deepEqual(fs.readdirSync(checkout), []);
+  checkRefs();
+  f.remove('borrower');
+  const stray = path.join(checkout, 'stray.txt');
+  fs.writeFileSync(stray, 'not from the snapshot');
+  await assert.rejects(f.restore(id), { code: 'WORKTREE_STATE_CHANGED' });
+  assert.equal(fs.readFileSync(stray, 'utf8'), 'not from the snapshot');
+  checkRefs();
+  fs.unlinkSync(stray);
+  assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
+  assert.deepEqual(fs.readFileSync(path.join(checkout, 'draft16139.txt')), bytes);
+  assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);
+  assert.deepEqual(await f.invoke(id), { state: 'present', worktreePath: checkout, hasSnapshot: false });
+});
+
+test('Host preflight holds borrower tasks while a managed directory is being removed or restored', async t => {
+  const f = await fixture(t);
+  const borrowerDir = path.join(f.live, 'nested');
+  const record = await newRecycleRecord({ ...f.saved.meta, sessionId: 'live', name: 'live', path: f.live, branch: 'cindy/live' });
+  const snapshot = await captureWorktreeContent(
+    f.live,
+    'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(),
+    { includeUntracked: true },
+  );
+  fs.mkdirSync(borrowerDir);
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async id => [id === 'live' ? f.live : borrowerDir],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  for (const [phase, ownerReady, borrowerReady] of [
+    ['removing', false, false], ['restoring', false, false], ['restored', true, true], ['removed', false, true],
+  ] as const) {
+    await writeRecycleRecord({ ...record, phase, snapshot });
+    assert.equal(await checkWorkDirExists('live', f.live, 'codex'), ownerReady, phase);
+    assert.equal(await checkWorkDirExists('borrower', borrowerDir, 'codex'), borrowerReady, phase);
+  }
+  for (const phase of ['removing', 'restoring'] as const) {
+    await writeRecycleRecord({ ...record, phase });
+    assert.equal(await checkWorkDirExists('live', f.live, 'codex'), false, `${phase}-without-snapshot`);
+    assert.equal(await checkWorkDirExists('borrower', borrowerDir, 'codex'), false, `${phase}-borrower-without-snapshot`);
+  }
+});
+
+test('Host preflight allows sends after branch-only restore with a discarded recovery record', async t => {
+  const f = await fixture(t, true);
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'restore-branch-only', updatedAt: Date.now(),
+  }));
+  const worktreeDir = path.join(f.repo, '.cindy-worktrees', 'branch-only');
+  const branch = 'cindy/branch-only';
+  const id = 'branch-only';
+  f.git('worktree', 'add', '-b', branch, worktreeDir);
+  f.add(id, worktreeDir, f.repo, null, 'archived');
+  const head = f.git('-C', worktreeDir, 'rev-parse', 'HEAD');
+  const record = await newRecycleRecord({
+    sessionId: id, name: 'branch-only', baseRepo: f.repo, branch,
+    path: worktreeDir, sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: OWNER },
+  });
+  f.git('worktree', 'remove', '--force', worktreeDir);
+  await writeRecycleRecord({
+    ...record,
+    phase: 'removed',
+    discardedSnapshot: { ref: 'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(), commit: head },
+  });
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [worktreeDir],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  assert.deepEqual(await f.invoke(id), { state: 'restorable', worktreePath: worktreeDir, hasSnapshot: false });
+  assert.equal(await checkWorkDirExists(id, worktreeDir, 'codex'), false);
+  assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
+  assert.deepEqual(await f.invoke(id), { state: 'present', worktreePath: worktreeDir, hasSnapshot: false });
+  assert.equal(await checkWorkDirExists(id, worktreeDir, 'codex'), true);
+});
+
+test('Host preflight holds a session with a historical removed record after another session restores the same path', async t => {
+  const f = await fixture(t);
+  const borrowerDir = path.join(f.live, 'nested');
+  fs.mkdirSync(borrowerDir);
+  const ownerRecord = await newRecycleRecord({ ...f.saved.meta, sessionId: 'live', name: 'live', path: f.live, branch: 'cindy/live' });
+  const successorRecord = await newRecycleRecord({ ...ownerRecord.meta, sessionId: 'successor', branch: 'cindy/successor' });
+  const successorSnapshot = await captureWorktreeContent(
+    f.live,
+    'refs/cindy/worktree-recovery/' + successorRecord.id + '/' + randomUUID(),
+    { includeUntracked: true },
+  );
+  await writeRecycleRecord({ ...successorRecord, phase: 'removed', snapshot: successorSnapshot });
+  await writeRecycleRecord({ ...ownerRecord, phase: 'restored' });
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async id => [id === 'borrower' ? borrowerDir : f.live],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  assert.equal(await checkWorkDirExists('live', f.live, 'codex'), true);
+  assert.equal(await checkWorkDirExists('borrower', borrowerDir, 'codex'), true);
+  assert.equal(await checkWorkDirExists('successor', f.live, 'codex'), false);
+});
+
+test('a nested project keeps its grouping while its bound checkout authorizes restore status and branch sync', async t => {
+  const f = await fixture(t, false, 'live');
+  const live = { ...f.meta('live', f.live), ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { live } }));
+  const changes = f.changes();
+  assert.deepEqual(await f.invoke('live'), { state: 'present', worktreePath: f.live, hasSnapshot: false });
+  assert.deepEqual(await f.branchSync(live.branch), {
+    branch: live.branch, remoteOnly: false, ahead: 0, behind: 0, dirtyFiles: 0, checkoutPath: f.live, blocked: 'no-remote',
+  });
+  await assert.rejects(f.gitContext(f.repo), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(f.branchSync(live.branch, path.join(f.repo, 'packages')), { code: 'PERMISSION_DENIED' });
+  f.git('worktree', 'add', '-b', 'cindy/other', path.join(f.repo, '.cindy-worktrees', 'other'));
+  await assert.rejects(f.branchSync('cindy/other'), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(f.gitContext(path.join(f.repo, '.cindy-worktrees', 'other')), { code: 'PERMISSION_DENIED' });
+  assert.equal(f.changes(), changes);
+});
+
+test('an archived nested project reads its registered branch without another root session', async t => {
+  const f = await fixture(t, false, 'missing');
+  const missing = { ...f.meta('missing', f.missing), ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { missing } }));
+  assert.deepEqual(await f.invoke('missing'), { state: 'restorable', worktreePath: f.missing, hasSnapshot: false });
+  const status = await f.branchSync(missing.branch) as { branch: string; ahead: number; behind: number; dirtyFiles: number; blocked?: string };
+  assert.equal(status.branch, 'xdt/missing');
+  assert.equal(status.ahead, 0);
+  assert.equal(status.behind, 0);
+  assert.equal(status.dirtyFiles, 0);
+  assert.equal(status.blocked, 'no-remote');
+});
+
+test('a nested archived project restores from its matching recycle record after registry removal', async t => {
+  const f = await fixture(t, true, 'archived');
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'restore-nested-record', updatedAt: Date.now(),
+  }));
+  const checkout = path.join(f.repo, '.cindy-worktrees', 'nested');
+  const branch = 'cindy/nested';
+  f.git('worktree', 'add', checkout, branch);
+  fs.writeFileSync(path.join(checkout, 'draft-nested.txt'), 'nested draft');
+  const record = await newRecycleRecord({
+    sessionId: 'nested', name: 'nested', baseRepo: f.repo, branch, path: checkout,
+    sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: OWNER },
+  });
+  record.snapshot = await captureWorktreeContent(checkout, 'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(),
+    { includeUntracked: true, captureConflictState: true });
+  f.git('worktree', 'remove', '--force', checkout);
+  assert.equal(fs.existsSync(f.registry), false);
+  await assert.rejects(f.invoke('nested'), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(f.branchSync(branch), { code: 'PERMISSION_DENIED' });
+  record.phase = 'removed';
+  await writeRecycleRecord(record);
+  assert.equal(fs.existsSync(checkout), false);
+  assert.equal(fs.existsSync(f.registry), false);
+
+  const journalPath = path.join(f.journal, record.id + '.json');
+  const original = fs.readFileSync(journalPath);
+  fs.writeFileSync(journalPath, JSON.stringify({ ...record, meta: { ...record.meta, ownerStamp: { dataOwnerId: 'restore-b' } } }));
+  await assert.rejects(f.invoke('nested'), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(f.branchSync(branch), { code: 'PERMISSION_DENIED' });
+  fs.writeFileSync(journalPath, JSON.stringify({ ...record, phase: 'pending' }));
+  await assert.rejects(f.invoke('nested'), { code: 'PERMISSION_DENIED' });
+  fs.writeFileSync(journalPath, JSON.stringify({ ...record, phase: 'removing', snapshot: undefined }));
+  await assert.rejects(f.invoke('nested'), { code: 'PERMISSION_DENIED' });
+  fs.writeFileSync(journalPath, JSON.stringify({ ...record, phase: 'restoring' }));
+  assert.deepEqual(await f.invoke('nested'), { state: 'restorable', worktreePath: checkout, hasSnapshot: true });
+  fs.writeFileSync(journalPath, original);
+
+  assert.deepEqual(await f.invoke('nested'), { state: 'restorable', worktreePath: checkout, hasSnapshot: true });
+  const before = await f.branchSync(branch) as { branch: string; checkoutPath?: string; blocked?: string };
+  assert.equal(before.branch, branch);
+  assert.equal(before.checkoutPath, undefined);
+  assert.equal(before.blocked, 'no-remote');
+  await assert.rejects(f.gitContext(f.repo), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(f.gitContext(checkout), { code: 'PERMISSION_DENIED' });
+
+  assert.deepEqual(await f.restore('nested'), { ok: true, snapshotApplied: true });
+  assert.equal(fs.readFileSync(path.join(checkout, 'draft-nested.txt'), 'utf8'), 'nested draft');
+  assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);
+  assert.deepEqual(await f.invoke('nested'), { state: 'present', worktreePath: checkout, hasSnapshot: false });
+  const after = await f.branchSync(branch) as { checkoutPath?: string };
+  assert.equal(after.checkoutPath, checkout);
+});
+
+test('a nested archived project restores automatically before sending through the Host preflight', async t => {
+  const f = await fixture(t, true, 'archived');
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'restore-nested-preflight', updatedAt: Date.now(),
+  }));
+  const checkout = path.join(f.repo, '.cindy-worktrees', 'nested');
+  const branch = 'cindy/nested';
+  f.git('worktree', 'add', checkout, branch);
+  fs.writeFileSync(path.join(checkout, 'preflight-draft.txt'), 'preflight draft');
+  const record = await newRecycleRecord({
+    sessionId: 'nested', name: 'nested', baseRepo: f.repo, branch, path: checkout,
+    sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: OWNER },
+  });
+  record.snapshot = await captureWorktreeContent(checkout, 'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(),
+    { includeUntracked: true, captureConflictState: true });
+  f.git('worktree', 'remove', '--force', checkout);
+  record.phase = 'removed';
+  await writeRecycleRecord(record);
+  assert.equal(fs.existsSync(checkout), false);
+
+  const readiness = await f.lifecycle.ensureReadyForSend('nested', checkout, {
+    owner: f.owner(), client: f.snapshot(), assertWritable() {}, profileHoldGeneration: () => 0,
+  });
+  assert.equal(readiness, 'ready');
+  assert.equal(fs.readFileSync(path.join(checkout, 'preflight-draft.txt'), 'utf8'), 'preflight draft');
+  assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);
+  assert.deepEqual(await f.invoke('nested'), { state: 'present', worktreePath: checkout, hasSnapshot: false });
+});
+
+for (const [reason, sessionId, dataOwnerId, extra] of [
+  ['a foreign owner', 'live', 'restore-b', {}],
+  ['an entry without an owner stamp', 'live', OWNER, { omitStamp: true }],
+  ['a mismatched session checkout', 'missing', OWNER, {}],
+  ['a registry entry for another repository root', 'live', OWNER, { baseRepo: 'root' }],
+  ['a quarantined entry', 'live', OWNER, { quarantinePath: true }],
+] as const) {
+  test(`a nested project cannot authorize the repository through ${reason}`, async t => {
+    const f = await fixture(t, true, sessionId);
+    const base = f.meta('live', f.live);
+    const entry = {
+      ...base,
+      ...('baseRepo' in extra ? { baseRepo: f.root } : {}),
+      ...('quarantinePath' in extra ? { quarantinePath: path.join(f.root, 'quarantine-live') } : {}),
+      sessionId,
+      ...('omitStamp' in extra ? {} : { ownerStamp: { dataOwnerId } }),
+    };
+    fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { [sessionId]: entry } }));
+    await assert.rejects(f.branchSync(entry.branch), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(f.invoke(sessionId), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(f.restore(sessionId), { code: 'PERMISSION_DENIED' });
+  });
+}

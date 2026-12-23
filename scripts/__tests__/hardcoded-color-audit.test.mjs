@@ -10,6 +10,7 @@ import { findBareColors, matchBareColors } from '../shared/hardcoded-color-match
 import { addedLines, inspectFile, readExemptions, validateExemptions, objectPathAt, audit } from '../hardcoded-color-audit.mjs';
 import { classifyDesignLayer, reportDesignLayers } from '../shared/design-layer-report.mjs';
 import { resolvePosixShell } from '../lib/posix-shell.mjs';
+import { HOST_SHARD_COUNTS, hostMatrix, hostTargetedMatrix } from '../ci-changes.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const exemptions = readExemptions(root);
 const renderer = 'apps/desktop/src/renderer/';
@@ -18,6 +19,14 @@ const inspect = (file, source) => inspectFile(file, source, new Set(source.split
 const archivedExemptions = JSON.parse(fs.readFileSync(path.join(root, 'scripts/hardcoded-color-exemptions.archive.json'), 'utf8')).entries;
 const bash = resolvePosixShell('bash');
 const runBash = script => bash ? spawnSync(bash, ['-e', '-c', script]) : null;
+
+test('GitHub workflows parse with a trigger and at least one job on both runner tiers', () => {
+  const dir = path.join(root, '.github/workflows');
+  for (const file of fs.readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
+    const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    assert.ok(workflow?.on && Object.keys(workflow.jobs ?? {}).length > 0, file);
+  }
+});
 
 test('Tailwind palette candidates report light/dark variants without expanding blocking scope', () => {
   const hits = inspect(`${renderer}components/Example.tsx`, '<div className="bg-red-50 dark:bg-red-950/30 text-red-600 border-[var(--error-border)]" />');
@@ -357,8 +366,9 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $LINUX_MOBILE_UNIT_RESULT: 'success',
     $PACKAGES_UNIT_REQUIRED: 'true',
     $LINUX_PACKAGES_UNIT_RESULT: 'success',
-    $HOST_REQUIRED: 'true',
+    $HOST_MODE: 'full',
     $HOST_REGRESSIONS_RESULT: 'success',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   };
   const renderVerify = (overrides) =>
     Object.entries({ ...verifyDefaults, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), summary.run);
@@ -381,12 +391,21 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
       assert.equal(aggregate.status === 0, result === 'success', `${target}=${result}`);
     }
   }
-  for (const required of ['true', 'false', '']) {
-    for (const hosts of ['success', 'failure', 'cancelled', 'skipped']) {
-      const aggregate = runBash(renderVerify({ $HOST_REQUIRED: required, $HOST_REGRESSIONS_RESULT: hosts }));
-      if (!aggregate) return t.skip('Git Bash is unavailable on this host');
-      const hostOk = (required === 'true' && hosts === 'success') || (required === 'false' && hosts === 'skipped');
-      assert.equal(aggregate.status === 0, hostOk, `host required=${required} result=${hosts}`);
+  for (const mode of ['full', 'targeted', 'none', '']) {
+    for (const fullRes of ['success', 'failure', 'cancelled', 'skipped']) {
+      for (const targetedRes of ['success', 'failure', 'skipped']) {
+        const aggregate = runBash(renderVerify({
+          $HOST_MODE: mode,
+          $HOST_REGRESSIONS_RESULT: fullRes,
+          $HOST_REGRESSIONS_TARGETED_RESULT: targetedRes,
+        }));
+        if (!aggregate) return t.skip('Git Bash is unavailable on this host');
+        const hostOk =
+          (mode === 'full' && fullRes === 'success' && targetedRes === 'skipped') ||
+          (mode === 'targeted' && fullRes === 'skipped' && targetedRes === 'success') ||
+          (mode === 'none' && fullRes === 'skipped' && targetedRes === 'skipped');
+        assert.equal(aggregate.status === 0, hostOk, `host mode=${mode} full=${fullRes} targeted=${targetedRes}`);
+      }
     }
   }
   const docsOnly = {
@@ -407,8 +426,9 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $LINUX_MOBILE_UNIT_RESULT: 'skipped',
     $PACKAGES_UNIT_REQUIRED: 'false',
     $LINUX_PACKAGES_UNIT_RESULT: 'skipped',
-    $HOST_REQUIRED: 'false',
+    $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   };
   const docsPass = runBash(renderVerify(docsOnly));
   if (!docsPass) return t.skip('Git Bash is unavailable on this host');
@@ -486,6 +506,22 @@ test('actual layer reporter keeps visible keycap and chart marks separate from t
   }
 });
 
+test('PR closure uses the standard closed event and shares only the PR client CI group without checkout', () => {
+  const readWorkflow = name => matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8'));
+  const ci = readWorkflow('ci.yml');
+  const cleanup = readWorkflow('cancel-closed-pr-ci.yml');
+  assert.deepEqual(cleanup.on, { pull_request: { types: ['closed'] } });
+  assert.deepEqual(cleanup.permissions, {});
+  assert.equal(ci.concurrency.group, 'client-ci-${{ github.event.pull_request.number || github.ref }}');
+  assert.equal(cleanup.concurrency.group, "client-ci-${{ github.run_attempt == 1 && github.event.number || format('close-replay-{0}', github.run_id) }}");
+  assert.equal(cleanup.concurrency['cancel-in-progress'], true);
+  assert.deepEqual(Object.keys(cleanup.jobs), ['record']);
+  const { record } = cleanup.jobs;
+  assert.equal(record.permissions, undefined);
+  assert.equal(record.steps.length, 1);
+  assert.equal(record.steps[0].uses, undefined);
+});
+
 test('CI design commands feed the existing verify job and preserve Windows aggregation', (t) => {
   const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
@@ -523,23 +559,51 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     'linux-mobile-unit',
     'linux-packages-unit',
     'host-regressions',
+    'host-regressions-targeted',
   ]);
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
-  assert.equal(host.if, "needs.changes.outputs.host == 'true'");
-  assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
+  assert.equal(host.if, "needs.changes.outputs.host_mode == 'full'");
   assert.equal(host['continue-on-error'], undefined);
-  assert.deepEqual(host.strategy.matrix.shard, [1, 2]);
+  assert.equal(host.strategy['fail-fast'], false);
+  assert.equal(host.strategy.matrix, '${{ fromJSON(needs.changes.outputs.host_matrix) }}');
+  assert.equal(workflow.jobs.changes.outputs.host_mode, '${{ steps.changes.outputs.host_mode }}');
+  assert.equal(workflow.jobs.changes.outputs.host_files_json, '${{ steps.changes.outputs.host_files_json }}');
+  assert.equal(workflow.jobs.changes.outputs.host_matrix, '${{ steps.changes.outputs.host_matrix }}');
+  assert.equal(workflow.jobs.changes.outputs.host_targeted_matrix, '${{ steps.changes.outputs.host_targeted_matrix }}');
+  const hostTargeted = workflow.jobs['host-regressions-targeted'];
+  assert.equal(hostTargeted.needs, 'changes');
+  assert.equal(hostTargeted.if, "needs.changes.outputs.host_mode == 'targeted'");
+  assert.equal(hostTargeted['continue-on-error'], undefined);
+  assert.equal(hostTargeted.strategy['fail-fast'], false);
+  assert.equal(hostTargeted.strategy.matrix, '${{ fromJSON(needs.changes.outputs.host_targeted_matrix) }}');
+  assert.equal(hostTargeted.env.XDT_CI_HOST_FILES_JSON, '${{ needs.changes.outputs.host_files_json }}');
+  assert.deepEqual(JSON.parse(hostTargetedMatrix({ macos: false })).os, ['ubuntu-latest', 'windows-latest']);
+  assert.deepEqual(JSON.parse(hostTargetedMatrix({ macos: true })).os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
+  assert.equal(hostTargeted.steps.find(s => s.name === 'Run targeted Host regressions')?.run, 'pnpm --filter @cindy/host test:files');
+  assert.equal(hostTargeted.steps.find(s => s.name === 'Typecheck Host')?.if, "matrix.os == 'ubuntu-latest'");
+  assert.equal(hostTargeted.steps.find(s => s.name === 'Typecheck Host')?.run, 'pnpm --filter @cindy/host typecheck');
+  assert.deepEqual(Object.keys(HOST_SHARD_COUNTS), ['ubuntu-latest', 'windows-latest', 'macos-latest']);
+  for (const macos of [true, false]) {
+    const hostLegs = JSON.parse(hostMatrix({ macos })).include;
+    for (const [os, count] of Object.entries(HOST_SHARD_COUNTS)) {
+      assert.ok(Number.isInteger(count) && count >= 6, `${os} needs shards 1-6 for the acceptance steps`);
+      const expected = os === 'macos-latest' && !macos ? []
+        : Array.from({ length: count }, (_, index) => ({ os, shard: index + 1, count }));
+      assert.deepEqual(hostLegs.filter(leg => leg.os === os), expected, os);
+    }
+  }
+  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})');
   assert.equal(host['timeout-minutes'], 20);
   assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
-    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/2');
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}');
   const hostAcceptanceShards = {
-    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 1',
-    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
-    'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 1',
-    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 2',
-    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 1',
-    'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 2",
+    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 5',
+    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 6",
+    'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 3',
+    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 6',
+    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 4',
+    'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 1",
     'pnpm --filter @cindy/host typecheck': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
     'pnpm check:host-channels': "matrix.os == 'ubuntu-latest' && matrix.shard == 2",
   };
@@ -639,8 +703,9 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $LINUX_MOBILE_UNIT_RESULT: 'skipped',
     $PACKAGES_UNIT_REQUIRED: 'false',
     $LINUX_PACKAGES_UNIT_RESULT: 'skipped',
-    $HOST_REQUIRED: 'false',
+    $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   };
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);
@@ -654,6 +719,26 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $DESKTOP_UNIT_MODE: 'unknown',
     $LINUX_UNIT_SHARDS_RESULT: 'skipped',
     $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
+  })).status, 0);
+  assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'full',
+    $HOST_REGRESSIONS_RESULT: 'success',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+  })).status, 0);
+  assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'targeted',
+    $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'success',
+  })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'targeted',
+    $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'failure',
+  })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'unknown',
+    $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   })).status, 0);
 });
 
@@ -806,4 +891,59 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
   assert.deepEqual(run('const A = "flex [border-radius:6px]";'), ['block']);
   assert.deepEqual(run('<div className="[border-radius:8px]" />'), []);
   assert.deepEqual(run('const h = "CSS example: border-radius: 6px";'), ['report']);
+});
+
+test('Host channel coverage base uses HEAD^1 for PR merge commits and EVENT_BASE for merge_group and push', (t) => {
+  if (!bash) return t.skip('Git Bash is unavailable on this host');
+  const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
+  const step = workflow.jobs['host-regressions'].steps.find(s => s.id === 'channel-base');
+  assert.ok(step);
+  assert.equal(step.env.EVENT_NAME, '${{ github.event_name }}');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-base-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  const runnerTemp = path.join(dir, 'runner-temp');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(runnerTemp);
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { env: gitEnv, encoding: 'utf8' }).trim();
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'v1\n');
+  git('add', 'base.txt');
+  git('commit', '--no-gpg-sign', '-m', 'stale base');
+  const staleBase = git('rev-parse', 'HEAD');
+  git('checkout', '-b', 'pr-branch');
+  fs.writeFileSync(path.join(repo, 'pr.txt'), 'pr\n');
+  git('add', 'pr.txt');
+  git('commit', '--no-gpg-sign', '-m', 'pr change');
+  git('checkout', 'main');
+  fs.writeFileSync(path.join(repo, 'main.txt'), 'latest\n');
+  git('add', 'main.txt');
+  git('commit', '--no-gpg-sign', '-m', 'latest main');
+  const latestMain = git('rev-parse', 'HEAD');
+  git('merge', '--no-ff', '--no-gpg-sign', 'pr-branch', '-m', 'synthetic pr merge');
+  const resolveBase = (eventName, eventBase) => {
+    const outFile = path.join(dir, `${eventName}.out`);
+    fs.writeFileSync(outFile, '');
+    const res = spawnSync(bash, ['-e', '-c', step.run], {
+      cwd: repo,
+      env: { ...gitEnv, EVENT_NAME: eventName, EVENT_BASE: eventBase, GITHUB_OUTPUT: outFile, RUNNER_TEMP: runnerTemp },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, `${eventName}: ${res.stderr}`);
+    const match = /^sha=([0-9a-f]+)$/m.exec(fs.readFileSync(outFile, 'utf8'));
+    assert.ok(match, eventName);
+    return match[1];
+  };
+  assert.equal(resolveBase('pull_request', staleBase), latestMain);
+  assert.equal(resolveBase('pull_request_target', staleBase), latestMain);
+  assert.equal(resolveBase('merge_group', staleBase), staleBase);
+  assert.equal(resolveBase('push', staleBase), staleBase);
+  assert.equal(fs.existsSync(path.join(runnerTemp, 'channel-report')), true);
 });

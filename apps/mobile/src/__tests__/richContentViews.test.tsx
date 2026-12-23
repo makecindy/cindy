@@ -4,15 +4,21 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MermaidDiagramWebView, type MermaidDiagramWebViewHandle } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
-import { RichContentContext } from '@/session/richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
+import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
+import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
+import { buildMediaPlayerWebViewCommand } from '@/session/mediaPlayerWebViewHtml';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
   props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
   dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
+  postMessage: vi.fn(), stopLoading: vi.fn(),
+  appState: 'active' as 'active' | 'background',
+  onAppStateChange: undefined as ((state: 'active' | 'background' | 'inactive') => void) | undefined,
 }));
 vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
@@ -27,7 +33,13 @@ vi.mock('react-native', async () => {
       if (props.accessibilityRole === 'button') state.play = props.onPress;
       return props.children;
     },
-    AppState: { addEventListener: () => ({ remove: () => undefined }) },
+    AppState: {
+      get currentState() { return state.appState; },
+      addEventListener: (_event: string, callback: typeof state.onAppStateChange) => {
+        state.onAppStateChange = callback;
+        return { remove: () => { state.onAppStateChange = undefined; } };
+      },
+    },
     Linking: { openURL: state.openURL },
     Image: (props: any) => {
       state.image = props;
@@ -41,7 +53,7 @@ vi.mock('react-native-webview', async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
     state.props = props;
-    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject }));
+    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, postMessage: state.postMessage, stopLoading: state.stopLoading }));
     useEffect(() => { state.mounts++; state.live++; return () => { state.live--; }; }, []);
     return null;
   }) };
@@ -62,6 +74,7 @@ vi.mock('@/theme', () => ({
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
+let container: HTMLElement;
 let runtime: RichContentRuntime;
 const png = 'iVBORw0KGgo' + 'A'.repeat(30);
 function render(kind: 'mermaid' | 'math', source: string, active = true, readingScale: ReadingScale = 'md') {
@@ -76,11 +89,128 @@ function tick(ms = 200) { act(() => vi.advanceTimersByTime(ms)); }
 function message(props: any, payload: unknown) { act(() => props.onMessage({ nativeEvent: { data: JSON.stringify(payload) } })); }
 beforeEach(() => {
   vi.useFakeTimers(); runtime = new RichContentRuntime();
+  state.appState = 'active';
   state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
   state.openURL.mockClear(); state.play = null;
-  root = createRoot(document.createElement('div'));
+  state.postMessage.mockClear(); state.stopLoading.mockClear();
+  container = document.createElement('div');
+  root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
+
+it('reports a terminated inline audio renderer once without replaying it or failing its replacement', () => {
+  const onStatusChange = vi.fn();
+  const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: `https://fixture.invalid/${name}.mp3`, onStatusChange,
+  })));
+  show('first');
+  const first = state.props;
+  expect(first.source.html).toContain('<audio controls');
+  act(() => {
+    first.onContentProcessDidTerminate();
+    first.onContentProcessDidTerminate();
+  });
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+  expect(state.mounts).toBe(1);
+
+  show('second');
+  const second = state.props;
+  onStatusChange.mockClear();
+  act(() => first.onContentProcessDidTerminate());
+  expect(onStatusChange).not.toHaveBeenCalled();
+  act(() => second.onContentProcessDidTerminate());
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+});
+
+it('preserves one video renderer retry after resuming an interrupted load and reports a second termination', () => {
+  const onStatusChange = vi.fn();
+  const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'video', url: `https://fixture.invalid/${name}.mp4`, onStatusChange,
+  })));
+  show('first');
+  act(() => state.onAppStateChange!('background'));
+  act(() => state.onAppStateChange!('active'));
+  expect(state.mounts).toBe(2);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(3);
+  expect(onStatusChange).not.toHaveBeenCalled();
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(3);
+  expect(state.live).toBe(0);
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(0);
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+
+  const stale = state.props;
+  show('second');
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(1);
+  expect(state.mounts).toBe(4);
+  act(() => { stale.onRenderProcessGone(); stale.onError(); });
+  expect(state.live).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(5);
+  expect(onStatusChange).toHaveBeenCalledTimes(1);
+});
+
+it('keeps playing and loading through a transient inactive state and stops only when the app is backgrounded', () => {
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: 'https://fixture.invalid/recording.mp3',
+  })));
+  act(() => state.onAppStateChange!('inactive'));
+  expect(state.postMessage).not.toHaveBeenCalled();
+  expect(state.stopLoading).not.toHaveBeenCalled();
+  act(() => state.onAppStateChange!('active'));
+  expect(state.mounts).toBe(1);
+  act(() => state.onAppStateChange!('background'));
+  expect(state.postMessage).toHaveBeenCalledExactlyOnceWith(buildMediaPlayerWebViewCommand('pause'));
+  expect(state.stopLoading).toHaveBeenCalledOnce();
+  act(() => state.onAppStateChange!('active'));
+  expect(state.mounts).toBe(2);
+});
+
+it('does not reload on return when the load had already finished before backgrounding', () => {
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: 'https://fixture.invalid/recording.mp3',
+  })));
+  act(() => state.props.onLoadEnd());
+  act(() => state.onAppStateChange!('background'));
+  act(() => state.onAppStateChange!('active'));
+  expect(state.postMessage).toHaveBeenCalledExactlyOnceWith(buildMediaPlayerWebViewCommand('pause'));
+  expect(state.stopLoading).toHaveBeenCalledOnce();
+  expect(state.mounts).toBe(1);
+});
+
+it('uses the loopback HTTP origin as baseUrl for local audio streams to avoid Android mixed-content blocking', () => {
+  const loopbackUrl = `http://127.0.0.1:41234/${'a'.repeat(43)}`;
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio',
+    mimeType: 'audio/mpeg',
+    url: loopbackUrl,
+  })));
+  expect(state.props.source.baseUrl).toBe('http://127.0.0.1:41234/');
+
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio',
+    mimeType: 'audio/mpeg',
+    url: 'https://fixture.invalid/recording.mp3',
+  })));
+  expect(state.props.source.baseUrl).toBe('https://xdt-maker-mobile.local');
+});
+
+it.each([true, false])('returns to the poster after Android renderer loss (didCrash=%s) until playback is requested', didCrash => {
+  act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
+  act(() => state.play());
+  const first = state.props;
+  act(() => first.onRenderProcessGone({ nativeEvent: { didCrash } }));
+  expect(state.live).toBe(0);
+  expect(state.imageLive).toBe(1);
+  act(() => state.play());
+  expect(state.mounts).toBe(2);
+  act(() => { first.onError(); first.onRenderProcessGone(); });
+  expect(state.live).toBe(1);
+  act(() => state.props.onContentProcessDidTerminate());
+  expect(state.live).toBe(0);
+  expect(state.openURL).not.toHaveBeenCalled();
+});
 
 it('keeps video login and return navigation inside the persistent native WebView', () => {
   act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
@@ -190,7 +320,7 @@ it('reflows the same formula when reading size changes and restores its measured
   }
 });
 
-it('ignores stale snapshots and invalidates content, theme and width independently', () => {
+it('ignores stale snapshots, invalidates content and theme, and keeps the preview across width changes', () => {
   render('mermaid', 'graph TD; A-->B'); tick(); const old = state.props;
   render('mermaid', 'graph TD; A-->C'); tick();
   message(old, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
@@ -199,8 +329,12 @@ it('ignores stale snapshots and invalidates content, theme and width independent
   expect(state.live).toBe(0);
   state.dark = true; render('mermaid', 'graph TD; A-->C'); tick(); expect(state.live).toBe(1);
   message(state.props, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
+  const darkUri = state.image.source.uri;
   act(() => state.layout({ nativeEvent: { layout: { width: 480 } } }));
-  tick(); expect(state.live).toBe(1);
+  tick();
+  expect(state.live).toBe(0);
+  expect(state.imageLive).toBe(1);
+  expect(state.image.source.uri).toBe(darkUri);
 });
 
 it('keeps the live view when snapshots fail or exceed the cache budget, and falls back on image decode failure', () => {
@@ -212,6 +346,69 @@ it('keeps the live view when snapshots fail or exceed the cache budget, and fall
   message(state.props, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
   act(() => state.image.onError()); tick(); expect(state.live).toBe(1);
   expect(state.props.source.html).toContain('if (!false) return;');
+});
+
+function RichHistory({ active = true, diagram = false }: { active?: boolean; diagram?: boolean }) {
+  useMessageRichContentLifecycle(runtime, active, false);
+  return <RichContentContext.Provider value={runtime}>
+    {diagram ? <MermaidDiagramWebView active={active} cachePreview source="graph TD; A-->B" />
+      : <MathFormulaWebView active={active} source="x^2" />}
+  </RichContentContext.Provider>;
+}
+
+function changeAppState(next: typeof state.appState) {
+  act(() => {
+    state.appState = next;
+    state.onAppStateChange!(next);
+  });
+}
+
+it.each([false, true])('pauses pending work but keeps an admitted view across the next pause (diagram=%s)', diagram => {
+  act(() => root.render(<RichHistory diagram={diagram} />));
+  act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
+  changeAppState('background');
+  tick();
+  expect(state.mounts).toBe(0);
+  changeAppState('active');
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.live).toBe(1);
+  changeAppState('background');
+  tick();
+  expect(state.live).toBe(1);
+  changeAppState('active');
+  tick();
+  expect(state.mounts).toBe(1);
+});
+
+it('starts paused in background and discards inactive history work before resuming', () => {
+  state.appState = 'background';
+  act(() => root.render(<RichHistory />));
+  act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
+  tick();
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichHistory active={false} />));
+  expect(state.onAppStateChange).toBeUndefined();
+  state.appState = 'active';
+  tick();
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichHistory />));
+  tick();
+  expect(state.mounts).toBe(1);
+});
+
+it('removes the listener and resumed timer if the history unmounts before admission', () => {
+  act(() => root.render(<RichHistory />));
+  act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
+  changeAppState('background');
+  changeAppState('active');
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => root.render(null));
+  expect(vi.getTimerCount()).toBe(0);
+  expect(state.onAppStateChange).toBeUndefined();
+  tick();
+  expect(state.mounts).toBe(0);
 });
 
 it('keeps immediate formula mounting and measured height reuse without the Android runtime', () => {
@@ -241,6 +438,49 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('script.textContent =');
   expect(state.props.source.html).toContain('overflow-x: auto');
   expect(state.props.source.html).not.toContain('wrong');
+});
+
+it('restores a visible iOS formula after WebKit termination and shows its source after the retry is exhausted', () => {
+  const show = (source: string) => act(() => root.render(createElement(MathFormulaWebView, { source })));
+  show('x^2 + y^2 = z^2');
+  expect(state.live).toBe(1);
+  const first = state.props;
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.mounts).toBe(2);
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('x^2 + y^2 = z^2');
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+
+  const replacement = state.props;
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(0);
+  expect(container.textContent).toContain('x^2 + y^2 = z^2');
+
+  show('E = mc^2');
+  expect(state.live).toBe(1);
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('E = mc^2');
+});
+
+it('shows formula source after bounded recovery and exposes retry for mermaid when the Android renderer exits', () => {
+  render('math', 'a+b=c'); tick();
+  expect(state.mounts).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(2);
+  expect(container.textContent).not.toContain('a+b=c');
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(2);
+  expect(state.live).toBe(0);
+  expect(container.textContent).toContain('a+b=c');
+
+  render('mermaid', 'graph LR; A-->B'); tick();
+  const mermaidMounts = state.mounts;
+  expect(state.live).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.live).toBe(0);
+  expect(state.mounts).toBe(mermaidMounts);
 });
 
 it('keeps full-screen diagrams live and exports through the original request/response handle', async () => {

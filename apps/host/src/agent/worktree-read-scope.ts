@@ -7,6 +7,8 @@ import {
 } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
+import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
+import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
 export interface SessionDirectoryRow {
@@ -73,6 +75,38 @@ export async function readOwnerWorktreeScope(
   return { sessions: byId, roots: [...candidates], signal };
 }
 
+export async function resolveBoundWorktreeBase(
+  meta: WorktreeMeta,
+  row: SessionDirectoryRow,
+  owner: OwnerStampLike,
+): Promise<string | null> {
+  if (!owner.dataOwnerId || !meta || typeof meta !== 'object'
+    || meta.ownerStamp?.dataOwnerId !== owner.dataOwnerId
+    || meta.sessionId !== row.id || row.remoteHostId || row.status === 'deleted'
+    || meta.quarantinePath || meta.pendingSessionTransfer
+    || !row.worktreePath || !row.projectDir
+    || ![row.worktreePath, row.projectDir, meta.path, meta.baseRepo].every(value =>
+      typeof value === 'string' && path.isAbsolute(value) && !value.split(/[\\/]/).includes('..'))) return null;
+  try {
+    const parsed = parseManagedWorktreePath(meta.path);
+    if (!parsed) return null;
+    const [base, declaredBase, project, rowCheckout, checkout] = await Promise.all([
+      physicalWorktreeKey(parsed.baseRepo),
+      physicalWorktreeKey(meta.baseRepo),
+      physicalWorktreeKey(row.projectDir),
+      physicalWorktreeKey(row.worktreePath),
+      physicalWorktreeKey(meta.path),
+    ]);
+    if (path.relative(base, declaredBase) !== '' || path.relative(checkout, rowCheckout) !== '') return null;
+    const expected = path.join(base, path.basename(path.dirname(path.resolve(meta.path))), parsed.name);
+    if (path.relative(checkout, expected) !== ''
+      || path.relative(base, project) === '' || !isWithinPhysicalRoot(project, base)) return null;
+    return await realpath(parsed.baseRepo);
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveOwnedDirectory(
   candidate: string,
   scope: OwnerWorktreeScope,
@@ -134,11 +168,12 @@ export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: s
   return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
-export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings'>;
+export type HostCreatedWorktreeMeta = Omit<WorktreeMeta, 'activatingBranch' | 'longPathRecovery'>;
+export type HostWorktreeMeta = Omit<HostCreatedWorktreeMeta, 'multiboxWarnings'>;
 
 const WORKTREE_META_KEYS = [
   'sessionId', 'name', 'path', 'baseRepo', 'branch', 'sourceBranch', 'createdAt', 'generation',
-  'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'multibox', 'multiboxEnv',
+  'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'pendingCommit', 'creationMs', 'sparseProfile', 'multibox', 'multiboxEnv',
   'pendingSessionTransfer', 'ownerStamp',
 ] as const satisfies readonly (keyof HostWorktreeMeta)[];
 

@@ -6,15 +6,21 @@ export default {
   real: 'Continue-on-another-computer dialog, the source task banner states and the move dividers',
   notCovered: 'Actual device transport, packing and the target computer. Uses fixture devices and move states.',
   stubs: {
-    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => [];',
+    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => []; export const readRemoteBots = () => [];',
     'src/renderer/features/bots/BotCollaborationCard': 'export const BotTaskCard = () => null; export const BotSessionTaskCard = () => null; export const BotSessionTaskMessageTrace = () => null;',
     'src/renderer/features/learn/LearnStatusCard': 'export const LearnStatusCard = () => null;',
   },
   cases: {
     default: { about: 'Dialog for a running task: one computer can take it, the others say why not, bindings listed' },
     idle: { about: 'Dialog for an idle task: no wait/stop choice', data: { running: false } },
+    'relay-blocked': { about: 'Self-hosted relay prevents attachment upload', data: { running: false, refusal: 'MIGRATION_RELAY_BLOCKED' } },
+    'narrow-relay': { about: 'Attachment refusal above the actions at 320px', data: { running: false, refusal: 'MIGRATION_RELAY_BLOCKED' }, viewport: { width: 320, height: 720 } },
+    'peer-refused': { about: 'The destination declined the task', data: { running: false, refusal: 'MIGRATION_PEER_REJECTED' } },
+    'no-space': { about: 'The destination needs more space', data: { running: false, refusal: 'MIGRATION_NO_SPACE' } },
     changes: { about: 'Dialog for a Git project: only the code changes go, into the same repository there', data: { running: false, changesOnly: true }, viewport: { width: 760, height: 1000 } },
     banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and both dividers', data: { view: 'banners' } },
+    'wait-failures': { about: 'Move interrupted after the turn by an offline peer, maintenance or revoked access', data: { view: 'wait-failures' }, viewport: { width: 580, height: 510 } },
+    'cancel-refused': { about: 'Keep it here refused during maintenance or without a known reason', data: { view: 'cancel-refused' }, viewport: { width: 580, height: 390 } },
     narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 900 } },
     'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
     menu: { about: 'Move submenu: projects on this computer, then the other computers (offline one disabled)', data: { view: 'menu' } },
@@ -24,6 +30,10 @@ export default {
   },
   async ready(page) {
     const view = await page.evaluate(() => document.querySelector('[data-fixture-view]')?.getAttribute('data-fixture-view'));
+    if (view === 'cancel-refused') {
+      await page.locator('[data-task-move-banner="confirming"]').nth(1).waitFor();
+      return;
+    }
     if (view === 'menu') {
       const move = page.locator('[role="menuitem"][aria-haspopup]').first();
       await move.hover();
@@ -40,8 +50,24 @@ export default {
       return;
     }
     await page.locator('[data-task-move-banner="failed"], [role="radio"][aria-checked="true"]').first().waitFor();
+    if (view === 'refusal') {
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: /Studio/ }).click();
+      await dialog.getByRole('alert').waitFor();
+    }
   },
   async check(page, ui) {
+    if (ui.data.view === 'cancel-refused') {
+      const banners = page.locator('[data-task-move-banner="confirming"]');
+      for (const [index, reason] of ['MIGRATION_HOST_NOT_READY', 'MIGRATION_OUTCOME_UNKNOWN'].entries()) {
+        const banner = banners.nth(index);
+        const keep = banner.getByRole('button', { name: await ui.t('taskMove.banner.keepHere') });
+        await keep.click();
+        await banner.getByText(await ui.t('taskMigration.errors.' + reason), { exact: true }).waitFor();
+        assert.equal(await keep.isEnabled(), true);
+      }
+      return;
+    }
     if (ui.data.view === 'menu') {
       await page.getByText(await ui.t('taskMove.otherComputers'), { exact: true }).waitFor();
       const item = async (name) => page.getByRole('menuitem', { name: await ui.t('taskMove.toComputer', { name }) });
@@ -68,6 +94,18 @@ export default {
       assert.equal(await start.isEnabled(), false);
       return;
     }
+    if (ui.data.view === 'wait-failures') {
+      const interrupted = page.locator('[data-task-move-banner="interrupted"]');
+      for (const reason of ['MIGRATION_TARGET_UNREACHABLE', 'MIGRATION_HOST_NOT_READY']) {
+        const banner = interrupted.filter({ hasText: await ui.t('taskMigration.errors.' + reason) });
+        for (const action of ['retry', 'keepHere'])
+          assert.equal(await banner.getByRole('button', { name: await ui.t('taskMove.banner.' + action) }).count(), 1);
+      }
+      const failed = page.locator('[data-task-move-banner="failed"]');
+      assert.ok((await failed.innerText()).includes(await ui.t('taskMigration.errors.MIGRATION_ACCESS_REVOKED')));
+      assert.equal(await failed.getByRole('button', { name: await ui.t('taskMove.banner.dismiss') }).count(), 1);
+      return;
+    }
     if (ui.data.view === 'banners') {
       for (const kind of ['waiting', 'moving', 'moved', 'failed'])
         assert.equal(await page.locator(`[data-task-move-banner="${kind}"]`).count(), 1, kind);
@@ -88,6 +126,18 @@ export default {
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Group report' }), { exact: true }).waitFor();
     const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Studio' }) });
     assert.equal(await start.isEnabled(), true);
+    if (ui.data.refusal) {
+      const alert = dialog.getByRole('alert');
+      assert.equal(await alert.innerText(), await ui.t('taskMigration.errors.' + ui.data.refusal));
+      const visible = await alert.evaluate(element => new Promise(resolve => {
+        const observer = new IntersectionObserver(([entry]) => {
+          observer.disconnect();
+          resolve(entry.intersectionRatio);
+        });
+        observer.observe(element);
+      }));
+      assert.ok(visible > 0.99, 'Show the refusal without scrolling');
+    }
     if (ui.data.changesOnly) {
       await dialog.getByText(await ui.t('taskMigration.sameRepository'), { exact: true }).waitFor();
       await dialog.getByText(await ui.t('taskMigration.sameRepositoryHint'), { exact: true }).waitFor();

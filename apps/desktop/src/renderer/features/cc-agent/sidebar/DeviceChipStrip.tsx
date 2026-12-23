@@ -1,4 +1,4 @@
-import { useContext, useRef, type MouseEvent, type ReactNode } from 'react';
+import { useContext, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Ban, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -15,7 +15,6 @@ import { useMachineSwitcher } from '@/features/device-link/useMachineSwitcher';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-import type { SessionLampAggregate } from '../lib/sessionLampAggregation';
 import { splitDeviceChips } from './deviceChips';
 import { DeviceLampsContext } from './deviceLampsContext';
 import { MENU_ITEM_CLASS } from './menuStyles';
@@ -29,26 +28,56 @@ interface DeviceChip {
 }
 
 const CHIP_CLASS = cn(
-  'inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full px-2.5 text-xs',
+  'inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-full px-1.5 text-xs',
+  'hover:bg-sidebar-item-hover',
   'transition-colors duration-[var(--motion-fast)] motion-reduce:transition-none',
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
 );
-const CHIP_SELECTED_CLASS =
-  'bg-sidebar-item-active font-medium text-[var(--sidebar-item-active-foreground)] shadow-[inset_0_0_0_1px_var(--sidebar-item-active-border)]';
-const CHIP_IDLE_CLASS =
-  'text-[var(--text-secondary)] hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]';
-const CHIP_MUTED_CLASS =
-  'text-[var(--text-tertiary)] hover:bg-sidebar-item-hover hover:text-[var(--text-secondary)]';
+const CHIP_SELECTED_CLASS = 'font-medium text-[var(--sidebar-item-active-foreground)]';
+const CHIP_IDLE_CLASS = 'text-[var(--sidebar-list-muted)] hover:text-[var(--sidebar-nav-text)]';
+const CHIP_MUTED_CLASS = 'text-[var(--text-placeholder)] hover:text-[var(--text-tertiary)]';
 
-function DeviceLamp({ lamp }: { lamp: SessionLampAggregate | undefined }): ReactNode {
-  if (!lamp) return null;
-  if (lamp.dotTone) return <AttentionDot tone={lamp.dotTone} />;
-  if (!lamp.running) return null;
+const CHIP_NAME_CLASS = cn(
+  'grid min-w-0',
+  "after:invisible after:col-start-1 after:row-start-1 after:block after:truncate after:font-medium after:content-[attr(data-name)]",
+);
+
+function ChipName({ name }: { name: string }): ReactNode {
   return (
-    <span
-      aria-hidden
-      className="size-1.5 shrink-0 rounded-full bg-[var(--status-bar-accent)] session-status-breathing"
-    />
+    <span className={CHIP_NAME_CLASS} data-name={name}>
+      <span className="col-start-1 row-start-1 truncate">{name}</span>
+    </span>
+  );
+}
+
+interface DeviceLamp {
+  hint: string;
+  dot: ReactNode;
+}
+
+function DeviceTip({
+  chip,
+  hint,
+  side,
+  onEscapeKeyDown,
+  children,
+}: {
+  chip: DeviceChip;
+  hint: string | undefined;
+  side: 'bottom' | 'right';
+  onEscapeKeyDown?: () => void;
+  children: ReactElement;
+}): ReactNode {
+  return (
+    <Tip
+      text={hint ?? chip.name}
+      controlledOpen={hint ? undefined : false}
+      resetHoverOnControlChange
+      side={side}
+      onEscapeKeyDown={onEscapeKeyDown}
+    >
+      {children}
+    </Tip>
   );
 }
 
@@ -56,41 +85,45 @@ function OverflowDeviceItem({
   chip,
   lamp,
   offlineLabel,
+  onDismiss,
   onPick,
 }: {
   chip: DeviceChip;
-  lamp: SessionLampAggregate | undefined;
+  lamp: DeviceLamp | null;
   offlineLabel: string;
+  onDismiss: () => void;
   onPick: (additive: boolean) => void;
 }): ReactNode {
   const modifierHeldRef = useRef(false);
   const muted = chip.offline || chip.rejected;
   return (
-    <DropdownMenuItem
-      className={cn(MENU_ITEM_CLASS, muted && 'text-[var(--text-tertiary)]')}
-      onClick={(event) => {
-        if (event.isTrusted) modifierHeldRef.current = event.metaKey || event.ctrlKey;
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          modifierHeldRef.current = event.metaKey || event.ctrlKey;
-        }
-      }}
-      onSelect={(event) => {
-        const additive = modifierHeldRef.current && !chip.rejected;
-        modifierHeldRef.current = false;
-        if (chip.rejected || additive) event.preventDefault();
-        onPick(additive);
-      }}
-    >
-      {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
-      <span className="min-w-0 flex-1 truncate">{chip.name}</span>
-      {chip.offline && !chip.rejected ? (
-        <span className="shrink-0 text-xs text-[var(--text-tertiary)]">{offlineLabel}</span>
-      ) : (
-        !muted && <DeviceLamp lamp={lamp} />
-      )}
-    </DropdownMenuItem>
+    <DeviceTip chip={chip} hint={lamp?.hint} side="right" onEscapeKeyDown={onDismiss}>
+      <DropdownMenuItem
+        aria-description={lamp?.hint}
+        className={cn(MENU_ITEM_CLASS, muted && 'text-[var(--text-tertiary)]')}
+        onClick={(event) => {
+          if (event.isTrusted) modifierHeldRef.current = event.metaKey || event.ctrlKey;
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            modifierHeldRef.current = event.metaKey || event.ctrlKey;
+          }
+        }}
+        onSelect={(event) => {
+          const additive = modifierHeldRef.current && !chip.rejected;
+          modifierHeldRef.current = false;
+          if (chip.rejected || additive) event.preventDefault();
+          onPick(additive);
+        }}
+      >
+        {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
+        <span className="min-w-0 flex-1 truncate">{chip.name}</span>
+        {lamp?.dot}
+        {chip.offline && !chip.rejected && (
+          <span className="shrink-0 text-xs text-[var(--text-tertiary)]">{offlineLabel}</span>
+        )}
+      </DropdownMenuItem>
+    </DeviceTip>
   );
 }
 
@@ -116,6 +149,28 @@ export function DeviceChipStrip(): ReactNode {
   ];
   const { inline, overflow } = splitDeviceChips(chips, selectedDeviceId);
   const offlineLabel = t('ccAgent.sidebar.deviceGroup.offline');
+  const lampLabels = {
+    done: t('agentIsland.native.summaryUnread'),
+    awaiting: t('ccAgent.sidebar.status.needsAttention'),
+    error: t('agentIsland.native.error'),
+  };
+  const lampFor = (chip: DeviceChip): DeviceLamp | null => {
+    if (chip.offline || chip.rejected) return null;
+    const lamp = lamps?.get(chip.id);
+    if (lamp?.dotTone) {
+      return { hint: lampLabels[lamp.dotTone], dot: <AttentionDot tone={lamp.dotTone} /> };
+    }
+    if (!lamp?.running) return null;
+    return {
+      hint: t('ccAgent.sidebar.status.running'),
+      dot: (
+        <span
+          aria-hidden
+          className="size-1.5 shrink-0 rounded-full bg-[var(--status-bar-accent)] session-status-breathing"
+        />
+      ),
+    };
+  };
 
   const pick = (chip: DeviceChip, additive: boolean) => {
     if (chip.rejected) {
@@ -131,20 +186,19 @@ export function DeviceChipStrip(): ReactNode {
     <div
       role="group"
       aria-label={t('ccAgent.sidebar.deviceView.devices')}
-      className="flex flex-wrap gap-1 pt-1.5 pr-0 pl-3"
+      className="flex flex-wrap gap-0.5 pt-1 pr-0 pb-1.5 pl-[18px]"
     >
       {inline.map((chip) => {
         const selected = isMachineSelected(selectedDeviceId, chip.id);
         const muted = chip.offline || chip.rejected;
+        const lamp = lampFor(chip);
+        const hint = chip.offline && !chip.rejected ? offlineLabel : lamp?.hint;
         return (
-          <Tip
-            key={chip.id}
-            text={chip.offline && !chip.rejected ? offlineLabel : null}
-            side="bottom"
-          >
+          <DeviceTip key={chip.id} chip={chip} hint={hint} side="bottom">
             <button
               type="button"
               aria-pressed={selected}
+              aria-description={hint}
               onClick={(event: MouseEvent) => pick(chip, event.metaKey || event.ctrlKey)}
               className={cn(
                 CHIP_CLASS,
@@ -152,46 +206,66 @@ export function DeviceChipStrip(): ReactNode {
               )}
             >
               {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
-              <span className="truncate">{chip.name}</span>
-              {!muted && <DeviceLamp lamp={lamps?.get(chip.id)} />}
+              <ChipName name={chip.name} />
+              {lamp?.dot}
             </button>
-          </Tip>
+          </DeviceTip>
         );
       })}
       {overflow.length > 0 && (
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label={t('ccAgent.sidebar.deviceView.moreDevices', { count: overflow.length })}
-              className={cn(
-                CHIP_CLASS,
-                'gap-0.5 bg-[var(--surface-chip)] px-2 tabular-nums text-[var(--text-secondary)]',
-                'hover:text-[var(--sidebar-nav-text)] data-[state=open]:text-[var(--sidebar-nav-text)]',
-              )}
-            >
-              <span>+{overflow.length}</span>
-              <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side="bottom"
-            align="start"
-            sideOffset={4}
-            className="min-w-48 max-w-[340px]"
-          >
-            {overflow.map((chip) => (
-              <OverflowDeviceItem
-                key={chip.id}
-                chip={chip}
-                lamp={lamps?.get(chip.id)}
-                offlineLabel={offlineLabel}
-                onPick={(additive) => pick(chip, additive)}
-              />
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <OverflowDeviceMenu overflow={overflow} lampFor={lampFor} offlineLabel={offlineLabel} onPick={pick} />
       )}
     </div>
+  );
+}
+
+function OverflowDeviceMenu({
+  overflow,
+  lampFor,
+  offlineLabel,
+  onPick,
+}: {
+  overflow: DeviceChip[];
+  lampFor: (chip: DeviceChip) => DeviceLamp | null;
+  offlineLabel: string;
+  onPick: (chip: DeviceChip, additive: boolean) => void;
+}): ReactNode {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={t('ccAgent.sidebar.deviceView.moreDevices', { count: overflow.length })}
+          className={cn(
+            CHIP_CLASS,
+            CHIP_IDLE_CLASS,
+            'gap-0.5 tabular-nums',
+            'data-[state=open]:bg-sidebar-item-hover data-[state=open]:text-[var(--sidebar-nav-text)]',
+          )}
+        >
+          <span>+{overflow.length}</span>
+          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        className="min-w-48 max-w-[340px]"
+      >
+        {overflow.map((chip) => (
+          <OverflowDeviceItem
+            key={chip.id}
+            chip={chip}
+            lamp={lampFor(chip)}
+            offlineLabel={offlineLabel}
+            onDismiss={() => setOpen(false)}
+            onPick={(additive) => onPick(chip, additive)}
+          />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

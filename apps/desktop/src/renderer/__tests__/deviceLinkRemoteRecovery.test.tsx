@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '@cindy/device-link';
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -38,21 +39,33 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
-import { readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
+import { clearCachedDevice, readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
+import { registerActiveViewedSession, registerViewedSessionSource } from '@/lib/sessionAttentionStore';
 import { useSelectedMachinePlaceholder } from '@/features/device-link/useMachineSwitcher';
-import { MACHINE_ALL, setSelectedMachineIdTransient } from '@/features/device-link/selectedMachineStore';
+import {
+  MACHINE_ALL,
+  MACHINE_LOCAL,
+  setSelectedMachineIdTransient,
+  type MachineSelection,
+} from '@/features/device-link/selectedMachineStore';
 
-const peers = ['slow', 'healthy'].map((deviceId) => ({
+const peers = ['slow', 'healthy'].map((deviceId): DeviceLinkDeviceView => ({
   deviceId,
   name: deviceId,
+  platform: 'darwin',
+  appVersion: null,
+  lastSeenAt: null,
   online: true,
   remoteControlEnabled: true,
+  busy: false,
+  controlEnabled: true,
   isSelf: false,
 }));
 type Listener = (event: any) => void;
@@ -132,6 +145,125 @@ afterEach(() => {
 });
 
 describe('multi-device recovery lifecycle', () => {
+  it.each(['success', 'failure'])('settles the first project catalog on %s after the task list settles', async (outcome) => {
+    setDataOwnerGeneration('catalog-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const pending = deferred<unknown>();
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (peer === 'slow' && channel === 'local-db:recent-workdirs:list') return pending.promise;
+      return [];
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getBootstrapLoadingDeviceIds().has('slow')).toBe(false);
+    expect(remoteProjectsStore.getRecentWorkdirs().has('slow')).toBe(false);
+    expect([...remoteProjectsStore.getInitialRecentWorkdirsLoading().keys()]).toEqual(['slow']);
+
+    if (outcome === 'success') {
+      pending.resolve([{ path: '/empty-project', lastUsedAt: '2026-12-01T00:00:00.000Z' }]);
+    } else {
+      pending.reject(new Error('catalog unavailable'));
+    }
+    await settle();
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')?.[0]?.path)
+      .toBe(outcome === 'success' ? '/empty-project' : undefined);
+    expect(remoteProjectsStore.getInitialRecentWorkdirsLoading().size).toBe(0);
+  });
+  it('tracks empty projects through bootstrap, coalesced changes, and revocation', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => {
+      resetRemoteDataOwnerPushFence('slow');
+      setDataOwnerGeneration(null);
+    });
+    const project = { path: '/projects/test', lastUsedAt: '2026-12-01T00:00:00.000Z' };
+    const reconnectedProject = { ...project, path: '/projects/while-offline' };
+    const pending = deferred<unknown>();
+    let nextRead: unknown = [];
+    const reads = vi.fn(() => nextRead);
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (peer === 'slow' && channel === 'local-db:recent-workdirs:list') return reads();
+      return [];
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getDeviceSessions('slow')).toEqual([]);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([]);
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    const publish = (dataOwnerId: string) => listeners.onRemotePush({
+      deviceId: 'slow', channel: RECENT_WORKDIRS_CHANGED_CHANNEL, payload: {},
+      ownerStamp: { dataOwnerId, ownerGeneration: 1 },
+    });
+    act(() => publish('other-owner'));
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    nextRead = [project];
+    act(() => publish('test-owner'));
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([project]);
+
+    nextRead = pending.promise;
+    act(() => {
+      publish('test-owner');
+      publish('test-owner');
+      publish('test-owner');
+    });
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([project]);
+    nextRead = [];
+    pending.resolve([project]);
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(4);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([]);
+
+    act(() => listeners.onPeerLinkReset({ deviceId: 'slow', offline: true }));
+    nextRead = [reconnectedProject];
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(5);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([reconnectedProject]);
+
+    const afterRevoke = deferred<unknown>();
+    nextRead = afterRevoke.promise;
+    act(() => {
+      publish('test-owner');
+      listeners.onAccessRevoked({ deviceId: 'slow' });
+    });
+    afterRevoke.resolve([project]);
+    await settle();
+    expect(remoteProjectsStore.getRecentWorkdirs().has('slow')).toBe(false);
+    expect(remoteProjectsStore.getRecentWorkdirs().has('healthy')).toBe(true);
+  });
+
+  it('refreshes the catalog after reopening a link that still appears connected', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const project = { path: '/projects/after-reopen', lastUsedAt: '2026-12-01T00:00:00.000Z' };
+    let rows: typeof project[] = [];
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      return peer === 'slow' && channel === 'local-db:recent-workdirs:list' ? rows : [];
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([]);
+    invoke.mockClear();
+
+    act(() => listeners.onPeerLinkReset({ deviceId: 'slow' }));
+    rows = [project];
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([project]);
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list'))
+      .toEqual([['slow', 'local-db:recent-workdirs:list', []]]);
+    expect(invoke.mock.calls.some(([, channel]) => channel === 'local-db:sessions:list')).toBe(false);
+  });
+
   it.each([
     { taskCount: 0, offlinePlaceholder: 'offline' },
     { taskCount: 1, offlinePlaceholder: null },
@@ -222,8 +354,8 @@ describe('multi-device recovery lifecycle', () => {
       }
     });
     await settle();
-    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow');
-    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow');
+    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow', { keepIdle: true });
+    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow', { keepIdle: true });
   });
 
   it.each(['maker:agents:changed', 'provider-group:changed', 'maker:provider:changed'])(
@@ -245,7 +377,7 @@ describe('multi-device recovery lifecycle', () => {
       act(() => listeners.onRemotePush({ deviceId: 'healthy', channel,
         payload: { providerContinuity: { stale: true, remainingMs: 0 } } }));
       await settle();
-      expect(evictDeviceProviders).toHaveBeenLastCalledWith('healthy', { retainDisplaySnapshot: false });
+      expect(evictDeviceProviders).toHaveBeenLastCalledWith('healthy', { retainDisplaySnapshot: false, keepIdle: true });
       expect(prefetchDeviceProviders).not.toHaveBeenCalled();
       expect(prefetchDeviceCapabilities).not.toHaveBeenCalled();
     },
@@ -395,6 +527,64 @@ describe('multi-device recovery lifecycle', () => {
     expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
   });
 
+  it.each(['cache', 'settings'])('excludes disabled shards with an incomplete directory when %s arrives first', async (first) => {
+    const cache = deferred<Awaited<ReturnType<typeof readCachedSessionList>>>();
+    const settings = deferred<object>();
+    vi.mocked(readCachedSessionList).mockReturnValueOnce(cache.promise);
+    getState.mockReturnValueOnce(settings.promise);
+    vi.mocked(window.electronAPI.deviceLink.listDevices).mockResolvedValue({
+      devices: [], stale: first === 'cache', partial: first === 'settings',
+    } as never);
+    vi.mocked(clearCachedDevice).mockClear();
+    const hydrate = vi.spyOn(remoteProjectsStore, 'hydrateFromCache');
+    onTestFinished(() => hydrate.mockRestore());
+    renderHook(() => useDeviceLinkRemoteProjects());
+    const resolveCache = () => cache.resolve(peers.map(({ deviceId }) => ({
+      deviceId, deviceName: deviceId, sessions: [{ id: deviceId }],
+    })) as never);
+    const resolveSettings = () => settings.resolve({ linkStatus: 'online', disabledControlDeviceIds: ['slow'] });
+    if (first === 'cache') resolveCache();
+    else resolveSettings();
+    await settle();
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+    if (first === 'cache') resolveSettings();
+    else resolveCache();
+    await settle();
+    expect(hydrate.mock.calls.flatMap(([rows]) => rows.map(row => row.deviceId))).toEqual(['healthy']);
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual(['healthy']);
+    expect(clearCachedDevice).toHaveBeenCalledWith('slow');
+    expect(clearCachedDevice).not.toHaveBeenCalledWith('healthy');
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it('does not let early presence start a disabled bootstrap before local settings arrive', async () => {
+    const settings = deferred<object>();
+    getState.mockReturnValueOnce(settings.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    act(() => listeners.onPresenceChanged({ ...peers[0], deviceName: 'slow' }));
+    await settle();
+    expect(subscribe).not.toHaveBeenCalled();
+    settings.resolve({ linkStatus: 'online', disabledControlDeviceIds: ['slow'] });
+    await settle();
+    expect(subscribe.mock.calls.map(([id]) => id)).toEqual(['healthy']);
+    expect(getState).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops a locally denied bootstrap before reads and resumes only on enable', async () => {
+    subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_CONTROL_DISABLED] disabled'));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    act(() => listeners.onPresenceChanged({ ...peers[0], deviceName: 'slow' }));
+    await act(() => vi.advanceTimersByTimeAsync(90_000));
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    expect(invoke.mock.calls.some(([peer]) => peer === 'slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
+    act(() => control(true));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(2);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
   it('late initial settings cannot undo a disable notification', async () => {
     const initial = deferred<object>();
     getState.mockReturnValue(initial.promise);
@@ -420,6 +610,39 @@ describe('multi-device recovery lifecycle', () => {
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
     expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
   });
+  it('applies remote run bindings and settlements ahead of a late schedule snapshot', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const snapshot = deferred<unknown>();
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel !== 'maker:schedule:list-sidebar-index-runs') return [];
+      return peer === 'healthy' ? snapshot.promise : { runs: [] };
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    const rows = renderHook(() => useRemoteRunningScheduleRows());
+    await settle();
+    const push = (type: string, runId: string) => act(() => listeners.onRemotePush({
+      deviceId: 'healthy', channel: 'maker:schedule:event',
+      payload: { type, scheduleId: 'job', runId, sessionId: 'task' },
+    }));
+    push('session-bound', 'first');
+    expect([...rows.result.current]).toEqual(['healthy:task']);
+    push('completed', 'first');
+    expect(rows.result.current.size).toBe(0);
+    push('session-bound', 'second');
+    snapshot.resolve({ runs: [], inflightPolicies: [
+      { runId: 'first', sessionId: 'task', silenced: true },
+      { runId: 'third', sessionId: 'restored', silenced: true },
+    ] });
+    await settle();
+    expect(rows.result.current).toEqual(new Set(['healthy:task', 'healthy:restored']));
+    push('failed', 'second');
+    expect([...rows.result.current]).toEqual(['healthy:restored']);
+    act(() => remoteProjectsStore.markDeviceDisconnected('healthy'));
+    push('session-bound', 'late');
+    expect(rows.result.current.size).toBe(0);
+  });
+
   it('coalesces a remote schedule event burst into one index read after a quiet period', async () => {
     setDataOwnerGeneration('test-owner', 1);
     onTestFinished(() => setDataOwnerGeneration(null));
@@ -713,6 +936,127 @@ describe('multi-device recovery lifecycle', () => {
     expect(remoteProjectsStore.getSessionScheduleInfo('s-healthy')?.nextFireAt).toBeUndefined();
   });
 
+  it('reloads and clears failure when a non-primary failed schedule on a multi-schedule remote session recovers', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    let failedActive = true;
+    let failedNextFireAt = 100_000;
+    const sessionRow = (id: string) => ({
+      id,
+      title: `Task ${id}`,
+      workingDir: null,
+      model: 'gpt-x',
+      status: 'active',
+      agentKind: 'codex',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    invoke.mockImplementation(async (peer: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return peer === 'healthy' ? [sessionRow('s-multi')] : [];
+      if (channel === 'maker:schedule:list-sidebar-index-runs' && peer === 'healthy') {
+        const runs: Array<Record<string, unknown>> = [
+          ...(failedActive ? [{
+            runId: 'r-fail-a',
+            scheduleId: 'sched-a',
+            scheduleName: 'Gate A',
+            scheduleStatus: 'active',
+            sessionId: 's-multi',
+            status: 'failed',
+            firedAt: 10_000,
+            finishedAt: 10_050,
+            nextFireAt: failedNextFireAt,
+            errorMsg: 'pre-run hook failed',
+          }] : []),
+          {
+            runId: 'r-ok-b',
+            scheduleId: 'sched-b',
+            scheduleName: 'Watch B',
+            scheduleStatus: 'active',
+            sessionId: 's-multi',
+            status: 'success',
+            firedAt: 20_000,
+            finishedAt: 20_050,
+            readAt: 20_050,
+            nextFireAt: 200_000,
+          },
+        ];
+        return { runs };
+      }
+      return [];
+    });
+
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const initial = remoteProjectsStore.getSessionScheduleInfo('s-multi');
+    expect(initial?.scheduleId).toBe('sched-b');
+    expect(initial?.latestFailedRun?.scheduleId).toBe('sched-a');
+    expect(initial?.failedScheduleIds).toEqual(['sched-a']);
+
+    const indexReads = () => invoke.mock.calls.filter(
+      ([peer, ch]) => peer === 'healthy' && ch === 'maker:schedule:list-sidebar-index-runs',
+    ).length;
+    invoke.mockClear();
+
+    failedNextFireAt = 160_000;
+    act(() => listeners.onRemotePush({
+      deviceId: 'healthy',
+      channel: 'maker:schedule:event',
+      payload: {
+        type: 'skipped',
+        scheduleId: 'sched-a',
+        runId: 'r-backoff-a',
+        sessionId: '',
+        lastFiredAt: 100_000,
+        lastFinishedAt: 100_020,
+        nextFireAt: failedNextFireAt,
+      },
+    }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(indexReads()).toBe(0);
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun?.nextFireAt).toBe(160_000);
+
+    const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead('healthy');
+    act(() => {
+      remoteProjectsStore.patchDeviceScheduleTiming('healthy', {
+        scheduleId: 'sched-a', lastFinishedAt: 100_020, nextFireAt: 160_000,
+      });
+      pendingIndex.commit(new Map([['s-multi', {
+        ...initial!,
+        latestFailedRun: {
+          ...initial!.latestFailedRun!,
+          runId: 'r-new-fail-a', firedAt: 120_000, finishedAt: 120_050, nextFireAt: 210_000,
+        },
+      }]]));
+      pendingIndex.release();
+    });
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun?.nextFireAt).toBe(210_000);
+
+    failedActive = false;
+    failedNextFireAt = 220_000;
+    act(() => listeners.onRemotePush({
+      deviceId: 'healthy',
+      channel: 'maker:schedule:event',
+      payload: {
+        type: 'skipped',
+        scheduleId: 'sched-a',
+        runId: 'r-recover-a',
+        sessionId: '',
+        lastFiredAt: 160_000,
+        lastFinishedAt: 160_020,
+        nextFireAt: failedNextFireAt,
+        preRunCheckSucceeded: true,
+      },
+    }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(indexReads()).toBe(1);
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.hasFailedRun).toBe(false);
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun).toBeUndefined();
+  });
+
   it('re-reads the run index on the periodic reconcile only every 5 minutes or after skipped events', async () => {
     vi.setSystemTime(Date.now() + 10 * 60_000);
     setDataOwnerGeneration('test-owner', 1);
@@ -898,11 +1242,14 @@ describe('wake-from-sleep recovery', () => {
     expect(connected()).toEqual(expect.arrayContaining(['slow', 'healthy']));
   });
 
-  it('a failed bootstrap is completed without user activity, with bounded retries', async () => {
+  it.each([
+    { kind: 'an unavailable peer', failure: '[DEVICE_LINK_UNAVAILABLE] not yet', maxLists: 10, recoveryMs: 130_000 },
+    { kind: 'a permanent channel rejection', failure: '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not yet', maxLists: 1, recoveryMs: 4 * 60_000 + 130_000 },
+  ])('a failed bootstrap is completed without user activity, with bounded retries, after $kind', async ({ failure, maxLists, recoveryMs }) => {
     let slowAvailable = false;
     invoke.mockImplementation(async (peer, channel) => {
       if (peer === 'slow' && channel === 'local-db:sessions:list' && !slowAvailable) {
-        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not yet');
+        throw new Error(failure);
       }
       return channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : [];
     });
@@ -913,10 +1260,10 @@ describe('wake-from-sleep recovery', () => {
       invoke.mock.calls.filter(([peer, channel]) => peer === 'slow' && channel === 'local-db:sessions:list').length;
 
     await advance(6 * 60_000);
-    expect(slowLists()).toBeLessThanOrEqual(10);
+    expect(slowLists()).toBeLessThanOrEqual(maxLists);
 
     slowAvailable = true;
-    await advance(130_000);
+    await advance(recoveryMs);
     expect(connected()).toEqual(expect.arrayContaining(['slow', 'healthy']));
   });
 });
@@ -1018,23 +1365,23 @@ describe('stale device directory', () => {
     expect(listDevices.mock.calls.length).toBeGreaterThan(initial);
   });
 
-  it('does not arm the directory retry loop while the link status is still unknown', async () => {
+  it('retries the state probe without reading the directory while the link status is unknown', async () => {
     const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
     listDevices.mockRejectedValue(new Error('directory unavailable'));
     getState.mockRejectedValue(new Error('getState unavailable'));
     renderHook(() => useDeviceLinkRemoteProjects());
     await settle();
-    const initial = listDevices.mock.calls.length;
-    expect(initial).toBeGreaterThan(0);
+    expect(listDevices).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
-    expect(listDevices.mock.calls.length).toBe(initial);
+    expect(getState.mock.calls.length).toBeGreaterThan(1);
+    expect(listDevices).not.toHaveBeenCalled();
 
     act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
     await settle();
-    expect(listDevices.mock.calls.length).toBeGreaterThan(initial);
+    expect(listDevices).toHaveBeenCalledTimes(1);
   });
 
   it('settles a cold-cache device the stale snapshot reports as offline', async () => {
@@ -1197,6 +1544,138 @@ describe('stale device directory', () => {
     ).not.toHaveLength(0);
   });});
 
+describe('explicit machine selection', () => {
+  const lists = (peer: string) =>
+    invoke.mock.calls.filter(([p, channel]) => p === peer && channel === 'local-db:sessions:list').length;
+  const minutes = async (count: number) => {
+    for (let i = 0; i < count; i++) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+  };
+  const select = (selection: MachineSelection) => {
+    setSelectedMachineIdTransient(selection);
+    onTestFinished(() => setSelectedMachineIdTransient(MACHINE_ALL));
+  };
+
+  it('bootstraps every peer once but stops re-listing peers hidden by a local-only selection', async () => {
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(lists('slow')).toBe(1);
+    expect(lists('healthy')).toBe(1);
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+
+    invoke.mockClear();
+    await minutes(4);
+    expect(lists('slow')).toBe(0);
+    expect(lists('healthy')).toBe(0);
+  });
+
+  it('keeps re-listing a selected peer while skipping the hidden one', async () => {
+    select([MACHINE_LOCAL, 'healthy']);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('healthy')).toBeGreaterThanOrEqual(2);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it.each([
+    { label: 'that peer', next: [MACHINE_LOCAL, 'slow'] as MachineSelection },
+    { label: 'all machines', next: MACHINE_ALL as MachineSelection },
+  ])('refreshes a hidden peer right away when the selection widens to $label', async ({ next }) => {
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    await minutes(2);
+    invoke.mockClear();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => setSelectedMachineIdTransient(next));
+    await settle();
+    expect(lists('slow')).toBe(1);
+
+    invoke.mockClear();
+    await minutes(2);
+    expect(lists('slow')).toBeGreaterThanOrEqual(1);
+  });
+
+  it('does not refresh peers when the selection only narrows', async () => {
+    select(MACHINE_ALL);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    invoke.mockClear();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => setSelectedMachineIdTransient([MACHINE_LOCAL, 'healthy']));
+    await settle();
+    expect(lists('healthy')).toBe(0);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('keeps re-listing a hidden peer while one of its tasks is open in this window', async () => {
+    const owner = { dataOwnerId: 'test-owner', generation: 1 };
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    const closeTask = registerViewedSessionSource('task-on-slow', null, owner, {
+      deviceId: 'slow',
+    });
+    const closeHiddenPane = registerViewedSessionSource('task-on-healthy', null, owner, {
+      deviceId: 'healthy',
+      visible: false,
+    });
+    onTestFinished(closeHiddenPane);
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBeGreaterThanOrEqual(2);
+    expect(lists('healthy')).toBe(0);
+
+    closeTask();
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('keeps re-listing a hidden peer while this window shows it as the active task', async () => {
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const release = registerActiveViewedSession('task-on-slow', 'slow');
+    onTestFinished(release);
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBeGreaterThanOrEqual(2);
+    expect(lists('healthy')).toBe(0);
+  });
+
+  it('still retries a failed sessions subscription for a hidden peer', async () => {
+    select([MACHINE_LOCAL]);
+    subscribe.mockImplementation((peer: string) =>
+      peer === 'slow' && subscribe.mock.calls.filter(([p]) => p === 'slow').length === 1
+        ? Promise.reject(new Error('[DEVICE_LINK_BUSY] request expired before socket write'))
+        : Promise.resolve({}),
+    );
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(2);
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBe(0);
+  });
+});
+
 describe('late cold-start cache hydrate', () => {
   it.each([
     { standby: true, immediately: 'disconnected', afterGrace: 'disconnected' },
@@ -1216,6 +1695,155 @@ describe('late cold-start cache hydrate', () => {
     expect(status()).toBe(immediately);
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(status()).toBe(afterGrace);
+  });
+
+  it('skips initial and control-target listDevices when getState reports stopped and recovers on online', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    getState.mockResolvedValue({
+      linkStatus: 'stopped',
+      remoteControlEnabled: false,
+      standby: false,
+      disabledControlDeviceIds: [],
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).not.toHaveBeenCalled();
+
+    act(() => control(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listDevices).not.toHaveBeenCalled();
+
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats PERMISSION_DENIED as terminal without retrying and ignores stale rejections after online recovery', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    const stale = deferred<{ devices: typeof peers }>();
+    listDevices
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ devices: peers });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    act(() => listeners.onStatusChanged({ status: 'stopped', directDataDeviceIds: [] }));
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(3);
+
+    stale.reject(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+    await settle();
+
+    act(() => control(true));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(4);
+  });
+
+  it('completes an in-flight directory discovery across peer-only data-path and duplicate online status pushes', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    const pending = deferred<{ devices: typeof peers }>();
+    listDevices.mockReturnValueOnce(pending.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      listeners.onStatusChanged({
+        status: 'online',
+        directDataDeviceIds: ['slow'],
+        dataPathChangedDeviceId: 'slow',
+      });
+      listeners.onStatusChanged({ status: 'online', directDataDeviceIds: ['slow'] });
+    });
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    pending.resolve({ devices: peers });
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+  });
+
+  it.each(['stopped', 'online'] as const)('retires the previous account before discovering a %s link', async (status) => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    const previous = deferred<Awaited<ReturnType<typeof listDevices>>>();
+    listDevices.mockResolvedValueOnce({ devices: [peers[0]] });
+    listDevices.mockReturnValueOnce(previous.promise);
+    listDevices.mockResolvedValue({ devices: [peers[1]] });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds()).toEqual(['slow']);
+    act(() => control(true));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    getState.mockResolvedValueOnce({ linkStatus: status, disabledControlDeviceIds: [] });
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
+    expect(window.electronAPI.deviceLink.unsubscribe).toHaveBeenCalledWith('slow', ['sessions']);
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(status === 'stopped' ? 2 : 3);
+    previous.resolve({ devices: [peers[0]] });
+    await settle();
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual(status === 'stopped' ? [] : ['healthy']);
+  });
+
+  it.each(['probe', 'status'] as const)('recovers a transient account probe failure via %s', async (recovery) => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    getState.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] state unavailable'));
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    await settle();
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    if (recovery === 'status') {
+      act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(getState).toHaveBeenCalledTimes(recovery === 'status' ? 2 : 3);
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+  });
+
+  it('does not retry a denied state probe or keep retrying after sign-out', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    getState.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    getState.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] state unavailable'));
+    act(() => setDataOwnerGeneration('third-owner', 3));
+    await settle();
+    act(() => setDataOwnerGeneration(null, 4));
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(getState).toHaveBeenCalledTimes(3);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
   });
 
 });

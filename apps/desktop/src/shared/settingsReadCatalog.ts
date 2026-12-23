@@ -12,7 +12,7 @@ export type SettingsReadBoundary = 'immediate' | 'nextTask' | 'nextAgentStart' |
 export type SettingsReadPrivacy = 'value' | 'configured' | 'publicReference' | 'safeProjection';
 export const SETTINGS_READ_PLATFORMS = ['darwin', 'win32', 'linux'] as const;
 export const SETTINGS_READ_HARNESSES = ['claude-code', 'codex', 'pi'] as const;
-export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export const SETTINGS_READ_IM_CHANNELS = ['global', 'feishu', 'slack', 'discord', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
 export const SETTINGS_READ_SHORTCUT_IDS = [
   'command-palette', 'command-palette-commands', 'search-tasks', 'toggle-inbox',
@@ -300,6 +300,15 @@ export const SETTINGS_READ_COLLECTION_CATALOG = {
   modelPrices: collectionDefinition(z.strictObject({ ...entryBase, currency: z.enum(['USD', 'CNY']).optional(),
     inputPerMtok: number(0, Number.MAX_VALUE).optional(), outputPerMtok: number(0, Number.MAX_VALUE).optional(),
     cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(), cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+    timeOfUse: z.strictObject({
+      schedule: z.literal('deepseek-official'),
+      offPeak: z.strictObject({
+        inputPerMtok: number(0, Number.MAX_VALUE),
+        outputPerMtok: number(0, Number.MAX_VALUE),
+        cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+        cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+      }),
+    }).optional(),
   }), 'providers', 'ModelPriceOverrideDialog', 'shared/modelPriceOverride.ts'),
   modelParameterHistory: collectionDefinition(z.strictObject({ ...entryBase, effort: effort.optional(), fast: bool.optional(), thinking: bool.optional(), lastSelected: bool }), 'providers', 'UnifiedModelList', 'shared/newTaskPreferenceHistory.ts'),
   visionBridgeTargets: collectionDefinition(z.strictObject({ ...entryBase, model: settingsReadReferenceSchema }), 'personalization', 'VisionBridgeSection', 'main/host-settings/readers/core.ts', 'profile'),

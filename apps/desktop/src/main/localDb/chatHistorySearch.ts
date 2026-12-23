@@ -10,11 +10,24 @@ import type {
 } from '@cindy/mcps';
 
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion';
+import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current';
 import { HistoryPageBudget } from './historyPageBudget';
 import { messages as messagesTable, sessions as sessionsTable } from './schema';
-import { messageToCamel } from './mapper';
-import { fuseRRF, buildMessagesFtsMatch, extractMessagesFtsTokens } from './chatHistorySearch.pure';
+import { messageToCamel, projectStoredMessageContent } from './mapper';
+import {
+  fuseRRF,
+  buildMessagesFtsMatch,
+  buildMessagesFtsPhrase,
+  buildRawSubTokenOrMessagesFtsMatch,
+  classifyVisibleFtsMatchTier,
+  extractMessagesFtsTokens,
+  extractSqlLowerLiteralUnderscoreTokens,
+} from './chatHistorySearch.pure';
+import {
+  normalizeConversationContentPreview,
+  visibleMessageTextForConversationSearch,
+} from './conversationSearch.pure';
 import { buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from './cjkSeg';
 import { resolveStoredWorkingDirCandidates } from './workingDirHistoryFilter';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
@@ -36,6 +49,7 @@ const ARM_POOL = 50;
 const VEC_OVERFETCH = 5;
 const FUSE_POOL_CAP = 100;
 const MAX_INTERNAL_POOL = 500;
+const MAX_VISIBLE_FTS_PAGES = 4;
 const CONTEXT_BATCH_SIZE = 16;
 const BUDGET_CONTEXT_BATCH_SIZE = 8;
 
@@ -46,6 +60,11 @@ interface ArmRow {
   createdAt: number;
   snippet: string | null;
   distance: number | null;
+}
+
+interface FtsArmResult {
+  rows: ArmRow[];
+  truncated: boolean;
 }
 
 interface HitMeta {
@@ -66,6 +85,7 @@ interface SearchChatHistoryEngineArgs extends SearchChatHistoryArgs {
   excludeCleared?: boolean;
   sessionActivityFromMs?: number | null;
   skipVector?: boolean;
+  filterVisibleConversationHits?: boolean;
   ftsPoolLimit?: number;
   vectorPoolLimit?: number;
   fusePoolLimit?: number;
@@ -84,6 +104,7 @@ type SearchChatHistoryPage = Pick<SearchChatHistoryEngineArgs, 'limit' | 'offset
 
 export async function prepareChatHistorySearch(
   args: SearchChatHistoryQueryArgs,
+  readClient?: () => DbClient,
 ): Promise<(page: SearchChatHistoryPage) => Promise<SearchChatHistoryResult>> {
   if (args.sessionIds !== null && args.sessionIds.length === 0) {
     return async () => ({
@@ -98,7 +119,7 @@ export async function prepareChatHistorySearch(
     });
   }
   const workdirCandidates =
-    args.workdir != null ? await resolveStoredWorkingDirCandidates(args.workdir) : null;
+    args.workdir != null ? await resolveStoredWorkingDirCandidates(args.workdir, readClient) : null;
   if (!args.remoteVisibleOnly && workdirCandidates !== null && workdirCandidates.length === 0) {
     return async () => ({
       hits: [],
@@ -111,8 +132,9 @@ export async function prepareChatHistorySearch(
       poolCapped: false,
     });
   }
-  const ftsRows = await runFtsArm(args, workdirCandidates);
-  const vec = await runVectorArm(args, workdirCandidates);
+  const fts = await runFtsArm(args, workdirCandidates, readClient);
+  const ftsRows = fts.rows;
+  const vec = await runVectorArm(args, workdirCandidates, readClient);
 
   const metaById = new Map<string, HitMeta>();
   for (const r of vec.rows) {
@@ -145,8 +167,9 @@ export async function prepareChatHistorySearch(
   );
 
   const fusePoolLimit = clampInternalPoolLimit(args.fusePoolLimit, FUSE_POOL_CAP);
-  const poolCapped = fused.length > fusePoolLimit;
-  const pool = poolCapped ? fused.slice(0, fusePoolLimit) : fused;
+  const poolCapped =
+    fused.length > fusePoolLimit || (args.filterVisibleConversationHits === true && fts.truncated);
+  const pool = fused.length > fusePoolLimit ? fused.slice(0, fusePoolLimit) : fused;
   if (poolCapped) {
     log.info(
       JSON.stringify({
@@ -164,7 +187,7 @@ export async function prepareChatHistorySearch(
 
     const anchorContexts =
       args.contextRadius <= 0 && !pageBudget
-        ? await fetchAnchorContexts(pageEntries.map((entry) => entry.messageId))
+        ? await fetchAnchorContexts(pageEntries.map((entry) => entry.messageId), readClient)
         : null;
 
     const pageAnchors = pageEntries.flatMap((entry, pageIndex) => {
@@ -182,7 +205,7 @@ export async function prepareChatHistorySearch(
     });
     const batchedContexts =
       args.contextRadius > 0 && !pageBudget
-        ? await fetchContextWindowsBatched(pageAnchors, args.roles, args.contextRadius)
+        ? await fetchContextWindowsBatched(pageAnchors, args.roles, args.contextRadius, readClient)
         : null;
 
     const hits: SearchChatHistoryHit[] = [];
@@ -203,6 +226,7 @@ export async function prepareChatHistorySearch(
             ),
             args.roles,
             args.contextRadius,
+            readClient,
           )
         : null;
 
@@ -238,7 +262,7 @@ export async function prepareChatHistorySearch(
       budgetBatchSize = BUDGET_CONTEXT_BATCH_SIZE;
     }
 
-    const sessions = await fetchSessionsMeta(hits.map((h) => h.sessionId));
+    const sessions = await fetchSessionsMeta(hits.map((h) => h.sessionId), readClient);
 
     return {
       hits,
@@ -249,20 +273,23 @@ export async function prepareChatHistorySearch(
       hasMore: nextOffset !== null,
       poolSize: pool.length,
       poolCapped,
+      ...(pageBudget && offset === 0 ? { candidateMessageIds: pool.map(row => row.messageId) } : {}),
     };
   };
 }
 
 async function fetchAnchorContexts(
   anchorIds: readonly string[],
+  readClient: (() => DbClient) | undefined,
 ): Promise<Map<string, SearchChatHistoryContextMessage[]>> {
   const uniqueIds = [...new Set(anchorIds)];
   if (uniqueIds.length === 0) return new Map();
 
-  const rows = await getDbClient()
+  const request = (readClient ?? getDbClient)()
     .drizzle.select()
     .from(messagesTable)
     .where(inArray(messagesTable.id, uniqueIds));
+  const rows = await (readClient ? request.all() : request);
 
   return new Map(rows.map((row) => [row.id, [rowToContext(row, true)]]));
 }
@@ -270,50 +297,198 @@ async function fetchAnchorContexts(
 async function runFtsArm(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
-): Promise<ArmRow[]> {
+  readClient: (() => DbClient) | undefined,
+): Promise<FtsArmResult> {
   const queryTokens = extractMessagesFtsTokens(args.query);
-  const match = buildMessagesFtsMatch(args.query, 'OR');
-  if (!match) return [];
+  const orMatch = buildMessagesFtsMatch(args.query, 'OR');
+  if (!orMatch) return { rows: [], truncated: false };
+  const phraseMatch = buildMessagesFtsPhrase(args.query);
+  const andMatch = buildMessagesFtsMatch(args.query, 'AND');
+  const subTokenOrMatch = buildRawSubTokenOrMessagesFtsMatch(args.query);
+  const underscoreLiterals = extractSqlLowerLiteralUnderscoreTokens(args.query);
+  const filterVisible = args.filterVisibleConversationHits === true;
+  const includeSubTokenFallback =
+    subTokenOrMatch !== null &&
+    subTokenOrMatch !== orMatch &&
+    (filterVisible || (queryTokens.length === 1 && underscoreLiterals.length > 0));
+  const stages: Array<{ match: string; requiredLiterals: readonly string[]; stageTier: 1 | 2 | 3 }> = [];
+  if (phraseMatch && phraseMatch !== orMatch) {
+    stages.push({ match: phraseMatch, requiredLiterals: underscoreLiterals, stageTier: 3 });
+  }
+  if (andMatch && andMatch !== orMatch && andMatch !== phraseMatch) {
+    stages.push({ match: andMatch, requiredLiterals: underscoreLiterals, stageTier: 2 });
+  }
+  stages.push({
+    match: orMatch,
+    requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
+    stageTier: includeSubTokenFallback && queryTokens.length === 1 ? 3 : 1,
+  });
+  if (includeSubTokenFallback) {
+    stages.push({
+      match: subTokenOrMatch,
+      requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
+      stageTier: queryTokens.length === 1 && filterVisible && underscoreLiterals.length > 0 ? 2 : 1,
+    });
+  }
+  if (filterVisible && queryTokens.length === 1 && underscoreLiterals.length > 0) {
+    stages.push({
+      match: subTokenOrMatch ?? orMatch,
+      requiredLiterals: [],
+      stageTier: 1,
+    });
+  }
   const { clause, params } = buildFilterClause(args, workdirCandidates);
-  const sql = `
+  const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
+  const maxPages = filterVisible ? MAX_VISIBLE_FTS_PAGES : 1;
+  try {
+    const client = (readClient ?? getDbClient)();
+    type CandidateEntry = {
+      row: ArmRow;
+      tier: 1 | 2 | 3;
+      sourceRank: number;
+      sourceStage: number;
+    };
+    const candidates = new Map<string, CandidateEntry>();
+    const hiddenIds = new Set<string>();
+    let truncated = false;
+
+    for (let stageIndex = 0; stageIndex < stages.length; stageIndex += 1) {
+      const stage = stages[stageIndex]!;
+      const literalClause = stage.requiredLiterals.map(() => 'AND instr(lower(m.content), ?) > 0').join('\n       ');
+      const extraSelect = filterVisible
+        ? ',\n           m.client_id   AS clientId,\n           m.agent_meta  AS agentMeta,\n           length(m.content) AS contentLength'
+        : '';
+      let stageAccepted = 0;
+      let stageTruncated = false;
+
+      for (let page = 0; page < maxPages; page += 1) {
+        const offset = page * limit;
+        const offsetClause = offset > 0 ? ' OFFSET ?' : '';
+        const sql = `
     SELECT m.id          AS messageId,
            m.session_id  AS sessionId,
            m.role        AS role,
            m.created_at  AS createdAt,
-           substr(m.content, 1, ?) AS content
+           substr(m.content, 1, ?) AS content${extraSelect}
       FROM messages_fts
       JOIN messages m ON m.id = messages_fts.message_id
       JOIN sessions s ON s.id = m.session_id
      WHERE messages_fts MATCH ?
+       AND messages_fts.rank MATCH 'bm25()'
        AND ${clause}
-     ORDER BY bm25(messages_fts)
-     LIMIT ?`;
-  const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
-  try {
-    const rows = await getDbClient().query<{
-      messageId: string;
-      sessionId: string;
-      role: string;
-      createdAt: number;
-      content: string;
-    }>(sql, [SNIPPET_SOURCE_MAX_CHARS, match, ...params, limit]);
-    return rows.map((r) => ({
-      messageId: r.messageId,
-      sessionId: r.sessionId,
-      role: r.role,
-      createdAt: r.createdAt,
-      snippet: buildSnippetFromContent(r.content, queryTokens),
-      distance: null,
-    }));
+       ${literalClause}
+     ORDER BY messages_fts.rank
+     LIMIT ?${offsetClause}`;
+        const queryParams = offset > 0
+          ? [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit, offset]
+          : [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...stage.requiredLiterals, limit];
+        const rows = await client.query<{
+          messageId: string;
+          sessionId: string;
+          role: string;
+          createdAt: number;
+          content: string;
+          clientId?: string | null;
+          agentMeta?: string | null;
+          contentLength?: number;
+        }>(sql, queryParams);
+
+        let fullContentById: Map<string, string> | null = null;
+        if (filterVisible) {
+          const longIds = rows
+            .filter(
+              (r) =>
+                !hiddenIds.has(r.messageId) &&
+                !candidates.has(r.messageId) &&
+                (r.contentLength ?? 0) > SNIPPET_SOURCE_MAX_CHARS,
+            )
+            .map((r) => r.messageId);
+          if (longIds.length > 0) {
+            const fullRows = await client.query<{ id: string; content: string }>(
+              'SELECT id, content FROM messages WHERE id IN (SELECT value FROM json_each(?))',
+              [JSON.stringify(longIds)],
+            );
+            fullContentById = new Map(fullRows.map((row) => [row.id, row.content]));
+          }
+        }
+
+        for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+          const r = rows[rowIndex]!;
+          if (hiddenIds.has(r.messageId)) continue;
+          const existing = candidates.get(r.messageId);
+          if (existing) {
+            stageAccepted += 1;
+            continue;
+          }
+          let tier: 1 | 2 | 3 = stage.stageTier;
+          if (filterVisible) {
+            const projectedContent = projectStoredMessageContent(
+              r.role,
+              fullContentById?.get(r.messageId) ?? r.content,
+              r.clientId,
+              r.agentMeta,
+            );
+            const visibleText = visibleMessageTextForConversationSearch(r.role, projectedContent, r.agentMeta);
+            const preview = normalizeConversationContentPreview(r.role, projectedContent, args.query, 180, r.agentMeta);
+            const visibleTier = classifyVisibleFtsMatchTier(
+              visibleText,
+              args.query,
+              preview.keywordMatchedVisibleText,
+            );
+            if (visibleTier === 0) {
+              hiddenIds.add(r.messageId);
+              continue;
+            }
+            tier = visibleTier;
+          }
+          stageAccepted += 1;
+          candidates.set(r.messageId, {
+            row: {
+              messageId: r.messageId,
+              sessionId: r.sessionId,
+              role: r.role,
+              createdAt: r.createdAt,
+              snippet: buildSnippetFromContent(r.content, queryTokens),
+              distance: null,
+            },
+            tier,
+            sourceRank: offset + rowIndex,
+            sourceStage: stageIndex,
+          });
+        }
+
+        if (rows.length < limit) {
+          stageTruncated = false;
+          break;
+        }
+        stageTruncated = true;
+        if (stageAccepted >= limit) break;
+      }
+
+      if (stageTruncated) truncated = true;
+    }
+
+    const ranked = [...candidates.values()].sort(
+      (a, b) =>
+        b.tier - a.tier ||
+        a.sourceRank - b.sourceRank ||
+        a.sourceStage - b.sourceStage,
+    );
+    if (ranked.length > limit) truncated = true;
+    return {
+      rows: ranked.slice(0, limit).map((entry) => entry.row),
+      truncated,
+    };
   } catch (e) {
     log.warn(JSON.stringify({ event: 'chatHistorySearch.fts.error', error: String(e) }));
-    return [];
+    return { rows: [], truncated: false };
   }
 }
 
 async function runVectorArm(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
+  readClient: (() => DbClient) | undefined,
 ): Promise<{ rows: ArmRow[]; skipReason: string | null }> {
   if (args.skipVector === true) {
     return { rows: [], skipReason: '本次请求已禁用语义检索, 仅用 FTS。' };
@@ -321,7 +496,7 @@ async function runVectorArm(
   if (!isChatEmbeddingEnabled()) {
     return { rows: [], skipReason: '聊天记录语义索引未启用, 本次仅用 FTS 全文检索。' };
   }
-  if (!isDbClientVecAvailable()) {
+  if (!isDbClientVecAvailable(readClient)) {
     return { rows: [], skipReason: 'sqlite-vec 扩展未加载, 本次仅用 FTS 全文检索。' };
   }
   const { clause, params } = buildFilterClause(args, workdirCandidates);
@@ -335,7 +510,7 @@ async function runVectorArm(
       )`
       : '';
   try {
-    const probe = await getDbClient().queryOne<{ rowid: number }>(
+    const probe = await (readClient ?? getDbClient)().queryOne<{ rowid: number }>(
       `SELECT rowid FROM "${CHAT_VEC_TABLE}" ${eligibleRowids ? `WHERE ${eligibleRowids}` : ''} LIMIT 1`,
       eligibleRowids ? params : [],
     );
@@ -394,7 +569,7 @@ async function runVectorArm(
      ORDER BY knn.distance
      LIMIT ?`;
   try {
-    const rows = await getDbClient().query<{
+    const rows = await (readClient ?? getDbClient)().query<{
       messageId: string;
       sessionId: string;
       role: string;
@@ -508,10 +683,7 @@ function contextBranchSql(side: 'before' | 'anchor' | 'after', roleCount: number
   if (side === 'anchor') {
     return `SELECT ${projection} FROM messages m WHERE m.id = ? LIMIT 1`;
   }
-  const comparison =
-    side === 'before'
-      ? `(m.created_at < ? OR (m.created_at = ? AND m.id < ?))`
-      : `(m.created_at > ? OR (m.created_at = ? AND m.id > ?))`;
+  const comparison = `(m.created_at, m.id) ${side === 'before' ? '<' : '>'} (?, ?)`;
   const order = side === 'before' ? 'DESC' : 'ASC';
   const roleClause =
     roleCount > 0
@@ -526,6 +698,7 @@ async function fetchContextWindowsBatched(
   anchors: readonly ContextAnchor[],
   roles: HistoryRole[] | null,
   radius: number,
+  readClient: (() => DbClient) | undefined,
 ): Promise<Map<number, SearchChatHistoryContextMessage[]>> {
   const contexts = new Map<number, SearchChatHistoryContextMessage[]>();
   if (anchors.length === 0) return contexts;
@@ -543,7 +716,6 @@ async function fetchContextWindowsBatched(
           anchor.sessionId,
           ...uniqueRoles,
           anchor.createdAt,
-          anchor.createdAt,
           anchor.anchorId,
           radius,
         );
@@ -557,14 +729,13 @@ async function fetchContextWindowsBatched(
           anchor.sessionId,
           ...uniqueRoles,
           anchor.createdAt,
-          anchor.createdAt,
           anchor.anchorId,
           radius,
         );
       }
     }
 
-    const rows = await getDbClient().query<ContextBatchRow>(
+    const rows = await (readClient ?? getDbClient)().query<ContextBatchRow>(
       `SELECT * FROM (${parts.join(' UNION ALL ')})
        ORDER BY _anchorOrder ASC, _side ASC, createdAt ASC, id ASC`,
       params,
@@ -607,11 +778,12 @@ function rowToContext(row: MessageRow, isHit: boolean): SearchChatHistoryContext
 
 async function fetchSessionsMeta(
   sessionIds: string[],
+  readClient: (() => DbClient) | undefined,
 ): Promise<Record<string, SearchChatHistorySessionMeta>> {
   const uniq = [...new Set(sessionIds)];
   if (uniq.length === 0) return {};
-  const db = getDbClient().drizzle;
-  const rows = await db
+  const db = (readClient ?? getDbClient)().drizzle;
+  const request = db
     .select({
       id: sessionsTable.id,
       workingDir: sessionsTable.workingDir,
@@ -622,6 +794,7 @@ async function fetchSessionsMeta(
     })
     .from(sessionsTable)
     .where(inArray(sessionsTable.id, uniq));
+  const rows = await (readClient ? request.all() : request);
   const out: Record<string, SearchChatHistorySessionMeta> = {};
   for (const r of rows) {
     out[r.id] = {
@@ -639,9 +812,9 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function isDbClientVecAvailable(): boolean {
+function isDbClientVecAvailable(readClient: (() => DbClient) | undefined): boolean {
   try {
-    return getDbClient().vecAvailable;
+    return (readClient ?? getDbClient)().vecAvailable;
   } catch {
     return false;
   }

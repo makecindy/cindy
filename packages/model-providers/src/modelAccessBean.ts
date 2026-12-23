@@ -31,6 +31,7 @@ export const MODEL_ACCESS_MEDIA_CAPABILITIES = [
   "image.edit",
   "video.generate",
   "video.image_to_video",
+  "audio.generate",
 ] as const;
 export type MediaCapability = (typeof MODEL_ACCESS_MEDIA_CAPABILITIES)[number];
 
@@ -42,6 +43,7 @@ export const MODEL_ACCESS_EFFORTS = [
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ] as const;
 export type ModelEffort = (typeof MODEL_ACCESS_EFFORTS)[number];
 
@@ -187,6 +189,7 @@ export interface ModelRegistryEntry
     Pick<ModelMetadata, "mode" | "modalities" | "officialDocs">,
     Omit<ModelRegistryEntryBase, "defaultEffort" | "perAgent"> {
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   defaultEffort?: ModelEffort | null;
   perAgent?: Partial<Record<ModelAgent, ModelRegistryAgentOverride>>;
   newSessionDefault?: ModelAccessV2Agent[];
@@ -328,6 +331,8 @@ export type ModelAccessAvailability = "available" | "requires_payment";
 export type ModelAccessAccountTier = "free" | "paid" | "not_applicable";
 
 export interface ModelCatalogEntryV5 extends ModelCatalogEntry {
+  realtimePurpose?: import("./realtimeEndpoints.js").RealtimePurpose;
+  realtimeEndpoints?: import("./realtimeEndpoints.js").RealtimeEndpoint[];
   availability: ModelAccessAvailability;
   silentSwitch?: boolean;
 }

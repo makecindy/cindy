@@ -49,7 +49,7 @@ interface ScopeEntry {
 const MAX_CONCURRENT_JOBS_PER_OWNER = 10;
 const MAX_SETTLED_JOBS_PER_OWNER = 100;
 
-class TerminalJobLimitError extends Error {
+export class TerminalJobLimitError extends Error {
   readonly limit = MAX_CONCURRENT_JOBS_PER_OWNER;
   constructor(readonly current: number) { super('TERMINAL_JOB_LIMIT'); }
 }
@@ -69,12 +69,14 @@ export interface OwnerTerminalSink {
 export class HostTerminalService {
   readonly manager: PtyManager<PtyOwner>;
   private readonly scopes = new Map<string, ScopeEntry>();
+  private readonly activePendingStarts = new Set<PendingStart>();
   private readonly ownerSinks = new WeakMap<PtyOwner, OwnerTerminalSink>();
   private uiSink?: PtyEventSink;
   private fallback?: (owner: WebContents) => WebContents | null;
 
-  constructor(deps: { spawn?: PtySpawnFn } = {}) {
+  constructor(private readonly deps: { spawn?: PtySpawnFn; assertNewWork?: () => void; trackDisposedExits?: boolean } = {}) {
     this.manager = new PtyManager<PtyOwner>({ spawn: deps.spawn,
+      observeDisposedExit: deps.trackDisposedExits ?? Boolean(deps.assertNewWork),
       sink: {
         emitData: (owner, payload) => {
           if (isWindow(owner)) this.uiSink?.emitData(owner, payload);
@@ -157,11 +159,12 @@ export class HostTerminalService {
     if (!dimensions(input.cols) || !dimensions(input.rows)) throw new Error('INVALID_TERMINAL_SIZE');
     const requested = input.cwd ?? scope.defaultCwd;
     if (!path.isAbsolute(requested) || requested.includes('\0')) throw new Error('INVALID_TERMINAL_CWD');
+    this.deps.assertNewWork?.();
     const entry = this.resolve(scope, true)!;
-    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
-    if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
+    this.assertJobCapacity(entry);
     const pending = { id, startedAt: Date.now(), cancelled: false };
     entry.pendingStarts.add(pending);
+    this.activePendingStarts.add(pending);
     let createdGeneration: string | undefined;
     try {
       if (input.cwd === undefined && scope.createDefaultCwd) await fs.mkdir(requested, { recursive: true });
@@ -176,6 +179,7 @@ export class HostTerminalService {
       if (existing && scope.reattachExisting) return this.manager.list(entry.owner).find(item => item.id === id)!;
       const worktreeEnvironment = scope.environmentForCwd?.(requested);
       const env = worktreeEnvironment ? { ...scope.environment, ...worktreeEnvironment } : scope.environment;
+      this.deps.assertNewWork?.();
       this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env, retainOutput: true });
       const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
       if (!existing) createdGeneration = snapshot?.generation;
@@ -186,13 +190,25 @@ export class HostTerminalService {
       throw error;
     } finally {
       entry.pendingStarts.delete(pending);
+      this.activePendingStarts.delete(pending);
       this.releaseEmptyScope(scope.key, entry);
     }
+  }
+
+  maintenanceActiveCount(): number | null {
+    const unexited = this.manager.unexitedCount();
+    if (unexited === null) return null;
+    return this.activePendingStarts.size + unexited;
   }
 
   list(scope: HostTerminalScope): PtySnapshot[] {
     const entry = this.resolve(scope);
     return entry ? this.manager.list(entry.owner) : [];
+  }
+
+  private assertJobCapacity(entry: ScopeEntry): void {
+    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
+    if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
   }
 
   private require(scope: HostTerminalScope, id: string): ScopeEntry {
@@ -228,6 +244,8 @@ export class HostTerminalService {
 
   restart(scope: HostTerminalScope, id: string): PtySnapshot {
     const entry = this.require(scope, id);
+    this.deps.assertNewWork?.();
+    if (this.manager.list(entry.owner).find(item => item.id === id)?.status === 'exited') this.assertJobCapacity(entry);
     this.manager.restart(id, entry.owner);
     entry.owner.settled.delete(id);
     return this.manager.list(entry.owner).find(item => item.id === id)!;

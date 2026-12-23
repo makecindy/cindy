@@ -6,6 +6,7 @@ import {
   normalizeScheduleInflightCount,
   normalizeScheduleList,
   normalizeScheduleRuns,
+  showsExpiredScheduleRetention,
   sortSchedulesForMobile,
   summarizeAutomationOverview,
   summarizeRun,
@@ -42,6 +43,12 @@ function run(patch: Partial<RemoteScheduleRun>): RemoteScheduleRun {
 }
 
 describe('schedule model', () => {
+  it('does not count a skipped PR check with guidance as unread', () => {
+    const resultText = '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.';
+    const skipped = run({ status: 'skipped', resultText });
+    expect(countUnreadRuns([skipped], NOW)).toBe(0);
+    expect(summarizeRun(skipped, NOW)).toMatchObject({ status: 'skipped', canMarkRead: false, unread: false });
+  });
   it('normalizes schedule and run payloads from remote IPC results', () => {
     expect(normalizeScheduleList([
       { id: 'a', name: 'A', status: 'paused' },
@@ -82,6 +89,15 @@ describe('schedule model', () => {
     ]);
   });
 
+  it('shows the retention notice only for expired user schedules', () => {
+    expect(showsExpiredScheduleRetention({ status: 'expired' })).toBe(true);
+    expect(showsExpiredScheduleRetention({ status: 'expired', source: 'user' })).toBe(true);
+    expect(showsExpiredScheduleRetention({ status: 'expired', source: 'bot' })).toBe(false);
+    expect(showsExpiredScheduleRetention({ status: 'expired', source: 'project' })).toBe(false);
+    expect(showsExpiredScheduleRetention({ status: 'expired', projectConfigId: 'managed' })).toBe(false);
+    expect(showsExpiredScheduleRetention({ status: 'paused' })).toBe(false);
+  });
+
   it('sorts like the desktop scheduler list', () => {
     const sorted = sortSchedulesForMobile([
       schedule({ id: 'paused-new', status: 'paused', lastFiredAt: NOW }),
@@ -91,10 +107,10 @@ describe('schedule model', () => {
     ]);
 
     expect(sorted.map((item) => item.id)).toEqual([
-      'expired-new',
       'active-old',
       'active-never',
       'paused-new',
+      'expired-new',
     ]);
   });
 

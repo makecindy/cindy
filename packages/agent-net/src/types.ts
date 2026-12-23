@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
 import type { PathRouteEvent } from './pathRouter.js';
-import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
+import type { AgentNetRtcRetryMemory, AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
 export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
 
@@ -46,6 +46,7 @@ export interface PeerChannel {
   path?(): 'direct' | 'relay' | null;
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
   setPathPreference?(preference: PathPreference): void;
+  directStalled?(): void;
   directAddress?(): { address: string; port: number } | null;
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
   onAdopted?(): void;
@@ -198,14 +199,18 @@ export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): strin
   parts.push(`localCandidates=public:${info.localPublicCandidates},local:${info.localLocalCandidates})`);
   return parts.join(' ');
 }
+export interface NetworkChangedOptions {
+  resetWebRtcBackoff?: boolean;
+}
 export interface Transport {
   readonly id: string;
   readonly dial: unknown;
   connect(entry: RosterEntry): Promise<PeerChannel>;
   close(): Promise<void>;
-  networkChanged?(): void;
+  networkChanged?(options?: NetworkChangedOptions): void;
+  refreshLocalCandidates?(): void;
   setStunServers?(servers: readonly string[]): void;
-  relayStalled?(): void;
+  relayStalled?(peerId?: string): void;
   admissionChanged?(): void;
   relayRoute?(): RelayRoute | null;
   relayUdpRttMs?(): number | null;
@@ -221,6 +226,7 @@ export interface TransportOptions {
   relayIdOf?(remoteId: string): string | undefined;
   admittedPeers?(): { id: string; relayId: string }[];
   admissionVersion?(): number;
+  onFatal?(): void;
   onLocalPortChanged?(port: number, reason: UdpRebindReason): void;
   udpRebindCooldownMs?: number;
   udpBlackholeTimeoutMs?: number;
@@ -235,11 +241,13 @@ export interface TransportOptions {
   tap?(datagram: Uint8Array, via: 'udp' | 'relay'): void;
   udpTraffic?: BigUint64Array;
   resolveUdpServer?(server: string): Promise<string>;
+  resolveUdpServerCandidates?(server: string): Promise<readonly string[]>;
   onLog?(level: 'info' | 'warn', message: string): void;
   portMapping?: boolean;
   createPortMap?(onMapped: (mapping: PortMappingEntry | null) => void): PortMapController;
   webrtcRuntime?: AgentNetRtcRuntime;
   webrtcRole?: 'initiator' | 'responder';
+  webrtcRetryMemory?: AgentNetRtcRetryMemory;
 }
 export class ChannelEvents {
   private dataHandler: ((bytes: Uint8Array, streamId?: number) => void) | null = null;

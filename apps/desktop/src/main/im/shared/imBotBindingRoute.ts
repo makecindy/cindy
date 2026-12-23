@@ -29,8 +29,18 @@ export function companionLaneRouteKey(
   lane: Exclude<ImCompanionLane, { kind: 'owner-dm' }>,
 ): string {
   const prefix = companionConnectionRouteKeyPrefix(channel, botContextId);
+  if (lane.kind === 'direct-topic') return prefix + 'p:' + lane.userId + ':' + lane.scopeKey;
   if (lane.kind === 'guest-dm') return `${prefix}dm:${lane.userId}`;
   return lane.threadId ? `${prefix}g:${lane.chatId}:t:${lane.threadId}` : `${prefix}g:${lane.chatId}`;
+}
+
+export function feishuLaneFromRoute(botContextId: string, routeKey: string, ownerUserId?: string): string | undefined {
+  const prefix = companionConnectionRouteKeyPrefix('feishu', botContextId);
+  if (!routeKey.startsWith(prefix)) return undefined;
+  const privateTopic = /^p:(ou_[A-Za-z0-9_-]+):(feishu-topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+:oc_[A-Za-z0-9_-]+)$/.exec(routeKey.slice(prefix.length));
+  if (privateTopic) return privateTopic[1] === ownerUserId ? privateTopic[2] : undefined;
+  const match = /^g:([A-Za-z0-9_-]+)(?::t:([A-Za-z0-9_-]+))?$/.exec(routeKey.slice(prefix.length));
+  return match ? 'g/' + match[1] + (match[2] ? '/' + match[2] : '') : undefined;
 }
 
 type ParsedLane = { kind: 'guest-dm' | 'group' | 'topic'; chatId: string; threadId: string | null };

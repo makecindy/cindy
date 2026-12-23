@@ -78,6 +78,7 @@ export interface GroupChatToolCallbacks {
     messageId: string;
     emoji: string;
     present: boolean;
+    asTeammate?: boolean;
   }): Promise<GroupToolOutcome>;
 }
 
@@ -266,7 +267,8 @@ export function registerGroupChatTools(
     name: 'send_group_message',
     category: 'groups',
     description:
-      '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以当前登录人类用户本人身份发言；若当前会话属于某个已加入目标群的伙伴且用户要求以伙伴身份发到群里，可传 as_teammate=true 以当前伙伴自身群身份发言（不借用人类账号）。' +
+      '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
+      '以伙伴身份主动 @ 其他伙伴时，teammate_execution_status=unconfirmed 表示消息已发出，无法确认对方是否开始处理。不要据此宣称对方已接手或重复发送。' +
       '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。',
     inputShape: {
       group_id: groupSelector,
@@ -294,7 +296,7 @@ export function registerGroupChatTools(
     name: 'reply_group_thread',
     category: 'groups',
     description:
-      '在群内「生成新话题」或「回复已有话题」。默认以当前登录人类用户本人身份发言；伙伴会话传 as_teammate=true 时以当前伙伴自身群身份发言。' +
+      '在群内「生成新话题」或「回复已有话题」。默认以当前登录人类用户本人身份发言；用户明确要求以当前伙伴身份回复时，传 as_teammate=true；从伙伴私聊或向其他群回复时指定 group_id。' +
       'target_message_id 传主群普通消息 ID 时，自动围绕该消息开启新话题；传已有话题的根消息 ID 或话题内任意子回复 ID 时，自动归一到该话题根消息并追加回复；' +
       'also_share_to_main=true 时会将本次话题回复同步转发到主群时间线。',
     inputShape: {
@@ -323,13 +325,14 @@ export function registerGroupChatTools(
     name: 'set_group_reaction',
     category: 'groups',
     description:
-      '以当前登录人类用户本人的身份对群消息（主群消息或话题回复均可）「点 emoji 表情」或「移除 emoji 表情」。' +
-      'present=true 表示添加该 emoji（已点过则幂等保持），present=false 表示移除本人点的该 emoji（未点过则幂等保持）。',
+      '对群消息（主群消息或话题回复均可）「点 emoji 表情」或「移除 emoji 表情」。默认以当前登录人类用户本人身份操作；用户明确要求以当前伙伴身份点/撤表情时，传 as_teammate=true；从伙伴私聊或向其他群操作时指定 group_id。' +
+      'present=true 表示添加该 emoji（已点过则幂等保持），present=false 表示移除对应操作身份自己点的该 emoji（未点过则幂等保持）。',
     inputShape: {
       group_id: groupSelector,
       message_id: z.string().uuid().describe('目标消息 ID（主群消息或话题内回复 ID）。'),
       emoji: z.string().trim().min(1).max(128).describe('Emoji 字符（如 "👍"、"🎉"、"❤️"、"👀"）或群自定义表情 key。'),
       present: z.boolean().describe('true=点上该表情，false=移除该表情。'),
+      as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份添加或移除该伙伴自己的表情（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份操作）。'),
     },
     handler: async (args) =>
       toResult(await callbacks.setReaction({
@@ -338,6 +341,7 @@ export function registerGroupChatTools(
         messageId: args.message_id,
         emoji: args.emoji,
         present: args.present,
+        ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
       })),
   });
 }

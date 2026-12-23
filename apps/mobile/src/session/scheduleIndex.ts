@@ -1,4 +1,6 @@
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
+import type { RemoteSession } from '@/session/types';
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { createMobileMakerTransport, type MobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
@@ -319,12 +321,23 @@ export function isSessionBoundToScheduleInIndexCache(
   return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
+export function archivedPageNeedsScheduleHistory(
+  deviceId: string,
+  sessionIds: readonly string[],
+  sessions: readonly RemoteSession[],
+): boolean {
+  const page = new Set(sessionIds);
+  return sessions.some(session => session.deviceLinkDeviceId === deviceId && page.has(session.id)
+    && isAutomationGeneratedSession(session) && session.archivedSchedule === undefined);
+}
+
 export function loadDeviceSessionScheduleIndex(
   deviceId: string,
   invoke: RemoteInvoke,
   canStart?: () => boolean,
+  includeHistory = false,
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  return loadSharedSessionScheduleIndex(deviceId, createMobileMakerTransport({ deviceId, invoke }), canStart, { coalesceEvents: true });
+  return loadSharedSessionScheduleIndex(deviceId, createMobileMakerTransport({ deviceId, invoke }), canStart, { includeHistory, coalesceEvents: true });
 }
 
 export async function loadSharedSessionScheduleIndex(
@@ -358,7 +371,15 @@ export async function loadSharedSessionScheduleIndex(
         && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
         const failedScheduleIds = new Set<string>();
         for (const info of index.values()) {
-          if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);
+          if (info.failedScheduleIds?.length) {
+            for (const id of info.failedScheduleIds) failedScheduleIds.add(id);
+          }
+          if (info.latestFailedRun?.scheduleId) {
+            failedScheduleIds.add(info.latestFailedRun.scheduleId);
+          }
+          if (info.hasUnreadFailedRun || (info.latestFailedRun && !info.latestFailedRun.scheduleId)) {
+            failedScheduleIds.add(info.scheduleId);
+          }
         }
         scheduleBoundSessionsByDevice.set(deviceId, {
           sessionIds: new Set(index.keys()),
@@ -418,9 +439,16 @@ export function invalidateRunningSessionScheduleEntries(
     const info = current.get(sessionId);
     if (!info?.running) continue;
     next ??= new Map(current);
-    next.set(sessionId, { ...info, running: false });
+    next.set(sessionId, { ...info, running: false, runningBeforeOffline: true });
   }
   return next ?? current;
+}
+
+export function scheduleIndexSessionIdsForDevice(
+  sessions: readonly { id: string; deviceLinkDeviceId?: string | null }[],
+  deviceId: string,
+): string[] {
+  return sessions.filter(session => session.deviceLinkDeviceId === deviceId).map(session => session.id);
 }
 
 export function replaceSessionScheduleIndexEntries(
@@ -435,6 +463,14 @@ export function replaceSessionScheduleIndexEntries(
     if (ids.has(sessionId)) merged.set(sessionId, info);
   }
   return scheduleInfoMapsEqual(current, merged) ? current : merged;
+}
+
+export function restoreSessionScheduleIndexEntries(
+  current: Map<string, RemoteSessionScheduleInfo>,
+  restored: Readonly<Record<string, RemoteSessionScheduleInfo>> = {},
+): Map<string, RemoteSessionScheduleInfo> {
+  const missing = Object.entries(restored).filter(([sessionId]) => !current.has(sessionId));
+  return missing.length > 0 ? new Map([...current, ...missing]) : current;
 }
 
 export function clearConfirmedScheduleRunReads(
@@ -480,15 +516,22 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.unreadCount === b.unreadCount
     && !!a.hasUnreadFailedRun === !!b.hasUnreadFailedRun
     && stringListsEqual(a.unreadFailedRunIds ?? [], b.unreadFailedRunIds ?? [])
+    && stringListsEqual(a.failedScheduleIds ?? [], b.failedScheduleIds ?? [])
     && a.latestFailedRun?.runId === b.latestFailedRun?.runId
     && a.latestFailedRun?.firedAt === b.latestFailedRun?.firedAt
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt
     && a.latestFailedRun?.scheduleId === b.latestFailedRun?.scheduleId
     && a.latestFailedRun?.scheduleStatus === b.latestFailedRun?.scheduleStatus
+    && a.latestFailedRun?.preRunBlocked === b.latestFailedRun?.preRunBlocked
+    && a.latestFailedRun?.scheduleName === b.latestFailedRun?.scheduleName
+    && a.latestFailedRun?.precheckContext?.code === b.latestFailedRun?.precheckContext?.code
+    && a.latestFailedRun?.precheckContext?.script === b.latestFailedRun?.precheckContext?.script
+    && a.latestFailedRun?.precheckContext?.failures === b.latestFailedRun?.precheckContext?.failures
     && a.latestFailedRun?.failureKind === b.latestFailedRun?.failureKind
     && a.latestFailedRun?.nextFireAt === b.latestFailedRun?.nextFireAt
     && a.latestFailedRun?.errorMsg === b.latestFailedRun?.errorMsg
     && a.running === b.running
+    && !!a.runningBeforeOffline === !!b.runningBeforeOffline
     && a.latestRunAt === b.latestRunAt
     && a.scheduleStatus === b.scheduleStatus
     && a.nextFireAt === b.nextFireAt

@@ -1,14 +1,34 @@
+import { isHostClientMode } from '../host-client-mode.js';
 import { ipcMain } from 'electron';
-import { getCurrentUserId } from '../authManager.js';
+import { getCurrentUserId, getDeviceId } from '../authManager.js';
 import { SHARED_TASK_ACCOUNT_CHANNEL, SHARED_TASK_HOST_CHANNEL } from '@cindy/device-link';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
-import { executeSharedTaskAccountCommand, executeSharedTaskHostCommand } from './sharedTaskCommands.js';
+import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand, dispatchSharedTaskHostCommand } from './sharedTaskCommands.js';
+import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
+
+type CommandRunner = <T>(work: () => Promise<T>) => Promise<T>;
+let run: CommandRunner = work => work();
+let isStandby = () => false;
+export function bindSharedTaskCommands(runner: CommandRunner, standby = () => false) {
+  run = runner;
+  isStandby = standby;
+}
 
 export function registerSharedTaskIpc(available: () => boolean, relayOnline: () => boolean, waitForRelay: () => Promise<void>): void {
+  if (isHostClientMode()) return;
+  const settings = {
+    readGuestDelegation: () => readDeviceLinkSettings().sharedTaskGuestDelegation === true,
+    writeGuestDelegation: (enabled: boolean) => writeDeviceLinkSetting('sharedTaskGuestDelegation', enabled),
+  };
+  const account = {
+    hostedIds: () => { try { return requireSharedTaskHost().activeSharedTaskIds(); } catch { return []; } },
+    currentDeviceId: () => getDeviceId() || undefined,
+    closeHosted: (id: string) => requireSharedTaskHost().close(id),
+  };
   const availableOnline = () => {
     if (!relayOnline()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'SharedTask relay is not connected');
     return available();
@@ -17,18 +37,18 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Only the sharedTask owner can manage members');
     if (!context) assertTrustedAppRendererEvent(event);
-    await waitForRelay();
-    return executeSharedTaskHostCommand(raw, { available: availableOnline, host: requireSharedTaskHost });
+    return dispatchSharedTaskHostCommand(raw, {
+      local: !context, isStandby, run, waitForRelay,
+      available: availableOnline, host: requireSharedTaskHost,
+    });
   });
   ipcMain.handle(SHARED_TASK_ACCOUNT_CHANNEL, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
-    await waitForRelay();
-    if (!availableOnline()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
-    if (raw && typeof raw === 'object' && (raw as { fresh?: unknown }).fresh === true) forgetSharedTaskList();
-    return executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, {
-      hostedIds: () => { try { return requireSharedTaskHost().activeSharedTaskIds(); } catch { return []; } },
-      closeHosted: (sharedTaskId) => requireSharedTaskHost().close(sharedTaskId),
+    return dispatchSharedTaskAccountCommand(raw, {
+      isStandby, inspect: () => inspectDeviceLinkSettings(), run, settings, waitForRelay,
+      available: availableOnline, forgetList: forgetSharedTaskList,
+      execute: () => executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, account),
     });
   });
 }

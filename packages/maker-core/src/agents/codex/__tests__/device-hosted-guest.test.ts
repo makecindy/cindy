@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps, DeviceHostedSession, StartSessionOptions } from '../../base-agent.js';
+import { MAIN_OWNED_SEND_CONTEXT } from '../../base-agent.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../../interfaces/auth-adapter.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import { AppServerClient, AppServerRequestTimeoutError, type RequestProgressDeadline } from '../app-server/client.js';
@@ -116,6 +117,9 @@ interface Fixture {
   providerId?: string;
   guestProvider?: DeviceHostedSession['guestProvider'];
   subscriptionAccount?: NativeSubscriptionAccount;
+  contextWindowBudget?: number;
+  contextResolvers?: Pick<AgentDeps, 'resolveCodexThreadContextWindow' | 'resolveModelContextLimit'
+    | 'resolveModelCompactionPct' | 'resolveCodexContextWindowInfo'>;
   createCodexAuthTokenReader?: AgentDeps['createCodexAuthTokenReader'];
   prepareCodexExtraSpawnConfig?: AgentDeps['prepareCodexExtraSpawnConfig'];
   noFeatureList?: boolean;
@@ -190,6 +194,7 @@ async function startHosted(fixture: Fixture) {
       taskShellEnv: () => ({ CINDY_INPUT_HANDOFF_ROUTE: 'host-route' }),
     },
     binaryPath: process.execPath,
+    ...fixture.contextResolvers,
     prepareCodexExtraSpawnConfig: fixture.prepareCodexExtraSpawnConfig,
     createCodexAuthTokenReader: fixture.createCodexAuthTokenReader,
     logger: noopLogger(),
@@ -347,6 +352,7 @@ async function startHosted(fixture: Fixture) {
     extraDirs: fixture.extraDirs,
     writableDirs: fixture.writableDirs,
     deviceHosted,
+    contextWindowBudget: fixture.contextWindowBudget,
     ...(fixture.subscriptionAccount ? { [NATIVE_SUBSCRIPTION_ACCOUNT]: fixture.subscriptionAccount } : {}),
     ...(fixture.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: fixture.ghostRosterSnapshot } : {}),
     ...(fixture.resume ? { resumeSessionId: '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000' } : {}),
@@ -375,6 +381,45 @@ afterEach(async () => {
 });
 
 describe('Codex device-hosted guest sessions', () => {
+  it.each([
+    { resume: false, budget: undefined, expected: 536_000 },
+    { resume: true, budget: 268_000, expected: 268_000 },
+  ])('uses the shared subscription window and compaction settings (resume: $resume, expected: $expected)', async ({ resume, budget, expected }) => {
+    const sharedProviderId = 'openai-sub-test';
+    const windowFor = (providerId?: string | null) => providerId === sharedProviderId ? 536_000 : 272_000;
+    const resolveInfo = vi.fn<NonNullable<AgentDeps['resolveCodexContextWindowInfo']>>(async () => null);
+    const fixture = await startHosted({
+      guest: true, resume, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: {
+        id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
+        sharedProviderId, assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      },
+      contextWindowBudget: budget,
+      contextResolvers: {
+        resolveCodexThreadContextWindow: windowFor,
+        resolveModelContextLimit: windowFor,
+        resolveModelCompactionPct: providerId => providerId === sharedProviderId ? 80 : 90,
+        resolveCodexContextWindowInfo: resolveInfo,
+      },
+    });
+    const handle = await fixture.started;
+    try {
+      expect(fixture.getHost.mock.calls[0]?.[2]).toMatchObject({
+        customContextProviderId: sharedProviderId, customContextWindow: expected,
+        deviceHostedGuestProviderId: 'openai',
+      });
+      await handle.getCodexContextWindowInfo?.();
+      expect(resolveInfo.mock.calls[0]?.[1]).toMatchObject({
+        model_context_window: expected, model_auto_compact_token_limit: expected * 0.8,
+      });
+      expect(await handle.requiresModelSwitchRebuild?.('gpt-5.5', {
+        providerId: 'openai', contextWindowBudget: null,
+      })).toBe(budget !== undefined);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps the split subscription grant on guest startup and history-only fork', async () => {
     const account: NativeSubscriptionAccount = {
       id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
@@ -387,11 +432,15 @@ describe('Codex device-hosted guest sessions', () => {
     const fixture = await startHosted({
       guest: true, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
       subscriptionAccount: account, prepareCodexExtraSpawnConfig: prepare,
+      contextResolvers: {
+        resolveCodexThreadContextWindow: provider => provider === account.sharedProviderId ? 536_000 : 272_000,
+      },
     });
     await expect(fixture.started).rejects.toThrow('captured guest proxy configuration');
     const hostOptions = { deviceHostedGuestProviderId: account.sharedProviderId, credentialMode: 'oauth-bearer' };
     expect(prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       ...hostOptions, deviceHostedGuestSessionId: 'hosted-session', deviceHostedGuestModelIds: ['gpt-5.5'],
+      customContextProviderId: account.sharedProviderId, customContextWindow: 536_000,
     }));
     prepare.mockClear();
     await expect(fixture.agent.forkSdkSession({
@@ -777,12 +826,62 @@ describe('Codex device-hosted guest sessions', () => {
       extendWhileProgress?: { lastProgressAt(): number | null; idleMs: number; maxMs: number; describe?(): string };
     } | undefined;
     const thread = optionsOf(resume ? Method.ThreadResume : Method.ThreadStart);
-    expect(thread).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 30_000, maxMs: 300_000 } });
+    expect(thread).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 60_000, maxMs: 300_000 } });
     expect(thread?.extendWhileProgress?.lastProgressAt()).toBe(1_234);
     expect(thread?.extendWhileProgress?.describe?.()).toContain('execution environment answered 3/4 requests');
     await handle.send({ type: 'user', content: 'hi' });
-    expect(optionsOf(Method.TurnStart)).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 30_000 } });
+    expect(optionsOf(Method.TurnStart)).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 60_000 } });
     await handle.close();
+  });
+
+  it('keeps hosted turn/start alive across a single 45s link retry stall and still times out after 60s silence', async () => {
+    vi.useFakeTimers();
+    try {
+      let activityAt = Date.now();
+      const linkActivity = vi.fn(() => ({
+        lastActivityAt: activityAt,
+        execRequests: 1435,
+        execResponses: 1434,
+        execMaxInFlight: 12,
+        execOldestPending: { method: 'fs/getMetadata', waitedMs: Math.max(0, Date.now() - activityAt) },
+        execRoundTripAvgMs: 1_900,
+        execRoundTripMaxMs: 45_400,
+        httpInFlight: 0,
+      }));
+      const fixture = await startHosted({ guest: true, linkActivity });
+      const handle = await fixture.started;
+      const transport = new FakeAppServerTransport();
+      const client = new AppServerClient({ createTransport: () => transport, logger: noopLogger() });
+      client.start();
+      const baseRequest = fixture.request.getMockImplementation()!;
+      fixture.request.mockImplementation(async (
+        method: string,
+        params: unknown,
+        options?: { timeoutMs?: number; extendWhileProgress?: RequestProgressDeadline },
+      ) => (method === Method.TurnStart ? client.request(method, params, options) : baseRequest(method, params)));
+      try {
+        const firstSend = handle.send({ type: 'user', content: 'slow retry turn' }, { throwOnStartFailure: true });
+        await vi.advanceTimersByTimeAsync(50_000);
+        activityAt = Date.now();
+        await vi.advanceTimersByTimeAsync(45_000);
+        const firstId = (JSON.parse(transport.lines.at(-1)!) as { id: number }).id;
+        transport.emitLine({ id: firstId, result: { turn: { id: 'turn-recovered' } } });
+        await expect(firstSend).resolves.toBeUndefined();
+
+        activityAt = Date.now();
+        const secondSend = handle.send({ type: 'user', content: 'stalled turn' }, { throwOnStartFailure: true });
+        const secondOutcome = secondSend.then(() => 'ok', (error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(50_000);
+        activityAt = Date.now();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(secondOutcome).resolves.toContain('timed out after 110000ms');
+      } finally {
+        await client.close();
+        await handle.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('extends hosted workspace profile lifecycle requests with tunnel progress', async () => {
@@ -803,7 +902,7 @@ describe('Codex device-hosted guest sessions', () => {
     const replacement = replacementCall?.[2] as Record<string, unknown> | undefined;
     expect(replacement).toMatchObject({
       timeoutMs: 360_000,
-      extendWhileProgress: { idleMs: 330_000, maxMs: 600_000 },
+      extendWhileProgress: { idleMs: 360_000, maxMs: 600_000 },
     });
     const progress = replacement?.extendWhileProgress as {
       lastProgressAt(): number | null;
@@ -847,8 +946,8 @@ describe('Codex device-hosted guest sessions', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(sendSettled).toBe(false);
       activityAt = Date.now() + 10_000;
-      await vi.advanceTimersByTimeAsync(40_000);
-      await expect(sendPromise).rejects.toThrow(/did not acknowledge within 100000ms/);
+      await vi.advanceTimersByTimeAsync(70_000);
+      await expect(sendPromise).rejects.toThrow(/did not acknowledge within 130000ms/);
       expect(fixture.request.mock.calls.filter(
         ([method]) => method === Method.ThreadStart,
       )).toHaveLength(2);
@@ -987,6 +1086,21 @@ describe('Codex device-hosted guest sessions', () => {
       expect(fixture.getHost).not.toHaveBeenCalledWith(undefined, 'provider-oauth', expect.objectContaining({ hostPurpose: 'control-plane' }));
     }
     await handle.close();
+  });
+
+  it('does not restore a decorated Skill command in a hosted guest session', async () => {
+    const fixture = await startHosted({ guest: true, guestHome: true });
+    const handle = await fixture.started;
+    const raw = '/guest go';
+    const wire = `[UI language] English\n\n${raw}`;
+    try {
+      await handle.send({ type: 'user', content: wire }, {
+        [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: raw },
+      });
+      expect(threadParams(fixture.request, Method.TurnStart).input).toEqual([{ type: 'text', text: wire }]);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('drops the spawn model-override switch from a shared user\'s app-server configuration', () => {

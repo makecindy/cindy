@@ -6,6 +6,8 @@ import path from 'node:path';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
+import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
@@ -92,7 +94,7 @@ export {
 
 const OFFSET_PX = 30;
 
-export const SECONDARY_WINDOW_MIN_WIDTH = 360;
+export const NARROW_CHAT_WINDOW_MIN_WIDTH = 360;
 export const SECONDARY_WINDOW_MIN_HEIGHT = 420;
 
 let quittingFlag = false;
@@ -238,7 +240,7 @@ function createSecondaryBrowserWindow(
   const { winBackdropConfig } = ctx;
   const win = new BrowserWindow({
     ...bounds,
-    minWidth: SECONDARY_WINDOW_MIN_WIDTH,
+    minWidth: NARROW_CHAT_WINDOW_MIN_WIDTH,
     minHeight: SECONDARY_WINDOW_MIN_HEIGHT,
     title: BRAND_NAME,
     icon: app.isPackaged
@@ -265,6 +267,7 @@ function createSecondaryBrowserWindow(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+        ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
         ...(ctx.gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       sandbox: true,
@@ -303,7 +306,7 @@ function createSecondaryBrowserWindow(
   installMacFullscreenDesyncRecovery(win, {
     windowLabel: 'secondary',
     trafficLightPosition: { x: 12, y: 16 },
-    minSize: { width: SECONDARY_WINDOW_MIN_WIDTH, height: SECONDARY_WINDOW_MIN_HEIGHT },
+    minSize: { width: NARROW_CHAT_WINDOW_MIN_WIDTH, height: SECONDARY_WINDOW_MIN_HEIGHT },
     shouldShowWindowButtons: () => {
       const regions = readPluginUiRegions(win);
       return regions.workspace && regions.windowControls;

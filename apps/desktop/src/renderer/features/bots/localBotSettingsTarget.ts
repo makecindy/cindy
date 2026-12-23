@@ -21,7 +21,7 @@ import {
   useBotProfiles,
 } from './botStore';
 import { botImConnectionApi } from './botImConnectionClient';
-import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
+import type { BotCapabilityCatalog, BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
 
 const api = () => window.electronAPI.localDb.bots;
 const ALL_PAGES = ['profile', 'personality', 'wallpaper', 'memory', 'projects', 'automations', 'model', 'voice', 'capabilities', 'channels', 'history', 'advanced'] as const;
@@ -31,43 +31,58 @@ const CATALOG_PATCH_KEYS = [
   'runtimeEffective', 'runtimePending', 'workingDir', 'remoteHostId',
 ];
 
+async function loadPersonal(botId: string): Promise<BotCapabilityEntry[]> {
+  return (await api().listSkills(botId)).map((item) => ({
+    id: `personal:${item.slug}`, name: item.name, description: item.description || undefined,
+    available: item.enabled !== false, personal: true,
+  }));
+}
+
 async function loadCatalog(
   bot: { id: string; canonicalSessionId?: string },
   modelChain: BotModelRoute[],
   isCurrent: () => boolean,
-): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>> {
+): Promise<BotCapabilityCatalog> {
   if (!bot.canonicalSessionId) throw new Error('Missing canonical task');
   const session = await sessionService.get(bot.canonicalSessionId);
   if (!isCurrent()) return {};
+  const [personalResult, sharedResult] = await Promise.allSettled([
+    loadPersonal(bot.id),
+    loadSharedCatalog(bot.id, bot.canonicalSessionId, session, modelChain, isCurrent),
+  ]);
+  if (!isCurrent()) return {};
+  const next: BotCapabilityCatalog = sharedResult.status === 'fulfilled' ? sharedResult.value : {};
+  if (personalResult.status === 'fulfilled') next.skill = [...personalResult.value, ...(next.skill ?? [])];
+  else next.personalFailed = true;
+  return next;
+}
+
+async function loadSharedCatalog(
+  botId: string, botSessionId: string, session: Session, modelChain: BotModelRoute[], isCurrent: () => boolean,
+): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>> {
   const maker = window.electronAPI.maker;
   const mcpResult = await maker.listCustomMcpServers({
-    agentKind:
-      session.runtimePending?.profile.agentKind ??
-      session.runtimeEffective?.agentKind ??
-      dbToMakerEngineKind(session.agentKind),
-    botSessionId: bot.canonicalSessionId,
-    modelChain,
+    agentKind: session.runtimePending?.profile.agentKind ?? session.runtimeEffective?.agentKind ?? dbToMakerEngineKind(session.agentKind),
+    botSessionId,
+    ...(modelChain.length ? { modelChain } : {}),
   });
-  if (!isCurrent()) return {};
   const agentKind = mcpResult.agentKind;
-  if (!agentKind) throw new Error('Missing next-turn route');
+  if (!isCurrent() || !agentKind) return {};
+  const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
   const skillParams = {
     forceReload: true,
     workingDir: session.workingDir ?? undefined,
     remoteHostId: session.remoteHostId ?? undefined,
   };
   const skillEngines = mcpResult.engineKind ? [mcpResult.engineKind, agentKind] : [agentKind];
-  const results = await Promise.allSettled([
-    api().listSkills(bot.id),
+  const [toolsetResult, ...skillResults] = await Promise.allSettled([
     maker.plugins.list(session.workingDir ?? undefined, true, {
-      botId: bot.id,
+      botId,
       agentKind,
       remoteHostId: session.remoteHostId,
     }),
     ...skillEngines.map((kind) => maker.listAgentSkills(kind, skillParams)),
   ] as const);
-  const [personalResult, toolsetResult, ...skillResults] = results;
-  const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
   const catalogs = skillResults.flatMap((result) =>
     result.status === 'fulfilled' && result.value.success ? [result.value.skills ?? []] : []);
   if (catalogs.length) {
@@ -86,11 +101,6 @@ async function loadCatalog(
       available: item.enabled !== false && item.runtimeStatus !== 'failed',
     }));
   }
-  if (personalResult.status === 'fulfilled')
-    next.skill = [
-      ...personalResult.value.map((item) => ({ id: `personal:${item.slug}`, name: item.name, description: item.description || undefined, available: item.enabled !== false, personal: true })),
-      ...(next.skill ?? []),
-    ];
   next.mcp = mcpResult.servers.map((item) => ({ id: item.id, name: item.name, available: item.available === true }));
   if (toolsetResult.status === 'fulfilled')
     next.toolset = toolsetResult.value
@@ -99,9 +109,9 @@ async function loadCatalog(
   return next;
 }
 
-function useDefaultModelChain() {
+function useModelDefaults() {
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
-  return getEffectiveBotModelChain();
+  return { modelChain: getEffectiveBotModelChain() };
 }
 
 function useHiddenVendors(): MakerVendor[] {
@@ -124,7 +134,7 @@ export const localBotSettingsTarget: BotSettingsTarget = {
     retryInvitation: (...args) => retryBotInvitation(...args),
   },
   lifecycle: { run: (request) => runBotLifecycleAction(request) },
-  useDefaultModelChain,
+  useModelDefaults,
   useHiddenVendors,
   useRoster: () => useBotProfiles(),
   memory: {
@@ -143,6 +153,7 @@ export const localBotSettingsTarget: BotSettingsTarget = {
   history: { search: (body) => api().searchHistory(body) as Promise<ConversationSearchResponse> },
   capabilities: {
     load: (bot, modelChain, isCurrent) => loadCatalog(bot, modelChain, isCurrent),
+    loadPersonal,
     watch(bot, refresh) {
       const changed = (sessionId: string, patch: Partial<Session>) => {
         if (sessionId === bot.canonicalSessionId && CATALOG_PATCH_KEYS.some((key) => key in patch)) refresh();

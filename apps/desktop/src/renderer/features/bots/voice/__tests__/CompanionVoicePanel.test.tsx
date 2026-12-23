@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     i18n: { language: 'en', resolvedLanguage: 'en' },
     t: (key: string, options?: { seconds?: number }) =>
@@ -836,4 +837,60 @@ it('uses explicit assistantLabel (e.g. Cindy) on ordinary task voice transcripts
 
   view.rerender(<VoiceCallTranscript record={record} />);
   expect(screen.getByText('bots.voiceMode.companion')).toBeTruthy();
+});
+
+it('explains an incompatible companion before capture and retries without changing voice settings', async () => {
+  models = [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }];
+  start.mockRejectedValueOnce(new Error('[VOICE_MODEL_UNAVAILABLE] Speech calls are unavailable'));
+  render(panel());
+
+  await screen.findByText('bots.voiceMode.errors.companionSpeechUnsupported');
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.notStarted');
+  expect(audio.start).not.toHaveBeenCalled();
+  expect(configure).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+  await waitFor(() => expect(audio.start).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(window.electronAPI.voiceConversation.setPreference).not.toHaveBeenCalled();
+});
+
+it('starts a remote desktop voice call without reading local voice settings and shows host errors inline', async () => {
+  const onConfigure = vi.fn();
+  const effectiveConfig = vi.fn();
+  window.electronAPI.voiceConversation.effectiveConfig = effectiveConfig;
+  start.mockRejectedValueOnce(new Error('[VOICE_MODEL_UNAVAILABLE] no voice model'));
+
+  render(
+    <CompanionVoicePanel
+      open
+      bot={{
+        id: '',
+        kind: 'session',
+        name: 'Remote Build',
+        deviceId: 'mac-studio',
+        deviceName: 'Dash Mac Studio',
+        projectName: 'Cindy',
+      }}
+      sessionId="remote-sess-1"
+      messages={[]}
+      blocked={false}
+      taskBusy={false}
+      onClose={vi.fn()}
+      onConfigure={onConfigure}
+      onSend={vi.fn(async () => true)}
+    />,
+  );
+
+  await screen.findByText('bots.voiceMode.errors.modelUnavailable');
+  expect(effectiveConfig).not.toHaveBeenCalled();
+  expect(onConfigure).not.toHaveBeenCalled();
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      remote: true,
+      deviceId: 'mac-studio',
+      sessionId: 'remote-sess-1',
+    }),
+  );
+  expect(screen.getByText('Dash Mac Studio · Cindy')).toBeTruthy();
 });

@@ -82,13 +82,14 @@ export interface HomeViewPreferencePatch {
   viewMode?: HomeListViewMode;
   taskInfoFields?: HomeTaskInfoField[];
   selectedDevice?: { deviceId: string; name: string } | null;
+  selectedDeviceOwner?: string;
 }
 
-export async function readHomeViewPreferences(owner: string): Promise<HomeViewPreferences> {
+export async function readHomeViewPreferences(owner: string, deviceOwnerKey = ''): Promise<HomeViewPreferences> {
   const raw = await AsyncStorage.getItem(STORAGE_KEY);
   if (!raw) return emptyPreferences();
   try {
-    return normalizeStoredPreferences(JSON.parse(raw), owner);
+    return normalizeStoredPreferences(JSON.parse(raw), owner, deviceOwnerKey);
   } catch {
     return emptyPreferences();
   }
@@ -104,18 +105,45 @@ function notifyHomeViewPreferencesChanged(record: unknown): void {
 export function subscribeHomeViewPreferences(
   owner: string,
   listener: (preferences: HomeViewPreferences) => void,
+  deviceOwnerKey = '',
 ): () => void {
-  const onRecord = (record: unknown) => listener(normalizeStoredPreferences(record, owner));
+  const onRecord = (record: unknown) => listener(normalizeStoredPreferences(record, owner, deviceOwnerKey));
   viewPreferenceListeners.add(onRecord);
   return () => {
     viewPreferenceListeners.delete(onRecord);
   };
 }
 
-export function saveHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox' = 'tasks'): Promise<void> {
-  const next = writeChain.then(() => writeHomeViewPreferences(patch, filterMode));
+function enqueuePreferenceWrite(write: () => Promise<void>): Promise<void> {
+  const next = writeChain.then(write);
   writeChain = next.catch(() => undefined);
   return next;
+}
+
+export function saveHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox' = 'tasks'): Promise<void> {
+  return enqueuePreferenceWrite(() => writeHomeViewPreferences(patch, filterMode));
+}
+
+export function clearHomeDeviceSelection(
+  ownerKey: string,
+  deviceId: string,
+  isCurrent: () => boolean,
+): Promise<void> {
+  if (!ownerKey || !deviceId) return Promise.resolve();
+  const clear = async () => {
+    if (!isCurrent()) return;
+    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    if (!raw || !isCurrent()) return;
+    const record = parseStoredRecord(raw);
+    const selectedOwner = readDeviceSelectionOwner(record, deviceId);
+    if (readString(record.deviceId) !== deviceId || (selectedOwner && selectedOwner !== ownerKey)) return;
+    delete record.deviceId;
+    delete record.deviceName;
+    delete record.deviceSelectionOwner;
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(record));
+    if (isCurrent()) notifyHomeViewPreferencesChanged(record);
+  };
+  return enqueuePreferenceWrite(() => clear().catch(clear)).catch(() => undefined);
 }
 
 async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox'): Promise<void> {
@@ -145,15 +173,24 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
     filters.taskInfoFields = [...patch.taskInfoFields];
     filters.taskInfoVersion = 3;
   }
-  for (const field of ['projectFilter', 'teammateFilter'] as const) {
-    const filter = patch[field];
-    if (!filter) continue;
-    if (filter.value === 'all') {
-      delete filters[field];
-      delete filters[`${field}Owner`];
+  if (patch.projectFilter) {
+    if (patch.projectFilter.value === 'all') {
+      delete filters.projectFilter;
+      delete filters.projectFilterOwner;
     } else {
-      filters[field] = filter.value === 'none' ? 'none' : [...filter.value];
-      filters[`${field}Owner`] = filter.owner;
+      filters.projectFilter = [...patch.projectFilter.value];
+      filters.projectFilterOwner = patch.projectFilter.owner;
+    }
+  }
+  if (patch.teammateFilter) {
+    if (patch.teammateFilter.value === 'all') {
+      delete filters.teammateFilter;
+      delete filters.teammateFilterOwner;
+      delete filters.teammateFilterVersion;
+    } else {
+      filters.teammateFilter = patch.teammateFilter.value === 'none' ? 'none' : [...patch.teammateFilter.value];
+      filters.teammateFilterOwner = patch.teammateFilter.owner;
+      filters.teammateFilterVersion = 3;
     }
   }
   if (patch.pluginFilter) {
@@ -184,9 +221,12 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   }
   if (patch.selectedDevice !== undefined) {
     const device = normalizeDevice(patch.selectedDevice);
+    delete record.deviceSelectionOwner;
     if (device) {
       record.deviceId = device.deviceId;
       record.deviceName = device.name;
+      const owner = readString(patch.selectedDeviceOwner);
+      if (owner) record.deviceSelectionOwner = { accountKey: owner, deviceId: device.deviceId };
     } else {
       delete record.deviceId;
       delete record.deviceName;
@@ -239,12 +279,20 @@ function emptyPreferences(): HomeViewPreferences {
   };
 }
 
+function normalizeStoredTeammateFilter(value: unknown, version: unknown): HomeTeammateFilter {
+  if (value === 'none') return version === 3 ? 'none' : 'all';
+  if (value === 'all') return 'all';
+  if (!Array.isArray(value)) return 'all';
+  return normalizeProjectFilter(value);
+}
+
 function readFilters(record: Record<string, unknown>, owner: string): HomeFilterSelection {
   const sameProjectOwner = !!owner && readString(record.projectFilterOwner) === owner;
-  const teammate = owner && readString(record.teammateFilterOwner) === owner ? record.teammateFilter : undefined;
+  const sameTeammateOwner = !!owner && readString(record.teammateFilterOwner) === owner;
+  const teammate = sameTeammateOwner ? record.teammateFilter : undefined;
   return {
     projectFilter: sameProjectOwner ? normalizeProjectFilter(record.projectFilter) : 'all',
-    teammateFilter: teammate === 'none' ? 'none' : normalizeProjectFilter(teammate),
+    teammateFilter: sameTeammateOwner ? normalizeStoredTeammateFilter(teammate, record.teammateFilterVersion) : 'all',
     ...(owner && readString(record.pluginFilterOwner) === owner
       ? { pluginFilter: parsePluginSessionFilter(record.pluginFilter) } : {}),
     vendorFilter: normalizeVendorFilter(record.vendorFilter),
@@ -271,12 +319,18 @@ function readTaskInfo(record: Record<string, unknown>): HomeTaskInfoField[] {
   return fields.includes('project') ? fields : [...fields, 'project'];
 }
 
-function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPreferences {
+function readDeviceSelectionOwner(record: Record<string, unknown>, deviceId: string | null): string | null {
+  const owner = readRecord(record.deviceSelectionOwner);
+  return owner && owner.deviceId === deviceId ? readString(owner.accountKey) : null;
+}
+
+function normalizeStoredPreferences(value: unknown, owner: string, deviceOwnerKey: string): HomeViewPreferences {
   const record = readRecord(value);
   if (!record) return emptyPreferences();
   const inbox = readRecord(record.inboxFilters);
   const deviceId = readString(record.deviceId);
   const deviceName = readString(record.deviceName);
+  const selectedOwner = readDeviceSelectionOwner(record, deviceId);
   return {
     groupByProject: typeof record.groupByProject === 'boolean'
       ? record.groupByProject
@@ -288,7 +342,7 @@ function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPref
     groupDialogue: record.groupDialogue !== false,
     groupAutomation: record.groupAutomation !== false,
     groupIm: record.groupIm !== false,
-    selectedDevice: deviceId
+    selectedDevice: deviceId && (!selectedOwner || selectedOwner === deviceOwnerKey)
       ? { deviceId, name: deviceName || deviceId }
       : null,
     sortBy: record.sortBy === 'priority' || record.sortBy === 'created' ? record.sortBy : 'recency',
@@ -360,6 +414,8 @@ export interface HomeNavigationPreferences {
   teammatesViewMode?: HomeTeammatesViewMode;
   showCollapsedTeammateAvatars?: boolean;
   inboxShowCollapsedTeammateAvatars?: boolean;
+  taskSuggestionFooterDismissed?: boolean;
+  inboxClearedHintHidden?: boolean;
 }
 const NAVIGATION_PREFIX = 'cindy.mobile.home.navigation.v1.';
 
@@ -376,6 +432,8 @@ export function normalizeHomeNavigationPreferences(value: unknown): HomeNavigati
   return {
     ...(typeof record.inboxShowCollapsedTeammateAvatars === 'boolean' ? { inboxShowCollapsedTeammateAvatars: record.inboxShowCollapsedTeammateAvatars } : {}),
     ...(typeof record.showCollapsedTeammateAvatars === 'boolean' ? { showCollapsedTeammateAvatars: record.showCollapsedTeammateAvatars } : {}),
+    ...(typeof record.taskSuggestionFooterDismissed === 'boolean' ? { taskSuggestionFooterDismissed: record.taskSuggestionFooterDismissed } : {}),
+    ...(typeof record.inboxClearedHintHidden === 'boolean' ? { inboxClearedHintHidden: record.inboxClearedHintHidden } : {}),
     ...(teammatesViewMode ? { teammatesViewMode } : {}),
     ...(typeof record.teammatesCollapsed === 'boolean' ? { teammatesCollapsed: record.teammatesCollapsed } : {}),
     ...(validLast ? { lastTeammate: {

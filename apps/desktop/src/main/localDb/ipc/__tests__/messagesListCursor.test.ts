@@ -1,9 +1,41 @@
+import { readFileSync } from 'node:fs';
+import { setTraceOperationObserver } from '../../../performance-trace/measure';
+import { updateVideoSettlementTurn } from '../../worker/opHandlers/videoSettlementTx';
+import { buildMakerUserMessage } from '../../../../shared/agentInputQueue';
+import { stampTrustedDesktopQueuedOrigin } from '../../../maker-ipc/queuedInputOrigin';
+import { mergeManualQueueContent } from '../../../maker-ipc/manualQueueMergeCore';
+import { messageCreateToRow } from '../../mapper';
+import { formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
+import { currentAutoReviewResourceIntent, restoreAutoReviewUserIntent } from '../../../maker-ipc/autoReviewUserIntent';
+import { buildNativeContextReset } from '../../../maker-orchestration/rewind';
+import { withSharedSessionResumeRecovery } from '../../../maker-ipc/sharedSessionResumeRecovery';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
-import { buildHandoffText } from '../../../maker-ipc/agentHandoff';
+import { buildHandoff, buildHandoffText, buildUserReplayHandoff, estimateHandoffTokens } from '../../../maker-ipc/agentHandoff';
+import { createAgentHandoffPending } from '../../../maker-ipc/agentHandoffPending';
+import { commitContextRebuildWithPorts } from '../../contextRebuildPersistence';
+import { performMessageDeletion, type MessageDeleteHandlerDeps } from '../../../maker-ipc/messageDeleteHandler';
+import { createContextOverflowRollover, planContextOverflowRollover } from '../../../maker-ipc/contextOverflowRollover';
+import { findLatestUserMessageForRebuild } from '../../contextRebuildQueries';
+import { defaultDecisionForPending, handleInteractionDismissedEvent } from '../../../maker-ipc/sessionEventPreparationSteps';
+import { attributeSubmittedCard } from '../../../maker-ipc/interactionResolveOrigin';
+import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
+import { publishMigratedCard } from '../../../im/shared/migratedInteractionCard';
+import { presentImQuestion } from '../../../im/shared/questionPresentation';
+import { TelegramIM, type IMHost, type IMMessageEvent, type ImOutputDriver, type TextChannelIM } from '@cindy/im';
+import { createMessageHandler } from '../../../im/shared/messageHandler';
+import type { ImRunAgentTurnArgs } from '../../../im/shared/turnRunner';
+import type { InteractionDecision } from '@cindy/maker-core';
+import { resolvePending } from '../../../im/shared/pendingInteractions';
+import { resolveMigratedTextInteraction } from '../../../im/shared/textInteractionSettlement';
+import { buildWechatAdapter } from '../../../im/wechat/adapter';
+import { encryptWechatContextToken } from '../../../im/wechat/contextCrypto';
+import { restoredConnection } from '../../../im/wechat/__tests__/wechatFixtures';
+import { applySessionExecutionPause, migratedDecisionResolver, type MigratedDecisionResolver, type SessionExecutionPauseInteractions } from '../../../maker-ipc/sessionExecutionActions';
+import { drainPersistQueue, onInteractionResolved } from '../../../messagePersistBroadcaster.desktop';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -13,6 +45,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { captureByokMediaValueTurnWith, recordByokMediaValueWith, type ByokMediaValuePorts } from '../../../usage/byokMediaValueCore';
 import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
@@ -110,6 +143,8 @@ import {
   findParkedEngineSession,
   findPendingAgentHandoff,
   listMessagesForAgentHandoff,
+  readAgentHandoffHistoryPage,
+  readReplayHistoryPage,
   readAutoReviewHistoryPage,
   findForkParentSessionId,
   findPendingForkOrigin,
@@ -120,8 +155,33 @@ import {
   updateMessageContent,
 } from '../messages';
 
-function createDb(): Database.Database {
-  const sqlite = new Database(':memory:');
+function seedHandoffRows(sqlite: Database.Database) {
+  const previous = 'Earlier decision: ' + 'do not send '.repeat(90) + 'CANCEL X';
+  const latest = 'Later decision: ' + 'review only '.repeat(90) + 'END';
+  const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', 'user', ?, ?, ?)");
+  add.run('early', 'early', previous, 1, null);
+  for (let index = 0; index < 20; index++) {
+    const id = 'r-' + index;
+    add.run(id, id, index === 19 ? 'Latest report' : '任务回报 abc '.repeat(90), Date.now() + 10000 + index,
+      JSON.stringify({ origin: { kind: 'session', senderSessionId: id } }));
+  }
+  return { previous, latest };
+}
+
+function boundedReplay(rows: Awaited<ReturnType<typeof readAgentHandoffHistoryPage>>['messages'], window: number) {
+  const { handoff, handoffCoverage } = buildHandoff(rows, { fromLabel: 'Pi', toLabel: 'Codex', sessionId: 's1',
+    companion: true, targetContextWindow: window, maxUtf8Bytes: window * 0.75 });
+  expect(handoffCoverage).toBe('condensed');
+  expect(handoff).toContain('session_id: r-19) 发送]\nLatest report');
+  expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(window * 0.3);
+  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(window * 0.75);
+  return handoff;
+}
+
+function createDb(verbose?: (statement: string) => void): Database.Database {
+  const sqlite = new Database(':memory:', { verbose: verbose ? statement => {
+    if (typeof statement === 'string') verbose(statement);
+  } : undefined });
   sqlite.exec(`
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
@@ -202,6 +262,36 @@ function insertCostMessage(
 }
 
 describe('local-db:messages:list cursor', () => {
+  it.each([1000, 10000])('traces one shared history page across concurrent and warm reads of %i messages', async count => {
+    const sqlite = createDb();
+    const stages: string[] = [];
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+      const insert = sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        VALUES (?, ?, 's1', 'user', ?, ?)`);
+      sqlite.transaction(() => {
+        for (let i = 0; i < count; i++) insert.run(String(i), String(i), JSON.stringify('private-message-' + i), i);
+      })();
+      registerMessageIpc();
+      const channel = 'local-db:messages:view';
+      const read = () => runDeviceLinkInvokeContext({ controllerDeviceId: 'fixture', channel },
+        () => h.handlers.get(channel)!({}, 's1', { lazyDetails: true }));
+      setTraceOperationObserver(event => stages.push(event.label));
+      const [first, second] = await Promise.all([read(), read()]);
+      expect(JSON.stringify(first)).toContain('private-message-' + (count - 1));
+      expect(second).toEqual(first);
+      expect(await read()).toEqual(first);
+      expect(stages).toEqual([
+        'local-db:messages:import', 'local-db:messages:query',
+        'local-db:messages:images', 'local-db:messages:costs',
+        'local-db:messages:project', 'local-db:messages:hydrate',
+      ]);
+    } finally {
+      setTraceOperationObserver(null);
+      sqlite.close();
+    }
+  });
+
   it('seals a text history page with a bounded batch without losing round costs', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -226,8 +316,8 @@ describe('local-db:messages:list cursor', () => {
         .filter(message => message.role === 'assistant');
       expect(answers).toHaveLength(3);
       expect(answers.every(message => (message.agentMeta as { userTurnCostUsd: number }).userTurnCostUsd === 0.25)).toBe(true);
-      expect(queries.length).toBeLessThanOrEqual(11);
-      expect(queries.filter(query => query.includes('from "sessions"'))).toHaveLength(5);
+      expect(queries.length).toBeLessThanOrEqual(8);
+      expect(queries.filter(query => query.includes('from "sessions"'))).toHaveLength(3);
     } finally {
       spy.mockRestore();
       sqlite.close();
@@ -354,6 +444,286 @@ describe('local-db:messages:list cursor', () => {
     sqlite.close();
   });
 
+  it('does not let metadata IPC mint opening provenance or keep it after a window edit', async () => {
+    const sqlite = createDb();
+    const botOpening = { botId: 'bot-1', invitationId: 'inv-1', text: 'Hi' };
+    insertCostMessage(sqlite, { id: 'opening', role: 'assistant', createdAt: 1000, agentMeta: { botOpening } });
+    insertCostMessage(sqlite, { id: 'response', role: 'assistant', createdAt: 1001 });
+    registerMessageIpc();
+    const update = h.handlers.get('local-db:messages:updateAgentMeta')!;
+    for (const id of ['opening', 'response']) {
+      await update({}, 's1', id, { botOpening, botStarterOptions: ['Start'] });
+      const row = sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').get(id) as { agent_meta: string };
+      expect(JSON.parse(row.agent_meta)).toEqual({ botStarterOptions: ['Start'] });
+    }
+    sqlite.close();
+  });
+
+  it.each([8000, 16000])('keeps invalid stored metadata distinct from SQL NULL under a %i window', async window => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest } = seedHandoffRows(sqlite);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES ('later', 'later', 's1', 'user', ?, 2, ?)");
+      for (const metadata of [null, '{bad', '[]', 'null', 'false', '42', '"text"', '']) {
+        add.run(latest, metadata);
+        const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+        const row = messages.find(message => message.clientId === 'later')!;
+        if (metadata === null) expect(row.agentMeta).toBeNull();
+        else expect(row.agentMeta).not.toBeNull();
+        const text = boundedReplay(messages, window);
+        expect(text).toContain(metadata === null ? latest : previous);
+        expect(text).not.toContain(metadata === null ? previous : latest);
+        expect(text.indexOf(metadata === null ? latest : previous)).toBeLessThan(text.indexOf('Latest report'));
+        sqlite.prepare("DELETE FROM messages WHERE id='later'").run();
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['local-answer', 'guest-answer', 'local-cancel', 'guest-cancel', 'local-revision', 'guest-revision', 'local-approval', 'guest-approval', 'unknown-revision', 'paired-answer'] as const)('attributes %s before storing and compacting card replies', async scenario => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest } = seedHandoffRows(sqlite);
+      const guest = scenario.startsWith('guest');
+      const owner = scenario.startsWith('local');
+      const answer = scenario.endsWith('answer');
+      const cancel = scenario.endsWith('cancel');
+      const approve = scenario.endsWith('approval');
+      const role = answer ? 'ask_user' : 'plan_review';
+      const reply = 'Cancel X; do not send the quote. ' + latest;
+      const request = { requestId: scenario, questions: [{ question: 'Next?', options: [] }], plan: approve ? reply : '', planFilePath: '' };
+      insertCostMessage(sqlite, { id: scenario, role, createdAt: 2 });
+      const decision: InteractionDecision = answer ? { kind: 'ask_user_question', answers: { 'Next?': reply }, answeredBy: { kind: 'owner' } }
+        : approve ? { kind: 'plan_review', behavior: 'allow' } : cancel ? buildPlanDenyDecision('cancel') : { kind: 'plan_review', behavior: 'deny', reason: reply };
+      const submit = () => attributeSubmittedCard(decision, () => scenario.startsWith('local'));
+      const submitted = guest || scenario.startsWith('paired') ? runDeviceLinkInvokeContext({ controllerDeviceId: 'paired', channel: 'maker:resolve-interaction',
+        ...(guest ? { sharedTask: { author: { sharedTaskId: 'shared', sessionId: 's1', memberId: 'guest', accountId: 'guest', displayName: 'Guest' },
+          isCurrent: () => true, authorize: () => true } } : {}) }, submit) : submit();
+      onInteractionResolved('s1', scenario, answer ? 'ask_user_question' : 'plan_review', request, submitted.decision, undefined, submitted.planSource);
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(entry => entry.clientId === scenario)!;
+      if (answer && !owner && !guest) expect(row.content).not.toHaveProperty('answeredBy');
+      else if (answer) expect(row.content).toMatchObject({ answeredBy: { kind: owner ? 'owner' : 'shared_member' } });
+      else expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource: owner ? 'user' : guest ? 'shared_member' : 'unverified' });
+      const displayed = cancel ? '[Plan review: cancelled;' : reply;
+      expect(buildHandoffText([row], { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(displayed);
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = owner ? displayed : previous;
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(!owner);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['system', 'user', 'legacy'] as const)('replays a %s plan cancellation after persistence', async source => {
+    const sqlite = createDb();
+    try {
+      const { previous } = seedHandoffRows(sqlite);
+      const id = 'plan-' + source;
+      insertCostMessage(sqlite, { id, role: 'plan_review', createdAt: 2 });
+      const request = { kind: 'plan_review' as const, requestId: id, plan: 'Plan body', planFilePath: '' };
+      if (source === 'system') {
+        handleInteractionDismissedEvent({ handleAgentIslandInteractionDismissed: vi.fn(),
+          clearPendingInteraction: () => ({ kind: request.kind, request, persistId: id, resolve: vi.fn() }),
+          defaultDecisionForPending, broadcastToAllWindows: vi.fn(),
+          persistInteractionDecision: (sessionId, persistId, _kind, _request, decision, replyId, cancellationSource) =>
+            onInteractionResolved(sessionId, persistId, request.kind, request, decision, replyId, cancellationSource),
+        }, { id: 's1' }, { type: 'interaction_dismissed', source: 'codex', data: { requestId: id } });
+      } else if (source === 'user') {
+        const decision = buildPlanDenyDecision('cancel');
+        const submitted = attributeSubmittedCard(decision, () => true);
+        onInteractionResolved('s1', id, request.kind, request, submitted.decision, undefined, submitted.planSource);
+      } else {
+        await updateMessageContent('s1', id, { status: 'cancelled' }, { text: '', acceptedAt: 2 });
+      }
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      expect(row.content).toMatchObject({ status: 'cancelled' });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ text: '', acceptedAt: expect.any(Number),
+        ...(source === 'legacy' ? {} : { planCancellationSource: source }) });
+      const text = boundedReplay(messages, 8000);
+      const label = '[Plan review: cancelled; historical decision only, no permission to execute]';
+      expect(buildHandoffText([row], { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(label);
+      if (source === 'user') expect(text.indexOf(label)).toBeGreaterThanOrEqual(0);
+      expect(text.indexOf(source === 'user' ? label : previous)).toBeLessThan(text.indexOf('Latest report'));
+      expect(text.includes(previous)).toBe(source !== 'user');
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['telegram-dm', 'feishu-dm', 'guest', 'unknown', 'mismatched-id', 'owner-to-guest', 'owner-to-unknown'] as const)('retains only verified IM question answers after persistence (%s)', async source => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest: longAnswer } = seedHandoffRows(sqlite);
+      const latest = source === 'feishu-dm' ? 'Cancel X; do not send the quote.' : longAnswer;
+      const confirmed = source === 'telegram-dm' || source === 'feishu-dm';
+      const channel = source === 'telegram-dm' ? 'telegram' : 'feishu';
+      const id = 'question-' + source;
+      const request = { kind: 'ask_user_question' as const, requestId: id, questions: [{ id: 'choice', question: 'Which?' }] };
+      insertCostMessage(sqlite, { id, role: 'ask_user', createdAt: 2 });
+      const onMessage = vi.fn<TextChannelIM['onMessage']>(() => () => {});
+      const im = { onMessage, sendText: async () => ({ messageId: 'card' }) } as unknown as TextChannelIM;
+      const output = { kind: 'chunked-text', im } as ImOutputDriver;
+      const { promise: settled, resolve } = Promise.withResolvers<InteractionDecision>();
+      const runAgentTurn = vi.fn((turn: ImRunAgentTurnArgs) => presentImQuestion({ request, output, lane: turn.userId,
+        respondent: turn.questionRespondentId!,
+        current: () => true, warn: vi.fn(), controls: { settled, answer: resolve } }));
+      const adapter = { channel, output, ui: {}, turnPermissionPolicyFor: () => source === 'unknown'
+        ? { autoReviewContext: { requesterAuthority: 'unknown' } } : undefined };
+      createMessageHandler(adapter as unknown as Parameters<typeof createMessageHandler>[0], {} as Parameters<typeof createMessageHandler>[1],
+        { runAgentTurn } as unknown as Parameters<typeof createMessageHandler>[2])(im);
+      const deliver = onMessage.mock.calls[0]![0];
+      let event: IMMessageEvent = { channelName: channel, senderId: '111', chatId: '111', contextId: '999',
+        messageId: 'input', text: 'Question please', attachments: [], unsupported: [],
+        ...(source === 'feishu-dm' || source.startsWith('owner-to-') ? { verifiedOwnerRespondentId: '111' } : {}),
+        ...(source === 'mismatched-id' ? { verifiedOwnerRespondentId: '222' } : {}),
+        ...(source === 'guest' ? { speaker: { id: '111', name: 'Guest', isOwner: false } } : {}) };
+      if (source === 'telegram-dm') {
+        const telegram = new TelegramIM({} as IMHost);
+        Object.assign(telegram, { ownerUserId: '111', botId: 999, api: { call: vi.fn(async () => true) } });
+        const received = vi.fn<(event: IMMessageEvent) => void>();
+        telegram.onMessage(received);
+        try {
+          await telegram['processInboundMessage']({ message_id: 7, chat: { id: 111, type: 'private' },
+            from: { id: 111, is_bot: false, first_name: 'User' }, text: event.text, date: Math.floor(Date.now() / 1000) });
+          event = received.mock.calls[0]![0];
+          expect(event.speaker).toBeUndefined();
+        } finally { telegram['clearAllTypingLoops'](); }
+      }
+      await deliver(event);
+      expect(runAgentTurn).toHaveBeenCalledTimes(1);
+      const response = { ...event, text: latest, replyContext: { messageId: 'card', author: 'Cindy', text: '', isBot: true } };
+      if (source.startsWith('owner-to-')) delete response.verifiedOwnerRespondentId;
+      if (source === 'owner-to-guest') response.speaker = { id: '111', name: 'Guest', isOwner: false };
+      expect(await deliver(response)).toBe(true);
+      onInteractionResolved('s1', id, request.kind, request, await settled);
+      await drainPersistQueue();
+      const { messages: rows } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const card = rows.find(row => row.clientId === id)?.content;
+      expect(card).toMatchObject({ status: 'answered', answers: { choice: latest } });
+      if (source === 'unknown' || source === 'mismatched-id' || source === 'owner-to-unknown') expect(card).not.toHaveProperty('answeredBy');
+      else expect(card).toHaveProperty('answeredBy.kind', confirmed ? 'owner' : 'im_guest');
+      const replay = boundedReplay(rows, 8000);
+      expect(replay).toContain(confirmed ? latest : previous);
+      expect(replay).not.toContain(confirmed ? previous : latest);
+      expect(replay.indexOf(confirmed ? latest : previous)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(buildHandoffText(rows.filter(row => row.clientId === id), { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(latest);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['clicked', 'paused-click', 'send-failed'] as const)('replays a migrated IM plan after %s', async arm => {
+    const sqlite = createDb();
+    try {
+      const { previous } = seedHandoffRows(sqlite);
+      const id = 'migrated-plan-' + arm;
+      const request = { kind: 'plan_review' as const, requestId: id, plan: 'Plan body', planFilePath: '' };
+      insertCostMessage(sqlite, { id, role: request.kind, createdAt: 2 });
+      const entry = { sessionId: 's1', deferredDecision: undefined };
+      let paused = false;
+      const coordinator = { setExecutionPaused: (_id: string, value: boolean) => { paused = value; }, isExecutionPaused: () => paused };
+      const persist: MigratedDecisionResolver = (decision, source) =>
+        onInteractionResolved('s1', id, request.kind, request, decision, undefined, source);
+      const interactions: SessionExecutionPauseInteractions = { pending: new Map([[id, entry]]),
+        resolve: (_id, decision, source) => persist(decision, source), resumeTimeout: vi.fn() };
+      const resolve = migratedDecisionResolver(entry, () => true, () => paused, persist);
+      await publishMigratedCard(id, request.kind, resolve, async () => {
+        if (arm === 'send-failed') throw new Error('delivery unavailable');
+        return { messageId: 'im-card' };
+      }, {}, vi.fn());
+      if (arm !== 'send-failed') {
+        if (arm === 'paused-click') applySessionExecutionPause('s1', true, { coordinator, interactions });
+        expect(resolvePending(id, buildPlanDenyDecision('user_rejected'), { actorIsOwner: true })).toMatchObject({ messageId: 'im-card' });
+        if (paused) {
+          await drainPersistQueue();
+          expect(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').get(id)).toMatchObject({ agent_meta: null });
+          applySessionExecutionPause('s1', false, { coordinator, interactions });
+        }
+      }
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      const system = arm === 'send-failed';
+      expect(row.content).toMatchObject({ status: system ? 'revised' : 'cancelled' });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource: system ? 'system' : 'user' });
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = system ? previous : '[Plan review: cancelled; historical decision only, no permission to execute]';
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(system);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['reply', 'guest-reply', 'stale-cursor', 'send-failed', 'timeout', 'replaced'] as const)('replays migrated WeChat text after %s', async arm => {
+    const sqlite = createDb();
+    const { im, transport, db } = restoredConnection(() => 0);
+    const answered = arm === 'reply' || arm === 'guest-reply';
+    const hasReply = answered || arm === 'stale-cursor';
+    const tx = vi.mocked(db.tx);
+    if (answered) {
+      const transaction = tx.getMockImplementation()!;
+      tx.mockImplementation((async (...args: Parameters<DbClient['tx']>) => args[0] === 'wechatCommitPollBatch'
+        ? { committed: true, insertedTaskIds: [], duplicateTaskIds: [], rejectedTaskIds: [] }
+        : transaction(...args)) as DbClient['tx']);
+    }
+    const peer = arm === 'guest-reply' ? 'guest' : 'owner';
+    const id = 'wechat-plan-' + arm;
+    const request = { kind: 'plan_review' as const, requestId: id, plan: 'Publish the reviewed index.', planFilePath: '' };
+    const config = { agentKind: 'codex', defaultModel: '', defaultPermissionMode: 'auto' } as const;
+    const adapter = buildWechatAdapter(im, config);
+    const context = encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'prompt');
+    const query = vi.mocked(db.queryOne).getMockImplementation()!;
+    vi.mocked(db.queryOne).mockImplementation((async (sql, params) => sql.includes('context_nonce AS contextNonce')
+      ? { taskId: 'prompt', contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag }
+      : query(sql, params)) as DbClient['queryOne']);
+    const incoming = Promise.withResolvers<Awaited<ReturnType<typeof transport.poll>>>();
+    vi.mocked(transport.poll).mockImplementationOnce(() => incoming.promise);
+    const sent = Promise.withResolvers<void>();
+    transport.sendMessage = vi.fn(async ({ clientId }) => {
+      sent.resolve();
+      if (arm === 'send-failed') throw new Error('transport unavailable');
+      return { clientId };
+    });
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', resolveRouteTarget: async () => ({ row: { id: 's1' } }) },
+      repo: {}, config, resetSessionToDefaults: vi.fn() } as never);
+    try {
+      await im.init();
+      const { previous } = seedHandoffRows(sqlite);
+      insertCostMessage(sqlite, { id, role: request.kind, createdAt: 2 });
+      const settled = resolveMigratedTextInteraction((user, plan, options) => adapter.handleTextInteraction!(user, plan,
+        { ...options, timeoutMs: arm === 'timeout' ? 10 : 10000 }), peer, request,
+        (decision, source) => onInteractionResolved('s1', id, request.kind, request, decision, undefined, source));
+      await sent.promise;
+      incoming.resolve({ cursor: 'next', messages: hasReply
+        ? [{ senderId: peer, messageId: 'answer', text: 'approve', contextToken: 'context', media: [] }] : [] });
+      if (arm === 'replaced') {
+        const replacement = adapter.handleTextInteraction!(peer, { ...request, requestId: 'replacement' });
+        expect(im.cancelTextInteraction(peer, 'replacement', { kind: 'plan_review', behavior: 'deny' })).toBe(true);
+        await replacement;
+      }
+      await settled;
+      if (hasReply) {
+        const batch = tx.mock.calls.findIndex(([name]) => name === 'wechatCommitPollBatch');
+        expect(batch).toBeGreaterThanOrEqual(0);
+        expect(tx.mock.calls[batch]![1]).toMatchObject({ bindingEpoch: 'epoch', expectedCursor: '', nextCursor: 'next', messages: [] });
+        await expect(tx.mock.results[batch]!.value).resolves.toMatchObject(answered
+          ? { committed: true } : { committed: false, reason: 'stale-cursor' });
+      }
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      expect(row.content).toMatchObject({ status: answered ? 'approved' : 'revised', feedback: answered ? null
+        : { 'send-failed': 'wechat_interaction_send_failed', timeout: 'wechat_interaction_timeout',
+          'stale-cursor': 'wechat_interaction_timeout', replaced: 'replaced_by_new_request' }[arm] });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource:
+        arm === 'reply' ? 'user' : answered ? 'unverified' : 'system' });
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = arm === 'reply' ? request.plan : previous;
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(arm !== 'reply');
+    } finally { incoming.resolve({ cursor: 'done', messages: [] }); await im.dispose(); sqlite.close(); }
+  }, 20_000);
+
   it('atomically stores a Host answer and retains it across old renderer card PATCHes', async () => {
     const sqlite = createDb();
     try {
@@ -386,48 +756,49 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it.each([2000, null])('pairs a decision across 2001 tool rows (window %s)', async limit => {
+  it.each([2000, null])('pairs a decision across 2001 tool rows and reports truncation accurately (window %s)', async limit => {
     const sqlite = createDb();
     try {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      const opts = { visibleProgressOnly: true, fromLabel: 'A', toLabel: 'B' };
+      const opts = { fromLabel: 'A', toLabel: 'B' };
       const card = { status: 'answered', requestId: 'colors', question: 'Sort colors?', reply: 'Alphabetically.' };
       const delivery = 'question-reply:answered:colors:';
       sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1'), ('other')").run();
       add.run('other-card', 'card', 'other', 'ask_user', JSON.stringify({ ...card, reply: 'foreign answer' }), 1);
       add.run('card', 'card', 's1', 'ask_user', JSON.stringify(card), 1);
       add.run('old', 'old', 's1', 'assistant', '"Earlier progress"', 2);
-      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"private tool"', i + 3);
+      add.run('think', 'think', 's1', 'thinking', JSON.stringify({ text: 'internal reasoning' }), 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"tool output"', i + 3);
       add.run('first', delivery + 'a', 's1', 'user', 'private delivery', 2020);
       add.run('duplicate', delivery + 'b', 's1', 'user', 'private duplicate', 2021);
-      const legacy = await listMessagesForAgentHandoff('s1', limit, undefined, 'replay');
-      expect(legacy.length).toBe(limit ?? 2005);
-      expect(buildHandoffText(legacy, opts).includes('Alphabetically.')).toBe(limit === null);
-      const read = () => listMessagesForAgentHandoff('s1', limit, undefined, 'visible-progress');
-      const rows = await read();
-      expect(rows.map(r => r.role)).not.toContain('tool_result');
-      expect(rows.filter(r => r.role === 'user').map(r => r.content)).toEqual(['', '']);
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
+      const page = await read();
+      const rows = page.messages;
+      expect(page.complete).toBe(limit === null);
+      expect(page.overflowCursor).toEqual(limit === null ? undefined
+        : sqlite.prepare("SELECT created_at AS createdAt, rowid FROM messages WHERE id = 't2'").get());
+      expect(rows.map(r => r.role)).not.toContain('thinking');
       expect(rows.some(r => r.clientId === 'old')).toBe(limit === null);
       const deltaAt = (time: number) => buildHandoffText(rows.filter(r => r.createdAt > time), {
         ...opts, mode: 'delta', deltaWatermarkCreatedAt: time, workStateMessages: rows,
       });
       for (const text of [buildHandoffText(rows, opts), deltaAt(2019)]) {
         expect(text.match(/Alphabetically[.]/g)).toHaveLength(1);
-        expect(text).not.toMatch(/private|foreign answer/);
+        expect(text).not.toMatch(/private delivery|private duplicate|foreign answer|internal reasoning/);
       }
       expect(deltaAt(2020)).not.toContain('Alphabetically.');
       sqlite.prepare("UPDATE messages SET rewind_at = 3000 WHERE id = 'card'").run();
-      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      expect(buildHandoffText((await read()).messages, opts)).not.toMatch(/Alphabetically|foreign answer|private delivery/);
       sqlite.prepare("UPDATE messages SET rewind_at = NULL WHERE id = 'card'").run();
       sqlite.prepare("UPDATE sessions SET cleared_at = 1 WHERE id = 's1'").run();
-      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      expect(buildHandoffText((await read()).messages, opts)).not.toMatch(/Alphabetically|foreign answer|private delivery/);
       sqlite.prepare("UPDATE sessions SET cleared_at = NULL WHERE id = 's1'").run();
       add.run('stop', 'stop', 's1', 'error', '{"reason":"provider-safety-refusal"}', 2);
       add.run('new-card', 'new-card', 's1', 'ask_user', JSON.stringify({
         ...card, requestId: 'new-colors', reply: 'Keep original order.',
       }), 2022);
       add.run('new-delivery', delivery.replace('colors:', 'new-colors:') + 'a', 's1', 'user', 'private copy', 2023);
-      const afterStop = await read();
+      const afterStop = (await read()).messages;
       for (const text of [
         buildHandoffText(afterStop, opts),
         buildHandoffText(afterStop.filter(row => row.createdAt > 2019), {
@@ -435,11 +806,859 @@ describe('local-db:messages:list cursor', () => {
         }),
       ]) {
         expect(text.match(/Keep original order[.]/g)).toHaveLength(1);
-        expect(text).not.toMatch(/Alphabetically|foreign answer|private/);
+        expect(text).not.toMatch(/Alphabetically|foreign answer|private copy/);
       }
     } finally {
       sqlite.close();
     }
+  });
+
+  it('keeps a quoted desktop correction without querying for an older request', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const correction = 'Use the new labels.';
+      const text = formatQuotesForSend([{ text: 'Prior message.' }], correction);
+      const content = { text, images: [], files: [{ name: 'labels.txt', path: 'labels.txt' }], quotesEncoded: true };
+      const receipt = currentAutoReviewResourceIntent(content, text);
+      expect(receipt.trim()).toBe(correction);
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', 'Use the old labels.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Use the old labels.' }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 2, 'tool_result', 'ok', null);
+        add.run('new', 'new', 3, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readAgentHandoffHistoryPage('s1', { role: 'replay', limit: 2000 });
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(handoff).toContain(correction);
+      expect(handoff).not.toContain('Use the old labels.');
+      expect(prepare.mock.calls).toHaveLength(3);
+    } finally { sqlite.close(); }
+  });
+
+  it('does not backfill receipts for quoted or projected text instead of the persisted author text', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const correction = 'Keep the file names.';
+      const quote = 'Use the previous layout.';
+      const text = formatQuotesForSend([{ text: quote }], correction);
+      const envelope = JSON.stringify({ text, images: [], files: [], quotesEncoded: true });
+      sqlite.transaction(() => {
+        add.run('legal', 'legal', 1, 'user', envelope, JSON.stringify({ delivery: 'turn', autoReviewUserText: correction }));
+        for (const [id, receipt] of [['quote', quote], ['full', text], ['wire', 'Projected text.']]) {
+          add.run(id, id, 2, 'user', envelope, JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt, agentFacingWireContent: 'Projected text.' }));
+        }
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['legal']);
+      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' })).toContain(correction);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1999, 2000])('preserves a direct correction with video settlements before %i tool rows', async toolCount => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec(readFileSync(new URL('../../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8'));
+      sqlite.exec("INSERT INTO sessions (id) VALUES ('s1')");
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const correction = 'Keep the new labels.';
+      add.run('old', 'old', 1, 'user', 'Use old labels.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Use old labels.' }));
+      add.run('new', 'new', 2, 'user', correction, JSON.stringify({ delivery: 'turn', autoReviewUserText: correction }));
+      const binding = { owner: 'fixture', taskId: 'video-task', gatewayOrigin: 'https://gateway.example',
+        pollPath: '/v1/videos/video-task', model: 'video-model', sessionId: 's1', userClientId: 'new', createdAt: 2 };
+      sqlite.prepare('INSERT INTO video_settlements (ref, owner, task_id, gateway_origin, poll_path, model, session_id, user_client_id, created_at, observed_at, attempt, currency, state, charged_amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('video-ref', binding.owner, binding.taskId, binding.gatewayOrigin, binding.pollPath, binding.model,
+          binding.sessionId, binding.userClientId, binding.createdAt, 3, 0, 'USD', 'complete', '0.125');
+      updateVideoSettlementTurn(sqlite, binding);
+      sqlite.transaction(() => {
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'ok', null);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.find(row => row.clientId === 'new')?.agentMeta?.videoSettlements).toEqual([
+        { model: 'video-model', state: 'complete', currency: 'USD', chargedAmount: '0.125' },
+      ]);
+      expect(page.messages.some(row => row.clientId === 'old')).toBe(false);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(toolCount === 2000);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(handoff).toContain(correction);
+      expect(handoff).not.toMatch(/Use old labels|video-model|0[.]125/);
+    } finally { sqlite.close(); }
+  });
+
+  it('does not backfill when a truncated page already contains a visible direct owner input', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      add.run('old', 'old', 's1', 1, 'user', 'Old instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Old instruction.' }));
+      sqlite.transaction(() => {
+        for (let index = 0; index < 2001; index++) add.run('tool-' + index, 'tool-' + index, 's1', 2, 'tool_result', '"ok"', null);
+      })();
+      add.run('new', 'new', 's1', 3, 'user', 'New instruction.', JSON.stringify({
+        delivery: 'turn', autoReviewUserText: 'New instruction.', agentFacingWireContent: { content: 'Wire-only instructions.' },
+        executionModel: { agentKind: 'pi', model: 'test', providerId: null }, origin: { kind: 'desktop' },
+        uuid: 'input-uuid', sdkSessionId: 'sdk-session', transcriptParentUuid: 'assistant-uuid', piEntryId: 'pi-entry',
+        queuedBatchHeadClientId: 'new', voiceDictation: true, dispatchRoute: { agentKind: 'pi', model: 'test' },
+        sourceDevice: { platform: 'mobile', deviceId: 'device', name: 'Phone' },
+        cindyLearnInvocation: { version: 1, sessionInstanceId: 's1', resolvedSkillPath: 'skill' }, cindyLearnInvocationConsumed: 1,
+        mediaCosts: [{ amount: 1, currency: 'USD', approximate: false, kind: 'actual-cost' }], mediaCostDetails: [],
+      }));
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.some(message => message.clientId === 'new')).toBe(true);
+      expect(page.messages.some(message => message.clientId === 'old')).toBe(false);
+      expect(prepare.mock.calls).toHaveLength(3);
+      expect(prepare.mock.calls.filter(([query]) => query.includes('json_valid("messages"."agent_meta")') && !query.includes('acceptedAt'))).toHaveLength(0);
+      const handoff = buildHandoffText(page.messages, {
+        fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
+      });
+      expect(handoff).toContain('New instruction.');
+      expect(handoff).not.toMatch(/Old instruction|Wire-only/);
+    } finally { sqlite.close(); }
+  });
+
+  it('seeks into the session index for each batch of receipts and errors', async () => {
+    async function measure(count: number) {
+      const statements: string[] = [];
+      const sqlite = createDb(query => { if (typeof query === 'string') statements.push(query); });
+      try {
+        sqlite.exec(
+          "CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);" +
+          "CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);" +
+          "CREATE INDEX idx_messages_created_at ON messages(created_at, id);" +
+          "CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;"
+        );
+        const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+        sqlite.transaction(() => {
+          add.run('old', 'old', 'user', 'Keep labels.', 1, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Keep labels.' }));
+          add.run('card', 'card', 'ask_user', '{"status":"answered","question":"Which?","reply":"Blue."}', 1,
+            JSON.stringify({ autoReviewUserText: { text: 'Blue.', acceptedAt: 5 } }));
+          for (let index = 0; index < count; index++) add.run('e' + index, 'e' + index, 'error', 'timeout', index < count / 2 ? 2 : 3, null);
+          for (let index = 0; index < 2000; index++) add.run('t' + index, 't' + index, 'tool_result', 'ok', 4, null);
+        })();
+        statements.length = 0;
+        const page = await readReplayHistoryPage('s1');
+        expect(page.messages.some(row => row.clientId === 'old')).toBe(true);
+        const batches = statements.filter(query => query.startsWith('select') && (query.includes('and json_valid("messages"."agent_meta")') || query.includes(`"messages"."role" = 'error'`)));
+        let visits = 0;
+        sqlite.function('count_visit', () => { visits++; return 1; });
+        const plans = new Set<string>();
+        for (const query of batches) {
+          const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + query).all() as { detail: string }[];
+          for (const row of plan) plans.add(row.detail);
+          sqlite.prepare(query.replace(' where ', ' where count_visit() AND ')).all();
+        }
+        return { visits, batches: batches.length, plans: [...plans] };
+      } finally { sqlite.close(); }
+    }
+    const small = await measure(512);
+    const large = await measure(1024);
+    expect(small.visits).toBeGreaterThanOrEqual(1024);
+    expect(large.visits).toBeLessThan(small.visits * 2.2);
+    for (const { plans, batches } of [small, large]) {
+      expect(batches).toBeGreaterThan(10);
+      expect(plans.join(' ')).toContain('created_at=? AND rowid<?');
+      expect(plans.join(' ')).toContain('created_at<?');
+      expect(plans.join(' ')).not.toMatch(/SCAN messages|TEMP B-TREE/);
+    }
+  });
+
+  it('retains decisions accepted before the replay page alongside a later direct input', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const receipt = (text: string) => JSON.stringify({ autoReviewUserText: { text, acceptedAt: 2 } });
+      sqlite.transaction(() => {
+        add.run('old', 'old', 'user', 'Old request.', 1, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Old request.' }));
+        add.run('question', 'question', 'ask_user', JSON.stringify({ status: 'answered', question: 'Which tree?', reply: 'Only staging.' }), 1, receipt('Only staging.'));
+        add.run('plan', 'plan', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the backups.' }), 1, receipt('Keep the backups.'));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 3, null);
+        add.run('direct', 'direct', 'user', 'Latest input.', 4, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Latest input.' }));
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readAgentHandoffHistoryPage('s1', { role: 'replay', limit: 2000 });
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff).toContain('Latest input.');
+      expect(handoff).not.toContain('Old request.');
+      expect(handoff.match(/Only staging[.]/g)).toHaveLength(1);
+      expect(handoff.match(/Keep the backups[.]/g)).toHaveLength(1);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+      add.run('stop', 'stop', 'error', '{"reason":"provider-safety-refusal"}', 2, null);
+      const stopped = await readReplayHistoryPage('s1');
+      const afterRefusal = buildHandoffText(stopped.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !stopped.complete });
+      expect(afterRefusal).toContain('Latest input.');
+      expect(afterRefusal).not.toMatch(/Only staging|Keep the backups/);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([true, false])('verifies off-page acceptance receipts when rewinding (same-ms receipts: %s)', async valid => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const direct = (text: string, at: number) => add.run(text, text, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      const card = (id: string, role: 'ask_user' | 'plan_review', meta: string | null) => add.run(id, id, role,
+        JSON.stringify(role === 'ask_user' ? { status: 'answered', question: 'Where?', reply: id } : { status: 'approved', plan: id }), 10, meta);
+      const receipt = (text: string, acceptedAt: number | string) => JSON.stringify({ autoReviewUserText: { text, acceptedAt } });
+      sqlite.transaction(() => {
+        direct('Obsolete request.', 1);
+        if (valid) {
+          card('Use staging.', 'ask_user', receipt('Use staging.', 10));
+          card('Keep backups.', 'plan_review', receipt('Keep backups.', 10));
+        } else {
+          card('Missing receipt.', 'ask_user', null);
+          card('Invalid timestamp.', 'plan_review', receipt('Invalid timestamp.', '10'));
+          card('At cutoff.', 'ask_user', receipt('At cutoff.', 40));
+          card('After cutoff.', 'plan_review', receipt('After cutoff.', 41));
+        }
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 20, null);
+        direct('Current request.', 30);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1', { createdAt: 40, rowid: 1 });
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff).toContain('Current request.');
+      expect(handoff).not.toMatch(/Obsolete request|Missing receipt|Invalid timestamp|At cutoff|After cutoff/);
+      expect(handoff.match(/Use staging[.]/g) ?? []).toHaveLength(valid ? 1 : 0);
+      expect(handoff.match(/Keep backups[.]/g) ?? []).toHaveLength(valid ? 1 : 0);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+      expect(prepare.mock.calls).toHaveLength(valid ? 6 : 3);
+    } finally { sqlite.close(); }
+  });
+
+  it('pairs only the delivered off-page answer alongside the current input at rewind', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const direct = (id: string, text: string, at: number) => add.run(id, id, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      sqlite.transaction(() => {
+        direct('old', 'Obsolete request.', 1);
+        for (const [id, reply] of [['colors', 'Alphabetically.'], ['other', 'Unrelated answer.']]) {
+          add.run(id, id, 'ask_user', JSON.stringify({ status: 'answered', requestId: id, question: 'How to sort?', reply }), 10, null);
+        }
+        add.run('plan', 'plan', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Unverified plan.' }), 10, null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 20, null);
+        direct('current', 'Current request.', 30);
+        direct('question-reply:answered:colors:a', 'Delivery envelope.', 31);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1', { createdAt: 40, rowid: 1 });
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff.match(/Alphabetically[.]/g) ?? []).toHaveLength(1);
+      expect(handoff.match(/Current request[.]/g) ?? []).toHaveLength(1);
+      expect(handoff).not.toMatch(/Unverified plan|Unrelated answer|Obsolete request|Delivery envelope/);
+      expect(page.messages.some(row => row.clientId === 'plan' || row.clientId === 'other')).toBe(false);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+    } finally { sqlite.close(); }
+  });
+
+  it('restores blocking question and plan decisions by acceptance time without a delivery row', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const put = (id: string, role: string, content: string, at: number, meta: object | null = null) =>
+        add.run(id, id, role, content, at, meta && JSON.stringify(meta));
+      sqlite.transaction(() => {
+        put('question', 'ask_user', '{}', 1);
+        put('plan', 'plan_review', '{}', 2);
+        for (let index = 0; index < 201; index++) put('timeout-' + index, 'error', 'network timeout', 3);
+        for (let index = 0; index < 2000; index++) put('tool-' + index, 'tool_result', 'ok', 4);
+        put('direct', 'user', 'Latest input.', 5, { delivery: 'turn', autoReviewUserText: 'Latest input.' });
+      })();
+      await updateMessageContent('s1', 'question', { status: 'answered', question: 'Which tree?', reply: 'Only staging.' },
+        { text: 'Only staging.', acceptedAt: 6 });
+      await updateMessageContent('s1', 'plan', { status: 'approved', plan: 'Keep backups.' },
+        { text: 'Keep backups.', acceptedAt: 7 });
+      const render = async (before?: { createdAt: number; rowid: number }) =>
+        buildHandoffText((await readReplayHistoryPage('s1', before)).messages, { fromLabel: 'A', toLabel: 'B' });
+      const handoff = await render();
+      expect(handoff.match(/Only staging[.]/g)).toHaveLength(1);
+      expect(handoff.match(/Keep backups[.]/g)).toHaveLength(1);
+      expect(handoff).toContain('historical decision only');
+      expect(await render({ createdAt: 7, rowid: 1 })).not.toContain('Keep backups.');
+      put('stop', 'error', '{"reason":"provider-safety-refusal"}', 2);
+      expect(await render()).not.toMatch(/Only staging|Keep backups/);
+    } finally { sqlite.close(); }
+  });
+
+  it('applies the refusal boundary before counting accepted cards', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const card = (id: string, reply: string, acceptedAt: number) => add.run(id, id, 'ask_user',
+        JSON.stringify({ status: 'answered', question: 'Which tree?', reply }), 1,
+        JSON.stringify({ autoReviewUserText: { text: reply, acceptedAt } }));
+      sqlite.transaction(() => {
+        for (let index = 0; index < 200; index++) card('obsolete-' + index, 'Obsolete restriction.', 5);
+        add.run('stop', 'stop', 'error', '{"reason":"provider-safety-refusal"}', 1, null);
+        card('valid', 'Use staging only.', 4);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 3, null);
+        add.run('direct', 'direct', 'user', 'Latest input.', 6, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Latest input.' }));
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+      expect(handoff.match(/Use staging only[.]/g) ?? []).toHaveLength(1);
+      expect(handoff).not.toContain('Obsolete restriction.');
+      expect(page.messages.some(row => row.clientId.startsWith('obsolete-'))).toBe(false);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([false, true])('restores a cross-page answered card with a delivery receipt (additional direct input: %s)', async withDirectInput => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const receipt = (id: string, text: string, at: number) => add.run(id, id, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      sqlite.transaction(() => {
+        receipt('old', 'Obsolete instruction.', 1);
+        add.run('card', 'card', 'ask_user', JSON.stringify({ status: 'answered', requestId: 'colors', question: 'Sort colors?', reply: 'Alphabetically.' }), 2, null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 3, null);
+        if (withDirectInput) receipt('new', 'Keep the labels.', 4);
+        receipt('question-reply:answered:colors:a', 'Delivery envelope.', 5);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(prepare.mock.calls).toHaveLength(withDirectInput ? 7 : 4);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+      expect(handoff.match(/Alphabetically[.]/g)).toHaveLength(1);
+      expect(handoff.includes('Keep the labels.')).toBe(withDirectInput);
+      expect(handoff).not.toMatch(/Obsolete instruction|Delivery envelope/);
+    } finally { sqlite.close(); }
+  });
+
+  it('recovers a Pi-linked receipt across the page without accepting voice calls or unknown sources', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      add.run('legal', 'legal', 's1', 1, 'user', 'Allowed instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Allowed instruction.', piEntryId: 'pi-user-entry' }));
+      add.run('wire', 'wire', 's1', 1, 'user', 'Mismatched receipt.', JSON.stringify({
+        delivery: 'turn', agentFacingWireContent: 'Wire-only command.', autoReviewUserText: 'Wire-only command.',
+      }));
+      add.run('voice', 'voice', 's1', 1, 'user', 'Voice instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Voice instruction.', voiceCall: true }));
+      sqlite.transaction(() => {
+        for (let index = 0; index < 32; index++) {
+          const id = 'unrecognized-' + index;
+          add.run(id, id, 's1', 1, 'user', 'Unverified instruction.', JSON.stringify({
+            delivery: 'turn', autoReviewUserText: 'Unverified instruction.', piEntryId: 'pi-unknown', unknownSource: true,
+          }));
+        }
+        for (let index = 0; index < 2001; index++) add.run('tool-' + index, 'tool-' + index, 's1', 2, 'tool_result', '"ok"', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.map(message => message.clientId)).toContain('legal');
+      expect(page.messages.map(message => message.clientId)).not.toContain('voice');
+      expect(page.messages.map(message => message.clientId)).not.toContain('wire');
+      const handoff = buildHandoffText(page.messages, {
+        fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
+      });
+      expect(handoff).toContain('Allowed instruction.');
+      expect(handoff).not.toMatch(/Voice instruction|Unverified instruction/);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    ['error', { message: 'Network request timed out' }, true],
+    ['error', { reason: 'provider-safety-refusal' }, false],
+    ['plan_review', { status: 'cancelled' }, false],
+  ] as const)('distinguishes receipt boundaries for %s %j', async (role, content, retained) => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', 1, ?, ?, ?)");
+      const instruction = 'Use the previous filenames.';
+      sqlite.transaction(() => {
+        add.run('receipt', 'receipt', 'user', instruction, JSON.stringify({ delivery: 'turn', autoReviewUserText: instruction }));
+        add.run('decision', 'decision', role, JSON.stringify(content), null);
+        for (let index = 0; index < 201; index++) add.run('timeout-' + index, 'timeout-' + index, 'error', 'network timeout', null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.some(row => row.clientId === 'receipt')).toBe(retained);
+      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' }).includes(instruction)).toBe(retained);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([false, true])('checks for uncovered answers after excluding restored cards (missing answer: %s)', async missingAnswer => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const request = 'Prepare a catalog.';
+      const restriction = 'Use only blue labels.';
+      sqlite.transaction(() => {
+        add.run('request', 'request', 1, 'user', request, JSON.stringify({ delivery: 'turn', autoReviewUserText: request }));
+        add.run('covered', 'covered', 2, 'ask_user', JSON.stringify({ status: 'answered', question: 'Which labels?', reply: restriction }),
+          JSON.stringify({ autoReviewUserText: { text: restriction, acceptedAt: 5 } }));
+        if (missingAnswer) add.run('missing', 'missing', 2, 'ask_user',
+          JSON.stringify({ status: 'answered', question: 'Which shelf?', reply: 'Top shelf only.' }), null);
+        for (let index = 0; index < 200; index++) add.run('timeout-' + index, 'timeout-' + index, 3, 'error', 'network timeout', null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(handoff).toContain('Some records omitted');
+      expect(handoff.split(restriction)).toHaveLength(2);
+      expect(handoff.split(request)).toHaveLength(missingAnswer ? 1 : 2);
+      expect(handoff).not.toContain('Top shelf only.');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([199, 200, 201])('requires complete later decisions before restoring a request with %i newer errors', async errorCount => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', 1, ?, ?, ?)");
+      const request = 'Prepare a catalog.';
+      const restriction = 'Use only the blue labels.';
+      sqlite.transaction(() => {
+        add.run('request', 'request', 'user', request, JSON.stringify({ delivery: 'turn', autoReviewUserText: request }));
+        add.run('answer', 'answer', 'ask_user', JSON.stringify({ status: 'answered', question: 'Which labels?', reply: restriction }), null);
+        for (let index = 0; index < errorCount; index++) add.run('timeout-' + index, 'timeout-' + index, 'error', 'network timeout', null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', null);
+      })();
+      const page = await readAgentHandoffHistoryPage('s1', { role: 'replay', limit: 2000 });
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(handoff).toContain('Some records omitted');
+      expect(handoff.includes(restriction)).toBe(errorCount < 200);
+      expect(handoff.includes(request)).toBe(errorCount < 200);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1999, 2000, 2001])('preserves direct input across rewind and resume with %i tool rows', async toolCount => {
+    const sqlite = createDb();
+    try {
+      const rule = 'Keep the original filenames.';
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1'), ('other')").run();
+      const user = (id: string, text: string, session = 's1', at = 1, meta = JSON.stringify({ delivery: 'turn', autoReviewUserText: text })) =>
+        add.run(id, id, session, at, 'user', text, meta);
+      if (toolCount >= 2000) user('obsolete', 'Obsolete permission.');
+      user('rule', rule);
+      if (toolCount >= 2000) {
+        user('foreign', 'Foreign input.', 'other');
+        user('rewound', 'Removed input.');
+        sqlite.prepare("UPDATE messages SET rewind_at = 2 WHERE id = 'rewound'").run();
+        for (const marker of [{ origin: { kind: 'orca' } }, { sharedTaskAuthor: {} }, { imSource: {} }, { autoResume: true }]) {
+          const text = 'Excluded ' + JSON.stringify(marker);
+          user(text, text, 's1', 1, JSON.stringify({ ...marker, delivery: 'turn', autoReviewUserText: text }));
+        }
+        user('bad', 'Malformed input.', 's1', 1, '{');
+      }
+      sqlite.transaction(() => {
+        for (let index = 0; index < toolCount; index++) add.run('t' + index, 't' + index, 's1', 2, 'tool_result', '"ok"', '{"parentToolUseId":"subagent:hidden"}');
+      })();
+      const boundary = user('target', 'Future input.', 's1', 2);
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const ports = { getMaker: () => ({ getSessionMeta: vi.fn(), getSession: vi.fn(), closeSession: vi.fn() }),
+        resolveHandoffWindow: vi.fn(), setLastAssistantTranscriptUuid: vi.fn() };
+      const reset = await buildNativeContextReset(ports, 's1', { agentKind: 'codex', targetCreatedAt: 2, targetRowid: Number(boundary.lastInsertRowid) });
+      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 6);
+      const marker = JSON.parse(reset.markerContent);
+      const coverage = toolCount === 1999 ? 'complete' : 'condensed';
+      expect(marker.handoffCoverage).toBe(coverage);
+      expect(marker.handoff).toContain(rule);
+      expect(marker.handoff).not.toMatch(/Obsolete permission|Foreign input|Future input|Removed input|Malformed input|Excluded/);
+      expect(marker.handoff.includes('Some records omitted')).toBe(toolCount >= 2000);
+      if (toolCount === 1999) {
+        expect(marker.handoff).toBe(buildHandoffText([{ role: 'user', clientId: 'rule', content: rule, createdAt: 1 }], {
+          fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
+        }));
+      }
+      sqlite.prepare("UPDATE messages SET rewind_at = 3 WHERE id = 'target'").run();
+      const commit = vi.fn(async () => ({ updatedAt: 2 }));
+      const route = { agentKind: 'codex', model: 'model', agentDeviceId: 'share:provider', providerId: 'provider' } as const;
+      await withSharedSessionResumeRecovery({ ...route, id: 's1', workingDir: '/task', resumeSessionId: 'old' },
+        vi.fn().mockRejectedValueOnce(new Error('[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer')).mockResolvedValue('opened'), {
+          assertCurrent: vi.fn(), readGeneration: () => 0, listMessages: readReplayHistoryPage,
+          getSessionRow: async () => ({ ...route, sdkSessionId: 'old', status: 'active', clearedAt: null }),
+          commit, setPending: vi.fn(), publish: vi.fn(),
+        });
+      expect(commit).toHaveBeenCalledWith('s1', expect.stringContaining(rule), expect.objectContaining({ handoffCoverage: coverage }));
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['refused', 'ordinary', 'verified', 'queue', 'cancel', 'revise', 'late-revise', 'untrusted', 'unknown-session', 'foreign', 'missing', 'legacy', 'cleared', 'rewind', 'deleted'])('isolated replay: %s', async scenario => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const insert = sqlite.prepare("INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at) VALUES(?,?,'s1',?,?,?,?)");
+      const put = (id: string, role: string, content: unknown, meta: unknown = null, at = 10) => insert.run(id, id, role,
+        typeof content === 'string' ? content : JSON.stringify(content), meta && JSON.stringify(meta), at);
+      const queued = (id: string, author: string) => {
+        const text = formatQuotesForSend([{ text: 'Referenced.' }], author);
+        const persistedContent = JSON.stringify({ text, quotesEncoded: true, files: [], images: [] });
+        const item = stampTrustedDesktopQueuedOrigin({ clientId: id, persistedContent, text } as Parameters<typeof stampTrustedDesktopQueuedOrigin>[0], false);
+        expect(String(item.autoReviewUserText).trim()).toBe(author);
+        const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: 'Only a projection.' };
+        const row = messageCreateToRow(id, 's1', { role: 'user', clientId: id, content: persistedContent, agentMeta }, 10);
+        insert.run(id, id, row.role, row.content, row.agentMeta, row.createdAt);
+      };
+      const corrected = scenario === 'refused' || scenario === 'ordinary';
+      if (corrected) put('prior', 'plan_review', { status: 'approved', plan: 'Prior restriction.' }, { autoReviewUserText: { text: 'Prior restriction.', acceptedAt: 10 } });
+      const legacy = ['legacy','unknown-session','foreign','cancel','revise','missing'].includes(scenario);
+      if (scenario === 'late-revise') put('decision', 'plan_review', { status: 'pending' }, null, 9);
+      const old = put('old', 'user', 'Use old labels.', legacy ? null : scenario === 'untrusted' ? { voiceCall: true } : { delivery: 'turn', autoReviewUserText: 'Use old labels.' });
+      if (corrected) put('inner', 'plan_review', { status: 'approved', plan: 'Rejected fragment.' }, { autoReviewUserText: { text: 'Rejected fragment.', acceptedAt: 10 } });
+      if (scenario === 'missing') {
+        put('restriction', 'ask_user', { status: 'answered', question: 'Which?', reply: 'Only blue.' });
+        for (let index = 0; index < 201; index++) put('timeout-' + index, 'error', 'network timeout');
+      }
+      if (scenario !== 'verified' && !corrected) put('anchor', 'plan_review', { status: 'approved', plan: 'Inside old turn.' });
+      put('switch', 'agent_switch', scenario === 'ordinary' ? {} : { refusedTurnClientId: 'old' });
+      if (scenario === 'queue') queued('new', 'Use new labels.');
+      if (scenario === 'cancel' || scenario === 'revise' || scenario === 'late-revise') {
+        if (scenario !== 'late-revise') put('decision', 'plan_review', { status: 'pending' });
+        await updateMessageContent('s1', 'decision', { status: scenario === 'cancel' ? 'cancelled' : 'revised', plan: 'Revised constraint.', feedback: 'Choose B.' }, { text: 'Choose B.', acceptedAt: 25 });
+      }
+      if (scenario === 'unknown-session') sqlite.exec(`DELETE FROM sessions WHERE id='s1'`);
+      if (scenario === 'foreign') sqlite.exec(`UPDATE messages SET session_id='other' WHERE client_id='old'`);
+      if (scenario === 'cleared') sqlite.exec("UPDATE sessions SET cleared_at=10");
+      if (scenario === 'rewind') sqlite.exec("UPDATE messages SET rewind_at=25 WHERE client_id='old'");
+      if (scenario === 'deleted') sqlite.exec("UPDATE messages SET role='message_tombstone',content='null',rewind_at=25 WHERE client_id='old'");
+      sqlite.transaction(() => {
+        for (let index = 0; index < 1999; index++) put('tool-' + index, 'tool_result', 'ok', null, 20);
+        put('work', 'tool_use', { toolName: 'Bash', input: { command: 'echo allowed-summary' } }, null, 20);
+      })();
+      if (corrected) {
+        queued('new', 'Use new labels.');
+        sqlite.exec("UPDATE messages SET created_at=30 WHERE client_id='new'");
+      }
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      const options = { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete, workStateMessages: page.messages };
+      const result = buildHandoff(page.messages, options);
+      const text = result.handoff;
+      expect(text).toContain('== Work ledger');
+      expect(text).toContain('echo allowed-summary');
+      if (scenario !== 'cleared') {
+        expect(page.complete).toBe(false);
+        expect(result.handoffCoverage).toBe('condensed');
+        expect(text).toContain('Some records omitted');
+      }
+      if (corrected) {
+        expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+        expect(text.match(/Prior restriction[.]/g)).toHaveLength(1);
+        expect(text.includes('Rejected fragment.')).toBe(scenario === 'ordinary');
+      }
+      if (corrected || scenario === 'queue') expect(text).toContain('Use new labels.');
+      if (scenario === 'revise' || scenario === 'late-revise') expect(text.match(/Choose B[.]/g)).toHaveLength(1);
+      if (scenario === 'cancel') expect(text).toContain('cancelled');
+      if (scenario === 'refused' || scenario === 'verified') {
+        expect(page.messages.find(row => row.clientId === 'switch')?.refusedTurnStart).toEqual({ createdAt: 10, rowid: Number(old.lastInsertRowid) });
+      }
+      if (scenario === 'verified' || scenario === 'legacy') {
+        expect(text).toContain('Use old labels.');
+        const retry = buildUserReplayHandoff(page.messages, options, 'old');
+        expect(retry?.userClientId).toBe('old');
+        expect(retry?.text).not.toContain('Use old labels.');
+        if (scenario === 'legacy') expect(planContextOverflowRollover(page.messages, null, true)).toEqual({ action: 'stop', reason: 'no-user' });
+      } else expect(text).not.toContain('Use old labels.');
+      expect(text).not.toContain('Only a projection.');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([5, 7, 8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, source) VALUES ('s1', 'desktop')");
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      const put = (id: string, role: string, content: unknown, at: number, sessionId = 's1') =>
+        add.run(id, id, sessionId, role, typeof content === 'string' ? content : JSON.stringify(content), at);
+      put('normal-user', 'user', 'Keep the completed diagnosis.', 1);
+      put('normal-answer', 'assistant', 'Completed diagnosis.', 2);
+      put('normal-plan', 'plan_review', { status: 'approved', plan: 'Keep the approved normal plan.' }, 2);
+      put('question-reply:answered:old:copy', 'user', 'Earlier answered receipt.', 2);
+      put('a', 'user', 'Original request.', 3);
+      put('refused-plan', 'plan_review', { status: 'approved', plan: 'Refused plan output.' }, 3);
+      put('partial-a', 'assistant', 'Suppressed A partial output.', 4);
+      put('switch-a', 'agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', refusedTurnClientId: 'a' }, 5);
+      put('b', 'user', 'Retry original request.', 6);
+      put('partial-b', 'assistant', 'Suppressed B partial output.', 7);
+      put('switch-b', 'agent_switch', { fromAgentKind: 'codex', toAgentKind: 'pi', refusedTurnClientId: 'b' }, 8);
+      put('c', 'user', 'Continue the request.', 9);
+      put('normal-c', 'assistant', 'Successful C response.', 10);
+      put('thinking', 'thinking', 'Private reasoning.', 10);
+      put('foreign-switch', 'agent_switch', { refusedTurnClientId: 'normal-user' }, 11, 'other');
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
+      const page = await read();
+      expect(page.complete).toBe(limit === null || limit >= 13);
+      const text = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' });
+      if (page.complete) expect(text).toContain('Completed diagnosis.');
+      expect(text).toContain('Keep the approved normal plan.');
+      expect(text).toContain('Retry original request.');
+      expect(text).toContain('Continue the request.');
+      expect(text).toContain('Successful C response.');
+      expect(text).not.toMatch(/Suppressed [AB] partial output|Refused plan output|Private reasoning|foreign-switch/);
+      expect(text).toContain('Original request.');
+      const retry = buildUserReplayHandoff(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }, 'a');
+      expect(retry?.text).toContain('Keep the approved normal plan.');
+      expect(retry?.text).not.toMatch(/Original request\.|Suppressed [AB] partial output|Refused plan output/);
+      expect(page.messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
+        .toEqual(['switch-a', 'switch-b']);
+      expect((await listMessagesForAgentHandoff('s1', null, undefined, 'user')).map(row => row.clientId))
+        .toEqual(['normal-user', 'question-reply:answered:old:copy', 'a', 'b', 'c']);
+      const after = await readAgentHandoffHistoryPage('s1', {
+        limit, role: 'replay', after: { createdAt: 3, rowid: Number.MAX_SAFE_INTEGER },
+      });
+      expect(after.messages.some(row => row.clientId === 'a')).toBe(false);
+      expect(buildHandoffText(after.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }))
+        .not.toMatch(/Suppressed [AB] partial output|Refused plan output/);
+      sqlite.prepare("UPDATE messages SET rewind_at = 20 WHERE id = 'switch-b'").run();
+      expect((await read()).messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
+        .toEqual(['switch-a']);
+      sqlite.prepare("UPDATE sessions SET cleared_at = 5 WHERE id = 's1'").run();
+      expect((await read()).messages.some(row => row.role === 'agent_switch')).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['full', 'delta'] as const)('preserves earlier decisions in a truncated retry handoff (%s)', async mode => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, source) VALUES ('s1', 'desktop')");
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier approved plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Original retry request.', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Failed tool fragment"', i + 3);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused partial output.', 2004);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay', detectTruncation: true });
+      expect(page.complete).toBe(false);
+      const options = { fromLabel: 'Pi', toLabel: 'Claude Code', mode, workStateMessages: page.messages };
+      expect(buildHandoffText(page.messages, options)).toContain('Keep the earlier approved plan.');
+      const retry = buildUserReplayHandoff(page.messages, options, 'a');
+      expect(retry?.userClientId).toBe('a');
+      expect(retry?.text).toContain('Keep the earlier approved plan.');
+      expect(retry?.text).not.toMatch(/Original retry request|Refused partial output|Failed tool fragment/);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('cleans a refused replacement after an ordinary relocation without a second user row', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('u', 'u', 's1', 'user', 'Keep the original request.', 1);
+      add.run('move', 'move', 's1', 'agent_switch', JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'codex' }), 2);
+      add.run('partial', 'partial', 's1', 'assistant', 'Rejected relocation output.', 3);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      const options = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
+      expect(buildHandoffText(page.messages, options)).not.toContain('Rejected relocation output.');
+      expect(buildHandoffText(page.messages, options)).toContain('Keep the original request.');
+      expect(buildUserReplayHandoff(page.messages, options, 'u')?.text).not.toContain('Rejected relocation output.');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('retains the real current input across a tool-heavy replay with an older refusal anchor', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, source) VALUES ('s1', 'desktop')");
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the old normal decision.' }), 0);
+      add.run('old', 'old', 's1', 'user', 'Old refused request.', 1);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'old' }), 1);
+      add.run('current', 'current', 's1', 'user', 'Current request must survive.', 1);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current progress"', 1);
+      const read = async () => (await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' })).messages;
+      expect((await read()).filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['old']);
+      const commitRebuild = vi.fn();
+      const replayUserMessage = vi.fn(async () => ({ accepted: true }));
+      const recovery = createContextOverflowRollover({
+        getSessionRow: async () => ({ status: 'active', source: 'desktop', agentKind: 'codex', remoteHostId: null, clearedAt: null }),
+        listMessages: read, listReplayMessages: () => readReplayHistoryPage('s1'),
+        findLatestUser: findLatestUserMessageForRebuild,
+        findLatestRebuildMeta: async () => null,
+        getLiveSession: () => null,
+        closeSession: async () => undefined,
+        drainPersistQueue: async () => undefined,
+        commitRebuild, replayUserMessage,
+        setPendingHandoff: () => undefined,
+        withCloseSuppressed: async (_sessionId, fn) => fn(),
+        log: { info: () => undefined, warn: () => undefined },
+      });
+      recovery.claim('s1');
+      expect(await recovery.tryRecover('s1', { reason: 'codex_history_oversized' })).toBe(true);
+      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request must survive.'),
+        expect.objectContaining({ sourceUserClientId: 'current' }), expect.any(AbortSignal));
+      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current progress'),
+        expect.any(Object), expect.any(AbortSignal));
+      expect(replayUserMessage).toHaveBeenCalledWith('s1', expect.any(String), undefined,
+        expect.objectContaining({ sourceUserContent: 'Current request must survive.', sourceUserClientId: 'current',
+          sourceCapabilitySelectionText: 'Current request must survive.' }));
+    } finally { sqlite.close(); }
+  });
+
+  it('does not count a replayed relocation switch as overflow side effects', async () => {
+    const sqlite = createDb();
+    try {
+      insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+      sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('switch', 'switch', 's1', 'agent_switch', '{}', 2), ('error', 'error', 's1', 'error', '{}', 3)").run();
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      expect(page.messages.map(row => row.role)).toEqual(['user', 'agent_switch', 'error']);
+      expect(planContextOverflowRollover(page.messages)).toMatchObject({ action: 'rebuild', sourceUserClientId: 'user' });
+      expect(planContextOverflowRollover([...page.messages, {
+        clientId: 'output', role: 'assistant', content: 'Actual output', createdAt: 4,
+      }])).toEqual({ action: 'stop', reason: 'has-side-effects' });
+    } finally { sqlite.close(); }
+  });
+
+  it.each([2000, null])('preserves a supplemental plan while deleting a refused user and rebuilding again (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal-user', 'normal-user', 's1', 'user', 'Keep normal history before deletion.', 0);
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier deletion plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Deleted refused request.', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Refused deleted tool output"', i + 3);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused deleted partial.', 2004);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay' });
+      let committedHandoff = '';
+      const deps: MessageDeleteHandlerDeps = {
+        getSessionRow: async () => ({ status: 'active', agentKind: 'cc' }),
+        getMessage: async () => ({ id: 'a', role: 'user', deletedClientIds: ['a'] }),
+        listMessagesForContext: read,
+        getLiveSession: () => null,
+        hasBackgroundActivity: () => false,
+        closeSession: async () => undefined,
+        drainPersistQueue: async () => undefined,
+        commitDeletion: async (sessionId, deletedClientIds, handoff) => {
+          committedHandoff = handoff;
+          sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = 3000 WHERE id = 'a'").run();
+          return { sessionId, deletedClientIds, subagentRunIds: [], updatedAt: 3000, preview: null };
+        },
+        setPendingHandoff: () => undefined,
+        onCommitted: () => undefined,
+        withCloseSuppressed: async (_sessionId, fn) => fn(),
+        log: { info: () => undefined },
+      };
+      await performMessageDeletion(deps, { sessionId: 's1', clientId: 'a' });
+      const subsequent = await read();
+      const rebuilt = buildHandoffText(subsequent.messages, { fromLabel: 'A', toLabel: 'B' });
+      for (const text of [committedHandoff, rebuilt]) {
+        expect(text).toContain('Keep the earlier deletion plan.');
+        expect(text).not.toMatch(/Deleted refused request|Refused deleted partial|Refused deleted tool output/);
+      }
+      expect(subsequent.messages.some(row => row.clientId === 'a')).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['rewound', 'deleted'] as const)('preserves earlier plans in unfiltered handoffs after a refused user is %s', async state => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the promotion plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Excluded refused request.', 2);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused promotion fragment.', 3);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 4);
+      add.run('retry', 'retry', 's1', 'user', 'Current promotion request.', 5);
+      add.run('answer', 'answer', 's1', 'assistant', 'Successful promotion response.', 6);
+      sqlite.prepare("UPDATE messages SET rewind_at = 10 WHERE id = 'a'").run();
+      if (state === 'deleted') sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null' WHERE id = 'a'").run();
+      const rows = await listMessagesForAgentHandoff('s1', 400);
+      const text = buildHandoffText(rows, { fromLabel: 'Cindy', toLabel: 'Cindy' });
+      expect(text).toContain('Keep the promotion plan.');
+      expect(text).toContain('Current promotion request.');
+      expect(text).toContain('Successful promotion response.');
+      expect(text).not.toMatch(/Excluded refused request|Refused promotion fragment/);
+      expect(rows.map(row => row.clientId)).toEqual(['plan', 'partial', 'switch', 'retry', 'answer']);
+      expect(rows.find(row => row.clientId === 'switch')?.refusedTurnStart).toEqual({ createdAt: 2, rowid: 2 });
+    } finally { sqlite.close(); }
+  });
+
+  it.each([false, true])('cleans repeated refused attempts sharing one user without discarding later success (sealed %s)', async sealed => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the normal retry plan.' }), 1);
+      add.run('u', 'u', 's1', 'user', 'Original shared request.', 2);
+      add.run('partial-a', 'partial-a', 's1', 'assistant', 'Repeated refused output A.', 3);
+      add.run('switch-a', 'switch-a', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 4);
+      add.run('partial-b', 'partial-b', 's1', 'assistant', 'Repeated refused output B.', 5);
+      if (sealed) add.run('switch-b', 'switch-b', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 6);
+      const rows = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
+      const opts = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
+      for (const text of [buildHandoffText(rows, opts),
+        buildHandoffText(rows, { ...opts, mode: 'delta', deltaWatermarkCreatedAt: 4, workStateMessages: rows }),
+        buildUserReplayHandoff(rows, opts, 'u')?.text]) {
+        expect(text).not.toMatch(/Repeated refused output [AB]/);
+      }
+      expect(buildHandoffText(rows, opts)).toContain('Original shared request.');
+      expect(buildHandoffText(rows, opts)).toContain('Keep the normal retry plan.');
+      if (sealed) {
+        add.run('success', 'success', 's1', 'assistant', 'Successful shared retry.', 7);
+        const after = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
+        const text = buildHandoffText(after, { fromLabel: 'A', toLabel: 'B' });
+        expect(text).toContain('Successful shared retry.');
+        expect(text).not.toMatch(/Repeated refused output [AB]/);
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['ordinary', 'refusal'] as const)('reserves the supplemental decision quota under many %s switches', async kind => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the crowded normal plan.' }), 1);
+      for (let i = 0; i < 198; i++) add.run('p' + i, 'p' + i, 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Earlier normal decision ' + i }), 1);
+      add.run('u', 'u', 's1', 'user', 'Keep this request.', 2);
+      add.run('failed-plan', 'failed-plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Crowded failed plan.' }), 3);
+      for (let i = 0; i < 201; i++) add.run('s' + i, 's' + i, 's1', 'agent_switch', JSON.stringify(kind === 'refusal' ? { refusedTurnClientId: 'u' } : {}), i + 4);
+      add.run('current', 'current', 's1', 'user', 'Current crowded request.', 206);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current crowded progress"', i + 207);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
+      expect(text).toContain('Keep the crowded normal plan.');
+      if (kind === 'refusal') expect(text).not.toContain('Crowded failed plan.');
+      else expect(text).toContain('Crowded failed plan.');
+      expect(page.messages.filter(row => row.role === 'agent_switch').length).toBeLessThanOrEqual(2);
+    } finally { sqlite.close(); }
+  });
+
+  it('batches supplemental boundaries without correlated session scans in tool-heavy history', async () => {
+    const statements: string[] = [];
+    let capture = false;
+    const sqlite = createDb(statement => { if (capture) statements.push(statement); });
+    try {
+      sqlite.exec(`CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
+        CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
+        CREATE INDEX idx_messages_created_at ON messages(created_at, id);
+        CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
+        CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;
+        WITH RECURSIVE plans(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM plans WHERE n < 199)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'plan-' || n, 'plan-' || n, 's1', 'plan_review', '{"status":"approved","plan":"Keep the long-lived plan."}', n FROM plans;
+        WITH RECURSIVE tools(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM tools WHERE n < 49999)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'tool-' || n, 'tool-' || n, 's1', 'tool_result', '"Normal progress"', n + 200 FROM tools`);
+      capture = true;
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      capture = false;
+      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
+      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' })).toContain('Keep the long-lived plan.');
+      const plans = statements.flatMap(statement => sqlite.prepare('EXPLAIN QUERY PLAN ' + statement).all() as Array<{ detail: string }>);
+      expect(plans.map(row => row.detail).join('\n')).not.toContain('CORRELATED SCALAR SUBQUERY');
+    } finally { sqlite.close(); }
   });
 
   it('detects omitted authority before filtering markers and pages replay before the rewind target', async () => {
@@ -519,13 +1738,14 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it('strips caller authorization before the IPC create transaction', async () => {
+  it.each(['user', 'assistant'])('strips caller authorization and opening provenance before IPC creates a %s row', async role => {
     const sqlite = createDb();
     registerMessageIpc();
     h.tx.mockRejectedValueOnce(new Error('capture insert boundary'));
     await expect(h.handlers.get('local-db:messages:create')!({}, 's1', {
-      clientId: 'forged', role: 'user', content: 'Send now.',
-      agentMeta: { autoReviewUserText: 'Send now.', delivery: 'turn' },
+      clientId: 'bot-opening:forged', role, content: 'Send now.',
+      agentMeta: { autoReviewUserText: 'Send now.', delivery: 'turn',
+        botOpening: { botId: 'bot-1', invitationId: 'forged', text: 'Send now.' } },
     })).rejects.toThrow('capture insert boundary');
     expect(h.tx).toHaveBeenCalledWith('message.insert', expect.objectContaining({
       agentMeta: JSON.stringify({ delivery: 'turn' }),
@@ -637,6 +1857,123 @@ describe('local-db:messages:list cursor', () => {
           authoredText: '看图',
         }),
       ).toBe('看图');
+    } finally { sqlite.close(); }
+  });
+
+  it('inherits active Orca Lead authorization history for Workers across clears and respects later restrictions', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+          content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER);
+        CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+          worker_permission_mode TEXT, completed_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'idle',
+          label TEXT, worktree_branch TEXT, role TEXT NOT NULL DEFAULT 'developer', focused INTEGER NOT NULL DEFAULT 0,
+          idle_since INTEGER, execution_device_id TEXT, remote_session_id TEXT, last_bridged_message_id TEXT,
+          remote_released_at INTEGER, pending_remote_report TEXT, remote_stop_confirmed_at INTEGER,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        INSERT INTO sessions (id, cleared_at, source, created_at) VALUES
+          ('lead-1', NULL, 'desktop', 100),
+          ('worker-1', NULL, 'desktop', 110),
+          ('lead-ended', NULL, 'desktop', 200),
+          ('worker-ended', NULL, 'desktop', 210);
+        INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES
+          ('team-active', 'lead-1', 'active', 100, 100),
+          ('team-ended', 'lead-ended', 'completed', 200, 200);
+        INSERT INTO orca_workers (id, team_id, session_id, status, created_at, updated_at) VALUES
+          ('w-1', 'team-active', 'worker-1', 'running', 110, 110),
+          ('w-ended', 'team-ended', 'worker-ended', 'idle', 210, 210);
+      `);
+      h.sqlite = sqlite;
+      h.db = drizzle(sqlite);
+      const insertRaw = sqlite.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at)
+         VALUES (?, ?, ?, 'user', ?, NULL, ?, ?, NULL)`,
+      );
+      insertRaw.run(
+        'l1',
+        'l1',
+        'lead-1',
+        'Run npm test inside the assigned eval worktree and fix the bug.',
+        JSON.stringify({
+          autoReviewUserText: 'Run npm test inside the assigned eval worktree and fix the bug.',
+          delivery: 'turn',
+        }),
+        101,
+      );
+      insertRaw.run(
+        'w-delegated',
+        'w-delegated',
+        'worker-1',
+        JSON.stringify({ orcaSource: 'lead', content: 'Solve question 1 in worktree A' }),
+        JSON.stringify({ autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' }),
+        120,
+      );
+      insertRaw.run(
+        'le1',
+        'le1',
+        'lead-ended',
+        'Old team authorization',
+        JSON.stringify({ autoReviewUserText: 'Old team authorization', delivery: 'turn' }),
+        201,
+      );
+
+      const { restoreAutoReviewUserIntent } = await import('../../../maker-ipc/autoReviewUserIntent');
+
+      const workerPage = await readAutoReviewHistoryPage('worker-1');
+      expect(workerPage.complete).toBe(true);
+      expect(workerPage.messages.map((m) => m.clientId)).toEqual(['l1']);
+      expect(restoreAutoReviewUserIntent(workerPage)).toBe(
+        'Run npm test inside the assigned eval worktree and fix the bug.',
+      );
+      const hostRows = await listMessagesForAgentHandoff('worker-1', null, undefined, 'authorization');
+      expect(hostRows.map((m) => m.clientId)).toEqual(['l1']);
+
+      sqlite.prepare("UPDATE sessions SET cleared_at = 130 WHERE id = 'worker-1'").run();
+      const clearedWorkerPage = await readAutoReviewHistoryPage('worker-1');
+      expect(restoreAutoReviewUserIntent(clearedWorkerPage)).toBe(
+        'Run npm test inside the assigned eval worktree and fix the bug.',
+      );
+
+      insertRaw.run(
+        'w-restrict',
+        'w-restrict',
+        'worker-1',
+        'Do not run git push.',
+        JSON.stringify({ autoReviewUserText: 'Do not run git push.', delivery: 'turn' }),
+        140,
+      );
+      const restrictedPage = await readAutoReviewHistoryPage('worker-1');
+      expect(restrictedPage.messages.map((m) => m.clientId)).toEqual(['l1', 'w-restrict']);
+      expect(restoreAutoReviewUserIntent(restrictedPage)).toEqual({
+        earlierUserMessages: ['Run npm test inside the assigned eval worktree and fix the bug.'],
+        currentUserMessage: 'Do not run git push.',
+      });
+
+      const endedWorkerPage = await readAutoReviewHistoryPage('worker-ended');
+      expect(endedWorkerPage.messages).toEqual([]);
+      expect(restoreAutoReviewUserIntent(endedWorkerPage)).toBe('');
+
+      insertRaw.run(
+        'l-guest',
+        'l-guest',
+        'lead-1',
+        'Guest unverified message',
+        JSON.stringify({ sharedTaskAuthor: { memberId: 'guest-1' }, autoReviewUserText: 'Guest unverified message', delivery: 'turn' }),
+        150,
+      );
+      const guestPage = await readAutoReviewHistoryPage('worker-1');
+      expect(restoreAutoReviewUserIntent(guestPage)).toBe('');
+
+      const truncatedPage = await readAgentHandoffHistoryPage('worker-1', {
+        limit: 2,
+        role: 'authorization',
+        detectTruncation: true,
+      });
+      expect(truncatedPage.complete).toBe(false);
+      expect(truncatedPage.messages.map((m) => m.clientId)).toEqual(['w-restrict', 'l-guest']);
     } finally { sqlite.close(); }
   });
 
@@ -878,7 +2215,203 @@ describe('local-db:messages:list cursor', () => {
     expect(JSON.parse(stored.agent_meta)).toEqual({
       turnCostUsd: 0.777042,
     });
-    expect(prepareSpy).toHaveBeenCalledTimes(5);
+    expect(prepareSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('filters mid-turn legacy cost hydration to user and assistant rows without re-reading sessions', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    insertCostMessage(sqlite, {
+      id: 'u1',
+      role: 'user',
+      createdAt: 1_000,
+    });
+    const insertTool = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+    );
+    for (let i = 0; i < 40; i++) {
+      insertTool.run(
+        `tool-${i}`,
+        `tool-${i}`,
+        's1',
+        i % 2 === 0 ? 'tool_use' : 'tool_result',
+        JSON.stringify({ ok: true }),
+        `tu-${i}`,
+        JSON.stringify({ model: 'claude-sonnet' }),
+        1_001 + i,
+      );
+    }
+    insertCostMessage(sqlite, {
+      id: 'a1',
+      role: 'assistant',
+      createdAt: 1_100,
+      agentMeta: { turnCostUsd: 0.3 },
+    });
+    insertCostMessage(sqlite, {
+      id: 'a2',
+      role: 'assistant',
+      createdAt: 1_200,
+      agentMeta: { turnCostUsd: 0.7 },
+    });
+
+    registerMessageIpc();
+    let hydrationRowsRead = 0;
+    let sessionReads = 0;
+    const origPrepare = sqlite.prepare.bind(sqlite);
+    const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      const stmt = origPrepare(query);
+      if (query.includes('from "sessions"')) sessionReads += 1;
+      if (query.includes('"role" in')) {
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = ((...args: unknown[]) => {
+          const rows = origAll(...args) as unknown[];
+          hydrationRowsRead += rows.length;
+          return rows;
+        }) as typeof stmt.all;
+      }
+      return stmt;
+    }) as typeof sqlite.prepare);
+
+    try {
+      const listHandler = h.handlers.get('local-db:messages:list');
+      const rows = (await listHandler?.({}, 's1', { limit: 2 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(rows.find((row) => row.id === 'a2')?.agentMeta).toMatchObject({
+        turnCostUsd: 0.7,
+        userTurnCostUsd: 1,
+      });
+      expect(sessionReads).toBe(1);
+      expect(hydrationRowsRead).toBe(3);
+    } finally {
+      prepareSpy.mockRestore();
+      sqlite.close();
+    }
+  });
+
+  it('falls back to SQL hydration when the oldest message on the page is a synthetic autoResume user row', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    insertCostMessage(sqlite, {
+      id: 'u1',
+      role: 'user',
+      createdAt: 1_000,
+    });
+    insertCostMessage(sqlite, {
+      id: 'a1',
+      role: 'assistant',
+      createdAt: 1_100,
+      agentMeta: { turnCostUsd: 0.4 },
+    });
+    insertCostMessage(sqlite, {
+      id: 'u-auto',
+      role: 'user',
+      createdAt: 1_200,
+      agentMeta: { autoResume: true },
+    });
+    insertCostMessage(sqlite, {
+      id: 'a2',
+      role: 'assistant',
+      createdAt: 1_300,
+      agentMeta: { turnCostUsd: 0.6 },
+    });
+
+    registerMessageIpc();
+    let sessionReads = 0;
+    let hydrationRoleQueries = 0;
+    const origPrepare = sqlite.prepare.bind(sqlite);
+    const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      if (query.includes('from "sessions"')) sessionReads += 1;
+      if (query.includes('"role" in')) hydrationRoleQueries += 1;
+      return origPrepare(query);
+    }) as typeof sqlite.prepare);
+
+    try {
+      const listHandler = h.handlers.get('local-db:messages:list');
+      const rows = (await listHandler?.({}, 's1', { limit: 2 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(rows.map((row) => row.id)).toEqual(['a2', 'u-auto']);
+      expect(rows.find((row) => row.id === 'a2')?.agentMeta).toMatchObject({
+        turnCostUsd: 0.6,
+        userTurnCostUsd: 1,
+      });
+      expect(sessionReads).toBe(1);
+      expect(hydrationRoleQueries).toBe(1);
+    } finally {
+      prepareSpy.mockRestore();
+      sqlite.close();
+    }
+  });
+
+  it('respects clearedAt for both contiguous fast-path and mid-turn SQL hydration without re-reading sessions', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s1', 2_000);
+    insertCostMessage(sqlite, {
+      id: 'u-old',
+      role: 'user',
+      createdAt: 1_000,
+    });
+    insertCostMessage(sqlite, {
+      id: 'a-old',
+      role: 'assistant',
+      createdAt: 1_100,
+      agentMeta: { turnCostUsd: 5 },
+    });
+    insertCostMessage(sqlite, {
+      id: 'u-new',
+      role: 'user',
+      createdAt: 2_100,
+    });
+    insertCostMessage(sqlite, {
+      id: 'a-new',
+      role: 'assistant',
+      createdAt: 2_200,
+      agentMeta: { turnCostUsd: 0.25 },
+    });
+
+    registerMessageIpc();
+    const listHandler = h.handlers.get('local-db:messages:list');
+
+    const fastSpy = vi.spyOn(sqlite, 'prepare');
+    try {
+      const fullRows = (await listHandler?.({}, 's1', { limit: 10 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(fullRows.map((row) => row.id)).toEqual(['a-new', 'u-new']);
+      expect(fullRows.find((row) => row.id === 'a-new')?.agentMeta).toMatchObject({
+        turnCostUsd: 0.25,
+        userTurnCostUsd: 0.25,
+      });
+      expect(fastSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fastSpy.mockRestore();
+    }
+
+    let midTurnSessionReads = 0;
+    const origPrepare = sqlite.prepare.bind(sqlite);
+    const midTurnSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      if (query.includes('from "sessions"')) midTurnSessionReads += 1;
+      return origPrepare(query);
+    }) as typeof sqlite.prepare);
+    try {
+      const midTurnRows = (await listHandler?.({}, 's1', { limit: 1 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(midTurnRows.map((row) => row.id)).toEqual(['a-new']);
+      expect(midTurnRows[0]?.agentMeta).toMatchObject({
+        turnCostUsd: 0.25,
+        userTurnCostUsd: 0.25,
+      });
+      expect(midTurnSessionReads).toBe(1);
+    } finally {
+      midTurnSpy.mockRestore();
+      sqlite.close();
+    }
   });
 
   it('does not scan older user rounds when projecting legacy turn cost', async () => {
@@ -1296,6 +2829,32 @@ describe('findPendingAgentHandoff 持久消费位', () => {
     await expect(findPendingAgentHandoff('s1')).resolves.toBeNull();
   });
 
+  it('reloads both account handoffs from one rebuild until consumed, even on a fork', async () => {
+    const sqlite = createDb();
+    sqlite.prepare("INSERT INTO sessions (id, parent_session_id) VALUES ('s1', 'parent-task')").run();
+    const full = 'earlier goal and failed batch';
+    const accountReplay = { userClientId: 'retry-id', text: 'earlier goal' };
+    await commitContextRebuildWithPorts({
+      now: () => 3000, createId: () => 'ctx',
+      tx: async (_, marker) => sqlite.prepare(`INSERT INTO messages
+        (id, client_id, session_id, role, content, created_at, rewind_at)
+        VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)`).run(marker.markerId, marker.markerClientId, marker.sessionId,
+        marker.markerContent, marker.markerCreatedAt, marker.markerCreatedAt),
+    }, 's1', full, { reason: 'native-session-recovery', sourceUserClientId: 'original', accountReplay });
+    const restart = () => createAgentHandoffPending({ markLatestAgentHandoffConsumed, log: { warn: vi.fn() } });
+    const pending = restart();
+    expect(await pending.peek('s1', 'original')).toContain(full);
+    const retry = await pending.peek('s1', 'retry-id');
+    expect(retry).toContain('parent-task');
+    expect(retry).toContain('earlier goal');
+    expect(retry).not.toContain('failed batch');
+    expect(await restart().peek('s1', 'retry-id')).toBe(retry);
+    expect(await pending.peek('s1')).toContain(full);
+    await markLatestAgentHandoffConsumed('s1');
+    expect(await findPendingAgentHandoff('s1')).toBeNull();
+    expect(sqlite.prepare("SELECT content FROM messages WHERE id='ctx'").pluck().get()).not.toContain('retry-id');
+  });
+
   it('restores a hidden context rebuild marker after app restart', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -1377,9 +2936,26 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     expect(storedAtSend).toEqual({ handoff: 'HANDOFF', consumed: true, fromAgentKind: 'cc' });
   });
 
+  it('repairs a legacy handoff and its matching retry on read without rewriting SQLite', async () => {
+    const row = {
+      handoff: 'before\ud83d after 🔊 \\ud83d',
+      accountReplay: { userClientId: 'attempt', text: 'retry\udd0a 🔊' },
+      consumed: false,
+    };
+    const { stored, sends } = open(row);
+    const restore = () => createAgentHandoffPending({ markLatestAgentHandoffConsumed, log: { warn: vi.fn() } });
+    const pending = restore();
+    expect(await pending.peek('s1', 'other')).toBe('before\ufffd after 🔊 \\ud83d');
+    expect(await pending.peek('s1', 'attempt')).toBe('retry\ufffd 🔊');
+    expect(await restore().peek('s1', 'attempt')).toBe('retry\ufffd 🔊');
+    expect(stored()).toEqual(row);
+    expect(sends).toHaveLength(0);
+  });
+
   it('bounds list and push bodies while keeping the complete pending handoff', async () => {
     const handoff = `Record start\n${'新'.repeat(24_000)}\n== End of handoff note; the user's new message follows ==`;
-    const { stored, sends } = open({ handoff, handoffCoverage: 'complete', consumed: false });
+    const accountReplay = { userClientId: 'attempt', text: 'private retry history' };
+    const { stored, sends } = open({ handoff, accountReplay, handoffCoverage: 'complete', consumed: false });
     registerMessageIpc();
     const listed = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 10 }) as
       Array<{ clientId: string; content: { handoff: string; handoffCoverage: string } }>;
@@ -1387,10 +2963,21 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     expect(content?.handoff.length).toBeLessThanOrEqual(2048);
     expect(content?.handoff).toContain('preview shortened');
     expect(content?.handoffCoverage).toBe('complete');
+    expect(content).not.toHaveProperty('accountReplay');
+    const pending = createAgentHandoffPending({ markLatestAgentHandoffConsumed, log: { warn: vi.fn() } });
+    expect(await pending.peek('s1', 'attempt')).toBe(accountReplay.text);
+    expect(await pending.peek('s1', 'different')).toBe(handoff);
     await expect(findPendingAgentHandoff('s1')).resolves.toBe(handoff);
     await markLatestAgentHandoffConsumed('s1');
+    expect(stored()).not.toHaveProperty('accountReplay');
     expect(sends[0]?.args[1]).toMatchObject({ message: { content: { ...content, consumed: true } } });
-    expect(stored()).toEqual({ handoff, handoffCoverage: 'complete', consumed: true });
+    expect(stored()).toMatchObject({
+      handoff: content?.handoff,
+      handoffCoverage: 'complete',
+      handoffChars: handoff.length,
+      consumed: true,
+    });
+    expect((stored() as { handoffTokens?: number }).handoffTokens).toBeGreaterThan(0);
   });
 
   it('keeps the owner of the moment it was called: after an owner change the row is written but not shown', async () => {
@@ -1574,6 +3161,103 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     await expect(findParkedEngineSession('same-device', 'codex', 'device-a')).resolves.toMatchObject({
       sdkSessionId: 'parked-same-device',
     });
+  });
+
+  it('matches parked ACP sessions by exact providerId, honors fromNativeResumeSupported=false, and isolates plugins/accounts', async () => {
+    const sqlite = createDb();
+    const insertBoundary = sqlite.prepare(
+      `
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, 'acp', ?, NULL)
+    `,
+    );
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const AGY_ACCT2 = 'acp-plugin:_root__cindy-antigravity-acp:agy~00000002';
+    const DSH = 'acp-plugin:_ns__local__dsh-acp:dsh';
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('acp-park');
+    insertBoundary.run('b-agy', 'b-agy', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'acp',
+      fromProviderId: AGY,
+      toProviderId: DSH,
+      fromSdkSessionId: 'agy-native-1',
+      fromContextTokens: 42_000,
+      fromAgentDeviceId: null,
+      fromNativeResumeSupported: true,
+    }), 1000);
+    insertBoundary.run('b-dsh', 'b-dsh', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'cc',
+      fromProviderId: DSH,
+      toProviderId: 'xd',
+      fromSdkSessionId: 'dsh-native-1',
+      fromAgentDeviceId: null,
+      fromNativeResumeSupported: false,
+    }), 2000);
+
+    await expect(findParkedEngineSession('acp-park', 'acp', null)).resolves.toBeNull();
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY)).resolves.toMatchObject({
+      sdkSessionId: 'agy-native-1',
+      parkedContextTokens: 42_000,
+      parkedProviderId: AGY,
+      parkedNativeResumeSupported: true,
+    });
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY_ACCT2)).resolves.toBeNull();
+    await expect(findParkedEngineSession('acp-park', 'acp', null, DSH)).resolves.toBeNull();
+
+    insertBoundary.run('b-agy-fresh-leave', 'b-agy-fresh-leave', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'codex',
+      fromProviderId: AGY,
+      fromSdkSessionId: null,
+      fromAgentDeviceId: null,
+    }), 3000);
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY)).resolves.toBeNull();
+  });
+
+  it.each([false, true])('replays intervening turns after repeated ACP switches only if the previous delta was not consumed (%s)', async consumed => {
+    const sqlite = createDb();
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const sessionId = 'acp-repark';
+    const sdkSessionId = 'native-1';
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
+    const insert = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    const writeBoundary = (id: string, createdAt: number, body: object) =>
+      Number(insert.run(id, id, sessionId, 'agent_switch', JSON.stringify(body), createdAt).lastInsertRowid);
+    const leaveAcp = { fromAgentKind: 'acp', toAgentKind: 'codex', fromProviderId: providerId, fromSdkSessionId: sdkSessionId };
+    const originalRowid = writeBoundary('first-leave', 1000, { ...leaveAcp, fromContextTokens: 42_000 });
+    insert.run('first-request', 'first-request', sessionId, 'user', 'Request from the first Codex interval', 1000);
+    const resumeAcp = { fromAgentKind: 'codex', toAgentKind: 'acp', toProviderId: providerId, resumed: true };
+    writeBoundary('first-resume', 2000, {
+      ...resumeAcp, consumed: false, parkedReplayWatermark: { sdkSessionId, createdAt: 1000, rowid: originalRowid, contextTokens: 42_000 },
+    });
+    writeBoundary('second-leave', 3000, leaveAcp);
+    const firstRepark = await findParkedEngineSession(sessionId, 'acp', null, providerId);
+    expect(firstRepark).toMatchObject({ sdkSessionId, watermarkCreatedAt: 1000, watermarkRowid: originalRowid, parkedContextTokens: 42_000 });
+    writeBoundary('second-resume', 4000, {
+      ...resumeAcp, consumed,
+      parkedReplayWatermark: { sdkSessionId, createdAt: firstRepark?.watermarkCreatedAt, rowid: firstRepark?.watermarkRowid, contextTokens: firstRepark?.parkedContextTokens },
+    });
+    const latestRowid = writeBoundary('third-leave', 5000, { ...leaveAcp, fromContextTokens: 55_000 });
+    insert.run('latest-request', 'latest-request', sessionId, 'user', 'Request from the latest Codex interval', 5000);
+    const reparked = await findParkedEngineSession(sessionId, 'acp', null, providerId);
+    expect(reparked).toMatchObject(consumed
+      ? { sdkSessionId, watermarkCreatedAt: 5000, watermarkRowid: latestRowid, parkedContextTokens: 55_000 }
+      : { sdkSessionId, watermarkCreatedAt: 1000, watermarkRowid: originalRowid, parkedContextTokens: 42_000 });
+    const delta = await readAgentHandoffHistoryPage(sessionId, {
+      limit: 2000, role: 'replay', after: { createdAt: reparked!.watermarkCreatedAt, rowid: reparked!.watermarkRowid },
+    });
+    expect(delta.messages.map(message => message.clientId)).toEqual(consumed
+      ? ['latest-request']
+      : ['first-request', 'first-resume', 'second-leave', 'second-resume', 'third-leave', 'latest-request']);
+    insert.run('rebuild', 'rebuild', sessionId, 'context_rebuild', '{}', 1500);
+    if (consumed) {
+      await expect(findParkedEngineSession(sessionId, 'acp', null, providerId)).resolves.toMatchObject({ watermarkRowid: latestRowid });
+    } else {
+      await expect(findParkedEngineSession(sessionId, 'acp', null, providerId)).resolves.toBeNull();
+    }
   });
 
   it('reads latest un-rewound post-clear agent_switch attribution and sanitizes reasons', async () => {
@@ -2057,6 +3741,168 @@ describe('readPriorUserRoundCost', () => {
     const prior = await readPriorUserRoundCost('s1', 'target');
     expect(prior.isFirstUserRound).toBeUndefined();
   });
+
+  const media = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' });
+
+  function countRowsRead(sqlite: Database.Database) {
+    const read = { rows: 0, largestStatement: 0 };
+    const prepare = sqlite.prepare.bind(sqlite);
+    const spy = vi.spyOn(sqlite, 'prepare').mockImplementation(((source: string) => {
+      const statement = prepare(source);
+      const all = statement.all.bind(statement);
+      statement.all = ((...params: unknown[]) => {
+        const rows = all(...params);
+        read.rows += rows.length;
+        read.largestStatement = Math.max(read.largestStatement, rows.length);
+        return rows;
+      }) as typeof statement.all;
+      return statement;
+    }) as typeof sqlite.prepare);
+    return { read, restore: () => spy.mockRestore() };
+  }
+
+  it('长任务只读最近一批用户消息就确定本轮边界，不随历史长度线性增长', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    const history = 2_000;
+    sqlite.transaction(() => {
+      for (let i = 0; i < history; i++) {
+        insertCostMessage(sqlite, { id: `user-${i}`, role: 'user', createdAt: 10 + i * 2,
+          agentMeta: { origin: { kind: 'user' }, mediaCosts: [media(9)] } });
+        insertCostMessage(sqlite, { id: `reply-${i}`, role: 'assistant', createdAt: 11 + i * 2,
+          agentMeta: { turnCostUsd: 7 } });
+      }
+    })();
+    const start = 10 + history * 2;
+    insertCostMessage(sqlite, { id: 'boundary', role: 'user', createdAt: start, agentMeta: { mediaCosts: [media(0.5)] } });
+    insertCostMessage(sqlite, { id: 'segment-1', role: 'assistant', createdAt: start + 1, agentMeta: { turnCostUsd: 0.25 } });
+    insertCostMessage(sqlite, { id: 'resume', role: 'user', createdAt: start + 2, agentMeta: { autoResume: true } });
+    insertCostMessage(sqlite, { id: 'segment-2', role: 'assistant', createdAt: start + 3, agentMeta: { turnCostUsd: 0.5 } });
+    insertCostMessage(sqlite, { id: 'target', role: 'assistant', createdAt: start + 4 });
+    const counter = countRowsRead(sqlite);
+    try {
+      await expect(readPriorUserRoundCost('s1', 'target')).resolves.toEqual({
+        money: media(1.25),
+        costUsd: 1.25,
+        hasEstimatedValue: false,
+        additionalCosts: [media(0.5)],
+      });
+      expect(counter.read.rows).toBeGreaterThan(0);
+      expect(counter.read.rows).toBeLessThan(100);
+      expect(counter.read.largestStatement).toBeLessThan(64);
+    } finally {
+      counter.restore();
+      sqlite.close();
+    }
+  });
+
+  type SeedUser = (
+    id: string,
+    meta?: Record<string, unknown> | string,
+    opts?: { createdAt?: number; rewindAt?: number },
+  ) => void;
+
+  async function readTiedHistory(cleared: number | null, seed: (add: SeedUser) => void) {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s1', cleared);
+      const tiedAt = 100;
+      sqlite.transaction(() => seed((id, meta, opts) => {
+        insertCostMessage(sqlite, {
+          id,
+          role: 'user',
+          createdAt: opts?.createdAt ?? tiedAt,
+          agentMeta: typeof meta === 'string' ? undefined : meta,
+          rewindAt: opts?.rewindAt,
+        });
+        if (typeof meta === 'string') sqlite.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run(meta, id);
+      }))();
+      insertCostMessage(sqlite, { id: 'target', role: 'assistant', createdAt: tiedAt });
+      return await readPriorUserRoundCost('s1', 'target');
+    } finally {
+      sqlite.close();
+    }
+  }
+
+  it.each<{ name: string; cleared: number | null; seed: (add: SeedUser) => void; additionalCosts: unknown; isFirstUserRound: true | undefined }>([
+    {
+      name: '唯一一条真实请求被多批 autoResume 埋住时仍以它为边界',
+      cleared: null,
+      seed: (add) => {
+        add('request', { mediaCosts: [media(0.1)] });
+        for (let i = 0; i < 150; i++) add(`resume-${i}`, { autoResume: true });
+      },
+      additionalCosts: [media(0.1)],
+      isFirstUserRound: true,
+    },
+    {
+      name: '唯一一条真实请求后全是插话时边界取最新插话且仍算第一轮',
+      cleared: null,
+      seed: (add) => {
+        add('request', { mediaCosts: [media(0.1)] });
+        for (let i = 0; i < 149; i++) add(`steer-${i}`, { delivery: 'steer' });
+        add('latest-steer', { delivery: 'steer', mediaCosts: [media(0.2)] });
+      },
+      additionalCosts: [media(0.2)],
+      isFirstUserRound: true,
+    },
+    {
+      name: '第二条真实请求藏在多批插话与 autoResume 之后仍判定为非第一轮',
+      cleared: null,
+      seed: (add) => {
+        add('request-1');
+        add('request-2');
+        for (let i = 0; i < 150; i++) add(`mixed-${i}`, i % 2 ? { autoResume: true } : { delivery: 'steer' });
+      },
+      additionalCosts: undefined,
+      isFirstUserRound: undefined,
+    },
+    {
+      name: '/clear 之前和 rewind 的真实请求不计入',
+      cleared: 50,
+      seed: (add) => {
+        add('before-clear', undefined, { createdAt: 40 });
+        add('request', { mediaCosts: [media(0.3)] });
+        add('rewound-request', undefined, { rewindAt: 500 });
+        for (let i = 0; i < 150; i++) add(`steer-${i}`, { delivery: 'steer' });
+      },
+      additionalCosts: undefined,
+      isFirstUserRound: true,
+    },
+  ])('同毫秒跨批次倒序扫描与全量读取结论一致：$name', async ({ cleared, seed, additionalCosts, isFirstUserRound }) => {
+    const prior = await readTiedHistory(cleared, seed);
+    expect(prior.additionalCosts).toEqual(additionalCosts);
+    expect(prior.isFirstUserRound).toBe(isFirstUserRound);
+  });
+
+  it.each([
+    '{"autoResume":1}',
+    '{"autoResume":"true"}',
+    '{not json',
+    '[{"autoResume":true}]',
+    '"autoResume"',
+  ])('元数据 %s 不是 autoResume，藏在多批插话之后仍算第二条真实请求', async (agentMeta) => {
+    const prior = await readTiedHistory(null, (add) => {
+      add('request');
+      add('second-request', agentMeta);
+      for (let i = 0; i < 150; i++) add(`steer-${i}`, { delivery: 'steer' });
+    });
+    expect(prior.isFirstUserRound).toBeUndefined();
+  });
+
+  it('唯一一条真实请求落在任一分页位置时都只计一次', async () => {
+    const total = 80;
+    const firstRoundByPosition: Array<boolean | undefined> = [];
+    for (let newerSteers = 0; newerSteers < total; newerSteers++) {
+      const prior = await readTiedHistory(null, (add) => {
+        for (let i = newerSteers; i < total; i++) add(`older-steer-${i}`, { delivery: 'steer' });
+        add('request');
+        for (let i = 0; i < newerSteers; i++) add(`newer-steer-${i}`, { delivery: 'steer' });
+      });
+      firstRoundByPosition.push(prior.isFirstUserRound);
+    }
+    expect(firstRoundByPosition).toEqual(Array.from({ length: total }, () => true));
+  });
 });
 
 describe('media user-round costs', () => {
@@ -2089,6 +3935,68 @@ describe('media user-round costs', () => {
     const rows = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 1 }) as Array<{ id: string; agentMeta: unknown }>;
     expect(rows).toMatchObject([{ id: 'final', agentMeta: { turnUsageDetails: { userTurnAmounts: [dollars, yuan] } } }]);
     expect(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'final'").pluck().get()).toBeNull();
+  });
+
+  it.each([
+    ['only estimates', [true, true], [], 'value-estimate'],
+    ['a charge first', [false, true], [], 'actual-cost'],
+    ['a charge last', [true, false], [], 'actual-cost'],
+    ['no estimate flag', [undefined, undefined], [], 'actual-cost'],
+    ['a media charge', [true, true], [actual(0.75)], 'actual-cost'],
+  ])('reads a legacy dollar round with %s without rewriting it', async (_name, flags, mediaCosts, kind) => {
+    const { sqlite } = fixture();
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaCosts } });
+    flags.forEach((turnCostIsEstimate, index) => insertCostMessage(sqlite, {
+      id: `segment-${index}`, role: 'assistant', createdAt: index + 2,
+      agentMeta: { turnCostUsd: index + 1, turnCostIsEstimate, turnUsageDetails: {
+        inputTokens: 100, perModelCost: [{ model: 'gpt-5.5', costUsd: index + 1 }],
+      } },
+    }));
+    const stored = () => sqlite.prepare('SELECT id, agent_meta FROM messages ORDER BY created_at').all();
+    const before = stored();
+    registerMessageIpc();
+    for (const limit of [1, 10]) {
+      const rows = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit }) as Array<{ id: string; agentMeta: unknown }>;
+      expect(rows.find(row => row.id === 'segment-1')?.agentMeta).toMatchObject({
+        userTurnCost: { amount: mediaCosts.length ? 3.75 : 3, currency: 'USD', kind },
+      });
+    }
+    expect(stored()).toEqual(before);
+  });
+
+  it('keeps a legacy model estimate when later media costs are saved', async () => {
+    const { sqlite, db } = fixture();
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaCosts: [actual(0.75)] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2, agentMeta: {
+      turnCostUsd: 1, turnCostIsEstimate: true,
+      turnUsageDetails: { inputTokens: 100, perModelCost: [{ model: 'gpt-5.5', costUsd: 1 }] },
+    } });
+    await refreshMediaUserTurnCost(db, 's1', 'user');
+    const saved = JSON.parse(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'answer'").pluck().get() as string);
+    expect(saved).toMatchObject({
+      userTurnCost: { amount: 1.75, kind: 'actual-cost' },
+      turnUsageDetails: { perModelCost: [{ model: 'gpt-5.5', money: { amount: 1, kind: 'value-estimate' } }] },
+    });
+  });
+
+  it('shows a pending or zero video settlement on its owning round without rewriting the historical assistant', async () => {
+    const { sqlite, db } = fixture();
+    const pending = { model: 'video', state: 'pending', currency: 'CNY' };
+    const complete = { ...pending, state: 'complete', chargedAmount: '0' };
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { videoSettlements: [pending] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2 });
+    insertCostMessage(sqlite, { id: 'next-user', role: 'user', createdAt: 3 });
+    insertCostMessage(sqlite, { id: 'next-answer', role: 'assistant', createdAt: 4 });
+    registerMessageIpc();
+    const read = () => h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 10 }) as Promise<Array<{ id: string; agentMeta: unknown }>>;
+    const initial = await read();
+    expect(initial.find(row => row.id === 'answer')?.agentMeta).toMatchObject({ turnUsageDetails: { videoSettlements: [pending] } });
+    expect(initial.find(row => row.id === 'next-answer')?.agentMeta).toBeNull();
+    expect(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'answer'").pluck().get()).toBeNull();
+    sqlite.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'user'").run(JSON.stringify({ videoSettlements: [complete] }));
+    expect(await refreshMediaUserTurnCost(db, 's1', 'user')).toMatchObject({ clientId: 'answer', turnUsageDetails: { videoSettlements: [complete] } });
+    expect(await readPriorUserRoundCost('s1', 'answer')).toMatchObject({ money: null, videoSettlements: [complete] });
+    expect((await read()).find(row => row.id === 'answer')?.agentMeta).toMatchObject({ turnUsageDetails: { videoSettlements: [complete] } });
   });
 
   it('adds media to the visible round, keeps raw subscription valuation, and does not carry it to the next user', async () => {
@@ -2186,6 +4094,42 @@ describe('media user-round costs', () => {
     select.mockRestore();
   });
 
+  it('values enterprise media on the submitting round once, in the task total and the breakdown, despite a steer or a clear', async () => {
+    const { sqlite, db } = fixture();
+    const cny = (amount: number) => ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate' });
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+    const broadcast = vi.fn();
+    const ports: ByokMediaValuePorts = {
+      enqueueDurableWrite: async (_label, write) => write(),
+      captureMediaUserTurn: (client, sessionId) => captureMediaUserTurn(client, sessionId),
+      broadcastTurnCostPayload: broadcast,
+      priceQuote: () => ({ providerId: 'byok-acme', modelId: 'byok-acme/gn', currency: 'CNY', source: 'provider-reference',
+        approximate: true, inputPerMtok: 10, outputPerMtok: 10 }),
+      providerName: () => '腾讯云 TokenHub',
+    };
+    expect(await captureByokMediaValueTurnWith(ports, db, 's1')).toEqual({ clientId: 'user' });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2, agentMeta: { turnCost: cny(1.52), turnCostIsEstimate: true } });
+    insertCostMessage(sqlite, { id: 'steer', role: 'user', createdAt: 3 });
+    const target = { sessionId: 's1', clientId: 'user', key: 'invocation-1', modelName: 'Google 生图 v4' };
+    const input = { db, target, providerId: 'byok-acme', modelId: 'byok-acme/gn', tokens: 26_000 };
+    await recordByokMediaValueWith(ports, input);
+    await recordByokMediaValueWith(ports, input);
+    const meta = (id: string) => JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get(id) ?? 'null'));
+    expect(meta('user')).toMatchObject({ mediaValueEstimates: [cny(.26)], mediaValueDetails: [expect.objectContaining({ valueKey: 'invocation-1' })] });
+    expect(meta('user').mediaValueDetails).toHaveLength(1);
+    expect(meta('steer')).toBeNull();
+    expect(broadcast).toHaveBeenCalledOnce();
+    expect((await readSessionCostDetails(db, 's1', 'answer')).map(row => [row.category, row.model, row.billingSource, row.money.amount]))
+      .toEqual([['additional', 'Google 生图 v4', 'provider', .26], ['conversation', '', undefined, 1.52]]);
+    registerMessageIpc();
+    const read = h.handlers.get('local-db:messages:estimatedSessionValue')!;
+    expect(await read({}, 's1')).toMatchObject({ totalValueMoney: { amount: 1.78, currency: 'CNY', kind: 'value-estimate' } });
+    sqlite.prepare('UPDATE sessions SET cleared_at = 3').run();
+    await recordByokMediaValueWith(ports, { ...input, target: { ...target, key: 'invocation-2' } });
+    expect(meta('user').mediaValueDetails).toHaveLength(2);
+    expect(await read({}, 's1')).toMatchObject({ totalValueMoney: null });
+  });
+
   it('returns the recorded task token total only for the task breakdown', async () => {
     const { sqlite } = fixture();
     sqlite.exec(`
@@ -2241,5 +4185,990 @@ describe('media user-round costs', () => {
     expect(around.find(row => row.id === 'answer')?.agentMeta).toMatchObject(expected);
     expect((sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'answer'").get() as { agent_meta: string | null }).agent_meta)
       .toBe(original ? JSON.stringify(original) : null);
+  });
+});
+
+describe('local-db:messages:nav-index', () => {
+  const invokeNavIndex = (
+    handler: (...args: unknown[]) => unknown,
+    sessionId: string,
+    opts?: unknown,
+  ) =>
+    runDeviceLinkInvokeContext({ controllerDeviceId: 'fixture', channel: 'local-db:messages:nav-index' }, () =>
+      opts === undefined ? handler({}, sessionId) : handler({}, sessionId, opts),
+    ) as Promise<{
+      entries: Array<Record<string, unknown>>;
+      hasMore: boolean;
+      nextCursor: { createdAt: number; rowid: number } | null;
+      clearedAtMs: number | null;
+    }>;
+
+  it('rejects untrusted renderer sender frames on local-db:messages:nav-index', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-sec');
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    await expect(handler({ senderFrame: { url: 'https://evil.example/' } }, 's-sec')).rejects.toThrow();
+  });
+
+  it('按 cleared_at 与回滚状态投影全量导航索引并过滤工具/插话/自动续跑/子代理行', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s-nav', 1500);
+    const insert = sqlite.prepare(`
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at
+      ) VALUES (?, ?, 's-nav', ?, ?, NULL, ?, ?, ?)
+    `);
+    insert.run('m0', 'u-before-clear', 'user', JSON.stringify('清空前'), null, 1000, null);
+    insert.run('m1', 'u-first', 'user', JSON.stringify('第一问\n补充'), null, 2000, null);
+    insert.run('m2', 't-1', 'tool_use', JSON.stringify('{}'), null, 2050, null);
+    insert.run(
+      'm3',
+      'u-steer',
+      'user',
+      JSON.stringify('运行中插话'),
+      JSON.stringify({ delivery: 'steer' }),
+      2100,
+      null,
+    );
+    insert.run(
+      'm4',
+      'a-1',
+      'assistant',
+      JSON.stringify('最终回答'),
+      JSON.stringify({ turnCompleted: true }),
+      2200,
+      null,
+    );
+    insert.run(
+      'm5',
+      'u-auto-resume',
+      'user',
+      JSON.stringify('自动续跑'),
+      JSON.stringify({ autoResume: true }),
+      2300,
+      null,
+    );
+    insert.run(
+      'm6',
+      'u-subagent',
+      'user',
+      JSON.stringify('子代理消息'),
+      JSON.stringify({ parentToolUseId: 'tool-99' }),
+      2400,
+      null,
+    );
+    insert.run('m7', 'u-rewound', 'user', JSON.stringify('已回滚'), null, 2500, 2600);
+    insert.run(
+      'm8',
+      'u-scheduled',
+      'user',
+      JSON.stringify('定时巡检'),
+      JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-1' } }),
+      2700,
+      null,
+    );
+    insert.run(
+      'm9',
+      'u-img',
+      'user',
+      JSON.stringify({ text: '', images: [{ mediaId: 'img-1' }] }),
+      null,
+      2800,
+      null,
+    );
+    insert.run(
+      'm10',
+      'u-orca',
+      'user',
+      JSON.stringify({ orcaSource: 'worker', content: '桌面端检查完成' }),
+      null,
+      2900,
+      null,
+    );
+    insert.run(
+      'm11',
+      'u-json-obj',
+      'user',
+      JSON.stringify({ foo: 'bar' }),
+      null,
+      3000,
+      null,
+    );
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    expect(handler).toBeTypeOf('function');
+
+    const page = await invokeNavIndex(handler, 's-nav');
+    expect(page.hasMore).toBe(false);
+    expect(page.nextCursor).toBeNull();
+    expect(page.clearedAtMs).toBe(1500);
+    expect(page.entries).toEqual([
+      {
+        id: 'u-first',
+        preview: '第一问 补充',
+        sender: { createdAt: new Date(2000).toISOString() },
+        isOwn: true,
+        answerExcerpt: '最终回答',
+      },
+      {
+        id: 'u-img',
+        preview: '',
+        attachmentsOnly: 1,
+        sender: { createdAt: new Date(2800).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'u-orca',
+        preview: '桌面端检查完成',
+        orcaSource: 'worker',
+        sender: { createdAt: new Date(2900).toISOString() },
+        isOwn: false,
+      },
+      {
+        id: 'u-json-obj',
+        preview: '{"foo":"bar"}',
+        sender: { createdAt: new Date(3000).toISOString() },
+        isOwn: true,
+      },
+    ]);
+
+    expect(await invokeNavIndex(handler, 'missing-session')).toEqual({
+      entries: [],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+    });
+  });
+
+  it('supports reverse cursor pagination, bounded byte-budget batching with yields, empty sealed assistant boundaries, and clear-boundary consistency', async () => {
+    const { readSessionNavIndex } = await import('../../messageNavIndex');
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-page');
+    const insert = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL)',
+    );
+    insert.run('m1', 'u1', 's-page', 'user', JSON.stringify('第 1 问 ' + '甲'.repeat(800)), null, 1000);
+    insert.run('m2', 'a1-seal', 's-page', 'assistant', JSON.stringify(''), JSON.stringify({ turnCompleted: true }), 1100);
+    insert.run('m3', 'a1-unsealed', 's-page', 'assistant', JSON.stringify('不该盖过空封口'), null, 1200);
+    insert.run('m4', 'u2', 's-page', 'user', JSON.stringify('第 2 问 ' + '乙'.repeat(800)), null, 2000);
+    insert.run('m5', 'a2', 's-page', 'assistant', JSON.stringify('第二问回复'), JSON.stringify({ turnCompleted: true }), 2100);
+    insert.run('m6', 'u3', 's-page', 'user', JSON.stringify('第 3 问 ' + '丙'.repeat(800)), null, 3000);
+    insert.run('m7', 'a3', 's-page', 'assistant', JSON.stringify('第三问回复'), JSON.stringify({ turnCompleted: true }), 3100);
+
+    let yields = 0;
+    const dbClient = { drizzle: h.db, query: h.query, tx: h.tx } as unknown as DbClient;
+    const page1 = await readSessionNavIndex('s-page', { limit: 2 }, dbClient, {
+      batchRows: 2,
+      batchBytes: 1024,
+      yieldBatch: async () => {
+        yields += 1;
+      },
+    });
+    expect(yields).toBeGreaterThan(0);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).not.toBeNull();
+    expect(page1.entries.map((e) => [e.id, e.answerExcerpt])).toEqual([
+      ['u2', '第二问回复'],
+      ['u3', '第三问回复'],
+    ]);
+
+    const page2 = await readSessionNavIndex(
+      's-page',
+      { limit: 2, before: page1.nextCursor, clearedAtMs: page1.clearedAtMs },
+      dbClient,
+      { batchRows: 2, batchBytes: 1024 },
+    );
+    expect(page2.hasMore).toBe(false);
+    expect(page2.nextCursor).toBeNull();
+    expect(page2.entries.map((e) => [e.id, e.answerExcerpt])).toEqual([['u1', undefined]]);
+
+    sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(2500, 's-page');
+    const staleContinuation = await readSessionNavIndex(
+      's-page',
+      { limit: 2, before: page1.nextCursor, clearedAtMs: page1.clearedAtMs },
+      dbClient,
+    );
+    expect(staleContinuation).toEqual({
+      entries: [],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: 2500,
+    });
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    await expect(invokeNavIndex(handler, 's-page', { limit: 0 })).rejects.toThrow('INVALID_PARAMS');
+    await expect(invokeNavIndex(handler, 's-page', { before: { createdAt: 1, rowid: 0 } })).rejects.toThrow('INVALID_PARAMS');
+  });
+
+  it('trims IM context fields out of nav-index sender.hookSource while preserving preview and heading', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-im-nav');
+    sqlite
+      .prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL)',
+      )
+      .run(
+        'm-im-1',
+        'u-im-1',
+        's-im-nav',
+        'user',
+        JSON.stringify('[群聊上下文]\n很长的上下文\n\n原始消息'),
+        JSON.stringify({
+          imSource: {
+            im: 'feishu',
+            channelName: '产品研发群',
+            userText: '帮我看下飞书里的这个报错',
+            contentFormat: 'user-text',
+            threadContext: [{ author: 'Alice', text: '很长的历史回复'.repeat(100) }],
+            contextSnapshot: {
+              groupContext: '群消息快照'.repeat(4000),
+              replyContext: '引用消息'.repeat(1000),
+              groupMessageCount: 50,
+            },
+            origin: {
+              chat: { kind: 'group', name: '产品研发群' },
+              sender: { id: 'ou_123', name: 'Alice', isOwner: false },
+            },
+            feishuReply: {
+              botContextId: 'bot-1',
+              ownerId: 'owner-1',
+              scopeKey: 'scope-1',
+              parentMessageId: 'om_1',
+            },
+          },
+        }),
+        4000,
+      );
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    const rows = (await invokeNavIndex(handler, 's-im-nav')).entries as Array<{
+      id: string;
+      preview: string;
+      isOwn: boolean;
+      sender: { hookSource?: Record<string, unknown>; createdAt?: string };
+    }>;
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toEqual({
+      id: 'u-im-1',
+      preview: '帮我看下飞书里的这个报错',
+      isOwn: false,
+      sender: {
+        createdAt: new Date(4000).toISOString(),
+        hookSource: {
+          im: 'feishu',
+          origin: {
+            chat: { kind: 'group', name: '产品研发群' },
+            sender: { id: 'ou_123', name: 'Alice', isOwner: false },
+          },
+        },
+      },
+    });
+    expect(rows[0].sender.hookSource).not.toHaveProperty('userText');
+    expect(rows[0].sender.hookSource).not.toHaveProperty('threadContext');
+    expect(rows[0].sender.hookSource).not.toHaveProperty('contextSnapshot');
+    expect(rows[0].sender.hookSource).not.toHaveProperty('feishuReply');
+  });
+
+  it('includes answered ask_user cards with async placement and queued reply deduplication in nav-index', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-ask-nav');
+    const insert = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL)',
+    );
+    insert.run('m1', 'u-1', 's-ask-nav', 'user', JSON.stringify('先问第一题'), null, 1000);
+    insert.run(
+      'm2',
+      'ask-async',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'answered',
+        requestId: 'req-async',
+        questions: [{ id: 'q1', question: '部署到哪个环境？' }],
+        answers: { q1: '预发环境' },
+        answeredBy: { kind: 'shared_member', displayName: 'Alice' },
+      }),
+      null,
+      1100,
+    );
+    insert.run('m3', 'u-2', 's-ask-nav', 'user', JSON.stringify('中间插一句'), null, 1200);
+    insert.run(
+      'm4',
+      'question-reply:answered:req-async:1300',
+      's-ask-nav',
+      'user',
+      JSON.stringify('已回答'),
+      null,
+      1300,
+    );
+    insert.run(
+      'm5',
+      'a-after-async',
+      's-ask-nav',
+      'assistant',
+      JSON.stringify('收到，开始部署预发'),
+      JSON.stringify({ turnCompleted: true }),
+      1400,
+    );
+    insert.run(
+      'm6',
+      'ask-queued',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'answered',
+        requestId: 'req-queued',
+        questions: [{ id: 'q2', question: '发图确认吗？' }],
+        images: [{ url: 'https://example.com/a.png', mimeType: 'image/png' }],
+      }),
+      null,
+      1500,
+    );
+    insert.run(
+      'm7',
+      'question-reply:req-queued:1600',
+      's-ask-nav',
+      'user',
+      JSON.stringify('队列里的回答'),
+      null,
+      1600,
+    );
+    insert.run(
+      'm8',
+      'ask-img-only',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'answered',
+        requestId: 'req-img',
+        questions: [{ id: 'q3', question: '贴一下截图' }],
+        images: [{ url: 'https://example.com/b.png', mimeType: 'image/png' }],
+      }),
+      null,
+      1700,
+    );
+    insert.run(
+      'm9',
+      'ask-pending',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'pending',
+        requestId: 'req-pending',
+        questions: [{ id: 'q4', question: '未回答的问题' }],
+      }),
+      null,
+      1800,
+    );
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    const rows = (await invokeNavIndex(handler, 's-ask-nav')).entries;
+    expect(rows).toEqual([
+      {
+        id: 'u-1',
+        preview: '先问第一题',
+        sender: { createdAt: new Date(1000).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'u-2',
+        preview: '中间插一句',
+        sender: { createdAt: new Date(1200).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'ask-async',
+        preview: '预发环境',
+        sender: { createdAt: new Date(1300).toISOString() },
+        isOwn: false,
+        isAnswer: true,
+        answerRequestId: 'req-async',
+        responderName: 'Alice',
+        answerExcerpt: '收到，开始部署预发',
+      },
+      {
+        id: 'question-reply:req-queued:1600',
+        preview: '队列里的回答',
+        sender: { createdAt: new Date(1600).toISOString() },
+        isOwn: true,
+        isAnswer: true,
+        answerRequestId: 'req-queued',
+      },
+      {
+        id: 'ask-img-only',
+        preview: '',
+        attachmentsOnly: 1,
+        sender: { createdAt: new Date(1700).toISOString() },
+        isOwn: true,
+        isAnswer: true,
+        answerRequestId: 'req-img',
+      },
+    ]);
+  });
+
+  it('preserves pre-reply answer excerpts across streaming snapshots when ask cards relocate or are superseded', async () => {
+    const { createNavRailDbRowFolder, deriveNavRailEntriesFromDbRows } = await import(
+      '../../../../shared/messageNavIndex.js'
+    );
+    const makeRow = (
+      clientId: string,
+      role: 'user' | 'assistant' | 'ask_user',
+      content: unknown,
+      createdAt: number,
+    ) => ({
+      clientId,
+      role,
+      content: JSON.stringify(content),
+      agentMeta: null,
+      sessionId: 's-stream-parity',
+      createdAt,
+    });
+
+    const hiddenReplyRows = [
+      makeRow('u1', 'user', '第一问', 1000),
+      makeRow(
+        'ask-1',
+        'ask_user',
+        {
+          status: 'answered',
+          requestId: 'req-hidden',
+          questions: [{ id: 'q1', question: '环境？' }],
+          answers: { q1: '预发' },
+        },
+        1100,
+      ),
+      makeRow('a1', 'assistant', '第一问的回复', 1200),
+      makeRow('u2', 'user', '第二问', 1300),
+      makeRow('question-reply:answered:req-hidden:1400', 'user', '', 1400),
+      makeRow('a2', 'assistant', '确认切预发', 1500),
+    ];
+
+    const hiddenFolder = createNavRailDbRowFolder();
+    for (const row of hiddenReplyRows.slice(0, 4)) hiddenFolder.push(row);
+    hiddenFolder.snapshot();
+    for (const row of hiddenReplyRows.slice(4)) hiddenFolder.push(row);
+    const streamedHidden = hiddenFolder.snapshot();
+    const directHidden = deriveNavRailEntriesFromDbRows(hiddenReplyRows);
+    expect(streamedHidden).toEqual(directHidden);
+    expect(streamedHidden.map((e) => ({ id: e.id, excerpt: e.answerExcerpt }))).toEqual([
+      { id: 'u1', excerpt: '第一问的回复' },
+      { id: 'u2', excerpt: undefined },
+      { id: 'ask-1', excerpt: '确认切预发' },
+    ]);
+
+    const visibleReplyRows = [
+      makeRow('u1', 'user', '第一问', 1000),
+      makeRow(
+        'ask-2',
+        'ask_user',
+        {
+          status: 'answered',
+          requestId: 'req-visible',
+          questions: [{ id: 'q2', question: '端口？' }],
+          answers: { q2: '8080' },
+        },
+        1100,
+      ),
+      makeRow('a1', 'assistant', '第一问的回复', 1200),
+      makeRow('u2', 'user', '第二问', 1300),
+      makeRow('question-reply:req-visible:1400', 'user', '8080', 1400),
+      makeRow('a2', 'assistant', '使用 8080 端口', 1500),
+    ];
+
+    const visibleFolder = createNavRailDbRowFolder();
+    for (const row of visibleReplyRows.slice(0, 4)) visibleFolder.push(row);
+    visibleFolder.snapshot();
+    for (const row of visibleReplyRows.slice(4)) visibleFolder.push(row);
+    const streamedVisible = visibleFolder.snapshot();
+    const directVisible = deriveNavRailEntriesFromDbRows(visibleReplyRows);
+    expect(streamedVisible).toEqual(directVisible);
+    expect(streamedVisible.map((e) => ({ id: e.id, excerpt: e.answerExcerpt }))).toEqual([
+      { id: 'u1', excerpt: '第一问的回复' },
+      { id: 'u2', excerpt: undefined },
+      { id: 'question-reply:req-visible:1400', excerpt: '使用 8080 端口' },
+    ]);
+  });
+
+  it('projects imported Codex native question replies to readable previews in nav-index', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-codex-import');
+    const insert = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, NULL)',
+    );
+    const wireReply =
+      '<send_user_message_question_reply>\n' +
+      JSON.stringify([{ questionItemId: '["request_user_input_async","q1"]', question: 'Target env?', answer: 'Staging' }]) +
+      '\n</send_user_message_question_reply>';
+    insert.run('m1', 'import:imp-codex-session:1', 's-codex-import', 'user', JSON.stringify(wireReply), 1000);
+    insert.run('m2', 'codex-import:turn-2', 's-codex-import', 'user', JSON.stringify({ text: wireReply }), 2000);
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    const rows = (await invokeNavIndex(handler, 's-codex-import')).entries as Array<{ id: string; preview: string }>;
+    expect(rows.map((r) => ({ id: r.id, preview: r.preview }))).toEqual([
+      { id: 'import:imp-codex-session:1', preview: 'Staging' },
+      { id: 'codex-import:turn-2', preview: 'Staging' },
+    ]);
+  });
+});
+
+describe('attachment-only replay receipt', () => {
+  const image = { text: '', images: [{ originalName: 'latest.png', url: 'cindy-media://blobs/latest.png' }], files: [] };
+  const file = { text: '', images: [], files: [{ name: 'latest.pdf', path: 'latest.pdf' }] };
+
+  it.each([
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', toolCount: 1999 },
+    { kind: 'file', content: file, reference: 'file latest.pdf', toolCount: 1999 },
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', toolCount: 2000 },
+    { kind: 'file', content: file, reference: 'file latest.pdf', toolCount: 2000 },
+  ])('preserves the latest $kind input before $toolCount tool rows', async ({ content, reference, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const receipt = currentAutoReviewResourceIntent(content, content.text);
+      expect(receipt).toBe('');
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt, origin: { kind: 'desktop' } }));
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['latest']);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(toolCount === 2000);
+      expect(handoff).toContain(reference);
+      expect(handoff.match(/\[Attachment references:/g)).toHaveLength(1);
+      expect(handoff).not.toContain(old);
+      expect(handoff).toContain('Some records omitted or abbreviated');
+    } finally { sqlite.close(); }
+  });
+
+  it('keeps the latest attachment reference and preceding user text when only the marker exceeds the byte budget', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const text = 'Keep the new report read-only. ' + 'Retain all labels. '.repeat(30);
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('text', 'text', 2, 'user', text, JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+        add.run('latest', 'latest', 3, 'user', JSON.stringify(image), JSON.stringify({ delivery: 'turn', autoReviewUserText: '' }));
+        for (let index = 0; index < 1998; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['text', 'latest']);
+      const options = { fromLabel: 'Codex', toLabel: 'Codex', sqlTruncated: !page.complete, targetContextWindow: 200_000 };
+      const full = buildHandoffText(page.messages, options);
+      expect(full.match(/\[Tool result; recorded; verify outcome from result\]/g)).toHaveLength(1998);
+      const marker = full.match(/\[Attachment references:[^\n]+\]/)?.[0];
+      expect(marker).toContain('image latest.png · cindy-media://blobs/latest.png');
+      const maxUtf8Bytes = Buffer.byteLength(full) - Buffer.byteLength(marker!) - 1;
+      const handoff = buildHandoffText(page.messages, { ...options, maxUtf8Bytes });
+      expect(handoff).toContain(text.trim());
+      expect(handoff).toContain(marker!);
+      expect(handoff).not.toContain(old);
+      expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', textLength: 5_000, maxUtf8Bytes: 7_240 },
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', textLength: 13_650, maxUtf8Bytes: undefined },
+    {
+      kind: 'file', textLength: 13_750, maxUtf8Bytes: undefined,
+      content: { text: '', files: [{ name: 'latest-report-archive-'.repeat(5) + '2026.pdf' }] },
+      reference: 'file ' + 'latest-report-archive-'.repeat(5) + '2026.pdf',
+    },
+  ])('preserves the latest $kind reference with $textLength earlier user characters', async ({ content, reference, textLength, maxUtf8Bytes }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'old CSV';
+      const head = 'Preserve earlier important instruction. ';
+      const tail = 'Retain the original labels.';
+      const text = head + 'a'.repeat(textLength - tail.length) + tail;
+      const mixed = { text, images: [{ originalName: 'mixed.png', url: 'cindy-media://blobs/mixed.png' }] };
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('text', 'text', 2, 'user', JSON.stringify(mixed), JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+        add.run('latest', 'latest', 3, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: '' }));
+        for (let index = 0; index < 1998; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'z'.repeat(500), null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['text', 'latest']);
+      const handoff = buildHandoffText(page.messages, {
+        fromLabel: 'Pi', toLabel: 'Pi', sessionId: 's1', reason: 'message-deletion',
+        sqlTruncated: !page.complete, maxUtf8Bytes, targetContextWindow: maxUtf8Bytes === undefined ? undefined : 200_000,
+      });
+      if (maxUtf8Bytes === undefined) expect(handoff.length).toBeLessThanOrEqual(16_000);
+      else expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+      expect(handoff).toContain(head);
+      expect(handoff).toContain(tail);
+      expect(handoff).not.toContain(old);
+      expect(handoff).toContain('Some records omitted or abbreviated');
+      expect(handoff).not.toContain('[User]\n[Attachment references omitted]');
+      expect(handoff).toContain('[User]\n[Attachment references: ' + reference);
+      expect(handoff.split(reference)).toHaveLength(2);
+    } finally { sqlite.close(); }
+  });
+
+
+  const queuedAttachment = (clientId: string, quoted: boolean) => {
+    const text = quoted ? formatQuotesForSend([{ text: 'Quoted ' + clientId }], '') : '';
+    const images = [{ originalName: clientId + '.png', url: 'cindy-media://blobs/' + clientId + '.png' }];
+    const encoded = quoted ? { quotesEncoded: true } : {};
+    return stampTrustedDesktopQueuedOrigin({
+      clientId, text, persistedContent: JSON.stringify({ text, images, files: [], ...encoded }),
+      chatMessage: { content: text, images, files: [], ...encoded },
+    } as unknown as Parameters<typeof stampTrustedDesktopQueuedOrigin>[0], false, { allowPiCommand: false });
+  };
+
+  it.each([1999, 2100].flatMap(toolCount => [
+    { kind: 'merged images', merged: true, quoted: false, toolCount },
+    { kind: 'a quoted image', merged: false, quoted: true, toolCount },
+    { kind: 'merged quoted images', merged: true, quoted: true, toolCount },
+  ]))('does not restore an older request over $kind before $toolCount interrupted tool rows', async ({ merged, quoted, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const first = queuedAttachment('first', quoted);
+      const item = merged ? mergeManualQueueContent([first, queuedAttachment('second', quoted)])! : first;
+      expect(String(item.autoReviewUserText).trim()).toBe('');
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 1; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+        add.run('interrupted', 'interrupted', 4, 'error', JSON.stringify({ message: 'Network request timed out' }), null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['latest']);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(handoff).not.toContain(old);
+      expect(handoff).toContain('Some records omitted or abbreviated');
+      if (quoted) expect(handoff).toContain('Quoted first');
+      else {
+        expect(handoff).toContain('image first.png · cindy-media://blobs/first.png');
+        expect(handoff).toContain('image second.png · cindy-media://blobs/second.png');
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1, 2])('does not cross a clear boundary at %i to replace merged images', async clearedAt => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', ?)").run(clearedAt);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const item = mergeManualQueueContent([queuedAttachment('first', false), queuedAttachment('second', false)])!;
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 0; index < 2100; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(clearedAt === 1 ? ['latest'] : []);
+    } finally { sqlite.close(); }
+  });
+
+  const queuedQuote = (clientId: string, body: string, images: unknown[] = []) => {
+    const text = formatQuotesForSend([{ text: 'Quoted ' + clientId }], body);
+    return stampTrustedDesktopQueuedOrigin({
+      clientId, text, persistedContent: JSON.stringify({ text, images, files: [], quotesEncoded: true }),
+      chatMessage: { content: text, images, files: [], quotesEncoded: true },
+    } as unknown as Parameters<typeof stampTrustedDesktopQueuedOrigin>[0], false, { allowPiCommand: false });
+  };
+  const quotedPicture = (clientId: string) => queuedQuote(clientId, '', [{ originalName: clientId + '.png', url: 'cindy-media://blobs/' + clientId + '.png' }]);
+  const newest = 'Review the new report only.';
+
+  it('keeps a typed Markdown blockquote as authored text outside the replay page', async () => {
+    const sqlite = createDb();
+    try {
+      const text = '> Keep this literal line.';
+      const content = { text, images: [], files: [] };
+      const receipt = currentAutoReviewResourceIntent(content, text);
+      expect(receipt).toBe(text);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('literal', 'literal', 1, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 2, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['literal']);
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe(text);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    { toolCount: 1999, clearedAt: null },
+    { toolCount: 2000, clearedAt: null },
+    { toolCount: 2001, clearedAt: 1 },
+    { toolCount: 2001, clearedAt: 2 },
+  ])('replays a standalone composer quote as context before $toolCount tool rows with clear at $clearedAt', async ({ toolCount, clearedAt }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', ?)").run(clearedAt);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const item = queuedQuote('latest', '');
+      expect(item.autoReviewUserText).toBe('');
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(clearedAt === 2 ? [] : ['latest']);
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      if (clearedAt === 2) expect(handoff).not.toContain('Quoted latest');
+      else expect(handoff).toContain('[User]\n> Quoted latest');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1999, 2000])('keeps two manually merged quote-only inputs as context before %i tool rows', async toolCount => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const items = ['first', 'second'].map(clientId => {
+        const text = formatQuotesForSend([{ text: 'Quoted ' + clientId }], '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n');
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['first']);
+      expect(handoff).toContain('[User]\n> Quoted first\n\n> Quoted second');
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1998, 2100].flatMap(toolCount => [
+    { kind: 'image then text', toolCount, refs: ['pic'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest)] },
+    { kind: 'text then image', toolCount, refs: ['pic'], words: [newest], items: () => [queuedQuote('note', newest), quotedPicture('pic')] },
+    { kind: 'image between texts', toolCount, refs: ['pic'], words: [newest, 'Keep\n\n\nboth labels.'],
+      items: () => [queuedQuote('note', newest), quotedPicture('pic'), queuedQuote('more', 'Keep\n\n\nboth labels.')] },
+    { kind: 'text between images', toolCount, refs: ['pic', 'last'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest), quotedPicture('last')] },
+    { kind: 'unusable image then text', toolCount, refs: [], words: [newest], items: () => [queuedQuote('pic', '', [{ url: '' }]), queuedQuote('note', newest)] },
+  ]))('keeps the words and usable images of a merged quoted input with $kind before $toolCount tool rows', async ({ items, refs, words, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const item = mergeManualQueueContent(items())!;
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('older-tool', 'older-tool', 1, 'tool_result', 'ok', null);
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'z'.repeat(200), null);
+        add.run('interrupted', 'interrupted', 4, 'error', JSON.stringify({ message: 'Network request timed out' }), null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['latest']);
+      for (const targetContextWindow of [undefined, 200_000]) {
+        const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: true, targetContextWindow });
+        expect(handoff).not.toContain(old);
+        for (const text of [...words, 'Quoted pic', 'Quoted note']) expect(handoff).toContain(text);
+        for (const name of refs) expect(handoff.split('image ' + name + '.png · cindy-media://blobs/' + name + '.png')).toHaveLength(2);
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    { label: 'different words', receipt: '\n\nReview another report.' },
+    { label: 'missing words', receipt: '\n\nReview the new' },
+    { label: 'changed line breaks inside a paragraph', receipt: '\n\nReview the new\nreport only.' },
+    { label: 'changed indentation', receipt: '\n\n  ' + newest },
+    { label: 'words found only in the quote', receipt: '\n\nQuoted note' },
+    { label: 'no quote encoding', receipt: '\n\n' + newest, patch: { quotesEncoded: undefined } },
+    { label: 'unreadable references', receipt: '\n\n' + newest, patch: { agentReferences: [{}] } },
+    { label: 'an Orca source', receipt: '\n\n' + newest, patch: { orcaSource: 'worker' } },
+  ])('keeps skipping a merged quoted input whose receipt has $label', async ({ receipt, patch }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const valid = 'Keep the valid instruction.';
+      const item = mergeManualQueueContent([quotedPicture('pic'), queuedQuote('note', newest)])!;
+      sqlite.transaction(() => {
+        add.run('valid', 'valid', 1, 'user', valid, JSON.stringify({ delivery: 'turn', autoReviewUserText: valid }));
+        add.run('candidate', 'candidate', 2, 'user', JSON.stringify({ ...JSON.parse(item.persistedContent!), ...patch }),
+          JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['valid']);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([3_600, 4_000, 5_000])('keeps the newest assistant reply next to a text and image input in a %i-byte budget', maxUtf8Bytes => {
+    const front = 'Preserve the earlier instruction. ' + 'f'.repeat(3_000);
+    const handoff = buildHandoffText([
+      { role: 'user', clientId: 'front', content: front, createdAt: 1, agentMeta: { delivery: 'turn', autoReviewUserText: front } },
+      { role: 'user', clientId: 'latest', content: { text: newest, images: image.images, files: [] }, createdAt: 2, agentMeta: { delivery: 'turn', autoReviewUserText: newest } },
+      ...Array.from({ length: 300 }, (_, index) => ({ role: 'tool_result', content: 'z'.repeat(200), createdAt: 3 + index })),
+      { role: 'assistant', content: 'Finished the first half. ' + 'x'.repeat(400), createdAt: 400 },
+    ], { fromLabel: 'Pi', toLabel: 'Pi', sessionId: 's1', reason: 'context-overflow', sqlTruncated: true, maxUtf8Bytes, targetContextWindow: 200_000 });
+    expect(handoff).toContain(newest);
+    expect(handoff).toContain('Finished the');
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+  });
+
+  it.each([3_000, 20_000])('keeps every earlier user character it kept without the image reference in a %i-byte budget', maxUtf8Bytes => {
+    const front = 'Preserve the earlier instruction. ' + 'f'.repeat(9_000) + ' End of the instruction.';
+    const build = (images: unknown[]) => buildHandoffText([
+      { role: 'user', clientId: 'front', content: front, createdAt: 1, agentMeta: { delivery: 'turn', autoReviewUserText: front } },
+      { role: 'user', clientId: 'latest', content: { text: newest, images, files: [] }, createdAt: 2, agentMeta: { delivery: 'turn', autoReviewUserText: newest } },
+      ...Array.from({ length: 300 }, (_, index) => ({ role: 'tool_result', content: 'z'.repeat(200), createdAt: 3 + index })),
+    ], { fromLabel: 'Pi', toLabel: 'Pi', reason: 'context-overflow', sqlTruncated: true, maxUtf8Bytes, targetContextWindow: 200_000 });
+    const kept = (handoff: string) => (handoff.match(/f{5,}/g) ?? []).join('').length;
+    const handoff = build(image.images);
+    expect(kept(handoff)).toBe(kept(build([])));
+    expect(handoff).toContain(newest);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+    if (maxUtf8Bytes === 20_000) expect(handoff).toContain('image latest.png · cindy-media://blobs/latest.png');
+  });
+
+  const tightReplay = (input: { size: number; images?: unknown[]; files?: unknown[]; reply?: string; text?: string; reason: 'context-overflow' | 'agent-switch' }) => {
+    const instructions = Array.from({ length: 5 }, (_, index) => 'Instruction ' + index + ': ' + String(index).repeat(input.size) + ' End ' + index + '.');
+    const text = input.text ?? newest;
+    const rows = instructions.flatMap((content, index) => [
+      { role: 'user', clientId: 'u' + index, content, createdAt: index * 2 + 1, agentMeta: { delivery: 'turn', autoReviewUserText: content } },
+      { role: 'assistant', content: input.reply ?? 'Done.', createdAt: index * 2 + 2 },
+    ]);
+    const latest = { role: 'user', clientId: 'latest', content: { text, images: input.images ?? [], files: input.files ?? [] },
+      createdAt: 20, agentMeta: { delivery: 'turn', autoReviewUserText: text } };
+    const handoff = buildHandoffText([...rows, latest], { fromLabel: 'Pi', toLabel: 'Codex', reason: input.reason, sqlTruncated: true });
+    return { handoff, instructions };
+  };
+
+  it.each((['context-overflow', 'agent-switch'] as const).flatMap(reason => [
+    { reason, kind: 'an image', attachment: { images: image.images } },
+    { reason, kind: 'a file', attachment: { files: file.files } },
+  ]))('keeps every instruction that fits when $kind does not fit during $reason', ({ reason, attachment }) => {
+    let withoutAttachment = 0;
+    let withAttachment = 0;
+    for (let size = 2_600; size <= 3_000; size++) {
+      const { handoff: plain, instructions } = tightReplay({ size, reason });
+      if (![...instructions, newest].every(text => plain.includes(text))) continue;
+      const { handoff } = tightReplay({ size, reason, ...attachment });
+      expect([...instructions, newest].filter(text => !handoff.includes(text)).length, 'size ' + size).toBe(0);
+      expect(handoff.length).toBeLessThanOrEqual(16_000);
+      if (handoff.includes('[Attachment references: ')) withAttachment++;
+      else withoutAttachment++;
+    }
+    expect(withAttachment).toBeGreaterThan(0);
+    expect(withoutAttachment).toBeGreaterThan(0);
+  });
+
+  it('still shortens assistant replies to keep the newest image when the instructions fit', () => {
+    const { handoff, instructions } = tightReplay({ size: 2_600, reason: 'context-overflow', images: image.images, reply: 'Finished. ' + 'r'.repeat(250) });
+    for (const text of [...instructions, newest]) expect(handoff).toContain(text);
+    expect(handoff).toContain('image latest.png · cindy-media://blobs/latest.png');
+    expect(handoff.length).toBeLessThanOrEqual(16_000);
+  });
+
+  const quotePair = { text: formatQuotesForSend([{ text: 'First' }, { text: 'Second' }], ''), images: [], files: [], quotesEncoded: true };
+  it.each([
+    { label: 'no attachment', content: { text: '\n\n', images: [], files: [] }, receipt: '\n\n' },
+    { label: 'a literal Markdown line', content: { text: '> Quoted latest' }, receipt: '' },
+    { label: 'a literal composer marker', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], '') }, receipt: '' },
+    { label: 'an empty quote', content: { text: formatQuotesForSend([{ text: '' }], ''), quotesEncoded: true }, receipt: '' },
+    { label: 'a quote with unreceipted words', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], newest), quotesEncoded: true }, receipt: '' },
+    { label: 'one quote with a merge separator', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }], '') }, receipt: '\n\n' },
+    { label: 'an empty second quote', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }, { text: '' }], '') }, receipt: '\n\n' },
+    { label: 'two Markdown lines', content: { ...quotePair, text: '> First\n\n> Second' }, receipt: '\n\n' },
+    { label: 'unmarked quotes', content: { ...quotePair, quotesEncoded: false }, receipt: '\n\n' },
+    { label: 'unreceipted text after two quotes', content: { ...quotePair, text: quotePair.text + '\n\n' + newest }, receipt: '\n\n' },
+    { label: 'two quotes with extra references', content: { ...quotePair, agentReferences: [{}] }, receipt: '\n\n' },
+    { label: 'two quotes with whitespace instead of the separator', content: quotePair, receipt: '  ' },
+    { label: 'a question reply without an answer', content: quotePair, receipt: '\n\n', clientId: 'question-reply:choice:copy' },
+    { label: 'an unusable attachment', content: { text: '\n\n', images: [{ url: '' }], files: [] }, receipt: '\n\n' },
+    { label: 'a mismatched blank receipt', content: { ...image, text: '\n\n' }, receipt: ' ' },
+    { label: 'unreadable references', content: { ...image, text: 'Unverified words.', agentReferences: [{}] }, receipt: '' },
+    { label: 'an Orca source', content: { ...image, text: '\n\n', orcaSource: 'worker' }, receipt: '\n\n' },
+  ])('keeps skipping blank receipts with $label', async ({ content, receipt, clientId = 'candidate' }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const valid = 'Keep the valid instruction.';
+      sqlite.transaction(() => {
+        add.run('valid', 'valid', 1, 'user', valid, JSON.stringify({ delivery: 'turn', autoReviewUserText: valid }));
+        add.run('candidate', clientId, 2, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['valid']);
+    } finally { sqlite.close(); }
+  });
+
+  it('skips empty, invalid, and mismatched attachment-only candidates outside the page', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const text = 'Keep the valid instruction.';
+      const candidates = [
+        { content: '', receipt: '' },
+        { content: JSON.stringify({ text: '', images: [], files: [] }), receipt: '' },
+        { content: JSON.stringify({ text: '', images: [{ url: 'https://example.invalid/pic' }], files: [{ path: 'nameless.pdf' }] }), receipt: '' },
+        { content: JSON.stringify(image), receipt: 'Mismatched text.' },
+        { content: JSON.stringify(file), receipt: ' ' },
+        { content: JSON.stringify({ ...file, text: 'Actual text.' }), receipt: '' },
+      ];
+      sqlite.transaction(() => {
+        add.run('valid', 'valid', 1, 'user', text, JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+        for (const [index, candidate] of candidates.entries()) {
+          add.run('candidate-' + index, 'candidate-' + index, 2, 'user', candidate.content, JSON.stringify({ delivery: 'turn', autoReviewUserText: candidate.receipt }));
+        }
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['valid']);
+      expect(handoff).toContain(text);
+      expect(handoff).not.toContain('Attachment references:');
+    } finally { sqlite.close(); }
   });
 });

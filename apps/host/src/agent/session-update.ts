@@ -50,6 +50,10 @@ const DEDICATED_ENTRIES: Record<string, string> = {
   planModeEnabled: '/api/sessions/set-plan-mode (maker:set-plan-mode)',
 };
 
+export function publishDeletedSideChat(sessionId: string, publish: (event: Record<string, unknown>) => void): void {
+  publish({ type: 'session_changed', action: 'update', sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+}
+
 export function createHostSessionUpdate(deps: {
   isBusyForArchive(sessionId: string): boolean;
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
@@ -57,6 +61,7 @@ export function createHostSessionUpdate(deps: {
   restoreTaskToActive(sessionId: string, options?: { publish?: boolean }): Promise<void>;
   onSoftDelete?(sessionId: string, owner: CurrentDbClientSnapshot): Promise<void>;
   onManualTitleWrite?(sessionId: string): void;
+  onPinned(sessionId: string): void;
   setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
     settings: { useStoredRoute: true }): Promise<unknown>;
   move: {
@@ -66,7 +71,7 @@ export function createHostSessionUpdate(deps: {
   };
 }) {
   const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], assertWriteAllowed: () => void,
-    assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task' }) => {
+    assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task' }, onWriteDispatched?: () => void) => {
     const db = dbClient.drizzle;
     if (patch.status === 'archived' || patch.status === 'deleted') {
       await assertGenericSessionLifecycleAllowed(db, sessionId);
@@ -75,6 +80,21 @@ export function createHostSessionUpdate(deps: {
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
+    let preserveSshProjectDir = false;
+    if (patch.workingDir !== undefined || patch.workspaceKind === 'project') {
+      const [stored] = await db.select({
+        remoteHostId: sessionTable.remoteHostId,
+        workingDir: sessionTable.workingDir,
+        workspaceKind: sessionTable.workspaceKind,
+      }).from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
+      if (stored?.remoteHostId) {
+        if ((patch.workingDir !== undefined && patch.workingDir !== stored.workingDir) ||
+            (patch.workspaceKind === 'project' && stored.workspaceKind !== 'project')) {
+          throwIpcError('PERMISSION_DENIED', 'Changing a saved SSH project requires a confirmed remote directory');
+        }
+        preserveSshProjectDir = patch.workspaceKind === 'project';
+      }
+    }
     await assertReviewSessionPatchAllowed({ db, sid: sessionId, p: patch });
     if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
     const beforeMove = await prepareSessionWorkingDirMove(explicitPorts<Parameters<typeof prepareSessionWorkingDirMove>[0]>({
@@ -122,9 +142,10 @@ export function createHostSessionUpdate(deps: {
       workingDir: patch.workingDir,
       workspaceKind: patch.workspaceKind,
       snoozedUntil: patch.status !== undefined ? undefined : patch.snoozedUntil,
-      inboxHandled: patch.inboxHandled as string | null | undefined,
+      inboxHandled: patch.inboxHandled as string | null | { reopen: string } | undefined,
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
+    if (preserveSshProjectDir) delete setObj.projectDir;
     await relocateClaudeTranscriptsForMove(explicitPorts<Parameters<typeof relocateClaudeTranscriptsForMove>[0]>({
       sid: sessionId, p: patch, beforeMove,
       moveGuard: undefined,
@@ -142,6 +163,7 @@ export function createHostSessionUpdate(deps: {
     if (terminal) {
       assertWriteAllowed();
       if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
+      onWriteDispatched?.();
       const txResult = await dbClient.tx('sessions.setTerminalStatus', {
         sessionId, status: patch.status,
         ...(options?.deleteTarget ? { deleteTarget: options.deleteTarget } : {}),
@@ -152,8 +174,10 @@ export function createHostSessionUpdate(deps: {
     assertOwnerCurrent();
     if (patch.inboxHandled !== undefined) {
       assertWriteAllowed();
-      const result = await db.update(sessionTable).set(update)
-        .where(inboxHandledWhere(sessionId, patch.inboxHandled as string | null)).run();
+      const statement = db.update(sessionTable).set(update)
+        .where(inboxHandledWhere(sessionId, patch.inboxHandled as string | null | { reopen: string }));
+      onWriteDispatched?.();
+      const result = await statement.run();
       if (result.changes === 0) throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');
     } else if (Object.keys(update).length > 0) {
       if (typeof update.title === 'string') deps.onManualTitleWrite?.(sessionId);
@@ -171,7 +195,7 @@ export function createHostSessionUpdate(deps: {
         catch (error) { logDeleteCleanupFailure(id, error); }
       }
       for (const child of deletedSideChats) {
-        deps.publish({ type: 'session_changed', action: 'update', sessionId: child.sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+        publishDeletedSideChat(child.sessionId, deps.publish);
       }
     } else {
       cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
@@ -183,7 +207,9 @@ export function createHostSessionUpdate(deps: {
       broadcastRecentWorkdirsChanged: path => deps.move.broadcastRecentWorkdirsChanged(path),
     });
     const { inboxHandled, ...fieldPatch } = patch;
-    const published = setObj.projectDir !== undefined ? { ...fieldPatch, projectDir: row.projectDir } : fieldPatch;
+    const published = preserveSshProjectDir || setObj.projectDir !== undefined
+      ? { ...fieldPatch, projectDir: row.projectDir }
+      : fieldPatch;
     const result = sessionToCamel({ ...row, messageCount: 0 });
     const handled = inboxHandled !== undefined ? { inboxHandledAt: result.inboxHandledAt } : {};
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
@@ -192,6 +218,10 @@ export function createHostSessionUpdate(deps: {
       ? { archivedAt: result.archivedAt } : {};
     const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
     deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status });
+    if (patch.pinnedAt !== undefined && row.pinnedAt !== null) {
+      try { deps.onPinned(sessionId); }
+      catch (error) { console.warn('[sessions] pinned summary trigger failed', { sessionId, error: error instanceof Error ? error.message : String(error) }); }
+    }
     if (hasBudget) {
       try {
         await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });
@@ -203,7 +233,8 @@ export function createHostSessionUpdate(deps: {
     }
     return { ...result, ...(routeChange ? { runtimeSelection } : {}) };
   };
-  return async (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task' }, assertWriteAllowed?: () => void) => {
+  return async (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task' },
+    assertWriteAllowed?: () => void, onWriteDispatched?: () => void) => {
     if (options?.deleteTarget !== undefined && ((options.deleteTarget !== 'side-chat' && options.deleteTarget !== 'task') || patch.status !== 'deleted')) {
       throwIpcError('INVALID_PARAMS', 'deleteTarget requires status deleted');
     }
@@ -240,7 +271,7 @@ export function createHostSessionUpdate(deps: {
         const dbClient = getDbClient();
         return withSessionWorkingDirMoveLocks(explicitPorts<Parameters<typeof withSessionWorkingDirMoveLocks>[0]>({
           sid: sessionId, p: patch, moveGuard: undefined, db: dbClient.drizzle,
-          update: () => applyUpdate(sessionId, patch, fields, dbClient, deletedIds, assertCurrent, assertOwnerCurrent, options),
+          update: () => applyUpdate(sessionId, patch, fields, dbClient, deletedIds, assertCurrent, assertOwnerCurrent, options, onWriteDispatched),
         }));
       });
     } finally {

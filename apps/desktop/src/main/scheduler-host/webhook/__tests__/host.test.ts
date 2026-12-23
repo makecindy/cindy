@@ -8,7 +8,11 @@ import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
 import type { ScheduleWebhookRemoteDeps } from '../remote';
 
 const dirs = vi.hoisted(() => ({ root: '' }));
-const remoteTransport = vi.hoisted(() => ({ deps: null as ScheduleWebhookRemoteDeps | null, syncs: 0 }));
+const remoteTransport = vi.hoisted(() => ({
+  deps: null as ScheduleWebhookRemoteDeps | null,
+  syncs: 0,
+  healthyUrls: new Set<string>(),
+}));
 
 vi.mock('../remote.js', () => ({
   ScheduleWebhookRemote: class {
@@ -20,6 +24,7 @@ vi.mock('../remote.js', () => ({
     problem() { return undefined; }
     canDeliver() { return true; }
     canDeliverGithub() { return true; }
+    githubEventsHealthy(url: string) { return remoteTransport.healthyUrls.has(url.toLowerCase()); }
     view() { return { id: 'cloud-endpoint' }; }
   },
 }));
@@ -43,7 +48,7 @@ import { publishPluginEvent, subscribedEventPluginIds } from '../pluginEvents.js
 
 class FakeScheduler extends EventEmitter {
   schedules: Schedule[] = [];
-  runNow = vi.fn(async (_id: string, opts?: { onRunCreated?: () => Promise<void> }) => {
+  dispatchEvent = vi.fn(async (_id: string, opts?: { onRunCreated?: () => Promise<void> }) => {
     await opts?.onRunCreated?.();
     return { runId: 'r1' };
   });
@@ -52,6 +57,7 @@ class FakeScheduler extends EventEmitter {
     this.emit('changed');
     return this.schedules.find((s) => s.id === id)!;
   });
+  rearmDeferredPrSchedules = vi.fn(async (_urls?: readonly string[]) => 0);
   async list(filter?: { status?: Schedule['status'] }) {
     return filter?.status ? this.schedules.filter((s) => s.status === filter.status) : this.schedules;
   }
@@ -84,6 +90,7 @@ describe('ScheduleWebhookHost', () => {
 
   beforeEach(() => {
     dirs.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-schedule-webhook-'));
+    remoteTransport.healthyUrls.clear();
     scheduler = new FakeScheduler();
     host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, { local: true });
   });
@@ -165,6 +172,16 @@ describe('ScheduleWebhookHost', () => {
     expect(saved.endpoints.s1.pending).toHaveLength(1);
     expect(saved.endpoints.s1.omitted).toBe(3);
     expect(saved.endpoints.s1.receipts).toHaveProperty('retry-count');
+  });
+
+  it('refreshes subscriptions once for a synchronous batch of expired schedule removals', async () => {
+    await host.start();
+    const list = vi.spyOn(scheduler, 'list');
+    for (let i = 0; i < 16; i++) scheduler.emit('changed', { type: 'changed', scheduleId: String(i) });
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    scheduler.change([withTrigger]);
+    await vi.waitFor(() => expect(host.status(withTrigger)?.url).toBeTruthy());
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it('listens on loopback only while a schedule has the trigger', async () => {
@@ -271,7 +288,7 @@ describe('ScheduleWebhookHost', () => {
       const saved = JSON.parse(fs.readFileSync(path.join(originalRoot, 'schedule-webhooks', 'state.json'), 'utf8'));
       expect(saved.endpoints.s1.pending).toEqual([expect.objectContaining({ deliveryId: 'd-2', event: 'issues' })]);
       expect(saved.endpoints.s1.receipts).toHaveProperty('d-2');
-      expect(scheduler.runNow).not.toHaveBeenCalled();
+      expect(scheduler.dispatchEvent).not.toHaveBeenCalled();
     } finally {
       release();
       dirs.root = originalRoot;
@@ -314,9 +331,10 @@ describe('ScheduleWebhookHost', () => {
     expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 1, duplicate: false });
     expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 0, duplicate: true });
     expect(await publishPluginEvent('public/mail', { ...message, id: 'm2' })).toEqual({ accepted: 0, duplicate: false });
-    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
-    const [id, options] = (scheduler.runNow.mock.calls as unknown as Array<[string, { webhook: { events: Array<{ fields?: Record<string, unknown>; omittedFields?: string[] }> } }]>)[0]!;
+    await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
+    const [id, options] = (scheduler.dispatchEvent.mock.calls as unknown as Array<[string, { kind: string; webhook: { events: Array<{ fields?: Record<string, unknown>; omittedFields?: string[] }> } }]>)[0]!;
     expect(id).toBe('s1');
+    expect(options.kind).toBe('webhook');
     expect(options.webhook.events[0]!.omittedFields).toEqual(['chatId', 'fromSelf']);
     await expect(host.setSecret(chosen)).rejects.toThrow('PLUGIN_EVENT_SOURCE');
     const previous = host;
@@ -347,7 +365,7 @@ describe('ScheduleWebhookHost', () => {
       },
     }));
     let inherited: boolean | undefined;
-    scheduler.runNow = vi.fn(async () => {
+    scheduler.dispatchEvent = vi.fn(async () => {
       inherited = hasTaskActionAuthorization();
       return { runId: 'r1' };
     });
@@ -368,7 +386,7 @@ describe('ScheduleWebhookHost', () => {
       });
     });
     await vi.waitFor(() => expect(timerSawStore).toBe(true));
-    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
     expect(inherited).toBe(false);
   });
 
@@ -451,7 +469,7 @@ describe('ScheduleWebhookHost', () => {
     let finishRun!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const running = new Promise<void>((resolve) => { finishRun = resolve; });
-    scheduler.runNow.mockImplementationOnce(async (_id, opts) => {
+    scheduler.dispatchEvent.mockImplementationOnce(async (_id, opts) => {
       await opts?.onRunCreated?.();
       entered();
       await running;
@@ -479,5 +497,51 @@ describe('ScheduleWebhookHost', () => {
     expect(scheduler.schedules[0]?.status).toBe('active');
     expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 5 });
     expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
+  });
+
+  it.each(['notified', 'silent', 'unverified'] as const)('rearms deferred PR schedules on %s webhook health loss', async (mode) => {
+    const prUrl = 'https://github.com/example/project/pull/42';
+    scheduler.schedules = [{
+      id: 'pr-follow-42',
+      name: 'Follow PR #42',
+      status: 'active',
+      recurring: true,
+      manual: false,
+      prTrigger: { url: prUrl, change: 'any' },
+    } as Schedule];
+    await host.stop();
+    host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, {
+      remote: {
+        baseUrl: () => 'https://example.invalid',
+        isSignedIn: () => true,
+        getAccessToken: async () => 'token',
+        refreshAccessToken: async () => false,
+        fetch: vi.fn(),
+        socketOptions: async () => ({}),
+        logger: {},
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await host.start();
+      expect(host.githubEventsHealthy(prUrl)).toBe(false);
+      if (mode !== 'unverified') {
+        remoteTransport.healthyUrls.add(prUrl.toLowerCase());
+        remoteTransport.deps?.onChanged?.();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(host.githubEventsHealthy(prUrl)).toBe(true);
+      }
+      expect(scheduler.rearmDeferredPrSchedules).not.toHaveBeenCalled();
+      remoteTransport.healthyUrls.clear();
+      if (mode === 'notified') remoteTransport.deps?.onChanged?.();
+      else await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledExactlyOnceWith([prUrl.toLowerCase()]);
+      await host.stop();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.stop();
+      vi.useRealTimers();
+    }
   });
 });

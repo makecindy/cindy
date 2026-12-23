@@ -15,7 +15,10 @@
     "removeFailed": "Hapus lampiran yang gagal {{name}}",
     "cancelUpload": "Batalkan unggah {{name}}",
     "uploadFailed": "{{name}} · Gagal mengunggah",
-    "uploadInProgressHint": "Mengunggah. Meninggalkan percakapan ini, berpindah aplikasi, atau mengunci layar akan menghentikan unggahan.",
+    "preparing": "Menyiapkan…",
+    "uploadingPercent": "Mengunggah {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Memproses…",
     "collapsedBadge": "{{count}} lampiran, ketuk untuk membuka",
     "imageNotAnnotatable": "Gambar ini belum mendukung anotasi atau penerusan.",
     "downloadOriginalFailed": "Gagal mengunduh gambar asli. Coba lagi nanti (HTTP {{status}}).",
@@ -127,5 +130,27 @@
     "noMatches": "Tidak ada tujuan yang cocok",
     "clearSearch": "Hapus pencarian",
     "loadingDevices": "Memuat daftar komputer…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Lepas untuk kirim",
+    "releaseToCancel": "Lepas untuk batal",
+    "releaseToEdit": "Lepas untuk ubah",
+    "secondsLeft": "Sisa {{seconds}} dtk",
+    "tapToSend": "Ketuk “Kirim” setelah selesai",
+    "minimize": "Ciutkan",
+    "expand": "Perluas",
+    "listeningInComposer": "Mendengarkan…",
+    "tapLimitReached": "Sudah {{seconds}} dtk. Ketuk “Kirim”",
+    "cancel": "Batal",
+    "edit": "Ubah",
+    "send": "Kirim",
+    "listening": "Mendengarkan",
+    "preparing": "Menyiapkan pengenalan suara…",
+    "accessibilityAction": "Tahan untuk bicara",
+    "notice": {
+      "micDenied": "Izinkan akses mikrofon dulu",
+      "unsupported": "Pengenalan suara di perangkat tidak tersedia di sini",
+      "failed": "Tidak bisa mulai mendengarkan. Tahan lagi"
+    }
   }
 }

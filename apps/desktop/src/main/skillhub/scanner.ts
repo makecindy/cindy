@@ -86,7 +86,7 @@ export interface ProjectInput {
 }
 
 export async function scanAllSkills(
-  params: { projects?: ProjectInput[] },
+  params: { projects?: ProjectInput[]; requireComplete?: boolean },
   maker: Pick<Maker, 'listCustomizations'>,
   managedSkillRoots: readonly string[] = [],
   builtInSkills: readonly BuiltInSkillDescriptor[] = [],
@@ -103,9 +103,13 @@ export async function scanAllSkills(
     log.error('maker.listCustomizations failed', err);
     listed = { items: [], errors: [{ message: err instanceof Error ? err.message : String(err) }] };
   }
+  if (params.requireComplete && listed.errors.length) throw new Error('Incomplete Skill scan');
   let registryEntries: Awaited<ReturnType<typeof registryService.listAllInstalls>> = [];
   try { registryEntries = await registryService.listAllInstalls({ readOnly: true }); }
-  catch (err) { log.warn('registry list failed, fallback to empty:', err); }
+  catch (err) {
+    if (params.requireComplete) throw err;
+    log.warn('registry list failed, fallback to empty:', err);
+  }
   return projectSkillList({ projects, listed, registryEntries, managedSkillRoots, builtInSkills,
     disabledPaths: readDisabledSkillPathsForListing(), userDataDir: getUserDataDir(), appDataDir: getAppDataDir() });
 }
@@ -469,7 +473,8 @@ export async function writeSkillFile(params: { filePath: string; content: string
 export async function renameLocalSkill(params: {
   absolutePath: string;
   newName: string;
-}, canMutate: () => boolean = () => true, assertSource?: () => void): Promise<{ success: true; newAbsolutePath: string } | { success: false; error: string }> {
+}, canMutate: () => boolean = () => true, assertSource?: () => void,
+  onDirectoryMoved?: (destination: string) => void): Promise<{ success: true; newAbsolutePath: string } | { success: false; error: string }> {
   const { absolutePath, newName } = params;
 
   if (!absolutePath || !path.isAbsolute(absolutePath)) {
@@ -564,6 +569,7 @@ export async function renameLocalSkill(params: {
       renameSyncWithRetry(absolutePath, newAbsolutePath, true);
       renamed = true;
       temporary = path.join(newAbsolutePath, path.basename(temporary));
+      onDirectoryMoved?.(newAbsolutePath);
       checkScope();
       renameSyncWithRetry(newSkillMd, backupPath, true);
       backedUp = true;

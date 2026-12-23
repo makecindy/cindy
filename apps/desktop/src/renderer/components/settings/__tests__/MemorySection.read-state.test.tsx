@@ -31,7 +31,7 @@ function mount(read: ReadMemorySettings) {
       },
     },
   } });
-  render(<ConfirmDialogProvider><MemorySection /></ConfirmDialogProvider>);
+  render(<ConfirmDialogProvider><MemorySection openEntries={vi.fn()} /></ConfirmDialogProvider>);
   return () => listeners.forEach(listener => listener({
     section: 'memory', ownerStamp: { dataOwnerId: 'memory-fixture', ownerGeneration: 17 },
   }));

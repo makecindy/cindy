@@ -14,6 +14,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useUsageHistory, type UsageHistoryDevice } from '@/hooks/useUsageHistory';
 import { UsageHeatmap } from '@/components/new-chat/UsageHeatmap';
 import { usageModelKey } from '@/components/new-chat/usagePalette';
+import { YearRecapButton } from './YearRecapButton';
 import { UsageStatRow } from './UsageStatRow';
 import { UsageTokenBars } from './UsageTokenBars';
 import { UsageAgentTable, UsageModelTable, UsageAuxiliaryTable } from './UsageBreakdownTables';
@@ -71,7 +72,7 @@ function Card({
 
 export function UsageHistorySection(): React.JSX.Element {
   const { t, i18n } = useTranslation();
-  const { user } = useAuth();
+  const { user, dataOwnerGeneration } = useAuth();
   const accountKey = user?.id ?? null;
   const [deviceState, setDeviceState] = useState<{ accountKey: string | null; device: string }>({
     accountKey,
@@ -158,11 +159,22 @@ export function UsageHistorySection(): React.JSX.Element {
 
   return (
     <div className="usage-history-charts pb-2">
-      <div className="mb-6 max-w-[640px]">
-        <SettingsPageHeader
-          title={t(usageHistorySettings.usage.titleKey)}
-          description={t('usageHistory.description')}
-        />
+      <div className="mb-6 flex flex-wrap items-start gap-3">
+        <div className="min-w-[min(100%,320px)] max-w-[640px] flex-1">
+          <SettingsPageHeader
+            title={t(usageHistorySettings.usage.titleKey)}
+            description={t('usageHistory.description')}
+          />
+        </div>
+        {history && !initialDeviceSync && (
+          <YearRecapButton
+            key={JSON.stringify([accountKey, dataOwnerGeneration, device])}
+            history={history}
+            device={device}
+            devices={devices}
+            refreshing={refreshing}
+          />
+        )}
       </div>
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -187,25 +199,24 @@ export function UsageHistorySection(): React.JSX.Element {
             ...(range.startsWith('day:') && selectedDay ? [{ value: range, label: rangeLabel }] : []),
           ]}
         />
-        <label className="flex min-w-0 items-center gap-2 text-13 text-[var(--text-secondary-mid)]">
-          {t('usageHistory.range.date')}
-          <Input data-setting-id={usageHistorySettings.usage.id}
-            type="date"
-            size="md"
-            className="w-[180px] max-w-full"
-            value={selectedDay ?? ''}
-            max={history?.todayKey}
-            disabled={!history?.todayKey}
-            onChange={(day) => {
-              if (!history?.todayKey) return;
-              if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day <= history.todayKey) {
-                handleDayClick(day);
-              } else if (!day) {
-                setRange('30d');
-              }
-            }}
-          />
-        </label>
+        <Input
+          data-setting-id={usageHistorySettings.usage.id}
+          type="date"
+          aria-label={t('usageHistory.range.date')}
+          size="md"
+          className="w-[180px] max-w-full"
+          value={selectedDay ?? ''}
+          max={history?.todayKey}
+          disabled={!history?.todayKey}
+          onChange={(day) => {
+            if (!history?.todayKey) return;
+            if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day <= history.todayKey) {
+              handleDayClick(day);
+            } else if (!day) {
+              setRange('30d');
+            }
+          }}
+        />
         </div>
       </div>
 

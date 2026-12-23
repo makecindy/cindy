@@ -1,3 +1,4 @@
+import { releaseImPortsWhenUnowned } from '../accountBoundary.js';
 import type { Maker } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import type * as sessionControl from '../../maker-ipc/register.js';
@@ -5,7 +6,7 @@ import type * as durableWrites from '../../messagePersistBroadcaster.desktop.js'
 import type * as persistence from '../messagePersistence.js';
 import type { DesktopCcPrefs } from '../index.js';
 import type { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
-import type { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
+import type { listPluginEngineViews, listPluginEngineViewsForAdmission } from '../../maker-ipc/pluginEnginesIpc.js';
 import type { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
 import type { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
 import type { materializeTaskImageText } from '../../cindy-media/taskImageDelivery.js';
@@ -19,7 +20,14 @@ import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
-  prepareDirectTurn?(sessionId: string): Promise<(() => Promise<void>) | void>;
+  personalTransport?(channel: string): import('@cindy/im').TextChannelIM | undefined;
+  runInbound?<T>(channel: string, operation: (check?: () => void) => T, source?: 'personal' | 'teammate'): T | undefined;
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
+  persistQueuedClaim?(sessionId: string, clientId: string): (startedAt?: number) => void;
+  rejectClaimedInput?(sessionId: string, clientId: string, startedAt: number | undefined, failure: { code: string; message: string }, notify?: boolean): void;
+  claimQueuedInput?(): (() => boolean) | undefined;
+  captureNewInput?: () => (() => void) | undefined;
+  prepareDirectTurn?(sessionId: string, checkNew?: () => void, markerWritten?: (startedAt: number) => void, failOnWriterLock?: boolean): Promise<((dispatched?: boolean) => Promise<void>) | void>;
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;
   prepareModelVisibility(): Promise<typeof getModelVisibilityOverride>;
   readDefaults(channel?: ImDefaultSettingsChannel): ImDefaultSettings;
@@ -41,20 +49,24 @@ export interface ImRuntimePorts {
         options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
       ): Promise<() => void>;
       startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
+      isChannelBoundSourceDisabled?: typeof sessionControl.isChannelBoundSourceDisabled;
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
+  persistDispatchError(sessionId: string, content: { reason: string; message: string; source: string }): Promise<void>;
   persistUserMessage: typeof persistence.persistUserMessage;
+  recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   enqueueDurableWrite<T>(sessionId: string, label: string, write: () => Promise<T>): Promise<T>;
   redactToolInputForUntrustedBoundary: typeof durableWrites.redactToolInputForUntrustedBoundary;
   resolveImageUrl(url: string): string;
   materializeTaskImageText: typeof materializeTaskImageText;
-  getTaskDefaults(): DesktopCcPrefs | undefined;
+  getTaskDefaults(register?: (check: () => void) => void): DesktopCcPrefs | undefined | Promise<DesktopCcPrefs | undefined>;
   resolveLenientSessionRoute: typeof resolveLenientSessionRoute;
   resolveNewTaskDefaultModelRoute: typeof resolveNewTaskDefaultModelRoute;
   listPluginEngineViews: typeof listPluginEngineViews;
+  listPluginEngineViewsForAdmission: typeof listPluginEngineViewsForAdmission;
   readRemoteProviderViews(deviceId: string): ReturnType<typeof readDeviceProviderViews>;
   readRemoteProviderRoute: typeof readImRemoteProviderRoute;
   readRemotePluginEngines(deviceId: string, showRemoteError?: boolean): Promise<ReturnType<typeof parseOfferedPluginEngines>>;
@@ -70,9 +82,18 @@ export interface ImRuntimePorts {
 
 let current: ImRuntimePorts | null = null;
 
-export function bindImRuntimePorts(ports: ImRuntimePorts): () => void {
+export function bindImRuntimePorts(ports: ImRuntimePorts, account?: { key: string; onUnbind(): void }): () => void {
   current = ports;
-  return () => { if (current === ports) current = null; };
+  const release = () => {
+    if (current !== ports) return;
+    current = null;
+    account?.onUnbind();
+  };
+  return () => {
+    if (current !== ports) return;
+    if (account) releaseImPortsWhenUnowned(account.key, release);
+    else release();
+  };
 }
 
 export function readImRuntimePorts(): ImRuntimePorts {

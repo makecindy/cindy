@@ -1,4 +1,7 @@
-import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
+import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
@@ -15,10 +18,12 @@ import type { createInputQueue } from './input-queue.mjs';
 import type { createEventHub } from '../events.mjs';
 import type { createHostCompanionEntry } from './companion-entry.js';
 import { createHostCompanionLocal } from './companion-local.js';
-import { startHostCompanionRuntime } from './companion-runtime.js';
-import { createHostCompanionMedia } from './companion-media.js';
+import { createHostCompanionAuthority, startHostCompanionRuntime, type HostCompanionReadSource } from './companion-runtime.js';
+import { createCompanionAttachmentStage, createHostCompanionMedia } from './companion-media.js';
 
 type InputQueue = ReturnType<typeof createInputQueue>;
+type CompanionHomeLink = NonNullable<NonNullable<LocalPorts['coordination']>['homeLink']>;
+type HandOver = NonNullable<CompanionHomeLink['handOver']>;
 type LocalPorts = Parameters<typeof createHostCompanionLocal>[0];
 type RuntimePorts = Parameters<typeof startHostCompanionRuntime>[0];
 interface AuthorityFacts {
@@ -52,31 +57,41 @@ export function subscribeHostCompanionAuth(hub: Pick<ReturnType<typeof createEve
 export function createHostCompanionAssembly(ports: {
   facts(): AuthorityFacts;
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
-    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
+    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>
+    & Partial<Pick<InputQueue, 'applyCompanionClearBoundary'>>;
   entry: ReturnType<typeof createHostCompanionEntry>;
-  request<T>(scope: Scope, path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
+  request<T>(scope: Scope, ...args: Parameters<RuntimePorts['request']>): Promise<T>;
   openSocket(url: URL): Promise<WebSocket>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
-    | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
+    | 'rebuildContext' | 'applySessionClearedAt' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
     | 'onChanged' | 'localChanges' | 'log'>;
-  coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
+  coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'homeLink' | 'uploadAvatar'>;
+  handOver?: (...args: [...Parameters<HandOver>, write: () => void, trackReply: (check: () => void) => void]) => ReturnType<HandOver>;
   supportsProjectAutomation(): boolean;
   onProfileChanged?(botId: string): void;
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
+  peerInboxChanged: RuntimePorts['peerInboxChanged'];
+  accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
   let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
+  type SyncWrite = NonNullable<ReturnType<typeof createHostCompanionLocal>['host']['writeCloudSync']>;
+  const observeSync = new AsyncLocalStorage<(write: SyncWrite) => SyncWrite>();
+  let binding = Symbol();
+  let heldReads: HostCompanionReadSource | null = null;
+  let attachmentStage = createCompanionAttachmentStage();
+  let readAuthority = createHostCompanionAuthority();
   let knownSnapshot: CurrentDbClientSnapshot | null = null;
   const knownSessions = new Map<string, string>();
 
-  const capture = (): Scope | null => {
+  const capture = (allowHeld = false): Scope | null => {
     const f = ports.facts();
     if (!f.remoteIdentityReady || !f.authenticated || f.authClosed || !f.device || !f.endpoint || !f.snapshot || !f.graphReady
-      || !f.runtimeReady || f.boundaryPending || ports.input.isHeldForDesktop()) return null;
+      || !f.runtimeReady || f.boundaryPending || (!allowHeld && ports.input.isHeldForDesktop())) return null;
     return { owner: f.owner, realm: f.realm, device: f.device, endpoint: f.endpoint, snapshot: f.snapshot,
       holdGeneration: ports.input.profileHoldGeneration() };
   };
@@ -85,15 +100,67 @@ export function createHostCompanionAssembly(ports: {
     && next.holdGeneration === scope.holdGeneration;
 
   const stop = () => {
+    binding = Symbol();
+    heldReads = null;
     const previous = bound;
     bound = null;
-    previous?.runtime.dispose();
+    previous?.runtime.dispose(true);
   };
 
   const busy = (id: string) => ports.input.isTurnRunning(id) || ports.input.isTurnRecovering(id) || ports.input.hasPendingQueuedWork(id);
   return {
-    stop,
+    stop() {
+      stop();
+      attachmentStage.dispose();
+      attachmentStage = createCompanionAttachmentStage();
+      readAuthority = createHostCompanionAuthority();
+    },
     runtime: () => bound?.runtime ?? null,
+    cloudReads: () => bound?.runtime ?? heldReads,
+    readAuthority: () => readAuthority,
+    captureSyncBinding() {
+      const original = bound;
+      if (!original || !isCurrent(original.scope)) throwIpcError('PRECONDITION_FAILED', 'Companion unavailable');
+      const { scope, runtime } = original;
+      const authorized = captureReplyIdentity(() => binding, () => readAuthority, () => readAuthority.capabilityRevision);
+      function assertDeliveryCurrent() {
+        const next = capture(true);
+        if (!authorized() || !next || next.snapshot !== scope.snapshot || next.device !== scope.device ||
+          next.endpoint !== scope.endpoint || next.realm !== scope.realm || next.owner !== scope.owner ||
+          (bound !== null && bound !== original) ||
+          (bound === original && !ports.input.isHeldForDesktop() && !runtime.ready()))
+          throwIpcError('PRECONDITION_FAILED', 'Companion binding retired');
+      }
+      return {
+        runtime, snapshot: scope.snapshot, realm: scope.realm, owner: scope.owner,
+        assertDeliveryCurrent,
+        observeWrite<T>(observe: (write: SyncWrite) => SyncWrite, run: () => Promise<T>) {
+          return observeSync.run(observe, run);
+        },
+        assertCurrent() {
+          assertDeliveryCurrent();
+          if (original !== bound || !isCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Companion writer retired');
+        },
+      };
+    },
+    captureWriteReplyScope() {
+      return captureReplyIdentity(() => readAuthority, () => readAuthority.capabilityRevision, () => {
+        const { owner, realm, device, endpoint, authenticated, authClosed } = ports.facts();
+        return JSON.stringify([owner, realm, device, endpoint, authenticated, authClosed]);
+      });
+    },
+    hold() {
+      const scope = capture(true);
+      const previous = bound;
+      const readScopeCurrent = () => !!scope && ports.input.isHeldForDesktop() && isCurrent(scope, capture(true));
+      const projection = scope && previous && isCurrent({ ...scope, holdGeneration: previous.scope.holdGeneration }, previous.scope)
+        ? previous.runtime.captureHeldCloudReads(readScopeCurrent) : null;
+      if (previous) {
+        previous.runtime.dispose(true);
+        bound = null;
+      }
+      heldReads = projection;
+    },
     local: () => bound?.local ?? null,
     receiveVersion() {
       if (!bound?.runtime.ready()) return 0;
@@ -105,7 +172,7 @@ export function createHostCompanionAssembly(ports: {
     },
     refresh(authChanged = false) {
       const scope = capture();
-      if (!scope) { stop(); return; }
+      if (!scope) { if (!ports.input.isHeldForDesktop()) stop(); return; }
       if (bound && isCurrent(bound.scope, scope)) {
         if (authChanged) void bound.runtime.authChanged();
         else void bound.runtime.refresh();
@@ -141,6 +208,12 @@ export function createHostCompanionAssembly(ports: {
           if (ports.input.isTurnRunning(id)) return 'busy';
           return ports.input.rebuildCompanionContext(id, fence.assertCurrent);
         },
+        ...(ports.input.applyCompanionClearBoundary ? {
+          async applySessionClearedAt(id, clearedAtMs, fence) {
+            fence.assertCurrent();
+            return ports.input.applyCompanionClearBoundary!(id, clearedAtMs, fence.assertCurrent);
+          },
+        } : {}),
         closeSession: ports.input.closeRuntime,
         stopRetiredTask: ports.input.stopCompanion,
         withTaskInputSuspended: ports.input.withTaskInputSuspended,
@@ -152,6 +225,12 @@ export function createHostCompanionAssembly(ports: {
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
           ...ports.coordination,
+          homeLink: ports.coordination.homeLink && {
+            ...ports.coordination.homeLink,
+            handOver: ports.handOver && ((peer, bot, target, options) => ports.handOver!(peer, bot, target, options,
+              () => { bound?.runtime.assertActionAccess(); assertCurrent(); },
+              check => bound?.runtime.trackActionReply(check))),
+          },
           hasClaimedInput: botId => bound?.runtime.hasClaimedInput(botId) === true,
           async stopTurn(id) {
             await ports.input.stopCompanion(id, () => { assertCurrent(); bound?.runtime.assertActionAccess(); });
@@ -159,8 +238,9 @@ export function createHostCompanionAssembly(ports: {
         },
         log: ports.log,
       });
+      const writeSync = local.host.writeCloudSync;
       const runtime = startHostCompanionRuntime({
-        entry: ports.entry, endpoint: scope.endpoint, selfDeviceId: scope.device, current,
+        entry: ports.entry, endpoint: scope.endpoint, selfDeviceId: scope.device, current, readAuthority,
         request: (...args) => ports.request(scope, ...args),
         token: ports.token, refreshToken: ports.refreshToken, openSocket: ports.openSocket,
         async readProfiles() {
@@ -171,13 +251,19 @@ export function createHostCompanionAssembly(ports: {
           for (const profile of profiles) if (profile.canonicalSessionId) knownSessions.set(profile.canonicalSessionId, profile.id);
           return profiles;
         },
-        host: local.host, deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
-        media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
+        host: { ...local.host, writeCloudSync: writeSync && ((...args) => {
+          const observe = observeSync.getStore();
+          return (observe ? observe(writeSync) : writeSync)(...args);
+        }) },
+        deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
+        media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint, undefined, attachmentStage)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
-        async removeRetired(botId, assertRetired) {
-          await local.removeRetired(botId, assertRetired);
+        peerInboxChanged: () => { if (current()) ports.peerInboxChanged(); },
+        accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
+        async removeRetired(botId, disposition, assertRetired) {
+          await local.removeRetired(botId, disposition, assertRetired);
           if (!current()) return;
           for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
         },
@@ -196,7 +282,7 @@ export function createHostCompanionAssembly(ports: {
 }
 
 export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
-  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false } = {}) => {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('Host account changed');
     const db = snapshot.client.drizzle;
@@ -213,9 +299,14 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     if (!stored || !task || (!allowInactive && task.status !== 'active' && !(forUserInput && task.status === 'archived')))
       throw new Error('session is not active');
     const { botId } = stored;
-    const permittedRole = stored.role === 'canonical' || (forFeishuCard || !forHandoff && !forUserInput) && isHostFeishuCompanionLane(stored);
+    const privateTopic = stored.role === 'thread' && (forPrivateTopicHandoff || !forHandoff)
+      ? await snapshot.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sessionId]) : null;
+    if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+    const permittedRole = stored.role === 'canonical' || (!!privateTopic && privateTopic.botId === botId) ||
+      (forFeishuCard || !forHandoff && !forUserInput) && isHostRunnableCompanionLane(stored);
+    const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
     const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
-      && stored.profileStatus === 'active' && stored.profileHidden == null && task.hiddenAt == null && task.status === 'active';
+      && stored.profileStatus === 'active' && profileAllowsInput && task.hiddenAt == null && task.status === 'active';
     const companionReady = companionEligible && companionCanRun(botId);
     if (forHandoff && (task.source === 'bot' || botId) && !companionReady) return null;
     const storedKind = task.agentKind;
@@ -224,11 +315,12 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     const groupLane = task.source === 'bot' && !!botId && stored.role === 'group' && stored.archivedAt == null
       && task.status === 'active' && stored.profileStatus === 'active';
     return {
-      id: task.id, status: task.status, source: task.source, botId, companionEligible, companionReady, groupLane,
+      id: task.id, status: task.status, source: task.source, parentSessionId: task.parentSessionId, botId, companionEligible, companionReady, groupLane,
       groupReady: groupLane && groupCanStart?.(sessionId) === true,
       remoteHostId: task.remoteHostId, agentDeviceId: task.agentDeviceId, orcaRole: task.orcaRole, orcaRemoteLead: task.orcaRemoteLead,
       agentKind, model: task.model, workingDir: task.workingDir, workspaceKind: task.workspaceKind,
-      projectDir: task.projectDir,
+      projectDir: task.projectDir, worktreePath: task.worktreePath,
+      activeTurnStartedAt: task.activeTurnStartedAt, lastTurnEndedAt: task.lastTurnEndedAt,
       ...(groupLane ? { companion: { taskProjectDir: task.projectDir ?? (task.workspaceKind === 'project' ? task.workingDir : null) } } : {}),
       providerId: task.providerId, sdkSessionId: task.sdkSessionId,
       effort: task.effort, permissionMode: task.permissionMode, fastMode: task.fastMode, planModeEnabled: task.planModeEnabled,

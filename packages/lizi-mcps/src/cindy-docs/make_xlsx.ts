@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { z } from 'zod';
 
 import type { DocsToolRegistry } from '../cindy_docsToolRegistry.js';
@@ -68,13 +68,13 @@ const FormulaCellSchema = z.object({
     .describe('公式的计算结果(缓存值)。必填 —— 没有它,打开文件重算前这格是空的。'),
 });
 
-const CellSchema = z.union([
-  CellTextSchema,
-  z.number(),
-  z.boolean(),
-  z.null(),
-  FormulaCellSchema,
-]);
+const CellSchema = z.union(
+  [CellTextSchema, z.number(), z.boolean(), z.null(), FormulaCellSchema],
+  {
+    error:
+      '单元格只能是字符串、数字、布尔、null,或 { formula, result };公式单元格的 result(算好的值)必填,且只能是字符串、数字或布尔。',
+  },
+);
 
 const SheetSchema = z.object({
   name: z
@@ -297,7 +297,8 @@ export function registerMakeXlsxTool(
         const abs = prepared.abs;
         const palette = resolveDocsTheme((theme ?? DEFAULT_DOCS_THEME) as DocsThemeName);
 
-        const workbook = new ExcelJS.Workbook();
+        const { default: excel } = await import('exceljs');
+        const workbook = new excel.Workbook();
         workbook.creator = 'Cindy';
         workbook.created = new Date();
 

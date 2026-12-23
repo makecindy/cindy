@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 import { ensureDialogueWorkspaceDir, isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
@@ -8,11 +8,13 @@ import { registeredTaskProject } from '../mcp-integrations/projectManagementCore
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { ensureBotChatOnlyWorkspaceDir, ensureBotWorkspaceDir } from './botProfileFolder.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { botGroupPlans, botProfileVersions, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
-import { readBotProjectMode } from '../../shared/botProjectMode.js';
+import { botGroupPlans, botSessionLinks, sessions } from '../localDb/schema.js';
+import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
-import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { botGroupPlanRouteKey, BOT_PLAN_WORKDIR_UNAVAILABLE_MARKER, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 
 export interface BotWorkspaceRuntimeDeps {
   ensureWorkspaceDir?: typeof ensureBotWorkspaceDir;
@@ -21,6 +23,7 @@ export interface BotWorkspaceRuntimeDeps {
   ownerUserDataPath?: () => string;
   legacyUserDataPath?: () => string;
   isDirectory?: (dir: string) => Promise<boolean>;
+  assertWritable?: () => void;
 }
 
 export async function privateBotWorkspace(botId: string, projectMode: boolean, deps: BotWorkspaceRuntimeDeps = {}) {
@@ -28,25 +31,49 @@ export async function privateBotWorkspace(botId: string, projectMode: boolean, d
   if (projectMode) {
     const workspace = teammateWorkspaceDir(root, botId);
     const projectDir = await (deps.registeredProject ?? registeredTaskProject)(workspace);
-    const workingDir = projectDir ?? (await (deps.isDirectory ?? isExistingDirectory)(workspace) ? workspace : undefined);
+    const workingDir = projectDir ?? (await probeWorkspace(deps, workspace) ? workspace : undefined);
     return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir };
   }
-  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? getUserDataDir)());
+  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(
+    root, botId, (deps.legacyUserDataPath ?? getUserDataDir)(), deps.assertWritable,
+  );
   return { projectDir: null, workspaceKind: 'dialogue' as const, workingDir };
+}
+
+async function probeWorkspace(deps: BotWorkspaceRuntimeDeps, dir: string): Promise<boolean> {
+  try {
+    return await (deps.isDirectory ?? isExistingDirectory)(dir);
+  } catch (error) {
+    throw workspaceUnavailable(error);
+  }
 }
 
 export class BotPlanWorkDirUnavailableError extends Error {
   readonly code = 'BOT_GROUP_WORKDIR_UNAVAILABLE';
   constructor() {
-    super('分工的工作目录不可用');
+    super(`${BOT_PLAN_WORKDIR_UNAVAILABLE_MARKER} 分工的工作目录不可用`);
   }
 }
 
 async function isExistingDirectory(dir: string): Promise<boolean> {
   try {
     return (await stat(dir)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+function workspaceUnavailable(cause: unknown): Error {
+  return Object.assign(createIpcError('PRECONDITION_FAILED', '[BOT_WORKDIR_UNAVAILABLE] 伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限'), { cause });
+}
+
+async function groupWorkspaceUsable(isDirectory: (dir: string) => Promise<boolean>, dir: string): Promise<boolean> {
+  try {
+    return await isDirectory(dir);
   } catch {
-    return false;
+    throw new BotPlanWorkDirUnavailableError();
   }
 }
 
@@ -67,6 +94,15 @@ export async function prepareBotWorkspaceRuntime(
   if (!botId || link[0]?.role === 'collab') return;
 
   const ownerUserDataPath = deps.ownerUserDataPath ?? ownerScopedUserDataPath;
+  const routeKey = link[0]?.routeKey;
+  if (link[0]?.role === 'channel' && isPluginImGuestRouteKey(routeKey)) {
+    opts.workingDir = await ensureBotChatOnlyWorkspaceDir(ownerUserDataPath(), botId, routeKey);
+    opts.workspaceKind = 'dialogue';
+    opts.projectDir = undefined;
+    opts.remoteHostId = undefined;
+    opts.permissionMode = 'ask';
+    return;
+  }
   const groupRouteKey = link[0]?.role === 'group' ? link[0].routeKey : null;
   const [lane] = groupRouteKey ? await db.select({
     workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind, projectDir: sessions.projectDir,
@@ -93,7 +129,7 @@ export async function prepareBotWorkspaceRuntime(
       workDir = lane?.workingDir;
     }
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!workDir || !(await isDirectory(workDir))) throw new BotPlanWorkDirUnavailableError();
+    if (!workDir || !(await groupWorkspaceUsable(isDirectory, workDir))) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = workDir;
     opts.workspaceKind = lane?.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane?.projectDir ?? undefined;
@@ -103,7 +139,7 @@ export async function prepareBotWorkspaceRuntime(
 
   if (groupRouteKey && lane?.workingDir) {
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!(await isDirectory(lane.workingDir))) throw new BotPlanWorkDirUnavailableError();
+    if (!(await groupWorkspaceUsable(isDirectory, lane.workingDir))) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = lane.workingDir;
     opts.workspaceKind = lane.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane.projectDir ?? undefined;
@@ -119,7 +155,7 @@ export async function prepareBotWorkspaceRuntime(
     workingDir: sessions.workingDir, createdAt: sessions.createdAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
   let dir = workspace.workingDir;
   if (!dir) {
-    dir = stored?.workingDir && isManagedDialogueWorkspace(stored.workingDir) && await isExistingDirectory(stored.workingDir)
+    dir = stored?.workingDir && isManagedDialogueWorkspace(stored.workingDir) && await probeWorkspace(deps, stored.workingDir)
       ? stored.workingDir : (deps.dialogueWorkspace ?? ensureDialogueWorkspaceDir)(sessionId, stored?.createdAt ?? Date.now());
   }
   opts.workingDir = dir;
@@ -132,19 +168,4 @@ export async function prepareBotWorkspaceRuntime(
   }
 }
 
-export async function readTeammateProjectMode(botId: string): Promise<boolean> {
-  const [row] = await getDbClient().drizzle
-    .select({ config: botProfileVersions.capabilitiesJson })
-    .from(botProfiles)
-    .innerJoin(botProfileVersions, and(
-      eq(botProfileVersions.botId, botProfiles.id),
-      eq(botProfileVersions.version, botProfiles.currentVersion),
-    ))
-    .where(eq(botProfiles.id, botId))
-    .limit(1);
-  try {
-    return readBotProjectMode(JSON.parse(row?.config ?? '{}') as Record<string, unknown>);
-  } catch {
-    return false;
-  }
-}
+export { readTeammateProjectMode };

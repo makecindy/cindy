@@ -5,7 +5,10 @@ export interface ThreadStripController {
   clear(threadId: string): void;
 }
 
-export function createThreadStripController(): ThreadStripController {
+const DEFAULT_MAX_ACTIVE_THREADS = 2048;
+
+export function createThreadStripController(maxEntries = DEFAULT_MAX_ACTIVE_THREADS): ThreadStripController {
+  const limit = Number.isFinite(maxEntries) && maxEntries > 0 ? Math.floor(maxEntries) : DEFAULT_MAX_ACTIVE_THREADS;
   const activeByThread = new Map<string, { model: string; scope?: string }>();
 
   return {
@@ -13,7 +16,13 @@ export function createThreadStripController(): ThreadStripController {
       const tid = threadId.trim();
       const mid = model.trim();
       if (!tid || !mid) return;
+      activeByThread.delete(tid);
       activeByThread.set(tid, { model: mid, scope });
+      while (activeByThread.size > limit) {
+        const oldest = activeByThread.keys().next().value;
+        if (oldest === undefined) break;
+        activeByThread.delete(oldest);
+      }
     },
 
     reconcile(threadId, model, scope) {
@@ -27,7 +36,12 @@ export function createThreadStripController(): ThreadStripController {
     },
 
     shouldStrip(threadId) {
-      return activeByThread.has(threadId.trim());
+      const tid = threadId.trim();
+      const active = activeByThread.get(tid);
+      if (!active) return false;
+      activeByThread.delete(tid);
+      activeByThread.set(tid, active);
+      return true;
     },
 
     clear(threadId) {

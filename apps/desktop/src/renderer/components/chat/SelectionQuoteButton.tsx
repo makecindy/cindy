@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { MessageSquarePlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import type { ChatQuote } from '@/lib/chatQuotes';
 import { appendQuoteToDraft } from '@/lib/composerDraftStore';
 import { CHAT_SELECTION_EXCLUDE_SELECTOR, hasChatSelectionGap, isChatSelectionRow } from './chatSelectionClipboard';
@@ -110,9 +111,10 @@ function getFloatingAnchor(selection: Selection, range: Range): Omit<SelectionAn
   };
 }
 
+const scopeSelector = '[data-selection-quote-scope]';
+const bodySelector = '[data-selection-quote-body]';
+
 function readQuoteText(selection: Selection, range: Range): string {
-  const scopeSelector = '[data-selection-quote-scope]';
-  const bodySelector = '[data-selection-quote-body]';
   const common = range.commonAncestorContainer;
   const element = common instanceof Element ? common : common.parentElement;
   if (!element) return '';
@@ -120,7 +122,11 @@ function readQuoteText(selection: Selection, range: Range): string {
     !element.closest(scopeSelector)
     && !Array.from(element.querySelectorAll(scopeSelector)).some(node => range.intersectsNode(node))
   )) return selection.toString();
+  return readSelectionRangeText(range);
+}
 
+export function readSelectionRangeText(range: Range): string {
+  const common = range.commonAncestorContainer;
   let text = '';
   let pendingBreaks = 0;
   let pendingSpace = false;
@@ -203,18 +209,29 @@ function readQuoteText(selection: Selection, range: Range): string {
   return text;
 }
 
+function dropEmptyTail(range: Range, container: HTMLElement): Range {
+  if (range.endOffset > 0 || !container.contains(range.startContainer) || container.contains(range.endContainer)) return range;
+  const inside = range.cloneRange();
+  inside.setEnd(container, container.childNodes.length);
+  return inside;
+}
+
 export function SelectionQuoteButton({
   sessionId,
   draftKey = sessionId,
   containerRef,
+  dismissOnCopy = false,
   sourcePath,
   getQuoteText,
   getQuoteMetadata,
+  onAddToChat,
   onAskInSideChat,
 }: {
+  onAddToChat?: () => void;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId: string;
   draftKey?: string;
+  dismissOnCopy?: boolean;
   sourcePath?: string;
   getQuoteText?: () => string | null;
   getQuoteMetadata?: () => Pick<ChatQuote, 'startLine' | 'endLine'> | null;
@@ -237,13 +254,14 @@ export function SelectionQuoteButton({
         ? `${selectionAnchor.text.slice(0, QUOTE_MAX_CHARS)}…`
         : selectionAnchor.text;
     const metadata = getQuoteMetadata?.() ?? null;
-    appendQuoteToDraft(
-      draftKey,
+    if (onAddToChat) onAddToChat();
+    else appendQuoteToDraft(
+      composerDraftKeyForRightSidebarSession(draftKey),
       sourcePath ? { text, sourcePath, ...(metadata ?? {}) } : { text },
     );
     window.getSelection()?.removeAllRanges();
     setAnchor(null);
-  }, [draftKey, getQuoteMetadata, sourcePath]);
+  }, [draftKey, getQuoteMetadata, onAddToChat, sourcePath]);
 
   useEffect(() => {
     const readSelectionInStream = (): SelectionAnchor | null => {
@@ -251,7 +269,7 @@ export function SelectionQuoteButton({
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
       const container = containerRef.current;
       if (!container) return null;
-      const range = sel.getRangeAt(0);
+      const range = dropEmptyTail(sel.getRangeAt(0), container);
       if (
         !container.contains(range.startContainer) ||
         !container.contains(range.endContainer)
@@ -267,8 +285,14 @@ export function SelectionQuoteButton({
       return { text, ...floatingAnchor };
     };
 
+    let selectionFrame = 0;
     const onMouseUp = () => {
-      requestAnimationFrame(() => setAnchor(readSelectionInStream()));
+      cancelAnimationFrame(selectionFrame);
+      selectionFrame = requestAnimationFrame(() => setAnchor(readSelectionInStream()));
+    };
+    const onCopy = () => {
+      cancelAnimationFrame(selectionFrame);
+      setAnchor(null);
     };
     const onSelectionChange = () => {
       const sel = window.getSelection();
@@ -279,6 +303,7 @@ export function SelectionQuoteButton({
     };
     const container = containerRef.current;
     if (container) container.dataset.selectionQuoteContext = '';
+    if (dismissOnCopy) container?.addEventListener('copy', onCopy);
     const unsubscribeAddToChat = window.electronAPI.onSelectionContextMenuAddToChat(() => {
       const currentSelection = readSelectionInStream();
       if (currentSelection) commitQuote(currentSelection);
@@ -288,6 +313,8 @@ export function SelectionQuoteButton({
     document.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
     return () => {
+      cancelAnimationFrame(selectionFrame);
+      if (dismissOnCopy) container?.removeEventListener('copy', onCopy);
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('scroll', onScrollOrResize, true);
@@ -297,7 +324,7 @@ export function SelectionQuoteButton({
         delete container.dataset.selectionQuoteContext;
       }
     };
-  }, [commitQuote, containerRef, getQuoteText]);
+  }, [commitQuote, containerRef, dismissOnCopy, getQuoteText]);
 
   if (!anchor) return null;
 
@@ -334,7 +361,14 @@ export function SelectionQuoteButton({
           setOpeningSideChat(true);
           try {
             if (await onAskInSideChat(anchor.text.slice(0, QUOTE_MAX_CHARS))) {
-              window.getSelection()?.removeAllRanges();
+              const sel = window.getSelection();
+              const container = containerRef.current;
+              if (sel && sel.rangeCount > 0 && container) {
+                const range = sel.getRangeAt(0);
+                if (container.contains(range.startContainer) && container.contains(range.endContainer)) {
+                  sel.removeAllRanges();
+                }
+              }
               setAnchor(null);
             }
           } finally { setOpeningSideChat(false); }

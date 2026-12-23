@@ -70,6 +70,7 @@ import { createCustomProvider, updateCustomProvider, deleteCustomProvider, readC
 import { fetchProviderModels as fetchModelsThroughMain } from '../../main/maker-host/provider-model-fetch';
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
 
@@ -1717,7 +1718,7 @@ it('preserves each runtime preset media type when discovery is unavailable', asy
 });
 
 describe('OpenHubs complete account inventory', () => {
-  const ids = ['deepseek-v4-flash', 'kimi-k3.1-pro', 'glm-5.3'];
+  const ids = ['kimi-k3.1-pro', 'deepseek-v4-flash', 'glm-5.3'];
   it.each(['empty', 'partial', 'full', 'failed', 'filtered', 'other-origin'] as const)
   ('reconciles %s discovery using the account inventory rather than a model whitelist', async kind => {
     const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openhubs')!);
@@ -1730,8 +1731,11 @@ describe('OpenHubs complete account inventory', () => {
     }
     window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry }));
     const discovered = kind === 'full'
-      ? Array.from({ length: 104 }, (_, i) => ({ id: `account-model-${i}`, name: `Account Model ${i}` }))
-      : kind === 'partial' ? [{ id: ids[0], name: 'DeepSeek V4 Flash' }, { id: 'new-model', name: 'New Account Model' }] : [];
+      ? Array.from({ length: 104 }, (_, i) => ({
+        id: `account-model-${String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26)}`,
+        name: `Account Model ${i}`,
+      }))
+      : kind === 'partial' ? [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' }, { id: 'new-model', name: 'New Account Model' }] : [];
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => kind === 'failed'
       ? { ok: false, code: 'UPSTREAM_UNREACHABLE' as const }
       : { ok: true, models: discovered });
@@ -2446,7 +2450,14 @@ describe('speech models in the existing provider wizard', () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
     expect((recommended as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement).checked).toBe(false);
+    const tts1 = screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement;
+    expect(tts1.checked).toBe(false);
+    expect(
+      within(recommended.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+    expect(
+      within(tts1.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalled());
     const config = vi.mocked(createCustomProvider).mock.calls[0][0];
@@ -2455,6 +2466,50 @@ describe('speech models in the existing provider wizard', () => {
     expect(config.runtimes.codex?.models.some(model => model.id === 'tts-1')).toBe(false);
     expect(updateCustomProvider).not.toHaveBeenCalled();
   });
+  it('shows the retirement notice for dated gpt-4o-mini-tts snapshots and omits it for non-OpenAI speech presets', async () => {
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true,
+      models: [
+        { id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS' },
+        { id: 'gpt-4o-mini-tts-2025-12-15', name: 'GPT-4o Mini TTS (2025-12-15)' },
+        { id: 'tts-1', name: 'TTS-1' },
+      ],
+    });
+    await enter('openai-api', true);
+    const speechRegion = screen.getByRole('region', { name: 'settings.providers.speechSetup.title' });
+    fireEvent.click(within(speechRegion).getByText('settings.providers.speechSetup.more'));
+    const dated = within(speechRegion).getByRole('checkbox', { name: /gpt-4o-mini-tts-2025-12-15/i });
+    expect(
+      within(dated.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+    for (const keptId of ['tts-1', 'tts-1-hd']) {
+      const keptRow = within(speechRegion).getByTitle(keptId).closest('label')!;
+      expect(
+        within(keptRow).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+      ).toBeTruthy();
+    }
+
+    cleanup();
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+    await enter('elevenlabs-api');
+    expect(screen.queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice')).toBeNull();
+  });
+  it('does not attach OpenAI notices to the same IDs discovered from another service', async () => {
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true,
+      models: [
+        { id: 'gpt-4o-mini-tts', name: 'Shared voice', discoveredMetadata: { mode: 'audio_speech' } },
+        { id: 'tts-1', name: 'Another voice', discoveredMetadata: { mode: 'audio_speech' } },
+      ],
+    });
+    await enter('elevenlabs-api');
+    const region = screen.getByRole('region', { name: 'settings.providers.speechSetup.title' });
+    fireEvent.click(within(region).getByText('settings.providers.speechSetup.more'));
+    expect(within(region).getByTitle('gpt-4o-mini-tts')).toBeTruthy();
+    expect(within(region).getByTitle('tts-1')).toBeTruthy();
+    expect(within(region).queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice')).toBeNull();
+  });
+
   it('supports ElevenLabs discovery and explicit false revokes a recommended offline TTS model', async () => {
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true, models: parseModelsListResponse([
       { model_id: 'eleven_flash_v2_5', can_do_text_to_speech: false },
@@ -2751,6 +2806,55 @@ describe('existing connection speech additions', () => {
     expect(updateCustomProvider).not.toHaveBeenCalled();
     expect(createCustomProvider).not.toHaveBeenCalled();
   });
+  it('omits the retirement notice for a non-OpenAI upstream that discovers gpt-4o-mini-tts', async () => {
+    const elevenProvider = {
+      ...buildUserProvider({
+        id: 'my-eleven',
+        name: 'Eleven connection',
+        runtimes: {
+          codex: { baseUrl: 'https://api.elevenlabs.io/v1', wireProtocol: 'openai-chat', models: [] },
+        },
+      }),
+      connected: true,
+    } as ProviderView;
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true,
+      models: [{ id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS', discoveredMetadata: { mode: 'audio_speech' } }],
+    });
+
+    render(<AddSpeechModelsDialog provider={elevenProvider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(await screen.findByText('settings.providers.speechSetup.more'));
+    const choice = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
+
+    expect(
+      within(choice.closest('label')!).queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeNull();
+  });
+
+  it('warns on retiring OpenAI speech choices without changing checked models', async () => {
+    const openaiProvider = { ...buildUserProvider({ id: 'my-openai', name: 'OpenAI connection', runtimes: {
+      codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses', models: [
+        { id: 'gpt-5.4', name: 'GPT-5.4', defaultEnabled: true },
+      ] },
+    } }), connected: true } as ProviderView;
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+    render(<AddSpeechModelsDialog provider={openaiProvider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
+    expect((recommended as HTMLInputElement).checked).toBe(true);
+    expect(
+      within(recommended.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+    const tts1 = screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement;
+    expect(tts1.checked).toBe(false);
+    expect(
+      within(tts1.closest('label')!).getByText('settings.providers.speechSetup.openAiSpeechRetirementNotice'),
+    ).toBeTruthy();
+
+    cleanup();
+    render(<AddSpeechModelsDialog provider={provider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByRole('checkbox', { name: /speech-2.8-turbo/ });
+    expect(screen.queryByText('settings.providers.speechSetup.openAiSpeechRetirementNotice')).toBeNull();
+  });
 });
 
 describe('general manual fallback beside speech suggestions', () => {
@@ -2961,7 +3065,7 @@ it('offers one Google Gemini API setup and saves a shared key with all chat mode
   expect(screen.queryByText('Google Gemini', { exact: true })).toBeNull();
   fireEvent.click(row);
   expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
-  fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-gemini-key' } });
+  fireEvent.change(await screen.findByPlaceholderText('AIza…'), { target: { value: 'fake-gemini-key' } });
   fireEvent.click(screen.getByText('settings.providers.wizard.next'));
   const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
   await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
@@ -3017,6 +3121,42 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     __resetInstalledGhostsStoreForTest();
     __resetPluginInstallProgressForTest();
     resetPluginEnginesStoreForTests();
+  });
+
+  it.each(['browser', 'local'] as const)('starts the %s Pi Google AI Ultra sign-in from the provider wizard', async method => {
+    const login = vi.fn().mockResolvedValue({ ok: true });
+    Object.assign(window.electronAPI.maker, {
+      providerOAuthLogin: login,
+      scanLocalCli: vi.fn().mockResolvedValue({ detections: method === 'local'
+        ? [{ cli: 'pi-cli', providerId: 'google-ai-ultra', installed: true, loggedIn: true, sharedWithCindy: false }]
+        : [] }),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard providers={[{
+      id: 'google-ai-ultra',
+      name: 'Google AI Ultra (Pi)',
+      source: 'builtin',
+      agents: ['pi'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { pi: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', contextWindow: 1_048_576, efforts: [], defaultEffort: null }] },
+      connected: false,
+    }]} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={onDone} />);
+
+    const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
+    fireEvent.change(search, { target: { value: 'gemini' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Google AI Ultra \(Pi\)/ }));
+    const browserLogin = screen.getByRole('button', { name: 'settings.providers.button.authorize' });
+    if (method === 'browser') {
+      expect(screen.queryByRole('button', { name: 'settings.providers.localAccount.usePi' })).toBeNull();
+    }
+    fireEvent.click(method === 'local'
+      ? await screen.findByRole('button', { name: 'settings.providers.localAccount.usePi' })
+      : browserLogin);
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('google-ai-ultra'));
+    expect(login).toHaveBeenCalledExactlyOnceWith('google-ai-ultra', {
+      ownerId: expect.any(String), ...(method === 'local' ? { method } : {}),
+    });
   });
 
   it('lists Google Gemini under subscriptions, deduplicates Antigravity, auto-installs on click, and signs in natively', async () => {
@@ -3108,6 +3248,12 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     expect(screen.getByRole('button', { name: /Google Gemini/ })).toBeTruthy();
 
     fireEvent.click(geminiRow);
+    expect(install).not.toHaveBeenCalled();
+
+    const initialInstallBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.installAction',
+    });
+    fireEvent.click(initialInstallBtn);
     await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
     expect(install).toHaveBeenCalledWith('market-agy-1', {
       expectedReleaseId: 'rel-0.7.2',
@@ -3179,9 +3325,11 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     expect(command).not.toHaveBeenCalled();
   });
 
-  it('auto-enables a disabled Antigravity plugin and shows already-connected Google accounts', async () => {
+  it('only enables Antigravity on request and lets users retry before showing existing accounts', async () => {
+    const geminiPreset = BUNDLED_CATALOG.presets!.find((preset) => preset.id === 'google-gemini-api')!;
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [geminiPreset] });
     const disabledGhost = makeInstalledAntigravity(false);
-    const setEnabled = vi.fn().mockResolvedValue(undefined);
+    const setEnabled = vi.fn().mockRejectedValueOnce(new Error('Enable failed')).mockResolvedValue(undefined);
     const listPluginEngines = vi.fn().mockResolvedValue([makeEngineView('available')]);
     const subCommand = vi.fn().mockResolvedValue({
       providerId: ANTIGRAVITY_ENGINE_PROVIDER,
@@ -3226,9 +3374,19 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
       />,
     );
 
-    await waitFor(() =>
-      expect(setEnabled).toHaveBeenCalledWith('_root__cindy-antigravity-acp', true, 'approved:rev-1'),
-    );
+    await screen.findByRole('button', { name: 'settings.ghosts.detail.enable' });
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(screen.queryByText('settings.providers.wizard.googleGeminiSubscription.enabling')).toBeNull();
+    fireEvent.click(await screen.findByTestId('google-gemini-path-api-credits'));
+    expect(screen.getByTestId('google-ai-monthly-credits-panel')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('google-gemini-path-antigravity'));
+    expect(setEnabled).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.enable' }));
+    const retry = await screen.findByRole('button', { name: 'settings.providers.wizard.retryPlugin' });
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith('_root__cindy-antigravity-acp', true, 'approved:rev-1');
+    fireEvent.click(retry);
+    expect(setEnabled).toHaveBeenLastCalledWith('_root__cindy-antigravity-acp', true, 'approved:rev-1');
     expect(window.electronAPI.pluginMarket.install).not.toHaveBeenCalled();
     expect(await screen.findByText('dash@google.com')).toBeTruthy();
     expect(screen.getByText('Google AI Ultra')).toBeTruthy();
@@ -3292,9 +3450,48 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     resolveLogin({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
 
     fireEvent.click(await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ }));
-    const useApiKey = await screen.findByRole('button', { name: 'settings.providers.wizard.useApiKey' });
-    fireEvent.click(useApiKey);
+    const openExternal = vi.fn().mockResolvedValue({ success: true });
+    Object.assign(window.electronAPI, { openExternal });
+
+    const creditsRadio = await screen.findByTestId('google-gemini-path-api-credits');
+    fireEvent.click(creditsRadio);
+    const creditsPanel = await screen.findByTestId('google-ai-monthly-credits-panel');
+    expect(within(creditsPanel).getByText('$10')).toBeTruthy();
+    expect(within(creditsPanel).getByText('$40')).toBeTruthy();
+    expect(within(creditsPanel).getByText('$100')).toBeTruthy();
+
+    fireEvent.click(
+      within(creditsPanel).getByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiSubscription.claimCreditsAction',
+      }),
+    );
+    expect(openExternal).toHaveBeenCalledWith(
+      'https://aistudio.google.com/docs/google-ai-plans#claim-api-credits',
+    );
+
+    fireEvent.click(
+      within(creditsPanel).getByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiSubscription.continueApiKey',
+      }),
+    );
     expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
+    expect(screen.getByTestId('google-gemini-api-plan-hint')).toBeTruthy();
+    expect(screen.getByPlaceholderText('AIza…')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    expect(await screen.findByTestId('google-ai-monthly-credits-panel')).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiSubscription.continueApiKey',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiApi.switchToAntigravity',
+      }),
+    );
+    expect(await screen.findByTestId('google-gemini-antigravity-panel')).toBeTruthy();
   });
 
   it.each(['ready', 'signed-out'] as const)('defaults to a standalone provider when the existing Google account is %s', async (status) => {

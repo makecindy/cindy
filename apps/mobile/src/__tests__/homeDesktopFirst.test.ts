@@ -1,16 +1,35 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { i18n } from '@/i18n';
 import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
 import { applyRemoteScheduleTimingsToIndex, type RemoteScheduleTimingPatch } from '@/scheduler/remoteScheduleEvents';
-import { replaceSessionScheduleIndexEntries } from '@/session/scheduleIndex';
+import { replaceSessionScheduleIndexEntries, scheduleIndexSessionIdsForDevice } from '@/session/scheduleIndex';
+import { reconcileMobileScheduleUnreadRuns } from '@/session/remoteReadReplay';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
 import { connectionHealthCopy, describeRemoteError } from '@/device-link/remoteStatus';
 import { isTaskSuggestionsSyncPending } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { HomeRemoteDeviceIcon } from '@/session/HomeRemoteDeviceIcon';
+import { lightColors } from '@/theme/tokens';
+
+vi.mock('react-native', () => ({
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
+    createElement('div', { 'data-testid': testID }, children),
+}));
+vi.mock('lucide-react-native', () => ({
+  MonitorOff: (props: { color: string }) => createElement('i', { 'data-color': props.color }),
+}));
+vi.mock('@/device-link/MobileDeviceIcon', () => ({
+  LinkedMobileDeviceIcon: () => null,
+}));
+vi.mock('@/theme', () => ({
+  useTheme: () => ({ colors: lightColors }),
+}));
 
 function readSource(relativePath: string): string {
   return readFileSync(resolve(process.cwd(), relativePath), 'utf8').replace(/\r\n/g, '\n');
@@ -171,7 +190,8 @@ describe('mobile Home connection feedback', () => {
       source.indexOf('const disconnectedDeviceIds = useMemo('),
       source.indexOf('const runningSessionIdsRaw = useMemo('),
     );
-    expect(disconnectedBlock).toContain("network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false");
+    expect(disconnectedBlock).toContain('const connection = { network, status, getPresenceAvailability, revokedDevices };');
+    expect(disconnectedBlock).toContain('if (isHomeDeviceDisconnected(deviceId, connection)) ids.add(deviceId);');
     expect(disconnectedBlock).not.toMatch(/device.online|unresponsiveDevices/);
     expect(source).toContain('const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));');
   });
@@ -346,7 +366,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain("if (status === 'connecting') return t('devices.list.connection.connecting');");
     expect(source).toContain("if (status === 'stopped') return t('devices.list.connection.disconnected');");
     expect(source).toContain('styles.connectionIconButton');
-    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen]');
+    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen] = useHomePopupState(false);');
+    expect(source).toContain('const [chromeMenuOpen, setChromeMenuOpen] = useHomePopupState(false);');
     expect(source).toContain('const [groupByProject, setGroupByProject]');
     expect(source).toContain('testID="home.deviceMenu"');
     expect(source).toContain('testID="home.chromeMenu"');
@@ -452,7 +473,8 @@ describe('mobile home desktop-first surface', () => {
 
     expect(searchBar).toContain('<NativePullDownMenu');
     expect(source).toContain('<HomeSearchBar');
-    expect(source).toContain('onOpenFilter={() => setSearchFilterOpen(true)}');
+    expect(source).toContain('const openSearchFilter = useStableCallback(() => setSearchFilterOpen(true));');
+    expect(source).toContain('onOpenFilter={openSearchFilter}');
     expect(source).not.toContain('onOpenFilter={openDisplaySettings}');
     expect(source).toContain('<ConversationSearchFilterSheet');
     expect(searchBar).toMatch(/testID=\{testIDs\?\.filter \?\? ['"]home\.searchFilterButton['"]\}/);
@@ -531,10 +553,11 @@ describe('mobile home desktop-first surface', () => {
     expect(vendorIconSource).toContain('<MobileAgentMark agentKind={agentKind} color={color} size={size} />');
     expect(vendorIconSource).not.toContain('viewBox="136 137 282 158"');
     expect(vendorIconSource).not.toContain('transform="translate(');
-    expect(vendorIconSource).toContain('Easing.inOut(Easing.ease)');
-    expect(homeSource).toContain('const sessionIsRunning = useSessionRunning(latestItem.session.id);');
+    expect(vendorIconSource).toContain('tracks={RUNNING_BREATH_TRACKS}');
+    expect(homeSource).toContain('const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;');
     expect(homeSource).not.toContain('useRemoteSessionStoreVersion();');
-    expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(homeSource).toContain('remoteSessionStore.subscribeHomeStatus');
     expect(homeSource).toContain('useRemoteSessionMessagePreview(item.session.id)');
     expect(homeSource).toContain('useRemoteMessageVersion(normalizedSearchQuery.length > 0)');
     expect(readSource('src/session/HomeSessionInfoMeta.tsx')).toContain('useMinuteNow();');
@@ -759,14 +782,23 @@ describe('mobile home desktop-first surface', () => {
     expect(stylesSource).not.toContain('automationGroupChildrenCindy');
   });
 
+  it('renders an offline remote device icon with the current neutral theme color', () => {
+    const markup = renderToStaticMarkup(createElement(HomeRemoteDeviceIcon, {
+      deviceId: 'mac',
+      offline: true,
+      testID: 'home.sessionRemoteDeviceIcon.session',
+    }));
+    expect(markup).toContain(`data-color="${lightColors.textTertiary}"`);
+  });
+
   it('keeps presence global while reconnecting only the visible Home sync scope', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
     expect(source).toContain('void loadHome({ visible: false });');
-    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId\)/);
+    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId,\s*homeDeviceDirectoryScopeKey\)/);
     expect(source).toContain('await syncInFlightRef.current;');
     expect(source).toMatch(/startBoundedStartupRead\(\s*loadDeviceIdentityCache\(\)/);
-    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current\)/);
+    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current, homeAuthOwner\.accountKey\)/);
     const preferenceHydrationStart = source.indexOf(
       'const expectedAccountGeneration = homeAccountGenerationRef.current;\n    let cancelled = false;\n    const read = startBoundedStartupRead<HomeViewPreferences | null>(',
     );
@@ -809,7 +841,9 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('mergeDeviceViewsWithFreshPresence(');
     expect(source).toContain('markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);');
     expect(source).toContain('collectFreshPresenceDeviceIds(presenceFreshnessRef.current, presenceEpochAtFetchStart)');
-    expect(source).toContain('progressViewOffset={residentList.enabled ? 0 : chromeHeight}');
+    expect(source).toContain('const listTopInset = residentList.enabled ? 0 : chromeHeight;');
+    expect(source).toContain('const scrollTopInset = searchVisible ? 0 : listTopInset;');
+    expect(source).toContain('progressViewOffset={scrollTopInset}');
     expect(source).toContain('onRefresh={refreshHome}');
     expect(source).toContain('onPress={refreshHome}');
     expect(source).toContain('patchDeviceViewsWithPresence(');
@@ -862,7 +896,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('devicesRef.current = [];');
     expect(source).toContain('setDevices([]);');
     expect(source).toContain('setDeviceConnectionStates({});');
-    expect(source).toContain('setScheduleIndex(new Map());');
+    expect(source).toContain('useRetainedHomeState<Map<string, RemoteSessionScheduleInfo>>(viewSession, HOME_SCHEDULE_INDEX_KEY, () => new Map());');
 
     expect(source).toContain('const accountGenerationAtStart = accountGeneration;');
     expect(source).toContain('hydrateDeviceSessions(item.device, accountGenerationAtStart)');
@@ -907,7 +941,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('onPress={() => openNewSession()} testID="home.headerNewSessionButton">');
     expect(source).toContain("const guardedPush = useTaskListNavigation({ sidebar: sidebarNavigation, runNavigation });");
     expect(source).toContain('onPress={openChromeMenu}\n          testID="home.chromeMenu"');
-    expect(source).not.toContain('onDismiss');
+    const guide = source.slice(source.indexOf('<RemoteAccessGuide')).split('/>')[0];
+    expect(guide).not.toContain('onDismiss');
 
     const guideSource = readSource('src/components/RemoteAccessGuide.tsx');
     const t = i18n.getFixedT('zh-CN');
@@ -963,7 +998,8 @@ describe('home menu presentation', () => {
 
   it('mounts the drawer search only after the Android dialog fully unmounts', () => {
     const home = readSource('src/session/HomeSurface.tsx');
-    expect(home).toContain('pendingMenuActionRef.current = () => setSearchOpen(true);');
+    expect(home).toContain('const openSearch = useCallback(() => setSearchOpen(true), [setSearchOpen]);');
+    expect(home).toContain('pendingMenuActionRef.current = openSearch;');
   });
 });
 
@@ -1061,6 +1097,7 @@ describe('Home list sync wiring', () => {
       homeSyncTargetDeviceIdsRef: { current: new Set(['dev']) },
       scheduleEventVersionsRef: { current: new Map() },
       remoteSessionStore: { getSessions: () => session, requestReseed },
+      scheduleIndexSessionIdsForDevice,
       screenFocusedRef: { current: true },
       markHomeScheduleIndexDirty: vi.fn(),
       refreshDeviceScheduleIndex,
@@ -1077,7 +1114,34 @@ describe('Home list sync wiring', () => {
     expect(refreshDeviceScheduleIndex).toHaveBeenCalledExactlyOnceWith('dev', ['known']);
   });
 
-  it('keeps the newer skipped timing when the in-flight Home index read arrives', async () => {
+  it('refreshes replayed schedule reads only for the owning shard after a re-link', () => {
+    const effectStart = source.indexOf('useEffect(() => subscribeMobileReplayedScheduleReads(');
+    const effectEnd = source.indexOf('}), [refreshDeviceScheduleIndex]);', effectStart);
+    const effect = source.slice(effectStart, effectEnd + '}), [refreshDeviceScheduleIndex]);'.length);
+    const sessions = [
+      { id: 'local', deviceLinkDeviceId: 'current' },
+      { id: 'relinked', deviceLinkDeviceId: 'previous', canonicalDeviceId: 'current' },
+    ];
+    const unread: RemoteSessionScheduleInfo = {
+      scheduleId: 'schedule', scheduleName: 'Heartbeat', running: false, latestRunAt: 60_000, unreadRunIds: ['run'], unreadCount: 1,
+    };
+    const read = { ...unread, unreadRunIds: [], unreadCount: 0 };
+    let index = new Map<string, RemoteSessionScheduleInfo>([['local', unread], ['relinked', unread]]);
+    const bindings = {
+      useEffect: (subscribe: () => void) => subscribe(),
+      subscribeMobileReplayedScheduleReads: (notify: (deviceId: string) => void) => notify('current'),
+      remoteSessionStore: { getSessions: () => sessions },
+      scheduleIndexSessionIdsForDevice,
+      refreshDeviceScheduleIndex: (_deviceId: string, sessionIds: string[]) => {
+        index = replaceSessionScheduleIndexEntries(index, sessionIds, new Map([['local', read]]));
+      },
+    };
+    new Function(...Object.keys(bindings), effect)(...Object.values(bindings));
+    expect(index.get('local')).toEqual(read);
+    expect(index.get('relinked')).toEqual(unread);
+  });
+
+  it.each(['active', 'archived', 'all'])('applies current %s Home index reads with the newer skipped timing', async (requestedListFilter) => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     const code = ts.transpileModule(refresh, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const timing = new Map<string, RemoteScheduleTimingPatch>();
@@ -1094,18 +1158,25 @@ describe('Home list sync wiring', () => {
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
-      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: () => true,
+      requestedListFilter,
+      remoteSessionStore: { getHomeSessions: () => [] }, archivedPageNeedsScheduleHistory: () => true,
+      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: vi.fn(() => true),
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
-      loadDeviceSessionScheduleIndex: () => load, invoke: vi.fn(),
+      loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
-      applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries,
+      applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
+      homeCacheUserId: 'owner', homeDeviceDirectoryScopeKey: 'scope', collectHomeListSnapshot: () => ({ sessions: [] }), scheduleHomeListSnapshotPersist: vi.fn(),
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));
     run('dev', ['s1']);
     timing.set('sched', { scheduleId: 'sched', lastFinishedAt: 61_000, nextFireAt: 120_000 });
     finish(stale);
     await vi.waitFor(() => expect(index.get('s1')).toMatchObject({ running: false, nextFireAt: 120_000 }));
+    const history = requestedListFilter === 'archived';
+    expect(bindings.loadDeviceSessionScheduleIndex).toHaveBeenCalledWith('dev', bindings.invoke, expect.any(Function), history);
+    expect(bindings.isCurrentSessionScheduleIndex).toHaveBeenCalledWith('dev', stale, history);
+    expect(bindings.scheduleHomeListSnapshotPersist).toHaveBeenCalledExactlyOnceWith('owner', bindings.collectHomeListSnapshot, undefined, 'scope');
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 
@@ -1126,6 +1197,15 @@ describe('Home list sync wiring', () => {
     const reseed = source.slice(source.indexOf('remoteSessionStore.registerReseedHandler(item.device.deviceId'));
     expect(reseed.indexOf('homeListFreshnessRef.current.invalidate(item.device.deviceId);'))
       .toBeLessThan(reseed.indexOf('void hydrateDeviceSessions(item.device, accountGeneration'));
+  });
+
+  it('passes a memoized HomeListHeader element to SectionList instead of inline JSX', () => {
+    expect(source).toContain('const EMPTY_SHARED_ROWS: readonly SharedHomeRow[] = [];');
+    expect(source).toContain('const MemoHomeTeammatesSection = memo(HomeTeammatesSection);');
+    expect(source).toContain('export const HomeListHeader = memo(function HomeListHeader(');
+    expect(source).toContain('const listHeaderComponent = useMemo(');
+    expect(source).toContain('ListHeaderComponent={listHeaderComponent}');
+    expect(source).not.toContain('ListHeaderComponent={<>');
   });
 
   it('clears freshness with the rest of the account-owned Home state', () => {
@@ -1152,11 +1232,14 @@ describe('Home list sync wiring', () => {
     expect(revokedEnd).toBeGreaterThan(revokedStart);
     const publishBlock = source.slice(publishStart, revokedStart);
     expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('remoteSessionStore.batch(() => {');
     expect(publishBlock).toContain('if (policy.publishIdentity)');
     expect(publishBlock).toContain('if (policy.publishDirectory)');
-    const presenceStart = publishBlock.indexOf('if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;');
+    expect(publishBlock).toContain('setConversationSearchDeviceModels(deviceModels)');
+    const presenceStart = publishBlock.indexOf('useDeviceLinkPresenceBatchEffect(');
     expect(presenceStart).toBeGreaterThan(-1);
     const presenceEffect = publishBlock.slice(presenceStart);
+    expect(presenceEffect).toContain('deviceIdentityCacheReady');
     expect(presenceEffect.indexOf("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;"))
       .toBeLessThan(presenceEffect.indexOf('patchDeviceViewsWithPresence('));
     const revokedEffect = source.slice(revokedStart, revokedEnd);

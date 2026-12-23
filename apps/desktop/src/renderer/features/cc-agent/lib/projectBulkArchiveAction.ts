@@ -1,11 +1,14 @@
+import { isTaskListSession, type TaskListSessionIdentity } from '@cindy/maker-shared/session-identity';
 import type { FilterStatus } from '../hooks/useSidebarFilter';
+import type { OrcaRole } from '@/lib/ccAgent.types';
 
 export type ProjectBulkArchiveAction = 'archive' | 'unarchive';
 
-export interface ProjectBulkArchiveSession {
+export interface ProjectBulkArchiveSession extends TaskListSessionIdentity {
   id: string;
   status: 'active' | 'archived' | 'deleted';
   pinnedAt: string | null;
+  orcaRole?: OrcaRole | null;
 }
 
 export interface ProjectBulkArchiveCandidates<T extends ProjectBulkArchiveSession> {
@@ -26,7 +29,7 @@ export function selectProjectBulkArchiveCandidates<T extends ProjectBulkArchiveS
 ): ProjectBulkArchiveCandidates<T> {
   const sourceStatus = action === 'archive' ? 'active' : 'archived';
   const inProject = sessions.filter(
-    (session) => belongsToProject(session) && session.status === sourceStatus,
+    (session) => isTaskListSession(session) && belongsToProject(session) && session.status === sourceStatus,
   );
 
   if (action === 'unarchive') {

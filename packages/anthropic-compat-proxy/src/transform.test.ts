@@ -12,6 +12,7 @@ import {
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createToolExchangeAdjacencyRecoveryRule,
@@ -1093,6 +1094,48 @@ describe('Responses tool audio recovery', () => {
   });
 });
 
+describe('Responses cumulative audio recovery', () => {
+  const rule = createResponsesCumulativeAudioRecoveryRule();
+  const audio = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
+  const file = { type: 'input_file', file_data: 'fixture-file' };
+  const oldOutput = { type: 'function_call_output', call_id: 'call-old', output: [audio, file] };
+  const user = { role: 'user', content: [audio, { type: 'input_text', text: 'Continue' }] };
+  const currentOutput = { type: 'custom_tool_call_output', call_id: 'call-new', output: [audio, file] };
+  const input = [{ role: 'user', content: [audio] }, oldOutput, user, currentOutput];
+
+  it('only replaces historical tool audio on the outbound copy', () => {
+    const body = buf({ input, metadata: { audio } });
+    const original = Buffer.from(body);
+    const rewritten = rule.strip(body)!;
+    expect(JSON.parse(rewritten.toString())).toEqual({
+      input: [input[0], { ...oldOutput, output: [
+        { type: 'input_text', text: '[Historical tool audio omitted after the upstream rejected the combined audio input size. Re-read the recording if needed.]' }, file,
+      ] }, user, currentOutput],
+      metadata: { audio },
+    });
+    expect(body).toEqual(original);
+    expect(rule.strip(rewritten)).toBeNull();
+  });
+
+  it('requires an explicit size rejection and a reliable user boundary', () => {
+    expect(rule.matches('The combined audio input is too large. Please shorten the recordings or send fewer recordings together.')).toBe(true);
+    expect(rule.matches('Audio input is not available.')).toBe(false);
+    expect(rule.matches('Invalid audio format.')).toBe(false);
+    expect(rule.matches('Request body too large.')).toBe(false);
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
+    expect(rule.allowExtraRules).toBe(false);
+    for (const body of [
+      Buffer.from('invalid'), buf(null), buf({ input: 'text' }),
+      buf({ input: [oldOutput, currentOutput] }),
+      buf({ input: [user, currentOutput] }),
+      buf({ input: [...input, { role: 'user', content: [] }] }),
+      buf({ input: [...input, { type: 'reasoning', role: 'user', content: 'invalid' }] }),
+      buf({ input, previous_response_id: 'resp_previous' }),
+      buf({ input, conversation: 'conv_previous' }),
+    ]) expect(rule.strip(body)).toBeNull();
+  });
+});
+
 describe('createThreadStripController', () => {
   it('marks active threads and clears them when model changes', () => {
     const controller = createThreadStripController();
@@ -1234,6 +1277,17 @@ describe('createActiveStripTransform', () => {
 
     expect(out).toBeNull();
   });
+
+  it('evicts least-recently-used threads once the cap is exceeded', () => {
+    const controller = createThreadStripController(2);
+    controller.markActive('t1', 'm');
+    controller.markActive('t2', 'm');
+    expect(controller.shouldStrip('t1')).toBe(true);
+    controller.markActive('t3', 'm');
+    expect(controller.shouldStrip('t1')).toBe(true);
+    expect(controller.shouldStrip('t2')).toBe(false);
+    expect(controller.shouldStrip('t3')).toBe(true);
+  });
 });
 
 describe('recovery rule factories', () => {
@@ -1281,6 +1335,10 @@ describe('recovery rule factories', () => {
     expect(rule.id).toBe('empty_thinking');
     expect(rule.enabled()).toBe(true);
     expect(rule.matches('messages.7.content.0.thinking: each thinking block must contain thinking')).toBe(true);
+    expect(rule.matches('messages.167.content.0.thinking: each thinking block must contain non-whitespace thinking')).toBe(true);
+    expect(rule.matches('each thinking block must contain non-whitespace thinking_signature')).toBe(false);
+    expect(rule.matches('messages.7.content.0.thinking.signature: Invalid signature in thinking block')).toBe(false);
+    expect(rule.matches('messages.7.content.0: text content blocks must contain non-whitespace text')).toBe(false);
     expect(rule.matches('invalid_encrypted_content')).toBe(false);
     expect(
       rule.strip(buf({ messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: '' }] }] })),

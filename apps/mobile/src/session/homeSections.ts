@@ -1,11 +1,10 @@
 import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
-  isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
-import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
+import { mobileTaskInboxContextSignals } from './teammateWorkspaceTasks';
 import type { HomePinnedSort } from './homeDisplaySettings';
 import { i18n } from '@/i18n';
 import {
@@ -63,7 +62,13 @@ export type HomeTaskRow =
 
 export type HomeRow = HomeTaskRow;
 
-export type HomeSection<Row extends HomeRow = HomeRow> = { data: Row[]; key: string; title: string | null; count?: number };
+export type HomeSection<Row extends HomeRow = HomeRow> = {
+  data: Row[];
+  key: string;
+  title: string | null;
+  count?: number;
+  projectSummary?: string;
+};
 
 export const HOME_MAIN_SECTION_KEY = 'main';
 
@@ -85,23 +90,27 @@ export interface HomeSectionOptions {
   sourceLabel?: string;
 }
 
+export function buildPinnedHomeSections(
+  pinned: MobileHomePresentation['pinned'],
+  pinnedCollapsed: boolean,
+  options: Pick<HomeSectionOptions, 'pinnedSort' | 'pinnedOrder'>,
+): HomeSection<HomeTaskRow>[] {
+  if (!pinned.length) return [];
+  return [{
+    data: pinnedCollapsed ? [] : orderedPinnedItems(pinned, options.pinnedSort ?? 'manual', options.pinnedOrder ?? [])
+      .map((item) => ({ item, key: `pinned:${item.session.id}`, kind: 'session', source: 'pinned' })),
+    key: 'pinned',
+    title: i18n.t('session.row.pinnedSection'),
+  }];
+}
+
 export function buildHomeSections(
   home: MobileHomePresentation,
   groupByProject: boolean,
   pinnedCollapsed: boolean,
   options: HomeSectionOptions = {},
 ): HomeSection<HomeTaskRow>[] {
-  const sections: HomeSection<HomeTaskRow>[] = [];
-  if (home.pinned.length > 0) {
-    sections.push({
-      data: pinnedCollapsed
-        ? []
-        : orderedPinnedItems(home.pinned, options.pinnedSort ?? 'manual', options.pinnedOrder ?? []).map((item) => ({ item, key: `pinned:${item.session.id}`, kind: 'session', source: 'pinned' })),
-      key: 'pinned',
-      title: i18n.t('session.row.pinnedSection'),
-    });
-  }
-
+  const sections = buildPinnedHomeSections(home.pinned, pinnedCollapsed, options);
   if (options.groupDevice) {
     const devices = new Map<string, { chats: RemoteSessionListItem[]; projects: MobileHomeProjectGroup[] }>();
     const bucket = (id: string) => {
@@ -547,11 +556,15 @@ function sortSessionItems(
 ): RemoteSessionListItem[] {
   const ctx = options.priorityContext ?? EMPTY_HOME_PRIORITY_CONTEXT;
   if (options.sortBy === 'priority') {
-    return items.slice().sort((a, b) => compareSessionItemsByPriority(a, b, ctx));
+    return items.map(item => ({
+      item,
+      rank: sessionPriorityRank(item.session.id, ctx),
+      recency: sessionPriorityRecencyMs(item.session.id, activityMsFromIso(item.lastActivityAt), ctx),
+    })).sort((a, b) => a.rank - b.rank || b.recency - a.recency
+      || compareSessionListStrings(a.item.session.id, b.item.session.id)).map(entry => entry.item);
   }
   if (options.sortBy === 'created') {
-    return items.slice().sort((a, b) =>
-      sessionCreatedMs(b) - sessionCreatedMs(a) || compareSessionListStrings(a.session.id, b.session.id));
+    return sortByNewest(items, sessionCreatedMs, item => item.session.id);
   }
   return items.slice().sort((a, b) =>
     compareSessionListStrings(b.lastActivityAt, a.lastActivityAt) || compareSessionListStrings(a.session.id, b.session.id));
@@ -578,16 +591,22 @@ function sortHomeRows(rows: HomeTaskRow[], options: HomeSectionOptions): HomeTas
 function sortHomeRowsByTaskSort(rows: HomeTaskRow[], options: HomeSectionOptions): HomeTaskRow[] {
   const ctx = options.priorityContext ?? EMPTY_HOME_PRIORITY_CONTEXT;
   if (options.sortBy === 'priority') {
-    return rows.slice().sort((a, b) =>
-      homeRowPriorityRank(a, ctx) - homeRowPriorityRank(b, ctx)
-      || homeRowPriorityRecencyMs(b, ctx) - homeRowPriorityRecencyMs(a, ctx)
-      || compareSessionListStrings(a.key, b.key));
+    return rows.map(row => ({
+      row, rank: homeRowPriorityRank(row, ctx), recency: homeRowPriorityRecencyMs(row, ctx),
+    })).sort((a, b) => a.rank - b.rank || b.recency - a.recency
+      || compareSessionListStrings(a.row.key, b.row.key)).map(entry => entry.row);
   }
   if (options.sortBy === 'created') {
-    return rows.slice().sort((a, b) =>
-      homeRowCreatedMs(b) - homeRowCreatedMs(a) || compareSessionListStrings(a.key, b.key));
+    return sortByNewest(rows, homeRowCreatedMs, row => row.key);
   }
   return rows.slice().sort(compareHomeRowsByActivityDesc);
+}
+
+function sortByNewest<T>(items: readonly T[], timestamp: (item: T) => number, key: (item: T) => string): T[] {
+  if (items.length < 2) return items.slice();
+  return items.map(item => ({ item, time: timestamp(item) }))
+    .sort((a, b) => b.time - a.time || compareSessionListStrings(key(a.item), key(b.item)))
+    .map(entry => entry.item);
 }
 
 function homeRowCreatedMs(row: HomeTaskRow): number {
@@ -606,17 +625,6 @@ function sessionCreatedMs(item: RemoteSessionListItem): number {
     if (ms > max) max = ms;
   }
   return max;
-}
-
-function compareSessionItemsByPriority(
-  a: RemoteSessionListItem,
-  b: RemoteSessionListItem,
-  ctx: HomeListPriorityContext,
-): number {
-  return sessionPriorityRank(a.session.id, ctx) - sessionPriorityRank(b.session.id, ctx)
-    || sessionPriorityRecencyMs(b.session.id, activityMsFromIso(b.lastActivityAt), ctx)
-      - sessionPriorityRecencyMs(a.session.id, activityMsFromIso(a.lastActivityAt), ctx)
-    || compareSessionListStrings(a.session.id, b.session.id);
 }
 
 function compareHomeRowsByActivityDesc(a: HomeTaskRow, b: HomeTaskRow): number {
@@ -666,6 +674,18 @@ function snoozeLabel(until: number, pendingSync = false): string {
   return pendingSync ? `${base} · ${i18n.t('devices.list.menu.inbox.pendingSync')}` : base;
 }
 
+function workingProjectSummary(rows: readonly HomeRow[]): string | undefined {
+  const names = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== 'session' || row.source !== 'project') continue;
+    const name = row.projectLabel?.trim();
+    if (!name || names.has(name)) continue;
+    if (names.size === 3) return [...names].join(' · ') + '…';
+    names.add(name);
+  }
+  return names.size ? [...names].join(' · ') : undefined;
+}
+
 export function buildInboxHomeSections(
   home: MobileHomePresentation,
   collapsed: ReadonlySet<string>,
@@ -685,23 +705,21 @@ export function buildInboxHomeSections(
   const ctx = collectInboxHomePriorityContext(items, priorityContext.runningSessionIds, {
     heldPriorityRanks: new Map(priorityContext.heldPriorityRanks),
     recentlyViewedAtMs: new Map(priorityContext.recentlyViewedAtMs),
-  });
+  }, priorityContext.offlineSignals);
   for (const section of original) {
     if (section.key === 'pinned') continue;
     for (const row of section.data) {
       if (row.kind !== 'session') continue;
       for (const item of row.item.automationGroup?.items ?? [row.item]) {
         const task = item.session;
-        const canonicalDeviceId = (task as RemoteSession).canonicalDeviceId;
         const group = taskInboxSection(task, {
           ...taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx)),
-          following: item.scheduleInfo?.hasActiveFollowUp === true
-            || extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, task.deviceLinkDeviceId)) === true
-            || (!!canonicalDeviceId
-              && extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, canonicalDeviceId)) === true),
+          ...mobileTaskInboxContextSignals(task as RemoteSession, item.scheduleInfo?.hasActiveFollowUp, {
+            projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
+          }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
-          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
-          projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy
+            ?? priorityContext.offlineSignals?.get(task.id)?.turnInboxPolicy,
         }, nowMs);
         if (!group) continue;
         if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
@@ -735,6 +753,7 @@ export function buildInboxHomeSections(
       : 0);
     const key = `inbox-${group}`;
     sections.push({ key, title: i18n.t(`devices.list.menu.inbox.${group}`), count: data.length,
+      projectSummary: group === 'working' ? workingProjectSummary(data) : undefined,
       data: collapsed.has(key) ? [] : data });
   }
   return sections;

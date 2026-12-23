@@ -1,4 +1,5 @@
 import type { GhostControlPointCandidate } from '../../../shared/ghost';
+import type { CompanionPayloadScope } from '../../../shared/pluginRuntime';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Collapse } from '@/components/ui/collapse';
@@ -10,7 +11,11 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { useBotTranslation } from './botPronounContext';
 import type { BotCapabilities, BotProfile } from './botStore';
-import type { BotCapabilityEntry as Entry, BotCapabilityKind as Kind } from './botSettingsTarget';
+import type {
+  BotCapabilityCatalog as Catalog,
+  BotCapabilityEntry as Entry,
+  BotCapabilityKind as Kind,
+} from './botSettingsTarget';
 import { BotSkillPage, type BotSkillPageView } from './BotSkillPage';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -53,13 +58,16 @@ export function BotCapabilitySettings({
   const { t } = useBotTranslation();
   const { confirm } = useConfirmDialog();
   const editorDirtyRef = useRef<(() => boolean) | null>(null);
-  const [catalog, setCatalog] = useState<{ key: string; entries: Partial<Record<Kind, Entry[]>> }>({
+  const [catalog, setCatalog] = useState<{ key: string; owner?: ReturnType<typeof getDataOwnerGeneration>; entries: Catalog }>({
     key: '',
     entries: {},
   });
+  const [personalPending, setPersonalPending] = useState(false);
+  const personalRequestRef = useRef(0);
   const [localOpen, setOpen] = useState(false);
   const open = expanded ?? localOpen;
   const [revision, setRevision] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
   const requestRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -69,7 +77,7 @@ export function BotCapabilitySettings({
   const [pendingSkill, setPendingSkill] = useState<string | null>(null);
   const selected = { skill: skills, mcp: capabilities.mcpServers, toolset: capabilities.toolsets };
   const target = useBotSettingsTarget();
-  const defaultChain = target.useDefaultModelChain();
+  const { modelChain: defaultChain } = target.useModelDefaults();
   const modelChain = capabilities.modelChainOverride === null ? defaultChain : capabilities.modelChain;
   const modelChainKey = JSON.stringify(modelChain);
   const catalogKey = JSON.stringify([
@@ -124,11 +132,12 @@ export function BotCapabilitySettings({
     const isCurrent = () => requestRef.current === request && isDataOwnerGenerationCurrent(owner);
     setBusy(true);
     setError(false);
+    setPersonalPending(false);
     const load = async () => {
       try {
         const next = await target.capabilities.load(bot, JSON.parse(modelChainKey), isCurrent);
         if (!isCurrent()) return;
-        setCatalog({ key: catalogKey, entries: next });
+        setCatalog({ key: catalogKey, owner, entries: next });
         setError(kinds.some((kind) => !next[kind]));
       } catch {
         if (isCurrent()) setError(true);
@@ -140,7 +149,26 @@ export function BotCapabilitySettings({
     return () => {
       requestRef.current += 1;
     };
-  }, [open, catalogKey, bot.id, bot.canonicalSessionId, modelChainKey, target]);
+  }, [open, catalogKey, bot.id, bot.canonicalSessionId, modelChainKey, target, retryCount]);
+
+  const retryPersonal = async () => {
+    const { owner } = catalog;
+    if (!target.capabilities.loadPersonal || !owner || !isDataOwnerGenerationCurrent(owner)) return;
+    const reload = requestRef.current;
+    const request = ++personalRequestRef.current;
+    const isCurrent = () => requestRef.current === reload && personalRequestRef.current === request
+      && isDataOwnerGenerationCurrent(owner);
+    setPersonalPending(true);
+    try {
+      const retriedPersonal = await target.capabilities.loadPersonal(bot.id);
+      if (!isCurrent()) return;
+      setCatalog((current) => current.key !== catalogKey ? current
+        : { ...current, entries: { ...current.entries, personalFailed: false, retriedPersonal } });
+    } catch {
+    } finally {
+      if (isCurrent()) setPersonalPending(false);
+    }
+  };
 
   const setLearnedEnabled = async (slug: string, enabled: boolean) => {
     if (!target.skills || pendingSkill) return;
@@ -170,7 +198,7 @@ export function BotCapabilitySettings({
   const needle = query.trim().toLocaleLowerCase();
   const matches = (...parts: (string | undefined)[]) => !needle || parts.join(' ').toLocaleLowerCase().includes(needle);
   const rowsOf = (kind: Kind, personal: boolean) => {
-    const rows: Entry[] = (entries[kind] ?? [])
+    const rows: Entry[] = ((personal ? entries.retriedPersonal : undefined) ?? entries[kind] ?? [])
       .filter((item) => Boolean(item.personal) === personal)
       .map((item) => kind === 'toolset' ? {
         ...item,
@@ -210,6 +238,19 @@ export function BotCapabilitySettings({
   const groups: ReactNode[] = [];
 
   const projectMode = capabilities.projectMode === true;
+  const mcpFailed = error && target.kind === 'local' && catalog.key === catalogKey && !entries.mcp;
+  const retryButton = (
+    <Button variant="secondary" size="md" tone="danger" compact type="button"
+      onClick={mcpFailed ? () => setRetryCount(count => count + 1) : refresh}>
+      {t('bots.retry')}
+    </Button>
+  );
+  const mcpError = mcpFailed && (
+    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+      <span role="alert" className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.mcpLoadFailed')}</span>
+      {retryButton}
+    </div>
+  );
   if (!projectMode && matches(t('bots.capabilities.core.name'), t('bots.capabilities.core.hint'), 'teammate-guide')) {
     groups.push(
       <Group key="core" title={t('bots.capabilities.core.group')}>
@@ -224,7 +265,19 @@ export function BotCapabilitySettings({
   }
 
   const learned = rowsOf('skill', true);
-  if (entries.skill && (learned.rows.length || !needle)) {
+  if (entries.personalFailed) {
+    groups.push(
+      <Group key="learned" title={t('bots.capabilities.learned.group')}>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <span role="alert" className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.learned.loadFailed')}</span>
+          <Button variant="secondary" size="md" tone="danger" compact type="button"
+            disabled={busy || personalPending} onClick={() => void retryPersonal()}>
+            {t('bots.retry')}
+          </Button>
+        </div>
+      </Group>,
+    );
+  } else if ((entries.skill || entries.retriedPersonal) && (learned.rows.length || !needle)) {
     const fold = folded(learned.rows, Boolean(unfolded.learned), Boolean(needle));
     const row = (item: Row) => {
       const slug = item.id.replace(/^personal:/, '');
@@ -247,10 +300,14 @@ export function BotCapabilitySettings({
     );
   }
 
+  if (projectMode && mcpFailed)
+    groups.push(<Group key="mcp-error" title={t('bots.capabilities.mcp')}>{mcpError}</Group>);
+
   for (const kind of projectMode ? [] : ['skill', 'toolset', 'mcp'] as const) {
     const data = rowsOf(kind, false);
-    if (!data.rows.length && (needle || !entries[kind])) continue;
+    if (!data.rows.length && (needle || !entries[kind]) && !(kind === 'mcp' && mcpFailed)) continue;
     const key = `shared-${kind}`;
+    const unconfirmed = target.kind === 'remote' && !entries[kind];
     const fold = folded(data.rows, Boolean(unfolded[key]), Boolean(needle));
     const checkedCount = data.rows.filter((item) => item.checked).length;
     const meta = !entries[kind] ? undefined : data.mode === 'inherit'
@@ -258,7 +315,7 @@ export function BotCapabilitySettings({
       : t('bots.capabilities.selectedMeta', { count: checkedCount, total: data.total });
     const row = (item: Row) => (
       <ListRow key={item.id} title={item.name} hint={item.description} dim={!item.available}
-        note={item.cindyOfficial ? t('bots.capabilities.officialInherited') : item.available ? undefined : (
+        note={item.cindyOfficial ? t('bots.capabilities.officialInherited') : item.available || unconfirmed ? undefined : (
           <>
             {t(item.missing ? 'bots.capabilities.notOnThisComputer' : kind === 'toolset' ? 'bots.capabilities.notTurnedOn' : 'bots.capabilities.unavailableHint')}
             {kind === 'toolset' && !item.missing && onConfigure ? (
@@ -280,6 +337,7 @@ export function BotCapabilitySettings({
           label: t(kind === 'toolset' ? 'bots.capabilities.toolSettings' : 'bots.capabilities.manage'),
           onClick: () => onConfigure(kind),
         } : undefined}>
+        {kind === 'mcp' && mcpError}
         {fold.shown.map(row)}
         <Fold hidden={fold.hidden.map(row)} count={fold.hidden.length} open={Boolean(unfolded[key])}
           onToggle={() => setUnfolded((value) => ({ ...value, [key]: !value[key] }))} />
@@ -324,7 +382,9 @@ export function BotCapabilitySettings({
       </summary>
       <div className={cn('flex flex-col gap-5', expanded === undefined ? 'px-3 pt-4' : 'pt-1')}>
         <div className="flex flex-col gap-3">
-          <p className="text-12 leading-5 text-[var(--text-secondary)]">{t('bots.capabilities.intro')}</p>
+          <p className="text-12 leading-5 text-[var(--text-secondary)]">
+            {projectMode ? t('bots.capabilities.projectIntro') : t('bots.capabilities.intro')}
+          </p>
           <SearchInput
             ariaLabel={t('bots.capabilities.search')}
             placeholder={t('bots.capabilities.search')}
@@ -332,11 +392,7 @@ export function BotCapabilitySettings({
             onChange={setQuery}
           />
           {busy ? <p className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.loading')}</p> : null}
-          {error ? (
-            <Button variant="secondary" size="md" tone="danger" compact type="button" onClick={refresh}>
-              {t('bots.retry')}
-            </Button>
-          ) : null}
+          {error && !mcpFailed && retryButton}
         </div>
         {groups}
         {showPayloadPlugins ? (
@@ -355,64 +411,80 @@ const linkClass =
 function CompanionPayloadPlugins({ botId, needle, onlyGroup }: { botId: string; needle: string; onlyGroup: boolean }) {
   const { t } = useBotTranslation();
   const [candidates, setCandidates] = useState<GhostControlPointCandidate[] | null>(null);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Record<CompanionPayloadScope, string[]>>({ main: [], delegations: [] });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [open, setOpen] = useState(false);
   const api = window.electronAPI.ghosts;
   useEffect(() => {
     let mounted = true;
     const owner = getDataOwnerGeneration();
     const current = () => mounted && isDataOwnerGenerationCurrent(owner);
-    void Promise.all([api.listControlPointCandidates('will-model-request'), api.companionPayloadPlugins(botId)])
-      .then(([plugins, granted]) => {
+    void Promise.all([
+      api.listControlPointCandidates('will-model-request'),
+      api.companionPayloadPlugins(botId),
+      api.companionPayloadPlugins(botId, undefined, undefined, 'delegations'),
+    ]).then(([plugins, main, delegations]) => {
         if (!current()) return;
         setCandidates(plugins);
-        setSelected(granted);
+        setSelected({ main, delegations });
       }, () => { if (current()) setFailed(true); });
     return () => { mounted = false; };
   }, [api, botId]);
 
-  const available = candidates ?? [];
-  const groupMatches = [t('runtimePlugins.companionPayloadTitle'), t('runtimePlugins.companionPayloadDescription')]
-    .join(' ').toLocaleLowerCase().includes(needle);
-  const rows = folded([
-    ...available.map(plugin => ({
-      id: plugin.pluginId, name: plugin.name, checked: selected.includes(plugin.pluginId), available: true, disabled: false,
-    })),
-    ...selected.filter(id => !available.some(plugin => plugin.pluginId === id))
-      .map(id => ({ id, name: id, checked: true, available: false, disabled: false })),
-  ].filter(plugin => groupMatches || plugin.name.toLocaleLowerCase().includes(needle)), open, !!needle);
-  if (!rows.shown.length && !failed) {
-    return candidates && needle && onlyGroup
-      ? <p className="py-12 text-center text-13 text-[var(--text-secondary)]">{t('bots.capabilities.empty')}</p>
-      : null;
-  }
-  const update = async (id: string, enabled: boolean) => {
+  const update = async (scope: CompanionPayloadScope, id: string, enabled: boolean) => {
     const owner = getDataOwnerGeneration();
     setBusy(true);
     setFailed(false);
     try {
-      const granted = await api.companionPayloadPlugins(botId, id, enabled);
-      if (isDataOwnerGenerationCurrent(owner)) setSelected(granted);
+      const granted = await api.companionPayloadPlugins(botId, id, enabled, scope);
+      if (isDataOwnerGenerationCurrent(owner)) setSelected(current => ({ ...current, [scope]: granted }));
     } catch {
       if (isDataOwnerGenerationCurrent(owner)) setFailed(true);
     } finally {
       if (isDataOwnerGenerationCurrent(owner)) setBusy(false);
     }
   };
+  const available = candidates ?? [];
+  const sections = (['main', 'delegations'] as const).map(scope => {
+    const title = t(scope === 'main' ? 'runtimePlugins.companionPayloadTitle' : 'runtimePlugins.companionDelegationPayloadTitle');
+    const description = t(scope === 'main' ? 'runtimePlugins.companionPayloadDescription' : 'runtimePlugins.companionDelegationPayloadDescription');
+    const groupMatches = `${title} ${description}`.toLocaleLowerCase().includes(needle);
+    const grants = selected[scope];
+    const rows = [
+      ...available.map(plugin => ({
+        id: plugin.pluginId, name: plugin.name, checked: grants.includes(plugin.pluginId), available: true, disabled: false,
+      })),
+      ...grants.filter(id => !available.some(plugin => plugin.pluginId === id))
+        .map(id => ({ id, name: id, checked: true, available: false, disabled: false })),
+    ].filter(plugin => groupMatches || plugin.name.toLocaleLowerCase().includes(needle));
+    return { scope, title, description, rows };
+  }).filter(section => section.rows.length > 0);
+  return <>
+    {sections.map(({ scope, ...section }) => <CompanionPayloadPluginGroup key={scope} {...section}
+      searching={!!needle} busy={busy} update={(id, enabled) => void update(scope, id, enabled)} />)}
+    {failed && <p role="alert" className="px-4 py-3 text-12 text-[var(--text-secondary)]">{t('runtimePlugins.failed')}</p>}
+    {!failed && candidates && needle && onlyGroup && !sections.length &&
+      <p className="py-12 text-center text-13 text-[var(--text-secondary)]">{t('bots.capabilities.empty')}</p>}
+  </>;
+}
+
+function CompanionPayloadPluginGroup({ title, description, rows, searching, busy, update }: {
+  title: string; description: string; rows: Row[]; searching: boolean; busy: boolean;
+  update(id: string, enabled: boolean): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { shown, hidden } = folded(rows, open, searching);
   const row = (plugin: Row) => (
     <ListRow key={plugin.id} title={plugin.name} control={
       <Switch aria-label={plugin.name} checked={plugin.checked} disabled={busy}
-        onCheckedChange={enabled => void update(plugin.id, enabled)} />
+        onCheckedChange={enabled => update(plugin.id, enabled)} />
     } />
   );
   return (
-    <Group title={t('runtimePlugins.companionPayloadTitle')}>
-      <p className="px-4 py-3 text-12 leading-[1.667] text-[var(--text-secondary)]">{t('runtimePlugins.companionPayloadDescription')}</p>
-      {rows.shown.map(row)}
-      <Fold hidden={rows.hidden.map(row)} count={rows.hidden.length} open={open} onToggle={() => setOpen(value => !value)} />
-      {failed && <p role="alert" className="px-4 py-3 text-12 text-[var(--text-secondary)]">{t('runtimePlugins.failed')}</p>}
+    <Group title={title}>
+      <p className="px-4 py-3 text-12 leading-[1.667] text-[var(--text-secondary)]">{description}</p>
+      {shown.map(row)}
+      <Fold hidden={hidden.map(row)} count={hidden.length} open={open} onToggle={() => setOpen(value => !value)} />
     </Group>
   );
 }

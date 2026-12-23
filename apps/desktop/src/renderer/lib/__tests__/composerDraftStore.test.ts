@@ -9,6 +9,7 @@ import {
   appendQuoteToDraft,
   captureDraftDiscardToken,
   clearDraft,
+  clearComposerVoiceDictation,
   clearDraftAndNotify,
   discardDraft,
   discardDraftTree,
@@ -19,7 +20,10 @@ import {
   getDraftPresence,
   getComposerDraftSessionIds,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
+  hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
+  markComposerVoiceDictation,
+  moveDraftToSession,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
   removeRemoteOptimisticDraftFragment,
@@ -29,6 +33,7 @@ import {
   setComposerDraftOwner,
   setDraftPermissionOverride,
   setBotGroupThreadAttachmentUrls,
+  setBotGroupOutboxAttachmentUrls,
   setRemoteOptimisticAttachmentUrls,
   subscribeDraft,
   subscribeDraftPresence,
@@ -38,6 +43,7 @@ import {
 } from '@/lib/composerDraftStore';
 import { removePersistedComposerDraft } from '@/lib/composerDraftPersistence';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
+import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 
 const emptyDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
 
@@ -61,6 +67,45 @@ it('appends a local MCP attachment without replacing the existing draft', () => 
   expect(getDraft(key)).toEqual({ ...existing, attachments: [...existing.attachments, added] });
   appendMcpAppComposerAttachment(key, added);
   expect(getDraft(key)?.attachments).toHaveLength(2);
+  clearDraft(key);
+});
+
+it('keeps the creator skill intent and pending plugin when a browser comment is appended', () => {
+  const key = 'browser-comment-keeps-draft-markers';
+  const intent = { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' };
+  const text = plainTextToTiptapDoc('/cindy:cindy-plugin-creator make a page');
+  saveDraft(key, { text, attachments: [], builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  appendBrowserCommentToDraft(key, browserComment('comment-b', 2));
+  expect(getDraft(key)).toMatchObject({ text, builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a', 'comment-b']);
+  clearDraft(key);
+});
+
+it('keeps a group reply quote, topic title, mentions and an edit in progress when a browser comment is appended', () => {
+  const key = 'bot-group:browser-comment';
+  const groupFields = {
+    botGroupQuote: {
+      messageId: 'message-1',
+      authorName: 'Leo',
+      authorKind: 'user' as const,
+      excerpt: 'original message',
+      attachmentCount: 0,
+      attachmentName: null,
+      sequence: 7,
+    },
+    botGroupTopicTitle: 'Release notes',
+    botGroupMentions: [{ botId: 'mimi', label: 'Mimi', start: 0 }],
+    botGroupEdit: {
+      clientId: 'edit-1',
+      source: { groupId: 'browser-comment', clientId: 'message-2', revision: 3 },
+      signature: 'signature-1',
+    },
+  };
+  saveDraft(key, { text: plainTextToTiptapDoc('@Mimi please check'), attachments: [], ...groupFields });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  expect(getDraft(key)).toMatchObject(groupFields);
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a']);
   clearDraft(key);
 });
 
@@ -274,6 +319,67 @@ describe('owner isolation', () => {
     }
   });
 
+  it('keeps the New Maker permission override on the local draft after its text moves to another device', () => {
+    const key = '__new_maker_draft__';
+    const remoteKey = '__new_maker_draft__:remote:mac-a';
+    setComposerDraftOwner('owner-a');
+    try {
+      saveDraft(key, draft({ text: textDoc, pendingGhostId: 'plugin-1' }), { silent: true });
+      setDraftPermissionOverride(key, 'auto');
+
+      expect(moveDraftToSession(key, remoteKey, textDoc)).toBe(true);
+
+      expect(getDraft(remoteKey)).toMatchObject({ text: textDoc, pendingGhostId: 'plugin-1' });
+      expect(getDraft(key)?.text ?? null).toBeNull();
+      expect(getDraft(key)?.permissionModeOverride).toBe('auto');
+    } finally {
+      clearDraft(key);
+      clearDraft(remoteKey);
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('reports staged paths only to the attached host and marks overflowing protection as incomplete', () => {
+    const reportDraftUrls = vi.fn();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { electronAPI: { hostClientMode: true, cindyMediaStorage: { reportDraftUrls } } },
+    });
+    const key = 'synthetic-stage';
+    try {
+      setComposerDraftOwner('attached');
+      saveDraft(key, draft({ attachments: [
+        { ...attachment('first'), path: '/cache/file.cmd.bin', remoteStagedPath: '/cache/other.cmd.bin' },
+        { ...attachment('second'), path: '/private/original.png' },
+      ] }));
+      const last = () => reportDraftUrls.mock.calls.at(-1)?.[0] as string[];
+      expect(last()).toEqual(expect.arrayContaining(['/cache/file.cmd.bin', '/cache/other.cmd.bin']));
+      expect(last()).not.toContain('/private/original.png');
+      setBotGroupOutboxAttachmentUrls([], [{ ...attachment('outbox'), path: '/cache/send.bin' }]);
+      setBotGroupThreadAttachmentUrls([], [{ ...attachment('thread'), remoteStagedPath: '/cache/reply.bin' }]);
+      expect(last()).toEqual(expect.arrayContaining(['/cache/send.bin', '/cache/reply.bin']));
+      expect(getAllDraftAttachmentUrls().some(url => url.endsWith('.bin'))).toBe(false);
+      setBotGroupOutboxAttachmentUrls([]);
+      expect(last()).not.toContain('/cache/send.bin');
+      expect(last()).toContain('/cache/reply.bin');
+      setRemoteOptimisticAttachmentUrls(Array.from({ length: 1001 }, (_, i) => 'xdt-image://s/' + i));
+      expect(last()).toEqual(['attachment-inventory:incomplete']);
+      setRemoteOptimisticAttachmentUrls([]);
+      expect(last()).toContain('/cache/file.cmd.bin');
+      clearDraft(key);
+      expect(last()).not.toContain('/cache/file.cmd.bin');
+    } finally {
+      setBotGroupOutboxAttachmentUrls([]);
+      setBotGroupThreadAttachmentUrls([]);
+      setRemoteOptimisticAttachmentUrls([]);
+      clearDraft(key);
+      setComposerDraftOwner(null);
+      if (previous) Object.defineProperty(globalThis, 'window', previous);
+      else Reflect.deleteProperty(globalThis, 'window');
+    }
+  });
+
   it('merges current-owner draft URLs with pending remote attachment URLs', () => {
     const key = 'session-draft-live-media';
     const otherOwnerKey = 'session-other-owner-draft';
@@ -341,6 +447,58 @@ describe('owner isolation', () => {
           value: previousWindow,
         });
       }
+    }
+  });
+});
+
+describe('voice dictation marker', () => {
+  it('is owner scoped and resets when the draft is cleared, sent or emptied', () => {
+    setComposerDraftOwner('voice-owner-a');
+    try {
+      markComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(true);
+      expect(hasComposerVoiceDictation('other-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-b');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-a');
+      clearDraft('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearDraftAndNotify('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation(undefined);
+      expect(hasComposerVoiceDictation(undefined)).toBe(false);
+    } finally {
+      clearComposerVoiceDictation('voice-session');
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('restores the marker with a failed dictated first message and only adds it', () => {
+    try {
+      restoreRemoteOptimisticDraft('voice-restore-dictated', {
+        clientId: 'first-dictated', text: plainTextToTiptapDoc('spoken first message'),
+        attachments: [], browserComments: [], voiceDictation: true,
+      });
+      expect(hasComposerVoiceDictation('voice-restore-dictated')).toBe(true);
+
+      restoreRemoteOptimisticDraft('voice-restore-typed', {
+        clientId: 'first-typed', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-typed')).toBe(false);
+
+      markComposerVoiceDictation('voice-restore-kept');
+      restoreRemoteOptimisticDraft('voice-restore-kept', {
+        clientId: 'first-typed-kept', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-kept')).toBe(true);
+    } finally {
+      for (const key of ['voice-restore-dictated', 'voice-restore-typed', 'voice-restore-kept']) clearDraft(key);
     }
   });
 });
@@ -1361,6 +1519,224 @@ describe('restart persistence (text only)', () => {
       fresh.setComposerDraftOwner('persist-dave');
       expect(fresh.getDraft('old-task')).toBeUndefined();
       expect(storage.getItem(key)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('forwards explicit sent clear reason to host composer draft sync while defaulting discards to manual', async () => {
+    const mutate = vi.fn(async (_mutation: unknown) => ({ applied: true, draft: null, revision: 1 }));
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list },
+      },
+    });
+    try {
+      setComposerDraftOwner('reason-owner');
+      await Promise.resolve();
+      mutate.mockClear();
+
+      saveDraft('send-session', draft({ text: plainTextToTiptapDoc('ship it') }), { silent: true });
+      clearDraft('send-session', { reason: 'sent' });
+      saveDraft('handoff-session', draft({ text: plainTextToTiptapDoc('handoff') }), { silent: true });
+      clearDraftAndNotify('handoff-session', { reason: 'sent' });
+      saveDraft('discard-session', draft({ text: plainTextToTiptapDoc('drop it') }), { silent: true });
+      clearDraft('discard-session');
+
+      const clearMutations = mutate.mock.calls
+        .map(([mutation]) => mutation as { op: string; sessionKey: string; reason?: string })
+        .filter((mutation) => mutation.op === 'clear');
+      expect(clearMutations).toEqual([
+        expect.objectContaining({ op: 'clear', sessionKey: 'send-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'handoff-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'discard-session', reason: 'manual' }),
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('keeps attachment array identity and suppresses notifications when host-sync echoes unchanged remote draft', async () => {
+    const remoteListeners = new Set<(push: { deviceId: string; channel: string; payload: unknown }) => void>();
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    const mutate = vi.fn(async () => ({ applied: true, draft: null, revision: 1 }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list, onChanged: () => () => {} },
+        deviceLink: {
+          invoke: vi.fn(async () => ({ draft: null, revision: 0 })),
+          onRemotePush: (cb: (push: { deviceId: string; channel: string; payload: unknown }) => void) => {
+            remoteListeners.add(cb);
+            return () => { remoteListeners.delete(cb); };
+          },
+        },
+      },
+    });
+    const deviceId = 'mac-studio';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const mediaUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    try {
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('echo-owner');
+      await Promise.resolve();
+      const record = {
+        sessionKey: '__new__',
+        text: 'hello',
+        attachments: [
+          {
+            id: 'att-img-1',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 128,
+            ext: '.png',
+            category: 'image',
+            mediaUrl,
+            addedAt: 2000,
+          },
+        ],
+        revision: 2,
+        updatedAt: 2000,
+      };
+      for (const cb of remoteListeners) {
+        cb({
+          deviceId,
+          channel: 'maker:composer-draft:changed',
+          payload: { ...record, op: 'setText', draft: record },
+        });
+      }
+      const initialAttachments = fresh.getDraft(remoteKey)?.attachments;
+      expect(initialAttachments).toHaveLength(1);
+
+      const listener = vi.fn();
+      const unsubscribe = fresh.subscribeDraft(remoteKey, listener);
+      for (const cb of remoteListeners) {
+        cb({
+          deviceId,
+          channel: 'maker:composer-draft:changed',
+          payload: { ...record, op: 'setText', draft: record },
+        });
+      }
+      expect(listener).not.toHaveBeenCalled();
+      expect(fresh.getDraft(remoteKey)?.attachments).toBe(initialAttachments);
+      unsubscribe();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('passes distinct DraftChangeSource values for clear, local, and storage-sync updates', async () => {
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const dispatchStorage = captureStorageEvents();
+    const owner = 'source-owner';
+    const hydratedKey = `cindy.composerDraft.v1:owner:${owner}:hydrated-task`;
+    const sharedKey = `cindy.composerDraft.v1:owner:${owner}:shared-task`;
+    storage.setItem(
+      hydratedKey,
+      JSON.stringify({ v: 1, text: plainTextToTiptapDoc('persisted'), updatedAt: Date.now() }),
+    );
+    try {
+      vi.stubGlobal('window', {
+        electronAPI: {
+          composerDraft: {
+            list: () => new Promise(() => {}),
+            mutate: vi.fn(async () => ({ applied: true, draft: null, revision: 1 })),
+            onChanged: () => () => {},
+          },
+        },
+      });
+      const fresh = await restart();
+      fresh.setComposerDraftOwner(owner);
+      const hydratedSources: string[] = [];
+      const unsubHydrated = fresh.subscribeDraft('hydrated-task', (source) => {
+        hydratedSources.push(source);
+      });
+      vi.stubGlobal('window', {});
+      fresh.setComposerDraftOwner(owner);
+      expect(hydratedSources).toEqual(['storage-sync']);
+
+      const sharedSources: string[] = [];
+      const unsubShared = fresh.subscribeDraft('shared-task', (source) => {
+        sharedSources.push(source);
+      });
+      asOtherWindow(storage, dispatchStorage, () => {
+        storage.setItem(
+          sharedKey,
+          JSON.stringify({ v: 1, text: plainTextToTiptapDoc('from other window'), updatedAt: Date.now() }),
+        );
+      });
+      asOtherWindow(storage, dispatchStorage, () => {
+        removePersistedComposerDraft(`owner:${owner}:shared-task`);
+      });
+      fresh.saveDraft('shared-task', draft({ text: plainTextToTiptapDoc('local edit') }));
+      fresh.clearDraftAndNotify('shared-task');
+      expect(sharedSources).toEqual(['storage-sync', 'storage-sync', 'local', 'clear']);
+
+      unsubHydrated();
+      unsubShared();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('suppresses host-sync notifications when clearing or syncing an already-empty draft', async () => {
+    const remoteListeners = new Set<(push: { deviceId: string; channel: string; payload: unknown }) => void>();
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    const mutate = vi.fn(async () => ({ applied: true, draft: null, revision: 1 }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list, onChanged: () => () => {} },
+        deviceLink: {
+          invoke: vi.fn(async () => ({ draft: null, revision: 0 })),
+          onRemotePush: (cb: (push: { deviceId: string; channel: string; payload: unknown }) => void) => {
+            remoteListeners.add(cb);
+            return () => { remoteListeners.delete(cb); };
+          },
+        },
+      },
+    });
+    const deviceId = 'mac-empty';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const push = (payload: unknown) => {
+      for (const cb of remoteListeners) {
+        cb({ deviceId, channel: 'maker:composer-draft:changed', payload });
+      }
+    };
+    try {
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('empty-clear-owner');
+      await Promise.resolve();
+      const sources: string[] = [];
+      const unsubscribe = fresh.subscribeDraft(remoteKey, (source) => {
+        sources.push(source);
+      });
+
+      push({ sessionKey: '__new__', op: 'clear', revision: 1, updatedAt: 1000 });
+      push({
+        sessionKey: '__new__',
+        op: 'setText',
+        revision: 2,
+        updatedAt: 2000,
+        draft: { sessionKey: '__new__', text: '', attachments: [], revision: 2, updatedAt: 2000 },
+      });
+      expect(sources).toEqual([]);
+
+      push({
+        sessionKey: '__new__',
+        op: 'setText',
+        revision: 3,
+        updatedAt: 3000,
+        draft: { sessionKey: '__new__', text: 'remote text', attachments: [], revision: 3, updatedAt: 3000 },
+      });
+      push({ sessionKey: '__new__', op: 'clear', revision: 4, updatedAt: 4000 });
+      expect(sources).toEqual(['host-sync', 'host-sync']);
+      expect(fresh.getDraft(remoteKey)).toBeUndefined();
+      unsubscribe();
     } finally {
       vi.unstubAllGlobals();
       setComposerDraftOwner(null);

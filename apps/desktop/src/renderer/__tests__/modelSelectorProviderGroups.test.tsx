@@ -2,8 +2,11 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
+import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
+import { SourceRouteModelMark } from '../components/new-chat/ModelIconMark';
+import { OPENAI_MARK_PATH } from '../../shared/brandMarkPaths';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
 import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
@@ -17,6 +20,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
     t: (key: string, options?: Record<string, string>) => {
       const translations: Record<string, string> = {
         'settings.providers.anthropic.title': 'Anthropic',
+        'settings.providers.tasksInUse.smartRouting': '智能路由',
+        'modelGroups.picker.sourceCount': `${options?.name} · ${options?.count} 个来源`,
         'settings.providers.xd.title': 'Cindy AI',
         'settings.providers.xd.accountTier.free': '免费版',
         'newChat.modelSelector.trigger.placeholder': '选择模型',
@@ -467,6 +472,44 @@ describe('model selector display identity during switches', () => {
       currentSelection={{ agentKind: 'codex', model: props.modelId, providerId: null, effort: 'high', fastMode: false }} />);
     expect(trigger().title).toContain('Codex · GPT-6 · OpenAI');
     expect(trigger().title).not.toContain(props.modelId);
+  });
+
+  it('falls back to the pending member route only while all its sources are off', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const currentSelection = { agentKind: 'codex' as const, model: props.modelId, providerId: 'openai', effort: 'high', fastMode: false };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={currentSelection} modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Codex · GPT-6 · OpenAI');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false], 'chat'));
+    expectPreview('GPT-5.4');
   });
 
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
@@ -1142,6 +1185,30 @@ describe('ModelSelector provider groups', () => {
     }
   });
 
+  it('selects the explicit custom source when an organization model has the same ID', async () => {
+    const modelId = 'byok-acme/astra';
+    const model = { id: modelId, name: 'Astra', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' };
+    const connection = { agents: ['claude-code'], routing: { 'claude-code': {} }, connected: true, models: { 'claude-code': [model] } };
+    providersRef.providers = [
+      { ...connection, id: 'custom-acme', name: 'Private connection', source: 'user', auth: { method: 'api-key' } },
+      { ...connection, id: 'byok-acme', name: 'Organization connection', source: 'organization', auth: { method: 'managed' } },
+    ];
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, modelId, currentProviderId: 'byok-acme', onUnifiedSelect });
+    await openDropdown();
+
+    const popover = screen.getByTestId('model-options-popover');
+    const customSource = popover.querySelector('[data-rail-item="provider:custom-acme"]')!;
+    fireEvent.click(customSource);
+    const customModel = await within(popover).findByRole('option', { name: /Astra/ });
+    expect(customModel.querySelector('[data-byok-group-quota]')).toBeNull();
+    fireEvent.click(customModel);
+    expect(onUnifiedSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'custom-acme',
+      modelId,
+    }));
+  });
+
   it('does not render group headings in flat mode (no onProviderChange)', async () => {
     renderSelector({ currentProviderId: undefined, onProviderChange: undefined });
     await openDropdown();
@@ -1204,6 +1271,121 @@ describe('ModelSelector composer pill 引擎小标', () => {
       },
     ];
   };
+
+  it.each([
+    { first: 'byok', sources: ['byok', 'openai'] },
+    { first: 'openai', sources: ['openai', 'byok'] },
+    { first: 'byok', sources: ['byok'] },
+    { first: 'openai', sources: ['openai'] },
+  ])('shows the catalog identity and source count for a route starting with $first ($sources)', async ({ first, sources }) => {
+    const model = 'gpt-6.3-astra';
+    const wireModel = (providerId: string) => providerId === 'byok' ? `byok/${model}` : model;
+    const providers = ['openai', 'byok'].map((providerId) => ({
+      id: providerId, name: providerId === 'byok' ? 'BYOK fixture' : 'Subscription fixture',
+      source: providerId === 'byok' ? 'user' : 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, logoKind: 'google', routing: { codex: {} },
+      models: { codex: [{ id: wireModel(providerId), name: model, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }] },
+    }));
+    providersRef.providers = providers;
+    const parent = { id: 'auto:openai', name: 'OpenAI', model };
+    const selection = { type: 'route', id: 'src:astra' } as const;
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [{ id: parent.id, name: parent.name, strategy: 'order', auto: true,
+        sources: sources.map((providerId) => ({ providerId })) }],
+      routes: [{ id: selection.id, name: model, strategy: 'order', parent,
+        candidates: sources.map((providerId) => ({ agentKind: 'codex', providerId, model: wireModel(providerId) })) }],
+    };
+    const onPickMerged = vi.fn();
+    renderSelector({
+      modelId: wireModel(first), vendorKey: 'codex', currentProviderId: first, unifiedPanel: true, onUnifiedSelect: vi.fn(),
+      modelGroups: { config, active: selection, onSelect: vi.fn(), onPickMerged },
+    });
+    const brandMark = (element: HTMLElement) =>
+      element.querySelector(`[data-route-source-mark] path[d="${OPENAI_MARK_PATH}"]`);
+    expect(triggerOf().textContent).toContain('GPT-6.3 Astra');
+    expect(brandMark(triggerOf())).not.toBeNull();
+    await openDropdown();
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes('sroute:auto:openai'));
+    expect(row).toBeDefined();
+    expect(within(row!).getByText('GPT-6.3 Astra')).toBeTruthy();
+    expect(within(row!).getByText(`智能路由 · ${sources.length} 个来源`)).toBeTruthy();
+    expect(within(row!).queryByText(model)).toBeNull();
+    expect(brandMark(row!)).not.toBeNull();
+    expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
+  });
+
+  it.each([
+    { name: 'explicit edit without memory', configure: true, remembered: false, optedIn: true },
+    { name: 'explicit edit in another caller', configure: true, remembered: false, optedIn: false },
+    { name: 'catalog default with no memory', configure: false, remembered: false, optedIn: true },
+    { name: 'remembered effort equal to the catalog default', configure: false, remembered: true, optedIn: true },
+  ])('carries the merged row effort choice for $name', async ({ configure, remembered, optedIn }) => {
+    const model = 'gpt-6-luna';
+    providersRef.providers = [...providersRef.DEFAULT_PROVIDERS, {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, routing: { codex: {} },
+      models: { codex: [{ id: model, name: model, contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' }] },
+    }];
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [{ ...parent, strategy: 'order', auto: true, sources: [{ providerId: 'openai' }] }],
+      routes: [{ id: 'src:luna', name: model, strategy: 'order', parent,
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model }] }],
+    };
+    const onAttachSourceModel = vi.fn();
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, onUnifiedSelect,
+      ...(remembered ? {
+        modelMemory: { getEffort: () => 'high', setEffort: vi.fn(), getFast: () => false, setFast: vi.fn() },
+      } : {}),
+      modelGroups: { config, active: null, onSelect: vi.fn(), onAttach: vi.fn(),
+        ...(optedIn ? { onAttachSourceModel } : {}) },
+    });
+    await openDropdown();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'modelGroups.title' })); });
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes('sroute:auto:openai'));
+    expect(row).toBeDefined();
+    if (configure) {
+      const quickConfig = row!.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(quickConfig).not.toBeNull();
+      await act(async () => { fireEvent.click(quickConfig!); });
+      const slider = await screen.findByRole('slider');
+      await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowLeft' }); });
+    } else {
+      await act(async () => { fireEvent.click(row!); });
+    }
+
+    const effort = configure ? 'low' : 'high';
+    const picked = onUnifiedSelect.mock.lastCall?.[0];
+    expect(picked).toMatchObject({ providerId: 'openai', modelId: model, effort });
+    if (optedIn) {
+      expect(onAttachSourceModel).toHaveBeenCalledExactlyOnceWith(
+        { type: 'route', id: 'src:luna' },
+        expect.objectContaining({ effort }),
+      );
+      const attached = onAttachSourceModel.mock.lastCall?.[1];
+      if (configure || remembered) expect(attached).toHaveProperty('effortChosen', true);
+      else expect(attached).not.toHaveProperty('effortChosen');
+    } else {
+      expect(picked).not.toHaveProperty('effortChosen');
+    }
+  });
+
+  it.each(['MiniMax-M4', 'byok/MiniMax-M4'])('uses the catalog brand for route model %s', (modelId) => {
+    const { container } = render(<SourceRouteModelMark modelId={modelId} />);
+    const mark = container.querySelector('[data-route-source-mark]');
+    expect(mark?.querySelector('path[fill="currentColor"]')?.getAttribute('d')).toBe(PROVIDER_LOGO_PATHS.minimax);
+    expect(mark?.querySelectorAll('svg')).toHaveLength(2);
+  });
+
+  it('keeps the route badge for a model without a catalog brand', () => {
+    const { container } = render(<SourceRouteModelMark modelId="custom/no-brand-model" />);
+    const mark = container.querySelector('[data-route-source-mark]');
+    expect(mark?.querySelector('svg.lucide-box')).not.toBeNull();
+    expect(mark?.querySelectorAll('svg')).toHaveLength(2);
+  });
 
   it('传 engineMarkVendor 时用小标取代 harness 名字文本', () => {
     renderSelector({
@@ -1396,6 +1578,88 @@ describe('saved user routes', () => {
       ],
     }],
   };
+
+  async function renderManagedTask() {
+    const selection = { type: 'route' as const, id: 'dashen' };
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const onProviderChange = vi.fn();
+    const pending = Promise.withResolvers<boolean>();
+    const onDetach = vi.fn(() => pending.promise);
+    const picker = (managed: boolean, taskId = 'task-a') => (
+      <ModelSelector purpose="chat" remoteAgent={undefined} subscriptionTaskId={taskId} unifiedPanel useMorphPopover
+        modelId="claude-opus-4-8" effort="high" vendorKey="cc" currentProviderId="anthropic"
+        onModelChange={onModelChange} onProviderChange={onProviderChange} onEffortChange={vi.fn()}
+        modelGroups={{
+          config: routeConfig, active: managed ? selection : null, onSelect,
+          managedMeta: managed ? { selection, routeName: '大神', autoSwitch: true } : null,
+          onDetach: managed ? onDetach : undefined,
+        }}
+      />
+    );
+    const view = render(picker(true));
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    await act(async () => fireEvent.click(trigger));
+    const detach = () => screen.getByRole('button', { name: 'modelGroups.picker.detach' });
+    return {
+      trigger, detach, onDetach, onSelect, onModelChange, onProviderChange,
+      confirm: (saved: boolean) => act(async () => pending.resolve(saved)),
+      update: (managed: boolean, taskId?: string) => view.rerender(picker(managed, taskId)),
+    };
+  }
+
+  it.each(['patch', 'confirmation'])('closes a managed task picker once confirmed when %s arrives first', async (first) => {
+    const task = await renderManagedTask();
+    const button = task.detach();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(document.querySelector('[data-model-group="route:dashen"]')!);
+    expect(task.onDetach).toHaveBeenCalledOnce();
+    expect(task.onSelect).not.toHaveBeenCalled();
+    if (first === 'patch') {
+      task.update(false);
+      expect(button.isConnected).toBe(false);
+      expect(document.querySelector('[data-rail-item="provider:anthropic"][aria-pressed="true"]')).toBeTruthy();
+    }
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+    await task.confirm(true);
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('false');
+    if (first === 'confirmation') task.update(false);
+    expect(task.trigger.textContent).toContain('Opus 4.8');
+    expect(task.onModelChange).not.toHaveBeenCalled();
+    expect(task.onProviderChange).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(task.trigger));
+    expect(document.querySelector('[data-model-group-managed-banner]')).toBeNull();
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps the managed picker available for retry after failed or rejected detach', async () => {
+    const task = await renderManagedTask();
+    fireEvent.click(task.detach());
+    await task.confirm(false);
+    task.onDetach.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => fireEvent.click(task.detach()));
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+    task.onDetach.mockResolvedValueOnce(true);
+    await act(async () => fireEvent.click(task.detach()));
+    expect(task.onDetach).toHaveBeenCalledTimes(3);
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it.each(['reopen', 'switch tasks'])('ignores an old detach confirmation after %s', async (action) => {
+    const task = await renderManagedTask();
+    fireEvent.click(task.detach());
+    if (action === 'reopen') {
+      await act(async () => fireEvent.click(task.trigger));
+      expect(task.trigger.getAttribute('aria-expanded')).toBe('false');
+      await act(async () => fireEvent.click(task.trigger));
+    } else {
+      task.update(true, 'task-b');
+    }
+    await task.confirm(true);
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(task.detach()).toBeTruthy();
+  });
 
   it('labels a saved route by its name and effort even when it currently resolves to a plugin engine', () => {
     renderSelector({
@@ -2349,6 +2613,23 @@ describe('saved user routes', () => {
     });
     expect(onSelectEffort).not.toHaveBeenCalled();
   });
+});
+
+describe('saved user routes across windows', () => {
+  type DraftWindow = typeof import('@/state/newMakerDraft');
+  let win1: DraftWindow;
+  let win2: DraftWindow;
+
+  beforeAll(async () => {
+    const loadDraftWindow = () => {
+      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
+      vi.resetModules();
+      return import('@/state/newMakerDraft');
+    };
+
+    win1 = await loadDraftWindow();
+    win2 = await loadDraftWindow();
+  });
 
   it('keeps another window’s pinned same-device ACP selection when a stale window adjusts effort from the merged ACP capsule shortcut', async () => {
     const ownerId = 'owner-dual-window-acp-capsule-pin';
@@ -2397,14 +2678,6 @@ describe('saved user routes', () => {
       }],
     };
 
-    const loadDraftWindow = async () => {
-      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
-      vi.resetModules();
-      return import('@/state/newMakerDraft');
-    };
-
-    const win1 = await loadDraftWindow();
-    const win2 = await loadDraftWindow();
     try {
       window.localStorage.clear();
       win1.__resetForTest();

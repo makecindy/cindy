@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq } from 'drizzle-orm';
@@ -116,6 +118,24 @@ beforeEach(async () => {
 });
 afterAll(() => { clearCurrentDbClient(client); sqlite.close(); });
 
+it.each(['valid', 'cleared', 'rewound'])('reads a v0.1.135 assistant card in the %s state without rewriting it', async state => {
+  const bytes = readFileSync(new URL('../../cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/card.json', import.meta.url));
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe('4f41bafc80846924cc5559d3839914e21847292e35e03e5b059a0dd6d2e1cf61');
+  const record = JSON.parse(bytes.toString());
+  const row = {
+    sessionId: 'task', clientId: 'released-card', role: 'assistant' as const, createdAt: 200,
+    rewindAt: state === 'rewound' ? 300 : null,
+    agentMeta: JSON.stringify({ mcpApp: true }), content: JSON.stringify({ mcpApp: record }),
+  };
+  db.insert(messages).values({ id: 'released-card-row', ...row }).run();
+  if (state === 'cleared') db.update(sessions).set({ clearedAt: 200 }).run();
+
+  const read = h.deps!.readCard('task', 'released-card');
+  if (state === 'valid') await expect(read).resolves.toEqual(record);
+  else await expect(read).rejects.toThrow('MCP_APP_CARD_UNAVAILABLE');
+  expect(db.select().from(messages).where(eq(messages.clientId, 'released-card')).get()).toMatchObject(row);
+});
+
 describe('MCP App result PR associations after backfill', () => {
   it('associates public completion, replaces A with B and removes links without another backfill', async () => {
     await write(pending);
@@ -125,7 +145,8 @@ describe('MCP App result PR associations after backfill', () => {
     await write(completed(url(1)));
     expect(await refs()).toEqual([1]);
     expect(h.changed).toHaveBeenCalledTimes(1);
-    expect(h.changed).toHaveBeenLastCalledWith('task');
+    expect(h.changed.mock.lastCall?.[0]).toBe('task');
+    expect(h.changed.mock.lastCall?.[1] === client).toBe(true);
     await write(completed(`Completed: ${url(1)}`));
     expect(h.changed).toHaveBeenCalledTimes(1);
     expect(h.broadcast).toHaveBeenCalledWith('local-db:messages:created',

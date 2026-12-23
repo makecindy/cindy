@@ -1,17 +1,29 @@
+import { resolvePluginChildCwd } from '../nodeRuntimeBroker';
+import { PluginRetirement } from '../pluginRetirement.js';
+import { GhostIdleReaper } from '../ghostIdleReaper.js';
+import { GhostRuntime } from '../runtime/GhostRuntime.js';
 import { session, utilityProcess } from 'electron';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { closeCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
 import { resetOutboundProxyResolverStateForTest } from '../../maker-host/outbound-proxy-resolver.js';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
-import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
+import {
+  adaptPluginNodeProcess,
+  cleanupPluginProcessCwd,
+  mergeMissingEnv,
+  pluginNodeEnvironment,
+  resolvePluginProcessCwd,
+} from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { withGhostResolvedLocale } from '../../../shared/ghost';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
@@ -711,11 +723,15 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
       fork as never,
     );
 
+    const expectedCwd = resolvePluginProcessCwd();
+    expect(expectedCwd).not.toBe(os.tmpdir());
+    expect(expectedCwd).not.toBe('/plugins/demo');
+    expect(path.dirname(expectedCwd)).toBe(os.tmpdir());
     expect(fork).toHaveBeenCalledWith(
       expect.stringMatching(/nodeRuntimeWorkerProcess\.desktop\.js$/),
       ['/plugins/demo/node/worker.cjs'],
       expect.objectContaining({
-        cwd: os.tmpdir(),
+        cwd: expectedCwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         serviceName: 'cindy-ghost-node:demo',
         env: expect.objectContaining({
@@ -723,6 +739,7 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
         }),
       }),
     );
+    cleanupPluginProcessCwd();
     const forkOptions = fork.mock.calls[0][2] as { env: Record<string, string> };
     expect(forkOptions.env).not.toHaveProperty('CINDY_GHOST_DIR');
     expect(forkOptions.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
@@ -890,6 +907,26 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     expect(broker.stateOf('_ns__acme__node-ghost')).toBe('running');
     broker.destroyAll();
   });
+  it('delivers one quota preview to its pending request and ignores other or late IDs', async () => {
+    const ghost = fakeGhost();
+    const child = new FakeNodeProcess();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess: () => child as unknown as NodeWorkerProcess });
+    const preview = vi.fn();
+    const request = broker.handleRequest('node-ghost', rpcRequest('usage'), { usageFeedback: { onPreview: preview, retryTimedOutUsage: true } });
+    await vi.waitFor(() => expect(child.received).toHaveLength(1));
+    const sent = child.received[0]!;
+    expect(sent.cindy).toMatchObject({ usagePreview: true, retryTimedOutUsage: true });
+    const notify = (requestId: unknown, usage: unknown) => child.send({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
+    notify('unknown', 'other');
+    notify(sent.id, 'first');
+    notify(sent.id, 'duplicate');
+    child.send({ jsonrpc: '2.0', id: sent.id, result: 'complete' });
+    await expect(request).resolves.toMatchObject({ ok: true, result: 'complete' });
+    notify(sent.id, 'late');
+    expect(preview).toHaveBeenCalledExactlyOnceWith('first');
+    broker.destroyAll();
+  });
+
   it('停用式 stop 立即拒绝在途请求并关闭进程', async () => {
     const ghost = fakeGhost();
     const child = new FakeNodeProcess();
@@ -971,6 +1008,7 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
       return true;
     });
     const onStopSettledLate = vi.fn();
+    const onUninstallCanResume = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       spawnProcess: () => child as unknown as NodeWorkerProcess,
@@ -978,14 +1016,16 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     });
     await broker.startResident(ghost);
 
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow('插件 Node 进程停止超时');
+    const stopping = expect(broker.stopAndWait('node-ghost', undefined, undefined, onUninstallCanResume)).rejects.toThrow('插件 Node 进程停止超时');
     await vi.advanceTimersByTimeAsync(3_000);
     await stopping;
+    expect(onUninstallCanResume).not.toHaveBeenCalled();
     if (stoppedAgain) broker.stop('node-ghost');
 
     child.emit('exit', 0);
     await vi.advanceTimersByTimeAsync(0);
     expect(onStopSettledLate).toHaveBeenCalledTimes(stoppedAgain ? 0 : 1);
+    expect(onUninstallCanResume).toHaveBeenCalledTimes(stoppedAgain ? 0 : 1);
     if (!stoppedAgain) expect(onStopSettledLate).toHaveBeenCalledWith('node-ghost');
   });
 
@@ -1923,6 +1963,51 @@ describe('nodeRuntimeBroker · 启动瞬时失败重试(2026-07-24)', () => {
     const result = await broker.handleRequest('node-ghost', rpcRequest());
     expect(result).toMatchObject({ ok: false, errorCode: 'PROCESS_START_FAILED' });
     expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it.each(['stop', 'destroy'] as const)('settles a resident startup during backoff on %s without advancing the clock', async action => {
+    vi.useFakeTimers();
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const child = new FakeNodeProcess(undefined, false);
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess });
+    const rejected = vi.fn();
+    void broker.startResident(ghost).catch(rejected);
+    await vi.advanceTimersByTimeAsync(0);
+    child.emit('error', new Error('fixture start failure'));
+    await vi.advanceTimersByTimeAsync(0);
+    if (action === 'stop') await broker.stopAndWait('node-ghost');
+    else broker.destroyAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/取消/) }));
+    const diag = broker.getDiagnosticsSnapshot().byGhost['node-ghost'];
+    expect(diag?.startingWorkerEntries ?? []).toEqual([]);
+    expect(diag?.liveProcessCount ?? 0).toBe(0);
+    expect(child.killed).toBe(true);
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['starting', 'failed'] as const)('cancels a %s child before the next retry is registered', async stage => {
+    vi.useFakeTimers();
+    const child = new FakeNodeProcess(undefined, false);
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const delays: number[] = [];
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess,
+      setTimer: (callback, delay) => { delays.push(delay); return setTimeout(callback, delay); } });
+    const rejected = vi.fn();
+    void broker.startResident(ghost).catch(rejected);
+    await vi.advanceTimersByTimeAsync(0);
+    if (stage === 'failed') child.emit('error', new Error('fixture start failure'));
+    broker.destroyAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/取消/) }));
+    expect(delays).not.toContain(250);
+    const diag = broker.getDiagnosticsSnapshot().byGhost['node-ghost'];
+    expect(diag?.startingWorkerEntries ?? []).toEqual([]);
+    expect(diag?.liveProcessCount ?? 0).toBe(0);
+    expect(child.killed).toBe(true);
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
   });
 
   it('stop(ghostId) 取消在途重试:退避中不再拉新进程', async () => {
@@ -2967,22 +3052,24 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'],
     networkRequest?: GhostNodeRuntimeBrokerDeps['networkRequest'],
     onActivity?: GhostNodeRuntimeBrokerDeps['onActivity'],
+    prepareLocalHarnessProxy?: GhostNodeRuntimeBrokerDeps['prepareLocalHarnessProxy'],
   ) {
     const worker = new FakeControlProcess((message) => {
       if (message.id !== undefined && typeof message.method === 'string') {
         queueMicrotask(() => worker.send({ jsonrpc: '2.0', id: message.id, result: null }));
       }
     });
-    const spawned: Array<{ entryPath: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean }> = [];
+    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean; harnessProxy?: string }> = [];
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       hostToolRequest,
       networkRequest,
       onActivity,
+      prepareLocalHarnessProxy,
       spawnProcess: () => worker as unknown as NodeWorkerProcess,
-      spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv) => {
+      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv, harnessProxy) => {
         const child = spawnChild?.() ?? new FakeRawChild();
-        spawned.push({ entryPath, args, child, inheritEnv });
+        spawned.push({ entryPath, cwd, args, child, inheritEnv, harnessProxy });
         if (autoSpawnChild) queueMicrotask(() => child.emit('spawn'));
         return child as unknown as NodeWorkerProcess;
       },
@@ -2999,9 +3086,185 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       worker.emitControl({ type: 'spawn-child', reqId: 'env-child', entry: 'node/maker.cjs' });
       await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'env-child', ok: true }));
       expect(spawned[0].inheritEnv).toBe(inheritEnv);
+      expect(spawned[0].cwd).toBe(resolvePluginProcessCwd());
+    } finally { broker.destroyAll(); cleanupPluginProcessCwd(); }
+  });
+
+  it.each([
+    ['harness-declared', 'node/engine.cjs', true],
+    ['non-harness', 'node/utility.cjs', false],
+  ] as const)('injects the ACP harness proxy bridge only for harness-declared worker children: %s', async (_label, entry, expectProxy) => {
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs', 'node/utility.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(async () => 'http://127.0.0.1:8080');
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'proxy-child', entry });
+      await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'proxy-child', ok: true }));
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBe(expectProxy ? 'http://127.0.0.1:8080' : undefined);
+      expect(prepareLocalHarnessProxy).toHaveBeenCalledTimes(expectProxy ? 1 : 0);
     } finally { broker.destroyAll(); }
   });
 
+  it('does not fork a harness child when the plugin stops while the proxy is pending', async () => {
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    let ready!: (url: string) => void;
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(resolve => { ready = resolve; }));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'proxy-child', entry: 'node/engine.cjs' });
+      await vi.waitFor(() => expect(prepareLocalHarnessProxy).toHaveBeenCalledOnce());
+      await broker.stopAndWait('node-ghost');
+      ready('http://127.0.0.1:8080');
+      await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'proxy-child', ok: false }));
+      expect(spawned).toHaveLength(0);
+    } finally { broker.destroyAll(); }
+  });
+
+  it('keeps child launches valid when node secret binding labels are localized', async () => {
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.node!.secretBindings = [{ key: 'token', label: 'Token', methods: ['read'] }];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(async () => 'http://127.0.0.1:8080');
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      ghost.manifest.node!.secretBindings![0].label = 'Token (localized)';
+      ghost.manifest.node!.secretBindings![0].hint = 'localized hint';
+      worker.emitControl({ type: 'spawn-child', reqId: 'localized-child', entry: 'node/engine.cjs' });
+      await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'localized-child', ok: true }));
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBe('http://127.0.0.1:8080');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('bounds child proxy preparation and forks without the bridge on timeout', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(() => {}));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'slow-proxy', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'slow-proxy', ok: true });
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBeUndefined();
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the parent worker alive while the child proxy is pending', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.idleTimeoutSeconds = 30;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    let ready!: (url: string) => void;
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(resolve => { ready = resolve; }));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(29_500);
+      worker.emitControl({ type: 'spawn-child', reqId: 'late-spawn', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(worker.killed).toBe(false);
+      ready('http://127.0.0.1:8080');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'late-spawn', ok: true });
+      expect(spawned).toHaveLength(1);
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not count stopped workers pending reservations against the replacement worker quota', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    let usePendingProxy = true;
+    const prepareLocalHarnessProxy = vi.fn(() => usePendingProxy
+      ? new Promise<string>(() => {})
+      : Promise.resolve('http://127.0.0.1:8080'));
+    const workers: FakeControlProcess[] = [];
+    const spawned: FakeRawChild[] = [];
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      prepareLocalHarnessProxy,
+      spawnProcess: () => {
+        const worker = new FakeControlProcess((message) => {
+          if (message.id !== undefined && typeof message.method === 'string') {
+            queueMicrotask(() => worker.send({ jsonrpc: '2.0', id: message.id, result: null }));
+          }
+        });
+        workers.push(worker);
+        return worker as unknown as NodeWorkerProcess;
+      },
+      spawnChildProcess: () => {
+        const child = new FakeRawChild();
+        spawned.push(child);
+        queueMicrotask(() => child.emit('spawn'));
+        return child as unknown as NodeWorkerProcess;
+      },
+    });
+    try {
+      await broker.handleRequest('node-ghost', rpcRequest());
+      const firstWorker = workers[0];
+      for (const reqId of ['a', 'b', 'c', 'd']) {
+        firstWorker.emitControl({ type: 'spawn-child', reqId, entry: 'node/engine.cjs' });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prepareLocalHarnessProxy).toHaveBeenCalledTimes(4);
+      await broker.stopAndWait('node-ghost');
+      usePendingProxy = false;
+      await broker.handleRequest('node-ghost', rpcRequest());
+      const secondWorker = workers[1];
+      secondWorker.emitControl({ type: 'spawn-child', reqId: 'fresh', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(secondWorker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'fresh', ok: true });
+      expect(spawned).toHaveLength(1);
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
   it.each([false, true])('routes autonomous Host tools through the shared gateway and fences install changes: %s', async stale => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };
@@ -3190,6 +3453,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     let running = true;
     const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'test', dispatched: true }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
       isTurnRunning: () => running, isLiveTurnRunning: () => running,
       hasPendingInteraction: () => false, getAgentKind: () => 'codex', getSdkSessionId: async () => 'sdk',
@@ -3548,15 +3812,16 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     return ghost;
   }
 
-  function setupHarness(ghost: InstalledGhost, autoSpawn = true) {
-    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean }> = [];
+  function setupHarness(ghost: InstalledGhost, autoSpawn = true, startBlockedReason?: GhostNodeRuntimeBrokerDeps['startBlockedReason']) {
+    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean; overrideEnv?: Readonly<Record<string, string>> }> = [];
     const warn = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
+      startBlockedReason,
       spawnProcess: () => { throw new Error('worker must not start'); },
-      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv) => {
+      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv, _harnessProxy, _resolveExtraEnv, overrideEnv) => {
         const proc = new FakeHarnessProcess();
-        spawned.push({ entryPath, cwd, args, proc, inheritEnv });
+        spawned.push({ entryPath, cwd, args, proc, inheritEnv, overrideEnv });
         if (autoSpawn) queueMicrotask(() => proc.emit('spawn'));
         return proc as unknown as NodeWorkerProcess;
       },
@@ -3564,6 +3829,246 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     });
     return { broker, spawned, warn };
   }
+
+  it('counts a task engine for maintenance while it starts or stops, but not while its started session waits between turns', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost(), false);
+    try {
+      expect(broker.maintenanceActiveCount()).toBe(0);
+      const starting = broker.spawnHarness('node-ghost', 'dsh');
+      await vi.waitFor(() => expect(spawned).toHaveLength(1));
+      expect(broker.maintenanceActiveCount()).toBe(1);
+      spawned[0]!.proc.emit('spawn');
+      await starting;
+      expect(broker.maintenanceActiveCount()).toBe(0);
+      spawned[0]!.proc.kill = () => true;
+      broker.stop('node-ghost');
+      expect(broker.maintenanceActiveCount()).toBe(1);
+      spawned[0]!.proc.emit('exit', 0, null);
+      expect(broker.maintenanceActiveCount()).toBe(0);
+    } finally { broker.destroyAll(); }
+  });
+
+  it.each(['retiring', 'unknown'] as const)('reports %s admission as stopped before allocating harness resources', async state => {
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: async () => { if (state === 'unknown') throw new Error('revocation failed'); } });
+    gate.admit('node-ghost');
+    const operation = gate.begin('node-ghost');
+    const retirement = gate.retire('node-ghost').catch(() => {});
+    if (state === 'unknown') await retirement;
+    const spawnChildProcess = vi.fn();
+    const prepareLocalHarnessProxy = vi.fn();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => harnessGhost(),
+      startBlockedReason: id => gate.admit(id), spawnChildProcess, prepareLocalHarnessProxy });
+    try {
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toMatchObject({
+        name: 'AgentStartupStoppedError', cause: { message: 'PLUGIN_LIFECYCLE_INVALIDATED' },
+      });
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(prepareLocalHarnessProxy).not.toHaveBeenCalled();
+      expect(spawnChildProcess).not.toHaveBeenCalled();
+      expect(broker.listHarnessProcessPids()).toEqual([]);
+    } finally { operation.release(); await retirement; broker.destroyAll(); }
+  });
+
+  it.each(['before-start', 'starting', 'running', 'exited'] as const)(
+    'preserves harness admission across browser idle sweeps while %s but still retires explicit stops',
+    async stage => {
+      const ghost = harnessGhost();
+      const { broker, spawned } = setupHarness(ghost, stage !== 'starting');
+      let now = 1_000_000;
+      const gate = new PluginRetirement({
+        identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+        invalidate() {},
+        revoke: async id => { runtime.stop(id); await broker.stopAndWait(id); },
+      });
+      const runtime = new GhostRuntime({
+        adapter: { create: () => ({ load: async () => {}, destroy() {}, crashForTest() {}, onGone() {} }) },
+        startBlockedReason: id => gate.admit(id),
+        onStateChanged: (id, state) => {
+          reaper.onRuntimeStateChanged(id, state);
+        },
+      });
+      const reaper = new GhostIdleReaper({
+        listRuntimeStates: () => runtime.listStates(), getGhost: () => ghost,
+        stopRuntime: id => runtime.stop(id), isEventSubscribed: () => false,
+        hasActivePanel: () => false, isBusy: id => broker.hasPendingRequestsFor(id),
+        getLastActivityAt: () => null, now: () => now,
+      });
+      let starting: Promise<NodeWorkerProcess> | undefined;
+      try {
+        await expect(runtime.spawn(ghost)).resolves.toMatchObject({ ok: true });
+        if (stage !== 'before-start') {
+          starting = broker.spawnHarness('node-ghost', 'dsh');
+          void starting.catch(() => {});
+          if (stage !== 'starting') await starting;
+          if (stage === 'exited') spawned[0]!.proc.emit('exit', 0, null);
+        }
+        expect(broker.hasPendingRequestsFor('node-ghost')).toBe(false);
+        for (let sweep = 0; sweep < 2; sweep++) {
+          now += 6 * 60_000;
+          expect(reaper.sweep()).toEqual(sweep === 0 ? ['node-ghost'] : []);
+          expect(runtime.stateOf('node-ghost')).toBe('off');
+          expect(gate.admit('node-ghost')).toBeNull();
+          expect(spawned.every(({ proc }) => !proc.killed)).toBe(true);
+        }
+        if (stage === 'starting') {
+          spawned[0]!.proc.emit('spawn');
+          await starting;
+        }
+        const next = broker.spawnHarness('node-ghost', 'dsh');
+        if (stage === 'starting') spawned.at(-1)!.proc.emit('spawn');
+        await next;
+        expect(broker.harnessProcessCount('node-ghost')).toBeGreaterThan(0);
+        await gate.retire('node-ghost');
+        expect(runtime.stateOf('node-ghost')).toBe('off');
+        expect(broker.harnessProcessCount('node-ghost')).toBe(0);
+        await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      } finally { reaper.dispose(); broker.destroyAll(); }
+    },
+  );
+
+  it('seals a harness whose proxy preparation completed just before retirement queued process revocation', async () => {
+    let release!: () => void;
+    const prepared = new Promise<undefined>(resolve => { release = () => resolve(undefined); });
+    const spawn = vi.fn(() => { throw Error('old generation must not spawn'); });
+    const ghost = harnessGhost();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost,
+      startBlockedReason: id => gate.admit(id), prepareLocalHarnessProxy: () => prepared,
+      spawnChildProcess: spawn });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: id => broker.stopAndWait(id) });
+    try {
+      const starting = broker.spawnHarness('node-ghost', 'dsh');
+      const rejected = expect(starting).rejects.toThrow('The plugin changed while the task engine was starting');
+      release();
+      const stopped = gate.retire('node-ghost');
+      await rejected; await stopped;
+      expect(spawn).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  it('retirement waits for the real broker stop path and an accepted host operation together', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: id => broker.stopAndWait(id, 'plugin-update') });
+    gate.admit('node-ghost');
+    try {
+      await broker.spawnHarness('node-ghost', 'dsh');
+      const proc = spawned[0]!.proc;
+      vi.spyOn(proc, 'kill').mockImplementation(() => true);
+      const write = gate.begin('node-ghost');
+      const stopped = gate.retire('node-ghost');
+      await Promise.resolve(); await Promise.resolve();
+      expect(gate.admit('node-ghost')).not.toBeNull();
+      expect(broker.getDiagnosticsSnapshot().byGhost['node-ghost']?.stopped).toBe(true);
+      proc.emit('exit', 0, null);
+      write.release(); await stopped;
+    } finally { broker.destroyAll(); }
+  });
+
+  it.each(['exit-first', 'operation-first', 'release-last', 'superseded', 'process-error', 'deadline',
+    'owner', 'approval', 'disabled', 'second-retirement', 'account-teardown'] as const)(
+    'settles a local update timeout against the original process and operation: %s', async scenario => {
+      vi.useFakeTimers();
+      const id = 'node-ghost';
+      let identity = { owner: 'account', revision: 'approved' };
+      let enabled = true;
+      const gate: PluginRetirement = new PluginRetirement({ identity: () => identity, invalidate() {},
+        revoke: (key, reason, wait) => broker.stopAndWait(key, reason, wait) });
+      const { broker, spawned } = setupHarness(harnessGhost(), true, key => gate.admit(key));
+      await broker.spawnHarness(id, 'dsh');
+      const old = gate.begin(id);
+      const release = gate.holdAdmission(id);
+      const mutation = Promise.withResolvers<void>();
+      const resume = vi.fn(() => broker.resumeHarnesses(id));
+      try {
+        const proc = spawned[0]!.proc;
+        vi.spyOn(proc, 'kill').mockReturnValue(true);
+        const update = gate.retireForLocalUpdate(id, () => enabled, mutation.promise, resume)!;
+        const failure = expect(update).rejects.toThrow('停止超时');
+        await vi.advanceTimersByTimeAsync(3000);
+        await failure;
+        expect(old.generationCurrent()).toBe(false);
+        if (scenario !== 'release-last') { release(); mutation.resolve(); }
+        if (scenario === 'superseded') broker.stop(id);
+        if (scenario === 'second-retirement') void gate.retire(id).catch(() => {});
+        const accountClosed = scenario === 'account-teardown'
+          ? expect(gate.retireAllForAccountBoundary()).rejects.toThrow('PLUGIN_ACCOUNT_RETIREMENT_FAILED') : undefined;
+        if (scenario === 'owner') identity = { ...identity, owner: 'other' };
+        if (scenario === 'approval') identity = { ...identity, revision: 'replaced' };
+        if (scenario === 'disabled') enabled = false;
+        if (scenario === 'process-error') proc.emit('error', new Error('exit unknown'));
+        if (scenario === 'deadline') await vi.advanceTimersByTimeAsync(12_000);
+        if (scenario === 'operation-first') old.release();
+        else proc.emit('exit', 0, null);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(gate.admit(id)).not.toBeNull();
+        expect(resume).not.toHaveBeenCalled();
+        if (scenario === 'operation-first') proc.emit('exit', 0, null);
+        else old.release();
+        if (scenario === 'release-last') {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(gate.admit(id)).not.toBeNull();
+          expect(resume).not.toHaveBeenCalled();
+          release();
+          mutation.resolve();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        if (['exit-first', 'operation-first', 'release-last'].includes(scenario)) {
+          expect(resume).toHaveBeenCalledOnce();
+          await expect(broker.spawnHarness(id, 'dsh')).resolves.toBeDefined();
+          const fresh = gate.begin(id);
+          expect(fresh.current()).toBe(true);
+          fresh.release();
+          await gate.retire(id);
+        } else {
+          expect(resume).not.toHaveBeenCalled();
+          expect(gate.admit(id)).not.toBeNull();
+        }
+        expect(old.generationCurrent()).toBe(false);
+        await accountClosed;
+      } finally { old.release(); release(); mutation.resolve(); broker.destroyAll(); vi.useRealTimers(); }
+    });
+
+  it.each(['absent-at-timeout', 'absent-after-timeout', 'unknown'] as const)(
+    'reconciles a missing utility exit only on confirmed OS absence: %s', async scenario => {
+      vi.useFakeTimers();
+      let gone = false;
+      const child = new FakeUtilityProcess();
+      const probe = vi.fn(() => {
+        if (gone) throw Object.assign(new Error('absent'), { code: 'ESRCH' });
+        if (scenario === 'unknown') throw Object.assign(new Error('unknown'), { code: 'EPERM' });
+      });
+      const broker = new GhostNodeRuntimeBroker({ getGhost: () => harnessGhost(),
+        spawnChildProcess: () => {
+          const proc = adaptPluginNodeProcess(child, true, probe, () => true);
+          queueMicrotask(() => child.emit('message', { type: 'ready' }));
+          return proc;
+        } });
+      const gate = new PluginRetirement({ identity: () => ({ owner: 'test', revision: 'r1' }), invalidate() {},
+        revoke: (id, reason, wait) => broker.stopAndWait(id, reason, wait) });
+      const id = 'node-ghost';
+      const resume = vi.fn();
+      try {
+        await broker.spawnHarness(id, 'dsh');
+        const old = gate.begin(id);
+        const failure = expect(gate.retireForLocalUpdate(id, () => true, Promise.resolve(), resume)).rejects.toThrow('停止超时');
+        await vi.advanceTimersByTimeAsync(2_999);
+        gone = scenario === 'absent-at-timeout';
+        await vi.advanceTimersByTimeAsync(1);
+        await failure;
+        expect(resume).not.toHaveBeenCalled();
+        old.release();
+        gone = scenario !== 'unknown';
+        await vi.advanceTimersByTimeAsync(12_001);
+        expect(gate.admit(id) === null).toBe(gone);
+        expect(resume).toHaveBeenCalledTimes(gone ? 1 : 0);
+        expect(old.generationCurrent()).toBe(false);
+        const probes = probe.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(probe).toHaveBeenCalledTimes(probes);
+      } finally { child.emit('exit', 0); broker.destroyAll(); vi.useRealTimers(); }
+    });
 
   async function verifySystemRoutes(proxyUrl: string): Promise<void> {
     const upstream = http.createServer();
@@ -3819,7 +4324,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const proc = await broker.spawnHarness('node-ghost', 'dsh');
       expect(spawned).toHaveLength(1);
       expect(spawned[0]).toMatchObject({
-        entryPath: path.resolve(ghost.dir, 'node', 'engine.cjs'), cwd: path.resolve(ghost.dir), args: [],
+        entryPath: path.resolve(ghost.dir, 'node', 'engine.cjs'), cwd: resolvePluginProcessCwd(), args: [],
       });
       expect(proc).toBe(spawned[0].proc);
       expect(broker.harnessProcessCount('node-ghost')).toBe(1);
@@ -3832,7 +4337,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(warn).toHaveBeenCalledWith('ghost harness stderr truncated', { ghostId: 'node-ghost', harnessId: 'dsh' });
       spawned[0].proc.kill();
       await vi.waitFor(() => expect(broker.harnessProcessCount('node-ghost')).toBe(0));
-    } finally { broker.destroyAll(); }
+    } finally { broker.destroyAll(); cleanupPluginProcessCwd(); }
   });
 
   it('passes only the host-authored remote/guest workspace arguments to an engine started for another computer', async () => {
@@ -3847,6 +4352,76 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
       expect(spawned[3].args).toEqual(['--cindy-remote-workspace', '--cindy-host-tools-only']);
     } finally { broker.destroyAll(); }
+  });
+
+  it('uses a validated local workingDir for local harnesses and falls back to isolated plugin cwd for invalid, plugin-root, isolated, childSpawn, and ordinary workers', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-acp-local-cwd-'));
+    const pluginRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-acp-plugin-root-'));
+    const pluginNodeDir = path.join(pluginRoot, 'node');
+    fs.mkdirSync(pluginNodeDir, { recursive: true });
+    const regularFile = path.join(projectDir, 'not-a-dir.txt');
+    fs.writeFileSync(regularFile, 'hello');
+    const missingDir = path.join(projectDir, 'missing-dir');
+    const ghost = harnessGhost((g) => { g.dir = pluginRoot; });
+    const { broker, spawned } = setupHarness(ghost);
+    try {
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: projectDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: pluginRoot });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: pluginNodeDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: missingDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: regularFile });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: 'relative/path' });
+      await broker.spawnHarness('node-ghost', 'dsh');
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, workingDir: projectDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, guestWorkspace: true, workingDir: projectDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, hostToolsOnly: true, workingDir: projectDir });
+
+      const isolatedCwd = resolvePluginProcessCwd();
+      expect(isolatedCwd).not.toBe(os.tmpdir());
+      expect(isolatedCwd).not.toBe(pluginRoot);
+      expect(spawned[0]?.cwd).toBe(projectDir);
+      expect(spawned[1]?.cwd).toBe(isolatedCwd);
+      expect(spawned[2]?.cwd).toBe(isolatedCwd);
+      expect(spawned[3]?.cwd).toBe(isolatedCwd);
+      expect(spawned[4]?.cwd).toBe(isolatedCwd);
+      expect(spawned[5]?.cwd).toBe(isolatedCwd);
+      expect(spawned[6]?.cwd).toBe(isolatedCwd);
+      expect(spawned[7]?.cwd).toBe(isolatedCwd);
+      expect(spawned[8]?.cwd).toBe(isolatedCwd);
+      expect(spawned[9]?.cwd).toBe(isolatedCwd);
+
+      const childCases = [
+        { childArgs: [] as string[], cwd: projectDir, expected: projectDir },
+        { childArgs: [] as string[], cwd: pluginNodeDir, expected: isolatedCwd },
+        { childArgs: [] as string[], cwd: missingDir, expected: isolatedCwd },
+        { childArgs: [] as string[], cwd: regularFile, expected: isolatedCwd },
+        { childArgs: undefined, cwd: projectDir, expected: isolatedCwd },
+      ];
+      for (const item of childCases) {
+        const fakeChild = new FakeUtilityProcess();
+        const fork = vi.fn<(modulePath: string, args?: string[], options?: { cwd?: string }) => FakeUtilityProcess>(
+          () => fakeChild,
+        );
+        const worker = createUtilityNodeWorkerProcess(
+          path.resolve(ghost.dir, 'node', 'engine.cjs'),
+          item.cwd,
+          'node-ghost',
+          fork as never,
+          item.childArgs,
+        );
+        try {
+          expect(fork.mock.calls[0]?.[2]?.cwd).toBe(item.expected);
+        } finally {
+          fakeChild.pid = undefined;
+          worker.kill();
+        }
+      }
+    } finally {
+      broker.destroyAll();
+      cleanupPluginProcessCwd();
+      fs.rmSync(projectDir, { recursive: true, force: true });
+      fs.rmSync(pluginRoot, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -3952,6 +4527,139 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
     } finally { broker.destroyAll(); }
   });
+
+  it('terminates BYOK relay authority when the plugin is disabled before the registry changes', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }));
+    const retireRelay = vi.fn();
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
+        url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+        contextWindow: 200_000, maxOutputTokens: 32_000,
+        byokRelay: { current: () => true, revoke: retireRelay },
+      } });
+      const entry = spawned[0]!;
+      expect(entry.args).toEqual([]);
+      expect(entry.overrideEnv).toEqual({
+        CINDY_HOST_MODEL_PROXY_URL: 'http://127.0.0.1:40000/v1',
+        CINDY_HOST_MODEL_PROXY_TOKEN: 'synthetic-token',
+        CINDY_HOST_MODEL_PROTOCOL: 'anthropic-messages',
+        CINDY_HOST_MODEL_ID: 'model',
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '200000',
+        CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '32000',
+      });
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('relay-stop-fixture')).onClose(closed);
+      await broker.stopAndWait('node-ghost');
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'byok-model-relay-revoked' }));
+      expect(retireRelay).toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  it('passes only known limits to an ordinary host-routed plugin wrapper', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    try {
+      const route = { url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model',
+        protocol: 'openai-responses' as const };
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: { ...route, contextWindow: 128_000, maxOutputTokens: 8_000 } });
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
+      expect(spawned[0]?.overrideEnv).toMatchObject({
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '128000', CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '8000',
+      });
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_CONTEXT_WINDOW');
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('removes reserved host model variables before starting routed and standalone harnesses', async () => {
+    vi.stubEnv('CINDY_HOST_MODEL_CONTEXT_WINDOW', '99999');
+    vi.stubEnv('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS', '7777');
+    vi.stubEnv('CINDY_HOST_MODEL_PROXY_TOKEN', 'invalid-parent-token');
+    vi.stubEnv('CINDY_HOST_MODEL_PROFILE_DIR', '/fixture/other-owner');
+    const r = setupHarness(harnessGhost(ghost => { ghost.manifest.node!.inheritEnv = true; }));
+    const route = { url: 'http://127.0.0.1:40000/v1', token: 'invalid-session-token',
+      modelId: 'model', protocol: 'google-generative-ai' as const, profileDir: '/fixture/current-owner' };
+    try {
+      await r.broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
+      await r.broker.spawnHarness('node-ghost', 'dsh');
+      for (const [index, entry] of r.spawned.entries()) {
+        const child = new FakeUtilityProcess();
+        const fork = vi.fn((_module: unknown, _args: unknown, _options: unknown) => child);
+        const worker = createUtilityNodeWorkerProcess(entry.entryPath, entry.cwd, 'node-ghost', fork as never,
+          entry.args, entry.inheritEnv, undefined, undefined, entry.overrideEnv);
+        try {
+          const env = (fork.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
+          expect.soft(env.CINDY_HOST_MODEL_CONTEXT_WINDOW).toBeUndefined();
+          expect.soft(env.CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS).toBeUndefined();
+          expect.soft(env.CINDY_HOST_MODEL_PROXY_TOKEN).toBe(index === 0 ? route.token : undefined);
+          expect.soft(env.CINDY_HOST_MODEL_PROFILE_DIR).toBe(index === 0 ? route.profileDir : undefined);
+        } finally { child.pid = undefined; worker.kill(); }
+      }
+    } finally {
+      r.broker.destroyAll();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps an authorized BYOK relay bootstrap error ordinary until the child exits', async () => {
+    const { openByokModelRelay } = await import('../../maker-host/byokModelRelay.js');
+    const relay = await openByokModelRelay({
+      metadata: { modelId: 'model', protocol: 'anthropic-messages' },
+      current: () => true, resolveUpstream: () => null, outboundFetch: vi.fn(), beginUsage: () => vi.fn(),
+      watchAuthority: () => () => {},
+    });
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
+    try {
+      const startup = broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
+        url: relay.url, token: relay.token, modelId: 'model', protocol: 'anthropic-messages', byokRelay: relay.byokRelay,
+      } }).catch((error: unknown) => error);
+      const proc = spawned[0]!.proc;
+      const fault = new Error('bootstrap failed without loss of authority');
+      vi.spyOn(proc, 'kill').mockReturnValue(true);
+      proc.emit('error', fault);
+      const error = await startup;
+      expect(error).toBeInstanceOf(AgentStartupCleanupPendingError);
+      if (!(error instanceof AgentStartupCleanupPendingError)) throw error;
+      expect(error.cause).toBe(fault);
+      expect(error.cause).not.toBeInstanceOf(AcpConnectionClosedError);
+      expect(broker.harnessProcessCount('node-ghost')).toBe(1);
+      proc.emit('exit', null, 'SIGKILL');
+      await error.whenStopped;
+    } finally {
+      broker.destroyAll();
+      await relay.close();
+    }
+  });
+
+  it.each(['BYOK relay revocation', 'BYOK relay plugin update', 'BYOK relay crash', 'ordinary crash'] as const)(
+    'keeps the startup classification for %s', async (scenario) => {
+      const revoked = scenario === 'BYOK relay revocation';
+      const usesByokRelay = scenario !== 'ordinary crash';
+      const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
+      try {
+        const retire = vi.fn();
+        const starting = broker.spawnHarness('node-ghost', 'dsh', usesByokRelay ? { hostModelProxy: {
+          url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+          byokRelay: { current: () => true, revoke: retire },
+        } } : undefined).catch((error: unknown) => error);
+        expect(spawned).toHaveLength(1);
+        if (revoked) await broker.stopAndWait('node-ghost');
+        else if (scenario === 'BYOK relay plugin update') await broker.stopAndWait('node-ghost', 'plugin-update');
+        else spawned[0]!.proc.emit('exit', 1, null);
+        const error = await starting;
+        expect(error).toBeInstanceOf(AgentStartupStoppedError);
+        if (revoked) {
+          expect((error as Error).message).toBe(ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE);
+          expect(error).toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
+          expect(retire).toHaveBeenCalled();
+        } else if (scenario === 'BYOK relay plugin update') {
+          expect(error).toMatchObject({ message: ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE });
+          expect((error as AgentStartupStoppedError).cause).not.toHaveProperty('info');
+        } else {
+          expect((error as Error).message).toContain('exited before it was ready');
+        }
+      } finally { broker.destroyAll(); }
+    },
+  );
 
   it('binds update stop context to the stopped engine process, not its replacement', async () => {
     const { broker } = setupHarness(harnessGhost());
@@ -4096,5 +4804,69 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally {
       broker.destroyAll();
     }
+  });
+});
+
+describe('resolvePluginChildCwd link boundaries', () => {
+
+  const cwdTestDirs: string[] = [];
+
+  function tempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    cwdTestDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(() => {
+    cleanupPluginProcessCwd();
+    for (const dir of cwdTestDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('distinguishes nested dot-prefixed directories from parents and peers', () => {
+    const project = tempDir('cindy-acp-workspace-');
+    const root = path.join(project, 'plugin');
+    const nested = path.join(root, '..cache');
+    const sibling = path.join(project, 'plugin-sample');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.mkdirSync(sibling);
+    expect(resolvePluginChildCwd(project, root)).toBe(project);
+    expect(resolvePluginChildCwd(sibling, root)).toBe(sibling);
+    expect(resolvePluginChildCwd(nested, root)).toBe(resolvePluginProcessCwd());
+  });
+
+  it('falls back to the isolated cwd when a project link resolves into the plugin root', () => {
+    const projectDir = tempDir('cindy-acp-link-project-');
+    const pluginRoot = tempDir('cindy-acp-link-plugin-');
+    const pluginNodeDir = path.join(pluginRoot, 'node');
+    fs.mkdirSync(pluginNodeDir);
+    const rootLink = path.join(projectDir, 'root-link');
+    const nodeLink = path.join(projectDir, 'node-link');
+    fs.symlinkSync(pluginRoot, rootLink, 'junction');
+    fs.symlinkSync(pluginNodeDir, nodeLink, 'junction');
+
+    const isolated = resolvePluginProcessCwd();
+    expect(resolvePluginChildCwd(rootLink, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(nodeLink, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(projectDir, rootLink)).toBe(projectDir);
+  });
+
+  it('keeps a linked project directory outside the plugin root as given', () => {
+    const realProject = tempDir('cindy-acp-link-real-');
+    const holder = tempDir('cindy-acp-link-holder-');
+    const pluginRoot = tempDir('cindy-acp-link-plugin-');
+    const projectLink = path.join(holder, 'project-link');
+    fs.symlinkSync(realProject, projectLink, 'junction');
+
+    expect(resolvePluginChildCwd(projectLink, pluginRoot)).toBe(projectLink);
+  });
+
+  it('rejects blank, NUL-bearing and missing candidates without touching the plugin root', () => {
+    const pluginRoot = tempDir('cindy-acp-link-plugin-');
+    const isolated = resolvePluginProcessCwd();
+
+    expect(resolvePluginChildCwd('   ', pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(`${pluginRoot}\0x`, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(undefined, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(path.join(pluginRoot, 'missing'), undefined)).toBe(isolated);
   });
 });

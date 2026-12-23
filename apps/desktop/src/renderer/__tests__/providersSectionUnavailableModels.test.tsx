@@ -12,7 +12,7 @@ import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import type { ProviderShareReceived } from '@cindy/device-link';
-import type { ProviderShareCommand } from '../../shared/providerShare';
+import type { ProviderShareCommand, ProviderShareReceivedSnapshot } from '../../shared/providerShare';
 import { evictDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 
 const {
@@ -54,7 +54,8 @@ vi.mock('@/components/settings/useProviderTasksInUse', () => ({
   }),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string, options?: { count?: number }) =>
@@ -302,7 +303,7 @@ afterEach(() => {
 });
 
 describe('ProvidersSection — 双栏管理', () => {
-  it('offers a retry for the selected received share after its list fails', async () => {
+  it.each(['cn', 'global'] as const)('keeps the selected share retry when another %s share expires after a list failure', async (region) => {
     const owner = getDataOwnerGeneration();
     const ownerStamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
     const share: ProviderShareReceived = {
@@ -310,7 +311,13 @@ describe('ProvidersSection — 双栏管理', () => {
       hostDeviceId: 'host', deviceName: 'Host', status: 'active', hostOnline: true, hostCapable: true,
       owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
     };
-    let snapshot = { ownerStamp, confirmedRegions: ['global'], received: [share], unavailableShareIds: [] as string[] };
+    const expiringShare: ProviderShareReceived = {
+      ...share, shareId: 'expiring', memberId: 'expiring-member', providerLabel: 'Expiring',
+      owner: { ...share.owner, region },
+    };
+    let snapshot: ProviderShareReceivedSnapshot = {
+      ownerStamp, confirmedRegions: ['cn', 'global'], received: [share, expiringShare], unavailableShareIds: [],
+    };
     const listeners = new Set<(received: ProviderShareReceived[]) => void>();
     const push = (received: ProviderShareReceived[]) => listeners.forEach(listener => listener(received));
     const deviceId = 'share:settings-retry';
@@ -330,13 +337,20 @@ describe('ProvidersSection — 双栏管理', () => {
     resetProviderShareStoreForTests();
     try {
       render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-      fireEvent.click(await screen.findByTestId('provider-share-received-row'));
+      fireEvent.click(await screen.findByRole('button', { name: /^Anthropic ·/ }));
       expect(await screen.findByTestId('provider-share-received-detail')).toBeTruthy();
 
+      vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
       await act(async () => {
-        snapshot = { ...snapshot, received: [], unavailableShareIds: [share.shareId] };
+        snapshot = {
+          ...snapshot, received: [expiringShare], unavailableShareIds: [share.shareId],
+          regionBudget: { [region]: { id: 'expiring-list', order: 1, remainingMs: 1_000, generatedAt: Date.now() } },
+        };
         push([]);
       });
+      expect(screen.getByTestId('provider-share-received-row').textContent).toContain('Expiring');
+      expect(screen.getByRole('button', { name: 'providerShare.received.retryModels' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
       expect(screen.queryByTestId('provider-share-received-row')).toBeNull();
       expect(screen.queryByTestId('provider-share-received-detail')).toBeNull();
       const retry = screen.getByRole('button', { name: 'providerShare.received.retryModels' });
@@ -345,13 +359,14 @@ describe('ProvidersSection — 双栏管理', () => {
       expect(command).toHaveBeenCalledWith({ action: 'retry-model-catalog', agentDeviceId: deviceId });
 
       await act(async () => {
-        snapshot = { ...snapshot, unavailableShareIds: [] };
+        snapshot = { ...snapshot, received: [], unavailableShareIds: [], regionBudget: undefined };
         push([]);
       });
       expect(screen.queryByRole('button', { name: 'providerShare.received.retryModels' })).toBeNull();
     } finally {
       cleanup();
       resetProviderShareStoreForTests();
+      vi.useRealTimers();
     }
   });
 
@@ -1074,6 +1089,54 @@ describe('ProvidersSection — 双栏管理', () => {
     } else {
       expect(toast.error).toHaveBeenCalledWith('settings.providers.models.refreshReconnect');
       expect(updateCustomProvider).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['first', 'last'] as const)('keeps saved model settings when the connection changes during the %s runtime catalog', async position => {
+    const config = withdrawnConfig();
+    config.runtimes.pi = structuredClone(config.runtimes.codex!);
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    const changed = { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    const listed = { ok: true, models: current, complete: true, listingReceipt: 'receipt' };
+    const fetchModels = vi.fn().mockResolvedValue(listed);
+    if (position === 'last') fetchModels.mockResolvedValueOnce(listed);
+    fetchModels.mockResolvedValueOnce(changed);
+    window.electronAPI.maker.fetchProviderModels = fetchModels;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect((refresh as HTMLButtonElement).disabled).toBe(false));
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('settings.providers.models.refreshFailed');
+    expect(refetchProvidersSpy).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+  });
+
+  it('leaves a revoked Flash model for the next refresh when the connection changes before saving', async () => {
+    const runtime = { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', catalogPresetId: 'zhipu-glm-cn', models: [
+      { id: 'glm-5', name: 'Chat' }, { id: 'glm-realtime-flash', name: 'Flash',
+        discoveredMetadata: { mode: 'realtime' as const, modalities: { input: ['audio'], output: ['audio'] } } },
+    ] };
+    selectSpeechProvider({ id: 'glm', name: 'GLM', runtimes: {
+      codex: { ...runtime, wireProtocol: 'openai-responses' }, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' },
+    } });
+    const revoked = { ok: true, models: [{ id: 'glm-5', name: 'Chat' }], complete: true, glmFlashProbe: 'unavailable' as const };
+    window.electronAPI.maker.fetchProviderModels = vi.fn().mockResolvedValue(revoked)
+      .mockResolvedValueOnce(revoked)
+      .mockResolvedValueOnce({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(refetchProvidersSpy).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    for (const saved of Object.values(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes)) {
+      expect(saved!.models.find(model => model.id === 'glm-realtime-flash')?.discoveredMetadata).not.toHaveProperty('modalities');
     }
   });
 

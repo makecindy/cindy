@@ -78,7 +78,10 @@ export class GhostRuntime {
     const entry = this.getEntry(id);
     const identity = sandboxIdentity(ghost);
     if (entry.state === 'starting' || entry.state === 'running') {
-      if (entry.identity === identity) return { ok: true, state: entry.state };
+      if (entry.identity === identity) {
+        const blocked = this.options.startBlockedReason?.(id);
+        return blocked ? { ok: false, reason: blocked } : { ok: true, state: entry.state };
+      }
       this.options.log?.info('ghost sandbox restarts for the updated install', { id });
       this.stop(id);
     }

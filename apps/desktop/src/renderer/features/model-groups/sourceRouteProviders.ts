@@ -1,5 +1,5 @@
 import { scrubProviderShareLabel } from '@cindy/device-link';
-import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, findBaseModel, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 
 import { isPluginEngineSelectable, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
@@ -46,16 +46,32 @@ const BRAND_FALLBACK_NAME = new Map<string, string>(
 );
 
 function sourceRouteShortName(
-  route: Pick<ModelGroupSourceRoute, 'id' | 'name' | 'auto'>,
+  route: Pick<ModelGroupSourceRoute, 'id' | 'name' | 'auto' | 'customName'>,
   logoKind?: string | null,
 ): string {
-  if (!route.auto && !route.id.startsWith(MODEL_GROUP_AUTO_PREFIX)) return route.name;
+  if (route.customName || (!route.auto && !route.id.startsWith(MODEL_GROUP_AUTO_PREFIX))) return route.name;
   const fallback = (logoKind && BRAND_FALLBACK_NAME.get(logoKind)) || route.name;
   const cleaned = scrubProviderShareLabel(route.name, [], fallback).replace(COPY_SUFFIX, '').trim();
   return cleaned || fallback;
 }
 
 const agentOf = (kind: 'cc' | 'codex' | 'pi'): AgentKind => (kind === 'cc' ? 'claude-code' : kind);
+
+export function sourceRouteCatalogModel(modelId: string) {
+  const registry = BUNDLED_CATALOG.modelRegistry;
+  const bareModelId = modelId.slice(modelId.lastIndexOf('/') + 1);
+  return findBaseModel(registry, modelId)
+    ?? findBaseModel(registry, bareModelId)
+    ?? findBaseModel(registry, canonicalAutoPriorityModelId(modelId));
+}
+
+export function sourceRouteCatalogName(modelId: string): string | undefined {
+  return sourceRouteCatalogModel(modelId)?.defaults.name;
+}
+
+export function sourceRouteSourceCount(route: Pick<ModelGroupRoute, 'candidates'>): number {
+  return new Set(route.candidates.filter((candidate) => !candidate.off).map(modelGroupSourceKey)).size;
+}
 
 export interface SourceRouteMemberModel {
   agentDeviceId: string | null;
@@ -171,7 +187,8 @@ export function withSourceRouteProviders(
       const picked = sourceRouteRowMember(child, (candidate) => members.find((item) =>
         item.provider.id === candidate.providerId && (item.agentDeviceId ?? null) === (candidate.agentDeviceId ?? null)));
       if (!picked) continue;
-      (models[picked.agent] ??= []).push({ ...picked.model, name: child.name });
+      const name = sourceRouteCatalogName(child.parent.model ?? picked.model.id) ?? child.name;
+      (models[picked.agent] ??= []).push({ ...picked.model, name });
       hits.set(`${id}\u0000${picked.model.id}`, { route: child, candidate: picked.candidate });
       byRoute.set(child.id, id);
       routeRepModel.set(child.id, picked.model.id);

@@ -140,7 +140,8 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
       return;
     }
     if (!mcpAppSurfaceAvailable || !open) {
-      setState((previous) => ({ ...previous, loading: false, error: 'mcpApps.mobileUpdateRequired' }));
+      setState((previous) => ({ ...previous, loading: false,
+        error: !mcpAppSurfaceAvailable && isPlugin ? 'mcpApps.openOnPluginComputer' : 'mcpApps.mobileUpdateRequired' }));
       return;
     }
     if (!deviceId) {
@@ -175,7 +176,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   const pluginUnavailable = pageSession &&
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
   const showSpinner = surfaceActive && loading;
-  const showRetry = !!error && !pluginUnavailable;
+  const showRetry = !!error && !pluginUnavailable && error !== 'mcpApps.openOnPluginComputer';
   const containerStyle = pageSession ? styles.page : styles.card;
   return (
     <View ref={card} collapsable={false} onLayout={() => { if (watchQuota) checkQuota.current(); }} style={[containerStyle, { borderColor: colors.border, backgroundColor: colors.surface }]}>
@@ -186,7 +187,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
           <Text style={[styles.action, { color: colors.textPrimary }]}>{t('mcpApps.retry')}</Text>
         </Pressable>}
       </View>}
-      {error && <Text accessibilityRole={pageSession ? 'alert' : undefined} style={[styles.error, { color: colors.textSecondary }]}>{t(error)}</Text>}
+      {error && <Text accessibilityRole="alert" style={[styles.error, { color: colors.textSecondary }]}>{t(error)}</Text>}
       {pluginUnavailable && onManagePlugin && <Pressable accessibilityRole="button" onPress={onManagePlugin} style={styles.retry}>
         <Text style={[styles.action, { color: colors.textPrimary }]}>{t('mcpApps.sessionPluginDetails')}</Text>
       </Pressable>}

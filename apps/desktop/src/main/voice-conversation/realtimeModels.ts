@@ -7,6 +7,7 @@ import {
   BUNDLED_CATALOG,
   isLoopbackProviderUrl,
   isModelVisible,
+  isRealtimeGatewayPath,
 } from '@cindy/model-providers';
 import {
   CINDY_REALTIME_MODEL_ID,
@@ -26,6 +27,7 @@ export type RealtimeConnection = {
   url: string;
   headers: Record<string, string>;
   protocol: RealtimeProtocol;
+  gatewayNative?: true;
   diagnostics?: {
     provider: 'xd' | 'openai' | 'dashscope' | 'zhipu' | 'google' | 'custom';
     requestedModel: string;
@@ -99,6 +101,27 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           deps.disabled('xd', id) ||
           (selection && (selection.agent !== undefined || selection.modelId !== id))
         ) continue;
+        if (entry.realtimePurpose === 'transcription') continue;
+        const native = entry.realtimeEndpoints?.find((endpoint) =>
+          endpoint.protocol === 'dashscope.realtime' &&
+          endpoint.operation === 'realtime.session' &&
+          isRealtimeGatewayPath(endpoint.path),
+        );
+        if (
+          entry.realtimeEndpoints &&
+          !native &&
+          !entry.realtimeEndpoints.some((endpoint) =>
+            endpoint.protocol === 'openai.realtime' &&
+            endpoint.operation === 'realtime.session' &&
+            endpoint.path === '/v1/realtime',
+          )
+        ) continue;
+        const nativeUrl = native ? new URL(base.origin) : undefined;
+        if (nativeUrl && native) {
+          nativeUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+          nativeUrl.pathname = native.path;
+          nativeUrl.searchParams.set('model', id);
+        }
         const estimatedPerMinute = estimateRealtimePerMinuteFromModelPricing(
           entry,
         ) ?? undefined;
@@ -128,9 +151,10 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
             ...(estimatedPerMinute ? { estimatedPerMinute } : {}),
           },
           connection: {
-            url: realtimeSocketUrl(base, id, 'openai-realtime'),
+            url: nativeUrl?.href ?? realtimeSocketUrl(base, id, 'openai-realtime'),
             headers: realtimeHeaders(apiKey),
-            protocol: 'openai-realtime',
+            protocol: native ? 'qwen-audio-realtime' : 'openai-realtime',
+            ...(native ? { gatewayNative: true } : {}),
             diagnostics: {
               provider: 'xd',
               requestedModel: publicRealtimeModelId(id),

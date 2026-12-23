@@ -1,7 +1,13 @@
 import { GHOST_HARNESS_MODEL_ID_MAX, GHOST_HARNESS_MODELS_MAX } from '@cindy/plugin-protocol';
 import { getDataOwnerLifetime, ownerScopedUserDataPath } from '../appSessionState.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
-import { PLUGIN_ENGINE_EFFORTS, type PluginEngineEffort, type PluginEngineReportedModelDetails } from '../../shared/pluginEngines.js';
+import {
+  PLUGIN_ENGINE_EFFORTS,
+  isPluginEngineEffort,
+  pluginEngineKeyFromProviderId,
+  type PluginEngineEffort,
+  type PluginEngineReportedModelDetails,
+} from '../../shared/pluginEngines.js';
 
 export interface CachedPluginEngineModel {
   id: string;
@@ -9,6 +15,7 @@ export interface CachedPluginEngineModel {
   description?: string;
   group?: string;
   efforts?: PluginEngineEffort[];
+  defaultEffort?: PluginEngineEffort;
 }
 
 const MODELS_FILE = 'plugin-engine-models.json';
@@ -17,6 +24,7 @@ const MAX_TEXT = 200;
 const MAX_REPORTED_CONTEXT_WINDOW = 4_000_000;
 
 const harnessModels = new Map<string, CachedPluginEngineModel[]>();
+const harnessResumeSupport = new Map<string, boolean>();
 let harnessModelsFile: string | null = null;
 const listeners = new Set<() => void>();
 const detailsListeners = new Set<() => void>();
@@ -93,7 +101,7 @@ function boundedText(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.slice(0, MAX_TEXT) : undefined;
 }
 
-function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
+export function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
   if (!Array.isArray(raw)) return [];
   const models: CachedPluginEngineModel[] = [];
   for (const item of raw.slice(0, GHOST_HARNESS_MODELS_MAX)) {
@@ -105,15 +113,31 @@ function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
     const efforts = Array.isArray(record.efforts)
       ? PLUGIN_ENGINE_EFFORTS.filter((level) => (record.efforts as unknown[]).includes(level))
       : [];
+    const defaultEffort = record.effortsUnknown !== true
+      && record.defaultEffortUnknown !== true
+      && isPluginEngineEffort(record.defaultEffort)
+      && efforts.includes(record.defaultEffort)
+      ? record.defaultEffort
+      : undefined;
     models.push({
       id,
       displayName: boundedText(record.displayName) ?? id.slice(0, MAX_TEXT),
       ...(description ? { description } : {}),
       ...(group ? { group } : {}),
       ...(efforts.length ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
     });
   }
   return models;
+}
+
+function normalizeHarnessResumeKey(keyOrProviderId: string): string | null {
+  const raw = keyOrProviderId.startsWith('acp-plugin:')
+    ? pluginEngineKeyFromProviderId(keyOrProviderId)
+    : keyOrProviderId.trim();
+  if (!raw) return null;
+  const normalized = raw.replace(/~[a-z0-9]{8}$/, '');
+  return normalized.length > 0 && normalized.length <= MAX_TEXT ? normalized : null;
 }
 
 function load(): void {
@@ -121,16 +145,25 @@ function load(): void {
   if (harnessModelsFile === file) return;
   harnessModelsFile = file;
   harnessModels.clear();
+  harnessResumeSupport.clear();
   try {
     const text = readAtomicFileSync(file);
-    const parsed = text ? (JSON.parse(text) as { harnesses?: unknown }) : null;
+    const parsed = text ? (JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown }) : null;
     const entries = parsed?.harnesses && typeof parsed.harnesses === 'object' ? Object.entries(parsed.harnesses) : [];
     for (const [key, models] of entries.slice(0, MAX_HARNESSES)) {
       const list = toCachedModels(models);
       if (list.length) harnessModels.set(key, list);
     }
+    const resumeEntries = parsed?.resumeSupport && typeof parsed.resumeSupport === 'object'
+      ? Object.entries(parsed.resumeSupport as Record<string, unknown>)
+      : [];
+    for (const [key, supported] of resumeEntries.slice(0, MAX_HARNESSES)) {
+      const normalized = normalizeHarnessResumeKey(key);
+      if (normalized && typeof supported === 'boolean') harnessResumeSupport.set(normalized, supported);
+    }
   } catch {
     harnessModels.clear();
+    harnessResumeSupport.clear();
   }
 }
 
@@ -138,9 +171,38 @@ function save(): void {
   if (!harnessModelsFile) return;
   try {
     const harnesses = Object.fromEntries([...harnessModels].slice(-MAX_HARNESSES));
-    atomicWriteFileSync(harnessModelsFile, JSON.stringify({ version: 1, harnesses }));
+    const resumeSupport = Object.fromEntries([...harnessResumeSupport].slice(-MAX_HARNESSES));
+    atomicWriteFileSync(
+      harnessModelsFile,
+      JSON.stringify({
+        version: 1,
+        harnesses,
+        ...(Object.keys(resumeSupport).length ? { resumeSupport } : {}),
+      }),
+    );
   } catch {
   }
+}
+
+export function rememberPluginHarnessResumeSupport(key: string, supported: boolean): void {
+  const normalized = normalizeHarnessResumeKey(key);
+  if (!normalized) return;
+  load();
+  if (harnessResumeSupport.get(normalized) === supported) return;
+  harnessResumeSupport.delete(normalized);
+  harnessResumeSupport.set(normalized, supported);
+  if (harnessResumeSupport.size > MAX_HARNESSES) {
+    harnessResumeSupport.delete(harnessResumeSupport.keys().next().value!);
+  }
+  save();
+}
+
+export function getPluginEngineResumeSupport(providerId: string): boolean | null {
+  const normalized = normalizeHarnessResumeKey(providerId);
+  if (!normalized) return null;
+  load();
+  const cached = harnessResumeSupport.get(normalized);
+  return typeof cached === 'boolean' ? cached : null;
 }
 
 export function getCachedPluginHarnessModels(key: string): CachedPluginEngineModel[] {
@@ -148,8 +210,28 @@ export function getCachedPluginHarnessModels(key: string): CachedPluginEngineMod
   return harnessModels.get(key) ?? [];
 }
 
+export function hasCachedPluginAccountModels(accountKey: string): boolean {
+  load();
+  for (const key of harnessModels.keys()) {
+    if (key.startsWith(`${accountKey}|`)) return true;
+  }
+  return false;
+}
+
+export function forgetPluginAccountModels(accountKey: string, keepKey?: string): void {
+  load();
+  let changed = false;
+  for (const key of harnessModels.keys()) {
+    if (key === keepKey || !key.startsWith(`${accountKey}|`)) continue;
+    harnessModels.delete(key);
+    changed = true;
+  }
+  if (changed) saveAndNotifyModelsChanged();
+}
+
 export function resetPluginHarnessModelCacheForTests(): void {
   harnessModels.clear();
+  harnessResumeSupport.clear();
   harnessModelsFile = null;
   liveDetails.clear();
   handoffWindows.clear();
@@ -169,15 +251,50 @@ function withLastSeenEfforts(
   previous: readonly CachedPluginEngineModel[] | undefined,
 ): CachedPluginEngineModel[] {
   if (!previous?.length || !Array.isArray(offered)) return next;
-  const unknown = new Set(offered.flatMap((item) => {
+  const unknownEfforts = new Set<string>();
+  const unknownDefaults = new Set<string>();
+  for (const item of offered) {
     const record = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
-    return record.effortsUnknown === true && typeof record.id === 'string' ? [record.id] : [];
-  }));
+    if (typeof record.id !== 'string') continue;
+    if (record.effortsUnknown === true) unknownEfforts.add(record.id);
+    if (record.defaultEffortUnknown === true) unknownDefaults.add(record.id);
+  }
   return next.map((model) => {
-    if (!unknown.has(model.id)) return model;
-    const efforts = previous.find((seen) => seen.id === model.id)?.efforts;
-    return efforts?.length ? { ...model, efforts: [...efforts] } : model;
+    const seen = previous.find((item) => item.id === model.id);
+    if (unknownEfforts.has(model.id)) {
+      if (!seen?.efforts?.length) return model;
+      const { efforts } = seen;
+      const defaultEffort = isPluginEngineEffort(seen.defaultEffort) && efforts.includes(seen.defaultEffort)
+        ? seen.defaultEffort
+        : undefined;
+      const { defaultEffort: _ignoredDefault, ...base } = model;
+      return {
+        ...base,
+        efforts: [...efforts],
+        ...(defaultEffort ? { defaultEffort } : {}),
+      };
+    }
+    if (unknownDefaults.has(model.id)) {
+      const defaultEffort = model.efforts?.length
+        && isPluginEngineEffort(seen?.defaultEffort)
+        && model.efforts.includes(seen.defaultEffort)
+        ? seen.defaultEffort
+        : undefined;
+      const { defaultEffort: _ignoredDefault, ...base } = model;
+      return {
+        ...base,
+        ...(defaultEffort ? { defaultEffort } : {}),
+      };
+    }
+    return model;
   });
+}
+
+export function observePluginHarnessModels(key: string) {
+  const owner = getDataOwnerLifetime();
+  return (offered: unknown): void => {
+    if (owner === getDataOwnerLifetime()) rememberPluginHarnessModels(key, offered);
+  };
 }
 
 export function rememberPluginHarnessModels(key: string, offered: unknown): void {
@@ -185,8 +302,12 @@ export function rememberPluginHarnessModels(key: string, offered: unknown): void
   const previous = harnessModels.get(key);
   const next = withLastSeenEfforts(toCachedModels(offered), offered, previous);
   if (JSON.stringify(previous ?? []) === JSON.stringify(next)) return;
+  harnessModels.delete(key);
   if (next.length) harnessModels.set(key, next);
-  else harnessModels.delete(key);
+  saveAndNotifyModelsChanged();
+}
+
+function saveAndNotifyModelsChanged(): void {
   save();
   for (const listener of listeners) {
     try { listener(); } catch { }

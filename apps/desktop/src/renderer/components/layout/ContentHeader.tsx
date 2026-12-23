@@ -1,3 +1,5 @@
+import { usePaneAtWindowLeft, usePaneAtWindowTop } from '@/layout/panePlacement';
+import { DockedSidebarChromeSpacer } from './DockedSidebarChromeSpacer';
 import { createContext, useContext, type ReactNode } from 'react';
 
 import { useFeatureContentHeader } from '@/features/feature-context';
@@ -52,6 +54,8 @@ export function ContentHeader({
   const { isMac, isFullscreen } = useMacFullscreen();
   const headerContent = useFeatureContentHeader();
 
+  const atLeft = usePaneAtWindowLeft();
+  const atTop = usePaneAtWindowTop();
   const needsTrafficLightInset = isMac && !isFullscreen && !sidebarVisible;
   const chromeActionsHitHole =
     isMac && !isFullscreen && (isSidebarRail || sidebarVisible)
@@ -65,20 +69,25 @@ export function ContentHeader({
   const isInvisibleChrome = !sidebarVisible && !showCollapsedActions;
 
   if (hidden) {
-    return null;
+    return atLeft && atTop ? (
+      <div aria-hidden className="shrink-0" style={{
+        height: `calc(${CONTENT_HEADER_HEIGHT_PX}px * sign(var(--docked-sidebar-chrome-overlap, 0px)))`,
+      }} />
+    ) : null;
   }
 
   return (
     <header
       data-plugin-ui-element="header"
       className={cn(
-        'relative flex h-[46px] w-full shrink-0 items-center select-none',
+        'group/content-header relative flex h-[46px] w-full shrink-0 items-center select-none',
         !isInvisibleChrome && 'border-b border-titlebar-border',
         'transition-[padding] duration-[var(--motion-base)] ease-[var(--motion-ease-move)]',
         needsTrafficLightInset ? 'pl-[78px]' : 'pl-2',
       )}
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
+      {sidebarVisible && <DockedSidebarChromeSpacer />}
       {chromeActionsHitHole > 0 && (
         <div
           aria-hidden
@@ -113,7 +122,11 @@ export function ContentHeader({
           <div aria-hidden className="h-full shrink-0" style={{ width: MAC_RIGHT_TOGGLE_WIDTH }} />
         )
       ) : (
-        <div aria-hidden className="h-full shrink-0" style={{ width: WIN_CONTROLS_WIDTH }} />
+        <div
+          aria-hidden
+          className="h-full shrink-0 group-has-[[data-windows-prs]]/content-header:max-w-[6.5rem]"
+          style={{ width: WIN_CONTROLS_WIDTH }}
+        />
       )}
     </header>
   );

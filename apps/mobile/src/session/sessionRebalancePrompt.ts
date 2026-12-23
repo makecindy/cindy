@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
-import { Alert } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, AppState } from 'react-native';
+import { useIsFocused } from 'expo-router';
 
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 
@@ -130,15 +131,22 @@ export function useMobileSessionRebalancePrefetch(input: {
   idle: boolean;
 }): void {
   const { invoke, hostDeviceId, sessionId, idle } = input;
+  const focused = useIsFocused();
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   useEffect(() => {
-    if (!hostDeviceId || !sessionId || !idle) return;
+    const subscription = AppState.addEventListener('change', (state) => setAppActive(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+  const run = idle && focused && appActive;
+  useEffect(() => {
+    if (!hostDeviceId || !sessionId || !run) return;
     void prefetchMobileSessionRebalance(invoke, hostDeviceId, sessionId);
     const timer = setInterval(
       () => void prefetchMobileSessionRebalance(invoke, hostDeviceId, sessionId),
       SESSION_REBALANCE_REFRESH_MS,
     );
     return () => clearInterval(timer);
-  }, [invoke, hostDeviceId, sessionId, idle]);
+  }, [invoke, hostDeviceId, sessionId, run]);
 }
 
 function takePrefetched(hostDeviceId: string, sessionId: string): MobileRebalanceSuggestion | null {
@@ -187,4 +195,45 @@ export async function offerMobileSessionRebalance(input: {
     }]);
   } catch {
   }
+}
+
+export interface MobilePluginGroupSwitchOffer { memberKey: string; label: string }
+
+export async function readMobilePluginGroupSwitchOffer(invoke: Invoke, hostDeviceId: string, sessionId: string): Promise<MobilePluginGroupSwitchOffer | null> {
+  const raw = await withTimeout(invoke(hostDeviceId, PROVIDER_GROUP_REMOTE_CHANNEL, [{ action: 'rebalance-suggestion', sessionId }]), null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const label = typeof value.label === 'string' ? value.label.trim() : '';
+  if (value.kind !== 'plugin-switch' || !label || label.length > MAX_REBALANCE_LABEL_LENGTH || CONTROL_CHARS.test(label)
+    || typeof value.memberKey !== 'string' || !/^(?:local|device:[A-Za-z0-9_.-]{1,128}:acp-plugin:[A-Za-z0-9_.:-]{1,240})$/.test(value.memberKey)) return null;
+  return { memberKey: value.memberKey, label };
+}
+
+export function useMobilePluginGroupSwitchOffer(input: { invoke: Invoke; hostDeviceId: string; sessionId: string; errorId?: string }) {
+  const { invoke, hostDeviceId, sessionId, errorId } = input;
+  const key = errorId ? JSON.stringify([hostDeviceId, sessionId, errorId]) : null;
+  const [offer, setOffer] = useState<{ key: string; value: MobilePluginGroupSwitchOffer } | null>(null);
+  useEffect(() => {
+    let current = true;
+    setOffer(null);
+    if (key && hostDeviceId && sessionId) {
+      void readMobilePluginGroupSwitchOffer(invoke, hostDeviceId, sessionId).then(result => {
+        if (current && result) setOffer({ key, value: result });
+      });
+    }
+    return () => { current = false; };
+  }, [invoke, hostDeviceId, sessionId, key]);
+  return offer?.key === key ? offer.value : null;
+}
+
+export async function acceptMobilePluginGroupSwitchOffer(invoke: Invoke, hostDeviceId: string, sessionId: string, memberKey: string): Promise<boolean> {
+  const raw = await invoke(hostDeviceId, PROVIDER_GROUP_REMOTE_CHANNEL, [{
+    action: 'rebalance-decision', sessionId, memberKey, remember: false,
+  }]);
+  return !!raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true;
+}
+
+export function matchesMobilePluginGroupMember(offer: MobilePluginGroupSwitchOffer, row: { agentDeviceId?: string | null; providerId?: string | null }): boolean {
+  return offer.memberKey === 'local' ? !row.agentDeviceId
+    : offer.memberKey === `device:${row.agentDeviceId}:${row.providerId}`;
 }

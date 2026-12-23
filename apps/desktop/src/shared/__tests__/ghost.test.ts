@@ -29,6 +29,22 @@ it.each([2, 3])('preserves preferred navigation icons and ignores malformed hint
   }
 });
 
+it('ignores invalid navigation paths without changing installation permissions in either reader', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.92', id: 'nav-icon', name: 'Navigation', version: '1.0.0', entry: 'main.js' };
+  const view = { html: 'view.html', icon: 'globe' };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    for (const navIcon of ['../a.svg', 'CON.svg', 'icon.png', 17, null]) {
+      const result = validate({ ...base, mainView: { ...view, navIcon } });
+      expect(result).toMatchObject({ ok: true, manifest: { mainView: view } });
+      if (result.ok) expect(result.manifest.mainView).not.toHaveProperty('navIcon');
+    }
+  }
+  const before = validateGhostManifest({ ...base, mainView: view });
+  const after = validateGhostManifest({ ...base, mainView: { ...view, navIcon: 'assets/nav.svg' } });
+  if (!before.ok || !after.ok) throw new Error('invalid navigation fixture');
+  expect(ghostPermissionProjectionFingerprint(after.manifest)).toBe(ghostPermissionProjectionFingerprint(before.manifest));
+});
+
 it('validates and projects each host tool group independently in both manifest readers', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'host-tools', name: 'Host tools', version: '1.0.0', entry: 'main.js' };
   const agent = { hostTools: ['history', 'scheduler', 'terminal', 'future-group'] };
@@ -86,6 +102,25 @@ it('keeps the Desktop and protocol network secret budgets in sync', () => {
   expect(validateProtocolManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
 });
 
+it('accepts optional IM platform metadata without changing existing install approval', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'im-display', name: 'IM plugin', version: '1.0.0',
+    entry: 'main.js', imEntrance: true, agent: { tasks: true, targets: true } };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    expect(validate({ ...base, imEntranceMetadata: { name: ' Test Network ' } }))
+      .toMatchObject({ ok: true, manifest: { imEntranceMetadata: { name: 'Test Network' } } });
+    for (const metadata of [null, 'Test Network', {}, { name: '' }, { name: 'a\nb' }, { name: 'a'.repeat(81) }, { name: 'Test', icon: 'x' }]) {
+      expect(validate({ ...base, imEntranceMetadata: metadata }).ok).toBe(false);
+    }
+    expect(validate({ ...base, imEntrance: false, imEntranceMetadata: { name: 'Test' } }).ok).toBe(false);
+  }
+  expect(validateStoredGhostManifest({ ...base, imEntranceMetadata: { name: 1 } }))
+    .toMatchObject({ ok: true, manifest: { imEntrance: true } });
+  const before = validateGhostManifest(base);
+  const after = validateGhostManifest({ ...base, imEntranceMetadata: { name: 'Test' } });
+  if (!before.ok || !after.ok) throw new Error('invalid fixture');
+  expect(ghostPermissionProjectionFingerprint(after.manifest)).toBe(ghostPermissionProjectionFingerprint(before.manifest));
+});
+
 it('keeps exact-origin network permissions separate from existing HTTPS domain approvals', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'local-service', name: 'Local service', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const oldNetwork = { hosts: ['*.example.com'] }, newNetwork = { hosts: ['http://api.example.com', 'https://api.example.com:8443'] };
@@ -101,6 +136,33 @@ it('keeps exact-origin network permissions separate from existing HTTPS domain a
     .toEqual(['network:host:http://api.example.com', 'network:host:https://api.example.com:8443']);
   expect(unreviewedGhostPermissionItems(before.manifest, undefined, after.manifest).map(item => item.key))
     .toEqual(['network:host:http://api.example.com', 'network:host:https://api.example.com:8443']);
+});
+
+it('accepts a secret injected into several headers and keeps the reviewed headers as the approval cap', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'multi-header', name: 'Multi header', version: '1.0.0',
+    kind: 'chip', entry: 'main.js', settingsHtml: 'settings.html' };
+  const manifest = (inject: unknown) => ({ ...base, network: { hosts: ['mcp-gw.example.com', 'api.example.com'],
+    secrets: [{ key: 'account', label: 'Account', inject }] } });
+  const mcp = { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp-gw.example.com'] };
+  const user = { header: 'x-user-access-token', format: '{value}', hosts: ['mcp-gw.example.com'] };
+  const api = { header: 'x-acs-access-token', format: '{value}', hosts: ['api.example.com'] };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    expect(validate(manifest([mcp, user, api]))).toMatchObject({ ok: true, manifest: { network: { secrets: [{ inject: [mcp, user, api] }] } } });
+    expect(validate(manifest(mcp))).toMatchObject({ ok: true, manifest: { network: { secrets: [{ inject: mcp }] } } });
+    expect(validate(manifest([mcp, { ...user, header: 'AUTHORIZATION' }])).ok).toBe(false);
+    expect(validate(manifest([])).ok).toBe(false);
+  }
+  const parsed = (inject: unknown) => {
+    const result = validateGhostManifest(manifest(inject));
+    if (!result.ok) throw new Error(result.reason);
+    return result.manifest;
+  };
+  const unscoped = { header: mcp.header, format: mcp.format };
+  expect(ghostNetworkAuthorizationWithinCap(parsed(mcp), parsed([mcp]))).toBe(true);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user, api]), parsed([api, mcp]))).toBe(true);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user]), parsed([mcp, user, api]))).toBe(false);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user]), parsed([mcp, { ...user, hosts: ['api.example.com'] }]))).toBe(false);
+  expect(ghostNetworkAuthorizationWithinCap(parsed(mcp), parsed(unscoped))).toBe(false);
 });
 
 import {
@@ -119,6 +181,8 @@ import {
   diffGhostPermissionItems,
   ghostAppContextLocale,
   ghostAppContextLanguages,
+  ghostAppContextOrganization,
+  ghostAppContextSessionUser,
   ghostContentKeys,
   getApprovedGhostHostUi,
   ghostRequiresCindyAccount,
@@ -777,6 +841,38 @@ describe('ghost · 清单校验', () => {
     expect(ghostAppContextLocale('ja')).toBe('ja');
     expect(ghostAppContextLocale('ko')).toBe('ko');
     expect(ghostAppContextLocale('fr-FR')).toBe('en');
+  });
+
+  it('app-context 只在组织身份下给出组织 id，且不带其他账号字段', () => {
+    expect(ghostAppContextOrganization({
+      membershipKind: 'org', orgId: ' org-1 ', orgSlug: 'acme', orgName: 'Acme', email: 'member@example.com',
+    } as { membershipKind: string; orgId: string })).toEqual({ organization: { id: 'org-1' } });
+  });
+
+  it.each([
+    ['未登录', null],
+    ['个人身份', { membershipKind: 'personal', orgId: null }],
+    ['个人身份残留组织 id', { membershipKind: 'personal', orgId: 'org-1' }],
+    ['组织 id 为空', { membershipKind: 'org', orgId: '  ' }],
+    ['组织 id 缺失', { membershipKind: 'org', orgId: null }],
+    ['组织 id 超长', { membershipKind: 'org', orgId: 'o'.repeat(129) }],
+  ] as const)('app-context 在%s时不带 organization', (_label, user) => {
+    expect(ghostAppContextOrganization(user)).toEqual({});
+  });
+
+  it('app-context 的身份只在登录态与当前数据归属一致的云端会话下成立', () => {
+    const user = { id: 'membership-org', membershipKind: 'org', orgId: 'org-1' };
+    const owned = { mode: 'cloud', dataOwnerId: 'membership-org' };
+    expect(ghostAppContextSessionUser({ user, boundaryPending: false, session: owned })).toBe(user);
+    for (const [label, input] of [
+      ['未登录', { user: null, boundaryPending: false, session: owned }],
+      ['账号切换未落定', { user, boundaryPending: true, session: owned }],
+      ['会话已退出但登录态还留着旧用户', { user, boundaryPending: false, session: { mode: 'signed-out', dataOwnerId: null } }],
+      ['本地模式', { user, boundaryPending: false, session: { mode: 'local', dataOwnerId: 'membership-org' } }],
+      ['数据仍归属上一个身份', { user, boundaryPending: false, session: { mode: 'cloud', dataOwnerId: 'membership-personal' } }],
+    ] as const) {
+      expect([label, ghostAppContextSessionUser(input)]).toEqual([label, null]);
+    }
   });
 
   it('locale 资源按稳定 tool name 合并;翻译可部分提供、缺译回退原文,错位仍拒', () => {

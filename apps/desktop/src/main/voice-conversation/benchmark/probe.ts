@@ -44,7 +44,7 @@ function safeTerminateSocket(socket: WebSocket | undefined): void {
 async function openProbeSocket(
   target: VoiceConductorModelTarget,
   useCdpSocket: boolean,
-): Promise<{ socket: WebSocket; protocol: RealtimeProtocol }> {
+): Promise<{ socket: WebSocket; protocol: RealtimeProtocol; gatewayNative?: true }> {
   const connection = target.resolveConnection();
   const protocol = (target.protocol ?? connection.protocol) as RealtimeProtocol;
   const binding = withRealtimeGatewayLocale({ ...connection, protocol }, BENCHMARK_VOICE_LOCALE);
@@ -91,7 +91,7 @@ async function openProbeSocket(
       socket.once('close', onClose);
     });
   }
-  return { socket, protocol };
+  return { socket, protocol, gatewayNative: connection.gatewayNative };
 }
 
 function sendAndWaitWire(
@@ -142,12 +142,12 @@ function sendAndWaitWire(
     socket.once('close', onClose);
     socket.once('error', onError);
     try {
-      const encoded = adapter.encode(payload);
-      if (encoded === null) {
+      const frames = adapter.encodeEvents(payload);
+      if (!frames.length) {
         finish(false, 'unsupported_by_protocol');
         return;
       }
-      socket.send(encoded);
+      for (const frame of frames) socket.send(frame);
     } catch (err) {
       finish(false, err instanceof Error ? err.message : 'send_failed');
     }
@@ -199,7 +199,10 @@ export async function probeRealtimeProtocolCapabilities(
     const opened = await openProbeSocket(target, Boolean(options?.useCdpSocket));
     socket = opened.socket;
     const protocol = opened.protocol;
-    const adapter = new RealtimeProtocolAdapter(protocol);
+    const adapter = new RealtimeProtocolAdapter(protocol, {
+      gatewayNative: opened.gatewayNative,
+      locale: BENCHMARK_VOICE_LOCALE,
+    });
 
     if (protocol === 'gemini-live') {
       const setupEvent = adapter.start({
@@ -387,7 +390,7 @@ export async function probeRealtimeProtocolCapabilities(
 
       if (socket.readyState === WebSocket.OPEN) {
         const greetingRole = sysRes.ok ? 'system' : 'user';
-        const greetItemEncoded = adapter.encode({
+        const greetFrames = adapter.encodeEvents({
           type: 'conversation.item.create',
           item: {
             type: 'message',
@@ -400,7 +403,7 @@ export async function probeRealtimeProtocolCapabilities(
             ],
           },
         });
-        if (greetItemEncoded) socket.send(greetItemEncoded);
+        for (const frame of greetFrames) socket.send(frame);
         const greetRes = await sendAndWaitWire(
           socket,
           adapter,

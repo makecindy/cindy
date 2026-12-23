@@ -16,10 +16,15 @@ vi.mock('../../logger.js', () => ({
 
 import { AppShortcutStore } from '../AppShortcutStore';
 import {
+  findAppShortcutConflict,
   findInteractiveAppShortcutConflict,
   findYieldedAppShortcutReason,
   type AppShortcutCombo,
 } from '../../../shared/appShortcuts';
+import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
+
+let nativeStore: AppShortcutStore;
+vi.mock('../index.js', () => ({ getAppShortcutStore: () => nativeStore }));
 
 let dir: string;
 
@@ -64,6 +69,33 @@ describe('AppShortcutStore', () => {
     expect(reopened.setOverride('open-companion:b', first)).toBe('conflict');
   });
 
+  it('persists a manual-away binding and lets existing user bindings take its default', () => {
+    const store = makeStore();
+    expect(store.setOverride('toggle-sidebar', combo('KeyL', { ctrl: true, meta: true }))).toBeNull();
+    expect(store.getEffectiveMap().get('away-guard')).toEqual([]);
+    const custom = combo('KeyK', { ctrl: true, shift: true });
+    expect(store.setOverride('away-guard', custom)).toBeNull();
+    expect(makeStore().getEffectiveMap().get('away-guard')).toEqual([custom]);
+    expect(store.setOverride('away-guard', null)).toBeNull();
+    expect(makeStore().getEffectiveMap().get('away-guard')).toEqual([]);
+    store.clearOverride('away-guard');
+    expect(store.getOverrides()).not.toHaveProperty('away-guard');
+    expect(makeStore('win32').getEffectiveMap().has('away-guard')).toBe(false);
+  });
+
+  it('gates away shortcuts by system release without deleting saved overrides', () => {
+    const pathOptions = { getFilePath: filePath, platform: 'darwin' };
+    const current = new AppShortcutStore({ ...pathOptions, ...{ osRelease: '23.0.0' } });
+    const custom = combo('KeyK', { ctrl: true, shift: true });
+    expect(current.setOverride('away-guard', custom)).toBeNull();
+    const older = new AppShortcutStore({ ...pathOptions, ...{ osRelease: '22.6.0' } });
+    expect(older.getEffectiveMap().has('away-guard')).toBe(false);
+    expect(older.getEffectiveCombos('away-guard')).toEqual([]);
+    expect(older.setOverride('away-guard', null)).toBe('platform-unavailable');
+    expect(older.getOverrides()['away-guard']).toEqual(custom);
+    expect(current.getEffectiveCombos('away-guard')).toEqual([custom]);
+  });
+
   it('Host edits share native conflict checks, preserve hidden overrides and reject a stale form', async () => {
     const store = makeStore('darwin');
     fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: { 'save-file': null }, future: true }));
@@ -76,6 +108,93 @@ describe('AppShortcutStore', () => {
     await expect(store.commitHost({}, ['toggle-sidebar'], { expectedRevision: before.revision })).rejects.toThrow();
     await store.commitHost({}, ['toggle-sidebar'], { expectedRevision: saved.revision });
     expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toEqual({ version: 1, overrides: { 'save-file': null }, future: true });
+  });
+
+  it('keeps the local away binding outside Host choices and preserves it when Host resets entries', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      nativeStore = new AppShortcutStore({ getFilePath: filePath, platform: 'darwin', osRelease: '23.0.0' });
+      const custom = combo('KeyK', { ctrl: true, shift: true });
+      expect(nativeStore.setOverride('away-guard', custom)).toBeNull();
+      expect(nativeStore.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }))).toBeNull();
+      const before = nativeShortcutSettings.read();
+      expect(before.status).toBe('ready');
+      if (before.status !== 'ready') throw new Error('fixture');
+      expect(before.value.entries.map(entry => entry.id)).toEqual(['toggle-sidebar']);
+      expect(before.choices.entries.map(choice => choice.value.id)).not.toContain('away-guard');
+      await nativeShortcutSettings.commit({ set: {}, clear: ['entries'] }, { expectedRevision: before.revision });
+      expect(makeStore().getOverrides()).toEqual({ 'away-guard': custom });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it.each([
+    { id: 'region-screenshot' as const, binding: combo('KeyA', { ctrl: true, shift: true }), rejected: true },
+    { id: 'focus-composer' as const, binding: combo('KeyJ', { meta: true }), rejected: false },
+  ])('reconciles the restored $id default against a retained local away binding', async ({ id, binding, rejected }) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const onChanged = vi.fn();
+      nativeStore = new AppShortcutStore({ getFilePath: filePath, platform: 'darwin', osRelease: '23.0.0', onChanged });
+      expect(nativeStore.setOverride(id, null)).toBeNull();
+      expect(nativeStore.setOverride('away-guard', binding)).toBeNull();
+      onChanged.mockClear();
+      const changed = vi.fn();
+      const unsubscribe = nativeStore.subscribe(changed);
+      const bytes = fs.readFileSync(filePath());
+      const before = nativeShortcutSettings.read();
+      if (before.status !== 'ready') throw new Error('fixture');
+      const reset = nativeShortcutSettings.commit({ set: {}, clear: ['entries'] }, { expectedRevision: before.revision });
+      if (rejected) {
+        await expect(reset).rejects.toThrow('conflict');
+        expect(fs.readFileSync(filePath())).toEqual(bytes);
+        expect(nativeShortcutSettings.read()).toEqual(before);
+        expect(nativeStore.getOverrides()).toEqual({ [id]: null, 'away-guard': binding });
+        expect(onChanged).not.toHaveBeenCalled();
+        expect(changed).not.toHaveBeenCalled();
+      } else {
+        await reset;
+        expect(nativeStore.getOverrides()).toEqual({ 'away-guard': binding });
+      }
+      expect(nativeStore.getEffectiveCombos(id)).toEqual([]);
+      expect(nativeStore.getEffectiveCombos('away-guard')).toEqual([binding]);
+      expect(new AppShortcutStore({ getFilePath: filePath, platform: 'darwin', osRelease: '23.0.0' }).getEffectiveCombos(id)).toEqual([]);
+      unsubscribe();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it.each([
+    { format: 'bare', file: { 'toggle-sidebar': null, future: true }, migrate: false },
+    { format: 'migrated legacy', file: { 'toggle-sidebar': null, future: true }, migrate: true },
+    { format: 'versioned', file: { version: 1, overrides: { 'toggle-sidebar': null }, future: true }, migrate: false },
+  ])('keeps an empty versioned map after clearing a $format file', async ({ file, migrate }) => {
+    const store = makeStore('darwin');
+    fs.writeFileSync(filePath(), JSON.stringify(file));
+    if (migrate) {
+      expect(await store.portableSettings().applyPatch(() => ({ 'save-file': null }))).toBe(true);
+      expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toMatchObject({ version: 1, 'toggle-sidebar': null });
+    }
+    const before = store.inspectHost();
+    if (before.status !== 'ready') throw new Error('fixture');
+    expect(before.value.overrides).toEqual(migrate ? { 'toggle-sidebar': null, 'save-file': null } : { 'toggle-sidebar': null });
+
+    const saved = await store.commitHost({}, ['toggle-sidebar', 'save-file'], { expectedRevision: before.revision });
+
+    expect(saved.value.overrides).toEqual({});
+    const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
+    expect(onDisk).toMatchObject({ version: 1, future: true });
+    expect(onDisk.overrides).toEqual({});
+    const reopened = makeStore('darwin');
+    expect(reopened.inspectHost()).toMatchObject({ status: 'ready', value: { overrides: {} } });
+    expect(reopened.getOverrides()).toEqual({});
+    expect(reopened.getEffectiveCombos('toggle-sidebar')).toEqual([
+      expect.objectContaining({ code: 'KeyB', meta: true }),
+    ]);
   });
 
   it('returns registry defaults when no overrides exist', () => {
@@ -252,6 +371,90 @@ describe('AppShortcutStore', () => {
     const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf-8'));
     expect(onDisk.overrides).toEqual({});
     expect(store.getEffectiveCombos('toggle-sidebar')[0]!.code).toBe('KeyB');
+  });
+
+  it('resets available bindings while retaining an unavailable away override for upgrade', () => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    const custom = combo('KeyK', { ctrl: true, shift: true });
+    expect(newer.setOverride('away-guard', custom)).toBeNull();
+    expect(newer.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }))).toBeNull();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0' });
+    older.resetAll();
+    expect(older.getOverrides()).toEqual({ 'away-guard': custom });
+    older.resetAll();
+    expect(new AppShortcutStore({ ...options, osRelease: '23.0.0' }).getEffectiveCombos('away-guard')).toEqual([custom]);
+  });
+
+  it('reserves a retained away binding until macOS supports it again', () => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const custom = combo('KeyK', { ctrl: true, shift: true });
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride('away-guard', custom)).toBeNull();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0' });
+    older.resetAll();
+    expect(older.getEffectiveCombos('away-guard')).toEqual([]);
+    expect(findAppShortcutConflict('toggle-sidebar', custom, older.getOverrides(), 'darwin', false, '22.6.0')).toBe('away-guard');
+    expect(findInteractiveAppShortcutConflict('toggle-sidebar', custom, older.getOverrides(), 'darwin', [], false, '22.6.0')).toBe('away-guard');
+    expect(older.setOverride('toggle-sidebar', custom)).toBe('conflict');
+    const upgraded = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(upgraded.getEffectiveCombos('away-guard')).toEqual([custom]);
+    expect(upgraded.getEffectiveCombos('toggle-sidebar')).not.toContainEqual(custom);
+  });
+
+  it.each([
+    { id: 'region-screenshot' as const, binding: combo('KeyA', { ctrl: true, shift: true }), retained: true },
+    { id: 'focus-composer' as const, binding: combo('KeyJ', { meta: true }), retained: false },
+  ])('keeps the reset of $id safe when an unavailable away binding becomes available again', ({ id, binding, retained }) => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride(id, null)).toBeNull();
+    expect(newer.setOverride('away-guard', binding)).toBeNull();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0' });
+    older.resetAll();
+    expect(older.getOverrides()).toEqual(retained ? { [id]: null, 'away-guard': binding } : { 'away-guard': binding });
+    const upgraded = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(upgraded.getEffectiveCombos('away-guard')).toEqual([binding]);
+    expect(upgraded.getEffectiveCombos(id)).toEqual([]);
+    upgraded.resetAll();
+    expect(upgraded.getOverrides()).toEqual({});
+  });
+
+  it('keeps all overrides required by a retained binding without writing an unchanged reset', () => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const screenshot = combo('KeyB', { meta: true });
+    const away = combo('KeyA', { ctrl: true, shift: true });
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride('toggle-sidebar', null)).toBeNull();
+    expect(newer.setOverride('region-screenshot', screenshot)).toBeNull();
+    expect(newer.setOverride('away-guard', away)).toBeNull();
+    expect(newer.setOverride('find-in-page', null)).toBeNull();
+    const onChanged = vi.fn();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0', onChanged });
+    older.resetAll();
+    expect(older.getOverrides()).toEqual({ 'toggle-sidebar': null, 'region-screenshot': screenshot, 'away-guard': away });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    const bytes = fs.readFileSync(filePath());
+    older.resetAll();
+    expect(fs.readFileSync(filePath())).toEqual(bytes);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    const upgraded = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(upgraded.getEffectiveCombos('toggle-sidebar')).toEqual([]);
+    expect(upgraded.getEffectiveCombos('region-screenshot')).toEqual([screenshot]);
+    expect(upgraded.getEffectiveCombos('away-guard')).toEqual([away]);
+  });
+
+  it('rejects clearing one disabling override when the restored default would steal a retained away key', () => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride('region-screenshot', null)).toBeNull();
+    expect(newer.setOverride('away-guard', combo('KeyA', { ctrl: true, shift: true }))).toBeNull();
+    const onChanged = vi.fn();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0', onChanged });
+    const bytes = fs.readFileSync(filePath());
+    expect(() => older.clearOverride('region-screenshot')).toThrow('conflict');
+    expect(fs.readFileSync(filePath())).toEqual(bytes);
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   it('resetAll clears every override', () => {

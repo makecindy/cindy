@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('../cardStoreDb.js', () => ({ getGhostCard: vi.fn(), upsertGhostCard: vi.fn() }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: vi.fn(), isDataOwnerBroadcastScopeCurrent: vi.fn(), tapWindowBroadcast: vi.fn(), getSafeDataOwnerPushStamp: vi.fn() }));
+import { PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
 import { createPluginIdentityRemoteProvider, createGhostCardRemoteProvider, projectGhostCardBlocks, projectRichCardParts, omitEndedPrOpenOnly, projectGhostCardActions, persistGhostCardWithRemoteChange, findGhostForRemotePluginIdentity } from '../cardRemoteResource.js';
 import { upsertGhostCard } from '../cardStoreDb.js';
 import { sanitizeGhostCardHtml } from '../cardSanitizer.js';
@@ -19,6 +20,58 @@ const image = `cindy-media://blobs/${'b'.repeat(64)}.png`;
 const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
+
+it('discovers one plain shortcut per enabled card and routes it through revision-checked card clicks', async () => {
+  const sanitized = sanitizeGhostCardHtml('<p>Private details</p>' +
+    '<button data-ghost-action="play" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="A &amp; B">Play</button>' +
+    '<button data-ghost-action="wall" data-ghost-task-shortcut="globe">Review</button>');
+  if (!sanitized.ok) throw new Error(sanitized.reason);
+  const card = { sessionId: 's', callId: 'c', ghostId: 'studio', html: sanitized.html, height: 100, v: 2 };
+  const dispatch = vi.fn(async () => true);
+  const authorize = vi.fn(async () => {});
+  let current = true;
+  const list = vi.fn(async () => [card, { ...card, callId: 'other', sessionId: 'other' },
+    { ...card, callId: 'off', ghostId: 'disabled' }]);
+  const provider = createGhostCardRemoteProvider({ readCard: async () => card, authorize,
+    listTaskShortcuts: list, captureScope: () => () => current,
+    interactions: { externalLinks: () => false, taskShortcutPlugins: () => new Set(['studio']), dispatch } });
+  const query = { query: 'task-shortcuts', ref: { ...request.ref, id: 's' },
+    client: { protocolVersion: 1, primitives: ['plugin-card-actions'] } };
+  const result = await provider.get!(context, query);
+  expect(authorize.mock.calls).toEqual([['s'], ['s']]);
+  const revision = createHash('sha256').update(card.html).digest('hex');
+  expect(result.blocks).toEqual([{ id: 'c', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision, items: [{ id: 'play', label: 'Play', disabled: false,
+      taskShortcut: { icon: 'gamepad', title: 'A & B' } }] } }]);
+  const click = { client: query.client, collectionId: 'plugin-results', resourceRef: request.ref,
+    actionId: 'play', input: { revision, pageId: 'mobile' } };
+  await provider.invoke!(context, click);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  card.html = '<button data-ghost-action="play">Restart</button>';
+  expect((await provider.get!(context, query)).blocks).toEqual([]);
+  await expect(provider.invoke!(context, click)).rejects.toThrow('no longer available');
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  list.mockImplementationOnce(async () => { current = false; return [card]; });
+  await expect(provider.get!(context, query)).rejects.toThrow('Task unavailable');
+});
+
+it('keeps contextual, duplicate and unknown card actions out of the task header', () => {
+  const button = '<button data-ghost-action="open" data-ghost-task-shortcut="panel">Open</button>';
+  const fields = JSON.stringify([{ name: 'body', label: 'Message', value: 'Saved' }]).replace(/"/g, '&quot;');
+  for (const html of [
+    button.replace('panel', 'custom'),
+    ...['disabled', 'data-ghost-prompt=""', 'data-ghost-submit="true"', 'data-ghost-model-select=""',
+      'data-ghost-link="https://example.com"', 'data-ghost-toggle="on"'].map(attr => button.replace('<button', `<button ${attr}`)),
+    `<div data-ghost-form="${fields}">Message</div>${button}`,
+    '<button data-ghost-action="open" data-ghost-prompt="Name">Edit</button>' + button,
+  ]) {
+    const card = sanitizeGhostCardHtml(html);
+    if (!card.ok) throw new Error(card.reason);
+    const items = projectGhostCardActions(card.html, true);
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.some(item => item.taskShortcut), html).toBe(false);
+  }
+});
 
 it('reads only the task archive decision and rechecks access before returning it', async () => {
   let current = true;
@@ -78,6 +131,45 @@ it('negotiates native task navigation per reader and retains the fallback action
   expect(await read(true)).toMatchObject({ items: [{ id: 'link:0', label: 'Open task', url: 'cindy://session/target' }] });
   permitted = false;
   expect((await read(true) as { items: unknown[] }).items[0]).not.toHaveProperty('url');
+});
+
+it('negotiates cross-device native task links separately so older phones keep the fallback action', async () => {
+  const html = '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/target?device=studio">Open task</button>';
+  let permitted = true;
+  const dispatch = vi.fn(async () => true);
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'example', html, v: 2, height: 80 }),
+    authorize: async () => {}, captureScope: () => () => true,
+    interactions: { externalLinks: () => permitted, dispatch },
+  });
+  const read = async (primitives: string[]) => {
+    const result = await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives } });
+    return {
+      revision: result.revision,
+      data: result.blocks?.find(block => block.id === 'actions')?.data as { items: Array<Record<string, unknown>> },
+    };
+  };
+  const fallback = await read(['plugin-card-actions']);
+  expect(fallback.data).toMatchObject({ items: [{ id: 'pr:open-task', label: 'Open task' }] });
+  const oldPhone = await read(['plugin-card-actions', 'plugin-card-session-links']);
+  expect(oldPhone.data.items).toMatchObject([{ id: 'pr:open-task', label: 'Open task' }]);
+  expect(oldPhone.data.items[0]).not.toHaveProperty('url');
+  const remoteWithoutBase = await read(['plugin-card-actions', PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE]);
+  expect(remoteWithoutBase.data.items).toMatchObject([{ id: 'pr:open-task', label: 'Open task' }]);
+  expect(remoteWithoutBase.data.items[0]).not.toHaveProperty('url');
+  await provider.invoke!(context, {
+    client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-session-links'] },
+    collectionId: request.ref.collectionId,
+    resourceRef: request.ref,
+    actionId: 'pr:open-task',
+    input: { revision: oldPhone.revision, pageId: 'page-1' },
+  });
+  expect(dispatch).toHaveBeenCalledWith('c', 'pr:open-task', undefined, 'page-1', 'example', context.controllerDeviceId, undefined);
+  expect((await read(['plugin-card-actions', 'plugin-card-session-links', PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE])).data.items)
+    .toMatchObject([{ id: 'link:0', label: 'Open task', url: 'cindy://session/target?device=studio' }]);
+  permitted = false;
+  expect((await read(['plugin-card-actions', 'plugin-card-session-links', PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE])).data.items[0])
+    .not.toHaveProperty('url');
 });
 
 it('mail imports reuse task attachment cleanup and verify downloaded bytes before provider delivery', async () => {
@@ -649,6 +741,11 @@ describe('plugin-card-rich projection', () => {
     const html = '<a data-ghost-link="cindy://session/task-42">打开原任务</a>';
     expect(projectGhostCardActions(html, true)).toEqual([{ id: 'link:0', label: '打开原任务', url: 'cindy://session/task-42', disabled: false }]);
     expect(projectGhostCardActions(html, false)).toEqual([]);
+    const remoteHtml = '<a data-ghost-link="cindy://session/task-42?device=studio">打开原任务</a>';
+    expect(projectGhostCardActions(remoteHtml, true, undefined, true, false, false)).toEqual([]);
+    expect(projectGhostCardActions(remoteHtml, true, undefined, true, false, true)).toEqual([
+      { id: 'link:0', label: '打开原任务', url: 'cindy://session/task-42?device=studio', disabled: false },
+    ]);
   });
 
   it('returns snapshot immediately on cold PR status and emits one scoped notifyChanged when warmed', async () => {
@@ -756,4 +853,26 @@ describe('plugin-card-rich projection', () => {
       },
     })).rejects.toThrow();
   });
+});
+
+it('sends the click record and processing text only to readers that declare plugin-card-pending', async () => {
+  const html = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>' +
+    '<button data-ghost-action="pr:draft">Draft</button>';
+  let view: { clickId: string; actionId: string; label?: string; phase: 'slow' } | null = null;
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html, v: 2, height: 80 }),
+    authorize: async () => {}, captureScope: () => () => true,
+    interactions: { externalLinks: () => false, dispatch: async () => true, pendingView: () => view },
+  });
+  const read = async (primitives: string[]) => (await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives } }))
+    .blocks?.find(block => block.id === 'actions')?.data as { pending?: unknown; items: Array<{ id: string; pendingLabel?: string }> };
+  const older = await read(['plugin-card-actions']);
+  expect(older).not.toHaveProperty('pending');
+  expect(older.items.every(item => !('pendingLabel' in item))).toBe(true);
+  const aware = await read(['plugin-card-actions', 'plugin-card-pending']);
+  expect(aware.pending).toBeNull();
+  expect(aware.items).toMatchObject([{ id: 'pr:publish', pendingLabel: 'Publishing…' }, { id: 'pr:draft' }]);
+  expect(aware.items[1]).not.toHaveProperty('pendingLabel');
+  view = { clickId: 'click0001', actionId: 'pr:publish', label: 'Publishing…', phase: 'slow' };
+  expect((await read(['plugin-card-actions', 'plugin-card-pending'])).pending).toEqual(view);
 });

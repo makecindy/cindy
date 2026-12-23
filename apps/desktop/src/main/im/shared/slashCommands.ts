@@ -47,6 +47,7 @@ export function looksLikeSlashCommand(text: string): boolean {
 }
 
 export interface SlashCtx {
+  scopeKey?: string;
   directChat?: { chatId: string; generation: number };
   botContextId: string;
   userId: string;
@@ -73,7 +74,7 @@ export function createSlashHandlers(
 
   async function safeSendText(ctx: SlashCtx, text: string): Promise<void> {
     try {
-      if (ctx.consumePendingOpener) {
+      if (ctx.consumePendingOpener && !ctx.scopeKey) {
         try {
           if (await ctx.consumePendingOpener.withMarkdown(ctx.userId, text)) {
             return;
@@ -83,8 +84,10 @@ export function createSlashHandlers(
           log.warn(`consumePendingOpener withMarkdown failed (fallback to normal send): ${msg}`);
         }
       }
-      const fallbackOpenerId = richIm?.takeNotedFallbackOpenerId?.(ctx.userId, 'markdown');
-      if (fallbackOpenerId) {
+      const fallbackOpenerId = ctx.scopeKey ? undefined : richIm?.takeNotedFallbackOpenerId?.(ctx.userId, 'markdown');
+      if (ctx.scopeKey) {
+        await im.sendMarkdownText(ctx.userId, text, { threadTs: ctx.scopeKey });
+      } else if (fallbackOpenerId) {
         await im.sendMarkdownText(ctx.userId, text, { fallbackOpenerId });
       } else {
         await im.sendMarkdownText(ctx.userId, text);
@@ -97,7 +100,7 @@ export function createSlashHandlers(
 
   async function safeSendCard(ctx: SlashCtx, spec: InteractiveCardSpec): Promise<string | boolean> {
     try {
-      if (ctx.consumePendingOpener) {
+      if (ctx.consumePendingOpener && !ctx.scopeKey) {
         try {
           if (await ctx.consumePendingOpener.withCard(ctx.userId, spec)) {
             return true;
@@ -111,8 +114,10 @@ export function createSlashHandlers(
         log.warn('safeSendCard failed: channel has no rich-card output');
         return false;
       }
-      const fallbackOpenerId = richIm.takeNotedFallbackOpenerId?.(ctx.userId, 'spec');
-      const sent = fallbackOpenerId
+      const fallbackOpenerId = ctx.scopeKey ? undefined : richIm.takeNotedFallbackOpenerId?.(ctx.userId, 'spec');
+      const sent = ctx.scopeKey
+        ? await richIm.sendInteractiveCard(ctx.userId, spec, { threadTs: ctx.scopeKey })
+        : fallbackOpenerId
         ? await richIm.sendInteractiveCard(ctx.userId, spec, { fallbackOpenerId })
         : await richIm.sendInteractiveCard(ctx.userId, spec);
       return sent.messageId || true;
@@ -139,6 +144,7 @@ export function createSlashHandlers(
 
   async function handleSlashCommand(text: string, ctx: SlashCtx): Promise<boolean> {
     const { definition, invocation, args: commandArgs } = tokenizeBotCommand(text);
+    const scopeArgs: [] | [string] = ctx.scopeKey ? [ctx.scopeKey] : [];
     const cmd = definition ? `/${definition.command}` : invocation;
     log.info(`slash cmd=${invocation} userId=...${ctx.userId.slice(-8)}`);
 
@@ -161,6 +167,7 @@ export function createSlashHandlers(
       await safeSendText(ctx, ui.slash.localTaskAccessUnavailable?.(cmd) ?? ui.slash.unknownCommand(cmd));
       return true;
     }
+    if (LOCAL_TASK_ACCESS_COMMANDS.has(cmd) && ctx.scopeKey) ctx = { ...ctx, scopeKey: undefined };
 
     if (isCompanionManagedCommand(cmd) && turnRunner.companionBotIdFor?.(ctx.botContextId)) {
       await safeSendText(ctx, ui.slash.companionManagedCommand ?? companionManagedCommandFallback());
@@ -187,6 +194,7 @@ export function createSlashHandlers(
           const result = await turnRunner.stopActiveTurn({
             botContextId: ctx.botContextId,
             userId: ctx.userId,
+            ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}),
           });
           reply = result.stopped ? ui.agent.stopDone(result.droppedQueued) : ui.agent.stopIdle;
         } catch (err) {
@@ -205,11 +213,11 @@ export function createSlashHandlers(
         }
         if (
           turnRunner.rotateCompanionLane &&
-          !bindingStore.get({ channel, botContextId: ctx.botContextId, userId: ctx.userId })
+          !bindingStore.get({ channel, botContextId: ctx.botContextId, userId: ctx.userId, ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}) })
         ) {
           let companionNew: 'unbound' | 'owner-dm' | 'rotated' | { unavailable: string };
           try {
-            companionNew = await turnRunner.rotateCompanionLane(ctx.botContextId, ctx.userId);
+            companionNew = await turnRunner.rotateCompanionLane(ctx.botContextId, ctx.userId, ...scopeArgs);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log.error(`/new companion lane rotation failed: ${msg}`);
@@ -229,7 +237,7 @@ export function createSlashHandlers(
             return true;
           }
         }
-        const prepared = await repo.prepareNewSession(ctx.botContextId, ctx.userId);
+        const prepared = await repo.prepareNewSession(ctx.botContextId, ctx.userId, ...scopeArgs);
         const auth = await turnRunner.getAuthStatusForRoute?.(prepared);
         if (auth ? !auth.ok : !(await turnRunner.hasAuthForRoute(prepared))) {
           await safeSendText(
@@ -244,20 +252,18 @@ export function createSlashHandlers(
           );
           return true;
         }
-        if (adapter.sessions.createTaskOnNew) {
-          if (!repo.createFreshSession) {
-            throw new Error(`${channel} session rotation is not available`);
-          }
+        if (adapter.sessions.createTaskOnNew !== false && repo.createFreshSession) {
           const identity: IdentityKey = {
             channel,
             botContextId: ctx.botContextId,
             userId: ctx.userId,
+            ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}),
           };
           const attachedTargetSessionId = bindingStore.get(identity);
           const { previous } = await repo.createFreshSession(
             ctx.botContextId,
             ctx.userId,
-            undefined,
+            ctx.scopeKey,
             prepared,
             attachedTargetSessionId
               ? { identity, targetSessionId: attachedTargetSessionId }
@@ -270,9 +276,12 @@ export function createSlashHandlers(
           await safeSendText(ctx, ui.slash.new);
           return true;
         }
-        const existing = await repo.findActiveSession(ctx.botContextId, ctx.userId);
+        if (adapter.sessions.createTaskOnNew) {
+          throw new Error(`${channel} session rotation is not available`);
+        }
+        const existing = await repo.findActiveSession(ctx.botContextId, ctx.userId, ...scopeArgs);
         const row =
-          existing ?? (await repo.createSession(ctx.botContextId, ctx.userId, undefined, prepared));
+          existing ?? (await repo.createSession(ctx.botContextId, ctx.userId, ctx.scopeKey, prepared));
         if (existing) {
           await resetImSessionToChannelDefaults(row.id, adapter.config, prepared, adapter.channel);
         }
@@ -290,7 +299,7 @@ export function createSlashHandlers(
           await safeSendText(ctx, threadUi.perThreadConfigUnsupported);
           return true;
         }
-        const target = await turnRunner.resolveRouteTarget(ctx.botContextId, ctx.userId);
+        const target = await turnRunner.resolveRouteTarget(ctx.botContextId, ctx.userId, ...scopeArgs);
         if (!target) {
           await safeSendText(ctx, ui.agent.apiKeyMissing);
           return true;
@@ -381,6 +390,7 @@ export function createSlashHandlers(
           channel,
           botContextId: ctx.botContextId,
           userId: ctx.userId,
+          ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}),
         };
         try {
           const result = await executeDetach(identity, `${channel}-slash`);
@@ -509,10 +519,11 @@ export function createSlashHandlers(
           channel,
           botContextId: ctx.botContextId,
           userId: ctx.userId,
+          ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}),
         });
         const companionBound = !attachedSessionId && !!turnRunner.companionBotIdFor?.(ctx.botContextId);
         const companionRow = companionBound
-          ? await turnRunner.peekCompanionRouteTarget?.(ctx.botContextId, ctx.userId)
+          ? await turnRunner.peekCompanionRouteTarget?.(ctx.botContextId, ctx.userId, ...scopeArgs)
           : null;
         if (companionBound && !companionRow) {
           await safeSendText(ctx, ui.slash.companionManagedCommand ?? companionManagedCommandFallback());
@@ -521,8 +532,8 @@ export function createSlashHandlers(
         const row =
           companionRow ??
           (attachedSessionId ? await repo.peekSessionById(attachedSessionId) : null) ??
-          (await repo.peekSession(ctx.botContextId, ctx.userId));
-        const effective = row ?? (await repo.prepareNewSession(ctx.botContextId, ctx.userId));
+          (await repo.peekSession(ctx.botContextId, ctx.userId, ...scopeArgs));
+        const effective = row ?? (await repo.prepareNewSession(ctx.botContextId, ctx.userId, ...scopeArgs));
         const workspace = workspaceDisplayName(
           effective.workingDir,
           ctx.botContextId,
@@ -553,7 +564,7 @@ export function createSlashHandlers(
           await safeSendText(ctx, threadUi.perThreadConfigUnsupported);
           return true;
         }
-        const target = await turnRunner.resolveRouteTarget(ctx.botContextId, ctx.userId);
+        const target = await turnRunner.resolveRouteTarget(ctx.botContextId, ctx.userId, ...scopeArgs);
         if (!target) {
           await safeSendText(ctx, ui.agent.apiKeyMissing);
           return true;

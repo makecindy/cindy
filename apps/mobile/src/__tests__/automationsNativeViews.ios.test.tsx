@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import { palettes } from '@/theme/tokens';
+import { resolveIosSearchBarPlacement } from '@/platform/chrome/nativeSearchBarOptions';
 import { AutomationsNativeHeader } from '@/scheduler/AutomationsNativeHeader.ios';
 import { AutomationsDirectoryView } from '@/scheduler/AutomationsDirectoryView.ios';
 import {
@@ -12,6 +13,7 @@ import {
 } from '@/scheduler/AutomationDetailSheet.ios';
 import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet.ios';
 import type { HostedAutomationItem } from '@/scheduler/automationsModel';
+import { MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
 const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
@@ -37,7 +39,10 @@ vi.mock('react-native', () => ({
 vi.mock('@/scheduler/AutomationModelPickerSheet', () => ({
   automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
     draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
-  AutomationModelPickerSheet: () => null,
+  AutomationModelPickerSheet: (p: any) => {
+    h.props.set('automations.form.modelSheet', p);
+    return null;
+  },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -134,6 +139,8 @@ vi.mock('@/scheduler/automationsLocalizer', () => ({
     translate: (_key: string, fallback: string) => fallback,
   },
 }));
+
+vi.mock('@/scheduler/useAutomationsData', () => ({ MAX_RUNS_LIMIT: 100 }));
 
 vi.mock('@expo/ui', () => ({
   Host: ({ children }: any) => createElement('div', { 'data-native': 'Host' }, children),
@@ -274,6 +281,21 @@ const sampleItem: HostedAutomationItem = {
   },
 };
 
+const optionsSchedule: RemoteSchedule = {
+  id: 'options',
+  name: 'Options',
+  prompt: 'Check',
+  kind: 'cron',
+  cronExpr: '0 9 * * *',
+  timezone: 'Asia/Shanghai',
+  recurring: true,
+  status: 'active',
+  workspaceKind: 'project',
+  workingDir: '/repo/example',
+  persistentSession: true,
+  silentWhenIdle: true,
+} as RemoteSchedule;
+
 describe('iOS native automations views', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -320,7 +342,12 @@ describe('iOS native automations views', () => {
     h.toolbarButtons[0].onPress();
     expect(onCreate).toHaveBeenCalledTimes(1);
 
-    expect(h.stackOptions?.headerSearchBarOptions?.placeholder).toBe('搜索自动化');
+    expect(h.stackOptions?.headerSearchBarOptions).toMatchObject({
+      placeholder: '搜索自动化',
+      placement: 'integrated',
+      allowToolbarIntegration: true,
+      hideWhenScrolling: false,
+    });
     h.stackOptions.headerSearchBarOptions.onChangeText({ nativeEvent: { text: 'daily' } });
     expect(onQueryChange).toHaveBeenCalledWith('daily');
 
@@ -343,6 +370,15 @@ describe('iOS native automations views', () => {
 
     expect(h.searchBarCommands.clearText).toHaveBeenCalledTimes(1);
     expect(h.searchBarCommands.blur).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { version: '26.0', expected: { placement: 'integrated', allowToolbarIntegration: true } },
+    { version: '26.5', expected: { placement: 'integrated', allowToolbarIntegration: true } },
+    { version: '27.0', expected: { placement: 'integrated', allowToolbarIntegration: true } },
+    { version: '18.6', expected: { placement: 'stacked', allowToolbarIntegration: false } },
+  ])('resolves iOS $version search bar placement consistently', ({ version, expected }) => {
+    expect(resolveIosSearchBarPlacement(version)).toEqual(expected);
   });
 
   it('renders native insetGrouped List with segmented filter, computer Menu, Toggle, SwipeActions, and pagination', async () => {
@@ -442,7 +478,7 @@ describe('iOS native automations views', () => {
       },
     ];
 
-    await act(async () => {
+    const renderDetail = (item: HostedAutomationItem) => act(async () => {
       root.render(
         <AutomationDetailModal
           visible
@@ -450,7 +486,7 @@ describe('iOS native automations views', () => {
           onSnapChange={vi.fn()}
           onClose={vi.fn()}
           onClosed={onClosed}
-          item={sampleItem}
+          item={item}
           runs={runs}
           runsLoading={false}
           runsError={null}
@@ -467,6 +503,8 @@ describe('iOS native automations views', () => {
       );
     });
 
+    await renderDetail(sampleItem);
+    expect(container.textContent).not.toContain('automations.expiredRetention');
     expect(h.props.get('automations.detailSheet').nativeContent).toBe(true);
     h.props.get('automations.detailSheet').onClosed();
     expect(onClosed).toHaveBeenCalledTimes(1);
@@ -493,6 +531,43 @@ describe('iOS native automations views', () => {
     expect(onOpenSession).toHaveBeenCalledWith('sess-1', 'run-1');
     h.props.get('automations.run.delete.run-1').onPress();
     expect(onDeleteRun).toHaveBeenCalledWith('run-1');
+
+    const expired = { ...sampleItem.schedule, status: 'expired' as const };
+    await renderDetail({ ...sampleItem, schedule: expired });
+    expect(container.textContent).toContain('automations.expiredRetention');
+    await renderDetail({ ...sampleItem, schedule: { ...expired, source: 'project' } });
+    expect(container.textContent).toContain('automations.projectManagedHint');
+    expect(container.textContent).not.toContain('automations.expiredRetention');
+  });
+
+  it.each([
+    { executionMode: 'script' as const, shown: false },
+    { executionMode: 'agent' as const, shown: true },
+  ])('shows reuse and silent options only when they apply ($executionMode)', async ({ executionMode, shown }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, executionMode }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="automations.form.persistent"]') !== null).toBe(shown);
+    expect(container.querySelector('[data-testid="automations.form.silentWhenIdle"]') !== null).toBe(shown);
+    expect(container.textContent?.includes('automations.form.optionsHint')).toBe(shown);
+
+    await act(async () => h.props.get('automations.form.submit').onPress());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+      persistentSession: shown,
+      silentWhenIdle: shown,
+    }));
   });
 
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
@@ -551,5 +626,206 @@ describe('iOS native automations views', () => {
       }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { count: MAX_RUNS_LIMIT, hasMoreRuns: false, capped: true },
+    { count: 40, hasMoreRuns: false, capped: false },
+    { count: MAX_RUNS_LIMIT, hasMoreRuns: true, capped: false },
+  ])('puts the capped footnote under the last run only at the cap with nothing left to load ($count runs, hasMoreRuns $hasMoreRuns)', async ({ count, hasMoreRuns, capped }) => {
+    const runs: RemoteScheduleRun[] = Array.from({ length: count }, (_, i) => ({
+      id: `run-${i + 1}`,
+      scheduleId: 'sched-1',
+      status: 'skipped',
+      firedAt: 100_000 - i,
+    }));
+
+    await act(async () => {
+      root.render(
+        <AutomationDetailModal
+          visible
+          snap="half"
+          onSnapChange={vi.fn()}
+          onClose={vi.fn()}
+          item={sampleItem}
+          runs={runs}
+          runsLoading={false}
+          hasMoreRuns={hasMoreRuns}
+          runsError={null}
+          busy={false}
+          onRunNow={vi.fn()}
+          onToggleStatus={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onOpenSession={vi.fn()}
+          onMarkAllRead={vi.fn()}
+          onDeleteRun={vi.fn()}
+          onRetryRuns={vi.fn()}
+          onLoadMoreRuns={vi.fn()}
+        />,
+      );
+    });
+
+    const footnote = container.querySelector('[data-testid="automations.detail.runsCapped"]');
+    const loadMore = container.querySelector('[data-testid="automations.detail.loadMoreRuns"]');
+    const lastRun = container.querySelector(`[data-testid="automations.run.run-${count}"]`);
+    expect(lastRun).not.toBeNull();
+    expect(loadMore !== null).toBe(hasMoreRuns);
+    expect(footnote?.textContent ?? null).toBe(
+      capped ? `automations.detail.runsCapped:{"count":${MAX_RUNS_LIMIT}}` : null,
+    );
+    if (footnote) {
+      expect(lastRun!.compareDocumentPosition(footnote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  describe('form computer selection', () => {
+    const mac = { deviceId: 'mac-1', deviceName: 'MacBook', online: true };
+    const pc = { deviceId: 'pc-2', deviceName: 'Office PC', online: true };
+    const onSubmit = vi.fn();
+    const renderForm = (
+      visible: boolean,
+      initialDeviceId: string | undefined,
+      targets: Array<typeof mac>,
+      mode: 'create' | 'edit' = 'create',
+    ) =>
+      act(async () => root.render(
+        <AutomationFormSheet
+          visible={visible}
+          mode={mode}
+          initialSchedule={mode === 'edit' ? sampleItem.schedule : null}
+          initialDeviceId={initialDeviceId}
+          targets={targets}
+          onSubmit={onSubmit}
+          onClose={vi.fn()}
+        />,
+      ));
+    const submitTargets = async (fill = true) => {
+      onSubmit.mockClear();
+      if (fill) {
+        await act(async () => {
+          for (const testID of ['automations.form.name', 'automations.form.prompt']) {
+            const field = h.props.get(testID);
+            field.text.set('Digest');
+            field.onTextChange('Digest');
+          }
+        });
+      }
+      await act(async () => {
+        h.props.get('automations.form.submit').onPress();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      return onSubmit.mock.calls.map((call) => call[0]);
+    };
+
+    it('uses the filtered computer on first open after mounting before the directory loads', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      await renderForm(false, 'pc-2', [mac, pc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(h.props.get('automations.form.deviceDropdown').selection).toBe('pc-2');
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('keeps the filtered computer through reorder, drop and return after a cold mount', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      await renderForm(true, 'pc-2', [pc, mac]);
+      await renderForm(true, 'pc-2', [mac, { ...pc, online: false }]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('follows the latest filter on reopen', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'mac-1', [mac, pc]);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('fills an empty selection when the first computer arrives late', async () => {
+      await renderForm(true, undefined, []);
+      expect(await submitTargets()).toEqual([]);
+      await renderForm(true, undefined, [mac, pc]);
+      expect(await submitTargets()).toEqual(['mac-1']);
+    });
+
+    it('falls back to an online computer when the filtered one is offline and restores it on reopen', async () => {
+      const offlinePc = { ...pc, online: false };
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'pc-2', [mac, offlinePc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['mac-1']);
+      await renderForm(false, 'pc-2', [mac, pc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('keeps an edit on its own computer while that computer is offline', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'pc-2', [mac, { ...pc, online: false }], 'edit');
+      expect(await submitTargets(false)).toEqual(['pc-2']);
+    });
+
+    describe('selected computer removed while creating', () => {
+      const late = { deviceId: 'linux-3', deviceName: 'Build Box', online: true };
+      const unavailable = 'session.collab.deviceUnavailable';
+      const choose = (deviceId: string) =>
+        act(async () => h.props.get('automations.form.deviceDropdown').onSelectionChange(deviceId));
+      const expectUnavailable = async () => {
+        expect(container.textContent).toContain(unavailable);
+        expect(container.querySelector('[data-testid="automations.form.model"]')).toBeNull();
+        expect(await submitTargets()).toEqual([]);
+      };
+
+      it('waits for an explicit choice and ignores the unavailable placeholder', async () => {
+        await renderForm(true, 'pc-2', [mac, pc]);
+        for (const targets of [[], [late], [late, mac], [mac]]) {
+          await renderForm(true, 'mac-1', targets);
+          await expectUnavailable();
+        }
+        expect(h.props.get('automations.form.deviceDropdown').selection).toBe('');
+        await choose('');
+        await expectUnavailable();
+        await choose('mac-1');
+        expect(container.textContent).not.toContain(unavailable);
+        expect(await submitTargets()).toEqual(['mac-1']);
+      });
+
+      it('restores the original when it returns and starts fresh on reopen', async () => {
+        await renderForm(true, 'pc-2', [mac, pc]);
+        await renderForm(true, 'mac-1', [mac]);
+        await expectUnavailable();
+        await renderForm(true, 'mac-1', [mac, pc]);
+        expect(h.props.get('automations.form.deviceDropdown').selection).toBe('pc-2');
+        expect(await submitTargets()).toEqual(['pc-2']);
+        await renderForm(true, 'mac-1', [mac]);
+        await renderForm(false, 'mac-1', [mac]);
+        await renderForm(true, 'mac-1', [mac]);
+        expect(container.textContent).not.toContain(unavailable);
+        expect(await submitTargets()).toEqual(['mac-1']);
+      });
+
+      it('returns from the model picker to the unavailable state', async () => {
+        vi.useFakeTimers();
+        try {
+          await renderForm(true, 'pc-2', [mac, pc]);
+          await act(async () => h.props.get('automations.form.model').onPress());
+          await act(async () => vi.advanceTimersByTime(260));
+          expect(h.props.get('automations.form.modelSheet').visible).toBe(true);
+          await renderForm(true, 'mac-1', [mac]);
+          await act(async () => h.props.get('automations.form.modelSheet').onClose());
+          await act(async () => vi.advanceTimersByTime(350));
+          expect(h.props.get('bottomSheet').isPresented).toBe(true);
+          await expectUnavailable();
+          await choose('mac-1');
+          expect(await submitTargets()).toEqual(['mac-1']);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
   });
 });

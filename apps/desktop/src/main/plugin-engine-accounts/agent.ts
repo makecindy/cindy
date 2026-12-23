@@ -11,6 +11,7 @@ import {
   type StartSessionOptions,
 } from '@cindy/maker-core';
 
+import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE, PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
@@ -19,6 +20,7 @@ import {
   acquirePluginEngineAccount,
   concretePluginQuotaModel,
   pluginEngineHasAccountPool,
+  pluginEnginePublishesModel,
   type PluginEngineAccountLease,
 } from './runtime.js';
 
@@ -54,17 +56,34 @@ function quotaReceiptModels(event: AgentEvent): string[] | undefined {
   return models.size ? [...models] : undefined;
 }
 
+function startedWithoutRequestedModel(engineKey: string, options: StartSessionOptions, handle: AgentSessionHandle): boolean {
+  const model = options.model;
+  if (options.resumeSessionId || !model || handle.model === model || !pluginEnginePublishesModel(engineKey, model)) return false;
+  const offered = handle.negotiatedCapabilities?.availableModels;
+  return !!offered?.length && !offered.some(entry => entry.id === model);
+}
+
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
-  const stopModelUpdates = handle.onCapabilitiesChange?.(() => {
-    if (!closing) lease.updateRunningModel(handle.model ?? '');
+  if (handle.negotiatedCapabilities) lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
+    if (closing) return;
+    if (capabilities) lease.observeModels(capabilities.availableModels);
+    lease.updateRunningModel(handle.model ?? '');
   });
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
+          const recheck = lease.recheckIdentity();
+          if (recheck) {
+            const settled = await recheck.then(() => undefined, (error: unknown) => ({ error }));
+            args[1]?.signal?.throwIfAborted();
+            if (closing) throw new Error('Subscription account runtime is closing');
+            if (settled) throw settled.error;
+          }
           lease.assertDispatchable();
           lease.prepareQuotaDispatch();
           lease.running(true, target.model ?? '');
@@ -161,7 +180,11 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               });
             } catch (error) {
               if (lastFailure !== undefined) throw lastFailure;
-              throw new AgentStartupStoppedError(error);
+              const stopped = new AgentStartupStoppedError(error);
+              if (error instanceof PluginEngineAccountModelUnavailableError) {
+                Object.assign(stopped, { code: error.code });
+              }
+              throw stopped;
             }
             if (!lease) {
               if (lastFailure !== undefined) throw lastFailure;
@@ -171,17 +194,20 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             let handle: AgentSessionHandle | undefined;
             try {
               handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current) });
+              if (startedWithoutRequestedModel(ref.engineKey, options, handle)) throw new PluginEngineAccountModelUnavailableError();
               await current.bind([...keys, `native:${handle.id}`]);
               return wrapHandle(handle, current, options.model);
             } catch (error) {
               let failure: unknown = error;
-              const switchable = current.observeFailure(error, options.model, 'start');
+              const modelMissing = error instanceof PluginEngineAccountModelUnavailableError;
+              const switchable = modelMissing || current.observeFailure(error, options.model, 'start');
               let stopped = false;
               if (handle) {
                 await handle.close();
                 current.release();
                 stopped = true;
-                failure = new AgentStartupStoppedError(error);
+                const stoppedError = new AgentStartupStoppedError(error);
+                failure = modelMissing ? Object.assign(stoppedError, { code: PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE }) : stoppedError;
               } else if (error instanceof AgentStartupStoppedError || error instanceof AgentNotAuthenticatedError) {
                 current.release();
                 stopped = true;

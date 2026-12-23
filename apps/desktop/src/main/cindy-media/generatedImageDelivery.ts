@@ -673,15 +673,16 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
 
-  async function recoverOnce(sessionId: string, imageId?: string) {
+  async function recoverOnce(sessionId: string, imageId: string | undefined, storage: ReturnType<typeof captureGeneratedImageStorage>) {
     await cleanup(sessionId);
-    const storage = captureGeneratedImageStorage();
+    storage.assertCurrent();
     const scope = `task:${sessionId}`;
     const records = await storage.journal.list(scope);
     if (imageId && !records.some((record) => record.id === imageId))
       throw new Error('MEDIA_SOURCE_MISSING');
     for (const record of records) {
       if (imageId && record.id !== imageId) continue;
+      storage.assertCurrent();
       if (record.state === 'stored' && (!record.agentDeviceId || record.sourceReleased)) {
         await storage.unpin(scope, record.id).catch(() => undefined);
         continue;
@@ -760,7 +761,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     const key = `${storage.snapshot.clientEpoch}:${sessionId}:${imageId ?? ''}`;
     const existing = recoveries.get(key);
     if (existing) return existing;
-    const operation = recoverOnce(sessionId, imageId);
+    const operation = recoverOnce(sessionId, imageId, storage);
     recoveries.set(key, operation);
     try {
       await operation;

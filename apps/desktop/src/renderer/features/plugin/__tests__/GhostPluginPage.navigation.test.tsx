@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createHashRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
+import { createHashRouter, MemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
@@ -18,6 +18,8 @@ import {
   type PluginSuggestionRequest,
 } from '@/features/cc-agent/pendingPluginSuggestion';
 import { GhostPluginPage } from '../GhostPluginPage';
+import { useCatalogDevice } from '../useCatalogDevice';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { marketItemSummary } from '../lib/marketDetailCache';
 import { __resetPluginInstallProgressForTest } from '../lib/pluginInstallProgress';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
@@ -31,10 +33,11 @@ const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRen
   readmeRenders: vi.fn(),
   detailRenders: vi.fn(),
   confirmDialog: vi.fn(),
-  catalog: { device: null as { deviceId: string; name: string } | null },
+  catalog: { device: null as { deviceId: string; name: string } | null, useRealScope: false },
   pickAndUpdateGhost: vi.fn(),
   auth: {
     user: { membershipKind: 'personal' },
+    isAuthenticated: false,
     mode: 'local' as Parameters<typeof pluginCatalogOwnerKey>[0],
     dataOwnerId: 'navigation-owner',
     dataOwnerGeneration: 0,
@@ -60,8 +63,21 @@ vi.mock('../PluginReadmeSection', async importOriginal => {
   } };
 });
 
-vi.mock('../useCatalogDevice', () => ({ CatalogDeviceScope: ({ children }: { children: (...args: unknown[]) => unknown }) =>
-  children(catalog.device, false, 1, { selected: catalog.device, onSelect: vi.fn(), directory: { candidates: [], online: false, relayOnline: false } }) }));
+vi.mock('../useCatalogDevice', async importOriginal => {
+  const actual = await importOriginal<typeof import('../useCatalogDevice')>();
+  return {
+    ...actual,
+    CatalogDeviceScope: (props: Parameters<typeof actual.CatalogDeviceScope>[0]) => catalog.useRealScope
+      ? <actual.CatalogDeviceScope {...props} />
+      : props.children(catalog.device, false, 1, {
+        selected: catalog.device, onSelect: vi.fn(), directory: { candidates: [], target: undefined, online: false, relayOnline: false },
+      }),
+  };
+});
+vi.mock('../PluginDevicePicker', async importOriginal => ({
+  ...(await importOriginal<typeof import('../PluginDevicePicker')>()),
+  usePluginDeviceDirectory: () => ({ candidates: [], target: undefined, online: false, relayOnline: false }),
+}));
 
 vi.mock('../GhostPagePanelHost', () => ({
   GhostPagePanelHost: ({ ghost }: { ghost: { manifest: { id: string } } }) => (
@@ -69,7 +85,7 @@ vi.mock('../GhostPagePanelHost', () => ({
   ),
 }));
 
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth, useOptionalDataOwnerGeneration: () => 0 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth, useOptionalAuthUser: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 vi.mock('@/cindy-brain/installFlow', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/cindy-brain/installFlow')>()),
   pickAndUpdateGhost,
@@ -80,6 +96,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmDialog }),
+  useOptionalConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
 
 const detail: PluginMarketDetail = {
@@ -167,6 +184,8 @@ beforeEach(() => {
   readmeRenders.mockClear();
   confirmDialog.mockReset();
   catalog.device = null;
+  catalog.useRealScope = false;
+  auth.isAuthenticated = false;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
@@ -278,31 +297,114 @@ function page(entry: string, withRetirementNavigation = false) {
   );
 }
 
-describe('installed recent usage', () => {
-  function setupRecentUsage(ids: string[]) {
-    const installed: InstalledGhost[] = ['alpha', 'beta'].map(id => ({
-      manifest: { ...detail.manifest, id, name: id }, dir: path.join('plugins', id), enabled: true,
-      approval: { state: 'approved', revision: 'recent-usage' },
-    }));
-    const listSync = vi.fn(() => ({ ghosts: installed }));
-    window.electronAPI.ghosts.listSync = listSync;
-    const recentUsageSync = vi.fn(() => ({ ids }));
-    const listeners = new Set<(payload: { ids: string[] }) => void>();
+it('switches a remembered remote catalog to the exact local plugin settings', async () => {
+  catalog.useRealScope = true;
+  auth.isAuthenticated = true;
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration(auth.dataOwnerId);
+  const installed: InstalledGhost = {
+    manifest: { ...detail.manifest, name: 'Bound Droid', settingsHtml: 'settings.html' },
+    dir: 'plugins/_ns/acme/navigation-plugin', namespace: 'acme', namespaceState: 'confirmed',
+    enabled: false, approval: { state: 'approved', revision: 'bound-droid' },
+  };
+  const decoy: InstalledGhost = { ...installed, dir: 'plugins/_ns/other/navigation-plugin', namespace: 'other',
+    manifest: { ...installed.manifest, name: 'Other Droid' } };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: [decoy, installed] });
+  function EntryWithoutPage() {
+    const { device, selectDevice } = useCatalogDevice();
+    const navigate = useNavigate();
+    const { search } = useLocation();
+    return <>
+      <button onClick={() => selectDevice({ deviceId: 'remote-computer', name: 'Remote Computer' })}>Remember remote catalog</button>
+      <button onClick={() => navigate('/plugins?ghost=_ns__acme__navigation-plugin&section=settings&device=local')}>Open local plugin settings</button>
+      <output aria-label="catalog scope">{device?.name ?? 'Local computer'}</output>
+      <output aria-label="plugin link query">{search}</output>
+    </>;
+  }
+  function WithPage() {
+    const { pathname } = useLocation();
+    return pathname === '/plugins' ? <GhostPluginPage /> : null;
+  }
+  try {
+    render(<MemoryRouter initialEntries={['/new']}><EntryWithoutPage /><WithPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Remember remote catalog' }));
+    expect(screen.getByLabelText('catalog scope').textContent).toBe('Remote Computer');
+    fireEvent.click(screen.getByRole('button', { name: 'Open local plugin settings' }));
+    expect(await screen.findByRole('heading', { name: 'Bound Droid' })).toBeTruthy();
+    const configuration = screen.getByRole('region', { name: 'settings.ghosts.detail.configurationTitle' });
+    const settings = within(configuration).getByText('settings.ghosts.detail.settingsTitle');
+    const target = settings.closest('[tabindex="-1"]');
+    expect(target).not.toBeNull();
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(target);
+    expect(document.activeElement).toBe(target);
+    expect(screen.queryByRole('heading', { name: 'Other Droid' })).toBeNull();
+    expect(screen.getByLabelText('catalog scope').textContent).toBe('Local computer');
+    expect(screen.getByLabelText('plugin link query').textContent).toBe('');
+  } finally {
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+describe('installed list ordering', () => {
+  function setupInstalledOrder(
+    ghosts: InstalledGhost[],
+    recentIds: string[] = [],
+  ) {
+    let currentGhosts = ghosts;
+    const listSync = vi.fn(() => ({ ghosts: currentGhosts }));
+    const changedListeners = new Set<(payload: { ghosts: InstalledGhost[] }) => void>();
+    const recentUsageSync = vi.fn(() => ({ ids: recentIds }));
+    const onRecentUsageChanged = vi.fn(() => () => {});
     Object.assign(window.electronAPI.ghosts, {
-      recentUsageSync,
-      onRecentUsageChanged: (listener: (payload: { ids: string[] }) => void) => {
-        listeners.add(listener);
-        return () => { listeners.delete(listener); };
+      listSync,
+      onChanged: (listener: (payload: { ghosts: InstalledGhost[] }) => void) => {
+        changedListeners.add(listener);
+        return () => { changedListeners.delete(listener); };
       },
+      recentUsageSync,
+      onRecentUsageChanged,
     });
     const readOrder = () => [...screen.getByRole('main').querySelectorAll<HTMLElement>('[data-plugin-id^="installed:"]')]
       .map(row => row.dataset.pluginId);
-    return { recentUsageSync, readOrder, listSync, listeners,
-      push: (nextIds: string[]) => { listeners.forEach(listener => listener({ ids: nextIds })); } };
+    return {
+      recentUsageSync,
+      onRecentUsageChanged,
+      readOrder,
+      listSync,
+      pushGhosts: (nextGhosts: InstalledGhost[]) => {
+        currentGhosts = nextGhosts;
+        changedListeners.forEach(listener => listener({ ghosts: nextGhosts }));
+      },
+    };
   }
 
-  it('renders the cached installed list in recent-use order on the first frame', () => {
-    const { recentUsageSync, readOrder, listSync } = setupRecentUsage(['beta']);
+  it('orders installed plugins purely by max(updatedAt, installedAt) descending and ignores recent usage', () => {
+    const installed: InstalledGhost[] = [
+      {
+        manifest: { ...detail.manifest, id: 'alpha', name: 'Alpha' },
+        dir: path.join('plugins', 'alpha'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+        installedAt: 100,
+      },
+      {
+        manifest: { ...detail.manifest, id: 'beta', name: 'Beta' },
+        dir: path.join('plugins', 'beta'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+        installedAt: 150,
+        updatedAt: 500,
+      },
+      {
+        manifest: { ...detail.manifest, id: 'gamma', name: 'Gamma' },
+        dir: path.join('plugins', 'gamma'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+        installedAt: 400,
+        updatedAt: 200,
+      },
+    ];
+    const { recentUsageSync, onRecentUsageChanged, readOrder, listSync } = setupInstalledOrder(installed, ['alpha']);
     readInstalledGhostsSnapshot();
     const pendingMarketData = new Promise<never>(() => {});
     window.electronAPI.pluginMarket.snapshot = () => pendingMarketData;
@@ -310,42 +412,53 @@ describe('installed recent usage', () => {
     window.electronAPI.pluginMarket.recommendations = () => pendingMarketData;
 
     render(page('/plugins'));
-    expect(screen.getByRole('button', { name: 'alpha' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Alpha' })).toBeTruthy();
     expect(listSync).toHaveBeenCalledOnce();
-    expect(readOrder()).toEqual(['installed:beta', 'installed:alpha']);
-    expect(recentUsageSync).toHaveBeenCalledOnce();
+    expect(readOrder()).toEqual(['installed:beta', 'installed:gamma', 'installed:alpha']);
+    expect(recentUsageSync).not.toHaveBeenCalled();
+    expect(onRecentUsageChanged).not.toHaveBeenCalled();
   });
 
-  it('releases the old recent-use listener and reads the new owner history at mount', () => {
-    const { recentUsageSync, readOrder, listeners } = setupRecentUsage(['beta']);
-    const view = render(page('/plugins'));
-    expect(readOrder()).toEqual(['installed:beta', 'installed:alpha']);
-    expect(listeners.size).toBe(1);
-    view.unmount();
-    expect(listeners.size).toBe(0);
-    auth.dataOwnerId = 'recent-usage-next-owner';
-    auth.dataOwnerGeneration += 1;
-    recentUsageSync.mockReturnValue({ ids: ['alpha'] });
-    render(page('/plugins'));
-    expect(readOrder()).toEqual(['installed:alpha', 'installed:beta']);
-    expect(recentUsageSync).toHaveBeenCalledTimes(2);
-  });
-
-  it('applies a recent-use push to the mounted list without reading history again', () => {
-    const { recentUsageSync, readOrder, push } = setupRecentUsage(['beta']);
+  it('reorders when ghosts:changed delivers a newer update timestamp', () => {
+    const base = (id: string, times: { installedAt?: number; updatedAt?: number }): InstalledGhost => ({
+      manifest: { ...detail.manifest, id, name: id },
+      dir: path.join('plugins', id),
+      enabled: true,
+      approval: { state: 'approved', revision: 'order' },
+      ...times,
+    });
+    const { readOrder, pushGhosts } = setupInstalledOrder([
+      base('alpha', { installedAt: 100 }),
+      base('beta', { installedAt: 200 }),
+    ]);
     render(page('/plugins'));
     expect(readOrder()).toEqual(['installed:beta', 'installed:alpha']);
-    act(() => push(['alpha']));
+    act(() => pushGhosts([
+      base('alpha', { installedAt: 100, updatedAt: 300 }),
+      base('beta', { installedAt: 200 }),
+    ]));
     expect(readOrder()).toEqual(['installed:alpha', 'installed:beta']);
-    expect(recentUsageSync).toHaveBeenCalledOnce();
   });
 
-  it('keeps the original installed order when the preload falls back to empty history', () => {
-    const { recentUsageSync, readOrder } = setupRecentUsage([]);
+  it('falls back to localized display name when timestamps are absent', () => {
+    const installed: InstalledGhost[] = [
+      {
+        manifest: { ...detail.manifest, id: 'z-id', name: 'Alpha' },
+        dir: path.join('plugins', 'z-id'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+      },
+      {
+        manifest: { ...detail.manifest, id: 'a-id', name: 'Beta' },
+        dir: path.join('plugins', 'a-id'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+      },
+    ];
+    const { readOrder } = setupInstalledOrder(installed);
     const error = vi.spyOn(toast, 'error');
     render(page('/plugins'));
-    expect(recentUsageSync).toHaveBeenCalledOnce();
-    expect(readOrder()).toEqual(['installed:alpha', 'installed:beta']);
+    expect(readOrder()).toEqual(['installed:z-id', 'installed:a-id']);
     expect(error).not.toHaveBeenCalled();
   });
 });
@@ -511,7 +624,7 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   const view = (active: boolean) => <MemoryRouter initialEntries={['/plugins']}><GhostPluginPage active={active} /></MemoryRouter>;
   const warm = render(view(true));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.some(([input]) => input.counts)).toBe(true);
   expect(query.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.scope)).toEqual(['public']);
   const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
@@ -520,15 +633,15 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   query.mockClear();
   clock.mockReturnValue(131_000);
   const mounted = render(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   memory.catalogRevision += 1;
   mounted.rerender(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   expect(memory.browser.current.pages).toBe(pages);
   mounted.rerender(view(true));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.filter(([input]) => !input.counts)).toHaveLength(1);
   expect(query.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
   const reads = query.mock.calls.length;
@@ -706,7 +819,18 @@ it.each([
   ] });
   patchDraft({ vendor });
   patchDraft({ workingDir: '/remote/project', deviceLinkDeviceId: 'remote-device', extraDirs: ['/unrelated'] });
-  render(page('/plugins'));
+  let capturedLocation: { pathname: string; state: unknown } = { pathname: '', state: null };
+  function LocationCapture() {
+    const loc = useLocation();
+    capturedLocation = { pathname: loc.pathname, state: loc.state };
+    return null;
+  }
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <LocationCapture />
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
   fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
   fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.page.createWithCindy' }));
   await waitFor(() => expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeDefined());
@@ -720,7 +844,16 @@ it.each([
   expect(listAgentSkills).toHaveBeenCalledWith(agentKind, expect.not.objectContaining({ workingDir: '/remote/project' }));
   expect(draft.attachments).toEqual([]);
   expect(draft.focusAtEnd).toBe(true);
-  expect(getWorkspaceDraft()).toMatchObject({ workingDir: null, deviceLinkDeviceId: null, extraDirs: [] });
+  expect(capturedLocation.pathname).toBe('/cc-agent/new');
+  expect(capturedLocation.state).toMatchObject({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      deviceId: null,
+      deviceName: null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  });
 });
 
 it.each(['missing', 'disabled', 'failed'] as const)('preserves the draft when the built-in creator is %s instead of falling back to a user Skill', async (state) => {
@@ -2913,6 +3046,67 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
   root.scrollTop = 50;
   fireEvent.click(option);
   expect(root.scrollTop).toBe(expected);
+});
+
+it('opens the exact installed plugin’s reviews directly without fetching reviews for the list or hijacking Manage', async () => {
+  auth.mode = 'cloud';
+  auth.isAuthenticated = true;
+  const { snapshots, snapshot } = setupInstalledHistory();
+  const summary = { average: 4, count: 1, distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 0 } };
+  snapshots.mockResolvedValue(snapshot({ ...installedWithHistory, ratingStatistics: summary }));
+  const reviewTarget = vi.fn().mockResolvedValue({ ownerKey: 'navigation-owner', pluginId: detail.pluginId,
+    installedVersion: detail.version, serverRoot: 'https://plugins.invalid', canReadOwnReview: true });
+  const myReview = vi.fn().mockResolvedValue({ review: null });
+  const reviews = vi.fn().mockResolvedValue({ summary, items: [], textCount: 0, nextCursor: null });
+  Object.assign(window.electronAPI.pluginMarket, { reviewTarget, myReview, reviews });
+  render(page('/plugins'));
+  const shortcut = await screen.findByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' });
+  expect(reviewTarget).not.toHaveBeenCalled();
+  expect(reviews).not.toHaveBeenCalled();
+  expect(myReview).not.toHaveBeenCalled();
+  fireEvent.click(shortcut);
+  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
+  await within(reviewPanel).findByRole('radiogroup');
+  expect(reviewTarget).toHaveBeenCalledExactlyOnceWith({ pluginId: detail.pluginId });
+  expect(myReview).toHaveBeenCalledOnce();
+  expect(reviews).toHaveBeenCalledOnce();
+  const details = screen.getByRole('tab', { name: 'settings.ghosts.market.details' });
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tabWithCount' }), { key: 'ArrowLeft' });
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
+  expect(document.activeElement).toBe(details);
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.score' }));
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+  fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
+});
+
+it('returns to the installed list on Back from its review shortcut', async () => {
+  auth.mode = 'cloud';
+  auth.isAuthenticated = true;
+  setupInstalledHistory();
+  window.history.replaceState({ idx: 0, key: 'origin' }, '', '/#/origin');
+  window.history.pushState({ idx: 1, key: 'plugins' }, '', '/#/plugins');
+  const router = createHashRouter([
+    { path: '/origin', element: <div>Origin page</div> },
+    { path: '/plugins', element: <GhostPluginPage /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' }));
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  await act(async () => { await router.navigate(-1); });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: detail.name })));
+  expect(router.state.location.state?.pluginReview).toBeUndefined();
+  await act(async () => { await router.navigate(-1); });
+  expect(await screen.findByText('Origin page')).toBeTruthy();
+  router.dispose();
+});
+
+it('keeps account-free installed rows free of the write shortcut', async () => {
+  setupInstalledHistory();
+  render(page('/plugins'));
+  await screen.findByRole('button', { name: detail.name });
+  expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' })).toBeNull();
 });
 
 it.each(['market', 'installed'] as const)('returns from %s detail before leaving on history back', async kind => {

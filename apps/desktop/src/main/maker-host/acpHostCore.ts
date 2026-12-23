@@ -7,18 +7,23 @@ import {
   type AgentDeps,
   type AgentSessionHandle,
   type AuthAdapter,
-  type Capabilities,
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
-import { observePluginEngineContextWindow, observePluginEngineModelDetails, rememberPluginHarnessModels } from './pluginEngineModelCache.js';
+import {
+  observePluginEngineContextWindow,
+  observePluginEngineModelDetails,
+  observePluginHarnessModels,
+  rememberPluginHarnessResumeSupport,
+} from './pluginEngineModelCache.js';
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
 import {
   getPluginHarnessRegistry,
   notifyPluginEngineTurnActivity,
   recordPluginHarnessActivity,
   trackPluginEngineSession,
+  trackRevokedByokEngineStop,
   type PluginHarness,
   type PluginHarnessSpawnOptions,
 } from '../cindy-brain/pluginHarnesses.js';
@@ -40,10 +45,6 @@ const pluginEngineAuthAdapter: AuthAdapter = {
   getAuthEnv: async () => ({}),
 };
 
-function rememberCapabilities(key: string, capabilities: Capabilities): void {
-  rememberPluginHarnessModels(key, capabilities.availableModels);
-}
-
 export interface BuildAcpAgentCoreOpts {
   logger: Logger;
   appVersion: string;
@@ -59,9 +60,11 @@ export interface BuildAcpAgentCoreOpts {
   spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
   openHostModelProxy?(
     key: string,
-    route: { providerId: string; model?: string },
+    route: NonNullable<import('@cindy/maker-core').AcpEndpointConnectOptions['hostModelRoute']>,
+    sessionId?: string,
   ): Promise<PluginHarnessModelProxyHandle>;
   resolveHarnessDisplayName?(key: string): string | null;
+  supportsByokModelRelay?: true;
   registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
@@ -110,7 +113,7 @@ function withPluginHarnessActivityTracking(
             ? managed.configDir
             : undefined;
           const handle = await target.startSession(options);
-          if (!ref) return handle;
+          if (!ref || ref.hostProviderId) return handle;
           onActivity(ref.engineKey, accountDir);
           return wrapHandle(handle, ref.engineKey, accountDir);
         };
@@ -151,8 +154,13 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           if (!opts.openHostModelProxy) {
             throw new AgentStartupStoppedError(new Error('Host model routing for plugin harnesses is not available in this host'));
           }
+          if (options.hostModelRoute.providerId.startsWith('byok-') && !opts.supportsByokModelRelay) {
+            throw new AgentStartupStoppedError(new Error('Enterprise BYOK model relay is not supported on this host'));
+          }
           try {
-            modelProxy = await opts.openHostModelProxy(key, options.hostModelRoute);
+            modelProxy = options.sessionId
+              ? await opts.openHostModelProxy(key, options.hostModelRoute, options.sessionId)
+              : await opts.openHostModelProxy(key, options.hostModelRoute);
           } catch (error) {
             throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
           }
@@ -165,12 +173,18 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
             ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
             ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
+            ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+              ? { workingDir: options.workingDir } : {}),
             ...(modelProxy ? {
               hostModelProxy: {
                 url: modelProxy.url,
                 token: modelProxy.token,
                 protocol: modelProxy.protocol,
                 modelId: modelProxy.modelId,
+                ...(modelProxy.profileDir ? { profileDir: modelProxy.profileDir } : {}),
+                ...(modelProxy.contextWindow !== undefined ? { contextWindow: modelProxy.contextWindow } : {}),
+                ...(modelProxy.maxOutputTokens !== undefined ? { maxOutputTokens: modelProxy.maxOutputTokens } : {}),
+                ...(modelProxy.byokRelay ? { byokRelay: modelProxy.byokRelay } : {}),
               },
             } : {}),
           };
@@ -189,7 +203,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
               : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
             if (dispose) proc.once('exit', dispose);
           }
-          transport = createAcpProcessTransport(proc, logger);
+          transport = createAcpProcessTransport(proc, logger, key);
         } catch (error) {
           if (modelProxy) await modelProxy.close().catch(() => {});
           throw error;
@@ -202,7 +216,15 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           return proxyClosePromise;
         };
         const detachRevoked = activeProxy.onRevoked?.(() => {
-          void transport.close().catch(() => {});
+          if (activeProxy.byokRelay) {
+            proc.hostStopReason = 'byok-model-relay-revoked';
+            if (activeProxy.byokRelay.bindingRemoved?.()) proc.byokBindingRemoved = true;
+            const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
+            const exited = new Promise<void>(resolve => { transport.onClose(() => resolve()); });
+            const stop = transport.close();
+            if (ref) trackRevokedByokEngineStop(ref.ghostId, stop, exited);
+            void stop.catch(() => {});
+          } else void transport.close().catch(() => {});
         });
         transport.onClose(() => {
           detachRevoked?.();
@@ -210,6 +232,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
         });
         return {
           ...transport,
+          ...(activeProxy.byokModelEffort ? { byokModelEffort: activeProxy.byokModelEffort } : {}),
           async close() {
             detachRevoked?.();
             try {
@@ -223,7 +246,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
-    onSessionCapabilities: rememberCapabilities,
+    observeResumeSupport: rememberPluginHarnessResumeSupport,
     observeModelDetails: observePluginEngineModelDetails,
     observeContextWindow: observePluginEngineContextWindow,
     observeTurnStart: opts.observeEngineTurn && ((key, sessionId) => {
@@ -250,6 +273,9 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);
           if (!ref) return target.startSession(options);
+          const observeModels = !ref.hostProviderId && !options[NATIVE_SUBSCRIPTION_ACCOUNT]
+            ? observePluginHarnessModels(ref.engineKey)
+            : undefined;
           let handle: AgentSessionHandle | null = null;
           let opening = true;
           let preparingSends = 0;
@@ -270,6 +296,10 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
             notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
           }
           const sessionHandle = handle;
+          if (observeModels) {
+            if (handle.negotiatedCapabilities) observeModels(handle.negotiatedCapabilities.availableModels);
+            handle.onCapabilitiesChange?.(capabilities => observeModels(capabilities.availableModels));
+          }
           return new Proxy(handle, {
             get(session, sessionProperty) {
               if (sessionProperty === 'send') {
@@ -329,6 +359,7 @@ export interface InstallPluginEnginesCoreOpts {
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
+  supportsByokModelRelay?: true;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
@@ -355,6 +386,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
         : getDesktopMcpToolApprovalEvidence,
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
       ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
+      ...(opts.supportsByokModelRelay ? { supportsByokModelRelay: true } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,

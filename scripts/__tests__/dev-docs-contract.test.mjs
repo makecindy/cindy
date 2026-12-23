@@ -453,19 +453,38 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 		"linux-mobile-unit",
 		"linux-packages-unit",
 		"host-regressions",
+		"host-regressions-targeted",
 	]) {
 		assert.match(gate, new RegExp(`^      - ${dep}$`, "m"));
 	}
 	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
+	assert.match(gate, /^          HOST_MODE: \$\{\{ needs\.changes\.outputs\.host_mode \}\}$/m);
+	assert.match(gate, /^          HOST_REGRESSIONS_TARGETED_RESULT: \$\{\{ needs\.host-regressions-targeted\.result \}\}$/m);
 	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
 	assert.match(gate, /true:success\|false:skipped/);
 	assert.match(gate, /full:success:skipped\|scoped:success:skipped/);
 	assert.match(gate, /targeted:skipped:success/);
 	assert.match(gate, /none:skipped:skipped/);
+	assert.match(gate, /check_host_gate "\$HOST_MODE" "\$HOST_REGRESSIONS_RESULT" "\$HOST_REGRESSIONS_TARGETED_RESULT"/);
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
-	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 1$/m);
+	assert.match(host, /^    if: needs\.changes\.outputs\.host_mode == 'full'$/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 6$/m);
+	const hostTargeted = workflowJob(workflow, "host-regressions-targeted");
+	assert.ok(hostTargeted, "client CI must define targeted Host regression job");
+	assert.match(hostTargeted, /^    needs: changes$/m);
+	assert.match(hostTargeted, /^    if: needs\.changes\.outputs\.host_mode == 'targeted'$/m);
+	assert.match(hostTargeted, /^        run: pnpm --filter @cindy\/host test:files$/m);
+	assert.match(hostTargeted, /^        run: pnpm --filter @cindy\/host typecheck$/m);
+});
+
+test("ci-changes runner classification covers the packaged native ABI smoke entries", () => {
+	for (const entry of [
+		"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
+		"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+	]) {
+		assert.equal(classifyCiChanges([entry]).runner_full, true, `ci-changes misses native ABI runner coverage: ${entry}`);
+	}
 });
 
 test("cross-app relative references stay covered by ci-changes and Desktop Vitest include stays in sync", () => {
@@ -608,7 +627,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	const desktopImportedRemoteDaemonSeeds = new Set();
 	const mobileImportedDesktopSeeds = new Set();
 	const hostImportedMobileSeeds = new Set();
-	const hostImportedRendererSeeds = new Set();
+	const hostImportedDesktopSeeds = new Set();
 	const hostImportedRemoteDaemonSeeds = new Set();
 	const remoteDaemonImportedDesktopSeeds = new Set();
 
@@ -740,17 +759,20 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 
 	for (const file of collectAppFiles("apps/host")) {
 		const text = readText(file);
-		if (text.includes("renderer")) {
-			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
+		for (const prefix of ["apps/desktop/src/renderer/", "apps/desktop/scripts/", "scripts/__tests__/", "apps/harmony/"]) {
+			if (!text.includes(path.posix.basename(prefix))) continue;
+			for (const target of extractCrossAppTargets(file, text, prefix)) {
 				const probe = normalizeTargetForClassification(target);
 				if (!classifyCiChanges([probe]).host) {
 					uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
 				}
 			}
+		}
+		if (text.includes("renderer") || text.includes("desktop/scripts/")) {
 			for (const spec of extractRuntimeImportSpecs(text)) {
-				if (!spec.includes("renderer")) continue;
+				if (!spec.includes("renderer") && !spec.includes("desktop/scripts/")) continue;
 				const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
-				if (resolved) hostImportedRendererSeeds.add(resolved);
+				if (resolved) hostImportedDesktopSeeds.add(resolved);
 			}
 		}
 		if (text.includes("mobile")) {
@@ -790,9 +812,9 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 			}
 		}
 	}
-	for (const dep of traceRuntimeClosure(hostImportedRendererSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
-		if (dep.startsWith("apps/desktop/src/renderer/") && !classifyCiChanges([dep]).host) {
-			uncovered.push(`host transitive renderer runtime dep ${dep} does not trigger host`);
+	for (const dep of traceRuntimeClosure(hostImportedDesktopSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
+		if ((dep.startsWith("apps/desktop/src/renderer/") || dep.startsWith("apps/desktop/scripts/")) && !classifyCiChanges([dep]).host) {
+			uncovered.push(`host transitive desktop runtime dep ${dep} does not trigger host`);
 		}
 	}
 	for (const dep of traceRuntimeClosure(hostImportedMobileSeeds, mobileKnown, "apps/mobile/src/")) {
@@ -875,7 +897,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 
 	const rootPkg = readJson("package.json");
 	const parseNodeTestFiles = (script) =>
-		script.split("&&")[0].replace(/^node\s+--test\s+/, "").trim().split(/\s+/).filter(Boolean);
+		script.split("&&")[0].replace(/^node\s+(?:--experimental-strip-types\s+)?--test\s+/, "").trim().split(/\s+/).filter(Boolean);
 	const allRunnerFiles = parseNodeTestFiles(rootPkg.scripts["test:runner"]);
 	const contractRunnerSet = new Set(parseNodeTestFiles(rootPkg.scripts["test:runner:contracts"]));
 	const RUNNER_META_TESTS = new Set([

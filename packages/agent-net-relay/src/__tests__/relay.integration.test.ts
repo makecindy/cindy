@@ -12,7 +12,7 @@ import { createHmac } from 'node:crypto';
 import { MEDIA_ENCRYPTED_HEADER_BYTES, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
 import { DIRECT_GRANT_MAX_MS, RelayMediaStorageError, type RelayMediaStorage } from '../mediaStorage.js';
 import WebSocket from 'ws';
-import { API, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
+import { API, AgentNetClockOffsetStore, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid } from '@cindy/agent-net-protocol';
 import { startAgentNetRelay, type Bootstrap, type RelayHandle, type RelayOptions } from '../server.js';
 import { generateIdentity, issueCertificate, publicBytes, createJoinRequest, approveJoin, createDelegation, createRequestProof, signature, type Identity,
   createTenantJoinRequest, verifyTenantPairingProof, tenantVerifyCode } from '../identity.js';
@@ -526,13 +526,22 @@ describe('independent V2 relay', () => {
       const joined = await call('/shared-tasks/join', 'POST', { invitation: invite.body.invitation, displayName: 'Unit guest' });
       expect(joined.body.status).toBe('joined'); memberId = joined.body.memberId;
     } else {
+      const revokedLink = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
+        deviceName: 'Host', identityCard: 'unit-verified-card' }, true);
+      expect(revokedLink.status).toBe(200);
+      const revoked = await call('/provider-shares/links/' + revokedLink.body.linkId + '/revoke', 'POST', {}, true);
+      expect(revoked.status).toBe(200); expect(revoked.body).toEqual({ linkId: revokedLink.body.linkId, status: 'withdrawn' });
+      const blocked = await call('/provider-shares/requests', 'POST', { invitation: revokedLink.body.invitation, identityCard: 'unit-verified-card' });
+      expect(blocked.status).toBe(409);
+
       const link = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
         deviceName: 'Host', identityCard: 'unit-verified-card' }, true);
       expect(link.status).toBe(200); resourceId = link.body.shareId;
       const request = await call('/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' });
-      expect(request.body.status).toBe('pending');
+      expect(request.status).toBe(200); expect(request.body.status).toBe('approved');
+      expect(request.body.shareId).toBe(resourceId); memberId = request.body.memberId;
       const approved = await call('/provider-shares/requests/' + request.body.requestId + '/approve', 'POST', {}, true);
-      expect(approved.status).toBe(200); expect(approved.body.shareId).toBe(resourceId); memberId = approved.body.memberId;
+      expect(approved.status).toBe(200); expect(approved.body).toEqual({ shareId: resourceId, memberId });
     }
     const csr = { kind, resourceId, memberId, signingKey: visitor.signingKey, transportKey: visitor.transportKey };
     identityNetwork = 'private:another-network';
@@ -565,6 +574,67 @@ describe('independent V2 relay', () => {
     if (kind === 'shared-task') expect(rows.body.guests).toHaveLength(0);
     else expect(rows.body.shares[0].status).toBe('paused');
     await expect(f.client.request('POST', '/grants', { delegation })).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+  });
+  it('lets another computer of the guest account find and connect a provider share without any network identity', async () => {
+    const networkActors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
+      'Bearer accepting-computer': { accountId: 'guest-account', deviceId: 'accepting-computer' },
+      'Bearer second-computer': { accountId: 'guest-account', deviceId: 'second-computer' } };
+    const accountActors = { 'AgentNetAccount second-computer': { accountId: 'guest-account', deviceId: 'second-computer' },
+      'AgentNetAccount stranger': { accountId: 'stranger-account', deviceId: 'stranger-computer' } };
+    let identityNetwork = '';
+    const f = await fixture({ sharing: {
+      async authenticate(req) { const actor = networkActors[req.headers.authorization as keyof typeof networkActors];
+        if (!actor) throw new AppError('AUTH_REQUIRED', 401, 'Unit network auth rejected'); return { ...actor, networkId: identityNetwork }; },
+      async authenticateAccount(req) { const actor = accountActors[req.headers.authorization as keyof typeof accountActors];
+        if (!actor) throw new AppError('AUTH_REQUIRED', 401, 'Unit account auth rejected'); return actor; },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify(card) { if (card !== 'unit-verified-card') throw new AppError('PROVIDER_SHARE_IDENTITY_INVALID', 400, 'Invalid fixture card');
+          return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    identityNetwork = f.certificate.networkId;
+    const second = generateIdentity('second-computer');
+    const call = async (path: string, method: string, input: unknown, authorization: string, proof = false, applicant?: Identity) => {
+      const target = API + '/sharing' + path, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(f.relay.url + target, { method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(proof ? { 'x-agent-net-authorization': f.client.header(method, target, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, target, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const memberships = (authorization = 'AgentNetAccount second-computer') => call('/provider-shares/memberships', 'GET', undefined, authorization);
+    const info = await fetch(f.relay.url + API + '/info').then(response => response.json()) as { features: string[] };
+    expect(info.features).toContain(PROVIDER_SHARE_MEMBERSHIPS_FEATURE);
+    expect(await memberships()).toEqual({ status: 200, body: { memberships: [] } });
+    const link = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
+      deviceName: 'Host', identityCard: 'unit-verified-card' }, 'Bearer unit-owner', true);
+    const request = await call('/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' }, 'Bearer accepting-computer');
+    const approved = await call('/provider-shares/requests/' + request.body.requestId + '/approve', 'POST', {}, 'Bearer unit-owner', true);
+    expect(approved.status).toBe(200);
+    const shareId: string = link.body.shareId, memberId: string = approved.body.memberId;
+
+    const found = await memberships();
+    expect(found).toEqual({ status: 200, body: { memberships: [{ shareId, networkId: f.certificate.networkId, rootPublicKey: f.rootPublicKey }] } });
+    expect(providerShareMembershipsValid(found.body)).toBe(true);
+    expect((await memberships('AgentNetAccount stranger')).body).toEqual({ memberships: [] });
+    expect((await memberships('Bearer second-computer')).status).toBe(401);
+    expect((await call('/provider-shares/received', 'GET', undefined, 'AgentNetAccount second-computer')).status).toBe(401);
+    expect((await call('/provider-shares/memberships', 'POST', {}, 'AgentNetAccount second-computer')).status).toBe(404);
+
+    identityNetwork = found.body.memberships[0].networkId;
+    const received = await call('/provider-shares/received', 'GET', undefined, 'Bearer second-computer');
+    expect(received.body.shares).toMatchObject([{ shareId, memberId, status: 'active' }]);
+    const transport = await call('/transport', 'POST', { kind: 'provider-share', resourceId: shareId, memberId,
+      signingKey: second.signingKey, transportKey: second.transportKey }, 'Bearer second-computer', false, second);
+    expect(transport.body).toMatchObject({ status: 'pending', networkId: f.certificate.networkId });
+    const directory = await f.client.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(directory.delegationRequests).toMatchObject([{ resourceId: shareId, guestDeviceId: 'second-computer', scope: { memberId, guestSubject: 'guest-account' } }]);
+
+    expect((await call('/provider-shares/members/' + memberId + '/pause', 'POST', {}, 'Bearer unit-owner', true)).status).toBe(200);
+    expect((await memberships()).body.memberships).toHaveLength(1);
+    expect((await call('/provider-shares/members/' + memberId + '/remove', 'POST', {}, 'Bearer unit-owner', true)).status).toBe(200);
+    expect((await memberships()).body).toEqual({ memberships: [] });
   });
   it('fences linked Device Link provider shares: native IDs, other accounts, the private book, restarts and waiting guests', async () => {
     const actor = (token: string) => token === 'Bearer unit-owner' ? { accountId: 'owner-account', deviceId: 'owner' }
@@ -1347,5 +1417,41 @@ describe('independent V2 relay', () => {
       JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [], remoteDesktopEnabled: 'yes' }),
     );
     expect(await badClosed).toEqual([1008, expect.any(String), undefined]);
+  });
+
+  it('sends Date on WS upgrade 401 so a 135s-fast client calibrates once and subsequent clients succeed immediately', async () => {
+    const f = await fixture();
+    const fastClockOffsets = new AgentNetClockOffsetStore(() => Date.now() + 135_000);
+    let upgradeRejects = 0;
+    const rawFetch = fetch;
+    const httpStatuses: number[] = [];
+    const trackedFetch: typeof fetch = async (input, init) => {
+      const response = await rawFetch(input, init);
+      httpStatuses.push(response.status);
+      return response;
+    };
+    const first = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.bootstrap.rootPublicKey, undefined, {
+      clockOffsets: fastClockOffsets,
+      fetch: trackedFetch,
+      createWebSocket: (url, options) => {
+        const ws = new WebSocket(url, options);
+        ws.once('unexpected-response', (_req, res) => {
+          if (res.statusCode === 401 && typeof res.headers.date === 'string') upgradeRejects++;
+        });
+        return ws;
+      },
+    });
+    const uplink = await first.connect();
+    f.uplinks.push(uplink);
+    expect(upgradeRejects).toBe(1);
+    expect(Math.abs(fastClockOffsets.offsetMs(f.relay.url) + 135_000)).toBeLessThanOrEqual(5_000);
+
+    const second = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.bootstrap.rootPublicKey, undefined, {
+      clockOffsets: fastClockOffsets,
+      fetch: trackedFetch,
+    });
+    const directory = await second.directory();
+    expect(directory.some((entry) => entry.certificate.deviceId === f.certificate.deviceId)).toBe(true);
+    expect(httpStatuses).toEqual([200]);
   });
 });

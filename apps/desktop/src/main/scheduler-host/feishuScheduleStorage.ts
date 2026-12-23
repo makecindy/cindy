@@ -44,8 +44,10 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     withReplanRequestLimit?: ConstructorParameters<typeof SharedScheduleStorage>[2],
     assertWrite?: ConstructorParameters<typeof SharedScheduleStorage>[3],
     assertCleanupAdmitted?: () => void,
+    replyOrigins?: ConstructorParameters<typeof SharedScheduleStorage>[4],
+    modelGroupExists?: ConstructorParameters<typeof SharedScheduleStorage>[5],
   ) {
-    super(getDb, broadcast, withReplanRequestLimit, assertWrite);
+    super(getDb, broadcast, withReplanRequestLimit, assertWrite, replyOrigins, modelGroupExists);
     if (assertCleanupAdmitted) {
       cleanupAdmission.set(this, assertCleanupAdmitted);
       markSweepPending(this);
@@ -88,6 +90,14 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
   override async insertRun(...args: Parameters<SharedScheduleStorage['insertRun']>) {
     await sweepOrphanGrants(this);
     return super.insertRun(...args);
+  }
+
+  override async pruneExpiredSchedules(...args: Parameters<SharedScheduleStorage['pruneExpiredSchedules']>) {
+    const owner = getCurrentDbClientSnapshot();
+    const ids = await super.pruneExpiredSchedules(...args);
+    if (ids.length) markSweepPending(this);
+    if (owner && owner === getCurrentDbClientSnapshot()) await sweepOrphanGrants(this);
+    return ids;
   }
 
   override async delete(id: string) {

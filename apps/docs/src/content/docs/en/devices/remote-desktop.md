@@ -1,21 +1,130 @@
 ---
 title: "View and control the computer screen"
-description: "Enable screen and input access on the computer, then connect from another device."
+description: "Control another computer from a phone or desktop, or start a task on a Mac to build and test a project on Windows."
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
+  - "apps/remote-daemon/src/service/windowsStandby.ts"
+  - "apps/remote-daemon/src/service/macStandby.ts"
+  - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/desktop/src/shared/macControlPermission.ts"
+  - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopHost.tsx"
+  - "apps/desktop/native/computer-permission-guide/macos-computer-permission-guide-helper.swift"
+  - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
+  - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
+  - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/DeviceSwitcherPill.tsx"
+  - "apps/desktop/src/renderer/hooks/useControllableDevices.ts"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
+  - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
+  - "apps/desktop/native/remote-desktop/macos-input.swift"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
+  - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
+  - "apps/desktop/src/main/remote-desktop/fileClipboardCore.ts"
+  - "packages/device-link/src/desktopFiles.ts"
+  - "apps/desktop/src/main/remote-desktop/controller.ts"
+  - "apps/desktop/src/main/remote-desktop/index.ts"
+  - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
+  - "apps/remote-daemon/src/platform/defaultAdapter.ts"
+  - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-02
-verifiedRevision: 61d72d02296c6431f4d56a21b88f98e76ebb6292
+verified: 2026-12-20
+verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
 ---
 
-1. [Connect your phone](/docs/en/devices/mobile/) and check that you can open a task on the computer.
-2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts for Screen Recording and Accessibility in System Settings.
+Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
+
+## Open Remote Desktop from a phone or computer
+
+1. [Connect your phone](/docs/en/devices/mobile/) or sign in to the same account on both computers. On the computer you want to control, enable **Allow same-account devices to control this machine** under **Settings → Remote Connection**. Check that you can open a task on the target computer.
+2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts to allow screen recording and keyboard and mouse control.
 3. On the phone or another computer, select the target in the devices list and open **Remote Desktop**. Try scrolling a window once you see the screen.
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
+On the host Mac, **Cindy Remote Desktop** has its own permissions. Click **Open System Settings** next to a missing permission and look for the app name shown in the floating guide. For screen access, use the upper list, **Screen & System Audio Recording**.
+
+On **macOS 27.3 or later**, follow the steps for each missing permission.
+
+- For **screen recording**, turn on the app’s switch if it’s listed. Otherwise, click **+** below the recording list. Drag the app from the guide into the file picker. Check the selection, click **Open**, and follow the system prompts.
+- For **keyboard and mouse control**, click **+** and choose the app. If it’s already listed, click **ⓘ** next to it to review access. Remote input requires control of the entire Mac. It won’t work with access to selected apps only. Review the scope before granting permission.
+
+On **macOS 27.2 or earlier**, turn on the app’s switch in the Screen Recording or Accessibility list. If the app is missing, drag the highlighted app card from the guide into the list and follow the prompts.
+
+If dragging has no effect, click **Copy app path** in the guide and use **+** below the list to open the file picker. Press **⇧⌘G**, paste the path, and press Return. Check the selection and click **Open**. Cindy checks the permission status automatically. If macOS asks you to reopen the app, follow the prompt.
+
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
+
+When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
+
+On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
+
+## Choose whether to enable lock screen control on Windows
+
+Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
+
+If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+
+## Transfer files between computers
+
+Both computers need a version of Cindy for Windows or macOS that supports file transfers. Open Remote Desktop and take control.
+
+- **Drag to the remote computer.** Drop local files or folders on a folder icon, an empty area of Finder or File Explorer, or the remote desktop. Cindy identifies the destination and adds a number if a name already exists. If the destination is unclear, open the folder and drop on empty space. macOS may ask for permission to access Finder.
+- **Drag back to this computer.** Drag the selected remote files to the download area that appears at the bottom of the viewer. Find them in a new folder under Downloads on this computer.
+- **Copy and paste.** Copy local files and use the paste shortcut in the remote folder. To bring files back, select them in the remote view and press the copy shortcut. Wait for the confirmation before pasting into a local folder. Use Ctrl+C and Ctrl+V on Windows, or ⌘C and ⌘V on Mac.
+
+When pasting into Windows File Explorer, click an empty spot in the destination folder's file list first. Once Cindy confirms the folder, it saves the files there and adds a number to any new file whose name is already taken. Keep that window in front and avoid switching folders or copying anything else until the transfer finishes.
+
+**Resume an interrupted drag.** Cindy retries brief timeouts automatically. If disconnected, keep the viewer open, reconnect to the same computer within 10 minutes, regain control, and choose **Resume transfer**. Start over if the source changes, the destination is replaced, either process restarts, or the transfer expires. Clipboard transfers cannot resume.
+
+**Batch size and item count.** When both computers support the new file transfer protocol and the file connection is direct, you can send more than 1 GiB or 2,048 items in one batch. Relayed, unverified, and older connections allow up to 1 GiB and 2,048 files and folders combined per batch. Long paths may require smaller batches. If a larger drag transfer loses its direct connection while sending data, restore the direct connection and resume within 10 minutes.
+
+For parallel transfers, the receiving drive needs space for the files plus 32 MiB. You can cancel beside the progress bar. Symbolic links and incompatible filenames are unsupported. The clipboard holds temporary copies, so paste them promptly.
+
+## Open a submenu that requires hovering on a phone
+
+If tapping a menu item doesn’t open its submenu, go to **Controls → Input mode → Trackpad**. Slide your finger to move the pointer onto the item and pause without tapping. When the submenu opens, slide the pointer to the option you want and tap once.
+
+## If Windows asks for network access after an update
+
+Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `daemon-node.exe` and `cindy-remote-media.exe` from fixed locations across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version (existing installations switch to the fixed Node path on the next standby service restart). Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
+
+## When a Windows PC cannot confirm the privacy screen
+
+If **Privacy screen while connected** is selected, Cindy first checks whether the PC can cover all displays before connecting. If the PC lacks this feature, the connection stops. If you see **Turning on the privacy screen**, wait for the PC to confirm coverage. Only then will the viewer show video and accept input. The connection stops if confirmation takes too long. Cindy checks again on reconnect.
+
+This feature is off by default on Windows. If the PC cannot cover all displays before connecting, the switch stays unavailable and your current connection continues. During a protected session, press **Esc twice** on the PC’s physical keyboard to disconnect. Picture in Picture is unavailable during that session.
+
+If you previously selected the option and the PC cannot confirm coverage, stay disconnected if you need privacy. Proceed only if people at the PC may see the screen.
+
+- From a computer, select **Turn off the privacy screen and connect**.
+- From a phone, select **Turn off the privacy screen option**, then **Connect**.
+
+## Find a window on a Mac with multiple displays
+
+When you click an app in the Dock, send ⌘ Tab to the remote Mac, or double-click a file in Finder, the window may open on another display. By default, the remote view switches to that display when Cindy locates the window. The window stays in place on the Mac. View-only sessions never switch automatically.
+
+Open **Display & Sound** on a computer or **Controls → Display** on a phone:
+
+- To stay on a particular display, switch to it manually under **Display**. This pauses automatic switching. Turn on **Follow the active window** to resume.
+- If the view doesn’t switch, select **Switch** in the window location prompt or choose the display directly under **Display**.
+- To bring the window to the display you’re viewing, select **Move the active window here**. This changes the window’s position on the Mac. If a full-screen window can’t move, switch displays instead.
+
+## Develop on a Mac and test on Windows
+
+1. Sign in to the same Cindy account on both computers and keep them online. On Windows, open **Settings → Remote Connection** and enable **Allow same-account devices to control this machine**. Keep control enabled only for devices you trust.
+2. Start a new task on the Mac. Click **Local** or the current device name beside the computer icon, choose the online Windows computer, then pick a project folder on that computer. If the computer is missing, open **Settings → Remote Connection → My devices** on the Mac and check **I can → Control it** for that computer.
+3. Selecting a device leaves your Mac files in place. To test a browser extension, for example, give Cindy a repository URL accessible from Windows and a commit you have pushed. Ask it to check out that revision in a new folder on Windows and build it there. You can also [move the original task](/docs/en/work/tasks/#continue-a-task-on-another-computer) with its local changes. This makes the original task read-only on the Mac.
+4. Describe what to verify. Try “Report the computer name and checked-out commit first. Build the extension, install it and check that the popup opens. List the results, any errors and the output path.” Open the same task on the Mac to read the reply. The path points to a file or folder on Windows.
+
+For Cindy to click or type on Windows, turn on **Computer automation** under **Settings → Automation** on that computer. Follow the driver installation prompts and keep the target window visible. You can also leave automation off, run command-line tests first and use Remote Desktop to check the interface yourself.

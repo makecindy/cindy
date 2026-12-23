@@ -3,27 +3,110 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/auth/AuthContext";
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from "@/auth/authOwnerGeneration";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import type { RemoteResourceHostTarget } from "@/device-link/remoteResources";
-import { createPluginManagementClient, pluginManagementErrorCode, type PluginManagementClient } from "./pluginManagementClient";
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from "@/device-link/selfHostedRelayRouting";
+import { coldStartRelayKey } from "@/session/mobileColdStartCache";
+import { createPluginManagementClient, pluginManagementErrorCode, type PluginManagementClient, type MobileMarketInstallEntry } from "./pluginManagementClient";
 import {
   marketItemMatchesPlugin, samePluginMarketSourceIdentity, type ManagedMarketDetail, type ManagedMarketItem,
 } from "./pluginManagementTypes";
 import {
   PLUGIN_MARKET_QUERY_MAX, pluginMarketErrorKey, pluginMarketMatchesFilter, pluginMarketOrganizationErrorKey,
-  pluginMarketRequest, pluginMarketSourceUnverified, type PluginMarketCounts, type PluginMarketFilter, type PluginMarketPage,
+  pluginMarketFilterCount, pluginMarketRequest, pluginMarketSourceUnverified, type PluginMarketCounts, type PluginMarketFilter, type PluginMarketPage,
 } from "./pluginMarketCatalog";
 import { usePluginCheckConclusions, usePluginManagement, usePluginPendingChecks } from "./usePluginManagement";
 import { pluginManagementSlotFor, pluginOperationHold, usePluginManagementSlot, type PluginSlotToken } from "./pluginManagementSlot";
 
 const MARKET_REFRESH_MS = 30_000;
 const CACHED_LISTS = 6;
+const MAX_CACHED_PROBES = 32;
+const MAX_CACHED_DETAILS = 24;
 const SEARCH_DEBOUNCE_MS = 300;
 const PLUGIN_CHANGE_COALESCE_MS = 500;
 const pendingInstalls = new Map<string, InstallAttempt>();
 let nextAttemptId = 0;
 const MAX_EMPTY_CHAIN = 3;
+
+interface MarketModuleCache {
+  ownerAccountKey: string;
+  ownerGeneration: number;
+  relayKey: string;
+  relayGeneration: number;
+  probes: Map<string, "supported" | "outdated">;
+  lists: Map<string, CatalogList>;
+  counts: Map<string, CountsEntry>;
+  details: Map<string, { deviceId: string; detail: ManagedMarketDetail; at: number }>;
+}
+
+let marketModuleCache: MarketModuleCache | null = null;
+
+function createMarketModuleCache(
+  owner: MobileAuthOwnerGeneration,
+  relayKey: string,
+  relayGeneration: number,
+): MarketModuleCache {
+  return {
+    ownerAccountKey: owner.accountKey,
+    ownerGeneration: owner.generation,
+    relayKey,
+    relayGeneration,
+    probes: new Map(),
+    lists: new Map(),
+    counts: new Map(),
+    details: new Map(),
+  };
+}
+
+export function clearPluginMarketCache(): void {
+  marketModuleCache = null;
+}
+
+function getMarketModuleCache(
+  owner: MobileAuthOwnerGeneration,
+  relayKey: string,
+  relayGeneration: number,
+): MarketModuleCache | null {
+  if (owner.switching || !owner.accountKey.trim()) return null;
+  if (
+    !marketModuleCache
+    || marketModuleCache.ownerAccountKey !== owner.accountKey
+    || marketModuleCache.ownerGeneration !== owner.generation
+    || marketModuleCache.relayKey !== relayKey
+    || marketModuleCache.relayGeneration !== relayGeneration
+  ) {
+    marketModuleCache = createMarketModuleCache(owner, relayKey, relayGeneration);
+  }
+  return marketModuleCache;
+}
+
+function putBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) return;
+    map.delete(oldest);
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearPluginMarketCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearPluginMarketCache();
+});
 
 export type PluginMarketStatus = "noComputer" | "offline" | "loading" | "outdated" | "failed" | "ready";
 export type PluginMarketRowState =
@@ -52,6 +135,7 @@ interface InstallAttempt {
   token: PluginSlotToken;
   target: RemoteResourceHostTarget;
   item: ManagedMarketItem;
+  installSource?: MobileMarketInstallEntry;
   detail?: ManagedMarketDetail;
   started: boolean;
   confirmed: boolean;
@@ -60,6 +144,7 @@ interface InstallAttempt {
 export interface PluginMarketDetailState {
   item: ManagedMarketItem;
   target: RemoteResourceHostTarget;
+  installSource?: MobileMarketInstallEntry;
   detail?: ManagedMarketDetail;
   loading: boolean;
   failed: boolean;
@@ -144,9 +229,20 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     if (isMobileAuthOwnerCurrent(owner)) void AsyncStorage.setItem(storageKey, id).catch(() => {});
   }, [targets, owner, storageKey]);
 
-  const scope = JSON.stringify([deviceId ?? "", accountGeneration, connectionEpoch]);
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const cacheScope = JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    relayKey,
+    relayGeneration,
+    accountGeneration,
+    deviceId ?? "",
+  ]);
+  const scope = JSON.stringify([cacheScope, connectionEpoch]);
   const liveScope = useRef(scope);
   liveScope.current = scope;
+  const moduleCache = getMarketModuleCache(owner, relayKey, relayGeneration);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const activeRef = useRef(false);
@@ -167,23 +263,45 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   const active = visible && focused && online && foreground && !!client;
   activeRef.current = active;
 
-  const [probe, setProbe] = useState<{ scope: string; status: "loading" | "supported" | "outdated" | "failed" }>();
+  const [probe, setProbe] = useState<{ scope: string; cacheScope: string; status: "loading" | "supported" | "outdated" | "failed" } | undefined>(() => {
+    const cached = moduleCache?.probes.get(cacheScope);
+    return cached ? { scope, cacheScope, status: cached } : undefined;
+  });
   const probeGeneration = useRef(0);
   const readProbe = useCallback(async () => {
     if (!client) return;
-    const probeScope = scope, generation = ++probeGeneration.current;
+    const probeScope = scope, probeCacheScope = cacheScope, generation = ++probeGeneration.current;
+    const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtStart = getSelfHostedRelayRouteGeneration();
     const latest = () => mounted.current && probeGeneration.current === generation && liveScope.current === probeScope;
-    setProbe({ scope: probeScope, status: "loading" });
+    const cached = moduleCache?.probes.get(probeCacheScope);
+    setProbe((current) => {
+      if (current?.cacheScope === probeCacheScope && current.status === "supported") {
+        return { scope: probeScope, cacheScope: probeCacheScope, status: "supported" };
+      }
+      if (cached === "supported") {
+        return { scope: probeScope, cacheScope: probeCacheScope, status: "supported" };
+      }
+      return { scope: probeScope, cacheScope: probeCacheScope, status: "loading" };
+    });
     try {
       const status = (await client.capability(latest)) === "unsupported" ? "outdated"
         : (await client.catalogPaging(latest)) ? "supported" : "outdated";
-      if (latest()) setProbe({ scope: probeScope, status });
+      if (
+        isMobileAuthOwnerCurrent(owner)
+        && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+        && getSelfHostedRelayRouteGeneration() === relayGenAtStart
+      ) {
+        const targetCache = getMarketModuleCache(owner, relayKeyAtStart, relayGenAtStart);
+        if (targetCache) putBoundedMap(targetCache.probes, probeCacheScope, status, MAX_CACHED_PROBES);
+      }
+      if (latest()) setProbe({ scope: probeScope, cacheScope: probeCacheScope, status });
     } catch (error) {
       if (!latest()) return;
       if (readCancelled(error)) setProbe((current) => current?.scope === probeScope && current.status === "loading" ? undefined : current);
-      else setProbe({ scope: probeScope, status: "failed" });
+      else setProbe({ scope: probeScope, cacheScope: probeCacheScope, status: "failed" });
     }
-  }, [client, scope]);
+  }, [cacheScope, client, moduleCache, owner, scope]);
   useEffect(() => {
     if (active) return;
     probeGeneration.current += 1;
@@ -198,7 +316,12 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     wasOnline.current = online;
     if (cameBack && active && probe?.scope === scope && (probe.status === "outdated" || probe.status === "failed")) void readProbe();
   }, [online, active, scope, probe, readProbe]);
-  const probeStatus = probe?.scope === scope ? probe.status : "loading";
+  const cachedProbeStatus = moduleCache?.probes.get(cacheScope);
+  const probeStatus = probe?.scope === scope
+    ? probe.status
+    : probe?.cacheScope === cacheScope && probe.status === "supported"
+      ? "supported"
+      : cachedProbeStatus ?? "loading";
   const reprobed = useRef<string | undefined>(undefined);
   const reprobe = useCallback((error: unknown, readScope: string) => {
     if (pluginManagementErrorCode(error) !== "INVALID_PARAMS" || liveScope.current !== readScope
@@ -216,8 +339,8 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   const liveCategory = useRef(category);
   liveCategory.current = category;
   const request = pluginMarketRequest(filter, debouncedQuery);
-  const listKey = JSON.stringify([scope, request.scope, debouncedQuery]);
-  const countsKey = JSON.stringify([scope, debouncedQuery]);
+  const listKey = JSON.stringify([cacheScope, request.scope, debouncedQuery]);
+  const countsKey = JSON.stringify([cacheScope, debouncedQuery]);
   const liveListKey = useRef(listKey);
   liveListKey.current = listKey;
   const liveCountsKey = useRef(countsKey);
@@ -226,14 +349,18 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   liveFilter.current = filter;
   const liveQuery = useRef("");
   liveQuery.current = options.query.trim().slice(0, PLUGIN_MARKET_QUERY_MAX);
+  const fallbackListsRef = useRef(new Map<string, CatalogList>());
+  const fallbackCountsRef = useRef(new Map<string, CountsEntry>());
+  const lists = { current: moduleCache?.lists ?? fallbackListsRef.current };
+  const counts = { current: moduleCache?.counts ?? fallbackCountsRef.current };
   const followUpAllowed = (list: CatalogList, query: string, publisher?: PluginMarketFilter) => readsOpen()
     && lists.current.get(list.key) === list && sameView(liveListKey, list.key, query)
     && (publisher === undefined || (query ? "all" : liveFilter.current) === publisher);
   const sameView = (live: { current: string }, key: string, query: string) => live.current === key && liveQuery.current === query;
   const publisher: PluginMarketFilter = debouncedQuery ? "all" : filter;
-  const lists = useRef(new Map<string, CatalogList>());
-  const counts = useRef(new Map<string, CountsEntry>());
   const chain = useRef(0);
+  const revalidatedListsRef = useRef(new Set<string>());
+  const revalidatedCountsRef = useRef(new Set<string>());
   const remember = <T,>(map: Map<string, T>, key: string, value: T) => {
     map.delete(key); map.set(key, value);
     while (map.size > CACHED_LISTS) map.delete(map.keys().next().value!);
@@ -288,11 +415,13 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   }, [client, scope, debouncedQuery, request.scope, request.limit, reprobe]);
   const startList = useCallback((force: boolean) => {
     const existing = lists.current.get(listKey);
-    if (existing && !force && (existing.status === "loading" || (existing.status === "ready" && Date.now() - existing.at < MARKET_REFRESH_MS))) {
+    const revalidatedInMount = revalidatedListsRef.current.has(listKey);
+    if (existing && !force && (existing.status === "loading" || (revalidatedInMount && existing.status === "ready" && Date.now() - existing.at < MARKET_REFRESH_MS))) {
       remember(lists.current, listKey, existing);
       return Promise.resolve();
     }
     if (!deviceId) return Promise.resolve();
+    revalidatedListsRef.current.add(listKey);
     const list: CatalogList = { key: listKey, deviceId, token: 0, status: "loading", items: existing?.items ?? [], nextCursor: null,
       loadingMore: false, meta: existing?.meta ?? null, at: 0 };
     remember(lists.current, listKey, list);
@@ -303,7 +432,9 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   const readCounts = useCallback(async (force: boolean) => {
     if (!client || !deviceId) return;
     const existing = counts.current.get(countsKey);
-    if (existing && !force && Date.now() - existing.at < MARKET_REFRESH_MS) return;
+    const revalidatedInMount = revalidatedCountsRef.current.has(countsKey);
+    if (existing && !force && revalidatedInMount && Date.now() - existing.at < MARKET_REFRESH_MS) return;
+    revalidatedCountsRef.current.add(countsKey);
     const entry: CountsEntry = { key: countsKey, deviceId, counts: existing?.counts ?? null,
       customSourceNames: existing?.customSourceNames ?? [], at: Date.now() };
     remember(counts.current, countsKey, entry);
@@ -323,6 +454,18 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   const ready = active && probeStatus === "supported";
   const [countsTick, setCountsTick] = useState(0);
   const settled = debouncedQuery === options.query.trim().slice(0, PLUGIN_MARKET_QUERY_MAX);
+  const lastConnectionEpochRef = useRef(connectionEpoch);
+  useEffect(() => {
+    if (lastConnectionEpochRef.current === connectionEpoch) return;
+    lastConnectionEpochRef.current = connectionEpoch;
+    for (const entry of lists.current.values()) {
+      if (entry.deviceId === deviceId) entry.at = 0;
+    }
+    for (const entry of counts.current.values()) {
+      if (entry.deviceId === deviceId) entry.at = 0;
+    }
+    setCountsTick((tick) => tick + 1);
+  }, [connectionEpoch, deviceId]);
   useEffect(() => {
     if (!ready || !settled) return;
     void startList(false);
@@ -334,16 +477,16 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   const marketCounts = countEntry?.counts ?? null;
   const customSourceNames = list?.meta?.customSourceNames.length ? list.meta.customSourceNames : countEntry?.customSourceNames ?? [];
   const filters: Array<{ value: PluginMarketFilter; count?: number }> = (["all", "official", "community", "organization", "custom"] as const)
-    .filter((value) => value === "organization" ? (marketCounts?.organization ?? 0) > 0 || filter === value
+    .filter((value) => value === "organization" ? (pluginMarketFilterCount(marketCounts, value) ?? 0) > 0 || filter === value
       : value === "custom" ? customSourceNames.length > 0 || filter === value : true)
-    .map((value) => ({ value, count: marketCounts?.[value] }));
+    .map((value) => ({ value, count: pluginMarketFilterCount(marketCounts, value) }));
   const setFilter = useCallback((value: PluginMarketFilter) => setFilterState(value), []);
   const effectiveFilter: PluginMarketFilter = searching ? "all" : filter;
   const items = settled ? (list?.items ?? []).filter((item) => pluginMarketMatchesFilter(item, effectiveFilter)
     && (category === "all" || pluginMarketCategory(item) === category)) : [];
   const total = !settled ? undefined : category !== "all"
     ? list?.status === "ready" && !list.nextCursor ? items.length : undefined
-    : searching ? marketCounts?.all : marketCounts?.[filter];
+    : searching ? marketCounts?.all : pluginMarketFilterCount(marketCounts, filter);
 
   const status: PluginMarketStatus = !targets.length ? "noComputer" : !deviceId ? "loading" : !online ? "offline"
     : probeStatus === "outdated" ? "outdated" : probeStatus === "failed" ? "failed"
@@ -374,30 +517,54 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   liveDetail.current = detail;
   useEffect(() => { if (!visible && !detail) setPinned(undefined); }, [visible, !detail]);
   const detailRead = useRef(0);
-  const readDetail = useCallback(async (item: ManagedMarketItem, host: RemoteResourceHostTarget) => {
+  const readDetail = useCallback(async (item: ManagedMarketItem, host: RemoteResourceHostTarget, installSource?: MobileMarketInstallEntry) => {
     const generation = ++detailRead.current;
-    setDetail({ item, target: host, loading: true, failed: false });
+    const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtStart = getSelfHostedRelayRouteGeneration();
+    const detailCacheKey = JSON.stringify([cacheScope, host.deviceId, item.pluginId]);
+    const cachedDetail = moduleCache?.details.get(detailCacheKey)?.detail;
+    setDetail(cachedDetail
+      ? { item: cachedDetail, target: host, detail: cachedDetail, loading: false, failed: false, installSource }
+      : { item, target: host, loading: true, failed: false, installSource });
     if (!client || client.deviceId !== host.deviceId || !isOnline(host)) {
-      setDetail({ item, target: host, loading: false, failed: false });
+      if (!cachedDetail) setDetail({ item, target: host, loading: false, failed: false, installSource });
       return;
     }
     try {
       const value = await client.detail(item.pluginId, () => generation === detailRead.current);
-      if (generation === detailRead.current) setDetail({ item: value, target: host, detail: value, loading: false, failed: false });
+      if (
+        isMobileAuthOwnerCurrent(owner)
+        && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+        && getSelfHostedRelayRouteGeneration() === relayGenAtStart
+      ) {
+        const targetCache = getMarketModuleCache(owner, relayKeyAtStart, relayGenAtStart);
+        if (targetCache) {
+          putBoundedMap(targetCache.details, detailCacheKey, {
+            deviceId: host.deviceId,
+            detail: value,
+            at: Date.now(),
+          }, MAX_CACHED_DETAILS);
+        }
+      }
+      if (generation === detailRead.current) setDetail({ item: value, target: host, detail: value, loading: false, failed: false, installSource });
     } catch (error) {
       if (generation !== detailRead.current) return;
-      setDetail(readCancelled(error) ? { item, target: host, loading: false, failed: false, interrupted: true }
-        : { item, target: host, loading: false, failed: true });
+      if (cachedDetail) {
+        setDetail({ item: cachedDetail, target: host, detail: cachedDetail, loading: false, failed: false, installSource });
+        return;
+      }
+      setDetail(readCancelled(error) ? { item, target: host, loading: false, failed: false, interrupted: true, installSource }
+        : { item, target: host, loading: false, failed: true, installSource });
     }
-  }, [client, isOnline]);
+  }, [cacheScope, client, isOnline, moduleCache, owner]);
   const openDetail = useCallback((item: ManagedMarketItem) => {
-    if (target) void readDetail(item, target);
-  }, [readDetail, target]);
+    if (target) void readDetail(item, target, searching ? 'market_search' : 'market_list');
+  }, [readDetail, target, searching]);
   const closeDetail = useCallback(() => { detailRead.current += 1; setDetail(null); }, []);
   useEffect(() => {
-    if (active && detail?.interrupted && detail.target.deviceId === deviceId) void readDetail(detail.item, detail.target);
+    if (active && detail?.interrupted && detail.target.deviceId === deviceId) void readDetail(detail.item, detail.target, detail.installSource);
   }, [active, detail?.interrupted, deviceId, readDetail]);
-  useEffect(() => { detailRead.current += 1; setDetail(null); }, [scope]);
+  useEffect(() => { detailRead.current += 1; setDetail(null); }, [cacheScope]);
 
   const management = usePluginManagement(install?.target.deviceId, install ? isOnline(install.target) : false,
     focused, install ? `plugin-market:${install.id}` : "plugin-market", false, "installed");
@@ -408,7 +575,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     && check.who.deviceId === deviceId && check.who.pluginId === pluginId);
   const handedOver = useRef(install?.started ? install.id : 0);
   const operationSeen = useRef(0);
-  const startInstall = useCallback((item: ManagedMarketItem, known?: ManagedMarketDetail) => {
+  const startInstall = useCallback((item: ManagedMarketItem, known?: ManagedMarketDetail, entry?: MobileMarketInstallEntry) => {
     if (installRef.current || !target || !online || probeStatus !== "supported" || item.installState !== "not-installed"
       || pluginMarketSourceUnverified(known ?? item)) return;
     const token = slot.tryAcquire("market-install", { name: item.name, deviceId: target.deviceId, deviceName: target.deviceName,
@@ -416,10 +583,11 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     if (!token) return;
     onInstallStart.current?.();
     setRowErrors(({ [errorKey(target.deviceId, item.pluginId)]: _removed, ...rest }) => rest);
-    const attempt = { id: ++nextAttemptId, token, target, item, detail: known, started: false, confirmed: false };
+    const installSource = entry ?? (searching ? 'market_search' : 'market_list');
+    const attempt = { id: ++nextAttemptId, token, target, item, detail: known, installSource, started: false, confirmed: false };
     installRef.current = attempt;
     setInstall(attempt);
-  }, [target, online, probeStatus, slot]);
+  }, [target, online, probeStatus, slot, searching]);
   useEffect(() => () => {
     const attempt = installRef.current;
     if (attempt && handedOver.current !== attempt.id) slot.release(attempt.token);
@@ -444,6 +612,11 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
       }
     }
     for (const entry of counts.current.values()) if (entry.deviceId === changedOn) entry.at = 0;
+    if (marketModuleCache) {
+      for (const [key, entry] of [...marketModuleCache.details.entries()]) {
+        if (entry.deviceId === changedOn) marketModuleCache.details.delete(key);
+      }
+    }
     setCountsTick((tick) => tick + 1);
   }, []);
   useEffect(() => {
@@ -497,7 +670,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
         return;
       }
       handedOver.current = attempt.id;
-      await controller.install(value, undefined, pluginOperationHold(slot, attempt.token));
+      await controller.install(value, undefined, pluginOperationHold(slot, attempt.token), attempt.installSource);
       const after = controller.getState();
       if (mine() && !after.operationId && after.outcome === "idle")
         finish(attempt, pluginMarketErrorKey(after.errorCode ?? "PLUGIN_MANAGEMENT_STALE"));
@@ -533,7 +706,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
         invalidateComputer(on, pluginId);
         const open = liveDetail.current;
         if (open && open.item.pluginId === pluginId && open.target.deviceId === on)
-          void readDetail({ ...open.item, installState: "installed" }, open.target);
+          void readDetail({ ...open.item, installState: "installed" }, open.target, open.installSource);
         continue;
       }
       const key = conclusion.operationId + ":" + conclusion.result;
@@ -591,7 +764,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     install: startInstall,
     checkResult,
     detail, openDetail, closeDetail,
-    retryDetail: () => { if (detail) void readDetail(detail.item, detail.target); },
+    retryDetail: () => { if (detail) void readDetail(detail.item, detail.target, detail.installSource); },
     confirmation: install && management.state && management.controller
       ? { state: management.state, controller: management.controller, deviceName: install.target.deviceName }
       : null,

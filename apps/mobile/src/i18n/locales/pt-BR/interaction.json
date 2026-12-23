@@ -42,9 +42,11 @@
     "kind": "Permissão",
     "deny": "Negar",
     "denyAccessibility": "Negar solicitação de permissão",
-    "alwaysAllow": "Sempre permitir nesta sessão",
-    "alwaysAllowAccessibility": "Sempre permitir solicitações de permissão nesta sessão",
-    "alwaysAllowConfirm": "Confirmar permissão para esta sessão",
+    "alwaysAllow": "Sempre permitir nesta tarefa",
+    "alwaysAllowAccessibility": "Sempre permitir solicitações de permissão nesta tarefa",
+    "alwaysAllowConfirm": "Confirmar permissão para esta tarefa",
+    "alwaysAllowForgePlugin": "Sempre permitir",
+    "alwaysAllowForgePluginAccessibility": "Sempre permitir instalar e atualizar este plugin desenvolvido localmente",
     "allowOnce": "Permitir uma vez",
     "allowOnceAccessibility": "Permitir solicitação de permissão uma vez",
     "allowOnceConfirm": "Confirmar permissão única",
@@ -63,7 +65,13 @@
       "auto": "Um modelo de IA aprova as ações, o que pode exigir mais espera; você confirma quando necessário.",
       "bypass": "Ações rotineiras são permitidas diretamente, incluindo arquivos fora do espaço de trabalho e comandos de rede.",
       "plan": "Analisa e planeja sem alterar arquivos."
-    }
+    },
+    "trustShareTitle": "Confiar em {{name}}",
+    "trustShareTitleWithProvider": "Confiar em {{name}} ({{provider}})",
+    "trustShareScope": "Aplica-se a este compartilhamento no computador da tarefa para dispensar novas confirmações.",
+    "trustShareAction": "Confiar e permitir",
+    "trustShareConfirm": "Toque novamente para confiar e permitir",
+    "trustShareAccessibility": "Confiar neste compartilhamento de {{name}} e permitir"
   },
   "planMode": {
     "label": "Modo de planejamento",
@@ -182,7 +190,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "Os nomes das sessões precisam de confirmação",
+      "title": "Os nomes das tarefas precisam de confirmação",
       "label": "Renomear"
     },
     "ghost_grant_confirm": {
@@ -204,6 +212,10 @@
     "input_handoff": {
       "title": "Entrada manual necessária",
       "label": "Entrada manual"
+    },
+    "plugin_publish_confirm": {
+      "title": "Escolher a visibilidade",
+      "label": "Publicar"
     }
   },
   "rewind": {
@@ -320,7 +332,7 @@
       "INLINE_INVALID": "Esta configuração é inválida. Verifique-a e tente novamente.",
       "INLINE_UNAVAILABLE": "Esta versão do Cindy não pode salvar esta configuração na conversa. Atualize o Cindy e tente novamente.",
       "SAVE_FAILED": "Não foi possível salvar esta configuração. Tente novamente.",
-      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à sessão e tente novamente.",
+      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à tarefa e tente novamente.",
       "TARGET_UNAVAILABLE": "Este plugin está desativado, desinstalado ou indisponível. Verifique o plugin e tente novamente.",
       "ASSESSMENT_FAILED": "Não foi possível atualizar o status da configuração. Tente novamente.",
       "TIMEOUT": "O tempo limite da configuração foi excedido. Tente novamente."
@@ -549,7 +561,7 @@
     "anonymous": "Anônimo",
     "useAnonymous": "Usar atribuição anônima",
     "envLine": "Ambiente do cliente que está enviando (anexado automaticamente no envio): cliente {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · Idioma da interface {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta sessão)",
+    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta tarefa)",
     "regionLine": "Região da compilação: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",
@@ -563,5 +575,41 @@
     "attribution": "Por {{name}}",
     "environment": "Ambiente incluído",
     "identitySettings": "Nome e conta"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publicar {{name}}",
+    "cancel": "Cancelar",
+    "confirm": "Publicar",
+    "denied": {
+      "title": "Não é possível publicar este plugin",
+      "forbidden": "A publicação por membros está desativada na sua organização ou você não tem permissão para publicar. Fale com um administrador.",
+      "archived": "Este plugin está arquivado e não pode receber novas versões.",
+      "commonManaged": "Este plugin é gerenciado pelos administradores e não pode ser publicado nem alterado aqui.",
+      "repositoryManaged": "Este plugin é publicado pelo repositório de código. Publique novas versões por lá."
+    },
+    "all": "Todos os membros",
+    "specified": "Departamentos e membros específicos",
+    "keepCurrent": "Manter a visibilidade atual",
+    "blockedLocked": "Você não pode alterar a visibilidade deste plugin, ou ela não pôde ser lida agora. Cancele e publique sem defini-la, ou peça ao autor do plugin para alterá-la.",
+    "blockedLegacyRoles": "A visibilidade atual deste plugin inclui condições de função antigas e não pode ser alterada ao publicar. Cancele e publique sem defini-la, depois altere-a nos detalhes do plugin.",
+    "notFound": "Não encontrado",
+    "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
+    "roleLabels": {
+      "owner": "Proprietário",
+      "admin": "Administrador",
+      "finance": "Financeiro",
+      "department_manager": "Administrador de departamento",
+      "member": "Membro"
+    },
+    "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+    "search": "Pesquise departamentos, nomes de membros ou e-mails",
+    "remove": "Remover {{name}}",
+    "addEmail": "Adicionar por e-mail {{email}}",
+    "loadMore": "Carregar mais",
+    "selected": "{{count}} selecionados",
+    "retry": "Tentar novamente",
+    "members": "Membros",
+    "departments": "Departamentos",
+    "loadFailed": "Não foi possível carregar"
   }
 }

@@ -12,6 +12,10 @@ import type { UsageBillingSource } from '@cindy/maker-shared/usage-cost-details'
 
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
 import {
+  DEEPSEEK_TIME_OF_USE_SCHEDULE,
+  resolveDeepSeekPricingPeriod,
+} from '../../shared/deepseekTimeOfUse.js';
+import {
   sumMoneyByCurrency,
   usdMoney,
   type ModelPriceQuote,
@@ -35,10 +39,12 @@ export interface TurnTokenDeltas {
 export interface TurnUsageSegment extends TurnTokenDeltas {
   id?: string;
   model?: string;
+  requestModel?: string;
   modelConfirmed?: boolean;
   priceVariant?: PriceVariant;
   ambiguousPriceVariant?: true;
   costUsd?: number;
+  requestedAt?: number;
   requestBoundaryUnknown?: true;
   complete?: boolean;
 }
@@ -70,6 +76,10 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
       continue;
     if (typeof raw.id === 'string' && raw.id) segment.id = raw.id;
     if (typeof raw.model === 'string' && raw.model.trim()) segment.model = raw.model.trim();
+    if (typeof raw.requestModel === 'string') {
+      const requestModel = raw.requestModel.trim();
+      if (requestModel && requestModel.length <= 512) segment.requestModel = requestModel;
+    }
     if (raw.ambiguousPriceVariant === true) segment.ambiguousPriceVariant = true;
     if (typeof raw.modelConfirmed === 'boolean') segment.modelConfirmed = raw.modelConfirmed;
     if (
@@ -86,6 +96,9 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
     );
     if (cacheCreate1hTokens > 0) segment.cacheCreate1hTokens = cacheCreate1hTokens;
     if (costUsd > 0) segment.costUsd = costUsd;
+    if (typeof raw.requestedAt === 'number' && Number.isFinite(raw.requestedAt) && raw.requestedAt > 0) {
+      segment.requestedAt = raw.requestedAt;
+    }
     if (raw.requestBoundaryUnknown === true) segment.requestBoundaryUnknown = true;
     if (raw.complete === true || raw.complete === false) segment.complete = raw.complete;
     segments.push(segment);
@@ -371,6 +384,39 @@ export function computeGatewayTurnCost(
   );
 }
 
+function resolveEffectiveSegmentPrice(
+  price: ModelPriceQuote,
+  segment: Pick<TurnUsageSegment, 'requestedAt' | 'requestBoundaryUnknown'>,
+): ModelPriceQuote {
+  const timeOfUse = price.timeOfUse;
+  if (!timeOfUse || segment.requestBoundaryUnknown || segment.requestedAt === undefined) {
+    return price;
+  }
+  if (
+    timeOfUse.schedule === DEEPSEEK_TIME_OF_USE_SCHEDULE &&
+    resolveDeepSeekPricingPeriod(segment.requestedAt) === 'off-peak'
+  ) {
+    const offPeak = timeOfUse.offPeak;
+    return {
+      providerId: price.providerId,
+      modelId: price.modelId,
+      currency: price.currency,
+      source: price.source,
+      approximate: price.approximate,
+      inputPerMtok: offPeak.inputPerMtok,
+      outputPerMtok: offPeak.outputPerMtok,
+      ...(offPeak.cacheReadPerMtok !== undefined ? { cacheReadPerMtok: offPeak.cacheReadPerMtok } : {}),
+      ...(offPeak.cacheCreatePerMtok !== undefined ? { cacheCreatePerMtok: offPeak.cacheCreatePerMtok } : {}),
+      ...(offPeak.cacheCreate1hPerMtok !== undefined
+        ? { cacheCreate1hPerMtok: offPeak.cacheCreate1hPerMtok }
+        : {}),
+      ...(price.costDiscount !== undefined ? { costDiscount: price.costDiscount } : {}),
+      ...(price.currencyInferred !== undefined ? { currencyInferred: price.currencyInferred } : {}),
+    };
+  }
+  return price;
+}
+
 export function computeGatewaySegmentedTurnCost(
   segments: readonly TurnUsageSegment[],
   price: ModelPriceQuote | undefined,
@@ -378,7 +424,8 @@ export function computeGatewaySegmentedTurnCost(
   if (!price || segments.length === 0) return null;
   let total = 0;
   for (const segment of segments) {
-    const amount = computeGatewayTurnCost(segment, price, segment.priceVariant ?? 'standard');
+    const segmentPrice = resolveEffectiveSegmentPrice(price, segment);
+    const amount = computeGatewayTurnCost(segment, segmentPrice, segment.priceVariant ?? 'standard');
     if (amount == null) return null;
     total += amount;
   }
@@ -386,7 +433,7 @@ export function computeGatewaySegmentedTurnCost(
 }
 
 export function computePriceQuoteTurnMoney(
-  tokens: TurnTokenDeltas,
+  tokens: TurnTokenDeltas & Pick<TurnUsageSegment, 'requestBoundaryUnknown'>,
   price: ModelPriceQuote | undefined,
   segments?: readonly TurnUsageSegment[],
 ): RegionalMoney | null {
@@ -815,7 +862,20 @@ export function estimateClaudeSubscriptionTurnValue(
     if (!isAnthropicModel(item.model) || item.money?.amount) continue;
     const quote = getModelPriceQuote(pricing, 'anthropic', item.model, 'claude-code');
     if (!quote) continue;
-    const value = computePriceQuoteTurnMoney(item.deltas, quote);
+    const segments = item.segments ?? [];
+    const observed = sumTurnUsageSegments(segments);
+    const complete = segments.length > 0 &&
+      observed.inputTokens === item.deltas.inputTokens && observed.outputTokens === item.deltas.outputTokens &&
+      observed.cacheReadTokens === item.deltas.cacheReadTokens && observed.cacheCreateTokens === item.deltas.cacheCreateTokens;
+    const standardFallback = segments.every(segment =>
+      (!segment.priceVariant || segment.priceVariant === 'standard') && !segment.ambiguousPriceVariant &&
+      !segment.cacheCreate1hTokens,
+    );
+    const value = (complete && segments.every(segment => !segment.ambiguousPriceVariant)
+      ? computePriceQuoteTurnMoney(item.deltas, quote, segments)
+      : null) ?? (standardFallback
+      ? computePriceQuoteTurnMoney({ ...item.deltas, requestBoundaryUnknown: true }, quote)
+      : null);
     if (value && value.amount > 0) values.push(value);
   }
   return sumMoneyByCurrency(values)[0] ?? null;
@@ -852,6 +912,7 @@ export function buildClaudeTurnUsageDetails(
   turnDurationMs?: number,
   billing?: UsageBillingSource,
   trace?: unknown,
+  hasUnpricedUsage?: boolean,
 ): TurnUsageDetails | null {
   const hasModelUsageDeltas = Boolean(deltas && deltas.length > 0);
   const uniqueModels = hasModelUsageDeltas ? [...new Set(deltas!.map((delta) => delta.model))] : undefined;
@@ -876,6 +937,7 @@ export function buildClaudeTurnUsageDetails(
     models: uniqueModels,
     perModelTokens: perModel?.map(item => ({ model: item.model, ...item.deltas, ...claudeModelBilling(item, billing) })),
     perModelCost: perModelCost && perModelCost.length > 0 ? perModelCost : undefined,
+    ...(hasUnpricedUsage ? { hasUnpricedUsage: true } : {}),
     durationMs,
     turnDurationMs,
     trace,

@@ -13,6 +13,10 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
@@ -162,18 +166,19 @@ class ComputerConfigActivity : Activity() {
       return box
     }
 
-    private fun sources(): List<WidgetSource> =
-      WidgetStore.loadState(ui, computer).snapshotOrNull?.sources ?: emptyList()
+    private fun snapshot(): WidgetSnapshot? = WidgetStore.loadState(ui, computer).snapshotOrNull
 
     private fun renderAccounts() {
       accountsBox.removeAllViews()
-      val sources = sources()
+      val snapshot = snapshot()
+      val sources = snapshot?.pickerSources() ?: emptyList()
+      val accounts = snapshot?.sources ?: emptyList()
       accountsBox.addView(header(text("configPinned")))
       pinned.forEachIndexed { index, encoded ->
         val key = AccountKey.decode(encoded)
-        val logo = AccountKey.matching(listOf(encoded), sources).firstOrNull()?.displayLogo
+        val logo = AccountKey.matching(listOf(encoded), sources, accounts).firstOrNull()?.displayLogo
           ?: widgetDisplayLogo(key.id, key.name, key.logo)
-        accountsBox.addView(row(logo, key.name) {
+        accountsBox.addView(row(logo, AccountKey.entry(encoded, sources, accounts)?.name ?: key.name) {
           addView(glyphButton("↑", text("configMoveUp"), index > 0) { move(index, -1) })
           addView(glyphButton("↓", text("configMoveDown"), index < pinned.size - 1) { move(index, 1) })
           addView(glyphButton("✕", text("configRemove"), true) {
@@ -182,7 +187,8 @@ class ComputerConfigActivity : Activity() {
           })
         })
       }
-      val addable = sources.filter { AccountKey.matching(pinned, listOf(it)).isEmpty() }
+      val pinnedIds = AccountKey.matching(pinned, sources, accounts).map { it.id }.toSet()
+      val addable = sources.filter { it.id !in pinnedIds }
       if (pinned.size < MAX_PINNED && addable.isNotEmpty()) {
         accountsBox.addView(TextView(ui).apply {
           text = "+  " + text("configAdd")
@@ -191,16 +197,17 @@ class ComputerConfigActivity : Activity() {
           typeface = WidgetPainter.systemFace(Weight.Medium)
           gravity = Gravity.CENTER
           background = shape(Color.TRANSPARENT, withAlpha(pal.plenty, 0.5f), 14, 1)
-          setOnClickListener { pickPinned(addable) }
+          setOnClickListener { pickPinned(addable, accounts) }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(8) })
       }
       accountsBox.addView(hint(text("configPinnedHint")))
 
       accountsBox.addView(header(text("configHidden")))
       if (sources.isEmpty()) accountsBox.addView(hint(text("noSources")))
+      val hiddenIds = AccountKey.hidden(hidden, sources, accounts)
       for (source in sources) {
         val switch = Switch(ui).apply {
-          isChecked = AccountKey.matching(hidden, listOf(source)).isNotEmpty()
+          isChecked = source.id in hiddenIds
           thumbTintList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(pal.plenty, pal.ink3),
           )
@@ -208,11 +215,11 @@ class ComputerConfigActivity : Activity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
           )
           setOnCheckedChangeListener { _, checked ->
-            hidden.removeAll { AccountKey.matching(listOf(it), listOf(source)).isNotEmpty() }
-            if (checked) hidden.add(AccountKey(source).encoded)
+            AccountKey.unhide(hidden, source, sources, accounts)
+            if (checked) hidden.add(AccountKey.of(source, accounts).encoded)
           }
         }
-        accountsBox.addView(row(source.displayLogo, source.name) { addView(switch) })
+        accountsBox.addView(row(source.displayLogo, source.name, source.pickerSubtitle) { addView(switch) })
       }
     }
 
@@ -223,24 +230,30 @@ class ComputerConfigActivity : Activity() {
       renderAccounts()
     }
 
-    private fun pickPinned(addable: List<WidgetSource>) {
+    private fun pickPinned(addable: List<WidgetSource>, accounts: List<WidgetSource>) {
       AlertDialog.Builder(ui)
         .setTitle(text("configPinned"))
-        .setItems(addable.map { it.name }.toTypedArray()) { _, which ->
-          pinned.add(AccountKey(addable[which]).encoded)
+        .setItems(addable.map { source -> listOfNotNull(source.name, source.pickerSubtitle).joinToString("\n") }.toTypedArray()) { _, which ->
+          pinned.add(AccountKey.of(addable[which], accounts).encoded)
           renderAccounts()
         }
         .show()
     }
 
-    private fun row(logo: String?, name: String, actions: LinearLayout.() -> Unit) = LinearLayout(ui).apply {
+    private fun row(logo: String?, name: String, subtitle: String? = null, actions: LinearLayout.() -> Unit) = LinearLayout(ui).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       minimumHeight = dp(46)
       setPadding(dp(14), 0, dp(8), 0)
       background = shape(pal.tile, pal.line, 14, 1)
       addView(TextView(ui).apply {
-        text = name
+        text = if (subtitle == null) name else SpannableStringBuilder(name).append("\n").apply {
+          val start = length
+          append(subtitle)
+          setSpan(RelativeSizeSpan(0.8f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          setSpan(ForegroundColorSpan(pal.ink3), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        setPadding(0, dp(6), 0, dp(6))
         textSize = 15f
         setTextColor(pal.ink)
         setCompoundDrawablesRelativeWithIntrinsicBounds(logo(logo, name.take(1).uppercase()), null, null, null)

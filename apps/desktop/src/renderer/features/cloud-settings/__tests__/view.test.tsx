@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { CloudSettingsView } from '../CloudSettingsView';
 import { createTrialCloudSettingsClient } from '../trialClient';
 import { createCloudSettingsClient } from '../client';
+import { createDeviceLinkSettingsClient } from '../deviceLinkClient';
+import { openRemoteDeviceSettings } from '@/features/cc-agent/sidebar/remoteScheduleNavigation';
 const state = vi.hoisted(() => ({
   online: true,
   access: 'allowed',
   deviceId: 'cloud-device-aaaaaaaaaaaaaaaaaaaaaaaa',
+  remoteDesktopEnabled: undefined as boolean | undefined,
 }));
 vi.mock('../CloudInstanceAccess', () => ({ useCloudInstanceAccess: () => state.access, useCloudInstanceAccessUnverified: () => false }));
 vi.mock('react-i18next', async (original) => ({
@@ -32,6 +36,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
       online: state.online,
       remoteControlEnabled: false,
       controlEnabled: false,
+      remoteDesktopEnabled: state.remoteDesktopEnabled,
     },
   ],
 }));
@@ -44,11 +49,13 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
 }));
 vi.mock('../client', () => ({ createCloudSettingsClient: vi.fn() }));
+vi.mock('../deviceLinkClient', () => ({ createDeviceLinkSettingsClient: vi.fn() }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   state.online = true;
   state.access = 'allowed';
+  state.remoteDesktopEnabled = undefined;
 });
 it.each(['checking', 'hidden'])(
   'does not connect or render cloud settings while access is %s',
@@ -88,6 +95,27 @@ it('uses the Main bridge even if device-link remote control is disabled', async 
   );
   expect(screen.queryByText('settings.ghosts.remote.offlineNotice')).toBeNull();
 });
+it('sends only the completed Worker limit to the selected cloud instance', async () => {
+  const user = userEvent.setup();
+  const client = createTrialCloudSettingsClient();
+  const save = vi.spyOn(client, 'save');
+  Object.assign(window, { electronAPI: { cloudSettings: {} } });
+  vi.mocked(createCloudSettingsClient).mockReturnValue(client);
+  render(
+    <MemoryRouter initialEntries={[`/cloud-settings?deviceId=${state.deviceId}&tab=general`]}>
+      <CloudSettingsView />
+    </MemoryRouter>,
+  );
+  const hard = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerHardLimit');
+  await user.clear(hard);
+  await user.keyboard('1');
+  expect(hard.value).toBe('1');
+  expect(save).not.toHaveBeenCalled();
+  await user.keyboard('0{Enter}');
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]![1]).toEqual({ workerHardLimit: 10 });
+  expect(hard.value).toBe('10');
+});
 it('loads the plugin page for the selected instance only once its category is opened', async () => {
   Object.assign(window, { electronAPI: { cloudSettings: {} } });
   vi.mocked(createCloudSettingsClient).mockReturnValue(createTrialCloudSettingsClient());
@@ -111,6 +139,23 @@ it('loads the plugin page for the selected instance only once its category is op
   await waitFor(() =>
     expect(screen.getByTestId('plugins').textContent).toBe(`${state.deviceId} Cloud A false`),
   );
+});
+it.each([
+  [undefined, true],
+  [true, true],
+  [false, false],
+])('with remote desktop reported as %s, the instance offers its desktop for plugins: %s', async (remoteDesktopEnabled, offered) => {
+  state.remoteDesktopEnabled = remoteDesktopEnabled;
+  Object.assign(window, { electronAPI: { cloudSettings: {} } });
+  vi.mocked(createCloudSettingsClient).mockReturnValue(createTrialCloudSettingsClient());
+  render(
+    <MemoryRouter initialEntries={[`/cloud-settings?deviceId=${state.deviceId}`]}>
+      <CloudSettingsView />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('tab', { name: 'settings.tabs.ghosts' }));
+  await screen.findByText('bots.remoteSettings.finishOnHost');
+  expect(!!screen.queryByRole('button', { name: 'cloudSettings.openInCloudDesktop' })).toBe(offered);
 });
 it.each([['tab=instance'], ['section=maintenance']])(
   'sends the overview link %s to the device card',
@@ -262,4 +307,52 @@ it('shows the released categories whatever scope a dev build stored, and offers 
   expect(tabs).toContain('settings.tabs.ghosts');
   expect(screen.queryByRole('button', { name: 'cloudSettings.instance.title' })).toBeNull();
   localStorage.clear();
+});
+
+it.each(['desk-1', 'cloud-device-bbbbbbbbbbbbbbbbbbbbbbbb'])('opens a share on %s and still returns to the conversation after the page consumes it', async (deviceId) => {
+  const cloudId = state.deviceId;
+  state.deviceId = deviceId;
+  window.location.hash = '#/cc-agent/session-1';
+  onTestFinished(() => { state.deviceId = cloudId; window.location.hash = ''; });
+  Object.assign(window, { electronAPI: { cloudSettings: {} } });
+  vi.mocked(createDeviceLinkSettingsClient).mockImplementation(() => createTrialCloudSettingsClient());
+  vi.mocked(createCloudSettingsClient).mockImplementation(() => createTrialCloudSettingsClient());
+  const Conversation = () => {
+    const navigate = useNavigate();
+    return (
+      <button type="button" onClick={() => openRemoteDeviceSettings(navigate, deviceId, 'providers', { shareId: 's1' })}>
+        open
+      </button>
+    );
+  };
+  const ConsumeShare = () => {
+    const [params, setParams] = useSearchParams();
+    return (
+      <button
+        type="button"
+        data-share={params.get('receivedShare') ?? ''}
+        onClick={() => { const next = new URLSearchParams(params); next.delete('receivedShare'); setParams(next, { replace: true }); }}
+      >
+        consume
+      </button>
+    );
+  };
+  render(
+    <MemoryRouter initialEntries={['/cc-agent/session-1']}>
+      <Routes>
+        <Route path="/cc-agent/session-1" element={<Conversation />} />
+        <Route path="/device-settings" element={<><CloudSettingsView /><ConsumeShare /></>} />
+        <Route path="/settings" element={<p>My devices</p>} />
+        <Route path="/cc-agent" element={<p>New task</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'open' }));
+  const consume = await screen.findByRole('button', { name: 'consume' });
+  expect(consume.getAttribute('data-share')).toBe('s1');
+  fireEvent.click(consume);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.back' }));
+  expect(await screen.findByRole('button', { name: 'open' })).toBeTruthy();
+  expect(screen.queryByText('My devices')).toBeNull();
+  expect(screen.queryByText('New task')).toBeNull();
 });

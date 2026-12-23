@@ -124,6 +124,23 @@ it('requires known native protocols or an explicit audio-in/audio-out compatible
 });
 
 it.each([
+  ['https://gateway.example/v1', 'wss://gateway.example/v1/realtime?model=custom-voice'],
+  ['http://127.0.0.1:8080/v1', 'ws://127.0.0.1:8080/v1/realtime?model=custom-voice'],
+  ['http://gateway.example/v1', null],
+])('catalogs and connects a custom realtime audio model according to the URL policy for %s', (base, expectedUrl) => {
+  const modelId = 'custom-voice';
+  const { deps } = fixture(base, { id: modelId, modalities: { input: ['audio'], output: ['audio'] } });
+  const selection = { ...selected, modelId, protocol: 'openai-realtime' } as const;
+  if (expectedUrl === null) {
+    expect(realtimeModels(deps)).toEqual([]);
+    expect(() => resolveRealtimeConnection(deps, selection)).toThrow('realtime_model_unavailable');
+  } else {
+    expect(realtimeModels(deps).map(model => model.id)).toEqual([modelId]);
+    expect(resolveRealtimeConnection(deps, selection).url).toBe(expectedUrl);
+  }
+});
+
+it.each([
   'https://coding.dashscope.aliyuncs.com/v1',
   'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
   'https://dashscope-us.aliyuncs.com/compatible-mode/v1',
@@ -647,4 +664,35 @@ it('resolves BYOK Google Gemini Live models over official endpoints with x-goog-
       (m) => m.id,
     ),
   ).toEqual(['gemini-4-live', 'gemini-3.8-live']);
+});
+
+it('selects the native endpoint on the credential-owning gateway, and falls back only when GA is advertised', () => {
+  const { deps } = gatewayRealtimeFixture([], 'https://gateway.test/v1');
+  const modelId = 'cindy/realtime:gpt';
+  const selection = { providerId: 'xd', modelId, protocol: 'openai-realtime' as const };
+  const model = gatewayRow(modelId);
+  const native = { protocol: 'dashscope.realtime', path: '/dashscope/api-ws/v1/realtime', operation: 'realtime.session' } as const;
+  deps.gatewayModels = [{ ...model, realtimePurpose: 'conversation', realtimeEndpoints: [native] }];
+  expect(realtimeModels(deps)[0]).toMatchObject({ protocol: 'openai-realtime' });
+  expect(resolveRealtimeConnection(deps, selection)).toMatchObject({
+    gatewayNative: true,
+    protocol: 'qwen-audio-realtime',
+    url: 'wss://gateway.test/dashscope/api-ws/v1/realtime?model=cindy%2Frealtime%3Agpt',
+  });
+  deps.gatewayModels = [{ ...model, realtimeEndpoints: [{ ...native, path: '//other.test/realtime' }] }];
+  expect(realtimeModels(deps)).toEqual([]);
+  expect(() => resolveRealtimeConnection(deps, selection)).toThrow();
+  deps.gatewayModels = [{
+    ...model,
+    realtimeEndpoints: [
+      { ...native, path: '//other.test/realtime' },
+      { ...native, protocol: 'openai.realtime', path: '/v1/realtime' },
+    ],
+  }];
+  expect(resolveRealtimeConnection(deps, selection)).toMatchObject({
+    protocol: 'openai-realtime',
+    url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime%3Agpt',
+  });
+  deps.gatewayModels = [{ ...model, realtimePurpose: 'transcription', realtimeEndpoints: [native] }];
+  expect(realtimeModels(deps)).toEqual([]);
 });

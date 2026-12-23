@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { act, createElement, createRef, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ComposerNativeInput } from '@/session/ComposerNativeInput.ios';
 import type { ComposerRichInputHandle, ComposerRichInputProps } from '@/session/ComposerRichInput';
-import type { ComposerDocument } from '@/session/composerDocument';
+import { appendComposerNode, type ComposerDocument } from '@/session/composerDocument';
 
 const bridge = vi.hoisted(() => ({ props: {} as any, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
 vi.mock('expo', async () => {
@@ -44,6 +46,40 @@ function mount(text: string, initialProps: Partial<ComposerRichInputProps> = {})
   cleanups.push(() => act(() => root.unmount()));
   return { input: ref, render };
 }
+
+function runSessionQuoteEffect(bindings: Record<string, unknown>) {
+  const page = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let effect: ts.Expression | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(page) === 'useEffect'
+      && node.arguments[1]?.getText(page) === '[applyComposerDocument, composerDraftHydrated, quotes, sessionId]') effect = node.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(page);
+  if (!effect) throw new Error('Missing session quote effect');
+  const code = ts.transpileModule(`const effect = ${effect.getText(page)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function(...Object.keys(bindings), `${code}\neffect();`)(...Object.values(bindings));
+}
+
+it.each<{ draft: ComposerDocument['nodes']; end: number }>([
+  { draft: [{ type: 'text', text: '帮我看看' }], end: 5 },
+  { draft: [{ type: 'quote', quote: { text: '第一段' } }], end: 2 },
+])('puts the caret after selected text added to a draft without raising the keyboard ($end)', ({ draft, end }) => {
+  const { input, render } = mount('');
+  const document: ComposerDocument = { version: 1, nodes: draft };
+  render('', [], { document });
+  const applied = vi.fn();
+  runSessionQuoteEffect({
+    appendComposerNode, applyComposerDocument: applied, clearQuotes: vi.fn(), composerDocumentRef: { current: document },
+    composerDraftHydrated: true, composerInputRef: input, messageEditingRef: { current: null }, queueEditingRef: { current: null },
+    quotes: [{ text: '选中的内容' }], sessionId: 's1',
+  });
+  const next = applied.mock.calls[0]![0] as ComposerDocument;
+  expect(next.nodes).toEqual([...draft, { type: 'quote', quote: { text: '选中的内容' } }]);
+  expect(bridge.setDocument).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ nodes: next.nodes.map((node) => expect.objectContaining({ node })) }), end, false,
+  );
+});
 
 it('keeps the final dictated caret across render and stale native selection echoes', () => {
   const { input, render } = mount('第一句');
@@ -127,4 +163,26 @@ it('hands native the dictation insertion point so it can scroll to new text', ()
   expect(bridge.props.document.caret).toBe(6);
   render('别的草稿');
   expect(bridge.props.document.caret).toBeUndefined();
+});
+
+it('ignores late selection events from before a document edit', () => {
+  const { input, render } = mount('hello');
+  const document = render('hello!');
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { document, revision: 2 } }));
+  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 4, revision: 2 } });
+  bridge.props.onSelectionChange({ nativeEvent: { start: 1, end: 1, revision: 1 } });
+  expect(input.current!.getSelection('hello!')).toEqual({ start: 2, end: 4, atomRange: { start: 0, end: 0 } });
+});
+
+it('reuses the native payload for a height-only change but updates its revision on edits', () => {
+  const { render } = mount('sample');
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'sample' }] };
+  render('', [], { document });
+  const previous = bridge.props.document;
+  render('', [], { document, height: 65 });
+  expect(bridge.props.document).toBe(previous);
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { revision: 2, document } }));
+  render('', [], { document, height: 75 });
+  expect(bridge.props.document.ack).toBe(2);
+  expect(bridge.props.document.nodes[0].node.text).toBe('sample');
 });

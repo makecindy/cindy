@@ -104,6 +104,32 @@ describe('selectWorkerModels', () => {
     ).toEqual(['shared-model']);
   });
 
+  it('retains only the explicitly selected local model from a hidden provider', () => {
+    const agent = 'claude-code' as const;
+    const selected = model('selected');
+    const other = model('other');
+    const models = [selected, other];
+    const hidden = { ...provider('source', true, agent, models), hidden: true };
+    const options = {
+      agent,
+      capabilities: capabilities(models),
+      providers: [hidden],
+      providersLoading: false,
+      providersError: null,
+    };
+    const explicit = { ...options, selectedSource: { providerId: hidden.id, modelId: selected.id } };
+
+    expect(selectWorkerModels(explicit)).toEqual([selected]);
+    expect(selectWorkerModels(options)).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, id: 'another' }] })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, deviceId: 'remote' })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, isVisible: () => false })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, connected: false }] })).toEqual([]);
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, suspended: true }] })).toEqual([]);
+    const disabled = hidden.models[agent]!.map((entry) => ({ ...entry, disabled: true }));
+    expect(selectWorkerModels({ ...explicit, providers: [{ ...hidden, models: { [agent]: disabled } }] })).toEqual([]);
+  });
+
   it('uses each controlled device provider snapshot without leaking models across devices', () => {
     const deviceA = selectWorkerModels({
       agent: 'codex',

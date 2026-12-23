@@ -86,6 +86,7 @@ const onConnectionIssue = vi.fn(() => vi.fn());
 const detachedTriggerRef = { current: null as HTMLButtonElement | null };
 
 beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   toDataURL.mockClear();
   toastError.mockClear();
   openExternal.mockClear();
@@ -293,6 +294,12 @@ describe('MobileDownloadDialog', () => {
       />,
     );
     await waitFor(() => expect(toDataURL).toHaveBeenCalledTimes(1));
+    const context = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    expect(context).toHaveBeenCalledWith('2d', { willReadFrequently: true });
+    expect(toDataURL).toHaveBeenCalledWith(context.mock.contexts[0], 'https://cindy.cn/download/', {
+      margin: 2,
+      width: 234,
+    });
     expect(getState).toHaveBeenCalledTimes(1);
   });
 
@@ -344,9 +351,15 @@ describe('MobileDownloadDialog', () => {
     );
   });
 
-  it('retries QR generation when the dialog is reopened after a failure', async () => {
-    window.electronAPI.clientEndpoints.websiteUrl = 'https://qr-retry.example.com';
-    toDataURL.mockRejectedValueOnce(new Error('canvas busy'));
+  it.each(['canvas', 'encoder'])('retries QR generation on reopen after a %s failure', async (stage) => {
+    window.electronAPI.clientEndpoints.websiteUrl = `https://qr-retry-${stage}.example.com`;
+    if (stage === 'canvas') {
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementationOnce(() => {
+        throw new Error('canvas busy');
+      });
+    } else {
+      toDataURL.mockRejectedValueOnce(new Error('encoder busy'));
+    }
     const props = {
       onOpenChange: vi.fn(),
       remoteAvailable: false,
@@ -747,5 +760,46 @@ describe('MobileDownloadDialog', () => {
     const images = card.querySelectorAll('img');
     expect(images).toHaveLength(1);
     expect(images[0]?.getAttribute('alt')).toBe('sidebar.mobileDownload.qrAlt');
+  });
+
+  it('skips listDevices when getState reports stopped and resets PERMISSION_DENIED suppression when reopened', async () => {
+    getState.mockResolvedValueOnce({
+      remoteControlEnabled: false,
+      keepAwake: false,
+      linkStatus: 'stopped',
+      connectionIssue: null,
+      standby: false,
+      controlledBy: [],
+      revokedControllers: [],
+      disabledControlDeviceIds: [],
+      unresponsiveDeviceIds: [],
+    });
+    const props = {
+      onOpenChange: vi.fn(),
+      remoteAvailable: true,
+      onOpenRemoteSettings: vi.fn(),
+      onOpenDevices: vi.fn(),
+      triggerRef: detachedTriggerRef,
+    };
+    const view = render(<MobileDownloadDialog open {...props} />);
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(1));
+    expect(listDevices).not.toHaveBeenCalled();
+
+    listDevices.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+    await act(async () => {
+      presenceChangedHandler?.();
+    });
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      presenceChangedHandler?.();
+    });
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(3));
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    view.rerender(<MobileDownloadDialog open={false} {...props} />);
+    view.rerender(<MobileDownloadDialog open {...props} />);
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('My iPhone')).toBeTruthy();
   });
 });

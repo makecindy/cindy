@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sessionCreateToRow } from './mapper.js';
 import { getDbClient, getCurrentDbClientSnapshot } from './client/current.js';
 import { sessions } from './schema.js';
+import { noteSessionHidden } from './sessionFlagRegistry.js';
 import { ensureDialogueWorkspaceDir } from './dialogueWorkspace.js';
 import { ensureProjectGitInitialized } from '../git-snapshot/projectGitBootstrap.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
@@ -43,6 +44,7 @@ export async function openSession<T = void>(input: {
   deferGitInit?: boolean;
   ignoreLocalDraftDefaults?: boolean;
   assertCurrent?: () => void;
+  assertWritable?: () => void;
   admitRuntime?(id: string, selection: SessionOpenBody): Promise<SessionOpenBody>;
   finalize?: () => Pick<SessionOpenBody, 'permissionMode' | 'parentSessionId'>;
   onPersistenceStarted?: () => void;
@@ -62,6 +64,7 @@ export async function openSession<T = void>(input: {
     if (commit) value = await commit(row, assertCurrent);
     else { await db.insert(sessions).values(row).run(); value = undefined as T; }
     assertCurrent();
+    if (row.hiddenAt != null) noteSessionHidden(row.id, true, owner!.client);
     return { row, value };
   };
   if (input.source === 'plugin-page') {
@@ -79,11 +82,12 @@ export async function openSession<T = void>(input: {
   }
   const workspaceKind = selected.workspaceKind ?? 'project';
   const explicitDir = normalizeWorkingDirForStorage(selected.workingDir) ?? undefined;
+  if (workspaceKind === 'dialogue' && !explicitDir) input.assertWritable?.();
   const workingDir = workspaceKind === 'dialogue' && !explicitDir
     ? ensureDialogueWorkspaceDir(id, now) : explicitDir;
   const prepared = { ...selected, workspaceKind, workingDir };
   if (!input.deferGitInit) {
-    await ensureOpenedProjectGit({ id, workingDir, workspaceKind, remoteHostId: prepared.remoteHostId ?? null });
+    await ensureOpenedProjectGit({ id, workingDir, workspaceKind, remoteHostId: prepared.remoteHostId ?? null }, input.assertWritable);
     assertCurrent();
   }
   const mapped = sessionCreateToRow(id, { ...prepared, ...input.finalize?.() }, now);

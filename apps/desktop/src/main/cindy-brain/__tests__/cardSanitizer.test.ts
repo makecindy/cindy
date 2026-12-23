@@ -630,11 +630,82 @@ it('preserves only navigation-only Cindy task links, never commands or ambiguous
 it('retains the legacy action and validates the optional native task entry', () => {
   expect(ok('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task">Open</button>'))
     .toBe('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task" type="button">Open</button>');
+  expect(ok('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task?device=studio-1">Open</button>'))
+    .toBe('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task?device=studio-1" type="button">Open</button>');
+  expect(ok('<a href="cindy://session/task?device=studio-1">Open</a>'))
+    .toBe('<a data-ghost-link="cindy://session/task?device=studio-1">Open</a>');
   for (const attrs of ['data-ghost-action="open" data-ghost-prompt=""', 'data-ghost-action="open" data-ghost-submit="true"', '', 'data-ghost-action="!bad"']) {
     expect(ok(`<button ${attrs} data-ghost-session-link="cindy://session/task">Open</button>`)).not.toContain('data-ghost-session-link');
   }
-  for (const url of ['cindy://settings', 'cindy://session/task?run=1', 'https://example.test']) {
+  for (const url of ['cindy://settings', 'cindy://session/task?run=1', 'cindy://session/task?device=', 'cindy://session/task?device=local', 'cindy://session/task?device=a&run=1', 'https://example.test']) {
     expect(ok(`<button data-ghost-action="open" data-ghost-session-link="${url}">Open</button>`))
       .toBe('<button data-ghost-action="open" type="button">Open</button>');
   }
+});
+
+describe('sanitizeGhostCardHtml · raw-text and <style> closing boundary hardening', () => {
+  it('blocks nested and comment/control-char reconstructed </style> breakouts', () => {
+    const payloads = [
+      '<style></st</styleyle><img src=x onerror=alert(1)></style><p>safe</p>',
+      '<style></st/*x*/yle><img src=x onerror=alert(1)></style><p>safe</p>',
+      '<style></st\x00yle><img src=x onerror=alert(1)></style><p>safe</p>',
+      '<style>a{color:red}<!--</style><img src=x onerror=alert(1)><p>safe</p>',
+      '<style>a{content:"<img src=x onerror=1>"}</style><p>safe</p>',
+    ];
+    for (const payload of payloads) {
+      const out = ok(payload);
+      expect(out, payload).toBe('<p>safe</p>');
+      expect(out, payload).not.toMatch(/onerror|<img|<style/i);
+    }
+  });
+
+  it('closes <style> on HTML5 raw-text end tags with slash, attributes, or whitespace', () => {
+    const payloads = [
+      '<style>.a{color:red}</style/x><img src=x onerror=alert(1)><p>ok</p>',
+      '<style>.a{color:red}</style foo="bar"><img src=x onerror=alert(1)><p>ok</p>',
+      '<style>.a{color:red}</STYLE\t\n\f><script>alert(1)</script><p>ok</p>',
+      '<style>.a{color:red}</style x=">"><img src=x onerror=alert(1)><p>ok</p>',
+      '<style>.a{content:"</style><img src=x onerror=1>"}</style><p>ok</p>',
+    ];
+    for (const payload of payloads) {
+      const out = ok(payload);
+      expect(out, payload).toContain('<style>');
+      expect(out, payload).toContain('<p>ok</p>');
+      expect(out, payload).not.toMatch(/onerror|<img|<script/i);
+    }
+  });
+
+  it('prevents <style> breakouts in animatedHtml and blocks @keyframes token fusion', () => {
+    const animatedBreakout = sanitizeGhostCardHtml(
+      '<style>@keyframes bob{from{opacity:0}to{opacity:1}} </st</styleyle><img src=x onerror=1></style>' +
+        '<div style="animation:bob 1s">x</div>',
+    );
+    expect(animatedBreakout.ok).toBe(true);
+    if (animatedBreakout.ok) {
+      expect(animatedBreakout.html).not.toMatch(/onerror|<img|<style/i);
+      expect(animatedBreakout.animatedHtml).toBeUndefined();
+    }
+
+    const slashBreakout = sanitizeGhostCardHtml(
+      '<style>@keyframes bob{from{opacity:0}to{opacity:1}}</style/x><img src=x onerror=1>' +
+        '<div style="animation:bob 1s">x</div>',
+    );
+    expect(slashBreakout.ok).toBe(true);
+    if (slashBreakout.ok) {
+      expect(slashBreakout.html).not.toMatch(/onerror|<img/i);
+      expect(slashBreakout.animatedHtml ?? '').not.toMatch(/onerror|<img/i);
+    }
+
+    const fusedImport = ok(
+      '<style>@imp@keyframes x{from{opacity:0}}ort "https://evil.example/a.css";</style><p>ok</p>',
+    );
+    expect(fusedImport).not.toMatch(/@import/i);
+  });
+
+  it('drops content of non-self-closing raw-text/script tags even when written with trailing slash', () => {
+    expect(ok('<script/>alert(1)</script><p>ok</p>')).toBe('<p>ok</p>');
+    expect(ok('<textarea/>secret</textarea><p>ok</p>')).toBe('<p>ok</p>');
+    expect(ok('<iframe src="https://evil.example"/>fallback</iframe><p>ok</p>')).toBe('<p>ok</p>');
+    expect(ok('<svg/><p>ok</p>')).toBe('<p>ok</p>');
+  });
 });

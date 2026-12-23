@@ -40,20 +40,31 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
     userDataDir: profile, harnessRoot: fixtureHarnessRoot(profile), gateway: null,
     binaryPath: path.join(profile, 'claude'), mcpRuntime: mcp, mcpProviders: [], storage: {}, providerConfig,
   });
-  const hooks = graph.agent.deps.claudeHooks;
-  assert.ok(hooks, 'the Claude agent has hooks');
+  const commandGate = graph.agent.deps.claudeCommandGate;
+  assert.ok(commandGate, 'the Claude agent has claudeCommandGate');
+  const queryFence = new AbortController();
+  const binding = commandGate.bindQuery({ scopeId: 'test-query-1', signal: queryFence.signal });
+  const hooks = binding.hooks;
+  assert.ok(hooks, 'the bound Claude query has hooks');
 
   const { createBashConcurrencyHooks, mergeClaudeHooks } = await import('../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.ts');
   const { createReadImageHook } = await import('../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.ts');
-  const { createDesktopInputShellGuardHooks, SHELL_DESKTOP_INPUT_DISABLED_REASON } = await import('../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.ts');
+  const { createDesktopInputShellGuardEvaluator, SHELL_DESKTOP_INPUT_DISABLED_REASON } = await import('../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.ts');
+  const { createMacosHeadlessChromeShellGuardEvaluator } = await import('../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.ts');
   const { SHELL_DESKTOP_INPUT_DENIAL_REASON } = await import('../../../../packages/maker-core/src/agents/shared/desktop-input-shell.ts');
+  const { SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON } = await import('../../../../packages/maker-core/src/agents/shared/macos-headless-chrome-shell.ts');
   const { createCommandConcurrencyGate } = await import('../../../desktop/src/main/maker-host/command-concurrency-gate.ts');
   const { createMakerLogger } = await import('../../../desktop/src/main/maker-host/logger-adapter.ts');
   const logger = createMakerLogger('test');
   const desktop = mergeClaudeHooks(
     { PreToolUse: [{ matcher: 'Read', hooks: [createReadImageHook(logger)] }] },
-    createBashConcurrencyHooks(createCommandConcurrencyGate({ readMaxConcurrent: () => 0, log: logger }), logger),
-    createDesktopInputShellGuardHooks(() => true, logger),
+    createBashConcurrencyHooks(createCommandConcurrencyGate({ readMaxConcurrent: () => 0, log: logger }), logger, {
+      beforeAcquireGuards: [
+        createDesktopInputShellGuardEvaluator(() => true, logger),
+        createMacosHeadlessChromeShellGuardEvaluator(logger),
+      ],
+      queryScope: { scopeId: 'test-query-1', signal: queryFence.signal },
+    }),
   );
   assert.deepEqual(shape(hooks), shape(desktop));
 
@@ -77,6 +88,7 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
 
   const { writeAgentResourceSetting } = await import('../../../desktop/src/main/maker-host/agent-resource-settings-store.ts');
   writeAgentResourceSetting('maxConcurrentCommands', 1);
+  await run('PreToolUse', 'Bash', { command: 'true', run_in_background: true }, 'bash-bg-1');
   await run('PreToolUse', 'Bash', { command: 'true' }, 'bash-1');
   let secondAdmitted = false;
   const second = run('PreToolUse', 'Bash', { command: 'true' }, 'bash-2').then(() => { secondAdmitted = true; });
@@ -86,7 +98,6 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
   await second;
   assert.equal(secondAdmitted, true, 'it runs once the first one ends');
   await run('PostToolUse', 'Bash', {}, 'bash-2');
-  writeAgentResourceSetting('maxConcurrentCommands', 0);
 
   const keystroke = { command: `osascript -e 'tell application "System Events" to keystroke "x"'` };
   const decision = async () => (await run('PreToolUse', 'Bash', keystroke, `guard-${Math.random()}`))
@@ -103,6 +114,28 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
     assert.equal(denied.length, 1, `denied with computer use ${enabled ? 'on' : 'off'}`);
     assert.equal(denied[0].permissionDecisionReason, reason);
   }
+
+  const headlessChrome = {
+    command: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/out.png http://127.0.0.1:3000`,
+  };
+  const chromeDenied = (await run('PreToolUse', 'Bash', headlessChrome, 'chrome-guard-1'))
+    .map(result => result.hookSpecificOutput)
+    .filter(output => output?.permissionDecision === 'deny');
+  if (process.platform === 'darwin') {
+    assert.equal(chromeDenied.length, 1, 'denied on macOS to prevent Dock pollution');
+    assert.equal(chromeDenied[0].permissionDecisionReason, SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON);
+  } else {
+    assert.equal(chromeDenied.length, 0, 'passes through on non-macOS platforms');
+    await run('PostToolUse', 'Bash', {}, 'chrome-guard-1');
+  }
+
+  let afterDeniedAdmitted = false;
+  const afterDenied = run('PreToolUse', 'Bash', { command: 'true' }, 'bash-after-denied').then(() => { afterDeniedAdmitted = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(afterDeniedAdmitted, true, 'denied guards must not occupy any concurrency slot');
+  await afterDenied;
+  binding.releaseTool('bash-after-denied', 'tool-result');
+  writeAgentResourceSetting('maxConcurrentCommands', 0);
 });
 
 

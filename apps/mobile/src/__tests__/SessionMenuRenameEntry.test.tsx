@@ -16,6 +16,7 @@ vi.mock('@/session/SessionMenuPrLinks', () => ({ SessionMenuPrLinks: () => null 
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { Alert } from 'react-native';
 import {
   SessionMenuSheet,
   type SessionMenuSheetProps,
@@ -30,12 +31,14 @@ vi.mock("react-native", async () => {
     children,
     onPress,
     testID,
+    accessibilityLabel,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     testID?: string;
+    accessibilityLabel?: string;
   }) =>
-    createElement("div", { onClick: onPress, "data-testid": testID }, children);
+    createElement("div", { onClick: onPress, "data-testid": testID, "aria-label": accessibilityLabel }, children);
   return {
     Platform: { OS: 'android' },
     View: view,
@@ -176,6 +179,26 @@ it("opening at rename goes straight to the editor and cancel closes the sheet", 
     await click("session.renameCancelButton");
     expect(props.onClose).toHaveBeenCalledOnce();
     expect(props.onRename).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('only dispatches detail deletion after the destructive confirmation', async () => {
+  const onDelete = vi.fn();
+  const props = baseProps({ initialView: 'menu', onDelete,
+    session: { id: 'a', title: 'Task', status: 'active' } as SessionMenuSheetProps['session'] });
+  const { root, click } = await renderSheet(props);
+  try {
+    vi.mocked(Alert.alert).mockClear();
+    await click('session.deleteButton');
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenCalledOnce();
+    const confirm = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.find((button) => button.style === 'destructive');
+    expect(confirm?.onPress).toBeTypeOf('function');
+    await act(async () => confirm!.onPress!());
+    expect(props.onClose).toHaveBeenCalledOnce();
+    expect(onDelete).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
   }
@@ -382,3 +405,49 @@ it('filters mixed questions and restores the selection after a single-source tas
     await act(async () => { setQuestionFilterPreference(false); root.unmount(); });
   }
 });
+
+it('shows the paginated count in the menu and list and delegates loading earlier questions', async () => {
+  const model = {
+    questions: [{ clientId: 'indexed', rowKey: '', preview: 'Earlier question', isOwn: true }],
+    current: () => 'indexed',
+    hasOlder: true,
+    hasMoreCount: true,
+    loadingEarlier: false,
+    onLoadEarlier: vi.fn(),
+    onJump: vi.fn(),
+  };
+  const { host, root, click } = await renderSheet(baseProps({ initialView: 'menu', myQuestions: model }));
+  try {
+    const entry = host.querySelector('[data-testid="session.myQuestions.entry"]');
+    expect(entry?.textContent).toContain('1+ 条');
+    expect(entry?.getAttribute('aria-label')).toContain('1+ 条');
+    await click('session.myQuestions.entry');
+    expect(host.textContent).toContain('1+ 条');
+    await click('session.myQuestions.loadEarlier');
+    expect(model.onLoadEarlier).toHaveBeenCalledOnce();
+  } finally { await act(async () => root.unmount()); }
+});
+
+it.each([['lead', true], ['worker-none', false], [null, false], [undefined, false]] as const)(
+  'detail deletion mentions collaboration only for an explicit lead (%s)', async (orcaRole, hinted) => {
+    const onDelete = vi.fn();
+    const session = { id: 'a', title: 'Task', status: 'active', orcaRole } as SessionMenuSheetProps['session'];
+    const props = baseProps({ initialView: 'menu', onDelete, session: { ...session, orcaRole: null } });
+    const { root, click } = await renderSheet(props);
+    try {
+      await act(async () => root.render(<SessionMenuSheet {...props} session={session} />));
+      vi.mocked(Alert.alert).mockClear();
+      await click('session.deleteButton');
+      const [title, body, buttons] = vi.mocked(Alert.alert).mock.lastCall!;
+      expect(title).toBe('删除任务？');
+      expect(body).toBe(hinted
+        ? '删除后不可恢复。\n\n删除协同任务不会自动结束协同。若协同仍在进行，请先确认是否需要结束协同。'
+        : '删除后不可恢复。');
+      expect(buttons!.map(button => [button.style, button.text])).toEqual([['cancel', '取消'], ['destructive', '删除']]);
+      expect(onDelete).not.toHaveBeenCalled();
+      await act(async () => buttons![1]!.onPress!());
+      expect(onDelete).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });

@@ -88,7 +88,7 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     const onOpenPopover = vi.fn();
     render(
       <ComposerEffortTrigger
-        shortcut={makeShortcut({ effort: 'medium', onEffortChange })}
+        shortcut={makeShortcut({ effort: 'medium', efforts: ['max', 'high', 'low', 'medium'], onEffortChange })}
         ariaLabel="思考强度 · 中"
         menuLabel="思考强度"
         onOpenPopover={onOpenPopover}
@@ -128,6 +128,50 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(trigger.getAttribute('data-scrubbing')).toBeNull();
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
     expect(document.body.style.cursor).toBe('');
+  });
+
+  it('does not commit a different tier when a catalog refresh shifts stops mid-drag', () => {
+    const onEffortChange = vi.fn();
+    const view = (efforts: readonly Effort[]) => (
+      <ComposerEffortTrigger
+        shortcut={makeShortcut({ efforts, onEffortChange })}
+        ariaLabel="思考强度"
+        menuLabel="思考强度"
+      />
+    );
+    const { rerender } = render(view(EFFORTS));
+    const trigger = screen.getByRole('button', { name: '思考强度' });
+    fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200 }));
+    act(() => { vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS); });
+    const clientX = 200 + effortScrubStepPx(EFFORTS.length);
+    fireEvent(document, createPointerEvent('pointermove', { clientX }));
+    expect(trigger.textContent).toContain('高');
+    rerender(view(['low', 'medium', 'xhigh', 'max']));
+    fireEvent(document, createPointerEvent('pointerup', { clientX }));
+    expect(onEffortChange).not.toHaveBeenCalled();
+    expect(document.body.style.cursor).toBe('');
+  });
+
+  it('allows dragging onto a newly loaded persistent tier after previewing it', () => {
+    const onEffortChange = vi.fn();
+    const view = (efforts: readonly Effort[]) => (
+      <ComposerEffortTrigger
+        shortcut={makeShortcut({ effort: 'ultra', efforts, onEffortChange })}
+        ariaLabel="思考强度"
+        menuLabel="思考强度"
+      />
+    );
+    const tiers = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+    const { rerender } = render(view(tiers));
+    const trigger = screen.getByRole('button', { name: '思考强度' });
+    fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200 }));
+    act(() => { vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS); });
+    rerender(view([...tiers, 'persistent']));
+    const clientX = 200 + effortScrubStepPx(tiers.length);
+    fireEvent(document, createPointerEvent('pointermove', { clientX }));
+    expect(trigger.textContent).toContain('persistent');
+    fireEvent(document, createPointerEvent('pointerup', { clientX }));
+    expect(onEffortChange).toHaveBeenCalledExactlyOnceWith('persistent');
   });
 
   it('keeps the latest selected effort while an earlier write is still being applied', async () => {
@@ -323,6 +367,47 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     fireEvent(trigger, createPointerEvent('pointerup', { clientX: 200, clientY: 500 }));
     fireEvent.click(trigger, { detail: 1 });
     expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
+  });
+
+  it('cancels a pending press on Escape before activation without reopening a dismissed popover', () => {
+    const onEffortChange = vi.fn();
+    render(
+      <ComposerEffortTrigger
+        shortcut={makeShortcut({ effort: 'medium', onEffortChange })}
+        ariaLabel="思考强度 · 中"
+        menuLabel="思考强度"
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: '思考强度 · 中' });
+    const step = effortScrubStepPx(EFFORTS.length);
+
+    fireEvent.click(trigger);
+    expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
+
+    fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200, clientY: 500 }));
+    act(() => {
+      vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS / 2);
+    });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS + 50);
+    });
+    fireEvent(
+      document,
+      createPointerEvent('pointermove', { clientX: 200 + EFFORT_DRAG_START_PX + step, clientY: 500 }),
+    );
+    fireEvent(
+      document,
+      createPointerEvent('pointerup', { clientX: 200 + EFFORT_DRAG_START_PX + step, clientY: 500 }),
+    );
+    fireEvent.click(trigger, { detail: 1 });
+
+    expect(trigger.getAttribute('data-scrubbing')).toBeNull();
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+    expect(onEffortChange).not.toHaveBeenCalled();
   });
 
   it('does not start scrubbing when disabled', () => {

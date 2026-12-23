@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { runShellCommand, type CmdExecutionResult } from './shellCommandExecutor.js';
+export { runShellCommand, type CmdExecutionResult } from './shellCommandExecutor.js';
 import { app, BrowserWindow, webContents } from 'electron';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
@@ -18,7 +19,7 @@ import type { MakeDoctorReport } from '../../shared/cindyMakeDoctor.js';
 import type { GoalController } from '../goal-host/controller.js';
 import type { LearnController } from '../learn-host/controller.js';
 import type { DesktopCommandContext, DesktopCommandRegistry } from './registry.js';
-import { helpCommand, jumpSessionCommand } from './windowBuiltins.js';
+import { helpCommand, jumpSessionCommand, reviewCommand } from './windowBuiltins.js';
 
 const log = createLogger('desktop-commands');
 
@@ -44,17 +45,6 @@ export interface DesktopCommandTriggeredPayload {
   error?: string;
   goalAction?: 'set' | 'cleared' | 'open-dialog';
   learnRunId?: string;
-}
-
-export interface CmdExecutionResult {
-  cmdLine: string;
-  cwd: string;
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  elapsedMs: number;
-  timedOut: boolean;
-  spawnError?: string;
 }
 
 function broadcastDesktopCommand(payload: DesktopCommandTriggeredPayload): void {
@@ -92,156 +82,6 @@ function buildPayload(
     ...(ctx.workingDir ? { workingDir: ctx.workingDir } : {}),
     ...(ctx.args ? { args: ctx.args } : {}),
   };
-}
-
-const CMD_TIMEOUT_MS = 30_000;
-const CMD_KILL_GRACE_MS = 5_000;
-const MAX_OUTPUT_BYTES = 64 * 1024;
-
-interface RunCmdOptions {
-  cmdLine: string;
-  cwd: string;
-}
-
-function wrapCmdLineForPlatform(cmdLine: string): string {
-  if (process.platform === 'win32') {
-    return `chcp 65001 >nul && ${cmdLine}`;
-  }
-  return cmdLine;
-}
-
-function decodeOutputBuffer(buf: Buffer): string {
-  if (process.platform !== 'win32') {
-    return buf.toString('utf8');
-  }
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
-    try {
-      return new TextDecoder('gb18030', { fatal: false }).decode(buf);
-    } catch {
-      return buf.toString('utf8');
-    }
-  }
-}
-
-export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecutionResult> {
-  const { cmdLine, cwd } = opts;
-  const startedAt = Date.now();
-  const wrappedCmdLine = wrapCmdLineForPlatform(cmdLine);
-
-  return new Promise<CmdExecutionResult>((resolve) => {
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let stdoutTruncated = false;
-    let stderrTruncated = false;
-    let timedOut = false;
-    let spawnError: string | undefined;
-    let settled = false;
-
-    const finish = (exitCode: number) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutHandle);
-      clearTimeout(graceHandle);
-      const elapsedMs = Date.now() - startedAt;
-      const stdoutText = decodeOutputBuffer(Buffer.concat(stdoutChunks));
-      const stderrText = decodeOutputBuffer(Buffer.concat(stderrChunks));
-      resolve({
-        cmdLine,
-        cwd,
-        exitCode,
-        stdout: stdoutTruncated
-          ? `${stdoutText}\n... (truncated, ${MAX_OUTPUT_BYTES}B cap)`
-          : stdoutText,
-        stderr: stderrTruncated
-          ? `${stderrText}\n... (truncated, ${MAX_OUTPUT_BYTES}B cap)`
-          : stderrText,
-        elapsedMs,
-        timedOut,
-        ...(spawnError ? { spawnError } : {}),
-      });
-    };
-
-    let child;
-    try {
-      child = spawn(wrappedCmdLine, {
-        cwd,
-        shell: true,
-        windowsHide: true,
-        env: {
-          ...process.env,
-          PYTHONUTF8: process.env.PYTHONUTF8 ?? '1',
-          PYTHONIOENCODING: process.env.PYTHONIOENCODING ?? 'utf-8',
-        },
-      });
-    } catch (err) {
-      spawnError = err instanceof Error ? err.message : String(err);
-      finish(-1);
-      return;
-    }
-
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdoutTruncated) return;
-      const remaining = MAX_OUTPUT_BYTES - stdoutBytes;
-      if (remaining <= 0) {
-        stdoutTruncated = true;
-        return;
-      }
-      if (chunk.length <= remaining) {
-        stdoutChunks.push(chunk);
-        stdoutBytes += chunk.length;
-      } else {
-        stdoutChunks.push(chunk.subarray(0, remaining));
-        stdoutBytes = MAX_OUTPUT_BYTES;
-        stdoutTruncated = true;
-      }
-    });
-
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderrTruncated) return;
-      const remaining = MAX_OUTPUT_BYTES - stderrBytes;
-      if (remaining <= 0) {
-        stderrTruncated = true;
-        return;
-      }
-      if (chunk.length <= remaining) {
-        stderrChunks.push(chunk);
-        stderrBytes += chunk.length;
-      } else {
-        stderrChunks.push(chunk.subarray(0, remaining));
-        stderrBytes = MAX_OUTPUT_BYTES;
-        stderrTruncated = true;
-      }
-    });
-
-    child.on('error', (err) => {
-      spawnError = err.message;
-      finish(-1);
-    });
-
-    child.on('close', (code) => {
-      finish(typeof code === 'number' ? code : -1);
-    });
-
-    const timeoutHandle = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-      }
-    }, CMD_TIMEOUT_MS);
-    const graceHandle = setTimeout(() => {
-      if (!settled) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-        }
-      }
-    }, CMD_TIMEOUT_MS + CMD_KILL_GRACE_MS);
-  });
 }
 
 export interface BuiltinDesktopCommandDeps {
@@ -394,7 +234,7 @@ export function registerBuiltinDesktopCommands(
   registry.register({
     name: 'clear',
     description:
-      'Clears the current session context in place — wipes its messages and state without creating or switching to a new session. The session stays in the sidebar.',
+      'Resets the context in this session and removes earlier messages from the chat view. This does not erase saved messages. Queued messages that have not been sent may be discarded. The session stays in the sidebar.',
     execute: (ctx) => broadcastDesktopCommand(buildPayload('clear', ctx)),
   });
 
@@ -498,14 +338,7 @@ export function registerBuiltinDesktopCommands(
     },
   });
 
-  registry.register({
-    name: 'review',
-    description:
-      'Review the current task in a fresh, memory-free, read-only reviewer task. Supports code changes, files, documents, and images. Usage: /review [focus or path]',
-    execute: () => {
-      throw new Error('/review must be started from a task composer');
-    },
-  });
+  registry.register(reviewCommand);
 
   registry.register({
     name: 'goal',

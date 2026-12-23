@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import {
+  readDocumentPreview,
+  useDocumentPreviewTransfer,
+  type DocumentPreviewData,
+} from "./documentPreviewTransfer";
 import { File } from "expo-file-system";
 import {
   ChevronLeft,
@@ -18,54 +23,66 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { PreviewGlassGroup, PreviewIconButton, PreviewToolLabel } from "./PreviewChrome";
+import { MARKDOWN_FILE_PAGER_SCRIPT, parseMarkdownPageSwipe } from "./markdownFilePager";
+import { PreviewNavigationContext } from "./PreviewNavigation";
 import { preparePdfPreviewSource } from "./pdfPreviewSource";
 import { buildPdfWebViewHtml } from "./pdfWebViewHtml";
+import {
+  getCachedPdfRuntime,
+  loadPdfRuntime,
+  type MobilePdfRuntime,
+} from "./webviewRuntimeAssets";
 
 export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const web = useRef<WebView>(null);
-  const [base64, setBase64] = useState<string | null>(null);
+  const [previewData, setPreviewData] = useState<DocumentPreviewData | null>(null);
+  const [pdfRuntime, setPdfRuntime] = useState<MobilePdfRuntime | null>(() =>
+    getCachedPdfRuntime(),
+  );
   const [failure, setFailure] = useState(false);
   const [oversize, setOversize] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
-  const [passwordNeeded, setPasswordNeeded] = useState(false);
-  const [password, setPassword] = useState("");
-  const [query, setQuery] = useState("");
-  const [find, setFind] = useState(false);
-  const [matches, setMatches] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     const abort = new AbortController();
     let release: (() => void) | undefined;
-    setBase64(null);
+    setPreviewData(null);
     setFailure(false);
     setOversize(false);
-    setPassword("");
-    setPasswordNeeded(false);
-    setStatus({ page: 1, pages: 0, zoom: 1 });
-    setMatches(null);
-    setQuery("");
-    void preparePdfPreviewSource(uri, abort.signal)
-      .then(async (source) => {
+    const releaseRetained = () => {
+      const fn = release;
+      release = undefined;
+      fn?.();
+    };
+    const sourcePromise = preparePdfPreviewSource(uri, abort.signal).then(
+      (source) => {
+        if (cancelled || abort.signal.aborted) {
+          source.release();
+          throw new Error("ABORTED");
+        }
         release = source.release;
+        return source;
+      },
+    );
+    void Promise.all([sourcePromise, loadPdfRuntime()])
+      .then(async ([source, runtime]) => {
         if (cancelled) {
-          release();
+          releaseRetained();
           return;
         }
-        const file = new File(source.uri);
-        if (file.size > 30 * 1024 * 1024) {
-          setOversize(true);
-          return;
+        const data = await readDocumentPreview(new File(source.uri), Platform.OS, 30 * 1024 * 1024);
+        if (!cancelled) {
+          setPdfRuntime(runtime);
+          setPreviewData(data);
         }
-        const bytes = await file.base64();
-        if (!cancelled) setBase64(bytes);
       })
       .catch((error) => {
+        abort.abort();
+        releaseRetained();
         if (!cancelled) {
-          if (error instanceof Error && error.message === "PDF_TOO_LARGE")
+          if (error instanceof Error && (error.message === "PDF_TOO_LARGE" || error.message === "PREVIEW_TOO_LARGE"))
             setOversize(true);
           else setFailure(true);
         }
@@ -73,34 +90,12 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     return () => {
       cancelled = true;
       abort.abort();
-      release?.();
+      releaseRetained();
     };
   }, [uri, retry]);
-  const html = useMemo(
-    () => (base64 ? buildPdfWebViewHtml(base64, colors) : null),
-    [base64, colors.surface, colors.textPrimary],
-  );
-  const command = (value: Record<string, unknown>) =>
-    web.current?.injectJavaScript(
-      `window.__cindyPdfCommand?.(${JSON.stringify(value).replace(/</g, "\\u003c")});true;`,
-    );
-  const onMessage = (event: WebViewMessageEvent) => {
-    try {
-      const data = JSON.parse(event.nativeEvent.data);
-      if (
-        data.type === "status" &&
-        Number.isFinite(data.pages) &&
-        Number.isFinite(data.page) &&
-        Number.isFinite(data.zoom)
-      )
-        setStatus({ page: data.page, pages: data.pages, zoom: data.zoom });
-      else if (data.type === "error") setFailure(true);
-      else if (data.type === "password") setPasswordNeeded(true);
-      else if (data.type === "search" && Number.isFinite(data.matches))
-        setMatches(data.matches);
-    } catch {
-    }
-  };
+  const webViewKey = Platform.OS === "android"
+    ? JSON.stringify([uri, retry, colors.surface, colors.textPrimary])
+    : `${uri}:${retry}`;
   return (
     <View style={styles.root} testID="preview.pdf">
       {failure || oversize ? (
@@ -118,23 +113,15 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
             </Pressable>
           ) : null}
         </View>
-      ) : html ? (
-        <WebView
-          key={`${uri}:${retry}`}
-          ref={web}
-          source={{ html }}
-          originWhitelist={["about:*"]}
-          onShouldStartLoadWithRequest={(request) =>
-            request.url === "about:blank"
-          }
-          onMessage={onMessage}
-          onError={() => setFailure(true)}
-          onContentProcessDidTerminate={() => setFailure(true)}
-          allowFileAccess={false}
-          allowUniversalAccessFromFileURLs={false}
-          javaScriptCanOpenWindowsAutomatically={false}
-          setSupportMultipleWindows={false}
-          style={styles.root}
+      ) : previewData && pdfRuntime ? (
+        <PdfRenderer
+          key={webViewKey}
+          previewData={previewData}
+          pdfRuntime={pdfRuntime}
+          onFailure={() => {
+            setFailure(true);
+            setPreviewData(null);
+          }}
         />
       ) : (
         <View style={styles.center}>
@@ -142,6 +129,84 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           <Text style={styles.text}>{t("files.preview.fetchingPdf")}</Text>
         </View>
       )}
+    </View>
+  );
+}
+
+function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
+  previewData: DocumentPreviewData;
+  pdfRuntime: MobilePdfRuntime;
+  onFailure(): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const navigation = useContext(PreviewNavigationContext);
+  const web = useRef<WebView>(null);
+  const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
+  const [passwordNeeded, setPasswordNeeded] = useState(false);
+  const [password, setPassword] = useState("");
+  const [query, setQuery] = useState("");
+  const [find, setFind] = useState(false);
+  const [matches, setMatches] = useState<number | null>(null);
+  const html = useMemo(
+    () => buildPdfWebViewHtml(previewData, colors, pdfRuntime),
+    [previewData, pdfRuntime, colors.surface, colors.textPrimary],
+  );
+  const renderer = useDocumentPreviewTransfer(previewData, html, web);
+  const fail = () => {
+    if (renderer.finish()) onFailure();
+  };
+  const command = (value: Record<string, unknown>) =>
+    web.current?.injectJavaScript(
+      `window.__cindyPdfCommand?.(${JSON.stringify(value).replace(/</g, "\\u003c")});true;`,
+    );
+  const onMessage = (event: WebViewMessageEvent) => {
+    if (!renderer.isCurrent() || renderer.handleChunk(event.nativeEvent.data, fail)) return;
+    const direction = parseMarkdownPageSwipe(event.nativeEvent.data);
+    if (direction) {
+      if (navigation && status.zoom <= 1 && !passwordNeeded) {
+        const next = navigation.index + (direction === "next" ? 1 : -1);
+        if (next >= 0 && next < navigation.count) navigation.select(next);
+      }
+      return;
+    }
+    try {
+      const data = JSON.parse(event.nativeEvent.data);
+      if (
+        data.type === "status" &&
+        Number.isFinite(data.pages) &&
+        Number.isFinite(data.page) &&
+        Number.isFinite(data.zoom)
+      )
+        setStatus({ page: data.page, pages: data.pages, zoom: data.zoom });
+      else if (data.type === "error") fail();
+      else if (data.type === "password") setPasswordNeeded(true);
+      else if (data.type === "search" && Number.isFinite(data.matches))
+        setMatches(data.matches);
+    } catch {
+    }
+  };
+  return (
+    <>
+      <WebView
+        injectedJavaScript={MARKDOWN_FILE_PAGER_SCRIPT}
+        ref={web}
+        source={{ html }}
+        originWhitelist={["about:*"]}
+        onShouldStartLoadWithRequest={(request) =>
+          request.url === "about:blank"
+        }
+        onMessage={onMessage}
+        onError={fail}
+        onRenderProcessGone={fail}
+        onContentProcessDidTerminate={fail}
+        allowFileAccess={false}
+        allowUniversalAccessFromFileURLs={false}
+        javaScriptCanOpenWindowsAutomatically={false}
+        setSupportMultipleWindows={false}
+        style={styles.root}
+      />
       {passwordNeeded ? (
         <View style={styles.prompt}>
           <Text style={styles.text}>
@@ -196,7 +261,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           ) : null}
         </View>
       ) : null}
-      {status.pages > 0 && !failure ? (
+      {status.pages > 0 ? (
         <View style={styles.toolRow}>
           {status.pages > 1 ? (
           <PreviewGlassGroup>
@@ -227,7 +292,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           </PreviewGlassGroup>
         </View>
       ) : null}
-    </View>
+    </>
   );
 }
 

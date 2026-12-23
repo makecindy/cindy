@@ -21,6 +21,7 @@ import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, P
 import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
 
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import type { ProviderImportPreview } from '../../../shared/providerImport.js';
 import { BUILTIN_REFRESHABLE_PROVIDER_IDS } from '../../../shared/providerModelRefresh.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -47,6 +48,7 @@ import {
 } from '../../provider-import/providerImport.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
+import { createSubscriptionModelRediscovery } from '../providerModelRefreshCore.js';
 import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
 import { clearModelVisibilityMirror, waitForModelVisibilityMirror, getModelVisibilityMirrorSnapshot, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { runDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
@@ -920,6 +922,22 @@ describe('model-disable:set handler', () => {
     },
   );
 
+  it('writes a disable override for a BYOK model that has no built-in engine', async () => {
+    const harness = new IpcHarness();
+    const provider = {
+      ...catalogView('byok-fixture', {}),
+      byokPluginModels: [{ id: 'droid-only', name: 'Droid model', contextWindow: 0, efforts: [], defaultEffort: null }],
+    };
+    const deps = makeDeps({ listProviders: async () => [provider] });
+    registerProviderHandlers(harness, deps);
+
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'model', providerId: provider.id, modelIds: ['droid-only'], disabled: true,
+    })).resolves.toEqual({ ok: true });
+    expect(deps.setModelsDisabled).toHaveBeenCalledExactlyOnceWith(provider.id, ['droid-only'], true);
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
+
   it('停用按目录成员校验:未知 providerId / 未知 modelId → INVALID_PARAMS,不写', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listProviders: async () => xdCatalog() });
@@ -1211,6 +1229,73 @@ describe('provider:models-rediscover handler', () => {
     expect(deps.broadcastChanged).not.toHaveBeenCalled();
   });
 
+  describe('subscription model rediscovery', () => {
+    function setup() {
+      let generation = 1;
+      const harness = new IpcHarness();
+      const codexAccountState = vi.fn((id: string) => ({ authenticated: id === 'extra-codex' }));
+      const refreshAgentLocalModels = vi.fn(async () => true);
+      const deps = makeDeps({
+        rediscoverModels: createSubscriptionModelRediscovery({
+          resolvePoolProvider: (id) => id === 'claude-pool' ? { kind: 'anthropic' }
+            : id === 'codex-pool' ? { kind: 'openai' } : null,
+          isCodexAccountProvider: (id) => id.endsWith('-codex') || id === 'codex-pool',
+          codexAccountState,
+          getScopeKey: () => generation,
+          refreshAgentLocalModels,
+        }),
+      });
+      registerProviderHandlers(harness, deps);
+      return {
+        rediscover: (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REDISCOVER, id),
+        switchOwner: () => { generation++; },
+        refreshAgentLocalModels, codexAccountState, refreshBuiltinModels: deps.refreshBuiltinModels,
+      };
+    }
+
+    it('queries the selected standalone Codex account even without a built-in login', async () => {
+      const h = setup();
+      await expect(h.rediscover('extra-codex')).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+        providerId: 'extra-codex', credentialMode: 'oauth-bearer', assertCurrent: expect.any(Function),
+      }));
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('reports a disconnected account without querying another account', async () => {
+      const h = setup();
+      await expect(h.rediscover('offline-codex')).resolves.toMatchObject({
+        ok: false, failure: { kind: 'unauthorized' },
+      });
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unapplied snapshot or a change of owner during discovery', async () => {
+      const h = setup();
+      h.refreshAgentLocalModels.mockResolvedValueOnce(false);
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+      h.refreshAgentLocalModels.mockImplementationOnce(async () => { h.switchOwner(); return true; });
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+    });
+
+    it.each([['claude-pool', 'claude-code'], ['codex-pool', 'codex']])('preserves the pool route for %s', async (providerId, agent) => {
+      const h = setup();
+      await expect(h.rediscover(providerId)).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith(agent, {
+        providerId, credentialMode: 'oauth-bearer',
+      });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+    });
+
+    it('does not send unrelated custom providers to Codex', async () => {
+      const h = setup();
+      await expect(h.rediscover('custom-api')).resolves.toEqual({ ok: true });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+    });
+  });
+
   it('回传失败归因供 renderer 渲染分类文案,但剥掉 detail', async () => {
     const harness = new IpcHarness();
     const failure = {
@@ -1353,20 +1438,29 @@ describe('provider:models-refresh handler', () => {
 });
 
 describe('provider:models-auto-refresh handler', () => {
-  it('guards the sender and forwards an allowed renderer trigger', async () => {
+  it('starts a background BYOK refresh only when a trusted local renderer opens the picker', async () => {
     const harness = new IpcHarness();
     const assertTrustedSender = vi.fn();
     const requestModelsAutoRefresh = vi.fn(async () => {});
-    registerProviderHandlers(
-      harness,
-      makeDeps({ assertTrustedSender, requestModelsAutoRefresh }),
-    );
+    const pendingByok = Promise.withResolvers<void>();
+    const requestByokPickerRefresh = vi.fn(() => pendingByok.promise);
+    const isTrustedSender = vi.fn(() => true);
+    registerProviderHandlers(harness, makeDeps({
+      assertTrustedSender, requestModelsAutoRefresh, isTrustedSender, requestByokPickerRefresh,
+    }));
 
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open'),
     ).resolves.toEqual({ ok: true });
     expect(assertTrustedSender).toHaveBeenCalledOnce();
     expect(requestModelsAutoRefresh).toHaveBeenCalledWith('model-selector-open');
+    expect(requestByokPickerRefresh).toHaveBeenCalledOnce();
+
+    await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open');
+    isTrustedSender.mockReturnValue(false);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open');
+    expect(requestByokPickerRefresh).toHaveBeenCalledOnce();
+    pendingByok.resolve();
   });
 
   it('rejects foreground and unknown renderer triggers', async () => {
@@ -1399,6 +1493,45 @@ describe('provider:models-auto-refresh handler', () => {
       harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open'),
     ).rejects.toThrow(/PERMISSION_DENIED/);
     expect(requestModelsAutoRefresh).not.toHaveBeenCalled();
+  });
+
+  it('allows same-account remote owner controllers to trigger model-selector-open asynchronously', async () => {
+    const harness = new IpcHarness();
+    const assertTrustedSender = vi.fn(() => {
+      throw new Error('[PERMISSION_DENIED] untrusted sender');
+    });
+    const requestByokPickerRefresh = vi.fn();
+    let resolveRefresh!: () => void;
+    const requestModelsAutoRefresh = vi.fn(
+      () => new Promise<void>((resolve) => { resolveRefresh = resolve; }),
+    );
+    registerProviderHandlers(
+      harness,
+      makeDeps({
+        assertTrustedSender,
+        isRemoteContextRead: () => true,
+        isTrustedSender: () => true,
+        requestByokPickerRefresh,
+        requestModelsAutoRefresh,
+      }),
+    );
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open'),
+    ).resolves.toEqual({ ok: true });
+    expect(assertTrustedSender).not.toHaveBeenCalled();
+    expect(requestByokPickerRefresh).not.toHaveBeenCalled();
+    expect(requestModelsAutoRefresh).toHaveBeenCalledExactlyOnceWith('model-selector-open');
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open'),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'network-restored'),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    expect(requestModelsAutoRefresh).toHaveBeenCalledTimes(1);
+
+    resolveRefresh();
   });
 });
 
@@ -1988,6 +2121,175 @@ describe('provider:custom:* CRUD handlers', () => {
     ).resolves.toEqual({ ok: true });
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(finalize).toHaveBeenCalledTimes(2);
+  });
+
+  it('binds overlapping OpenRouter image discoveries, prices and listing receipts to the saved connection', async () => {
+    mountDb();
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (id: string): CustomProviderConfig => ({
+      id, name: id, runtimes: { pi: { baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'both', name: 'Both', defaultEnabled: false }] } },
+    });
+    const a = config('studio-a');
+    const b = config('studio-b');
+    await createCustomProvider(a);
+    await createCustomProvider(b);
+    let release!: () => void;
+    let markStarted!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    let reads = 0;
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null }),
+      readCustomProviderKeyForMutation: id => id,
+      fetchModels: spec => {
+        const first = ++reads === 1;
+        return fetchProviderModels(spec, async (url, init) => {
+          const id = spec.savedProviderId!;
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + id);
+          const modality = new URL(String(url)).searchParams.get('output_modalities');
+          if (first && modality === 'image') { markStarted(); await stalled; }
+          const architecture = { input_modalities: ['text'], output_modalities: ['text', 'image'] };
+          const both = { id: 'both', architecture, pricing: { prompt: id === a.id ? '0.000002' : '0.000009' } };
+          return Response.json({ data: modality === 'speech' ? [] : modality === 'image'
+            ? [both, { id: id + '/canvas', architecture: { ...architecture, output_modalities: ['image'] } }]
+            : [both] });
+        });
+      },
+    }));
+    const fetch = (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'pi', baseUrl, authMethod: 'apiKey', apiKey: id, savedProviderId: id,
+    }) as Promise<{ models: DiscoveredModel[]; listingReceipt: string }>;
+    const earlier = fetch(a.id);
+    await started;
+    const second = await fetch(b.id);
+    const latest = await fetch(a.id);
+    release();
+    expect(await earlier).toEqual({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    expect(second.models.map(model => model.id)).toEqual(['both', 'studio-b/canvas']);
+    expect(latest.models.map(model => model.id)).toEqual(['both', 'studio-a/canvas']);
+    expect(second.models[0]?.discoveredCost?.input).toBe(9);
+    expect(latest.models[0]?.discoveredCost?.input).toBe(2);
+    expect(latest.listingReceipt).toBeTruthy();
+    expect(latest.listingReceipt).not.toBe(second.listingReceipt);
+    const save = async (connection: CustomProviderConfig, models: DiscoveredModel[], receipt: string) => {
+      const runtime = connection.runtimes.pi!;
+      const next = mergeDiscoveredRuntimeModels(runtime.models, models).map(model => ({ ...model, listedUpstream: true }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...connection, runtimes: { pi: { ...runtime, models: next } } },
+        {}, { listingReceipts: { pi: receipt } });
+      return (await getCustomProvider(connection.id))!.runtimes.pi!.models;
+    };
+    expect((await save(b, second.models, latest.listingReceipt)).some(model => model.listedUpstream)).toBe(false);
+    const saved = await save(a, latest.models, latest.listingReceipt);
+    expect(saved.every(model => model.listedUpstream)).toBe(true);
+    expect(saved.find(model => model.id === 'both')).toMatchObject({ defaultEnabled: false, discoveredCost: { input: 2 } });
+  });
+
+  it.each([
+    ['another account', { dataOwnerId: 'owner-b', generation: 2 }],
+    ['a new session of the same account', { dataOwnerId: 'owner-a', generation: 3 }],
+  ])('does not save a refreshed catalog over the same connection id after switching to %s', async (_name, next) => {
+    mountDb();
+    let owner = { dataOwnerId: 'owner-a', generation: 1 };
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => owner }));
+    const config = (name: string, contextWindow: number): CustomProviderConfig => ({ id: 'openrouter', name, runtimes: {
+      codex: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'both', name: 'Both', contextWindow, defaultEnabled: false }] },
+    } });
+    const refresh = async () => ({ listingReceipts: { codex: (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: 'https://openrouter.ai/api/v1', authMethod: 'apiKey', savedProviderId: 'openrouter',
+    }) as { listingReceipt: string }).listingReceipt } });
+    await createCustomProvider(config('Current', 64_000));
+    const before = await getCustomProvider('openrouter');
+    const stale = await refresh();
+    owner = next;
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Previous', 8_000), {}, stale))
+      .rejects.toThrow(/active account changed/);
+    expect(await getCustomProvider('openrouter')).toEqual(before);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Refreshed', 64_000), {}, await refresh());
+    expect((await getCustomProvider('openrouter'))?.name).toBe('Refreshed');
+  });
+
+  describe('when a listing receipt is no longer held', () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (name: string, listed = false): CustomProviderConfig => {
+      const runtime = { baseUrl, models: [{ id: 'both', name: 'Both', ...(listed && { listedUpstream: true as const }) }] };
+      return { id: 'openrouter', name, runtimes: { codex: runtime, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' } } };
+    };
+    const connect = (owner: { dataOwnerId: string; generation: number }) => {
+      const session = { owner };
+      const harness = new IpcHarness();
+      registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => session.owner }));
+      const list = async (agent: 'codex' | 'pi' = 'codex') => (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', savedProviderId: 'openrouter',
+      }) as { listingReceipt: string }).listingReceipt;
+      return {
+        list,
+        switchTo: (next: typeof owner) => { session.owner = next; },
+        listUntilDropped: async () => { for (let count = 0; count < 64; count++) await list(); },
+        save: (...options: object[]) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Saved', true), {}, ...options),
+      };
+    };
+    const first = { dataOwnerId: 'owner-a', generation: 1 };
+    const second = { dataOwnerId: 'owner-b', generation: 2 };
+    const expectSaved = async (listed: boolean) => {
+      const saved = await getCustomProvider('openrouter');
+      expect(saved?.name).toBe('Saved');
+      expect(saved?.runtimes.codex?.models[0]?.listedUpstream).toBe(listed || undefined);
+    };
+
+    it.each([
+      ['another account', [second]],
+      ['another account and back', [second, { dataOwnerId: 'owner-a', generation: 3 }]],
+      ['a new session of the same account', [{ dataOwnerId: 'owner-a', generation: 2 }]],
+    ] as const)('refuses to save the earlier catalog after switching to %s', async (_name, sessions) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const before = await getCustomProvider('openrouter');
+      const receipt = await app.list();
+      for (const session of sessions) {
+        app.switchTo(session);
+        await app.listUntilDropped();
+      }
+      await expect(app.save({ listingReceipts: { codex: receipt } })).rejects.toThrow(/active account changed/);
+      await expect(app.save({ listingReceipts: { codex: receipt, pi: await app.list('pi') } })).rejects.toThrow(/active account changed/);
+      expect(await getCustomProvider('openrouter')).toEqual(before);
+      await app.save({ listingReceipts: { codex: await app.list() } });
+      await expectSaved(true);
+    });
+
+    it('still saves for the same session without trusting the listing marker', async () => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const receipt = await app.list();
+      await app.listUntilDropped();
+      await app.save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
+
+    it.each([
+      ['no options', []],
+      ['no receipts', [{ source: 'manual-settings' }]],
+      ['empty receipts', [{ listingReceipts: {} }]],
+      ['a receipt of the earlier format', [{ listingReceipts: { codex: '00000000-0000-4000-8000-000000000000' } }]],
+    ] as const)('still saves after an account switch with %s', async (_name, options) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      app.switchTo(second);
+      await app.save(...options);
+      await expectSaved(false);
+    });
+
+    it('still saves with a receipt issued before a restart', async () => {
+      mountDb();
+      await createCustomProvider(config('Current'));
+      const receipt = await connect({ dataOwnerId: 'owner-a', generation: 5 }).list();
+      await connect(first).save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
   });
 
   it('keeps the upstream listing marker across saves and drops it on a key or endpoint change', async () => {
@@ -4911,6 +5213,7 @@ describe('provider:oauth mutation ordering', () => {
     });
     const broadcastToAllWindows = vi.fn();
     const bindings = { cloudManagementExecution: () => null, subscriptionAccountKind: () => null, isCodexAccountProvider: () => false,
+      PI_GOOGLE_AI_ULTRA_PROVIDER,
       getActiveCatalog: () => catalog, storedCustomProviderId, runGenericOAuthLogin,
       broadcastToAllWindows, MAKER_PUSH, deriveModelsDiscoveryUrl, discoverGenericOAuthModels,
       getCustomProvider, mergeDiscoveredModelsIntoConfig, updateCustomProviderIfUnchanged,
@@ -5179,6 +5482,23 @@ describe('provider:oauth mutation ordering', () => {
     finishLogin({ ok: false });
     await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
   });
+  it('only permits local Pi sign-in for Ultra from its initiating window', async () => {
+    const harness = new IpcHarness();
+    const oauthLogin = vi.fn(async () => ({ ok: true }));
+    registerProviderHandlers(harness, makeDeps({ oauthLogin }));
+    const options = { method: 'local', ownerId: 'pi-import-owner' };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openai', options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    expect(oauthLogin).not.toHaveBeenCalled();
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .resolves.toEqual({ ok: true });
+    expect(oauthLogin).toHaveBeenCalledExactlyOnceWith(
+      PI_GOOGLE_AI_ULTRA_PROVIDER, expect.any(Function), expect.any(Function), 'local', expect.any(Function),
+    );
+  });
+
   it('sends browser recovery only to the owning renderer and rejects stale progress', async () => {
     const harness = new IpcHarness();
     const send = vi.fn();
@@ -5361,6 +5681,32 @@ describe('provider:oauth mutation ordering', () => {
     expect(saved.name).toBe(interleaving === 'settings-edit' ? 'Edited while logging in' : config.name);
   });
 
+  it.each([true, false])('rolls back a stale login after a successful capability commit (restored=%s)', async (restored) => {
+    const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
+    let finishCapabilityCommit!: (committed: boolean) => void;
+    const commitAccountCapabilities = vi.fn(() => new Promise<boolean>((resolve) => { finishCapabilityCommit = resolve; }));
+    const rollbackCredentials = vi.fn(() => restored);
+    const afterCommit = vi.fn(async () => {});
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: async () => ({ ok: true, rollbackCredentials, commitAccountCapabilities, afterCommit }),
+    }));
+
+    const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
+    await vi.waitFor(() => expect(commitAccountCapabilities).toHaveBeenCalledOnce());
+    ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
+    finishCapabilityCommit(true);
+
+    if (restored) await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+    else await expect(login).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(rollbackCredentials).toHaveBeenCalledOnce();
+    expect(commitRoute).toHaveBeenCalledTimes(restored ? 0 : 1);
+    expect(afterCommit).not.toHaveBeenCalled();
+  });
+
   it('does not restore an old account grant when a stale settings dialog saves after login acceptance', async () => {
     mountDb();
     const initial: CustomProviderConfig = { ...validConfig,
@@ -5448,17 +5794,25 @@ describe('provider:oauth mutation ordering', () => {
     expect(rollbackCredentials).toHaveBeenCalledTimes(cancelled ? 1 : 0);
   });
 
-  it('keeps accepted credentials when cancelled during presentation refresh', async () => {
+  it.each(['cancel', 'owner-switch'] as const)('keeps accepted credentials after %s during presentation refresh', async (action) => {
     const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
     let finishRefresh!: () => void;
     const afterCommit = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve; }));
     const rollbackCredentials = vi.fn(() => true);
-    registerProviderHandlers(harness, makeDeps({ oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })) }));
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })),
+    }));
     const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
     await vi.waitFor(() => expect(afterCommit).toHaveBeenCalledOnce());
-    await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    if (action === 'cancel') await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    else ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
     finishRefresh();
-    await expect(login).resolves.toEqual({ ok: true });
+    await expect(login).resolves.toEqual(action === 'cancel' ? { ok: true } : { ok: false, reason: 'login_cancelled' });
+    expect(commitRoute).toHaveBeenCalledOnce();
     expect(rollbackCredentials).not.toHaveBeenCalled();
   });
 
@@ -5609,6 +5963,32 @@ describe('model context limit IPC', () => {
   const primary = { providerId: 'openai', agent: 'codex' as const, modelId: 'gpt-6' };
   const related = { providerId: 'openai', agent: 'claude-code' as const, modelId: 'chatgpt/gpt-6' };
   const stamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+
+  it('validates the owner, custom model and declared capabilities before writing reasoning', async () => {
+    const harness = new IpcHarness();
+    const write = vi.fn(async () => {});
+    const provider = catalogView('custom', { codex: ['local'] });
+    provider.source = 'user';
+    const model = provider.models.codex![0]!;
+    model.userModelConfig = { id: 'local', name: 'Local' };
+    model.efforts = [];
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+      listProviders: async () => [provider],
+      writeModelReasoningOverride: write,
+    }));
+    const target = { ...primary, providerId: 'custom', modelId: 'local' };
+    const set = (value: unknown, owner = stamp) => harness.invoke(MAKER_INVOKE.MODEL_REASONING_SET, target, value, owner);
+    await expect(set('low-high')).resolves.toEqual({ ok: true });
+    expect(write).toHaveBeenCalledWith([target], 'low-high', expect.any(Function));
+    await expect(set('low-high', { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
+    await expect(set('untrusted')).rejects.toThrow();
+    model.supportsReasoning = false;
+    await expect(set('low-high')).rejects.toThrow();
+    provider.source = 'builtin';
+    await expect(set(null)).rejects.toThrow();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
 
   it('writes explicit false for all aliases and rejects stale owners, missing models and invalid values', async () => {
     const harness = new IpcHarness();
@@ -7122,6 +7502,37 @@ describe('receiving-client remote provider disable', () => {
     })).rejects.toThrow(/INVALID_PARAMS/);
     expect(deps.listRemoteProviders).not.toHaveBeenCalled();
   });
+});
+
+it('exposes reasoning levels and reset through the model configuration tools', async () => {
+  const target = { providerId: 'local', agent: 'pi', modelId: 'chat' };
+  const provider = catalogView('local', { pi: ['chat'] });
+  provider.source = 'user';
+  const model = provider.models.pi![0]!;
+  model.userModelConfig = { id: 'chat', name: 'Chat' };
+  model.efforts = [];
+  configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    currentOwnerSession: () => ({ dataOwnerId: 'test-user', generation: 1 }),
+    listProviders: async () => [provider],
+    readModelImageInputOverride: () => null,
+    readModelContextLimit: () => ({ limit: null, isCustomized: false }),
+    writeModelContextLimit: () => {},
+    writeModelReasoningOverride: async (_, value) => {
+      model.reasoningOverride = value ?? undefined;
+      model.efforts = value === 'low-high' ? ['low', 'high'] : [];
+    },
+  })));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: input => manageAppModels(input, async () => {}) } },
+    { agentKind: 'pi', workingDir: '/fixture', sessionId: 'test-task' });
+  try {
+    for (const value of ['low-high', null]) {
+      const result = await server.hostTools.call('set_model_configuration', { target, change: { setting: 'reasoning', value } });
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text).ok).toBe(true);
+      const read = await server.hostTools.call('get_model_configuration', { target });
+      expect(JSON.parse((read.content as { text: string }[])[0]!.text).reasoning)
+        .toMatchObject({ value, efforts: value ? ['low', 'high'] : [] });
+    }
+  } finally { await server.close(); }
 });
 
 it('reads and clears a manual route context override through the model tools', async () => {

@@ -1,5 +1,15 @@
 export const MANAGED_WORKTREE_DIR_NAME = '.cindy-worktrees';
 
+export const WORKTREE_RESERVATION_CONFLICT_REASON = 'worktree-reservation-conflict';
+export const WORKTREE_RESERVATION_CONFLICT_MESSAGE =
+  'The reserved directory contains files. All were kept. Only if this workspace is still awaiting checkout, check hidden items, leave .git in place and move confirmed extras out before retrying.';
+
+export class ReservationConflictError extends Error {
+  constructor() {
+    super(WORKTREE_RESERVATION_CONFLICT_MESSAGE);
+  }
+}
+
 export const LEGACY_MANAGED_WORKTREE_DIR_NAME = '.xdt-worktrees';
 
 export const MANAGED_WORKTREE_DIR_NAMES = [
@@ -137,4 +147,26 @@ export function sessionTaskProjectIconDirectory(session: Parameters<typeof sessi
   if (session.workspaceKind === 'dialogue' && !session.taskProjectDir && !session.companion?.taskProjectDir) return null;
   const directory = sessionTaskProjectDirectory(session)?.trim();
   return directory ? collapseWorktreeDirForGrouping(directory) : null;
+}
+
+export type WorktreeMode = 'main' | 'on-demand' | 'immediate';
+
+export function remoteWorktreeProjectKey(deviceId: string, path?: string | null): string | null {
+  if (!deviceId.trim() || !path?.trim()) return null;
+  const normalized = path.trim().replace(/\\/g, '/');
+  let end = normalized.length;
+  while (end > 0 && normalized.charCodeAt(end - 1) === 47) end -= 1;
+  const root = normalized.slice(0, end) || normalized;
+  const canonical = /^[A-Za-z]:/.test(root) ? root.toLowerCase() : root;
+  return `remote-worktree:${encodeURIComponent(deviceId)}/${encodeURIComponent(canonical)}`;
+}
+
+export function worktreeModeForPreference(enabled: boolean, mode?: unknown): WorktreeMode {
+  return !enabled ? 'main' : mode === 'on-demand' ? 'on-demand' : 'immediate';
+}
+
+export function onDemandWorktreeRequest(onDemand: boolean, agentKind: unknown, agentDeviceId?: unknown) {
+  const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
+  if (!onDemand || agentDeviceId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')) return {};
+  return { onDemand: true as const, agentKind: kind };
 }

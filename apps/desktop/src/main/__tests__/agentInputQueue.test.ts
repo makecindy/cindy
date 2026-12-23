@@ -1,3 +1,4 @@
+import { readQueueMerge } from '../maker-ipc/inputQueueEditCore.js';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -58,6 +59,13 @@ function queuedMessage(files: AgentInputQueuedMessage['files']): AgentInputQueue
 }
 
 describe('agentInputQueue', () => {
+  it('requires a dense list of distinct IDs at the desktop merge boundary', () => {
+    for (const ids of [['a', 'a'], ['a', , 'b'], [, 'b'], ['a', '']]) {
+      expect(() => readQueueMerge('task', ids)).toThrow();
+    }
+    expect(readQueueMerge('task', ['b', 'a'])).toEqual({ sessionId: 'task', clientIds: ['b', 'a'] });
+  });
+
   it('projects the send_to_session path only from the host-reconciled live session route', () => {
     const href = 'cindy://session/target';
     const queued = {
@@ -285,8 +293,9 @@ describe('agentInputQueue', () => {
 
   it('keeps the plain note byte-identical and pins its exact wording', () => {
     expect(ANNOTATED_IMAGE_NOTE).toBe(
-      'Note: the red freehand marks on the attached image(s) are annotations drawn by the user ' +
-        'to highlight the region(s) they are referring to; they are not part of the original image.',
+      'Note: the outlined marks drawn on the attached image(s) (freehand strokes, shapes, arrows, ' +
+        'numbers or text) are annotations added by the user to point out what they are referring to; ' +
+        'they are not part of the original image.',
     );
     expect(ANNOTATED_IMAGE_REGIONS_PREFIX).toBe(
       'Marked regions (normalized image coordinates, origin top-left; ' +
@@ -345,6 +354,36 @@ describe('agentInputQueue', () => {
         },
       ],
     });
+  });
+
+  it('explains which part of the original a cropped image shows, before its marked regions', () => {
+    const cropped = (annotationCrop: unknown) => ({
+      id: 'image-1',
+      name: 'shot.png',
+      path: '/repo/shot.png',
+      ext: '.png',
+      size: 128,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: 'xdt-image://session/shot.png',
+      annotated: true,
+      annotationRegions: [{ x0: 0.25, y0: 0.3, x1: 0.5, y1: 0.6, labels: ['1'] }],
+      annotationCrop: annotationCrop as never,
+    });
+    const note = (annotationCrop: unknown) => {
+      const { content } = buildMakerUserMessage(queuedMessage([cropped(annotationCrop)])) as {
+        content: Array<{ type: string; text?: string }>;
+      };
+      return content.at(-1)?.text?.split('\n');
+    };
+    const regions = `${ANNOTATED_IMAGE_REGIONS_PREFIX}image 1: x 0.25–0.50, y 0.30–0.60 (labeled "1").`;
+    expect(note({ x0: 0.3, y0: 0.2, x1: 0.7, y1: 0.8 })).toEqual([
+      ANNOTATED_IMAGE_NOTE,
+      'Cropped by the user to the marked area, shown as normalized coordinates of the full original: ' +
+        'image 1: x 0.30–0.70, y 0.20–0.80.',
+      regions,
+    ]);
+    expect(note({ x0: 0.7, y0: 0.2, x1: 0.3, y1: 0.8 })).toEqual([ANNOTATED_IMAGE_NOTE, regions]);
   });
 
   it('falls back to the plain note when region data is missing or malformed', () => {
@@ -840,6 +879,31 @@ describe('agentInputQueue', () => {
     const updated = updateQueuedMessageContent(old, next);
     expect(updated.agentReferences).toBeUndefined();
     expect(updated.persistedContent).toBe(next.persistedContent);
+  });
+
+  it('adopts dictation that an edit adds to a typed queued row', () => {
+    const typed = queuedMessage(undefined);
+    const edited = queuedMessage(undefined);
+    edited.text = 'typed text plus dictated words';
+    edited.persistedContent = edited.text;
+    edited.chatMessage.content = edited.text;
+    edited.voiceDictation = true;
+
+    const updated = updateQueuedMessageContent(typed, edited);
+    expect(updated.text).toBe(edited.text);
+    expect(updated.voiceDictation).toBe(true);
+  });
+
+  it('keeps the dictation marker a queued row already carried', () => {
+    const dictated = queuedMessage(undefined);
+    dictated.voiceDictation = true;
+    const edited = queuedMessage(undefined);
+    edited.text = 'rewritten by hand';
+    edited.persistedContent = edited.text;
+    edited.chatMessage.content = edited.text;
+
+    const updated = updateQueuedMessageContent(dictated, edited);
+    expect(updated.voiceDictation).toBe(true);
   });
 });
 

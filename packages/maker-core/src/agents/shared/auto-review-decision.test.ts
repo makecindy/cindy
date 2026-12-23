@@ -20,6 +20,7 @@ import {
   createAutoReviewConfirmUndeliveredNotice,
   isAutoReviewConfirmUndeliveredNotice,
   isAutoReviewUnavailableNotice,
+  isPermissionConfirmationTimeoutReason,
   isSystemPermissionDenialReason,
   composeAutoReviewIntentWithApprovedPlan,
   composeAutoReviewIntentWithClarification,
@@ -34,6 +35,7 @@ import {
   sameAutoReviewAuthority,
   formatPermissionDenial,
   PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
+  PERMISSION_UNATTENDED_BLOCKED_GUIDANCE,
   toolAutoReviewAction,
   type AutoReviewRequest,
 } from './auto-review-decision.js';
@@ -50,6 +52,21 @@ it('uses a Host-restored authorization snapshot without reviving live or decorat
   expect(appendAutoReviewUserIntent('Send the report.', 'continue', {
     [AUTO_REVIEW_USER_INTENT]: '',
   })).toBe('');
+});
+
+it.each([
+  { kind: 'file-write', path: '/repo/report.txt' },
+  { kind: 'exec', command: 'npm test' },
+] as const)('requests confirmation for $kind when inherited Lead authorization was revoked', async action => {
+  const input = {
+    agentKind: 'pi', model: 'mock', userIntent: '', action, workspaceRoots: roots, platform: 'linux',
+    orcaLeadAuthorization: { revision: 'guest', revoked: true },
+  } as const;
+  const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
+  expect((await resolveAutoReviewDecision(input, reviewer)).verdict).toBe('ask');
+  expect((await resolveAutoReviewDecision(input, reviewer, true)).verdict).toBe('ask');
+  expect(reviewer).not.toHaveBeenCalled();
+  expect((await resolveAutoReviewDecision({ ...input, action: { kind: 'read', path: '/repo/report.txt' } }, reviewer)).verdict).toBe('allow');
 });
 
 afterEach(() => {
@@ -483,6 +500,17 @@ describe('annotatePermissionRequestForUnavailableReview', () => {
 });
 
 describe('isSystemPermissionDenialReason', () => {
+  it.each(['owner_changed', 'session_replaced'])('treats the Host boundary code %s as a system denial', (reason) => {
+    expect(isSystemPermissionDenialReason(reason)).toBe(true);
+    expect(isPermissionConfirmationTimeoutReason(reason)).toBe(false);
+    expect(formatPermissionDenial('system', reason)).toBe(`Cindy could not approve this tool call: ${reason}`);
+  });
+
+  it.each(['unknown_code', 'owner_changed: wrong person', 'session_replaced_note', 'user_denied'])(
+    'keeps the unlisted reason %s attributed to the user',
+    (reason) => expect(isSystemPermissionDenialReason(reason)).toBe(false),
+  );
+
   it('treats router and timeout codes as system denials, not user clicks', () => {
     expect(isSystemPermissionDenialReason('timeout')).toBe(true);
     expect(isSystemPermissionDenialReason('no_interaction_resolver')).toBe(true);
@@ -809,6 +837,20 @@ it('keeps other system and user denials free of the timeout guidance', () => {
   expect(formatPermissionDenial('user', 'timeout')).toBe('User denied this tool call via Cindy: timeout');
 });
 
+it.each(['User denied', ' user denied ', 'user_denied', 'wechat_user_denied', 'wecom_user_denied', 'dingtalk_user_denied'])(
+  'does not echo the placeholder user denial reason %j',
+  (reason) => {
+    expect(formatPermissionDenial('user', reason)).toBe('User denied this tool call via Cindy.');
+  },
+);
+
+it('keeps meaningful user notes and non-user sources when the text resembles a placeholder', () => {
+  expect(formatPermissionDenial('user', 'User denied: wrong recipient')).toBe('User denied this tool call via Cindy: User denied: wrong recipient');
+  expect(formatPermissionDenial('user', '不允许')).toBe('User denied this tool call via Cindy: 不允许');
+  expect(formatPermissionDenial('auto', 'User denied')).toBe('Cindy Auto-review denied this tool call: User denied');
+  expect(formatPermissionDenial('system', 'user_denied')).toBe('Cindy could not approve this tool call: user_denied');
+});
+
 
 describe('agent text tracker for Auto review', () => {
   const text = (value: string, extra: Record<string, unknown> = {}) => ({ type: 'text', data: { text: value }, ...extra });
@@ -992,5 +1034,12 @@ describe('Host-stamped references the current message points at', () => {
     expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'guest', source: 'group' })).toBe(false);
     expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'unknown', source: 'direct' })).toBe(false);
     expect(sameAutoReviewAuthority({ requesterAuthority: 'guest', source: 'group' }, undefined)).toBe(false);
+  });
+
+  it('treats unattended_permission_blocked as a system denial reason with stop-retrying guidance', () => {
+    expect(isSystemPermissionDenialReason('unattended_permission_blocked')).toBe(true);
+    const formatted = formatPermissionDenial('system', 'unattended_permission_blocked');
+    expect(formatted).toContain(PERMISSION_UNATTENDED_BLOCKED_GUIDANCE);
+    expect(formatted).not.toContain(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE);
   });
 });

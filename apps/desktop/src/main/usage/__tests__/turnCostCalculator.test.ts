@@ -1,6 +1,10 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import {
+  DEEPSEEK_TIME_OF_USE_SCHEDULE,
+  resolveDeepSeekPricingPeriod,
+} from '../../../shared/deepseekTimeOfUse';
 import { providerReferencePriceQuote, subscriptionDirectPriceQuote } from '../../../shared/modelPriceQuote';
 
 import type { ModelUsageDeltaEntry } from '../modelUsageDelta';
@@ -1284,6 +1288,81 @@ describe('subscription value and usage details', () => {
     ).toBeNull();
   });
 
+  it('uses per-request segments for 1h cache writes and fast pricing in subscription estimates and falls back on empty segments', () => {
+    const pricing: ModelPricingCatalog = {
+      anthropic: {
+        'claude-opus-5-5': {
+          providerId: 'anthropic',
+          modelId: 'claude-opus-5-5',
+          currency: 'USD',
+          source: 'provider-reference',
+          approximate: true,
+          inputPerMtok: 4,
+          outputPerMtok: 20,
+          cacheReadPerMtok: 0.2,
+          cacheCreatePerMtok: 5,
+          cacheCreate1hPerMtok: 8,
+          priority: {
+            inputPerMtok: 8,
+            outputPerMtok: 40,
+            cacheReadPerMtok: 0.4,
+            cacheCreatePerMtok: 10,
+            cacheCreate1hPerMtok: 16,
+          },
+        },
+      },
+    };
+    const with1hSegment: ResolvedModelCost = {
+      ...resolvedModel('claude-opus-5-5', {
+        inputTokens: 1_000_000,
+        cacheCreateTokens: 1_000_000,
+      }),
+      segments: [{
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 1_000_000,
+        cacheCreate1hTokens: 1_000_000,
+      }],
+    };
+    expect(estimateClaudeSubscriptionTurnValue([with1hSegment], pricing)).toMatchObject({
+      amount: 12,
+      currency: 'USD',
+      kind: 'value-estimate',
+    });
+
+    const withFastSegment: ResolvedModelCost = {
+      ...resolvedModel('claude-opus-5-5', { inputTokens: 1_000_000 }),
+      segments: [{
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        priceVariant: 'fast',
+      }],
+    };
+    expect(estimateClaudeSubscriptionTurnValue([withFastSegment], pricing)).toMatchObject({
+      amount: 8,
+      currency: 'USD',
+      kind: 'value-estimate',
+    });
+
+    const withEmptySegments: ResolvedModelCost = {
+      ...resolvedModel('claude-opus-5-5', { inputTokens: 1_000_000 }),
+      segments: [],
+    };
+    expect(estimateClaudeSubscriptionTurnValue([withEmptySegments], pricing)).toMatchObject({
+      amount: 4,
+      currency: 'USD',
+      kind: 'value-estimate',
+    });
+    const [fast] = withFastSegment.segments!;
+    const partial = { ...fast!, inputTokens: 200_000 };
+    expect(estimateClaudeSubscriptionTurnValue([{ ...withFastSegment, segments: [{ ...partial, priceVariant: 'standard' }] }], pricing))
+      .toMatchObject({ amount: 4, kind: 'value-estimate' });
+    expect(estimateClaudeSubscriptionTurnValue([{ ...withFastSegment, segments: [partial] }], pricing)).toBeNull();
+  });
+
   it('builds token totals and structured per-model costs from model deltas', () => {
     const deltas = [
       delta('claude-opus-4-8', {
@@ -1599,6 +1678,19 @@ describe('PR #11464 Codex P2 regressions', () => {
         collisionResult.perModel,
       )?.model,
     ).toBe('claude-sonnet-4-6');
+    expect(
+      buildClaudeTurnUsageDetails(
+        undefined,
+        [delta('claude-sonnet-4-6', { inputTokensDelta: 2_000_000 })],
+        'fallback',
+        collisionResult.perModel,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )?.hasUnpricedUsage,
+    ).toBe(true);
   });
 });
 
@@ -1736,5 +1828,174 @@ describe('properties from fix history', () => {
       ),
       { seed: 0x6a05, numRuns: 200 },
     );
+  });
+
+  it('accepts a bounded request model and drops invalid pricing identities', () => {
+    const tokens = { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const rows = normalizeTurnUsageSegments([
+      { ...tokens, model: 'served', requestModel: '  byok-company/model  ', extra: 'ignored' },
+      { ...tokens, requestModel: 'x'.repeat(513) },
+      { ...tokens, requestModel: 42 },
+    ]);
+    expect(rows[0]).toMatchObject({ model: 'served', requestModel: 'byok-company/model' });
+    expect(rows[0]).not.toHaveProperty('extra');
+    expect(rows[1]).not.toHaveProperty('requestModel');
+    expect(rows[2]).not.toHaveProperty('requestModel');
+  });
+
+  it('preserves valid requestedAt and drops invalid timestamps in normalizeTurnUsageSegments', () => {
+    const tokens = { inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const validTs = Date.parse('2026-12-22T11:59:59+08:00');
+    const rows = normalizeTurnUsageSegments([
+      { ...tokens, requestedAt: validTs },
+      { ...tokens, requestedAt: 0 },
+      { ...tokens, requestedAt: -100 },
+      { ...tokens, requestedAt: Number.NaN },
+      { ...tokens, requestedAt: '2026-12-22T11:59:59+08:00' },
+    ]);
+    expect(rows[0].requestedAt).toBe(validTs);
+    expect(rows[1]).not.toHaveProperty('requestedAt');
+    expect(rows[2]).not.toHaveProperty('requestedAt');
+    expect(rows[3]).not.toHaveProperty('requestedAt');
+    expect(rows[4]).not.toHaveProperty('requestedAt');
+  });
+});
+
+describe('DeepSeek custom time-of-use pricing', () => {
+  it('classifies Beijing weekday peak windows, off-peak hours, weekends, and Chinese statutory holidays', () => {
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T08:59:59+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T09:00:00+08:00'))).toBe('peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T11:59:59+08:00'))).toBe('peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T12:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T13:59:59+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T14:00:00+08:00'))).toBe('peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T17:59:59+08:00'))).toBe('peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-22T18:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-26T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-12-27T15:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2026-10-01T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-02-05T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-02-08T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-02-14T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-06-09T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-06-10T10:00:00+08:00'))).toBe('peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-09-15T10:00:00+08:00'))).toBe('off-peak');
+    expect(resolveDeepSeekPricingPeriod(Date.parse('2027-09-16T10:00:00+08:00'))).toBe('peak');
+    expect(resolveDeepSeekPricingPeriod(Number.NaN)).toBeNull();
+  });
+
+  it('prices cross-boundary requests in one turn by each request dispatch timestamp', () => {
+    const customQuote: ModelPriceQuote = {
+      providerId: 'deepseek',
+      modelId: 'deepseek-v4-pro',
+      currency: 'CNY',
+      source: 'user-override',
+      approximate: true,
+      inputPerMtok: 3,
+      outputPerMtok: 9,
+      cacheReadPerMtok: 0.3,
+      cacheCreatePerMtok: 0.6,
+      timeOfUse: {
+        schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+        offPeak: {
+          inputPerMtok: 1.2,
+          outputPerMtok: 4.5,
+          cacheReadPerMtok: 0.1,
+          cacheCreatePerMtok: 0.2,
+        },
+      },
+    };
+    const peakSegment = {
+      id: 'req-1',
+      inputTokens: 100_000,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+      requestedAt: Date.parse('2026-12-22T11:59:59+08:00'),
+    };
+    const offPeakSegment = {
+      id: 'req-2',
+      inputTokens: 100_000,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+      requestedAt: Date.parse('2026-12-22T12:00:00+08:00'),
+    };
+    const peakOnly = computeGatewaySegmentedTurnCost([peakSegment], customQuote);
+    const offPeakOnly = computeGatewaySegmentedTurnCost([offPeakSegment], customQuote);
+    expect(peakOnly).toBeCloseTo(0.3, 10);
+    expect(offPeakOnly).toBeCloseTo(0.12, 10);
+
+    const turnResult = resolveTurnCost({
+      rawModel: 'deepseek-v4-pro',
+      agent: 'pi',
+      tokens: {
+        inputTokens: 200_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+      },
+      pricing: { deepseek: { 'deepseek-v4-pro\0pi': customQuote } },
+      context: { providerId: 'deepseek', billingRoute: 'provider-api', region: 'cn' },
+      segments: [peakSegment, offPeakSegment],
+    });
+    expect(turnResult.source).toBe('reference');
+    expect(turnResult.money?.currency).toBe('CNY');
+    expect(turnResult.money?.kind).toBe('value-estimate');
+    expect(turnResult.money?.approximate).toBe(true);
+    expect(turnResult.money?.amount).toBeCloseTo(0.42, 10);
+
+    const withOutputAndCache = computeGatewaySegmentedTurnCost(
+      [
+        {
+          inputTokens: 50_000,
+          outputTokens: 20_000,
+          cacheReadTokens: 100_000,
+          cacheCreateTokens: 50_000,
+          requestedAt: Date.parse('2026-12-22T11:59:59+08:00'),
+        },
+        {
+          inputTokens: 50_000,
+          outputTokens: 20_000,
+          cacheReadTokens: 100_000,
+          cacheCreateTokens: 50_000,
+          requestedAt: Date.parse('2026-12-22T12:00:00+08:00'),
+        },
+      ],
+      customQuote,
+    );
+    expect(withOutputAndCache).toBeCloseTo(
+      (50_000 * 3 + 20_000 * 9 + 100_000 * 0.3 + 50_000 * 0.6) / 1_000_000 +
+        (50_000 * 1.2 + 20_000 * 4.5 + 100_000 * 0.1 + 50_000 * 0.2) / 1_000_000,
+      10,
+    );
+  });
+
+  it('keeps standard pricing without splitting when per-request timestamps or boundaries are unavailable', () => {
+    const customQuote: ModelPriceQuote = {
+      providerId: 'deepseek',
+      modelId: 'deepseek-v4-pro',
+      currency: 'CNY',
+      source: 'user-override',
+      approximate: true,
+      inputPerMtok: 3,
+      outputPerMtok: 9,
+      timeOfUse: {
+        schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+        offPeak: {
+          inputPerMtok: 1.2,
+          outputPerMtok: 4.5,
+        },
+      },
+    };
+    const tokens = { inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    expect(computePriceQuoteTurnMoney(tokens, customQuote)?.amount).toBeCloseTo(0.3, 10);
+    expect(computeGatewaySegmentedTurnCost([tokens], customQuote)).toBeCloseTo(0.3, 10);
+    expect(
+      computeGatewaySegmentedTurnCost(
+        [{ ...tokens, requestedAt: Date.parse('2026-12-22T12:00:00+08:00'), requestBoundaryUnknown: true }],
+        customQuote,
+      ),
+    ).toBeCloseTo(0.3, 10);
   });
 });

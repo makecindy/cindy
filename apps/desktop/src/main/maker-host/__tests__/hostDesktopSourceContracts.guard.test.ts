@@ -125,6 +125,37 @@ function replyScopeWiringProblem(source: string): string | null {
   return null;
 }
 
+it('checks account-scoped plugin reads before any other window dispatch', () => {
+  const dispatch = between(read(path.join(desktopMain, 'bootstrap-electron.ts')), 'const routed = registerHostIpcProxies({', 'admit: {');
+  expect(dispatch.replace(/\s+/g, '')).toContain('asyncinvoke(event,entry,args,document){if(isAccountScopedPluginRead(entry.channel)){'
+    + 'returndeliverPluginRead(document.signal,()=>isAppSessionBoundaryPending()||authManager.getAuthState().ownerBoundaryPending'
+    + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
+});
+
+it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
+  const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
+  const proxyEnd = bootstrap.indexOf('claimProxiedChannels(ipcMain,', proxyStart);
+  assert.ok(proxyStart > 0 && proxyEnd > proxyStart);
+  const proxyBlock = bootstrap.slice(proxyStart, proxyEnd);
+  expect(proxyBlock).toContain("if (entry.channel === 'cindy-media:chat-attachments-clear')");
+  expect(proxyBlock).toContain('runHostChatAttachmentsClear(args, {');
+  expect(proxyBlock).toContain('projectWindowOwnerStamp()');
+  expect(proxyBlock).toContain('ipcProxy.invoke(entry, [], document)');
+  expect(proxyBlock).not.toContain('getActiveAppSession().dataOwnerId');
+  const embeddedStart = bootstrap.indexOf("ipcMain.handle('cindy-media:chat-attachments-clear'");
+  expect(embeddedStart).toBeGreaterThan(proxyEnd);
+});
+
+describe('Host owner-scoped desktop events', () => {
+  it('forwards active owner events only outside account transitions', () => {
+    const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+    expect(bootstrap).toMatch(
+      /if \(isHostActiveOwnerPush\(channel\)\) \{\s*if \(!authManager\.getAuthState\(\)\.ownerBoundaryPending\) deliverPluginPush\(channel, payload, ownerStamp\);\s*return;/,
+    );
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -147,6 +178,22 @@ describe('Host main.ts wiring', () => {
     assert.match(host, /const taskPlugins = createRuntimePluginHost\(/);
   });
 
+  it('runs Host video settlement recovery on the plugin runtime lifecycle and restarts it when model access changes', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const runtime = read(path.join(hostSrc, 'plugins/runtime.ts'));
+    assert.ok(main.includes('listProviders.noteCredentialStatus(status);\n      plugins?.noteModelAccessChanged();'));
+    assert.equal(main.split('settlement.st').length - 1, 0, 'main.ts leaves the settlement lifecycle to the plugin runtime');
+    for (const point of [
+      'desktopPause = pause;\n    options.cindyVideos?.settlement.stop();',
+      'taskOrigins.reset(true);\n        options.cindyVideos?.settlement.start();',
+      'async function dispose() {\n    closed = true;\n    options.cindyVideos?.settlement.stop();',
+      'options.cindyVideos?.settlement.start();\n  return {\n',
+      'if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();',
+    ]) assert.ok(runtime.includes(point), point);
+    const teardown = main.slice(main.indexOf('const stopPlugins = plugins?.close();'));
+    assert.ok(teardown.indexOf('const stopPlugins = plugins?.close();') < teardown.indexOf('closeStorage?.()'), 'plugin dispose stops settlement before storage closes');
+  });
+
   it('registers platform providers once through the shared Host tools list', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.equal(main.split('hostTools.providers.push(...platformTools.providers);').length - 1, 1);
@@ -157,7 +204,9 @@ describe('Host main.ts wiring', () => {
 
   it('begins every owner boundary through runOwnerBoundary, before its teardown', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
-    assert.equal(main.split('runOwnerBoundary(ownerBoundary, {').length - 1, 3);
+    const shutdown = read(path.join(hostSrc, 'finish-host-shutdown.ts'));
+    assert.equal(main.split('runOwnerBoundary(ownerBoundary, {').length - 1, 2);
+    assert.equal(shutdown.split('runOwnerBoundary(boundary, {').length - 1, 1);
     assert.equal(main.split('ownerBoundary.begin()').length - 1, 1, 'the only direct begin is the HTTP logout dep');
     const logout = main.slice(main.indexOf('  logout: async () => {'), main.indexOf('  listSessions: async'));
     const logoutBoundary = logout.indexOf('runOwnerBoundary(ownerBoundary, {');
@@ -174,12 +223,17 @@ describe('Host main.ts wiring', () => {
     for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
-    const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
-    const stopBoundary = stop.indexOf('runOwnerBoundary(ownerBoundary, {');
-    assert.ok(stopBoundary > 0);
-    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginHostOwnerHandoff()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
-      assert.ok(stop.indexOf(teardown) > stopBoundary, `${teardown} runs inside the shutdown boundary`);
-    }
+    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
+    const stopBoundary = call(stop, 'finishHostShutdown(');
+    assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
+    assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
+    const dispose = call(stopBoundary, 'dispose:async()=>{');
+    const reap = dispose.indexOf('reapCodexToolTreesSync();');
+    assert.ok(reap > 0 && dispose.indexOf('awaitdisposeOwnerRuntime();') > reap);
+    const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
+    assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));
+    assert.ok(call(shutdownBoundary, 'beforeDispose:async()=>{').includes('server.stopAccepting(ports.handoff())'));
+    assert.ok(shutdownBoundary.endsWith('dispose:ports.dispose})'));
     const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
     assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
@@ -191,17 +245,25 @@ describe('Host main.ts wiring', () => {
   it('loads boot-env first and boot-settings right after it', () => {
     const imports = read(path.join(hostSrc, 'main.ts')).split('\n').filter(line => line.startsWith('import '));
     assert.deepEqual(imports.slice(0, 2), ["import './boot-env.js';", "import './boot-settings.js';"]);
+    assert.equal(imports[2], "import './boot-cli.js';");
   });
 
   it('builds every Cindy auth client on hostAuthFetch', () => {
-    for (const [file, count] of [['main.ts', 3], ['login-cli.mjs', 1]] as const) {
+    for (const [file, count] of [['main.ts', 2], ['login-cli.mjs', 1]] as const) {
       const source = read(path.join(hostSrc, file));
       assert.equal(source.split('new CindyAuthClient(').length - 1, count, file);
       assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count, file);
       assert.equal(source.includes('globalThis.fetch'), false, file);
     }
+    const main = read(path.join(hostSrc, 'main.ts'));
+    assert.ok(main.includes("import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';"));
+    assert.match(main, /return readHostAccountUser\(\{[\s\S]*?\n    fetch: hostAuthFetch,\n  \}\);/);
+    const account = read(path.join(hostSrc, 'auth/resolve-account-user.ts'));
+    assert.equal(account.split('new runtime.CindyAuthClient(').length - 1, 1);
+    assert.equal(account.split("fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),").length - 1, 1);
+    assert.equal(account.includes('globalThis.fetch'), false);
     const helper = read(path.join(hostSrc, 'auth-fetch.mjs'));
-    assert.ok(helper.includes('export const hostAuthFetch = (input, init) => hostOutbound.outboundFetch(input, init);'));
+    assert.ok(helper.includes('export const hostAuthFetch = hostOutbound.outboundFetch;'));
   });
 
   it('reads the macOS system proxy settings at startup, with the system scutil', () => {
@@ -209,7 +271,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
     assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
-    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));"));
+    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
     assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
@@ -248,7 +310,7 @@ describe('Host main.ts wiring', () => {
     const callers = sources.filter(file => read(file).includes('reapCodexToolTreesSync('));
     assert.deepEqual(callers, [path.join(hostSrc, 'main.ts')]);
     assert.equal(main.split('reapCodexToolTreesSync(').length - 1, 1);
-    const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
+    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
     assert.ok(stop.includes('reapCodexToolTreesSync();'));
     assert.ok(stop.indexOf('reapCodexToolTreesSync();') < stop.indexOf('await disposeOwnerRuntime();'));
     const dispose = main.slice(main.indexOf('async function disposeOwnerRuntime('));
@@ -512,7 +574,7 @@ describe('Host copies of desktop expressions', () => {
   it('starts a live generated-image delivery with the desktop function, line for line', () => {
     const signature = 'function deliverCodexGeneratedImage(sessionId: string, event: AgentEvent): Promise<readonly AgentEvent[]> {';
     const desktop = between(read(path.join(desktopMain, 'maker-ipc/register.ts')), signature, '\nfunction broadcastSyntheticToolEvent(');
-    const host = between(read(path.join(hostAgent, 'generated-images.ts')), signature, 'return { delivery, deliverCodexGeneratedImage };');
+    const host = between(read(path.join(hostAgent, 'generated-images.ts')), signature, '\n  function retry(');
     assert.ok(desktop.split('\n').length > 8);
     expect(host, 'compare apps/host/src/agent/generated-images.ts with register.ts deliverCodexGeneratedImage '
       + '(release table section 7, item 32)').toBe(desktop.replaceAll('generatedImageDelivery.start(', 'delivery.start('));
@@ -676,7 +738,7 @@ describe('shared turn files moved out of register.ts', () => {
     const start = silentStopTurnEndSource.indexOf('export async function handleSilentStopTurnEndWithPorts(');
     const continuation = silentStopTurnEndSource.slice(start);
     const first = continuation.indexOf('productTurnWallClockTracker.preserveForContinuation(session.id);');
-    const second = continuation.indexOf('const sendResult = await session.sendHostTurnContinuation(');
+    const second = continuation.indexOf('await session.sendHostTurnContinuation(');
     expect(first).toBeGreaterThanOrEqual(0);
     expect(second).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(second);
@@ -699,7 +761,7 @@ describe('shared turn files moved out of register.ts', () => {
     expect(end).toBeGreaterThan(start);
     const resumeBlock = silentStopTurnEndSource.slice(start, end);
     expect(resumeBlock).toContain('bindSilentStopContinuationGeneration(session.id');
-    expect(resumeBlock).toContain('...binding.sendOpts,');
+    expect(resumeBlock).toContain('binding.sendOpts.onTurnReserved(reserved);');
     expect(resumeBlock.match(/binding\.rollbackBinding\(\);/g)).toHaveLength(2);
   });
 });
@@ -753,7 +815,7 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     'codex/usage_receipt': {
       host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
     },
-    compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
+    compact_boundary: { host: 'turn-executor.mjs wireNotes.compact' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
       gaps: ['A9 turn-end seal', 'A10 last activity', 'A13 list preview and pinned summary', 'checkpoint 4 and 5 (auto-resume)'],
@@ -1483,4 +1545,71 @@ describe('desktop modules the Host loads that read the build region, classified 
     expect([...collected].filter(key => !keys.includes(key)).sort(), 'region readers missing from desktop-region-readers.ts').toEqual([]);
     expect(keys.filter(key => !collected.has(key)), 'entries that no longer read the region').toEqual([]);
   }, 60_000);
+});
+
+describe('Desktop provider writers', () => {
+  const source = (file: string) => read(path.resolve(hostSrc, '../../desktop/src/main', file + '.ts'));
+  const group = (name: string) => source('provider-group/' + name);
+
+  it('share the subscription writer for settings, remote decisions, reshare and binding mutations', () => {
+    for (const name of ['ipc', 'reshareRuntime']) assert.match(group(name), /withWriter: withDesktopSubscriptionWriter/);
+    assert.match(group('commandDispatchCore'), /return ports.withWriter\(run\)/);
+    assert.match(group('management'), /'manage-group' \? withDesktopSubscriptionWriter\(execute\)/);
+    assert.equal(group('remoteRegistration').match(/=> withDesktopSubscriptionWriter\(/g)?.length, 2);
+    assert.match(group('store'), /desktopSubscriptionMutation\(view.writeProviderGroup\)/);
+    assert.match(group('bindings.desktop'), /desktopSubscriptionMutation\(bindings.writeProviderGroupBinding\)/);
+    assert.match(source('subscription-accounts/service'), /return withDesktopSubscriptionWriter\(execute\)/);
+    assert.match(source('subscription-accounts/existingLogins'), /attach: .* => withDesktopSubscriptionWriter\(/);
+  });
+
+  it('route every provider file write through the drainable barrier', () => {
+    for (const name of ['sessionPrefs', 'coolingStore']) assert.doesNotMatch(group(name), /await store\.updateAtomic\(|return store\.updateAtomic\(\(/);
+    for (const file of ['subscription-accounts/store', 'subscription-accounts/apiKeyMembers']) {
+      assert.doesNotMatch(source(file), /await store\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(group('ipc'), /runDesktopProviderWork\(\(\) => dispatch\(raw\)\)/);
+    assert.match(group('remoteRegistration'), /handle: \(controller, raw\) => runDesktopProviderWork\(/);
+    assert.match(group('management'), /await runDesktopProviderWork\(/);
+    assert.match(source('subscription-accounts/runtime'), /requireProviderIdle\('subscription'/);
+    assert.match(group('reshareRuntime'), /requireProviderIdle\('reshare'/);
+    const writer = source('subscription-accounts/quotaWriterCore');
+    assert.match(writer, /side === 'desktop' \? holdDesktopProviderWork\(\)/);
+    assert.match(writer, /if \(side === 'desktop'\) assertDesktopProviderOpen\(\)/);
+  });
+
+  it('cover placement, repair, plugin engine, usage sequence, account hold and fast policy files with the same barrier', () => {
+    for (const file of ['subscription-accounts/placement', 'plugin-engine-accounts/store']) {
+      assert.doesNotMatch(source(file), /await (file|store)\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => (file|store)\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(source('subscription-accounts/upgradeSplitRepair'), /runDesktopProviderWork\(\(\) => file\.updateAtomic\(/);
+    for (const name of ['usageSeqStore', 'localOpenAiAccountsCore']) assert.match(group(name), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(/);
+    assert.match(group('coolingStore'), /runDesktopProviderWork\(\(\) => pluginEngineAccountStore\.updateAtomic\(/);
+    const fast = group('fastPolicyStore');
+    assert.equal(fast.match(/createOverrideSettingsFile</g)?.length, fast.match(/barred\(createOverrideSettingsFile</g)?.length);
+    assert.match(source('subscription-accounts/service'), /isPluginEngineProviderIdShape\(command\.providerId\)\) return runDesktopProviderWork\(execute\)/);
+    assert.doesNotMatch(source('subscription-accounts/runtime'), /function currentRuntime\(\): OwnerRuntime \{\n\s*assertDesktopProviderOpen/);
+    const shared = new Set(['provider-group/storeCore.ts', 'provider-group/bindings.ts']);
+    const unguarded: string[] = [];
+    for (const root of ['provider-group', 'subscription-accounts', 'plugin-engine-accounts']) {
+      const dir = path.resolve(hostSrc, '../../desktop/src/main', root);
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.ts') || shared.has(`${root}/${name}`)) continue;
+        const text = read(path.join(dir, name));
+        if (/createOverrideSettingsFile[<(]/.test(text) && !/from '(\.\.\/provider-group)?\.?\/?writeBarrierCore\.js'/.test(text)) unguarded.push(`${root}/${name}`);
+      }
+    }
+    assert.deepEqual(unguarded, []);
+  });
+
+  it('keep Host provider group writes behind one storage assembly', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
+    assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
+    assert.match(read(path.join(hostSrc, 'assembly/provider-group-storage.ts')), /acquireSubscriptionWriter\('host', current\)/);
+    const storage = read(path.join(hostSrc, 'assembly/provider-group-storage.ts'));
+    for (const name of ['completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) assert.match(storage, new RegExp(`${name}: guarded\\(store\\.${name}\\)`));
+    for (const name of ['writeProviderGroupBinding', 'markProviderGroupReleased', 'pruneProviderGroupBindings']) assert.match(storage, new RegExp(`${name}: guarded\\(raw\\.${name}\\)`));
+  });
 });

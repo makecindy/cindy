@@ -5,6 +5,7 @@ import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 
 export interface GalleryImage {
   src: string;
+  resolveActionSource?: (src: string) => Promise<string>;
   galleryId?: string;
   annotationSourceUrl?: string;
   annotationStrokes?: readonly AnnotationStroke[];
@@ -13,6 +14,7 @@ export interface GalleryImage {
   occurrence?: GalleryOccurrence;
   workspace?: GalleryWorkspacePath;
   name?: string;
+  caption?: string;
 }
 
 export interface GalleryOccurrence {

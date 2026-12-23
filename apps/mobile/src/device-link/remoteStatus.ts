@@ -1,3 +1,4 @@
+import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
 import { remoteInputRefusal } from '@cindy/device-link';
 import {
   formatRemoteError as formatRemoteErrorShared,
@@ -128,7 +129,10 @@ export function describeAgentAuthError(error: string | null | undefined): string
 
 function localizedRuntimeErrorCopy(error: unknown): string | null {
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
+  if (formatted.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
   if (formatted.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
+  const attachmentKey = attachmentTransferErrorI18nKey(formatted);
+  if (attachmentKey) return i18n.t(attachmentKey);
   const agentCode = parseAgentErrorCode(formatted)?.code;
   if (agentCode && i18n.exists(`session.remoteError.${agentCode}`)) return i18n.t(`session.remoteError.${agentCode}`);
   if (formatted.includes('DEVICE_OFFLINE')) return i18n.t('session.menu.aiRenameOffline');
@@ -137,6 +141,7 @@ function localizedRuntimeErrorCopy(error: unknown): string | null {
 }
 
 export function humanizeRemoteError(error: unknown, deviceName?: string): string {
+  if (remoteInputRefusal(formatRemoteErrorShared(error)) === 'maintenanceRetry') return i18n.t('session.outbox.maintenanceRetry');
   if (isDeviceUnresponsiveRemoteError(error)) {
     return i18n.t('deviceLink.deviceUnresponsiveHint');
   }
@@ -157,6 +162,8 @@ export function describeOutboxEnqueueRefusal(error: unknown): string | undefined
 const RETRYABLE_UPLOAD_AND_LINK_CODES = new Set([
   'SESSION_REFERENCE_OFFLINE',
   'REQUEST_TIMEOUT',
+  'AGENT_NET_REQUEST_TIMEOUT',
+  'AGENT_NET_NETWORK_ERROR',
   'NETWORK_UNAVAILABLE',
   'UPLOAD_RETRYABLE_HTTP',
   'PEER_RESET',
@@ -213,6 +220,7 @@ export function classifyOutboxCreationFailure(error: unknown): OutboxCreationFai
   if (error instanceof OutboxCreationError) return error.failureKind;
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
   if (parseAgentAuthError(formatted)) return 'auth';
+  if (parseAgentErrorCode(formatted)?.code === 'MODEL_SELECTION_UNAVAILABLE') return 'model';
   const engineReason = remoteCreateEngineFailureReason(formatted);
   if (engineReason === 'binary_not_ready' || engineReason === 'pi_selection_invalid') return 'model';
   if (/MODEL_HIDDEN|MODEL_NOT_FOUND|MODEL_UNAVAILABLE|INVALID_MODEL|PROVIDER_NOT_FOUND|UNKNOWN_MODEL/i.test(formatted)) {

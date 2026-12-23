@@ -20,11 +20,12 @@ const foreground = vi.hoisted(() => ({
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: foreground.debug, info: vi.fn(), warn: foreground.warn, error: vi.fn() }),
 }));
-vi.mock('../service.js', () => ({ getPluginMarketService: () => ({
+vi.mock('../service.desktop.js', () => ({ getPluginMarketService: () => ({
   refreshCatalogForForeground: foreground.refresh,
   hasPendingRemovalNotice: () => foreground.pending,
   snapshot: foreground.snapshot,
   refreshCustomGitSourcesForBackground: foreground.background,
+  reconcileByokBindings: async () => {},
 }) }));
 vi.mock('../../cindy-brain/index.js', () => ({
   sendToTrustedAppWindows: foreground.notify,

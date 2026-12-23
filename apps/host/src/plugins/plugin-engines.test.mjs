@@ -12,13 +12,17 @@ import { createHostAgentGraph } from '../agent/runtime.ts';
 import { createHostMcpRuntime } from '../agent/mcp-runtime.ts';
 import { createHostDeviceLink } from '../device-link.ts';
 import { createHostService } from '../service.mjs';
-import { createHostNodeRuntimeBroker } from './node-process.ts';
+import { createHostNodeRuntimeBroker, createNodePluginProcessFactory } from './node-process.ts';
 import { createHostPluginEngines } from './plugin-engines.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import {
+  cleanupPluginProcessCwd,
+  resolvePluginProcessCwd,
+} from '../../../desktop/src/main/cindy-brain/nodeRuntimeProcessAdapter.ts';
 import { obtainGhostInstallConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.ts';
 import { createGhostPageHandler } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.ts';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.ts';
@@ -457,7 +461,7 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
 
   const hostedStarts = [];
   let resolveHostedStart;
-  const hostedStarted = new Promise((resolve) => { resolveHostedStart = resolve; });
+  let hostedStarted;
   const hostLink = createHostDeviceLink({
     profileDir: profile,
     worktree: {},
@@ -560,90 +564,97 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   const capsReply = await controller.invoke(hostDeviceId, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'caps' }] });
   assert.equal(capsReply.ok, true, JSON.stringify(capsReply));
   assert.equal(capsReply.result.pluginEngines, true);
+  assert.equal(capsReply.result.pluginEngineGroupAssigned, true);
   assert.equal(
     capsReply.result.agents.every((a) => a.available === false),
     true,
     `built-in remote agent hosting stays disabled on Node Host: ${JSON.stringify(capsReply.result.agents)}`,
   );
 
-  const openDenied = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{
-      op: 'open',
-      runId: '00000000-0000-4000-8000-000000000011',
-      agentKind: 'acp',
-      payload: {
-        json: {
-          sessionId: 'remote-task-1',
-          virtualWorkspace: true,
-          options: { model: 'demo-mini', providerId },
-          workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
-          projectFiles: [],
-          ancestorFiles: [],
-          personal: { files: [] },
-          mcpServers: [],
-        },
-      },
-    }],
-  });
-  assert.equal(openDenied.ok, false, 'disabled model must be refused over remote-agent');
-  assert.match(openDenied.error?.message ?? '', /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|not allowed|disabled|unavailable/i);
-
-  const openAllowed = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{
-      op: 'open',
-      runId: '00000000-0000-4000-8000-000000000012',
-      agentKind: 'acp',
-      payload: {
-        json: {
-          sessionId: 'remote-task-2',
-          virtualWorkspace: true,
-          options: { model: 'demo-pro', providerId },
-          workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
-          projectFiles: [],
-          ancestorFiles: [],
-          personal: { files: [] },
-          mcpServers: [],
-        },
-      },
-    }],
-  });
-  assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
-  let prewarmRequestId;
-  for (let cursor = 0; !prewarmRequestId;) {
-    const polled = await controller.invoke(hostDeviceId, {
+  for (const groupAssigned of [false, true]) {
+    const openDenied = await controller.invoke(hostDeviceId, {
       channel: REMOTE_AGENT_CHANNEL,
-      args: [{ op: 'poll', runs: [{ runId: '00000000-0000-4000-8000-000000000012', cursor }], waitMs: 5000 }],
+      args: [{
+        op: 'open',
+        runId: groupAssigned ? '00000000-0000-4000-8000-000000000013' : '00000000-0000-4000-8000-000000000011',
+        agentKind: 'acp',
+        payload: {
+          json: {
+            sessionId: groupAssigned ? 'remote-task-group-denied' : 'remote-task-1',
+            virtualWorkspace: true,
+            ...(groupAssigned ? { groupAssigned: true } : {}),
+            options: { model: 'demo-mini', providerId },
+            workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+            projectFiles: [],
+            ancestorFiles: [],
+            personal: { files: [] },
+            mcpServers: [],
+          },
+        },
+      }],
     });
-    assert.equal(polled.ok, true, JSON.stringify(polled));
-    const run = polled.result.runs[0];
-    cursor = run.cursor;
-    for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
-      const item = JSON.parse(line);
-      if (item.t === 'request' && item.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = item.requestId;
+    assert.equal(openDenied.ok, false, 'disabled model must be refused over remote-agent');
+    assert.match(openDenied.error?.message ?? '', /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|not allowed|disabled|unavailable/i);
+
+    const allowedRunId = groupAssigned ? '00000000-0000-4000-8000-000000000014' : '00000000-0000-4000-8000-000000000012';
+    hostedStarted = new Promise(resolve => { resolveHostedStart = resolve; });
+    const openAllowed = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{
+        op: 'open',
+        runId: allowedRunId,
+        agentKind: 'acp',
+        payload: {
+          json: {
+            sessionId: groupAssigned ? 'remote-task-group-allowed' : 'remote-task-2',
+            virtualWorkspace: true,
+            ...(groupAssigned ? { groupAssigned: true } : {}),
+            options: { model: 'demo-pro', providerId },
+            workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+            projectFiles: [],
+            ancestorFiles: [],
+            personal: { files: [] },
+            mcpServers: [],
+          },
+        },
+      }],
+    });
+    assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
+    let prewarmRequestId;
+    for (let cursor = 0; !prewarmRequestId;) {
+      const polled = await controller.invoke(hostDeviceId, {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId: allowedRunId, cursor }], waitMs: 5000 }],
+      });
+      assert.equal(polled.ok, true, JSON.stringify(polled));
+      const run = polled.result.runs[0];
+      cursor = run.cursor;
+      for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+        const item = JSON.parse(line);
+        if (item.t === 'request' && item.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = item.requestId;
+      }
     }
+    const prewarmReply = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'reply', runId: allowedRunId, requestId: prewarmRequestId,
+        payload: { json: { type: 'http', status: 404, headers: [] } } }],
+    });
+    assert.equal(prewarmReply.ok, true, JSON.stringify(prewarmReply));
+    await hostedStarted;
+    assert.equal(hostedStarts.length, groupAssigned ? 2 : 1);
+    assert.equal(hostedStarts.at(-1).kind, 'acp');
+    assert.equal(hostedStarts.at(-1).opts.providerId, providerId);
+    assert.equal(hostedStarts.at(-1).opts.model, 'demo-pro');
+    const pollReply = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'poll', runs: [{ runId: allowedRunId, cursor: 0 }], waitMs: 5000 }],
+    });
+    assert.equal(pollReply.ok, true, JSON.stringify(pollReply));
+    await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'close', runId: allowedRunId, mode: 'close', reason: 'controller-closed' }],
+    });
   }
-  const prewarmReply = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'reply', runId: '00000000-0000-4000-8000-000000000012', requestId: prewarmRequestId,
-      payload: { json: { type: 'http', status: 404, headers: [] } } }],
-  });
-  assert.equal(prewarmReply.ok, true, JSON.stringify(prewarmReply));
-  await hostedStarted;
-  assert.equal(hostedStarts.length, 1);
-  assert.equal(hostedStarts[0].kind, 'acp');
-  assert.equal(hostedStarts[0].opts.providerId, providerId);
-  assert.equal(hostedStarts[0].opts.model, 'demo-pro');
-  const pollReply = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'poll', runs: [{ runId: '00000000-0000-4000-8000-000000000012', cursor: 0 }], waitMs: 5000 }],
-  });
-  assert.equal(pollReply.ok, true, JSON.stringify(pollReply));
-  await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'close', runId: '00000000-0000-4000-8000-000000000012', mode: 'close', reason: 'controller-closed' }],
-  });
 });
 
 test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and desktop pause/resume', { timeout: TEST_TIMEOUT_MS }, async (t) => {
@@ -711,7 +722,7 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { uiLocale: 'en' } }),
     getSession: () => undefined,
-    requestFileConfirmation: async () => false,
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     publish() {},
     assets: {
       nodeWorker: path.join(profile, 'unused-node-worker.cjs'),
@@ -784,4 +795,107 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
   assert.equal(await pluginRuntime.resumeAfterDesktop(), true);
   assert.equal(getPluginHarnessRegistry().list().length, 1);
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
+});
+
+test('Host spawnHarness uses validated workingDir only for local harnesses and keeps invalid, plugin-root, remote, and ordinary workers on isolated plugin cwd', { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  t = lifoCleanup(t);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-harness-cwd-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-cwd-'));
+  const regularFile = path.join(projectDir, 'file.txt');
+  fs.writeFileSync(regularFile, 'not a dir');
+  const missingDir = path.join(projectDir, 'missing');
+  t.after(() => {
+    cleanupPluginProcessCwd();
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-harness-cwd' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+
+  const pluginDir = path.join(profile, 'plugin-cwd-acp');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, 'main.js'), 'export {};');
+  fs.writeFileSync(path.join(pluginDir, 'worker.js'), 'process.stdout.write(process.cwd() + "\\n");');
+  fs.writeFileSync(path.join(pluginDir, 'acp.js'), `
+    let buf = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\\n')) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.writeFixture && process.cwd() === msg.writeFixture) {
+          process.getBuiltinModule('node:fs').writeFileSync('legacy-output.txt', 'sample', { flag: 'wx' });
+        }
+        process.stdout.write(JSON.stringify({ id: msg.id, cwd: process.cwd() }) + '\\n');
+      }
+    });
+  `);
+
+  const ghost = makeHarnessGhost(pluginDir);
+  const ghostKey = installedGhostStoragePart(ghost);
+  const broker = createHostNodeRuntimeBroker(path.join(pluginDir, 'worker.js'), {
+    getGhost: (id) => (id === ghostKey ? ghost : null),
+    ownerScope: { capture: () => 'owner-harness-cwd', isCurrent: (v) => v === 'owner-harness-cwd', isStable: (v) => v === 'owner-harness-cwd' },
+    readSecret: () => null,
+    secretSaved: () => false,
+    sendToGhost: () => {},
+    log: { info() {}, warn() {}, error() {} },
+  });
+  t.after(() => broker.destroyAll());
+
+  const readHarnessCwd = async (options, writeFixture) => {
+    const proc = await broker.spawnHarness(ghostKey, 'engine', options);
+    const transport = createAcpProcessTransport(proc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+    try {
+      const reply = new Promise((resolve) => transport.onLine((line) => resolve(JSON.parse(line))));
+      transport.write(JSON.stringify({ id: 1, method: 'cwd', writeFixture }));
+      return fs.realpathSync((await reply).cwd);
+    } finally {
+      await transport.close();
+    }
+  };
+
+  const realTmp = fs.realpathSync(os.tmpdir());
+  const realProject = fs.realpathSync(projectDir);
+  const realPluginDir = fs.realpathSync(pluginDir);
+  const realIsolated = fs.realpathSync(resolvePluginProcessCwd());
+  assert.notEqual(realIsolated, realTmp);
+  assert.notEqual(realIsolated, realPluginDir);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir }, realProject), realProject);
+  assert.equal(fs.readFileSync(path.join(projectDir, 'legacy-output.txt'), 'utf8'), 'sample');
+  assert.equal(fs.existsSync(path.join(pluginDir, 'legacy-output.txt')), false);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir, guestWorkspace: true }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir, hostToolsOnly: true }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: pluginDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: missingDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: regularFile }), realIsolated);
+  assert.equal(await readHarnessCwd(undefined), realIsolated);
+  assert.equal(await readHarnessCwd({ remoteWorkspace: true, workingDir: projectDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ remoteWorkspace: true, guestWorkspace: true, workingDir: projectDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ remoteWorkspace: true, hostToolsOnly: true, workingDir: projectDir }), realIsolated);
+
+  const factory = createNodePluginProcessFactory(path.join(pluginDir, 'worker.js'));
+  const workerProc = factory(path.join(pluginDir, 'worker.js'), projectDir, ghostKey);
+  workerProc.on('error', () => {});
+  const workerExited = new Promise((resolve) => workerProc.once('exit', resolve));
+  try {
+    const workerCwd = await new Promise((resolve, reject) => {
+      let out = '';
+      workerProc.stdout.setEncoding('utf8');
+      workerProc.stdout.on('data', (chunk) => {
+        out += chunk;
+        const nl = out.indexOf('\n');
+        if (nl >= 0) resolve(out.slice(0, nl).trim());
+      });
+      workerProc.once('exit', () => reject(new Error('worker exited before reporting cwd')));
+    });
+    assert.equal(fs.realpathSync(workerCwd), realIsolated);
+  } finally {
+    workerProc.kill();
+    await workerExited;
+  }
 });

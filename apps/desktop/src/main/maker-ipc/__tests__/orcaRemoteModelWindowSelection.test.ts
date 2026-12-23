@@ -23,7 +23,7 @@ beforeEach(() => {
 
 function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'worker', cold = false) {
   const agentKind = agent === 'cc' ? 'claude-code' : agent;
-  const state = { tokens: 1000, window: 200000, verified: true };
+  const state = { tokens: 1000, window: 200000, verified: true, stale: false };
   const row = { source: null, status: 'active', orcaRole: role, agentKind: agent, model: 'old', providerId: 'provider',
     agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native', clearedAt: null };
   const runtime = { isTurnRunning: () => false, getUsageSnapshot: () => ({ contextTokens: state.tokens, contextWindow: 1000000 }),
@@ -45,7 +45,7 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
     withCloseSuppressed: async (_id, run) => run(), log,
   });
   const readProviders = vi.fn(async (): Promise<DeviceProviderCatalogRead> => ({
-    stale: false,
+    stale: state.stale,
     views: [{
       id: 'provider', routing: { [agentKind]: {} }, models: { [agentKind]: [
         { id: 'new', contextWindow: state.window, contextWindowVerified: state.verified },
@@ -53,13 +53,14 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
     } as unknown as ProviderView],
   }));
   const persist = vi.fn(async () => {});
+  const clearProviderGroupBinding = vi.fn(async () => {});
   const bindings = {
     broadcastSessionPatched: vi.fn(),
     maker: { getSession: () => live, closeSession: close }, agentSwitchPending: pending,
     isSessionInTurn: () => false,
     assertAgentDeviceRouteUsable: vi.fn(async () => null), readUsableAgentDeviceCatalog: readProviders,
     resolveHandoffWindow: async () => null, contextOverflowRolloverHolder: rollover,
-    agentSwitchDeps: { onPendingSwitchChanged: vi.fn() },
+    agentSwitchDeps: { onPendingSwitchChanged: vi.fn(), clearProviderGroupBinding },
     wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist,
     updateScheduledPreference: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
@@ -79,19 +80,53 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
   });
   const deps = { pendingSwitches: pending, getLiveSession: () => live, getSessionRow: async () => row,
     assertAgentDeviceRouteUsable: bindings.assertAgentDeviceRouteUsable, selectSameAgentModel, log } as unknown as MakerSessionAgentSwitchHandlerDeps;
-  const stage = (confirmedContextWindow?: number) => selectSameAgentModel('s1', {
-    sameAgentSelection: true, targetAgentKind: agentKind, model: 'new', providerId: 'provider', effort: 'high', fastMode: false,
+  const stage = (confirmedContextWindow?: number, model = 'new') => selectSameAgentModel('s1', {
+    sameAgentSelection: true, targetAgentKind: agentKind, model, providerId: 'provider', effort: 'high', fastMode: false,
     ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
   } satisfies PendingAgentSwitchIntent, false);
   const fallback = () => applyRemote({ sessionId: 's1', model: 'new', providerId: 'other',
     atomicSelection: { effort: 'high', fastMode: true }, internalOptions: { source: 'fallback' }, runtimeStatus: row,
     assertRuntimeOwnerCurrent, assertSharedTaskCurrent: { admit: vi.fn() }, supersededByOwnerBoundary: () => false });
-  return { state, stage, fallback, history,
+  return { state, stage, fallback, history, clearProviderGroupBinding,
     send: (nextInputChars?: number) => applyPendingAgentSwitchIfIdle(deps, 's1', { nextInputChars }),
     readProviders, pending, runtime, close, rebuild, persist, rollover, drainPersistQueue, assertRuntimeOwnerCurrent };
 }
 
 describe('Orca remote-Agent window protection at send', () => {
+  it.each([
+    { stale: true, verified: true, diagnostic: 'The remote model catalog is stale' },
+    { stale: false, verified: false, diagnostic: 'The target context window could not be verified in the remote catalog' },
+  ])('explains a blocked remote switch and allows a verified retry (stale=$stale)', async ({ stale, verified, diagnostic }) => {
+    const h = setup('cc', null, true);
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel: 'maker:switch-session-agent' }, () => h.stage());
+    h.state.stale = stale;
+    h.state.verified = verified;
+    const pending = h.pending.get('s1');
+    await expect(h.send()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining(`Cannot switch from old to new. ${diagnostic}. Select the previous model`),
+    });
+    expect(h.pending.get('s1')).toBe(pending);
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.rebuild).not.toHaveBeenCalled();
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    h.state.stale = false;
+    h.state.verified = true;
+    await h.send();
+    expect(h.persist).toHaveBeenCalledOnce();
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it('keeps untrusted route text out of the remote window diagnostic', async () => {
+    const h = setup('cc', null, true);
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel: 'maker:switch-session-agent' },
+      () => h.stage(undefined, 'folder/private/model'));
+    await expect(h.send()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('from old to [redacted].'),
+    });
+  });
+
   it('uses the owner intent, rechecks the executor window and rebuilds only on send', async () => {
     const h = setup('cc', 'lead', true);
     h.state.tokens = 240_000;
@@ -223,6 +258,80 @@ describe('Orca remote-Agent window protection at send', () => {
     expect(h.pending.get('s1')).toBeDefined();
     expect(h.runtime.setModel).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  it('verifies a cold zero-token remote Claude worker re-selecting the same model using the executor catalog window', async () => {
+    const agentKind = 'claude-code' as const;
+    const row = {
+      source: null, status: 'active', orcaRole: 'worker', agentKind: 'cc', model: 'claude-fable-5-2',
+      providerId: 'anthropic', agentDeviceId: 'executor', effort: 'max', fastMode: false,
+      remoteHostId: null, sdkSessionId: 'native-empty', clearedAt: null, contextTokens: 0, contextWindow: 0,
+    };
+    const pending = createPendingAgentSwitchRegistry();
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const rebuild = vi.fn();
+    const persist = vi.fn(async () => {});
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => ({ ...row }),
+      getLiveSession: () => undefined,
+      drainPersistQueue: vi.fn(async () => {}),
+      closeSession: vi.fn(async () => {}),
+      commitRebuild: rebuild,
+      listMessages: async () => [{ role: 'user', content: 'solve', clientId: 'u1', createdAt: 1 }],
+      findLatestRebuildMeta: async () => null,
+      setPendingHandoff: vi.fn(),
+      replayUserMessage: async () => ({ accepted: true }),
+      withCloseSuppressed: async (_id, run) => run(),
+      resolveVerifiedWindow: () => null,
+      log,
+    });
+    const readProviders = vi.fn(async (): Promise<DeviceProviderCatalogRead> => ({
+      stale: false,
+      views: [{
+        id: 'anthropic',
+        routing: { [agentKind]: {} },
+        models: { [agentKind]: [{ id: 'claude-fable-5-2', contextWindow: 1_000_000, contextWindowVerified: true }] },
+      } as unknown as ProviderView],
+    }));
+    const applyRemote = createAgentDeviceRuntimeSelection(() => ({
+      broadcastSessionPatched: vi.fn(),
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      agentSwitchPending: pending,
+      isSessionInTurn: () => false,
+      assertAgentDeviceRouteUsable: vi.fn(async () => null),
+      readUsableAgentDeviceCatalog: readProviders,
+      resolveHandoffWindow: async () => null,
+      contextOverflowRolloverHolder: rollover,
+      agentSwitchDeps: { onPendingSwitchChanged: vi.fn(), clearProviderGroupBinding: vi.fn(async () => {}) },
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      persistSessionFields: persist,
+      updateScheduledPreference: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
+      broadcastSessionRuntimeProjection: async () => {},
+      log,
+    }) as unknown as ReturnType<Parameters<typeof createAgentDeviceRuntimeSelection>[0]>);
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, internalOptions) => applyRemote({
+        sessionId, model, providerId, atomicSelection: selection, internalOptions, runtimeStatus: row,
+        confirmedContextWindow: selection.confirmedContextWindow,
+        assertRuntimeOwnerCurrent: () => {},
+        assertSharedTaskCurrent: { admit: () => {} },
+        supersededByOwnerBoundary: () => false,
+      }),
+    });
+    const deps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, getSessionRow: async () => row,
+      assertAgentDeviceRouteUsable: vi.fn(async () => null), selectSameAgentModel, log,
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    await selectSameAgentModel('s1', {
+      sameAgentSelection: true, targetAgentKind: agentKind, model: 'claude-fable-5-2',
+      providerId: 'anthropic', effort: 'max', fastMode: false,
+    } satisfies PendingAgentSwitchIntent, false);
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).resolves.toBeUndefined();
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(persist).toHaveBeenCalledOnce();
+    expect(pending.get('s1')).toBeUndefined();
   });
 });
 
@@ -479,5 +588,18 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
 
     expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'deferred',
       pendingMutation: { profile: { effort: 'medium' } } });
+  });
+
+  it('clears a stale provider-group binding only when the provider changes on the same remote computer', async () => {
+    const sameProvider = setup('cc', null, false);
+    await sameProvider.stage();
+    await sameProvider.send();
+    expect(sameProvider.persist).toHaveBeenCalledOnce();
+    expect(sameProvider.clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    const changedProvider = setup('cc', null, false);
+    await changedProvider.fallback();
+    expect(changedProvider.persist).toHaveBeenCalledOnce();
+    expect(changedProvider.clearProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('s1');
   });
 });

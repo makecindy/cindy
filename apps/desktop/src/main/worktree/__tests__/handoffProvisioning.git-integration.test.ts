@@ -80,6 +80,8 @@ describe('handoffProvisioning real-git integration', () => {
       readSessionLifecycle: async () => ({ state: 'active', boundWorktreePath: null }),
       getRegisteredWorktree: (sessionId) => worktreeManager.getForSession(sessionId),
       bindWorktreeToSession: async (sessionId, meta) => {
+        expect(meta.backgroundCheckoutPending).not.toBe(true);
+        expect(await fs.readFile(path.join(meta.path, 'README.md'), 'utf8')).toBe('hello\n');
         dbBindings.set(sessionId, meta.path);
       },
       updateQueuedWorkingDir: (sessionId, worktreePath) => {
@@ -98,11 +100,7 @@ describe('handoffProvisioning real-git integration', () => {
             suggestName: worktreeManager.suggestName,
             listBranches: worktreeManager.listBranches,
             resolveCommit: worktreeManager.revParseCommit,
-            createWorktree: (req, opts) =>
-              worktreeManager.createWorktree(req, {
-                signal: opts?.signal,
-                onStageChange: opts?.onStageChange,
-              }),
+            createWorktree: worktreeManager.createWorktreeForHandoff,
             createId: () => sessionId,
             resolveFreshSource: async (_base, fallback) => ({ sourceBranch: fallback, fetched: false }),
           },

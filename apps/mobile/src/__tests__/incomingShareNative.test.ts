@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   __resetIncomingShareForTest, consumeIncomingShareBatch, currentIncomingShareBatch,
   discardIncomingShareBatch, hydrateIncomingShareLedger, receiveIncomingShare,
@@ -15,13 +16,18 @@ const native = vi.hoisted(() => ({
   completeDiscardSnapshotAsync: vi.fn(),
   rejectUnreadableSnapshot: vi.fn(),
   getShareContainerUri: vi.fn(),
+  addListener: vi.fn(),
 }));
 const storage = vi.hoisted(() => new Map<string, string>());
+const onStorageWrite = vi.hoisted(() => vi.fn<(value: string) => void>());
 const deletedUris = vi.hoisted(() => [] as string[]);
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: async (key: string) => storage.get(key) ?? null,
-    setItem: async (key: string, value: string) => { storage.set(key, value); },
+    setItem: async (key: string, value: string) => {
+      storage.set(key, value);
+      onStorageWrite(value);
+    },
   },
 }));
 vi.mock('expo-file-system/legacy', () => ({
@@ -48,6 +54,7 @@ vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native 
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
 import {
   getShareContainerUri,
+  subscribeIncomingShareUpdates,
   getSharedPayloads,
   getSharedPayloadsAsync,
   getSharedPayloadCreatedAt,
@@ -273,6 +280,25 @@ it('returns only valid file:// share container URIs from the native module', () 
   expect(getShareContainerUri()).toBeNull();
 });
 
+it('subscribes to native incoming share update events and degrades cleanly when unsupported', () => {
+  const remove = vi.fn();
+  let captured: (() => void) | undefined;
+  native.addListener.mockImplementationOnce((_name: string, listener: () => void) => {
+    captured = listener;
+    return { remove };
+  });
+  const onUpdate = vi.fn();
+  const unsubscribe = subscribeIncomingShareUpdates(onUpdate);
+  expect(native.addListener).toHaveBeenCalledWith('onIncomingShareUpdated', onUpdate);
+  captured?.();
+  expect(onUpdate).toHaveBeenCalledOnce();
+  unsubscribe();
+  expect(remove).toHaveBeenCalledOnce();
+
+  native.addListener.mockImplementationOnce(() => { throw new Error('unsupported'); });
+  expect(() => subscribeIncomingShareUpdates(onUpdate)()).not.toThrow();
+});
+
 it('rejects acknowledgement or discard of a non-empty array with no captured native snapshot', () => {
   const uncaptured = [{ shareType: 'text' as const, value: 'not read from native' }];
   expect(() => clearSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
@@ -314,10 +340,17 @@ it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiti
   expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
 });
 
+let cancellationAttempt = 0;
 it.each([false, true])('does not replay a cancelled legacy share after a suppressed empty read (file: %s)', async (withFile) => {
   const adapter = await import('@/session/incomingShareNative');
-  const value = 'https://example.invalid/cancelled';
+  const value = `https://example.invalid/cancelled/${++cancellationAttempt}`;
   const raw = JSON.stringify([{ type: 'url', value }, ...(withFile ? [{ type: 'file', value: uri }] : [])]);
+  native.readSnapshot.mockReturnValue(null);
+  adapter.getSharedPayloads();
+  if (withFile) {
+    fs.listings.set(root, [directory]);
+    fs.listings.set(directory.uri, [{ uri, name: 'report.pdf' }]);
+  }
   let slot: string | null = raw;
   native.readSnapshot.mockImplementation(() => slot);
   native.readSnapshotAsync.mockImplementation(async () => slot);
@@ -331,8 +364,17 @@ it.each([false, true])('does not replay a cancelled legacy share after a suppres
   __resetIncomingShareForTest();
   try {
     await receiveIncomingShare(adapter);
-    expect(discardIncomingShareBatch(currentIncomingShareBatch()!.id)).toBe(true);
-    await vi.waitFor(() => expect(JSON.parse([...storage.values()][0] ?? '{}').dismissedLegacy).toHaveLength(1));
+    const batch = currentIncomingShareBatch();
+    expect(batch?.payloads.map((payload) => payload.value)).toEqual(withFile ? [value, uri] : [value]);
+    const id = batch!.id;
+    const ledgerKey = createHash('sha256').update(id).digest('hex');
+    const cancellationPersisted = Promise.withResolvers<Array<[string, number]>>();
+    onStorageWrite.mockImplementation((serialized) => {
+      const { dismissedLegacy } = JSON.parse(serialized) as { dismissedLegacy: Array<[string, number]> };
+      if (dismissedLegacy.some(([key]) => key === ledgerKey)) cancellationPersisted.resolve(dismissedLegacy);
+    });
+    expect(discardIncomingShareBatch(id)).toBe(true);
+    expect(await cancellationPersisted.promise).toHaveLength(1);
     await receiveIncomingShare(adapter);
     expect(currentIncomingShareBatch()).toBeNull();
 
@@ -354,6 +396,7 @@ it.each([false, true])('does not replay a cancelled legacy share after a suppres
     await receiveIncomingShare(restarted);
     expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(value);
   } finally {
+    onStorageWrite.mockReset();
     __resetIncomingShareForTest();
     authOwnerTesting.reset();
   }

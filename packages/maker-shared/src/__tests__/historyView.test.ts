@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import { hasVisibleHistoryResult, projectHistoryView } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
+import { withToolProcessMedia } from '../toolProcessMedia.js';
 import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
@@ -230,6 +231,27 @@ describe('history reading projection', () => {
     expect(projected[1]).toMatchObject({ type: 'work', children: [{ type: 'messages', messages: [{ id: '1' }] }, { type: 'work' }] });
     expect(historyViewLeaves(projected).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []))
       .toEqual(['0', '1', '3', '4']);
+  });
+
+  it('keeps generated images out of folded work while screenshots and plain generate_image text stay folded', () => {
+    const media = (letter: string) => [{ kind: 'image' as const, url: `cindy-media://blobs/${letter.repeat(64)}.png` }];
+    const step = (id: number, name: string, content: string): HistoryMessageSource[] => [
+      row(id, 'tool_use', { toolName: name, toolUseId: `t${id}`, acpKind: 'other', input: {} }),
+      { ...row(id + 1, 'tool_result', content), toolUseId: `t${id}` },
+      row(id + 2, 'assistant', `after ${name}`),
+    ];
+    const rows = [row(0, 'user', 'Draw a poster'),
+      ...step(1, 'Read', withToolProcessMedia('Captured', media('a'))),
+      ...step(4, 'generate_image', 'No image this time'),
+      ...step(7, 'generate_image', withToolProcessMedia('Generated', media('b'))),
+      { ...row(10, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    for (const lazy of [true, false]) {
+      const shown = historyViewLeaves(projectHistoryView(rows, false, lazy))
+        .flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []);
+      expect(shown).toEqual(expect.arrayContaining(['7', '8']));
+      expect(shown).not.toEqual(expect.arrayContaining(['2']));
+      expect(shown).not.toEqual(expect.arrayContaining(['5']));
+    }
   });
 
   it('preserves escaped visible results and content/order-sensitive work revisions', () => {
@@ -1364,6 +1386,65 @@ it.each(['initial', 'older', 'refresh'])('uses existing raw fallback after a bud
   view.setActive(false);
 });
 
+describe('loading older history on request', () => {
+  const page = (id: number, hasMore = true) => ({ version: 1 as const, items: projectHistoryView([row(id, 'user', `m${id}`)], false),
+    hasMore, nextCursor: hasMore ? String(id) : null });
+  const open = async (diagnostic = vi.fn()) => {
+    const read = vi.fn(async (before?: string) => before ? page(1, false) : page(2));
+    const view = new HistoryViewController<HistoryMessageSource>({ page: read, diagnostic,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+    await view.refresh();
+    return { view, read, diagnostic, loaded: view.getSnapshot() };
+  };
+
+  it.each([
+    ['[UNSUPPORTED_CAPABILITY] History page would split tool context', { code: 'UNSUPPORTED_CAPABILITY', reason: 'split-context' }],
+    ['[UNSUPPORTED_CAPABILITY] History view scan budget exceeded', { code: 'UNSUPPORTED_CAPABILITY', reason: 'scan-budget' }],
+    ['[CHANNEL_NOT_ALLOWED] History view is unavailable', { code: 'CHANNEL_NOT_ALLOWED' }],
+    ['[INVOKE_TIMEOUT] No answer', { code: 'INVOKE_TIMEOUT' }],
+  ])('keeps what is loaded and reads the same page again after %s', async (message, failure) => {
+    const { view, read, diagnostic, loaded } = await open();
+    const error = new Error(message);
+    read.mockRejectedValueOnce(error);
+    expect(await view.loadOlder()).toBe(error);
+    expect(view.getSnapshot()).toMatchObject({ ready: true, loading: false, hasMore: true, nextCursor: '2' });
+    expect(view.getSnapshot().items).toBe(loaded.items);
+    expect(isHistoryViewUnavailable(view.getSnapshot().error)).toBe(false);
+    expect(diagnostic.mock.lastCall?.[0]).toMatchObject({ source: 'failed', itemCount: 1 });
+    expect(diagnostic.mock.lastCall?.[0].failure).toEqual({ read: 'older', ...failure });
+    expect(await view.loadOlder()).toBeNull();
+    expect(view.getSnapshot().items.map((item) => item.key)).toEqual([...page(1).items, ...page(2).items].map((item) => item.key));
+    expect(view.getSnapshot()).toMatchObject({ hasMore: false, error: null });
+    expect(read.mock.calls).toEqual([[undefined], ['2'], ['2']]);
+    view.setActive(false);
+  });
+
+  it('reports the latest read that made the view unavailable while older history was waiting', async () => {
+    const { view, read, diagnostic } = await open();
+    const error = new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
+    read.mockRejectedValueOnce(error);
+    const latest = view.refresh();
+    expect(await view.loadOlder()).toBe(error);
+    await latest;
+    expect(view.getSnapshot()).toMatchObject({ ready: false, items: [], error });
+    expect(diagnostic.mock.lastCall?.[0]).toMatchObject({ source: 'fallback', previousItemCount: 1, itemCount: 0 });
+    expect(diagnostic.mock.lastCall?.[0].failure).toEqual({ read: 'latest', code: 'CHANNEL_NOT_ALLOWED' });
+    view.setActive(false);
+  });
+
+  it('still falls back for a jump that shared the failed read', async () => {
+    const { view, read } = await open();
+    const error = new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded');
+    read.mockRejectedValue(error);
+    const older = view.loadOlder();
+    const jump = view.locate('missing', new Date(0).toISOString());
+    await expect(jump).rejects.toBe(error);
+    expect(await older).toBe(error);
+    expect(view.getSnapshot()).toMatchObject({ ready: false, items: [], error });
+    view.setActive(false);
+  });
+});
+
 it('updates a detached controller in place on prefetch while preserving unchanged item references and active/fallback guards', async () => {
   const first = row(1, 'user', 'first');
   const second = row(2, 'assistant', 'second');
@@ -1468,5 +1549,122 @@ describe('history projection properties from fix history', () => {
       else expected = restored && receipt.run === current;
       expect(follows).toBe(expected);
     }), { seed: 0x6a03, numRuns: 400 });
+  });
+
+  it('surfaces unsettled background tools on reopened active history views before details load and clears once settled', async () => {
+    const doneCall = { ...row(1, 'tool_use', { toolUseId: 't-done', toolName: 'Read', input: { file_path: 'a.ts' } }), toolUseId: 't-done' };
+    const doneRes = { ...row(2, 'tool_result', 'ok'), toolUseId: 't-done' };
+    const bgCall = { ...row(3, 'tool_use', { toolUseId: 't-bg', toolName: 'Bash', input: { command: 'grep -rn foo .' } }), toolUseId: 't-bg' };
+    const answer = row(4, 'assistant', '我已经先给出结论。');
+    const source = [row(0, 'user', 'check'), doneCall, doneRes, bgCall, answer];
+
+    const projected = projectHistoryView(source, true);
+    const work = projected[1];
+    expect(work?.type).toBe('work');
+    if (work?.type !== 'work') throw new Error('Expected work item');
+    expect(work.summary.isStreaming).toBe(false);
+    expect(work.summary.hasRunningTools).toBe(true);
+    expect(work.summary.preview).toMatchObject({
+      key: `running-preview-${work.summary.key}`,
+      firstMessageId: '3',
+      lastMessageId: '3',
+      isStreaming: false,
+      hasRunningTools: true,
+    });
+
+    const details = vi.fn(async (ref: { firstMessageId: string; lastMessageId: string }) => {
+      const start = source.findIndex((item) => item.id === ref.firstMessageId);
+      const end = source.findIndex((item) => item.id === ref.lastMessageId);
+      return { version: 1 as const, messages: source.slice(start, end + 1), nextCursor: null, hasMore: false };
+    });
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projected, nextCursor: null, hasMore: false }),
+      details,
+      expanded: async () => {},
+    });
+    view.setActive(true);
+    await view.refresh();
+
+    type TestItem =
+      | { kind: 'row'; row: HistoryMessageSource }
+      | { kind: 'group'; rows: HistoryMessageSource[]; deferred?: DeferredHistoryWork };
+    const renderUnloaded = () => renderHistoryView<HistoryMessageSource, TestItem>({
+      view,
+      snapshot: view.getSnapshot(),
+      liveMessages: [],
+      streaming: true,
+      build: (rows) => {
+        const idx = rows.findIndex((item) => item.id === answer.id);
+        return [
+          { kind: 'row', row: rows[0]! },
+          { kind: 'group', rows: rows.slice(1, idx) },
+          { kind: 'row', row: rows[idx]! },
+        ];
+      },
+      structure: {
+        placeholder: (summary) => ({
+          id: summary.firstMessageId,
+          clientId: summary.anchorClientId ?? summary.key,
+          role: 'thinking',
+          content: { text: '', isRedacted: true },
+          createdAt: new Date(summary.startedAtMs).toISOString(),
+        }),
+        children: (item) => (item.kind === 'group' ? item.rows.map((r) => ({ kind: 'row' as const, row: r })) : undefined),
+        sourceIds: (item) => (item.kind === 'row' ? [item.row.clientId] : item.rows.map((r) => r.clientId)),
+        rebuild: (item, children, deferred) => item.kind === 'group'
+          ? { kind: 'group', rows: children.map((c) => (c as { kind: 'row'; row: HistoryMessageSource }).row), deferred }
+          : item,
+      },
+    });
+
+    const beforePreview = renderUnloaded();
+    const groupBefore = beforePreview[1];
+    expect(groupBefore?.kind).toBe('group');
+    if (groupBefore?.kind !== 'group') throw new Error('Expected group');
+    expect(groupBefore.rows).toEqual([]);
+    expect(groupBefore.deferred?.hasRunningTools).toBe(true);
+    expect(groupBefore.deferred?.livePreview).toBe(true);
+
+    work.summary.lines = [];
+    const withEmptyLines = renderUnloaded()[1];
+    expect(withEmptyLines?.kind).toBe('group');
+    if (withEmptyLines?.kind === 'group') {
+      expect(withEmptyLines.deferred?.lines).toBeUndefined();
+      expect(withEmptyLines.deferred?.livePreview).toBe(true);
+    }
+    delete work.summary.lines;
+
+    const release = groupBefore.deferred?.setVisible?.(false, true);
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(work.summary.preview!.key)?.complete).toBe(true));
+    expect(details).toHaveBeenCalledWith(expect.objectContaining({ firstMessageId: '3', lastMessageId: '3' }), undefined);
+
+    const afterPreview = renderUnloaded();
+    const groupAfter = afterPreview[1];
+    expect(groupAfter?.kind).toBe('group');
+    if (groupAfter?.kind === 'group') {
+      expect(groupAfter.rows.map((r) => r.id)).toEqual(['3']);
+    }
+    release?.();
+    view.setActive(false);
+
+    const settledProjected = projectHistoryView([
+      ...source,
+      { ...row(5, 'tool_result', 'done'), toolUseId: 't-bg' },
+    ], true);
+    const settledWork = settledProjected[1];
+    expect(settledWork?.type).toBe('work');
+    if (settledWork?.type === 'work') {
+      expect(settledWork.summary.hasRunningTools).toBeUndefined();
+      expect(settledWork.summary.preview).toBeUndefined();
+      expect(settledWork.summary.revision).not.toBe(work.summary.revision);
+    }
+
+    const idleProjected = projectHistoryView(source, false);
+    const idleWork = idleProjected[1];
+    expect(idleWork?.type).toBe('work');
+    if (idleWork?.type === 'work') {
+      expect(idleWork.summary.hasRunningTools).toBeUndefined();
+      expect(idleWork.summary.preview).toBeUndefined();
+    }
   });
 });

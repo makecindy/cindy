@@ -6,6 +6,7 @@ import { canJoin, ReplaceAroundStep } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 import type { ComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { applyListContinuation } from '@/lib/composerListContinuation';
+import { composerDocumentContainsList, plainTextToComposerDocument } from '@/lib/composerListDocument';
 import { hasUserVisibleText } from '../../../shared/visibleText';
 
 const BULLET_MARKER_RE = /^([-+*•])([ \t]+)$/;
@@ -134,33 +135,23 @@ function hardBreakListInputRule(
       if (paragraphOffsetIsInsideFence(paragraph, markerOffset)) return null;
       if (documentFenceStateBefore(state.doc, $markerStart.before(1))) return null;
 
-      const before = paragraph.content.cut(0, markerOffset - hardBreak.nodeSize);
-      const markerEnd = range.to - paragraphStart;
-      const followingBreak = followingHardBreakOffset(paragraph, markerEnd);
-      const itemContent = paragraph.content.cut(markerEnd, followingBreak);
-      const paragraphType = state.schema.nodes.paragraph;
+      const followingBreak = followingHardBreakOffset(paragraph, range.to - paragraphStart);
       const itemType = state.schema.nodes.listItem;
-      if (!paragraphType || !itemType) return null;
+      if (!itemType) return null;
 
-      const leadingParagraph = paragraph.type.create(paragraph.attrs, before, paragraph.marks);
-      const listParagraph = paragraph.type.create(paragraph.attrs, itemContent, paragraph.marks);
-      const list = type.create(
-        (match.data?.attributes as Record<string, unknown> | undefined) ?? {},
-        itemType.create(null, listParagraph),
-      );
-      const paragraphPosition = $markerStart.before(1);
-      const blocks = [leadingParagraph, list];
+      const tr = state.tr;
       if (followingBreak !== undefined) {
-        const rest = paragraph.content.cut(followingBreak + 1);
-        blocks.push(paragraph.copy(rest));
+        const nextLine = paragraphStart + followingBreak;
+        tr.delete(nextLine, nextLine + 1).split(nextLine);
       }
-      const tr = state.tr.replaceWith(
-        paragraphPosition,
-        paragraphPosition + paragraph.nodeSize,
-        Fragment.fromArray(blocks),
-      );
-      const listPosition = paragraphPosition + leadingParagraph.nodeSize;
-      tr.setSelection(TextSelection.create(tr.doc, listPosition + 3));
+      const breakPosition = range.from - hardBreak.nodeSize;
+      tr.delete(breakPosition, range.to).split(breakPosition);
+      const $item = tr.doc.resolve(breakPosition + 2);
+      tr.wrap(new NodeRange($item, $item, 0), [
+        { type, attrs: match.data?.attributes },
+        { type: itemType },
+      ]);
+      tr.setSelection(TextSelection.create(tr.doc, $item.pos + 2));
     },
   });
 }
@@ -626,6 +617,84 @@ export function isTrailingEmptyTopLevelParagraph(view: EditorView): boolean {
     $from.parent.content.size === 0 ||
     ($from.parent.childCount === 1 && $from.parent.firstChild?.type.name === 'hardBreak')
   );
+}
+
+function isClipboardList(node: PMNode | null): boolean {
+  return node?.type.name === 'orderedList' || node?.type.name === 'bulletList';
+}
+
+export function topLevelClipboardContent(slice: Slice): Fragment {
+  let content = slice.content;
+  for (let depth = slice.openStart; depth >= 2; depth -= 2) {
+    const list = content.firstChild;
+    const item = list?.firstChild;
+    if (!list || item?.type.name !== 'listItem' || !isClipboardList(item.firstChild)) {
+      break;
+    }
+
+    let rest = content.cut(list.nodeSize);
+    if (list.childCount > 1) {
+      const attrs =
+        list.type.name === 'orderedList'
+          ? { ...list.attrs, start: Number(list.attrs.start) + 1 }
+          : list.attrs;
+      rest = rest.addToStart(list.type.create(attrs, list.content.cut(item.nodeSize)));
+    }
+    content = item.content.append(rest);
+  }
+  return content;
+}
+
+export function handleComposerTextPaste(
+  view: EditorView,
+  rawText: string,
+  html: string | undefined,
+  slice: Slice,
+): boolean {
+  const { state } = view;
+  const { $from } = state.selection;
+  const text = rawText.replace(/\r\n?/g, '\n');
+  const inList = selectedListItemDepth(view) !== null;
+  const copiedList =
+    html?.includes('data-pm-slice') &&
+    slice.content.childCount === 1 &&
+    isClipboardList(slice.content.firstChild);
+  if (inList && copiedList) return false;
+  const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
+  let fragment: Fragment | null = null;
+  if (pasteIntoTrailingEmptyLine || isTopLevelBlockSelection(view)) {
+    if (copiedList) {
+      fragment = topLevelClipboardContent(slice);
+    } else {
+      const normalized = plainTextToComposerDocument(text);
+      if (composerDocumentContainsList(normalized)) {
+        fragment = state.schema.nodeFromJSON(normalized).content;
+      }
+    }
+  }
+  if (fragment) {
+    if (pasteIntoTrailingEmptyLine && $from.parent.content.size > 0) {
+      fragment = fragment.addToStart(state.schema.nodes.paragraph.create());
+    }
+    const tr = pasteIntoTrailingEmptyLine
+      ? state.tr.replaceWith($from.before(1), $from.after(1), fragment)
+      : state.tr.replaceSelection(new Slice(fragment, 0, 0));
+    if (pasteIntoTrailingEmptyLine) tr.setSelection(TextSelection.atEnd(tr.doc));
+    view.dispatch(tr.scrollIntoView());
+    return true;
+  }
+  if ((html || inList) && text.includes('\n')) {
+    const nodes: PMNode[] = [];
+    text.split('\n').forEach((line, index) => {
+      if (index > 0) nodes.push(state.schema.nodes.hardBreak.create());
+      if (line) nodes.push(state.schema.text(line));
+    });
+    view.dispatch(state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)).scrollIntoView());
+    return true;
+  }
+  if (!html) return false;
+  view.dispatch(state.tr.insertText(text));
+  return true;
 }
 
 export function isTopLevelBlockSelection(view: EditorView): boolean {

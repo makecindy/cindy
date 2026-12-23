@@ -19,17 +19,24 @@ private struct CarPlayTranscriptPayloadRecord: Record {
 public class CindyCarPlayModule: Module {
   private var ownedScope: String?
   private var protectedDataObserver: NSObjectProtocol?
+  private var sceneConnectedObserver: NSObjectProtocol?
+
+  private static func isCarPlayEnabled() -> Bool {
+    let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
+    let scenes = manifest?["UISceneConfigurations"] as? [String: Any]
+    if scenes?["CPTemplateApplicationSceneSessionRoleApplication"] != nil {
+      return true
+    }
+    return CindyCarPlayBootstrap.hasConnectedScene
+  }
 
   public func definition() -> ModuleDefinition {
     Name("CindyCarPlay")
-    Constants {
-      let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
-      let scenes = manifest?["UISceneConfigurations"] as? [String: Any]
-      return ["enabled": scenes?["CPTemplateApplicationSceneSessionRoleApplication"] != nil]
-    }
-    Events("command", "connection", "protectedData")
+    Property("enabled") { Self.isCarPlayEnabled() }
+    Events("command", "connection", "protectedData", "enabledChanged")
     OnDestroy { [weak self] in
       if let observer = self?.protectedDataObserver { NotificationCenter.default.removeObserver(observer) }
+      if let observer = self?.sceneConnectedObserver { NotificationCenter.default.removeObserver(observer) }
       let scope = self?.ownedScope
       Task { @MainActor in
         if #available(iOS 26.4, *), let scope, CarPlayVoiceController.shared.owner == scope {
@@ -41,6 +48,9 @@ public class CindyCarPlayModule: Module {
       }
     }
     OnCreate { [weak self] in
+      self?.sceneConnectedObserver = NotificationCenter.default.addObserver(
+        forName: CindyCarPlayBootstrap.sceneConnected, object: nil, queue: .main
+      ) { [weak self] _ in self?.sendEvent("enabledChanged", [:]) }
       self?.protectedDataObserver = NotificationCenter.default.addObserver(
         forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
       ) { [weak self] _ in self?.sendEvent("protectedData", [:]) }
@@ -54,9 +64,7 @@ public class CindyCarPlayModule: Module {
       }
     }
     AsyncFunction("prepareConnectionCredentials") { () -> Bool in
-      let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
-      let scenes = manifest?["UISceneConfigurations"] as? [String: Any]
-      guard scenes?["CPTemplateApplicationSceneSessionRoleApplication"] != nil else { return false }
+      guard Self.isCarPlayEnabled() else { return false }
       let unlocked = await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
       return try CindyCarPlayCredentialAccess.prepare(unlocked: unlocked)
     }

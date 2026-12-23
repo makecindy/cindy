@@ -9,6 +9,7 @@ import {
   setDeviceCustomIcon,
 } from '@/features/remote-device/deviceIconStore';
 import { TaskMoveDialog } from '../TaskMoveDialog';
+import { openMovedTask } from '../taskMoveClient';
 
 const h = vi.hoisted(() => ({ request: vi.fn(), list: vi.fn(), dismiss: vi.fn() }));
 vi.mock('react-i18next', () => ({
@@ -306,9 +307,26 @@ it('counts only the code changes for a computer that rebuilds the rest from the 
   ]);
 });
 
-it('keeps the dialog open with the reason when the source refuses the move', async () => {
+it('shows a capability refusal separately from offline and outdated destinations', async () => {
+  caps.broken = new Error('[PRECONDITION_FAILED] MIGRATION_PEER_REJECTED');
+  mount();
+  await waitFor(() =>
+    expect(radio('broken').textContent).toContain('taskMigration.errors.MIGRATION_PEER_REJECTED'),
+  );
+  expect((radio('broken') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each([
+  'MIGRATION_TASK_QUEUED',
+  'MIGRATION_PEER_REJECTED',
+  'MIGRATION_RELAY_BLOCKED',
+  'MIGRATION_NO_SPACE',
+  'MIGRATION_UNSUPPORTED',
+  'MIGRATION_TARGET_UNREACHABLE',
+  'MIGRATION_OUTCOME_UNKNOWN',
+])('keeps the dialog open with the move failure %s', async (code) => {
   h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) => {
-    if (command.action === 'start') throw new Error('[PRECONDITION_FAILED] MIGRATION_TASK_QUEUED');
+    if (command.action === 'start') throw new Error('[PRECONDITION_FAILED] ' + code);
     const id = deviceId ?? 'local';
     return command.action === 'move-info'
       ? { supported: true, deviceId: id, moveInfo }
@@ -317,9 +335,7 @@ it('keeps the dialog open with the reason when the source refuses the move', asy
   mount();
   await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(startButton());
-  expect((await screen.findByRole('alert')).textContent).toBe(
-    'taskMigration.errors.MIGRATION_TASK_QUEUED',
-  );
+  expect((await screen.findByRole('alert')).textContent).toBe('taskMigration.errors.' + code);
   expect(h.dismiss).not.toHaveBeenCalled();
 });
 
@@ -383,4 +399,31 @@ it('renders each computer with its own device icon', async () => {
   expect(icon('Dash的Mac Studio')?.querySelector('svg')).not.toBeNull();
   expect(icon('硅谷 Host')?.querySelectorAll('svg path').length).toBeGreaterThanOrEqual(2);
   expect(icon('MacBook 16')?.querySelector('.lucide-rocket')).not.toBeNull();
+});
+
+it('skips listDevices when Device Link is stopped and keeps source capability errors visible', async () => {
+  const getState = vi.fn().mockResolvedValue({ linkStatus: 'stopped' });
+  Object.assign(window, {
+    electronAPI: { deviceLink: { getState, taskMigration: h.request, listDevices: h.list } },
+  });
+  const first = mount();
+  await screen.findByText('taskMigration.noDevices');
+  expect(h.list).not.toHaveBeenCalled();
+  first.unmount();
+
+  const navigate = vi.fn();
+  await expect(openMovedTask(navigate, 'B', 'task')).rejects.toThrow('MIGRATION_TARGET_NOT_READY');
+  expect(h.list).not.toHaveBeenCalled();
+
+  getState.mockResolvedValue({ linkStatus: 'online' });
+  h.list.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+  const second = mount();
+  await screen.findByText('taskMigration.noDevices');
+  expect(screen.queryByRole('alert')).toBeNull();
+  second.unmount();
+
+  h.list.mockResolvedValueOnce({ devices: [device('B')] });
+  caps.A = new Error('[PERMISSION_DENIED] source denied');
+  mount();
+  await screen.findByRole('alert');
 });

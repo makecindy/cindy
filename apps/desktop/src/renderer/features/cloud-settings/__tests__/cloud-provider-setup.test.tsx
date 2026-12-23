@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { CLOUD_PROVIDER_SETTINGS_CHANNEL } from '../../../../shared/cloudProviderSettings';
 import type { ManagementItem } from '../../../../shared/settingsManagement';
 import type { CloudSettingsClient } from '../client';
-import { CloudProvidersSettings } from '../CloudProvidersSettings';
+import { RemoteProvidersPage } from '../RemoteProvidersPage';
 import { splitProviderSecrets } from '../cloudProviderSetup';
+import { REMOTE_PROVIDERS_PAGE_READS } from '../remoteProvidersPageSource';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -16,7 +18,11 @@ vi.mock('react-i18next', async (original) => ({
     i18n: { language: 'en', resolvedLanguage: 'en' },
   }),
 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
+}));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
 }));
 const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
@@ -164,9 +170,12 @@ function setup({
               'models-fetch',
               'setup-stage',
               'setup-result',
-              'xd',
-              'byok',
+              'presentation',
+              'custom-delete',
+              'model-disable',
+              ...REMOTE_PROVIDERS_PAGE_READS,
             ],
+            shareActions: ['received', 'get-credential-consent', 'insights'],
           };
         case 'presets':
           return receipt({ presets });
@@ -179,6 +188,11 @@ function setup({
           });
         case 'cli-scan':
           return receipt({ detections: [] });
+        case 'share':
+          return receipt([]);
+        case 'codex-limits':
+        case 'account-usage':
+          return receipt(null);
         case 'provider-view':
           return receipt(providers.find((p) => p.id === request.providerId));
         case 'setup-stage':
@@ -239,18 +253,27 @@ function setup({
     },
   );
   render(
-    <CloudProvidersSettings
-      client={{ manage } as unknown as CloudSettingsClient}
-      online
-      active
-      name="Cloud one"
-      deviceId="cloud-device-000000000000000000000001"
-    />,
+    <MemoryRouter>
+      <RemoteProvidersPage
+        client={{ manage } as unknown as CloudSettingsClient}
+        online
+        active
+        name="Cloud one"
+        deviceId="cloud-device-000000000000000000000001"
+      />
+    </MemoryRouter>,
   );
   return { invoke, manage, stages, runs, release, releaseList };
 }
 
 describe('cloud provider setup with the local wizard', () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import('@/components/settings/AddProviderWizard'),
+      import('@/components/settings/ProviderConnectionDialog'),
+    ]);
+  });
+
   it('adds a preset connection with model selection, keeping the key in the ticket', async () => {
     const { invoke, stages, runs } = setup();
     fireEvent.click(await screen.findByRole('button', { name: /settings.providers.addProvider/ }));
@@ -406,7 +429,7 @@ describe('cloud provider headers like the local page', () => {
     expect(await screen.findByText('settings.providers.pill.configured')).toBeTruthy();
     await openMenu();
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-      'settings.providers.pill.rename',
+      'settings.providers.menu.appearance',
       'settings.providers.custom.editAria',
       'settings.providers.menu.disableProvider',
       'settings.providers.custom.deleteAria',

@@ -1,7 +1,8 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
-import { isProviderGroupProviderId, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
+import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
 import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling, type ProviderGroupPersistedCooling } from './cooling.js';
 
 interface CoolingFile {
@@ -11,7 +12,8 @@ interface CoolingFile {
 const MEMBER_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,300}$/;
 const MAX_PROVIDERS = 1024;
 
-function normalize(raw: unknown, validProvider: (providerId: string) => boolean = isProviderGroupProviderId): CoolingFile {
+function normalize(raw: unknown, validProvider: (providerId: string) => boolean = isProviderGroupProviderId,
+  validMember: (providerId: string, memberKey: string) => boolean = (_providerId, key) => MEMBER_KEY_PATTERN.test(key)): CoolingFile {
   const source = (raw as Partial<CoolingFile> | null)?.cooling;
   if (!source || typeof source !== 'object' || Array.isArray(source)) return { cooling: {} };
   const cooling: ProviderGroupPersistedCooling = {};
@@ -21,7 +23,7 @@ function normalize(raw: unknown, validProvider: (providerId: string) => boolean 
     const entries: Record<string, ProviderGroupCooling> = {};
     for (const [memberKey, until] of Object.entries(members as Record<string, unknown>)) {
       if (Object.keys(entries).length >= PROVIDER_GROUP_STORAGE_MEMBER_CAP) break;
-      if (!MEMBER_KEY_PATTERN.test(memberKey)) continue;
+      if (!validMember(providerId, memberKey)) continue;
       if (typeof until === 'number' && Number.isFinite(until) && until > 0) {
         entries[memberKey] = until;
       } else if (until && typeof until === 'object' && !Array.isArray(until)) {
@@ -38,18 +40,18 @@ function normalize(raw: unknown, validProvider: (providerId: string) => boolean 
 }
 
 const log = desktopMakerLogger.child('provider-group');
-function coolingFile(name: string, label: string, validProvider?: (providerId: string) => boolean) {
+function coolingFile(name: string, label: string, validProvider?: (providerId: string) => boolean, validMember?: (providerId: string, key: string) => boolean) {
   return createOverrideSettingsFile<CoolingFile>({
     filePath: () => ownerScopedUserDataPath(name),
     scopeKey: activeOwnerScopeKey,
     defaults: { cooling: {} },
-    normalize: (raw) => normalize(raw, validProvider),
+    normalize: (raw) => normalize(raw, validProvider, validMember),
     log,
     label,
     maxBytes: 1024 * 1024 * PROVIDER_GROUP_COOLING_SCOPE_CAP,
   });
 }
-const store = coolingFile('provider-group-cooling.json', 'provider-group-cooling');
+const store = coolingFile('provider-group-cooling.json', 'provider-group-cooling', isLocalProviderGroupId, isLocalProviderGroupMemberKey);
 const accountStore = coolingFile('subscription-account-cooling.json', 'subscription-account-cooling');
 const PLUGIN_ENGINE_KEY = /^[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}$/;
 const pluginEngineAccountStore = coolingFile(
@@ -89,8 +91,9 @@ function mergeCooling(
   return merged;
 }
 
-export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
-  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) })).then(() => undefined).catch((error: unknown) => {
+export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> {
+  return runDesktopProviderWork(() => store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
+    if (assertWritable) throw error;
     log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }
@@ -102,21 +105,44 @@ export function writeSubscriptionAccountCooling(cooling: ProviderGroupPersistedC
 let accountWrites: Promise<void> = Promise.resolve();
 function updateAccountCooling(edit: (current: ProviderGroupPersistedCooling) => ProviderGroupPersistedCooling): Promise<void> {
   const owner = activeOwnerScopeKey();
-  accountWrites = accountWrites.then(async () => {
+  const previous = accountWrites;
+  accountWrites = runDesktopProviderWork(() => previous.then(async () => {
     if (owner !== activeOwnerScopeKey()) return;
     await accountStore.updateAtomic(current => normalize({ cooling: edit(current.value.cooling) }));
-  }).catch((error: unknown) => {
+  })).catch((error: unknown) => {
     log.warn('subscription accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
   return accountWrites;
 }
 
-export function clearSubscriptionAccountCooling(providerId: string, accountId: string): Promise<void> {
-  return updateAccountCooling(current => {
-    const next = { ...current, [providerId]: { ...current[providerId] } };
-    delete next[providerId][accountId];
-    return next;
-  });
+function clearAccountScopes(
+  current: ProviderGroupPersistedCooling,
+  bucketKey: string,
+  accountId: string,
+  scopes?: readonly string[],
+): ProviderGroupPersistedCooling {
+  const members = current[bucketKey];
+  if (!members || !(accountId in members)) return current;
+  const nextMembers = { ...members };
+  if (!scopes) {
+    delete nextMembers[accountId];
+  } else {
+    const existing = currentCooling(members[accountId], Date.now());
+    for (const scope of scopes) delete existing[scope];
+    if (Object.keys(existing).length > 0) nextMembers[accountId] = existing;
+    else delete nextMembers[accountId];
+  }
+  const next = { ...current, [bucketKey]: nextMembers };
+  if (Object.keys(nextMembers).length === 0) delete next[bucketKey];
+  return next;
+}
+
+export function clearSubscriptionAccountCooling(
+  providerId: string,
+  accountId: string,
+  scopes?: readonly string[],
+): Promise<void> {
+  return updateAccountCooling(current => clearAccountScopes(current, providerId, accountId, scopes));
 }
 
 export function readPluginEngineAccountCooling(): ProviderGroupPersistedCooling {
@@ -129,8 +155,8 @@ function updatePluginEngineCooling(edit: (current: ProviderGroupPersistedCooling
   const owner = activeOwnerScopeKey();
   pluginEngineWrites = pluginEngineWrites.then(async () => {
     if (owner !== activeOwnerScopeKey()) return;
-    await pluginEngineAccountStore.updateAtomic(current =>
-      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key)));
+    await runDesktopProviderWork(() => pluginEngineAccountStore.updateAtomic(current =>
+      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key))));
   }).catch((error: unknown) => {
     log.warn('plugin engine accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
@@ -146,22 +172,7 @@ export function clearPluginEngineAccountCooling(
   accountId: string,
   scopes?: readonly string[],
 ): Promise<void> {
-  return updatePluginEngineCooling(current => {
-    const members = current[engineKey];
-    if (!members || !(accountId in members)) return current;
-    const nextMembers = { ...members };
-    if (!scopes) {
-      delete nextMembers[accountId];
-    } else {
-      const existing = currentCooling(members[accountId], Date.now());
-      for (const scope of scopes) delete existing[scope];
-      if (Object.keys(existing).length > 0) nextMembers[accountId] = existing;
-      else delete nextMembers[accountId];
-    }
-    const next = { ...current, [engineKey]: nextMembers };
-    if (Object.keys(nextMembers).length === 0) delete next[engineKey];
-    return next;
-  });
+  return updatePluginEngineCooling(current => clearAccountScopes(current, engineKey, accountId, scopes));
 }
 
 export const __testing = { normalize, mergeCooling };

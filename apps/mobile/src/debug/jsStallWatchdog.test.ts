@@ -1,0 +1,183 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const appState = vi.hoisted(() => ({
+  current: 'active',
+  listeners: new Set<(state: string) => void>(),
+}));
+
+vi.mock('react-native', () => ({
+  AppState: {
+    get currentState() {
+      return appState.current;
+    },
+    addEventListener: (_type: string, listener: (state: string) => void) => {
+      appState.listeners.add(listener);
+      return { remove: () => appState.listeners.delete(listener) };
+    },
+  },
+}));
+
+const { createSevereJsStallMonitor, startSevereJsStallMonitor, SEVERE_JS_STALL_COOLDOWN_MS } = await import('./jsStallWatchdog');
+const foreground = await import('@/platform/appForegroundState');
+
+function setup(active = true) {
+  let now = 0;
+  let foreground = active;
+  const report = vi.fn();
+  const monitor = createSevereJsStallMonitor({ now: () => now, isActive: () => foreground, report });
+  return {
+    monitor,
+    report,
+    tickAfter(ms: number) {
+      now += ms;
+      monitor.tick();
+    },
+    setActive(next: boolean) {
+      foreground = next;
+    },
+  };
+}
+
+describe('severe JS stall monitor', () => {
+  it('ignores ordinary ticks and short stalls', () => {
+    const env = setup();
+    env.tickAfter(1_000);
+    env.tickAfter(4_000);
+    expect(env.report).not.toHaveBeenCalled();
+  });
+
+  it('reports a severe stall once per cooldown window', () => {
+    const env = setup();
+    env.tickAfter(8_000);
+    expect(env.report).toHaveBeenCalledWith(7_000);
+    env.tickAfter(9_000);
+    expect(env.report).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 60; i += 1) env.tickAfter(1_000);
+    env.tickAfter(8_000);
+    expect(env.report).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores background time and suspected process suspension', () => {
+    const env = setup(false);
+    env.tickAfter(30_000);
+    env.setActive(true);
+    env.tickAfter(200_000);
+    expect(env.report).not.toHaveBeenCalled();
+  });
+
+  it('suppresses gaps at 45s or when wall clock jumps ahead of monotonic time', () => {
+    let mono = 0;
+    let wall = 100_000;
+    const report = vi.fn();
+    const monitor = createSevereJsStallMonitor({
+      now: () => mono,
+      wallNow: () => wall,
+      isActive: () => true,
+      report,
+    });
+    mono += 46_000;
+    wall += 46_000;
+    monitor.tick();
+    expect(report).not.toHaveBeenCalled();
+
+    mono += 8_000;
+    wall += 25_000;
+    monitor.tick();
+    expect(report).not.toHaveBeenCalled();
+
+    mono += 8_000;
+    wall += 8_000;
+    monitor.tick();
+    expect(report).toHaveBeenCalledExactlyOnceWith(7_000);
+  });
+});
+
+describe('severe JS stall monitor lifecycle', () => {
+  let clock = 0;
+
+  function changeAppState(next: string) {
+    appState.current = next;
+    for (const listener of [...appState.listeners]) listener(next);
+  }
+
+  function start() {
+    clock = 0;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const report = vi.fn();
+    const stop = startSevereJsStallMonitor(report);
+    return { report, stop };
+  }
+
+  function tickAfter(ms: number) {
+    clock += ms;
+    vi.advanceTimersByTime(1_000);
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    foreground.resetAppForegroundStateForTests();
+    appState.current = 'active';
+    appState.listeners.clear();
+  });
+
+  it('stops ticking off-foreground so a timer flushed on resume cannot report suspended time', () => {
+    const { report, stop } = start();
+    expect(vi.getTimerCount()).toBe(1);
+    changeAppState('background');
+    expect(vi.getTimerCount()).toBe(0);
+    appState.current = 'active';
+    tickAfter(12_000);
+    expect(report).not.toHaveBeenCalled();
+    changeAppState('active');
+    expect(vi.getTimerCount()).toBe(1);
+    tickAfter(1_000);
+    expect(report).not.toHaveBeenCalled();
+    tickAfter(8_000);
+    expect(report).toHaveBeenCalledWith(7_000);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(appState.listeners.size).toBe(0);
+  });
+
+  it('starts only once the effective foreground state becomes active', () => {
+    appState.current = 'background';
+    const { report, stop } = start();
+    expect(vi.getTimerCount()).toBe(0);
+    tickAfter(9_000);
+    expect(report).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + foreground.BACKGROUND_TOUCH_SETTLE_MS);
+    expect(foreground.noteUserForegroundInteraction('touch')).toBe(true);
+    tickAfter(1_000);
+    expect(report).not.toHaveBeenCalled();
+    tickAfter(9_000);
+    expect(report).toHaveBeenCalledWith(8_000);
+    stop();
+  });
+});
+
+it('detects repeated foreground stalls below five seconds, isolating suspends and limiting reports', () => {
+  let now = 0;
+  const report = vi.fn();
+  const reportHealth = vi.fn();
+  const monitor = createSevereJsStallMonitor({ now: () => now, report, reportHealth, isActive: () => true });
+  const tick = (stall: number) => { now += 1_000 + stall; monitor.tick(); };
+  tick(1100);
+  tick(1300);
+  monitor.resetBaseline();
+  tick(1250);
+  tick(50_000);
+  tick(1100);
+  tick(1200);
+  expect(reportHealth).not.toHaveBeenCalled();
+  tick(2900);
+  expect(reportHealth).toHaveBeenCalledExactlyOnceWith({ code: 'JS_STALL_BURST', durationMs: 2900,
+    stallCount: 3, foregroundElapsedMs: 8200 });
+  tick(5000);
+  tick(2000);
+  tick(2000);
+  tick(2000);
+  expect(report).toHaveBeenCalledExactlyOnceWith(5000);
+  expect(reportHealth).toHaveBeenCalledTimes(1);
+});

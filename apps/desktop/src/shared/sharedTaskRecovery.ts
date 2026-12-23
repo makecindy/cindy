@@ -35,7 +35,7 @@ export function sharedTaskRecoveryFor(message: string, agentDeviceId?: string | 
     case 'REMOTE_AGENT_OFFLINE': return 'offline';
     case 'REMOTE_AGENT_ACCESS_DENIED': return 'denied';
   }
-  if (/\[REMOTE_AGENT_(?:GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED)\]/.test(message)) return undefined;
+  if (/\[REMOTE_AGENT_(?:GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED|MEMBER_TOKEN_LIMIT_PAUSED|OWNER_TOKEN_LIMIT_PAUSED)\]/.test(message)) return undefined;
   if (isQuotaExhaustedErrorMessage(message)) return 'budget';
   if (!/\[(?:REMOTE_AGENT_(?:UNAVAILABLE|BUSY|PEER_TOO_OLD|GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED|PROVIDER_NOT_ALLOWED)|DEVICE_OFFLINE|TIMEOUT|INVOKE_TIMEOUT|NOT_CONNECTED|DEVICE_UNRESPONSIVE|ACCESS_REVOKED|REMOTE_DISABLED|LINK_CLOSED)\]/.test(message)) return undefined;
   return sharedTaskFailureReason(message);
@@ -146,7 +146,7 @@ export function readStartupReplayScope(error: unknown): StartupBootstrapReplaySc
   return undefined;
 }
 
-const REMOTE_STARTUP_TERMINAL_CODE = /\[(?:ACCESS_REVOKED|PERMISSION_DENIED|REMOTE_DISABLED|UNAUTHORIZED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_ACCOUNT_CHANGED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)|REMOTE_AGENT_BUSY|REMOTE_AGENT_PEER_TOO_OLD|PEER_TOO_OLD|VERSION_MISMATCH|PRECONDITION_FAILED|SUBSCRIPTION_ACCOUNT_(?:UNAVAILABLE|LOGIN_REQUIRED|LIMITED)|REMOTE_AGENT_RESUME_UNAVAILABLE|REMOTE_AGENT_GROUP_USAGE_LIMIT|REMOTE_AGENT_MEMBER_BUDGET_PAUSED|REMOTE_AGENT_INVALID)\]/;
+const REMOTE_STARTUP_TERMINAL_CODE = /\[(?:ACCESS_REVOKED|PERMISSION_DENIED|REMOTE_DISABLED|UNAUTHORIZED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_ACCOUNT_CHANGED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)|REMOTE_AGENT_BUSY|REMOTE_AGENT_PEER_TOO_OLD|PEER_TOO_OLD|VERSION_MISMATCH|PRECONDITION_FAILED|SUBSCRIPTION_ACCOUNT_(?:UNAVAILABLE|LOGIN_REQUIRED|LIMITED)|REMOTE_AGENT_RESUME_UNAVAILABLE|REMOTE_AGENT_GROUP_USAGE_LIMIT|REMOTE_AGENT_GROUP_COOLING|REMOTE_AGENT_MEMBER_BUDGET_PAUSED|REMOTE_AGENT_INVALID)\]/;
 
 const REMOTE_STARTUP_TRANSIENT_CODE = /\[(?:DEVICE_OFFLINE|LINK_CLOSED|LINK_NOT_OPEN|NOT_CONNECTED|NOT_SENT|PEER_RESET|TIMEOUT|INVOKE_TIMEOUT|LINK_TIMEOUT|DEVICE_UNRESPONSIVE|REMOTE_AGENT_OFFLINE|REMOTE_AGENT_TIMEOUT|REMOTE_AGENT_UNRESPONSIVE|REMOTE_AGENT_SHARE_UNAVAILABLE|AGENT_NET_SOCKET_CLOSED|AGENT_NET_SESSION_CLOSED|NATIVE_CONNECTION_CLOSED|NATIVE_CONNECT_TIMEOUT)\]/;
 
@@ -168,6 +168,7 @@ export interface ProbeSharedTaskOptions {
   isRestarting?: () => boolean;
   onRecovered?: (wake: () => void) => () => void;
   restartingOfflineBudgetMs?: number;
+  retryOfflineWithoutRestart?: boolean;
   deadlineAt?: number;
   shouldRetryError?: (error: unknown, reason: SharedTaskRecoveryReason) => boolean;
 }
@@ -218,7 +219,8 @@ export async function probeSharedTask<T>(
       signal?.throwIfAborted();
       assertCurrent();
       const reason = sharedTaskFailureReason(error);
-      const offlineBudgetMs = reason === 'offline' && options?.isRestarting?.() === true
+      const offlineBudgetMs = reason === 'offline'
+        && (options?.retryOfflineWithoutRestart === true || options?.isRestarting?.() === true)
         ? (options.restartingOfflineBudgetMs ?? 120_000)
         : 0;
       const effectiveDeadline = reason === 'offline'

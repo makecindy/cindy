@@ -1,3 +1,5 @@
+import { isTaskListSession as taskListSession, isSearchableSession as searchableSession, type SessionSearchScope } from '@cindy/maker-shared/session-identity';
+import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker';
 import type { OrcaRole, Session } from '@/lib/ccAgent.types';
 import { getSessionFor, orcaWorkflowsFor } from '@/lib/makerTransport';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -9,6 +11,29 @@ export function isOrcaLeadSession(session: { orcaRole?: OrcaRole | null }): bool
 
 export function isOrcaWorkerSession(session: { orcaRole?: OrcaRole | null }): boolean {
   return session.orcaRole === 'worker';
+}
+
+export function isArchivedOrcaWorkerSession(session: {
+  orcaRole?: OrcaRole | null;
+  orcaRemoteLead?: OrcaRemoteLead | null;
+  status?: string;
+}): boolean {
+  return session.status === 'archived' && (isOrcaWorkerSession(session) || session.orcaRemoteLead != null);
+}
+
+export function isOrcaWorkerHistory(session: Pick<Session, 'orcaRole' | 'status' | 'orcaRemoteLead'>): boolean {
+  return isArchivedOrcaWorkerSession(session) || session.orcaRemoteLead?.releasedAt != null;
+}
+
+export function isTaskListSession(session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null }): boolean {
+  return taskListSession(session);
+}
+
+export function isSearchableSession(
+  session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null; status?: string },
+  scope: SessionSearchScope = 'all',
+): boolean {
+  return searchableSession(session, scope);
 }
 
 export function formatOrcaLeadTitle(title: string | null | undefined): string {
@@ -46,7 +71,7 @@ function loadedBotChatRoute(sessionId: string): string | null {
 
 export async function resolveSessionRoute(
   sessionId: string,
-  session?: Pick<Session, 'orcaRole'> & Partial<Pick<Session, 'source'>> | null,
+  session?: Pick<Session, 'orcaRole'> & Partial<Pick<Session, 'source' | 'status'>> | null,
   options?: { remote?: boolean },
 ): Promise<string> {
   const targetSession = session ?? (await getSessionFor(sessionId).catch(() => null));
@@ -57,6 +82,7 @@ export async function resolveSessionRoute(
   }
 
   if (targetSession && isOrcaWorkerSession(targetSession)) {
+    if (isArchivedOrcaWorkerSession(targetSession)) return standardSessionRoute(sessionId);
     const workflow = await orcaWorkflowsFor(sessionId)
       .getByWorkerSession(sessionId)
       .catch(() => null);

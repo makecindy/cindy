@@ -3,6 +3,9 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
+import { resolveThemeColors } from '@/theme/tokens';
+import { contrastRatio } from './wallpaperContrast';
+
 it('invokes the composer attach bridge inline inside the worklet', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/session/composerPullThrough.tsx'), 'utf8',
@@ -148,6 +151,7 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('.allowBluetoothA2DP');
     expect(iosModule).toContain('ownedSessionMode');
     expect(iosModule).toContain('AVAudioEngineConfigurationChange');
+    expect(iosModule).toMatch(/guard self\.capture\.enqueuePlaybackItemId\([^\n]+\) else \{\s*self\.emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*self\.stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
     expect(iosModule).toContain('AVAudioSession.InterruptionType.ended');
     expect(iosModule).toContain('.shouldResume');
     expect(iosModule).toContain('chunkIndexBase');
@@ -175,6 +179,10 @@ describe('mobile native boundary contracts', () => {
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlaySceneDelegate.swift'),
       'utf8',
     );
+    const carPlayBootstrap = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayBootstrap.swift'),
+      'utf8',
+    );
     const carPlayModule = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayModule.swift'),
       'utf8',
@@ -183,7 +191,108 @@ describe('mobile native boundary contracts', () => {
     expect(carPlayStrings).not.toMatch(/=\s*"[^"]*companions?/i);
     expect(carPlayModule).toContain('AsyncFunction("setTranscript")');
     expect(carPlayModule).toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayModule).toContain('CindyCarPlayBootstrap.hasConnectedScene');
+    expect(carPlayModule).toContain('Property("enabled") { Self.isCarPlayEnabled() }');
+    expect(carPlayBootstrap).toContain('connectingSceneSession.role == .carTemplateApplication');
+    expect(carPlayBootstrap).toContain('CindyCarPlaySceneDelegate.self');
+    expect(carPlayBootstrap).toContain('CindyCarPlayUnsupportedSceneDelegate.self');
+    expect(carPlayDelegate).toContain('CindyCarPlayUnsupportedSceneDelegate');
+    expect(carPlayDelegate.match(/CindyCarPlayBootstrap\.markSceneConnected\(\)/g)).toHaveLength(2);
+    expect(carPlayDelegate).toContain('sections: [CPListSection(items: [item])]');
     expect(carPlayDelegate).toContain('Self.liveCallStates.contains(self.state)');
+
+    const usageWidgets = readFileSync(
+      resolve(process.cwd(), 'plugins/usage-widgets/CindyUsageWidgets.swift'),
+      'utf8',
+    );
+    const timelineBlock = usageWidgets.slice(
+      usageWidgets.indexOf('func timeline('),
+      usageWidgets.indexOf('private static func resolveState('),
+    );
+    expect(timelineBlock).toContain('let resolved = Self.resolveState(configuration)');
+    expect(timelineBlock).not.toContain('Self.entry(');
+
+    const watchAudio = readFileSync(
+      resolve(process.cwd(), 'plugins/watch-voice/WatchVoiceAudioEngine.swift'),
+      'utf8',
+    );
+    const removeTapIndex = watchAudio.indexOf('inputNode.removeTap(onBus: 0)');
+    const installTapIndex = watchAudio.indexOf('inputNode.installTap(onBus: 0');
+    expect(removeTapIndex).toBeGreaterThan(-1);
+    expect(installTapIndex).toBeGreaterThan(removeTapIndex);
+    expect(watchAudio).toContain('engine.isRunning,');
+    expect(watchAudio).toContain('engine.attachedNodes.contains(player)');
+    expect(watchAudio).toContain('forName: .AVAudioEngineConfigurationChange');
+
+    const audioCaptureObjC = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtAudioCapture.m'),
+      'utf8',
+    );
+    expect(audioCaptureObjC).toContain('AudioCaptureExceptionError(NSException *exception)');
+    expect(audioCaptureObjC).toContain('_player.engine != _engine');
+    expect(audioCaptureObjC).toContain('_cuePlayer.engine != _engine');
+    expect(audioCaptureObjC).toContain('if (!marker) return NO;');
+    expect((audioCaptureObjC.match(/@catch \(NSException \*exception\)/g) ?? []).length).toBeGreaterThanOrEqual(8);
+
+    const holdToTalkSpeech = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/HoldToTalkSpeech.swift'),
+      'utf8',
+    );
+    const holdToTalkPodspec = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalk.podspec'),
+      'utf8',
+    );
+    const holdToTalkObjCHeader = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.h'),
+      'utf8',
+    );
+    const holdToTalkObjCImpl = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.m'),
+      'utf8',
+    );
+    expect(holdToTalkPodspec).toContain("s.source_files = '**/*.{h,m,swift}'");
+    expect(holdToTalkPodspec).toContain("'DEFINES_MODULE' => 'YES'");
+    expect(holdToTalkObjCHeader).toContain('+ (BOOL)tryExecute:');
+    expect(holdToTalkObjCImpl).toContain('@catch (NSException *exception)');
+    const holdRemoveTap = holdToTalkSpeech.indexOf('input.removeTap(onBus: 0)');
+    const holdInstallTap = holdToTalkSpeech.indexOf('input.installTap(onBus: 0');
+    expect(holdRemoveTap).toBeGreaterThan(-1);
+    expect(holdInstallTap).toBeGreaterThan(holdRemoveTap);
+    expect(holdToTalkSpeech).toContain('CindyHoldToTalkObjCException.tryExecute');
+
+    const expoUiPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/@expo__ui@58.0.27.patch'),
+      'utf8',
+    );
+    expect(expoUiPatch).toContain('FormInitialScrollCoordinator');
+    expect(expoUiPatch).toContain('scrollCoordinator.cancel()');
+    expect(expoUiPatch).toContain('!(props?.children ?? []).isEmpty');
+    expect(expoUiPatch).toContain('transaction.animation = nil');
+
+    const expoSharingPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/expo-sharing@58.0.22.patch'),
+      'utf8',
+    );
+    const workspaceManifest = readFileSync(
+      resolve(process.cwd(), '../../pnpm-workspace.yaml'),
+      'utf8',
+    );
+    expect(workspaceManifest).toContain(
+      'expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch',
+    );
+    expect(expoSharingPatch).toContain('resolvePresenterViewController');
+    expect(expoSharingPatch).toContain('UIDevice.current.userInterfaceIdiom == .pad');
+    expect(expoSharingPatch).toContain('viewController.viewIfLoaded?.window != nil');
+    expect(expoSharingPatch).toContain('SceneGeometry.keyWindow()');
+    expect(expoSharingPatch).toContain('sourceBounds.midX');
+    expect(expoSharingPatch).toContain('sourceBounds.maxY');
+
+    const incomingShare = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(incomingShare).toContain('beginBackgroundTask(withName: "CindyIncomingShareLock")');
+    expect(incomingShare).toContain('endBackgroundTask(');
     expect(carPlayDelegate).not.toContain('AVAudioSession.interruptionNotification');
     expect(carPlayDelegate).toContain('isPoppingToRoot');
     expect(carPlayDelegate).toContain('contentStyleDidChange');
@@ -248,6 +357,9 @@ describe('mobile native boundary contracts', () => {
     );
 
     expect(source).toContain('Constant("keyboardRecovery") { true }');
+    expect(source).toContain('Constant("interruptedKeyboardRecovery") { true }');
+    expect(source).toContain('private var softwareKeyboardExpected = false');
+    expect(source).toContain('if frame.height != 0 { softwareKeyboardExpected = false }');
     expect(source).toContain('UIResponder.keyboardWillHideNotification');
     expect(source).toContain('UIResponder.keyboardDidHideNotification');
     expect(source).toContain('pending.append(contentsOf: controller.children)');
@@ -262,6 +374,7 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('recoverKeyboardIfNeeded()');
     expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
     expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
+    expect(nativeInputSource).toContain('interruptedKeyboardRecovery');
     expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
@@ -365,7 +478,9 @@ describe('mobile native boundary contracts', () => {
   it('keeps all bottom controls under the native reservation clipping ancestor', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const elements = new Map<string, ts.JsxElement>();
+    const statuses: ts.JsxSelfClosingElement[] = [];
     function visit(node: ts.Node) {
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'ComposerActivityStatus') statuses.push(node);
       if (ts.isJsxElement(node)) {
         const id = node.openingElement.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'testID') as ts.JsxAttribute | undefined;
         if (id?.initializer && ts.isStringLiteral(id.initializer)) elements.set(id.initializer.text, node);
@@ -378,9 +493,16 @@ describe('mobile native boundary contracts', () => {
     expect(layer.parent).toBe(viewport);
     expect(layer.openingElement.getText(source)).toContain('ref={bottomOverlayRef}');
     expect(viewport.openingElement.getText(source)).toContain('pointerEvents="box-none"');
-    for (const component of ['SessionComposerPalette', 'ComposerActivityStatus', 'SessionComposerInput']) {
-      expect(viewport.getText(source)).toContain('<' + component);
-    }
+    expect(statuses).toHaveLength(1);
+    expect(ts.findAncestor(statuses[0], ts.isVariableDeclaration)?.name.getText(source)).toBe('renderActivity');
+    const bottom = layer.getText(source);
+    expect(bottom).toContain('<SessionComposerPalette');
+    expect(bottom).toContain('{renderActivity(false)}');
+    expect(bottom).toMatch(/<SessionComposerInput\b[^>]*\brenderActivity=\{splitComposer \? renderActivity : undefined\}/);
+    const header = elements.get('session.composerHeader')!;
+    expect(ts.findAncestor(header, ts.isFunctionDeclaration)?.name?.text).toBe('SessionComposerInput');
+    expect(header.getText(source)).toContain('{renderActivity(');
+    expect(header.getText(source)).toContain('<ComposerPrButton');
   });
   it('connects Metro manifest injection to runtime while keeping dev release routing outside production config', () => {
     const runtime = readFileSync(resolve(process.cwd(), 'src/config/env.ts'), 'utf8');
@@ -421,6 +543,23 @@ describe('persistent native history ownership', () => {
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
   });
+  it('mounts plugin shortcut overlays above the resident message surface and composer', () => {
+    const raw = readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const source = ts.createSourceFile('session.tsx', raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const overlays: ts.JsxExpression[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isJsxExpression(node) && node.expression?.getText(source) === 'taskPlugins.overlay') overlays.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(overlays).toHaveLength(1);
+    const parent = overlays[0]!.parent;
+    expect(ts.isJsxElement(parent)).toBe(true);
+    if (!ts.isJsxElement(parent)) return;
+    expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
+    expect(parent.openingElement.attributes.properties).toHaveLength(0);
+    expect(overlays[0]!.getStart(source)).toBeGreaterThan(raw.indexOf('testID="session.mainLayer"'));
+  });
   it('keeps the persistent sidebar on the shared list below its native host', () => {
     const home = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');
     expect(home).toContain('{residentList.enabled ? (');
@@ -451,5 +590,139 @@ describe('persistent native history ownership', () => {
         source.indexOf('</ResidentHomeListProvider>'),
       );
     }
+  });
+});
+
+describe('android on-device speech pipe lifecycle', () => {
+  it('retains pipe read descriptor across async startListening and closes it on listener or cleanup', () => {
+    const source = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const startIdx = source.indexOf('createdRecognizer.startListening(intent)');
+    const clearIdx = source.indexOf('readFd = null', startIdx);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(clearIdx).toBeGreaterThan(startIdx);
+    expect(source.slice(startIdx, clearIdx)).not.toContain('readFd?.close()');
+    expect(source).toContain('readFd = pipe[0]');
+    expect(source).toContain('private fun closeReadEnd()');
+    expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
+  });
+});
+
+describe('mobile file open-with native boundary contracts', () => {
+  it('declares Android ACTION_VIEW only for content/file schemes and whitelisted MIME types', () => {
+    const manifest = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/android/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    const viewFilter = manifest
+      .match(/<intent-filter>[\s\S]*?<\/intent-filter>/g)
+      ?.find((block) => block.includes('android.intent.action.VIEW'));
+    expect(viewFilter).toBeDefined();
+    const filter = viewFilter!;
+    expect(filter).toContain('android.intent.category.DEFAULT');
+    expect(filter).toContain('android.intent.category.BROWSABLE');
+    expect(filter).toContain('android:scheme="content"');
+    expect(filter).toContain('android:scheme="file"');
+    expect(filter).not.toContain('android:scheme="http"');
+    expect(filter).not.toContain('android:scheme="https"');
+    expect(filter).toContain('android:mimeType="application/pdf"');
+    expect(filter).toContain('android:mimeType="text/*"');
+    expect(filter).toContain('android:mimeType="image/*"');
+    expect(filter).toContain('android:mimeType="application/json"');
+    expect(filter).toContain('android:mimeType="application/zip"');
+    expect(filter).toContain(
+      'android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"',
+    );
+    expect(filter).not.toContain('android:mimeType="*/*"');
+    expect(filter).not.toContain('android:mimeType="application/octet-stream"');
+    expect(filter).not.toContain('android:mimeType="audio/*"');
+    expect(filter).not.toContain('android:mimeType="video/*"');
+    expect(filter).not.toContain('android:mimeType="application/vnd.android.package-archive"');
+  });
+
+  it('registers the iOS AppDelegate subscriber and gates file:// open handling cleanly', () => {
+    const moduleConfig = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'modules/cindy-incoming-share/expo-module.config.json'), 'utf8'),
+    );
+    expect(moduleConfig.apple?.appDelegateSubscribers).toContain('CindyIncomingShareAppDelegateSubscriber');
+
+    const swift = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(swift).toContain('Events("onIncomingShareUpdated")');
+    expect(swift).toContain('class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubscriber');
+    expect(swift).toContain('guard url.isFileURL else { return false }');
+    expect(swift).toContain('url.startAccessingSecurityScopedResource()');
+    expect(swift).toContain('beginBackgroundTask(withName: "CindyIncomingShareOpenFile")');
+    expect(swift).toContain('lifetime.expire(on: app)');
+    expect(swift).toContain('activeCoordinator?.cancel()');
+    expect(swift).toContain('app.endBackgroundTask(activeTaskId)');
+    expect(swift).toContain('CindyIncomingShareUpdateBridge.shared.notifyUpdated()');
+    expect(swift).toContain('IncomingShareOpenFileIntake.importFile(');
+
+    const activity = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-incoming-share/android/src/main/java/app/cindy/incomingshare/IncomingShareActivity.kt',
+      ),
+      'utf8',
+    );
+    expect(activity).toContain('IncomingShareIntake.isOwnContentAuthority(');
+    expect(activity).toContain('!fileTarget.isFile');
+  });
+});
+
+describe('iOS Live Activity lock screen banner colors', () => {
+  const widgets = resolve(process.cwd(), 'plugins/usage-widgets');
+  const activity = readFileSync(resolve(widgets, 'CindyAgentActivityWidget.swift'), 'utf8').replace(/\r\n/g, '\n');
+  const palette = readFileSync(resolve(widgets, 'WidgetPalette.swift'), 'utf8');
+  const between = (start: string, end: string) => {
+    const from = activity.indexOf(start);
+    const to = activity.indexOf(end, from);
+    expect(from, start).toBeGreaterThan(-1);
+    expect(to, end).toBeGreaterThan(from);
+    return activity.slice(from, to);
+  };
+
+  it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and unchanged on dark', (status) => {
+    const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);
+    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6}), dark: standard\\.${status}\\)`));
+    expect(ink, `${status} banner ink`).not.toBeNull();
+    expect(contrastRatio(`#${ink![1]}`, `#${background![1]}`)).toBeGreaterThanOrEqual(4.5);
+    if (status === 'attention') {
+      expect(`#${ink![1]}`).toBe(resolveThemeColors('light', true).statusAwaiting);
+    }
+
+    expect(activity).toContain(`static let ${status} = Color("agent-island-${status}")`);
+    const { components } = JSON.parse(readFileSync(
+      resolve(widgets, `Assets.xcassets/agent-island-${status}.colorset/Contents.json`), 'utf8',
+    )).colors[0].color;
+    const dark = '#' + [components.red, components.green, components.blue]
+      .map((value) => Math.round(Number(value) * 255).toString(16).padStart(2, '0')).join('');
+    expect(contrastRatio(dark, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
+  });
+
+  it('applies banner inks only to lock screen status text and counts', () => {
+    const banner = between('private struct AgentActivityBanner: View', '\n}\n');
+    expect(banner).toContain('.foregroundStyle(state.tint(in: .banner))');
+    expect(banner).toContain('AgentActivityCounts(state: state, size: 18, tints: .banner)');
+    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true)');
+    expect(activity.match(/: \.banner\)|in: \.banner\)/g)).toHaveLength(2);
+    expect(activity).toContain('var tint: Color { tint(in: .standard) }');
+    expect(activity).toContain('var tints = AgentActivityTints.standard');
+    expect(activity).toContain('static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)');
+
+    const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 13)');
+    expect(island).not.toContain('tints:');
+    expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
   });
 });

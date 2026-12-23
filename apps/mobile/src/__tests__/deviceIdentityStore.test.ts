@@ -3,9 +3,9 @@ import type { DeviceView } from '@cindy/device-link';
 import {
   createEmptyDeviceIdentityCache,
   hydrateDeviceIdentityCache,
-  normalizeDeviceDisplayName,
   reconcileDeviceIdentities,
 } from '@/device-link/deviceIdentityStore';
+import { normalizeDeviceDisplayName } from '@/device-link/deviceName';
 
 vi.mock('@/auth/secureStorage', () => ({
   getSecureItem: vi.fn(async () => null),

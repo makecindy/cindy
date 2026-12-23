@@ -14,8 +14,9 @@ describe('注入接线(源码级守卫)', () => {
     );
     expect(source).toContain('prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, deps.prepareSendUserMessage)');
     expect(source).toContain('prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)');
-    expect(source).toContain("prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])");
-    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: pendingHandoff !== null })');
+    expect(source).toContain("prependNoteToWireUserMessage(withVoiceDictationNote as HandoffWireMessage, plannedNotes['client-environment'])");
+    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, {');
+    expect(source).toContain("force: attachedHandoff.attached, confirmedLocal: deviceInput && so[DEVICE_INPUT_ORIGIN] === 'local'");
     expect(source).toContain('readWireSourceDevice(so.sourceDevice)');
     expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
     expect(source).toContain('content: persistUserMessage.content');
@@ -61,14 +62,24 @@ describe('注入接线(源码级守卫)', () => {
       'if (!context || context.sharedTask) return undefined;',
     );
 
-    expect(controllerPlatformSource).toContain("const MOBILE_PLATFORMS = new Set(['ios', 'android']);");
+    const deviceListSource = readFileSync(
+      resolve(process.cwd(), '../../packages/maker-shared/src/deviceList.ts'),
+      'utf8',
+    ).replace(/\r\n?/g, '\n');
+
+    expect(controllerPlatformSource).toContain(
+      "import { isMobilePlatform } from '@cindy/maker-shared/device-list';",
+    );
+    expect(controllerPlatformSource).toContain('export { isMobilePlatform };');
     expect(controllerPlatformSource).toContain("const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);");
-    const isMobileStart = controllerPlatformSource.indexOf('export function isMobilePlatform(');
-    const isMobileEnd = controllerPlatformSource.indexOf('\n}\n', isMobileStart);
+    const isMobileStart = deviceListSource.indexOf('export function isMobilePlatform(');
+    const isMobileEnd = deviceListSource.indexOf('\n}\n', isMobileStart);
     expect(isMobileStart).toBeGreaterThan(-1);
     expect(isMobileEnd).toBeGreaterThan(isMobileStart);
-    const isMobileBody = controllerPlatformSource.slice(isMobileStart, isMobileEnd);
-    expect(isMobileBody).toContain("typeof platform === 'string' && MOBILE_PLATFORMS.has(platform)");
+    const isMobileBody = deviceListSource.slice(isMobileStart, isMobileEnd);
+    expect(isMobileBody).toContain(
+      "platform === 'ios' || platform === 'android' || platform === 'harmonyos'",
+    );
     expect(isMobileBody).not.toContain('!isDesktopPlatform');
     expect(controllerPlatformSource).not.toMatch(/assert.*Access|sharedTask|isScopedPeer/);
 
@@ -90,6 +101,7 @@ describe('注入接线(源码级守卫)', () => {
 
 describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   const register = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/register.ts'), 'utf8');
+  const question = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/asyncQuestionInput.ts'), 'utf8');
   const coordinator = readFileSync(
     resolve(process.cwd(), 'src/main/maker-ipc/agent-input-coordinator.ts'),
     'utf8',
@@ -105,20 +117,23 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
 
   it('enqueue 与 steer 两个 IPC 边界都盖章,编辑时按编辑者重新盖章', () => {
     const stamps = register.match(/stampMobileClientOrigin\(/g) ?? [];
-    expect(stamps.length).toBe(4);
-    expect(register.match(/stampQueuedEditProvenance\(sid, updated, remote, editor\)/g)?.length).toBe(2);
+    expect(stamps.length).toBe(3);
+    expect(question).toContain('stampMobileClientOrigin(item, isMobileControllerInvoke())');
+    expect(register.match(/stampQueuedEditProvenance\(sid, updated, remote, editor, previous\)/g)?.length).toBe(2);
     expect(register).toContain('isMobileControllerInvoke(),');
   });
 
   it('device-link provenance is stamped at both queue input boundaries', () => {
     const stamps = register.match(/stampTrustedDeviceLinkQueuedOrigin\(/g) ?? [];
-    expect(stamps.length).toBe(4);
+    expect(stamps.length).toBe(3);
+    expect(question).toContain('stampTrustedDeviceLinkQueuedOrigin(');
+    expect(register).toContain('!isDeviceLinkInvoke() && isTrustedAppRendererEvent(event)');
     expect(register).toContain('deviceLinkInvoke,');
     expect(register.match(/deviceLinkInvoke,\r?\n\s+readDeviceLinkInvokeSourceDevice\(\),/g)?.length).toBe(2);
   });
 
   it('直连 maker:send / maker:steer 在 IPC 边界按 invoke context 盖设备来源', () => {
-    expect(register.match(/stampDirectSendSourceDevice\([^)]*readDeviceLinkInvokeSourceDevice\(\)\)/g)?.length).toBe(2);
+    expect(register.split('stampDirectDeviceInput(message,')).toHaveLength(3);
   });
 
   it('coordinator 在 drain 与 steer 两处都透传设备来源', () => {
@@ -149,7 +164,7 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
     expect(steer).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
     expect(steer).toContain('prependPrivateChatContext(normalized as HandoffWireMessage, steerReplyQuoteNote, sessionId,');
     expect(steer).toContain('prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)');
-    expect(steer).toContain("prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerPlannedNotes['client-environment'])");
+    expect(steer).toContain("prependNoteToWireUserMessage(withSteerVoiceDictationNote as HandoffWireMessage, steerPlannedNotes['client-environment'])");
     expect(steer).toContain('steerNotePlan?.commit()');
     expect(steer).toContain('readWireSourceDevice(so.sourceDevice)');
     expect(steer).toContain('await sess.steer(steerPayload as never');

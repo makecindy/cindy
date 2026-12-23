@@ -3,12 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  consumeLatchedStartupInterruptedResumeMarkerForRenderer,
   consumeStartupInterruptedResumeMarker,
+  latchStartupInterruptedResumeMarker,
   requestStartupInterruptedResumeMarker,
+  resetStartupInterruptedResumeMarkerLatchForTests,
 } from '../startupInterruptedResume';
 
 const roots: string[] = [];
 afterEach(() => {
+  resetStartupInterruptedResumeMarkerLatchForTests();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -55,5 +59,18 @@ describe('startup interrupted-task resume marker', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-startup-resume-'));
     roots.push(root);
     expect(consumeStartupInterruptedResumeMarker(root)).toBe(false);
+  });
+
+  it('latches the update marker once for main callers while allowing one renderer consume', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-startup-resume-'));
+    roots.push(root);
+
+    requestStartupInterruptedResumeMarker(root);
+    expect(latchStartupInterruptedResumeMarker(root)).toBe(true);
+    expect(latchStartupInterruptedResumeMarker(root)).toBe(true);
+    expect(consumeStartupInterruptedResumeMarker(root)).toBe(false);
+    expect(consumeLatchedStartupInterruptedResumeMarkerForRenderer(root)).toBe(true);
+    expect(consumeLatchedStartupInterruptedResumeMarkerForRenderer(root)).toBe(false);
+    expect(latchStartupInterruptedResumeMarker(root)).toBe(true);
   });
 });

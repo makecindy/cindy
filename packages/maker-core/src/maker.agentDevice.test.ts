@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Maker } from './maker.js';
 import { createAsyncQueue, type AsyncQueue } from './agents/shared/async-queue.js';
-import { AgentStartupStoppedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
+import { AgentStartupStoppedError, TurnDispatchRejectedError, TurnPermissionPolicyUnsupportedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
 import { NotSupportedError, type Capabilities } from './types/capabilities.js';
 import type { SessionMeta, SessionStorage } from './interfaces/session-storage.js';
 import type { AgentEvent } from './types/events.js';
@@ -73,6 +73,29 @@ function localAgent(): BaseAgent & { startSession: ReturnType<typeof vi.fn> } {
 }
 
 describe('Maker: agent on another computer', () => {
+  it('settles a partially delivered Worker turn once when its Lead archives it', async () => {
+    const events = createAsyncQueue<AgentEvent>();
+    const agent = localAgent();
+    const runtime = { ...handle('worker'), events: () => events, close: vi.fn(async () => events.end()) };
+    agent.startSession.mockResolvedValue(runtime);
+    const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
+    const session = await maker.createSession({ id: 'worker', agentKind: 'pi', workingDir: '/repo', model: 'm' });
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    await session.send('work', { turnAttemptToken: 4 });
+    events.push({ type: 'text', source: 'pi', data: { text: 'partial output' } });
+    await vi.waitFor(() => expect(seen.map(event => event.type)).toEqual(['text']));
+    await maker.closeSessionIfCurrent(session, 'orca-archive');
+    await maker.closeSessionIfCurrent(session, 'orca-archive');
+    expect(seen.map(event => event.type)).toEqual(['text', 'error']);
+    expect(seen[1]).toMatchObject({ turnAttemptToken: 4, data: {
+      isTerminal: true, reason: 'orca_worker_archived_mid_turn',
+      message: expect.stringContaining('Orca Lead requested Worker archive'),
+    } });
+    expect(runtime.close).toHaveBeenCalledExactlyOnceWith({ reason: 'navigation' });
+    expect(maker.getSessionCloseReason(session)).toBe('requested');
+  });
+
   it('starts local and hosted tasks as standard after relaxation when the task has not re-enabled Fast', async () => {
     const agent = localAgent();
     const policy = {
@@ -122,6 +145,42 @@ describe('Maker: agent on another computer', () => {
       message: expect.stringMatching(/Update Cindy on the computer running the agent/),
     });
     await maker.shutdown();
+  });
+
+  it.each(['negotiated', 'legacy'])('preserves %s remote ACP policy refusal and accepts an ordinary turn', async source => {
+    const send = vi.fn(async () => {});
+    if (source === 'legacy') {
+      send.mockRejectedValueOnce(new TurnDispatchRejectedError(new TurnPermissionPolicyUnsupportedError('acp', 'auto').message));
+    }
+    const remote = {
+      ...handle('remote-acp'), agentKind: 'acp' as const, send,
+      negotiatedCapabilities: (source === 'legacy' ? {} : {
+        turnPermissionPolicy: { supported: { supported: false, reason: 'sdk-missing' } },
+      }) as Capabilities,
+    };
+    const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => remote });
+    try {
+      const session = await maker.createSession({
+        id: 'task-remote-policy', agentKind: 'acp', workingDir: '/repo', model: 'm',
+        providerId: 'acp-plugin:p:h', agentDeviceId: 'dev-b', permissionMode: 'auto',
+      });
+      const message = { type: 'user' as const, content: '?' };
+      const beforeProviderStart = vi.fn();
+      await expect(session.send(message, {
+        beforeProviderStart,
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'channel',
+          forceConfirmToolCall: () => true,
+        },
+      })).rejects.toMatchObject({ code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', permissionMode: 'auto' });
+      const attempted = source === 'legacy' ? 1 : 0;
+      expect(beforeProviderStart).toHaveBeenCalledTimes(attempted);
+      expect(send).toHaveBeenCalledTimes(attempted);
+      await expect(session.send(message)).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledTimes(attempted + 1);
+    } finally {
+      await maker.shutdown();
+    }
   });
 
   const isolated = { mode: 'allowlist' as const, configured: [], catalog: [] };

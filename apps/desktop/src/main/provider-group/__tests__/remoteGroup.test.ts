@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  performSessionAgentSwitch,
+  type AgentSwitchSessionRow,
+  type MakerSessionAgentSwitchHandlerDeps,
+} from '../../maker-ipc/sessionAgentSwitchHandler';
 
-import type { ProviderGroupConfig, ProviderGroupMember, ProviderGroupView } from '../../../shared/providerGroup';
+import type { ProviderGroupConfig, ProviderGroupCoolingInfo, ProviderGroupMember, ProviderGroupView } from '../../../shared/providerGroup';
 import type { ProviderGroupBinding, ProviderGroupRef } from '../bindings.desktop';
 import type { ProviderGroupDirectory, ResolvedMemberState } from '../directory';
 import { ProviderGroupLocalCapacityError } from '../localCapacity';
@@ -32,7 +37,14 @@ const SHARED = member('share:s1:anthropic', 'share', 'share:s1', 'anthropic', 'F
 function harness(options: {
   row?: Partial<ProviderGroupSessionRow>;
   config?: ProviderGroupConfig | null | undefined;
-  picks?: Array<ProviderGroupMember | 'unavailable' | 'none' | Error | { kind: 'unavailable'; usageLimit: { resetAtMs: number | null } }>;
+  picks?: Array<
+    | ProviderGroupMember
+    | 'unavailable'
+    | 'none'
+    | Error
+    | { kind: 'unavailable'; usageLimit: { resetAtMs: number | null } }
+    | { kind: 'unavailable'; cooling: ProviderGroupCoolingInfo }
+  >;
   view?: Partial<Record<string, ProviderGroupView['members'][number]['state']>>;
   live?: boolean;
 } = {}) {
@@ -290,6 +302,16 @@ describe('assigning through a group on another computer', () => {
     const h = harness({ picks: [{ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } }] });
     await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({
       message: expect.stringContaining('REMOTE_AGENT_GROUP_USAGE_LIMIT'), limit: { resetAtMs: 5_000_000 },
+    });
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('preserves the cooling model and recovery time before starting an agent', async () => {
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }] });
+    await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({
+      message: expect.stringMatching(/\[REMOTE_AGENT_GROUP_COOLING\][\s\S]*model=claude-fable-5-2[\s\S]*resetAtMs=1900000000000/),
+      cooling,
     });
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
   });
@@ -1090,10 +1112,126 @@ describe('moving a task into a group on another computer from the model list (20
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
   });
 
+  it('preserves group cooling metadata when switching into a cooled remote group', async () => {
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }] });
+    await expect(h.service.resolveSwitchTarget('s1', target)).rejects.toMatchObject({
+      message: expect.stringMatching(/\[REMOTE_AGENT_GROUP_COOLING\][\s\S]*model=claude-fable-5-2[\s\S]*resetAtMs=1900000000000/),
+      cooling,
+    });
+    expect(h.bindings.size).toBe(0);
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
+  });
+
   it('keeps the chosen place when it is not a group or the group computer cannot be read', async () => {
     expect(await harness({ config: null }).service.resolveSwitchTarget('s1', target)).toBeNull();
     expect(await harness({ config: undefined }).service.resolveSwitchTarget('s1', target)).toBeNull();
     expect(await harness({ picks: ['none'] }).service.resolveSwitchTarget('s1', target)).toBeNull();
     expect(await harness().service.resolveSwitchTarget('s1', { ...target, agentDeviceId: 'share:s9' })).toBeNull();
+  });
+
+  it('detaches from a remote group with paused self member when explicitly switched to local standalone provider', async () => {
+    const pausedSelfConfig: ProviderGroupConfig = {
+      strategy: 'expiring',
+      autoSwitch: true,
+      members: [OWNER_LOCAL, { ...SELF, paused: true }],
+    };
+    const h = harness({
+      config: pausedSelfConfig,
+      picks: ['unavailable'],
+      row: { agentKind: 'claude-code', model: MODEL, agentDeviceId: OWNER, providerId: 'anthropic', sdkSessionId: 'native-remote' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: OWNER_LOCAL.key, groupDeviceId: OWNER, at: 1 });
+    let dbRow: AgentSwitchSessionRow = {
+      id: 's1',
+      agentKind: 'cc',
+      model: MODEL,
+      providerId: 'anthropic',
+      status: 'active',
+      remoteHostId: null,
+      orcaRole: null,
+      sdkSessionId: 'native-remote',
+      contextTokens: null,
+      planModeEnabled: false,
+      workingDir: '/workspace',
+      source: 'desktop',
+      agentDeviceId: OWNER,
+      permissionMode: 'ask',
+    };
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      resolveProviderGroupTarget: (sessionId, t) => h.service.resolveSwitchTarget(sessionId, t),
+      clearProviderGroupBinding: async (sessionId, options) => {
+        const existing = h.bindings.get(sessionId);
+        if (!existing) return;
+        const keep = options?.keepLocalBinding;
+        if (keep && existing.memberKey === 'local' && existing.providerId === keep.providerId && (existing.groupDeviceId ?? null) === keep.agentDeviceId) {
+          return;
+        }
+        h.bindings.delete(sessionId);
+      },
+      getSessionRow: async () => ({ ...dbRow }),
+      getLiveSession: () => undefined,
+      closeSession: async () => undefined,
+      listMessagesForHandoff: async () => ({ messages: [{ role: 'user', content: 'continue', createdAt: 1 }], truncated: false }),
+      applyAgentSwitchToDb: async (_id, patch) => {
+        dbRow = { ...dbRow, ...patch, providerId: patch.providerId ?? null, agentDeviceId: patch.agentDeviceId === undefined ? dbRow.agentDeviceId : patch.agentDeviceId };
+        h.row.agentDeviceId = dbRow.agentDeviceId ?? null;
+        h.row.providerId = dbRow.providerId;
+        h.row.sdkSessionId = dbRow.sdkSessionId;
+      },
+      setSessionProvider: () => undefined,
+      insertBoundaryMessage: async () => 'boundary-1',
+      applyResumeFallbackAtomically: async () => undefined,
+      setPendingHandoff: () => undefined,
+      bootstrapSwitchedSession: async (sessionId) => {
+        const startCtx = await h.service.assignBeforeStart({ sessionId, agentKind: 'claude-code', model: MODEL });
+        expect(startCtx).toBeNull();
+      },
+      withCloseSuppressed: (_id, fn) => fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    };
+
+    const switched = await performSessionAgentSwitch(switchDeps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: MODEL,
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      applyNow: true,
+    });
+    expect(switched).toMatchObject({ switched: true, engineReady: true });
+    expect(h.bindings.get('s1')).toBeUndefined();
+    await expect(h.service.beforeSend('s1')).resolves.toBeUndefined();
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+  });
+
+  it('clears a stale remote group binding instead of migrating it onto a paused member', async () => {
+    const pausedStudioConfig: ProviderGroupConfig = {
+      strategy: 'expiring',
+      autoSwitch: true,
+      members: [OWNER_LOCAL, { ...STUDIO, paused: true }],
+    };
+    const h = harness({
+      config: pausedStudioConfig,
+      picks: ['unavailable'],
+      row: { agentKind: 'claude-code', model: MODEL, agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId, sdkSessionId: 'native-studio' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: OWNER_LOCAL.key, groupDeviceId: OWNER, at: 1 });
+
+    await expect(h.service.beforeSend('s1')).resolves.toBeUndefined();
+    expect(h.bindings.get('s1')).toBeUndefined();
+    await expect(h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL })).resolves.toBeNull();
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+
+    const boundPaused = harness({
+      config: pausedStudioConfig,
+      picks: ['unavailable'],
+      row: { agentKind: 'claude-code', model: MODEL, agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId, sdkSessionId: 'native-studio' },
+    });
+    boundPaused.bindings.set('s2', { providerId: 'anthropic', memberKey: STUDIO.key, groupDeviceId: OWNER, at: 1 });
+    await expect(boundPaused.service.beforeSend('s2')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+      reason: 'paused',
+    });
   });
 });

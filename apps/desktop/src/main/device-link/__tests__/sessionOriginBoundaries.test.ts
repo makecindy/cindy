@@ -4,7 +4,12 @@ import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../shared/se
 import { sessionCreateToRow, sessionToCamel } from '../../localDb/mapper';
 import { coerceCachedSession } from '../mirrorCacheStore';
 import { projectRemoteSessionResult, setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
-import { redactMessageRowForSharedGuest, redactSessionRowForSharedGuest, redactSharedGuestPush } from '../sharedTaskMessageOrigin';
+import {
+  redactMessageRowForSharedGuest,
+  redactNavRailEntryForSharedGuest,
+  redactSessionRowForSharedGuest,
+  redactSharedGuestPush,
+} from '../sharedTaskMessageOrigin';
 
 afterEach(() => {
   setRemoteBotSessionLookup(null);
@@ -63,6 +68,45 @@ describe('session-level origin persistence and privacy boundaries', () => {
       agentMeta: { origin: { kind: 'orca', senderLabel: 'QA', senderMessageClientId: 'worker-turn-9' } },
     });
     expect((orcaAnchorOnly.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
+  });
+
+  it('redacts account-level and cross-project memoryReads for shared guests while keeping project reads', () => {
+    const mixed = {
+      id: 'm-reads-mixed',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [
+          { key: 'user_secret.md', title: 'Private Account Note', scope: 'user' },
+          { key: 'other_repo.md', title: 'Other Project Note' },
+          { key: 'project_rule.md', title: 'Repo Rule', scope: 'project' },
+        ],
+      },
+    };
+    const redactedMixed = redactMessageRowForSharedGuest(mixed);
+    expect(redactedMixed.agentMeta).toEqual({
+      memoryReads: [{ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' }],
+    });
+
+    const userOnly = {
+      id: 'm-reads-user',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [{ key: 'user_secret.md', title: 'Private Account Note', scope: 'user' }],
+      },
+    };
+    expect(redactMessageRowForSharedGuest(userOnly).agentMeta).toEqual({});
+
+    const projectOnly = {
+      id: 'm-reads-project',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [{ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' }],
+      },
+    };
+    expect(redactMessageRowForSharedGuest(projectOnly)).toBe(projectOnly);
   });
 
   it('round-trips createdBySession through mapper without touching parentSessionId and tolerates corrupted JSON', () => {
@@ -151,6 +195,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
         leadTitle: 'Secret team',
         workerLabel: 'worker-a',
       },
+      modelGroupCurrentBinding: { currentSelection: { type: 'route', id: 'private-route' } },
       modelGroupBinding: {
         selection: { type: 'route', id: 'private-route' },
         routeName: 'Private Pool',
@@ -171,13 +216,19 @@ describe('session-level origin persistence and privacy boundaries', () => {
       orcaRemoteLead: null,
     });
     expect(redactedRow).not.toHaveProperty('modelGroupBinding');
+    expect(redactedRow).not.toHaveProperty('modelGroupCurrentBinding');
     expect(redactedRow).not.toHaveProperty('runtimeLastRouteChange');
     expect(redactSharedGuestPush('local-db:sessions:created', { session: row })).toEqual({
       session: { id: 'shared-1', title: 'Shared task', createdBySession: null, orcaRemoteLead: null },
     });
     expect(redactSharedGuestPush('local-db:sessions:patched', {
       sessionId: 'shared-1',
-      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
+      patch: {
+        createdBySession: row.createdBySession,
+        modelGroupBinding: row.modelGroupBinding,
+        modelGroupCurrentBinding: row.modelGroupCurrentBinding,
+        runtimeLastRouteChange: row.runtimeLastRouteChange,
+      },
     })).toEqual({ sessionId: 'shared-1', patch: { createdBySession: null } });
   });
 
@@ -265,5 +316,90 @@ describe('session-level origin persistence and privacy boundaries', () => {
       async () => new Map([['visible-2', 'ordinary']]),
     );
     expect(await projectRemoteSessionResult('local-db:sessions:list', [visibleOriginRow])).toEqual([{ id: 'visible-2' }]);
+  });
+
+  it('redacts private host origin metadata from nav-index entries for shared task guests', () => {
+    const privateSessionEntry = {
+      id: 'u-session',
+      preview: 'Delegated question',
+      isOwn: false,
+      sender: {
+        sourceDevice: { deviceId: 'mac-owner', deviceName: 'Owner Mac', platform: 'desktop' },
+        sourcePlugin: { pluginId: 'feishu-relay', name: 'Feishu', relay: { im: 'feishu' } },
+        hookSource: { im: 'feishu', sender: 'private-colleague' },
+        automationOrigin: {
+          kind: 'session',
+          senderSessionId: 'private-task-1',
+          senderSessionTitle: 'Secret Roadmap',
+          senderBotId: 'bot-9',
+        },
+        sharedAuthorName: 'Guest Bob',
+        createdAt: '2026-12-09T10:00:00.000Z',
+      },
+    };
+    expect(redactNavRailEntryForSharedGuest(privateSessionEntry)).toEqual({
+      id: 'u-session',
+      preview: 'Delegated question',
+      isOwn: false,
+      sender: {
+        automationOrigin: { kind: 'session' },
+        sharedAuthorName: 'Guest Bob',
+        createdAt: '2026-12-09T10:00:00.000Z',
+      },
+    });
+
+    const schedulerEntry = {
+      id: 'u-sched',
+      preview: 'Daily run',
+      isOwn: false,
+      sender: {
+        automationOrigin: {
+          kind: 'scheduler',
+          scheduleId: 'sched-secret',
+          scheduleName: 'Private Cron',
+          runId: 'run-42',
+        },
+      },
+    };
+    expect(redactNavRailEntryForSharedGuest(schedulerEntry)).toEqual({
+      id: 'u-sched',
+      preview: 'Daily run',
+      isOwn: false,
+      sender: {
+        automationOrigin: { kind: 'scheduler' },
+      },
+    });
+
+    const orcaEntry = {
+      id: 'u-orca',
+      preview: 'Worker report',
+      isOwn: false,
+      orcaSource: 'worker',
+      sender: {
+        automationOrigin: {
+          kind: 'session',
+          orca: true,
+          orcaSenderLabel: 'Backend',
+          senderSessionId: 'worker-secret-id',
+        },
+      },
+    };
+    expect(redactNavRailEntryForSharedGuest(orcaEntry)).toEqual({
+      id: 'u-orca',
+      preview: 'Worker report',
+      isOwn: false,
+      orcaSource: 'worker',
+      sender: {
+        automationOrigin: { kind: 'session', orca: true, orcaSenderLabel: 'Backend' },
+      },
+    });
+
+    const cleanEntry = {
+      id: 'u-clean',
+      preview: 'Plain question',
+      isOwn: true,
+      sender: { createdAt: '2026-12-09T10:00:00.000Z' },
+    };
+    expect(redactNavRailEntryForSharedGuest(cleanEntry)).toBe(cleanEntry);
   });
 });

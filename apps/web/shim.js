@@ -79,15 +79,128 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     sidebar: boot.sidebar ?? { pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] },
     voiceInput: boot.voiceInput ?? { settings: {}, history: [] },
   };
+  let ownerGeneration = 1;
+  let ownerGenerationKnown = false;
+  let ownerDataStale = false;
+  let ownerRead = null;
+  const ownerReadFailures = new Set();
   const ownerStamp = () => ({
-    dataOwnerId: boot.auth?.ownerId ?? null,
-    ownerGeneration: 1,
+    dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
+    ownerGeneration,
   });
   const pinnedOrder = () => Array.from(settingsMirror.sidebar.pinnedOrder ?? []);
-  function saveSidebar(next) {
-    settingsMirror.sidebar = { ...settingsMirror.sidebar, ...next };
-    return rpc('/settings/sidebar/set', { value: settingsMirror.sidebar }).then((saved) => {
+  function copySidebar({ pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds }) {
+    return {
+      pinnedOrder: Array.from(order ?? []),
+      hiddenProjectKeys: Array.from(hiddenProjectKeys ?? []),
+      hiddenMainViewGhostIds: Array.from(hiddenMainViewGhostIds ?? []),
+    };
+  }
+  function publishSidebar({ pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds } = copySidebar(settingsMirror.sidebar)) {
+    emit('sidebarSettings.onPinnedOrderChanged', order, ownerStamp());
+    emit('sidebarSettings.onHiddenProjectKeysChanged', hiddenProjectKeys, ownerStamp());
+    emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', hiddenMainViewGhostIds, ownerStamp());
+  }
+  const sameOwner = (a, b) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
+  function adoptOwnerData(profile) {
+    const { sidebar } = profile;
+    if (!Array.isArray(sidebar.pinnedOrder) || !Array.isArray(sidebar.hiddenProjectKeys) ||
+        !Array.isArray(sidebar.hiddenMainViewGhostIds)) {
+      throw new Error('Invalid sidebar settings');
+    }
+    const publication = copySidebar(sidebar);
+    settingsMirror.sidebar = sidebar;
+    ownerDataStale = false;
+    publishSidebar(publication);
+    if (settingsMirror.voiceInput || !profile.voiceInput?.settings) return;
+    settingsMirror.voiceInput = profile.voiceInput;
+    syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
+    emit('voiceInput.onDataChanged', { ...profile.voiceInput, history: [] });
+  }
+  function recordRpcFailure(path, error) {
+    (window.__cindyRpcFailures ??= []).push({ path, error });
+    if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+  }
+  function ownerReadFailureCode(error) {
+    if (error instanceof SyntaxError) return 'INVALID_JSON';
+    const code = error?.code;
+    return typeof code === 'string' && /^(?:PRECONDITION_FAILED|HTTP_[1-5]\d\d)$/.test(code) ? code : 'REQUEST_FAILED';
+  }
+  function recordOwnerReadFailure(stage, error) {
+    const code = ownerReadFailureCode(error);
+    const key = `${stage}:${code}`;
+    if (ownerReadFailures.has(key)) return;
+    ownerReadFailures.add(key);
+    recordRpcFailure(`ownerData.${stage}`, code);
+  }
+  async function readOwnerData(read) {
+    do {
+      read.again = false;
+      let stage = 'profile';
+      try {
+        const profile = await rpc('/profile');
+        if (ownerRead !== read) return;
+        stage = 'confirm';
+        const confirmed = await rpc('/auth/state');
+        if (ownerRead !== read) return;
+        stage = 'apply';
+        if (read.again) continue;
+        if (!confirmed || !sameOwner(confirmed, read.stamp)) break;
+        if (profile?.sidebar && typeof profile.sidebar === 'object') adoptOwnerData(profile);
+        ownerReadFailures.clear();
+      } catch (error) {
+        if (ownerRead !== read) return;
+        recordOwnerReadFailure(stage, error);
+      }
+    } while (read.again);
+    ownerRead = null;
+  }
+  function refreshOwnerData() {
+    const stamp = ownerStamp();
+    if (!stamp.dataOwnerId) return;
+    ownerDataStale = true;
+    if (ownerRead && sameOwner(ownerRead.stamp, stamp)) {
+      ownerRead.again = true;
+      return;
+    }
+    ownerRead = { stamp, again: false };
+    void readOwnerData(ownerRead);
+  }
+  function applyAuthState(state) {
+    const previous = ownerStamp();
+    (window.__cindyBoot ??= {}).auth = { user: state.user, ownerId: state.dataOwnerId, realm: signedInRealm(state) };
+    if (Number.isInteger(state.ownerGeneration)) ownerGeneration = state.ownerGeneration;
+    const owner = ownerStamp();
+    const ownerChanged = previous.dataOwnerId !== owner.dataOwnerId;
+    const stampChanged = ownerChanged || previous.ownerGeneration !== owner.ownerGeneration;
+    const sessionReplaced = ownerChanged || (stampChanged && ownerGenerationKnown);
+    if (Number.isInteger(state.ownerGeneration)) ownerGenerationKnown = true;
+    if (stampChanged) {
+      ownerRead = null;
+      syncSnapshots.delete('sidebarSettings.loadSnapshot\u0000[]');
+      syncSnapshots.delete('maker.claimLegacyModelVisibilityOwner\u0000[]');
+    }
+    if (ownerChanged) {
+      settingsMirror.sidebar = {};
+      settingsMirror.voiceInput = null;
+      ownerDataStale = false;
+      ownerReadFailures.clear();
+      syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
+    }
+    emit('onAuthStateChange', state);
+    if (stampChanged) publishSidebar();
+    if (sessionReplaced || ownerDataStale) refreshOwnerData();
+  }
+  function saveSidebar(change) {
+    const stamp = ownerStamp();
+    const generationKnown = ownerGenerationKnown;
+    return rpc('/settings/sidebar/set', { value: { ...change, dataOwnerId: stamp.dataOwnerId } }).then((saved) => {
+      const current = ownerStamp();
+      if (generationKnown ? !sameOwner(current, stamp) : current.dataOwnerId !== stamp.dataOwnerId) {
+        throw new Error('sidebar change was made for another account');
+      }
       if (saved && typeof saved === 'object') settingsMirror.sidebar = saved;
+      if (ownerRead) ownerRead.again = true;
       return settingsMirror.sidebar;
     });
   }
@@ -271,7 +384,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       return undefined;
     },
     'reportStartupGateStall': () => undefined,
-    'voiceInput.getDataSnapshot': () => settingsMirror.voiceInput,
+    'voiceInput.getDataSnapshot': () => {
+      if (!settingsMirror.voiceInput) throw new Error('voice input data is not loaded for this account');
+      return settingsMirror.voiceInput;
+    },
     'maker.send': async (args) => {
       const [sessionId, message, createOpts] = args ?? [];
       const prompt = typeof message === 'string' ? message : (message?.content ?? '');
@@ -354,7 +470,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     'maker.input.updateContent': (args) => rpc('/input/update-content', { sessionId: args?.[0], clientId: args?.[1], item: args?.[2] }),
     'maker.input.updateText': (args) => rpc('/input/update-text', { sessionId: args?.[0], clientId: args?.[1], newText: args?.[2] }),
-    'maker.input.move': (args) => rpc('/input/move', { sessionId: args?.[0], clientId: args?.[1], targetIndex: args?.[2] }),
+    'maker.input.move': (args) => rpc('/input/move', { sessionId: args?.[0], clientId: args?.[1], targetIndex: args?.[2], opts: args?.[3] }),
     'maker.input.setExpanded': (args) => rpc('/input/set-expanded', { sessionId: args?.[0], expanded: args?.[1] }),
     'maker.input.setInteractionLock': (args) => rpc('/input/set-interaction-lock', { sessionId: args?.[0], lockId: args?.[1], locked: args?.[2] }),
     'maker.input.setEditLock': (args) => rpc('/input/set-edit-lock', { sessionId: args?.[0], clientId: args?.[1], locked: args?.[2] }),
@@ -387,8 +503,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'maker.setThinkingEnabled': (args) => rpc('/sessions/set-thinking-enabled', { sessionId: args?.[0], enabled: args?.[1] }),
     'maker.listDesktopCommands': () => ({ success: true, commands: STATIC.emptyList }),
     'maker.claimLegacyModelVisibilityOwner': () => ({
-      dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
-      ownerGeneration: 1,
+      ...ownerStamp(),
       canWriteOwnerScoped: Boolean(window.__cindyBoot?.auth?.ownerId),
       claimed: false,
       claimedByOtherOwner: false,
@@ -477,6 +592,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     'localThemes.listSync': () => STATIC.localThemes,
     'authHasPersistedSessionHintSync': () => Boolean(boot.auth?.user),
+    'authGetOrgSplashSync': () => null,
     'appearanceSettings.getSync': () => settingsMirror.appearance,
     'appearanceSettings.get': () => Promise.resolve({ value: settingsMirror.appearance, overrides: {} }),
     'appearanceSettings.setPatch': async (args) => {
@@ -498,13 +614,15 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }),
     'voiceInput.setGlobalShortcut': () => ({ ok: false }),
     'worktreeListAll': () => STATIC.emptyList,
-    'localDb.bots.list': () => STATIC.emptyList,
+    'localDb.bots.list': (args) => rpc('/bots/list', args?.[0] ?? null),
+    'localDb.bots.get': (args) => rpc('/bots/get', { botId: args?.[0] }),
     'localDb.bots.getModelChainSettings': () => ({ chain: [] }),
     'maker.silentEncryptedRetryGet': () => ({ enabled: true }),
     'maker.chatEmbeddingGet': () => ({ enabled: false }),
     'maker.lspModeGet': () => ({ enabled: false }),
     'rsbBrowserBridge.snapshot': () => ({ tabs: [], activeTabId: null }),
     'localDb.maintenance.getStartupProgress': () => null,
+    'localDb.migration.getStartupProgress': () => null,
     'legacyMigration.getState': () => ({ status: 'none' }),
     'getUpdateStatus': () => ({ status: 'idle' }),
     'checkAppUpdate': () => ({ hasUpdate: false }),
@@ -541,16 +659,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }),
     'sidebarSettings.mutatePinnedOrder': async (args) => {
       requireOwner();
-      const mutation = args?.[0] ?? {};
-      let next = pinnedOrder();
-      if (mutation.kind === 'reorder' || mutation.kind === 'migrate-legacy') {
-        next = Array.from(mutation.order ?? []).filter((entry) => typeof entry === 'string');
-      } else if (mutation.kind === 'promote' && typeof mutation.entryId === 'string') {
-        next = [mutation.entryId, ...next.filter((entry) => entry !== mutation.entryId)];
-      } else if (mutation.kind === 'remove' && typeof mutation.entryId === 'string') {
-        next = next.filter((entry) => entry !== mutation.entryId);
-      }
-      const saved = await saveSidebar({ pinnedOrder: next });
+      const saved = await saveSidebar({ op: 'pinnedOrder', mutation: args?.[0] ?? {} });
       const order = Array.from(saved.pinnedOrder ?? []);
       emit('sidebarSettings.onPinnedOrderChanged', order, ownerStamp());
       return order;
@@ -560,11 +669,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       const projectKey = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!projectKey) return false;
-      const current = Array.from(settingsMirror.sidebar.hiddenProjectKeys ?? []);
-      const next = hidden
-        ? [...current.filter((key) => key !== projectKey), projectKey]
-        : current.filter((key) => key !== projectKey);
-      const saved = await saveSidebar({ hiddenProjectKeys: next });
+      const saved = await saveSidebar({ op: 'projectHidden', projectKey, hidden });
       emit('sidebarSettings.onHiddenProjectKeysChanged', Array.from(saved.hiddenProjectKeys ?? []), ownerStamp());
       return hidden;
     },
@@ -573,35 +678,24 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       const ghostId = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!ghostId) return Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const current = Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const next = hidden
-        ? [...current.filter((id) => id !== ghostId), ghostId]
-        : current.filter((id) => id !== ghostId);
-      const saved = await saveSidebar({ hiddenMainViewGhostIds: next });
+      const saved = await saveSidebar({ op: 'mainViewHidden', ghostId, hidden });
       const ids = Array.from(saved.hiddenMainViewGhostIds ?? []);
       emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', ids, ownerStamp());
       return ids;
     },
     'appShortcuts.getState': () => settingsMirror.appShortcuts,
     'appShortcuts.setOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const combo = args?.[1] ?? null;
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      if (id) overrides[id] = combo;
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'set', id: args?.[0], combo: args?.[1] ?? null });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.clearOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      delete overrides[id];
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'clear', id: args?.[0] });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.resetAll': async () => {
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides: {} });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'reset' });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: {} };
     },
@@ -909,12 +1003,13 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'appearanceSettings.getSync': true,
     'appShortcuts.getState': true,
     'voiceInput.getReadinessCached': true,
+    'voiceInput.getHistory': true,
+    'voiceInput.getHistoryForRefinement': true,
     'voiceInput.getSystemPermissionsCached': true,
   };
 
   function unsupported(path) {
-    (window.__cindyRpcFailures ??= []).push({ path, error: 'unsupported' });
-    if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+    recordRpcFailure(path, 'unsupported');
     const method = path.split('.').at(-1);
     if (/^(list|get|load|read|fetch|find|search|scan|query|check|status|state|preview|connections|hosts|devices|models|items|tabs|providers|records)/i.test(method)) {
       if (/(list|all|items|rows|history|notes|channels|devices|tasks|runs|sessions|plugins|commands|skills|refs|scopes|candidates|prompts|updates|shares|connections|hosts|tabs|records)/i.test(path)) {
@@ -948,19 +1043,20 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       beforeEvents: async (signal) => {
         const auth = await requestHost('/api/auth/state', null, 'POST', signal);
         if (signal.aborted) return;
-        (window.__cindyBoot ??= {}).auth = { user: auth.user, ownerId: auth.dataOwnerId, realm: signedInRealm(auth) };
-        emit('onAuthStateChange', auth);
+        ownerRead = null;
+        applyAuthState(auth);
       },
       onState: (state) => {
+        const lostEvents = state.recovery > 1 && state.recovery !== connectionState.recovery && state.reason !== 'legacy';
         connectionState = state;
+        if (lostEvents && ownerGenerationKnown && !ownerRead) refreshOwnerData();
         emit('hostConnection.onStateChanged', state);
       },
       onEvent: (parsed) => {
         (window.__hostEvents ??= []).push(parsed);
         if (window.__hostEvents.length > 200) window.__hostEvents.shift();
         if (parsed.type === 'auth_changed') {
-          (window.__cindyBoot ??= {}).auth = { user: parsed.user, ownerId: parsed.dataOwnerId, realm: signedInRealm(parsed) };
-          emit('onAuthStateChange', parsed);
+          applyAuthState(parsed);
         } else if (parsed.type === 'interaction_request') {
           emit('maker.onInteractionRequest', { sessionId: parsed.sessionId, request: parsed.request });
         } else if (parsed.type === 'interaction_dismissed') {
@@ -1003,14 +1099,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             settingsMirror.appShortcuts = parsed.value;
             emit('appShortcuts.onChanged', parsed.value);
           } else if (parsed.domain === 'sidebar') {
-            settingsMirror.sidebar = parsed.value;
-            syncSnapshots.delete('sidebarSettings.loadSnapshot\u0000[]');
-            if (Array.isArray(parsed.value?.pinnedOrder)) {
-              emit('sidebarSettings.onPinnedOrderChanged', parsed.value.pinnedOrder, ownerStamp());
-            }
-            if (Array.isArray(parsed.value?.hiddenProjectKeys)) {
-              emit('sidebarSettings.onHiddenProjectKeysChanged', parsed.value.hiddenProjectKeys, ownerStamp());
-            }
+            refreshOwnerData();
           }
         } else if (parsed.type === 'appearance_changed') {
           settingsMirror.appearance = parsed.appearance;
@@ -1018,15 +1107,20 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         } else if (parsed.type === 'task_tags_changed') {
           emit('localDb.taskTags.onChanged', parsed.payload, parsed.ownerStamp);
         } else if (parsed.type === 'session_changed') {
+          if (parsed.ownerStamp && parsed.ownerStamp.dataOwnerId !== (window.__cindyBoot?.auth?.ownerId ?? null)) return;
+          const sessionId = parsed.sessionId ?? parsed.session?.id;
           if (parsed.action === 'create') {
-            emit('localDb.sessions.onCreated', parsed.session);
-          } else if (parsed.action === 'update' || parsed.patch) {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: parsed.patch });
-          } else if (parsed.action === 'discard_provisional' || parsed.status === 'deleted') {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: { status: 'deleted' } });
-          } else if (parsed.status) {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: { status: parsed.status } });
+            emit('localDb.sessionsPush.onCreated', {
+              sessionId,
+              ...(parsed.session ? { session: parsed.session } : {}),
+              ...(parsed.includeArchived ? { includeArchived: true } : {}),
+            });
+            return;
           }
+          const deleted = ['delete', 'discard_provisional'].includes(parsed.action) || parsed.status === 'deleted';
+          const status = deleted ? 'deleted' : parsed.status;
+          const patch = parsed.patch ?? (status ? { status } : {});
+          if (parsed.action === 'update' || parsed.patch || status) emit('localDb.sessionsPush.onPatched', { sessionId, patch });
         } else if (parsed.type === 'message_created') {
           emit('localDb.messages.onCreated', { sessionId: parsed.sessionId, message: parsed.message });
         } else if (parsed.type === 'message_deleted') {
@@ -1091,6 +1185,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
   const VALUE_CHANNELS = Object.freeze({
     'hostConnection.client': 'browser',
+    'localDb.migration.observeHost': undefined,
     'osRelease': window.__cindyBoot?.osRelease ?? '',
     'clientEndpoints.websiteUrl': 'https://cindy.app',
     'appDisplayVersion': appVersion,
@@ -1116,8 +1211,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         (window.__cindyRpc ??= []).push({ path, ok: true });
         if (window.__cindyRpc.length > 200) window.__cindyRpc.shift();
       } catch (error) {
-        (window.__cindyRpcFailures ??= []).push({ path, error: String(error && error.message ? error.message : error) });
-        if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
+        recordRpcFailure(path, String(error && error.message ? error.message : error));
         throw error;
       }
       if (cacheKey !== null) syncSnapshots.set(cacheKey, value);

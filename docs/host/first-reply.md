@@ -4,7 +4,7 @@
 
 ## 获取并校验 Host
 
-从 [Host release (Linux) 工作流](https://github.com/makecindy/cindy/actions/workflows/host-release.yml) 选择一个成功的运行。下载 Actions artifact 需要有下载权限的 GitHub 身份。可在已登录 GitHub 的工作机下载，然后把对应区域的 tar 包传到服务器。
+从 [Host package smoke 工作流](https://github.com/makecindy/cindy/actions/workflows/host-release.yml) 选择一个成功的运行。下载 Actions artifact 需要有下载权限的 GitHub 身份。可在已登录 GitHub 的工作机下载，然后把对应区域的 tar 包传到服务器。
 
 以下命令使用[已验收的 global 构建](https://github.com/makecindy/cindy/actions/runs/47092590222)，提交为 `81391a86924e7ad3408f24a81cbe726e818bf3cf`。如果 artifact 已过期，选择另一个运行，按该运行摘要替换提交、包名和 **tar 包** SHA-256。CN 账号选择同区域的包。
 
@@ -38,6 +38,8 @@ export CINDY_HOST_DATA_DIR="$HOME/.local/share/cindy-server-profile"
 mkdir -p "$CINDY_HOST_DATA_DIR"
 "$HOST_CLI" login --region=global --no-open
 ```
+
+`cindy-host login` 目前不支持 Cindy 邮箱或手机验证码登录。可用方式是 CLI 列出的社交账号（`--method=<登录方式>`），或企业 SSO（`--org=<组织标识>`）。只能用验证码登录的账号，暂时无法按本文完成授权。
 
 按 CLI 提示选择该账号支持的登录方式，在浏览器打开它给出的授权链接并完成确认，等待终端报告登录完成。非交互终端可加 `--method=<登录方式>` 选择账号支持的方式，首次批准仍需完成。请勿把授权链接或 profile 中的令牌写进 CI 日志。
 

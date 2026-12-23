@@ -6,6 +6,8 @@ export interface ChatEmbeddingSnapshot {
   enabled: boolean;
   isCustomized: boolean;
   defaultEnabled: boolean;
+  available?: boolean;
+  configuredEnabled?: boolean;
 }
 
 export interface ChatEmbeddingMutationToken {
@@ -51,6 +53,8 @@ function normalizeSnapshot(raw: unknown): ChatEmbeddingSnapshot | null {
     enabled: value.enabled,
     isCustomized: value.isCustomized,
     defaultEnabled: value.defaultEnabled,
+    ...(typeof value.available === 'boolean' && { available: value.available }),
+    ...(typeof value.configuredEnabled === 'boolean' && { configuredEnabled: value.configuredEnabled }),
   };
 }
 
@@ -163,6 +167,7 @@ export function beginChatEmbeddingMutation(
     publishSnapshot({
       ...inMemorySnapshot,
       enabled: optimisticEnabled,
+      ...(inMemorySnapshot.configuredEnabled !== undefined && { configuredEnabled: optimisticEnabled }),
       isCustomized: true,
     });
   }
@@ -216,7 +221,7 @@ export async function refreshChatEmbeddingFromMain(): Promise<void> {
       return;
     }
     publishSnapshot({
-      enabled: settings.enabled,
+      ...settings,
       isCustomized: Boolean(settings.isCustomized),
       defaultEnabled: Boolean(settings.defaultEnabled),
     });

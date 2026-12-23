@@ -2,11 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import type { ProviderView } from '@cindy/model-providers';
+import { isPluginEngineKind, makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { checkDeviceRoute } from '../../remote-agent/controller/deviceRouteCheck';
+import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity } from '../../device-link/providerMetadataContinuity';
+import type { InvokeResultPayload } from '@cindy/device-link';
 import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
-import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, updateScheduledModelBaselineIfUnchanged, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { applyScheduledRuntimeModelSelection } from '../scheduledRuntimeModelSelection.js';
 import { readSshCodexModelList } from '../../remote-ssh/codex-model-list';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import { projectSessionRuntimeControl } from '../sessionRuntimeControl';
@@ -15,6 +20,7 @@ import { assertModelRouteUsableWith, type ModelRouteAdmissionPorts } from '../mo
 import type { ModelRouteVerdict } from '../../maker-host/model-route-guard';
 import type { AgentKind } from '@cindy/maker-core';
 
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://qa.invalid' }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }),
 }));
@@ -226,6 +232,7 @@ const register = ts.createSourceFile('register.ts', readFileSync(new URL('../reg
 function registeredFunction(name: string, deps: Record<string, unknown>) {
   let declaration: ts.FunctionDeclaration | ts.ArrowFunction | undefined;
   const visit = (node: ts.Node) => {
+    if (ts.isPropertyAssignment(node) && node.name.getText(register) === name && ts.isArrowFunction(node.initializer)) declaration = node.initializer;
     if (ts.isFunctionDeclaration(node) && node.name?.text === name) declaration = node;
     if (ts.isVariableDeclaration(node) && node.name.getText(register) === name && node.initializer && ts.isArrowFunction(node.initializer)) declaration = node.initializer;
     ts.forEachChild(node, visit);
@@ -296,6 +303,13 @@ describe('SSH baseline restoration through production profile application', () =
       applyScheduledModelSelection, createScheduledModelSelectionResolver, resolveScheduledModelSelection,
       readSshCodexModelList, listSshCodexProviders: ssh,
       agentSwitchDeps: { getSessionRow: async () => ({ agentKind: 'codex', status: 'active', remoteHostId: 'ssh-builder', agentDeviceId: 'stale-device' }) },
+      parseScheduledModelBaseline,
+      makerToDbEngineKind,
+      isPluginEngineKind,
+      readDesktopModelGroupTaskAccount: () => undefined,
+      pinRoutedLocalAccount: async () => {},
+      unpinRoutedLocalAccount: async () => {},
+      recordScheduledPriorTaskAccount: async () => {},
       dbToMakerEngineKind: (kind: string) => kind,
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       readUsableAgentDeviceProviders: vi.fn(() => { throw new Error('must not query another computer'); }),
@@ -304,7 +318,7 @@ describe('SSH baseline restoration through production profile application', () =
         applied = { ...frozen, model, providerId, ...axes };
         return {};
       },
-      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      applyScheduledRuntimeModelSelection,
     });
     const recover = vi.fn(async () => { applied = saved; baseline = null; return true; });
     const scope = createScheduledModelScope({
@@ -388,6 +402,13 @@ describe('SSH baseline restoration through production profile application', () =
           }),
         },
         dbToMakerEngineKind: (kind: string) => (kind === 'cc' ? 'claude-code' : kind),
+        parseScheduledModelBaseline,
+        makerToDbEngineKind,
+        isPluginEngineKind,
+        readDesktopModelGroupTaskAccount: () => undefined,
+        pinRoutedLocalAccount: async () => {},
+        unpinRoutedLocalAccount: async () => {},
+        recordScheduledPriorTaskAccount: async () => {},
         isSessionInTurn: () => false,
         maker: { getSession: () => live },
         readUsableAgentDeviceProviders: vi.fn(),
@@ -413,7 +434,7 @@ describe('SSH baseline restoration through production profile application', () =
         performSessionAgentSwitch,
         persistSessionFields,
         applySessionRuntimeSelection: async () => ({ deferred: false, superseded: false }),
-        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+        applyScheduledRuntimeModelSelection,
       });
 
       await apply('task-1', baseline);
@@ -430,6 +451,186 @@ describe('SSH baseline restoration through production profile application', () =
         expect(setPermissionMode).toHaveBeenCalledWith('acceptEdits');
         expect(persistSessionFields).toHaveBeenCalledWith('task-1', { permissionMode: 'acceptEdits' });
       }
+    },
+  );
+
+  it.each([
+    ['same-provider-originally-pinned', { initialAgent: 'codex' as const, initialProvider: 'openai', initialAccounts: { openai: 'acc-original' }, scheduledAgent: 'codex' as const, scheduledProvider: 'openai', scheduledAccounts: ['acc-worker-1', 'acc-worker-2'], expectedRestored: { openai: 'acc-original' } }],
+    ['same-provider-originally-unpinned', { initialAgent: 'codex' as const, initialProvider: 'openai', initialAccounts: {}, scheduledAgent: 'codex' as const, scheduledProvider: 'openai', scheduledAccounts: ['acc-worker-1', 'acc-worker-2'], expectedRestored: {} }],
+    ['cross-provider-originally-unpinned', { initialAgent: 'claude-code' as const, initialProvider: 'anthropic', initialAccounts: {}, scheduledAgent: 'codex' as const, scheduledProvider: 'openai', scheduledAccounts: ['acc-worker-1'], expectedRestored: {} }],
+    ['cross-provider-originally-pinned', { initialAgent: 'claude-code' as const, initialProvider: 'anthropic', initialAccounts: { anthropic: 'claude-orig', openai: 'openai-orig' }, scheduledAgent: 'codex' as const, scheduledProvider: 'openai', scheduledAccounts: ['acc-worker-1'], expectedRestored: { anthropic: 'claude-orig', openai: 'openai-orig' } }],
+  ] as const)(
+    'records and restores scheduled local accountId pins via production helpers (%s)',
+    async (_label, scenario) => {
+      const boundAccounts = new Map<string, string>(Object.entries(scenario.initialAccounts));
+      let currentAgentKind = makerToDbEngineKind(scenario.initialAgent);
+      let currentProviderId: string = scenario.initialProvider;
+      let baseline: string | null = null;
+      const slotFor = (providerId: string | null | undefined) => {
+        if (!providerId) return null;
+        if (providerId.startsWith('openai')) return 'sub:openai';
+        if (providerId.startsWith('anthropic')) return 'sub:anthropic';
+        return null;
+      };
+      const readDesktopModelGroupTaskAccount = (_sid: string, providerId: string) => boundAccounts.get(providerId);
+      const pinRoutedLocalAccount = vi.fn(async (_sid: string, providerId: string, accountId?: string) => {
+        if (accountId) boundAccounts.set(providerId, accountId);
+      });
+      const unpinRoutedLocalAccount = vi.fn(async (_sid: string, providerId: string) => {
+        boundAccounts.delete(providerId);
+      });
+      const getDbClient = () => ({
+        exec: async (_sql: string, params: unknown[]) => {
+          const [nextBaseline, _id, expectedBaseline] = params as [string, string, string];
+          if (baseline !== expectedBaseline) return { changes: 0 };
+          baseline = nextBaseline;
+          return { changes: 1 };
+        },
+        drizzle: {
+          select: (cols: Record<string, unknown>) => ({
+            from: () => ({
+              where: () => ({
+                limit: async () => {
+                  if ('planMode' in cols) return [{ planMode: false }];
+                  if ('baseline' in cols) return [{ baseline }];
+                  return [{ providerId: currentProviderId, agentDeviceId: null }];
+                },
+              }),
+            }),
+          }),
+        },
+      });
+      const sessions = {
+        planModeEnabled: 'plan_mode_enabled',
+        scheduledModelBaseline: 'scheduled_model_baseline',
+        providerId: 'provider_id',
+        agentDeviceId: 'agent_device_id',
+        id: 'id',
+      };
+      const eq = () => true;
+      const recordScheduledPriorTaskAccount = registeredFunction('recordScheduledPriorTaskAccount', {
+        localAccountBindingSlot: slotFor,
+        getDbClient,
+        sessions,
+        eq,
+        parseScheduledModelBaseline,
+        readDesktopModelGroupTaskAccount,
+        updateScheduledModelBaselineIfUnchanged,
+      });
+      const resolveScheduledBaselineRestoreProfile = registeredFunction('resolveScheduledBaselineRestoreProfile', {
+        localAccountBindingSlot: slotFor,
+      });
+      const restoreScheduledPriorTaskAccounts = registeredFunction('restoreScheduledPriorTaskAccounts', {
+        localAccountBindingSlot: slotFor,
+        getDbClient,
+        sessions,
+        eq,
+        unpinRoutedLocalAccount,
+        pinRoutedLocalAccount,
+      });
+      const performSessionAgentSwitch = vi.fn(async (_deps: unknown, params: {
+        targetAgentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+        providerId?: string | null;
+        localSubscriptionAccount?: { changes: boolean; commit: () => Promise<void> };
+      }) => {
+        currentAgentKind = makerToDbEngineKind(params.targetAgentKind);
+        if (params.providerId) currentProviderId = params.providerId;
+        await params.localSubscriptionAccount?.commit();
+        return { switched: true, agentKind: params.targetAgentKind, model: 'gpt-6.2-sol', engineReady: true };
+      });
+      const apply = registeredFunction('applyScheduledProfile', {
+        resolveScheduledExecutionSelection: async (_id: string, route: ScheduledModelSelection) => route,
+        applyScheduledModelSelection,
+        createScheduledModelSelectionResolver,
+        readSshCodexModelList,
+        listSshCodexProviders: vi.fn(),
+        agentSwitchDeps: {
+          getSessionRow: async () => ({
+            agentKind: currentAgentKind,
+            providerId: currentProviderId,
+            permissionMode: 'default',
+            status: 'active',
+            source: 'desktop',
+            remoteHostId: null,
+            agentDeviceId: null,
+            scheduledModelBaseline: baseline,
+          }),
+        },
+        dbToMakerEngineKind: (kind: string) => (kind === 'cc' ? 'claude-code' : kind),
+        parseScheduledModelBaseline,
+        makerToDbEngineKind,
+        isPluginEngineKind,
+        readDesktopModelGroupTaskAccount,
+        pinRoutedLocalAccount,
+        unpinRoutedLocalAccount,
+        recordScheduledPriorTaskAccount,
+        isSessionInTurn: () => false,
+        maker: { getSession: () => undefined },
+        readUsableAgentDeviceProviders: vi.fn(),
+        assertModelRouteUsable: async () => undefined,
+        shouldApplyExclusiveProviderRerouteLive: () => false,
+        resolveScheduledModelSelectionLive: async (route: ScheduledModelSelection) => route,
+        admitPluginEngineSwitchTarget: vi.fn(),
+        listPluginEngineViews: () => [],
+        isScheduledBaselinePermissionMode: (v: unknown) => typeof v === 'string',
+        getDbClient,
+        sessions,
+        eq,
+        performSessionAgentSwitch,
+        persistSessionFields: vi.fn(async () => {}),
+        applySessionRuntimeSelection: async () => ({ deferred: false, superseded: false }),
+        applyScheduledRuntimeModelSelection,
+      });
+
+      const scope = createScheduledModelScope({
+        createId: () => 'acc-scope',
+        isBusy: () => false,
+        read: async () => ({
+          profile: {
+            agentKind: scenario.initialAgent,
+            agentDeviceId: null,
+            model: scenario.initialAgent === 'codex' ? 'gpt-6.3-astra' : 'claude-opus-5-5',
+            providerId: scenario.initialProvider,
+            effort: 'high',
+            fastMode: false,
+          },
+          baseline,
+        }),
+        write: async (_id, nextBaseline) => {
+          baseline = nextBaseline ? JSON.stringify(nextBaseline) : null;
+        },
+        resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
+        apply: async (id, route) => apply(id, route, undefined, undefined, { restoring: true }),
+        restorePriorTaskAccounts: restoreScheduledPriorTaskAccounts,
+      });
+
+      await scope.begin('task-acc');
+      expect(parseScheduledModelBaseline(baseline)?.priorTaskAccounts).toBeUndefined();
+
+      for (const accountId of scenario.scheduledAccounts) {
+        await apply('task-acc', {
+          agentKind: scenario.scheduledAgent,
+          agentDeviceId: null,
+          model: 'gpt-6.2-sol',
+          providerId: scenario.scheduledProvider,
+          accountId,
+          effort: 'medium',
+          fastMode: false,
+        });
+        expect(boundAccounts.get(scenario.scheduledProvider)).toBe(accountId);
+      }
+
+      const expectedPrior = Object.hasOwn(scenario.initialAccounts, scenario.scheduledProvider)
+        ? (scenario.initialAccounts as Record<string, string>)[scenario.scheduledProvider]
+        : null;
+      expect(parseScheduledModelBaseline(baseline)?.priorTaskAccounts).toEqual({
+        [scenario.scheduledProvider]: expectedPrior,
+      });
+
+      await scope.restore('task-acc');
+      expect(baseline).toBeNull();
+      expect(currentProviderId).toBe(scenario.initialProvider);
+      expect(Object.fromEntries(boundAccounts)).toEqual(scenario.expectedRestored);
     },
   );
 });
@@ -484,6 +685,47 @@ describe('production restoration rejection classification', () => {
         ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
     });
   });
+  it('opens the local group task on the selected Pi route after a slow same-account catalog refresh', async () => {
+    vi.useFakeTimers();
+    const route = { harness: 'pi', providerId: 'custom', model: 'selected', agentDeviceId: 'B' };
+    const reply: InvokeResultPayload = { ok: true, result: { providerContinuity: { stale: false, remainingMs: 60000 },
+      providers: [{ id: route.providerId, name: 'Custom', agents: ['pi'], connected: true, remoteInvocationEnabled: true,
+        models: { pi: [{ id: route.model, defaultEnabled: true }] } }] } };
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn<() => Promise<InvokeResultPayload>>().mockResolvedValueOnce(reply)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const invoke: Parameters<typeof readDeviceProviderCatalog>[0] = (device, channel, args, options) =>
+      invokeProviderMetadataContinuity(device, channel, args, request, undefined, options);
+    const openSession = vi.fn(async () => ({ row: { id: 'local-task' } }));
+    const log = { warn: vi.fn() };
+    const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {
+      readDeviceProviderCatalog, checkDeviceRoute, remoteBackgroundInvoke: invoke, throwIpcError,
+      isDeviceLinkInvoke: () => false, isProviderShareAgentDeviceId: () => false, log,
+    });
+    const ensure = registeredFunction('ensureGroupAssistantSession', {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'A', getSelectedAppDefaultRoute: () => route,
+      getGroupAssistantPluginSelection: () => null, getSelectedNewMakerModelGroup: () => null,
+      readUsableAgentDeviceCatalog, openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
+      permissionModeOrAsk: () => 'ask', markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log,
+    });
+    try {
+      await readDeviceProviderCatalog(invoke, 'B');
+      const opened = ensure({ title: 'Group', projectDir: '/local/project' });
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(openSession).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(2);
+      finish(reply);
+      expect(await opened).toEqual({ ok: true, sessionId: 'local-task', created: true });
+      expect(openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
+        workspaceKind: 'project', projectDir: '/local/project', workingDir: '/local/project', agentDeviceId: 'B',
+        agentKind: 'pi', providerId: 'custom', model: 'selected',
+      }) }));
+    } finally {
+      invalidateProviderMetadataContinuity();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     [true, 'active', 'PRECONDITION_FAILED'], [false, 'active', 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
     [false, 'retired', 'MODEL_SELECTION_UNAVAILABLE'],

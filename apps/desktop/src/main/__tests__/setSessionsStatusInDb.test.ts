@@ -9,6 +9,8 @@ type SessionRouteLockMock = SessionRouteLock &
 
 const h = vi.hoisted(() => ({
   tx: vi.fn(),
+  query: vi.fn(),
+  queryOne: vi.fn(),
   tapWindowBroadcast: vi.fn(),
   webContentsSend: vi.fn(),
   closeSession: vi.fn(),
@@ -28,6 +30,7 @@ const h = vi.hoisted(() => ({
   captureOwnerScope: false,
   drizzle: {},
   readBindings: vi.fn(),
+  getRemoteWorkerByProxySession: vi.fn(),
   requestRecycle: vi.fn(),
   userDataPath: '',
   agentIslandService: {
@@ -49,8 +52,9 @@ vi.mock('../security/trustedAppRenderer.js', () => ({
 vi.mock('../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
+vi.mock('../localDb/orcaTeamStore.js', () => ({ getRemoteWorkerByProxySession: h.getRemoteWorkerByProxySession }));
 vi.mock('../localDb/client/current', () => ({
-  getDbClient: () => ({ tx: h.tx, drizzle: h.drizzle }),
+  getDbClient: () => ({ tx: h.tx, query: h.query, queryOne: h.queryOne, drizzle: h.drizzle }),
 }));
 vi.mock('../cindy-media/ledger', () => ({
   removeSessionRefsIfDeleted: h.removeSessionRefs,
@@ -96,6 +100,7 @@ import { setSessionRestoreObserver } from '../localDb/sessionRestoreRetention.js
 import { queueSessionWorktreeRecycle } from '../worktree/recycleQueue';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization.js';
 import {
+  archiveSessionsSafely,
   configureTaskArchivePlatform,
   configureTaskArchiveRuntime,
   isTaskBusyForArchive,
@@ -122,6 +127,7 @@ beforeEach(() => {
   h.upsertRecentWorkdir.mockResolvedValue(true);
   h.captureOwnerScope = false;
   h.readBindings.mockReset().mockResolvedValue([]);
+  h.getRemoteWorkerByProxySession.mockReset().mockResolvedValue(null);
   h.requestRecycle.mockReset().mockResolvedValue(undefined);
   h.isTurnRunning.mockReset().mockReturnValue(false);
   configureTaskArchiveRuntime({
@@ -169,6 +175,28 @@ describe('setSessionsStatusInDb', () => {
     h.tx.mockResolvedValueOnce([]);
     await expect(setSessionsStatusInDb(['target'], 'active')).resolves.toEqual([]);
     expect(h.tx).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an entire archive batch containing a remote Orca Worker proxy before side effects', async () => {
+    h.getRemoteWorkerByProxySession.mockImplementation(async id =>
+      id === 'worker-proxy' ? { workerId: 'worker', deviceId: 'execution', remoteSessionId: 'remote' } : null);
+    await expect(setSessionsStatusInDb(['ordinary', 'worker-proxy'], 'archived')).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('archive_worker'),
+    });
+    expect(h.getRemoteWorkerByProxySession.mock.calls).toEqual([['ordinary'], ['worker-proxy']]);
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+    expect(h.tx).not.toHaveBeenCalled();
+    expect(h.runtimeCleanup).not.toHaveBeenCalled();
+    expect(h.closeSharedTask).not.toHaveBeenCalled();
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('does not look up remote Worker mappings for restoration', async () => {
+    h.tx.mockResolvedValueOnce([]);
+    await expect(setSessionsStatusInDb(['ordinary'], 'active')).resolves.toEqual([]);
+    expect(h.getRemoteWorkerByProxySession).not.toHaveBeenCalled();
   });
 
   it('rejects the whole batch when a target starts running during archive preparation', async () => {
@@ -375,7 +403,7 @@ describe('setSessionsStatusInDb', () => {
     expect(h.tapWindowBroadcast).toHaveBeenCalledTimes(2);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 's1',
-      patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null },
+      patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null },
     });
     expect(h.webContentsSend).toHaveBeenCalledTimes(2);
     expect(result).toEqual([
@@ -932,5 +960,203 @@ describe('recycleSessionWorktreeForStatusChange', () => {
     expect(h.closeSession).toHaveBeenCalledWith('shared-session-id');
     expect(h.removeSessionRefs).not.toHaveBeenCalled();
     expect(h.recycleWorktreeForRemovedSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('archiveSessionsSafely', () => {
+  const baseRow = (id: string, patch: Record<string, unknown> = {}) => ({
+    id,
+    status: 'active',
+    updatedAt: 1_000,
+    lastActivityAt: 1_000,
+    pinnedAt: null,
+    hiddenAt: null,
+    source: 'desktop',
+    worktreePath: null,
+    remoteHostId: null,
+    agentDeviceId: null,
+    orcaRole: null,
+    orcaRemoteLead: null,
+    activeTurnStartedAt: null,
+    lastTurnEndedAt: 1_000,
+    automation: 0,
+    goal: 0,
+    shared: 0,
+    queued: 0,
+    attached: 0,
+    ...patch,
+  });
+
+  it('archives only safe sessions and reports exact skip reasons for protected ones', async () => {
+    configureTaskArchiveRuntime({
+      busy: () => false,
+      waiting: () => false,
+      pending: async () => false,
+    });
+    configureTaskArchivePlatform({
+      canRun: () => true,
+      protection: () => ({ ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+      notice: vi.fn(),
+      settingsChanged: vi.fn(),
+    });
+    const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+    const rows: Record<string, ReturnType<typeof baseRow>> = {
+      clean: baseRow('clean'),
+      pinned: baseRow('pinned', { pinnedAt: 500 }),
+      takenOver: baseRow('takenOver'),
+      errored: baseRow('errored'),
+    };
+    h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+      const id = String(params?.[0] ?? '');
+      if (sql.includes('FROM sessions s')) return rows[id];
+      if (sql.includes('SELECT role FROM messages')) {
+        return { role: id === 'errored' ? 'error' : 'assistant' };
+      }
+      return undefined;
+    });
+    h.query.mockImplementation(async (_sql: string, params: unknown[]) => {
+      const id = String(params?.[0] ?? '');
+      if (id === 'takenOver') return [{ agentMeta: handoffMeta }, { agentMeta: null }];
+      return [{ agentMeta: handoffMeta }];
+    });
+    h.tx.mockResolvedValueOnce([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived', workspaceKind: 'project', archivedAt: 2_000 },
+    ]);
+
+    const result = await archiveSessionsSafely(['clean', 'pinned', 'takenOver', 'errored']);
+
+    expect(result.changed).toEqual([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived' },
+    ]);
+    expect(result.skipped).toEqual([
+      { sessionId: 'pinned', reason: 'pinned' },
+      { sessionId: 'takenOver', reason: 'user_engaged' },
+      { sessionId: 'errored', reason: 'error' },
+    ]);
+    expect(h.tx).toHaveBeenCalledWith('sessions.setStatus', {
+      sessionIds: ['clean'],
+      status: 'archived',
+      closeSharedTasks: true,
+    });
+    expect(h.webContentsSend).toHaveBeenCalledWith(
+      'local-db:sessions:patched',
+      expect.objectContaining({
+        sessionId: 'clean',
+        patch: expect.objectContaining({ status: 'archived' }),
+      }),
+    );
+  });
+
+  it('revalidates safety predicates under the route lock and skips tasks that race after preflight', async () => {
+    const drafts = new Set<string>();
+    let racedQueued = 0;
+    configureTaskArchiveRuntime({
+      busy: () => false,
+      waiting: () => false,
+      pending: async () => false,
+    });
+    configureTaskArchivePlatform({
+      canRun: () => true,
+      protection: () => ({ ready: true, viewed: new Set(), drafts, remoteUnknown: false }),
+      notice: vi.fn(),
+      settingsChanged: vi.fn(),
+    });
+    const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+    h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+      const id = String(params?.[0] ?? '');
+      if (sql.includes('FROM sessions s')) {
+        return id === 'raced-queued' ? baseRow(id, { queued: racedQueued }) : baseRow(id);
+      }
+      if (sql.includes('SELECT role FROM messages')) return { role: 'assistant' };
+      return undefined;
+    });
+    h.query.mockResolvedValue([{ agentMeta: handoffMeta }]);
+    let beforeMutationCount = 0;
+    h.tx.mockResolvedValueOnce([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived', workspaceKind: 'project', archivedAt: 2_000 },
+    ]);
+
+    const result = await archiveSessionsSafely(['clean', 'raced-draft', 'raced-queued'], {
+      beforeMutation: async () => {
+        beforeMutationCount++;
+        if (beforeMutationCount === 1) {
+          drafts.add('raced-draft');
+          racedQueued = 1;
+        }
+      },
+    });
+
+    expect(result.changed).toEqual([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived' },
+    ]);
+    expect(result.skipped).toEqual([
+      { sessionId: 'raced-draft', reason: 'draft' },
+      { sessionId: 'raced-queued', reason: 'pending' },
+    ]);
+    expect(h.tx.mock.calls.filter(([op]) => op === 'sessions.setStatus')).toEqual([
+      [
+        'sessions.setStatus',
+        {
+          sessionIds: ['clean'],
+          status: 'archived',
+          closeSharedTasks: true,
+        },
+      ],
+    ]);
+  });
+
+  it('allows safe archive with modern remote sessions subscription while protecting remote-viewed, host-drafted, and legacy-unknown tasks', async () => {
+    const { mergeRemoteArchiveProtection } = await import('../task-management/remoteProtectionCore.js');
+    const subscriptions = await import('../device-link/subscriptions.js');
+    subscriptions.__testing.reset();
+    try {
+      let hostDrafts: string[] = ['host-draft'];
+      configureTaskArchiveRuntime({
+        busy: () => false,
+        waiting: () => false,
+        pending: async () => false,
+      });
+      configureTaskArchivePlatform({
+        canRun: () => true,
+        protection: () =>
+          mergeRemoteArchiveProtection(
+            { ready: true, viewed: new Set(), drafts: new Set() },
+            {
+              readRemoteSubscriptionProtection: subscriptions.getRemoteArchiveProtection,
+              readHostDraftSessionKeys: () => hostDrafts,
+            },
+          ),
+        notice: vi.fn(),
+        settingsChanged: vi.fn(),
+      });
+      const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+      h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+        const id = String(params?.[0] ?? '');
+        if (sql.includes('FROM sessions s')) return baseRow(id);
+        if (sql.includes('SELECT role FROM messages')) return { role: 'assistant' };
+        return undefined;
+      });
+      h.query.mockResolvedValue([{ agentMeta: handoffMeta }]);
+      h.tx.mockResolvedValueOnce([
+        { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived', workspaceKind: 'project', archivedAt: 2_000 },
+      ]);
+
+      subscriptions.subscribe('phone', ['sessions', 'session:remote-viewed'], 'Phone');
+      const modernResult = await archiveSessionsSafely(['clean', 'remote-viewed', 'host-draft']);
+      expect(modernResult.changed.map((row) => row.sessionId)).toEqual(['clean']);
+      expect(modernResult.skipped).toEqual([
+        { sessionId: 'remote-viewed', reason: 'viewed' },
+        { sessionId: 'host-draft', reason: 'draft' },
+      ]);
+
+      subscriptions.subscribe('legacy', [subscriptions.LEGACY_TOPIC], 'Legacy');
+      const legacyResult = await archiveSessionsSafely(['clean-2']);
+      expect(legacyResult.changed).toEqual([]);
+      expect(legacyResult.skipped).toEqual([{ sessionId: 'clean-2', reason: 'unknown' }]);
+
+      hostDrafts = [];
+    } finally {
+      subscriptions.__testing.reset();
+    }
   });
 });

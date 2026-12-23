@@ -6,6 +6,7 @@ import { SettingsRow } from '@/components/ui/settings-rows';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useControlledModelLocations } from '@/hooks/useControlledModelLocations';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import {
   findPluginEngine,
@@ -16,10 +17,12 @@ import {
 } from '@/hooks/usePluginEngines';
 import { deviceDisplayName } from '@/lib/deviceName';
 import {
+  controlledPluginEngineSources,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   remotePluginEngineChoices,
   type PluginEngineChoice,
   type PluginEngineSelection,
+  type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { providerAccountLabel, providerDisplayName } from '@/lib/providerDisplayName';
@@ -35,6 +38,7 @@ import {
   type BotHarness,
   type BotModelRoute,
 } from '../../../shared/botModelChain';
+import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { MODEL_GROUPS_DEFAULTS, type ModelGroupSelection, type ModelGroupsConfig } from '../../../shared/modelGroups';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
@@ -60,6 +64,7 @@ export function BotModelChainEditor({
   disabled = false,
   hiddenVendors = [],
   remote = false,
+  allowPluginEngines = true,
   deviceId,
   label,
   onRestoreDefault,
@@ -74,6 +79,7 @@ export function BotModelChainEditor({
   disabled?: boolean;
   hiddenVendors?: MakerVendor[];
   remote?: boolean;
+  allowPluginEngines?: boolean;
   deviceId?: string;
   label?: string;
   onRestoreDefault?: () => void;
@@ -105,11 +111,16 @@ export function BotModelChainEditor({
   const {
     pluginEngineDevices: sharedPluginEngineDevices = [],
     nameFor: providerShareDeviceName,
+    isReceived: isReceivedProviderShare,
   } = useProviderShareAgentDevices(rememberedPluginEngineDeviceIds, deviceId);
 
-  const pluginEnginesAllowed = !remote;
+  const pluginEnginesAllowed = !remote && allowPluginEngines;
+  const hostLocations = useControlledModelLocations(
+    pluginEnginesAllowed && deviceId ? deviceId : undefined,
+    selfDeviceId,
+  );
   const localPluginEnginesNeeded = pluginEnginesAllowed
-    && (!deviceId || (!!selfDeviceId && rememberedPluginEngineDeviceIds.includes(selfDeviceId)));
+    && (!deviceId || (!!selfDeviceId && rememberedPluginEngineDeviceIds.includes(selfDeviceId) && hostLocations === undefined));
   const localPluginEngines = usePluginEngines(localPluginEnginesNeeded);
   const {
     engines: remoteHostPluginEngines,
@@ -125,33 +136,71 @@ export function BotModelChainEditor({
               ...selectableDevices
                 .filter((device) => !isProviderShareAgentDeviceId(device.deviceId) && !isSharedTaskPeer(device.deviceId)
                   && (device.online || rememberedPluginEngineDeviceIds.includes(device.deviceId)))
-                .map(({ deviceId: id, name }): [string, string | null] => [id, name ?? null]),
+                .map(({ deviceId: id, name }): [string, string | null, string?] => [id, name ?? null]),
               ...sharedPluginEngineDevices
-                .map(({ deviceId: id, name }): [string, string | null] => [id, name || null]),
+                .map(({ deviceId: id, name }): [string, string | null, string?] => [id, name || null]),
               ...rememberedPluginEngineDeviceIds
                 .filter((id) => isProviderShareAgentDeviceId(id)
                   && !sharedPluginEngineDevices.some((item) => item.deviceId === id))
-                .map((id): [string, string | null] => [id, providerShareDeviceName?.(id) ?? null]),
+                .map((id): [string, string | null, string?] => [id, providerShareDeviceName?.(id) ?? null]),
             ]
-          : rememberedPluginEngineDeviceIds
-              .filter((id) => id !== deviceId && id !== selfDeviceId && !isSharedTaskPeer(id))
-              .map((id): [string, string | null] => [
-                id,
-                selectableDevices.find((item) => item.deviceId === id)?.name
-                  ?? providerShareDeviceName?.(id)
-                  ?? null,
-              ]),
+          : hostLocations !== undefined
+            ? (() => {
+                const sources = controlledPluginEngineSources(
+                  deviceId,
+                  hostLocations.map(({ agentDeviceId, name, favoriteSource }) => ({
+                    deviceId: agentDeviceId,
+                    name,
+                    ...(favoriteSource ? { favoriteSource } : {}),
+                  })),
+                  (id) => (isReceivedProviderShare?.(id) ? providerShareDeviceName?.(id) : null),
+                );
+                const existingIds = new Set(sources.map((source) => source.deviceId));
+                for (const id of rememberedPluginEngineDeviceIds) {
+                  if (id === deviceId || isSharedTaskPeer(id) || existingIds.has(id)) continue;
+                  const catalogueKey = modelCatalogKey(id, deviceId);
+                  if (!catalogueKey) continue;
+                  const shareName = isProviderShareAgentDeviceId(id) && isReceivedProviderShare?.(id)
+                    ? providerShareDeviceName?.(id)
+                    : null;
+                  sources.push({
+                    deviceId: id,
+                    name: shareName ?? selectableDevices.find((item) => item.deviceId === id)?.name ?? null,
+                    catalogueKey,
+                  });
+                }
+                return sources.map(({ deviceId: id, name, catalogueKey }): [string, string | null, string?] => [
+                  id,
+                  name ?? null,
+                  catalogueKey,
+                ]);
+              })()
+            : rememberedPluginEngineDeviceIds
+                .filter((id) => id !== deviceId && id !== selfDeviceId && !isSharedTaskPeer(id))
+                .map((id): [string, string | null, string?] => [
+                  id,
+                  selectableDevices.find((item) => item.deviceId === id)?.name
+                    ?? providerShareDeviceName?.(id)
+                    ?? null,
+                ]),
       )
     : '[]';
-  const pluginEngineDevices = useMemo(
-    () => (JSON.parse(pluginEngineDevicesKey) as Array<[string, string | null]>).map(([id, name]) => ({ deviceId: id, name })),
+  const pluginEngineDevices = useMemo<readonly PluginEngineSource[]>(
+    () => (JSON.parse(pluginEngineDevicesKey) as Array<[string, string | null, string?]>)
+      .map(([id, name, catalogueKey]) => ({ deviceId: id, name, ...(catalogueKey ? { catalogueKey } : {}) })),
     [pluginEngineDevicesKey],
   );
-  const pluginEngineDeviceIds = useMemo(() => pluginEngineDevices.map((device) => device.deviceId), [pluginEngineDevices]);
-  const { catalogues: devicePluginEngines, read: readDevicePluginEngines } = useDevicesPluginEngines(pluginEngineDeviceIds);
+  const pluginEngineCatalogueKeys = useMemo(
+    () => pluginEngineDevices.map((device) => device.catalogueKey ?? device.deviceId),
+    [pluginEngineDevices],
+  );
+  const { catalogues: devicePluginEngines, read: readDevicePluginEngines } = useDevicesPluginEngines(pluginEngineCatalogueKeys);
   const rememberedPluginEngineDevicesKey = useMemo(
-    () => rememberedPluginEngineDeviceIds.filter((id) => pluginEngineDeviceIds.includes(id)).join('\n'),
-    [rememberedPluginEngineDeviceIds, pluginEngineDeviceIds],
+    () => pluginEngineDevices
+      .filter((device) => rememberedPluginEngineDeviceIds.includes(device.deviceId))
+      .map((device) => device.catalogueKey ?? device.deviceId)
+      .join('\n'),
+    [rememberedPluginEngineDeviceIds, pluginEngineDevices],
   );
   useEffect(() => {
     if (!rememberedPluginEngineDevicesKey) return;
@@ -161,23 +210,6 @@ export function BotModelChainEditor({
   const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!pluginEnginesAllowed) return [];
-    if (deviceId) {
-      const base: PluginEngineChoice[] = [...(remoteHostPluginEngines ?? [])];
-      for (const route of routes) {
-        if (route.harness !== 'acp' || !route.providerId || !route.agentDeviceId) continue;
-        if (base.some((item) => item.providerId === route.providerId && item.deviceId === route.agentDeviceId)) continue;
-        const source = route.agentDeviceId === selfDeviceId
-          ? localPluginEngines
-          : devicePluginEngines.get(route.agentDeviceId) ?? [];
-        const engine = findPluginEngine(source, route.providerId);
-        if (!engine) continue;
-        const name = selectableDevices.find((item) => item.deviceId === route.agentDeviceId)?.name
-          ?? providerShareDeviceName?.(route.agentDeviceId)
-          ?? undefined;
-        base.push({ ...engine, deviceId: route.agentDeviceId, deviceName: deviceDisplayName(route.agentDeviceId, name) });
-      }
-      return base;
-    }
     const remoteChoices = remotePluginEngineChoices(
       pluginEngineDevices,
       devicePluginEngines,
@@ -185,6 +217,26 @@ export function BotModelChainEditor({
       localPluginEngines,
       deviceId ? undefined : remoteDisable,
     );
+    if (deviceId) {
+      const own: PluginEngineChoice[] = [...(remoteHostPluginEngines ?? [])];
+      const base: PluginEngineChoice[] = remoteChoices.length ? [...own, ...remoteChoices] : own;
+      for (const route of routes) {
+        if (route.harness !== 'acp' || !route.providerId || !route.agentDeviceId || route.agentDeviceId === deviceId) continue;
+        if (base.some((item) => item.providerId === route.providerId && item.deviceId === route.agentDeviceId)) continue;
+        const catalogueKey = pluginEngineDevices.find((item) => item.deviceId === route.agentDeviceId)?.catalogueKey
+          ?? route.agentDeviceId;
+        const source = devicePluginEngines.get(catalogueKey)
+          ?? (route.agentDeviceId === selfDeviceId && hostLocations === undefined ? localPluginEngines : []);
+        const engine = findPluginEngine(source, route.providerId);
+        if (!engine) continue;
+        const name = pluginEngineDevices.find((item) => item.deviceId === route.agentDeviceId)?.name
+          ?? selectableDevices.find((item) => item.deviceId === route.agentDeviceId)?.name
+          ?? providerShareDeviceName?.(route.agentDeviceId)
+          ?? undefined;
+        base.push({ ...engine, deviceId: route.agentDeviceId, deviceName: deviceDisplayName(route.agentDeviceId, name) });
+      }
+      return base;
+    }
     return remoteChoices.length ? [...localPluginEngines, ...remoteChoices] : localPluginEngines;
   }, [
     pluginEnginesAllowed,
@@ -192,6 +244,7 @@ export function BotModelChainEditor({
     remoteHostPluginEngines,
     routes,
     selfDeviceId,
+    hostLocations,
     localPluginEngines,
     devicePluginEngines,
     selectableDevices,

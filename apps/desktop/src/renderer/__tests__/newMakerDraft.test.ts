@@ -1,6 +1,8 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { pluginEngineSessionCreateFields, remotePluginEngineChoices, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
+import { readLegacyTeamMember } from '@/features/cc-agent/workerTeamDraft';
+import { createWorkerDraft } from '@/features/cc-agent/workerFormDraft';
 import type { PluginEngineView } from '../../shared/pluginEngines';
 
 class MemLocalStorage {
@@ -72,6 +74,78 @@ async function openSecondWindow() {
 }
 
 describe('newMakerDraft store', () => {
+  it.each([false, true])('keeps a team with canvas=%s on its own account after a legacy draft rewrite', async (includeCanvas) => {
+    const store = await loadModule();
+    const owner = 'team/draft owner';
+    store.setNewMakerDraftOwner(owner);
+    const legacyKey = `${store.__STORAGE_KEY}:${encodeURIComponent(owner)}`;
+    const values = { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask: 'Check the changes' };
+    const team = {
+      version: 1 as const,
+      draft: { members: [{ id: 'member', values }], pinnedDevices: [], customRoles: [] },
+      ...(includeCanvas ? { canvas: {
+        lead: { name: 'Verify delivery', agent: 'codex' as const },
+        devices: [],
+        members: { member: { name: 'Review 2', model: 'GPT-5.5', followsCompanionModel: false } },
+      } } : {}),
+      members: [{ id: 'member', form: {
+        role: 'reviewer', agent: 'codex' as const, model: values.model, providerId: null,
+        initialTask: values.initialTask, followsWorkerPermissionDefault: true as const,
+        projectPath: '/project', workingDir: '/project', worktree: { sourceBranch: 'main' },
+      } }],
+    };
+    store.patchCollab({ enabled: true, team });
+
+    const legacy = JSON.parse(memStorage.getItem(legacyKey)!);
+    expect(legacy.collab).toMatchObject({ enabled: false });
+    expect(legacy.collab).not.toHaveProperty('team');
+    memStorage.setItem(legacyKey, JSON.stringify({
+      ...legacy, collab: { enabled: false, worker: 'cc' }, permissionMode: 'bypassPermissions',
+    }));
+
+    await reloadModule();
+    store.setNewMakerDraftOwner('different-owner');
+    expect(store.getDraft().collab.team).toBeUndefined();
+    store.setNewMakerDraftOwner(owner);
+    expect(store.getDraft().collab).toMatchObject({ enabled: true, team });
+    expect(store.getDraft().permissionMode).toBe('bypassPermissions');
+    store.resetDraftWorkspaceTargets();
+    await reloadModule();
+    store.setNewMakerDraftOwner(owner);
+    expect(store.getDraft().collab).toMatchObject({ enabled: false });
+    expect(store.getDraft().collab.team).toBeUndefined();
+  });
+
+  it.each([['cc', 'claude-code'], ['codex', 'codex']] as const)(
+    'recovers one %s member from a legacy draft with no Worker configuration',
+    async (worker, agent) => {
+      const store = await loadModule();
+      memStorage.setItem(store.__STORAGE_KEY, JSON.stringify({ collab: { enabled: true, worker } }));
+      await reloadModule();
+
+      const rows = readLegacyTeamMember(store.getDraft().collab)?.members;
+      expect(rows).toHaveLength(1);
+      expect(rows?.[0].values).toMatchObject({
+        agent, model: expect.any(String), permissionChosen: false, modelSelectionChosen: false,
+      });
+      expect(rows?.[0].values.model).not.toBe('');
+    },
+  );
+
+  it('uses a stored legacy Worker as a single member when entering team planning', async () => {
+    const store = await loadModule();
+    store.patchCollab({ enabled: true, worker: 'pi', workerConfig: {
+      role: 'tester', model: 'claude-sonnet-5', effort: 'high', followsWorkerPermissionDefault: true,
+    } });
+    await reloadModule();
+    const collab = store.getDraft().collab;
+
+    expect(readLegacyTeamMember(collab)?.members.map(member => member.values)).toMatchObject([{
+      selectedRole: 'tester', agent: 'pi', model: 'claude-sonnet-5', effort: 'high', permissionChosen: false,
+    }]);
+    expect(collab.team).toBeUndefined();
+  });
+
   it('默认状态:vendor=cc,workingDir=null,lastByVendor 各 vendor 的硬默认填齐', async () => {
     const { getDraft } = await loadModule();
     const d = getDraft();
@@ -1465,21 +1539,22 @@ describe('newMakerDraft store', () => {
     expect(getDraft().worktreePreferenceCustomized).toBe(true);
   });
 
-  it('旧 false 快照不固化默认,旧 true 迁移为显式 override', async () => {
+  it('旧布尔偏好保留原选择，关闭使用主目录，开启立即创建', async () => {
     memStorage.setItem(
       'xdt:newMakerDraft:v1',
       JSON.stringify({ vendor: 'cc', worktreeEnabled: false }),
     );
     {
-      const { getDraft, patchDraft } = await reloadModule();
+      const { getDraft, patchDraft, resolveProjectWorktreeMode } = await reloadModule();
       expect(getDraft().worktreeEnabled).toBe(false);
-      expect(getDraft().worktreePreferenceCustomized).toBe(false);
+      expect(getDraft().worktreePreferenceCustomized).toBe(true);
+      expect(resolveProjectWorktreeMode(getDraft(), '/repo')).toBe('main');
       patchDraft({ workingDir: '/projects/default-following' });
       expect(
         JSON.parse(memStorage.getItem('xdt:newMakerDraft:v1') ?? '{}'),
       ).toMatchObject({
         worktreeEnabled: false,
-        worktreePreferenceCustomized: false,
+        worktreePreferenceCustomized: true,
       });
     }
 
@@ -2409,6 +2484,7 @@ describe('Bot default model write-through', () => {
       expectedRoute: expectedLocalCodex,
       route: remoteClaude,
       deviceName: 'Studio Mac',
+      expiresAt: Date.now() + 5000,
     })).toBe(true);
     expect(store.getDraft().vendor).toBe('cc');
     expect(store.getDraft().localBuiltinVendor).toBe('codex');
@@ -3295,6 +3371,96 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(true);
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(false);
     expect(draftStore.applyPluginEngineDraftRoute({ providerId: 'anthropic', modelId: 'claude-opus-5' })).toBe(false);
+  });
+
+  it('keeps remote worktree settings separate from local paths and other devices', async () => {
+    const { remoteWorktreeProjectKey } = await import('@cindy/maker-shared/worktree-paths');
+    const store = await loadModule();
+    const key = remoteWorktreeProjectKey('device-a', '/project/')!;
+    store.setWorktreePreference(false);
+    store.setProjectWorktreePreference(key, true, 'on-demand');
+    const reloaded = await reloadModule();
+    const mode = (key: string | null) => reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), key);
+    expect(mode(remoteWorktreeProjectKey('device-a', '/project'))).toBe('on-demand');
+    expect(mode(remoteWorktreeProjectKey('device-b', '/project'))).toBe('main');
+    expect(mode('/project')).toBe('main');
+    expect(reloaded.getDraft().worktreeEnabled).toBe(false);
+  });
+
+  it.each(['main', 'immediate', 'on-demand'] as const)('restores the latest global %s mode for just one project', async globalMode => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('C:\\Work\\App\\', true, 'on-demand');
+    store.setProjectWorktreePreference('/second', false);
+    const other = await openSecondWindow();
+    other.setWorktreePreference(globalMode !== 'main', globalMode);
+    other.setProjectWorktreePreference('/third', true, 'on-demand');
+    store.resetProjectWorktreePreference('c:/work/app');
+    const draft = store.getDraft();
+    expect(draft.worktreeEnabledByProject).toEqual({ '/second': false, '/third': true });
+    expect(draft.worktreeOnDemandByProject).toEqual({ '/third': true });
+    expect(store.resolveProjectWorktreeMode(draft, 'C:/Work/App')).toBe(globalMode);
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode);
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/second')).toBe('main');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/third')).toBe('on-demand');
+    reloaded.setWorktreePreference(globalMode === 'main', 'immediate');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode === 'main' ? 'immediate' : 'main');
+  });
+
+  it('follows changes from another window only after the project override is removed', async () => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('/repo', false);
+    const other = await openSecondWindow();
+    const sync = () => onStorage?.({ key: store.__STORAGE_KEY, newValue: memStorage.getItem(store.__STORAGE_KEY) } as StorageEvent);
+    other.setWorktreePreference(true, 'immediate');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('main');
+    other.resetProjectWorktreePreference('/repo/');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('immediate');
+    other.setWorktreePreference(true, 'on-demand');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('on-demand');
+  });
+
+  it('defaults to on-demand and preserves explicit on/off and per-project modes across reload', async () => {
+    const store = await loadModule();
+    const mode = (key: string) => store.resolveProjectWorktreeMode(store.getDraft(), key);
+    expect(mode('/repo/new')).toBe('on-demand');
+    store.setProjectWorktreePreference('/repo/a', true);
+    store.setProjectWorktreePreference('/repo/b', false);
+    store.setProjectWorktreePreference('/repo/c', true, 'on-demand');
+    store.setWorktreePreference(false);
+    expect(mode('/repo/a')).toBe('immediate');
+    expect(mode('/repo/b')).toBe('main');
+    expect(mode('/repo/new')).toBe('main');
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('on-demand');
+    reloaded.setProjectWorktreePreference('/repo/c', true, 'immediate');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('immediate');
+  });
+
+  it('scopes worktree choices to the selected directory even when Git reports an ancestor', async () => {
+    const store = await loadModule();
+    const target = (dir: string, repo: string, device?: string) =>
+      store.resolveDraftWorktreeTarget(store.getDraft(), dir, repo, device);
+    const workspace = '/xd/src/search-workspace';
+    store.setProjectWorktreePreference('/xd', true, 'on-demand');
+    expect(target(workspace, '/xd')).toEqual({ projectKey: workspace, mode: 'main' });
+    expect(target('/xd/packages/ui', '/xd').mode).toBe('main');
+    expect(target(workspace + '/api', workspace + '/api').mode).toBe('on-demand');
+    expect(target('/xd/', '/xd').mode).toBe('on-demand');
+    expect(target('C:\\Repo\\', 'c:/repo').mode).toBe('on-demand');
+    expect(target('/XD', '/xd').mode).toBe('main');
+    store.setProjectWorktreePreference(workspace, true, 'immediate');
+    expect(target(workspace, '/xd').mode).toBe('immediate');
+    expect(target('/xd', '/xd').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('main');
+    expect(target(workspace, workspace, 'device-a').mode).toBeUndefined();
+    const key = target(workspace, '/xd', 'device-a').projectKey!;
+    store.setProjectWorktreePreference(key, true, 'on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-b').mode).toBe('main');
   });
 
   it('按项目独立记忆 worktree 开关，未设过的项目回退全局默认，支持重启恢复与跨窗口同步', async () => {

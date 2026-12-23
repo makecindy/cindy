@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { setImmediate } from 'node:timers/promises';
 import type { DbClient } from '../../localDb/client/DbClient';
 import type { PluginUsageIdentity, PluginUsageTransaction } from '../../../shared/pluginUsage';
 import { applyAdditionalSettings } from '../../host-settings/additionalApplication';
@@ -6,6 +7,7 @@ import { beginAppSessionBoundary, commitActiveAppSession } from '../../appSessio
 import {
   capturePluginUsageOperationReporter, currentPluginUsageService, flushPluginUsageLifecycle,
   initializePluginUsageForegroundAdmission, sampleEnabledPluginsOnForegroundInput, shouldSamplePluginUsageForegroundInput,
+  readPluginRosterOptions,
 } from '../current';
 import type { PluginUsageReporting } from '../reporting';
 const state = vi.hoisted(() => ({
@@ -19,6 +21,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: () => state.snapshot,
+  onCurrentDbClientInstalled: vi.fn(),
 }));
 vi.mock('../../appSessionState', async importOriginal => ({
   ...await importOriginal<typeof import('../../appSessionState')>(),
@@ -40,15 +43,23 @@ vi.mock('../../analytics-settings-store', () => ({
 vi.mock('../../legal-terms-store', () => ({ readLegalTermsConsentStatus: () => 'current' }));
 vi.mock('../../maker-host/index', () => ({ getMakerIfReady: vi.fn() }));
 vi.mock('../reporting', () => ({
-  createPluginUsageReporting: (): PluginUsageReporting => ({
-    scope: state.reportingScope,
-    target: () => ({
+  createPluginUsageReporting: (): PluginUsageReporting => {
+    const target = () => ({
       serverRoot: 'https://plugins.example', ownerId: 'owner1', pluginId: `c${'a'.repeat(24)}`,
-      scope: 'public', organizationId: null,
-    }),
-    send: state.send,
-    operations: { supports: async () => true, send: state.sendOperations },
-  }),
+      scope: 'public' as const, organizationId: null,
+    });
+    return {
+      scope: state.reportingScope, target, send: state.send,
+      operations: {
+        scope: () => {
+          const key = state.reportingScope();
+          return key == null ? null : { key, organizationId: null };
+        },
+        allowed: () => state.analyticsAllowed,
+        target, supports: async () => 'legacy', installationPermission: () => 'legacy', send: state.sendOperations,
+      },
+    };
+  },
 }));
 const identity: PluginUsageIdentity = {
   ghostId: 'plugin',
@@ -72,6 +83,32 @@ beforeEach(async () => {
   state.snapshot = null;
   await flushPluginUsageLifecycle();
   commitActiveAppSession('cloud', 'owner1');
+});
+
+it('only reads the memory ranking for the active account', async () => {
+  const makeClient = (ghostId: string) => {
+    const query = vi.fn(async () => [{ subjectId: ghostId, ghostId, occurredAt: Date.now() }]);
+    return { client: { query } as unknown as DbClient, query };
+  };
+  const first = makeClient('first');
+  state.snapshot = { client: first.client, clientEpoch: 1, userId: 'owner1' };
+  initializePluginUsageForegroundAdmission();
+  expect(readPluginRosterOptions()).toBeUndefined();
+  await setImmediate();
+  await setImmediate();
+  expect(readPluginRosterOptions()?.ranking?.has('first')).toBe(true);
+  expect(first.query).toHaveBeenCalledTimes(1);
+
+  commitActiveAppSession('cloud', 'owner2');
+  expect(readPluginRosterOptions()).toBeUndefined();
+  const second = makeClient('second');
+  state.snapshot = { client: second.client, clientEpoch: 2, userId: 'owner2' };
+  initializePluginUsageForegroundAdmission();
+  await setImmediate();
+  await setImmediate();
+  expect([...readPluginRosterOptions()?.ranking?.keys() ?? []]).toEqual(['second']);
+  expect(second.query).toHaveBeenCalledTimes(1);
+  expect(first.query).toHaveBeenCalledTimes(1);
 });
 
 it('refreshes the memory-only foreground gate on consent, realm, and owner changes', async () => {

@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { describePermissionAction, permissionTitle } from '@cindy/maker-shared/interaction';
+import {
+  describePermissionAction,
+  hasPluginInstallAlwaysAllowForge,
+  permissionTitle,
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
+} from '@cindy/maker-shared/interaction';
 
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
@@ -14,16 +21,24 @@ import { Button } from '@/components/ui/button';
 import type { PendingPermission } from '@/lib/makerChatStore';
 import { describeSessionPermissionScope } from '@/lib/permissionSuggestionScope';
 import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  hasProviderShareCredentialSessionApproval,
+  hasProviderShareCredentialTrustShare,
+} from '../../../shared/providerShareCredentialConsent';
 
 interface PermissionPromptProps {
   permission: PendingPermission;
   companion?: BotChatIdentity | null;
+  allowPersistentGrant?: boolean;
   keyboardShortcutsEnabled?: boolean;
   onRespond: (result: CCAgentPermissionResult) => void;
 }
 
 export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
   if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return input.source;
+  if ((toolName === 'mcp__cindy_orca__start_team' || toolName === 'mcp__cindy_orca__create_workers') &&
+      typeof input.saved_team_id === 'string' && Array.isArray(input.workers)) return JSON.stringify(input, null, 2);
   const action = describePermissionAction(toolName, input);
   if (action.kind !== 'tool') return action.preview;
   const text = JSON.stringify(input, null, 2);
@@ -51,9 +66,11 @@ export function PermissionPrompt({
   permission,
   onRespond,
   companion,
+  allowPersistentGrant = true,
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PermissionPromptProps) {
   const { t } = useTranslation();
+  const deviceList = useDeviceLinkDeviceList();
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const cardRef = useRef<HTMLDivElement>(null);
@@ -77,6 +94,7 @@ export function PermissionPrompt({
       : description;
 
   const displayTitle = permissionTitle({ ...permission }, {
+    resolveDeviceName: (deviceId) => deviceList?.find((d) => d.deviceId === deviceId)?.name,
     translate: (key, fallback, values) => key === 'interaction.presentation.permission.title'
       ? t('agentIsland.native.permissionPromptTitleWithTool', { toolName: values?.tool })
       : t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
@@ -86,6 +104,16 @@ export function PermissionPrompt({
     : formatToolInput(toolName, input);
   const sessionSuggestions = useMemo(() => filterSessionScopedSuggestions(suggestions), [suggestions]);
   const canAlwaysAllowForSession = !isPluginInstallConsent && sessionSuggestions.length > 0;
+  const canAlwaysAllowForgePlugin =
+    isPluginInstallConsent &&
+    allowPersistentGrant &&
+    (isFirstInstall || !showInstallSummary) &&
+    hasPluginInstallAlwaysAllowForge(suggestions);
+  const isSharedProviderCredentialSession = hasProviderShareCredentialSessionApproval(suggestions);
+  const sharedProviderTrust =
+    !isPluginInstallConsent && permission.sharedProviderTrust && hasProviderShareCredentialTrustShare(suggestions)
+      ? permission.sharedProviderTrust
+      : null;
   const scopeLabels = useMemo(
     () => describeSessionPermissionScope(sessionSuggestions),
     [sessionSuggestions],
@@ -103,6 +131,14 @@ export function PermissionPrompt({
 
   const handleAlwaysAllow = useCallback(() => {
     if (submitting) return;
+    if (canAlwaysAllowForgePlugin) {
+      onRespond({
+        behavior: 'allow',
+        updatedPermissions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        decisionClassification: 'user_permanent',
+      });
+      return;
+    }
     if (!canAlwaysAllowForSession) {
       handleAllowOnce();
       return;
@@ -112,7 +148,16 @@ export function PermissionPrompt({
       updatedPermissions: sessionSuggestions,
       decisionClassification: 'user_permanent',
     });
-  }, [canAlwaysAllowForSession, handleAllowOnce, onRespond, sessionSuggestions, submitting]);
+  }, [canAlwaysAllowForgePlugin, canAlwaysAllowForSession, handleAllowOnce, onRespond, sessionSuggestions, submitting]);
+
+  const handleTrustShare = useCallback(() => {
+    if (submitting || !sharedProviderTrust) return;
+    onRespond({
+      behavior: 'allow',
+      updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      decisionClassification: 'user_permanent',
+    });
+  }, [onRespond, sharedProviderTrust, submitting]);
 
   const handleDeny = useCallback(() => {
     if (submitting) return;
@@ -207,6 +252,49 @@ export function PermissionPrompt({
         )}
       </div>}
 
+      {sharedProviderTrust && (
+        <div
+          data-testid="shared-provider-trust-strip"
+          className={cn(
+            'mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5',
+            'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
+          )}
+        >
+          <div className="flex min-w-[210px] flex-1 items-start gap-2">
+            <ShieldCheck
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-bar-meta)]"
+              aria-hidden="true"
+            />
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-12 font-medium leading-snug text-[var(--chat-input-text)]">
+                {sharedProviderTrust.providerLabel
+                  ? t('newChat.sharedProviderCredential.trustHintWithProvider', {
+                      name: sharedProviderTrust.ownerName,
+                      provider: sharedProviderTrust.providerLabel,
+                    })
+                  : t('newChat.sharedProviderCredential.trustHint', {
+                      name: sharedProviderTrust.ownerName,
+                    })}
+              </span>
+              <span className="text-12 leading-snug text-[var(--status-bar-meta)]">
+                {t('newChat.sharedProviderCredential.trustScope')}
+              </span>
+            </div>
+          </div>
+          <Button
+            pressFeedback={false}
+            variant="secondary"
+            size="sm"
+            compact
+            onClick={handleTrustShare}
+            disabled={submitting}
+            className="ml-auto"
+          >
+            {t('newChat.sharedProviderCredential.trustAction')}
+          </Button>
+        </div>
+      )}
+
       {(submitting || submissionFailed || linkOpenFailed) && (
         <p role="status" className="mt-3 text-13 text-[var(--status-bar-meta)]">
           {t(submitting ? 'newChat.permissionPrompt.submitting' : linkOpenFailed ? 'newChat.pluginSetup.form.openLinkFailed' : 'newChat.permissionPrompt.submissionFailed')}
@@ -234,12 +322,41 @@ export function PermissionPrompt({
           </Kbd>
         </Button>
 
+        {canAlwaysAllowForgePlugin && (
+          <Tip
+            text={t('newChat.permissionPrompt.alwaysAllowForgePluginHint')}
+            side="top"
+            contentClassName="max-w-[320px] whitespace-pre-line break-all text-left"
+          >
+            <Button
+              pressFeedback={false}
+              variant="secondary"
+              size="lg"
+              onClick={handleAlwaysAllow}
+              disabled={submitting}
+              className={cn(secondaryActionClass, 'min-w-0 max-w-[min(100%,460px)]')}
+            >
+              <span className="min-w-0 truncate">
+                {t('newChat.permissionPrompt.alwaysAllowForgePlugin')}
+              </span>
+              <Kbd className="shrink-0">
+                Ctrl
+              </Kbd>
+              <Kbd className="-ml-1 shrink-0">
+                Enter
+              </Kbd>
+            </Button>
+          </Tip>
+        )}
+
         {canAlwaysAllowForSession && (
           <Tip
             text={
               allowScope
                 ? `${allowScope}\n${t('newChat.permissionPrompt.alwaysAllowScopedHint')}`
-                : t('newChat.permissionPrompt.alwaysAllowSessionHint')
+                : isSharedProviderCredentialSession
+                  ? t('newChat.sharedProviderCredential.sessionApprovalHint')
+                  : t('newChat.permissionPrompt.alwaysAllowSessionHint')
             }
             side="top"
             contentClassName="max-w-[320px] whitespace-pre-line break-all text-left"

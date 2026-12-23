@@ -1,12 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { WatchedSession } from '../../../shared/botAutonomy.js';
-import { createTaskDigestReader, formatPrStatuses, sessionFactsFromRow, type TaskDigestDeps } from '../taskDigest.js';
+import {
+  createTaskDigestReader,
+  formatPrStatuses,
+  sessionFactsFromRow,
+  type TaskDigestActivity,
+  type TaskDigestDeps,
+} from '../taskDigest.js';
 
 const NOW = Date.UTC(2026, 9, 17, 6, 0, 0);
 const route = { harness: 'codex' as const, model: 'gpt-5.5', provider_id: 'openai', effort: 'high', fast: false };
 
-function setup(watched: Record<string, WatchedSession> = {}) {
+function setup(
+  watched: Record<string, WatchedSession> = {},
+  activity: { local?: TaskDigestActivity; remote?: TaskDigestActivity } = {},
+) {
   const deps: TaskDigestDeps = {
     now: () => NOW,
     watched: (key) => watched[key] ?? null,
@@ -14,7 +23,8 @@ function setup(watched: Record<string, WatchedSession> = {}) {
       readSession: async (id) => (id === 'gone' ? { title: 'x', status: 'deleted', route: null }
         : id === 'local-1' ? { title: '修登录', status: 'active', pinned: true, route }
           : id === 'shared-1' ? { title: '和访客一起改文案', status: 'active', route, shared: true } : null),
-      readActivity: async () => ({ phase: 'needs-interaction', interactionKind: 'permission', lastActivityAtMs: NOW - 9 * 60_000, runtimeGeneration: 4, route }),
+      readActivity: async () => activity.local
+        ?? { phase: 'needs-interaction', interactionKind: 'permission', lastActivityAtMs: NOW - 9 * 60_000, runtimeGeneration: 4, route },
       readLastExchange: async () => ({ lastUserAsk: '修登录', lastAssistantLine: '要删旧表吗?' }),
       queuedCount: async () => 2,
       prStatus: async () => { throw new Error('gh offline'); },
@@ -26,7 +36,7 @@ function setup(watched: Record<string, WatchedSession> = {}) {
         if (deviceId === 'offline') throw new Error('DEVICE_OFFLINE');
         return { title: '跑测试', status: 'active', route };
       },
-      readActivity: async () => ({ phase: 'running' }),
+      readActivity: async () => activity.remote ?? { phase: 'running' },
       readLastExchange: async () => ({ lastUserAsk: '跑一遍', lastAssistantLine: null }),
       prStatus: async () => 'PR o/r#3 open',
     },
@@ -35,6 +45,89 @@ function setup(watched: Record<string, WatchedSession> = {}) {
 }
 
 describe('task digest assembly', () => {
+  it('reports a visible startup failure without changing the finished turn on either device', async () => {
+    const { read, deps } = setup();
+    const block = { code: 'STARTUP_FAILED', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;
+    const completed = { phase: 'completed', currentActionSummary: '上次运行已正常结束' };
+    deps.local.readActivity = async () => ({ ...completed, queueBlock: block });
+    const remote = deps.remote!;
+    remote.readActivity = async () => completed;
+    remote.readQueueState = async () => ({ queuedCount: 1, queuePaused: false });
+    remote.readRuntime = async () => ({ ...completed, queueBlock: block });
+    for (const sessionId of ['local-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).toMatchObject({ ok: true, digest: {
+        phase: 'finished', current_action_summary: '任务启动失败，队首消息待处理',
+        queue_block: block, error: null, suggested_route: null,
+      } });
+    }
+    deps.local.queuePaused = () => true;
+    remote.readQueueState = async () => ({ queuedCount: 0, queuePaused: false });
+    for (const sessionId of ['local-1', 'laptop::s-1']) {
+      const result = await read({ sessionId });
+      expect(result).toMatchObject({ digest: { current_action_summary: completed.currentActionSummary } });
+      expect(result).not.toHaveProperty('digest.queue_block');
+    }
+  });
+
+  it('keeps live activity and never derives a summary from a private or invalid queue head', async () => {
+    const block = { code: 'STARTUP_FAILED', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;
+    const { read, deps } = setup({}, { local: { phase: 'running', currentActionSummary: '正在思考', queueBlock: block } });
+    expect(await read({ sessionId: 'local-1' })).toMatchObject({ digest: { current_action_summary: '正在思考' } });
+    deps.local.readActivity = async () => ({ phase: 'idle', queueBlock: block });
+    expect(await read({ sessionId: 'local-1' })).toMatchObject({
+      digest: { phase: 'idle', current_action_summary: '任务启动失败，队首消息待处理', queue_block: block },
+    });
+    const shared = await read({ sessionId: 'shared-1' });
+    expect(shared).not.toHaveProperty('digest.current_action_summary');
+    expect(shared).not.toHaveProperty('digest.queue_block');
+    deps.local.readActivity = async () => ({ phase: 'idle', queueBlock: { ...block, queuedMessageId: '' } });
+    const invalid = await read({ sessionId: 'local-1' });
+    expect(invalid).not.toHaveProperty('digest.current_action_summary');
+    expect(invalid).not.toHaveProperty('digest.queue_block');
+    deps.local.readActivity = vi.fn()
+      .mockResolvedValueOnce({ phase: 'completed', queueBlock: block })
+      .mockResolvedValueOnce({ phase: 'completed' });
+    const recovered = await read({ sessionId: 'local-1' });
+    expect(recovered).not.toHaveProperty('digest.current_action_summary');
+    expect(recovered).not.toHaveProperty('digest.queue_block');
+  });
+
+  it('shows a private blocked head beside the finished turn on either device', async () => {
+    const { read, deps } = setup();
+    const block = { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;
+    deps.local.readActivity = async () => ({ phase: 'completed', queueBlock: block });
+    const remote = deps.remote!;
+    remote.readActivity = async () => ({ phase: 'completed' });
+    remote.readQueueState = async () => ({ queuedCount: 2 });
+    remote.readRuntime = vi.fn(async () => ({ phase: 'running', queueBlock: block }));
+    for (const sessionId of ['local-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).toMatchObject({ ok: true, digest: {
+        phase: 'finished', queue_block: block, queued_count: 2, error: null, suggested_route: null,
+      } });
+    }
+    remote.readSession = async () => ({ title: 'shared', status: 'active', shared: true, route });
+    for (const sessionId of ['shared-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).not.toHaveProperty('digest.queue_block');
+    }
+    expect(remote.readRuntime).toHaveBeenCalledTimes(1);
+    expect(remote.readRuntime).toHaveBeenCalledWith('laptop', 's-1', undefined);
+  });
+
+  it('drops the former queue head when delivery finishes during another digest read', async () => {
+    const { read, deps } = setup();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<null>();
+    let blocked = true;
+    deps.local.readActivity = async () => ({ phase: 'completed', queueBlock: blocked
+      ? { code: 'NOT_FOUND', queuedMessageId: 'A', nextAction: 'list_session_queue' } : undefined });
+    deps.local.prStatus = () => { started.resolve(); return release.promise; };
+    const digest = read({ sessionId: 'local-1' });
+    await started.promise;
+    blocked = false;
+    release.resolve(null);
+    expect(await digest).not.toHaveProperty('digest.queue_block');
+  });
+
   it('leaves out the conversation text of a task shared with guests and flags it', async () => {
     const { read } = setup();
     const result = await read({ sessionId: 'shared-1', callerSessionId: 'bot-main' });
@@ -95,6 +188,31 @@ describe('task digest assembly', () => {
     const noFact: Partial<typeof busy> = { ...busy };
     delete noFact.toolInFlight;
     expect(await setup({ 'local-1': noFact as WatchedSession }).read({ sessionId: 'local-1' })).not.toHaveProperty('digest.tool_in_flight');
+  });
+
+  it('reports a running turn instead of a stale terminal error while the turn is active', async () => {
+    const { read, deps } = setup({}, {
+      local: { phase: 'error', currentTurnActive: true, startedAtMs: NOW - 3 * 60_000, lastActivityAtMs: NOW - 60_000, route },
+      remote: { phase: 'error', currentTurnActive: true },
+    });
+    expect(await read({ sessionId: 'local-1', callerSessionId: 'bot-main' })).toMatchObject({
+      ok: true,
+      digest: { phase: 'running', error: null, elapsed_minutes: 3, idle_minutes: 1, suggested_route: null },
+    });
+    expect(deps.local.suggestRoute).not.toHaveBeenCalled();
+    expect(await read({ sessionId: 'laptop::s-1' })).toMatchObject({ ok: true, digest: { phase: 'running' } });
+  });
+
+  it('keeps wait states and a finished turn ahead of the active-turn flag', async () => {
+    const waiting = setup({}, {
+      local: { phase: 'needs-interaction', currentTurnActive: true, interactionKind: 'permission', lastActivityAtMs: NOW - 2 * 60_000, route },
+    });
+    expect(await waiting.read({ sessionId: 'local-1' })).toMatchObject({ ok: true, digest: { phase: 'waiting-permission' } });
+    const stale = setup({}, { local: { phase: 'error', lastActivityAtMs: NOW - 4 * 60_000, route } });
+    expect(await stale.read({ sessionId: 'local-1', callerSessionId: 'bot-main' })).toMatchObject({
+      ok: true,
+      digest: { phase: 'errored', suggested_route: { model: 'claude-opus-5-5' } },
+    });
   });
 
   it('reads another computer without a route suggestion, and reports offline or missing tasks explicitly', async () => {
@@ -250,6 +368,26 @@ describe('task digest assembly', () => {
     if (guestDigest.ok) {
       expect(guestDigest.digest).not.toHaveProperty('last_route_change');
       expect(guestDigest.digest.current_route).not.toHaveProperty('provider_device_name');
+    }
+  });
+
+  it('includes current_action_summary for non-shared tasks and omits it for shared tasks', async () => {
+    const { read } = setup({}, {
+      local: { phase: 'running', currentActionSummary: '  正在运行工具  ' },
+      remote: { phase: 'running', currentActionSummary: '正在生成回复' },
+    });
+    expect(await read({ sessionId: 'local-1' })).toMatchObject({
+      ok: true,
+      digest: { phase: 'running', current_action_summary: '正在运行工具' },
+    });
+    expect(await read({ sessionId: 'laptop::s-1' })).toMatchObject({
+      ok: true,
+      digest: { phase: 'running', current_action_summary: '正在生成回复' },
+    });
+    const shared = await read({ sessionId: 'shared-1' });
+    expect(shared).toMatchObject({ ok: true, digest: { shared_task: true } });
+    if (shared.ok) {
+      expect(shared.digest).not.toHaveProperty('current_action_summary');
     }
   });
 });

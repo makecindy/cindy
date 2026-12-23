@@ -1,6 +1,7 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../interfaces/logger.js';
 
+import { describeExtensionLoadFailure } from './extension-load-diagnostics.js';
 import type { PiDisconnectReason, PiTransport } from './transport.js';
 
 export { attachJsonlReader } from './transport.js';
@@ -43,10 +44,13 @@ export interface PiRpcSpawnOptions {
   onExit: (info: { code: number | null; signal: NodeJS.Signals | null; turnDiagnostic?: string }) => void;
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
+  localExtensionDiagnostics?: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_STARTUP_STDERR_CHARS = 2000;
+const PI_EXTENSION_TOOL_CONFLICT = /^Error: Failed to load extension "<path:([^>]+)>": Tool "[^"]+" conflicts with <path:([^>]+)>$/;
+const CINDY_TOOL_CONFLICT_HINT = 'Cindy startup hint: A Pi extension registered a tool already provided by Cindy. Disable the conflicting extension in Pi Extensions settings, or turn off its tool override if supported, then retry.';
 
 const SENSITIVE_KEY_RE =
   /(^|[\s,{[])("?)([A-Za-z0-9_-]*)(token|secret|api[_-]?key|authorization|password|credential|CINDY_PI_MCP_BRIDGE|CINDY_PI_REMOTE_MCP_SECRET)([A-Za-z0-9_-]*)(\s*["]?\s*[:=]\s*)([^,\s}\]]+)/gi;
@@ -131,7 +135,10 @@ export class PiRpcProcess {
     });
     this.transport.onClose((info) => {
       this.closed = true;
-      this.exitError = this.createExitError(`pi process exited (code=${info.code}, signal=${info.signal})`);
+      this.exitError = this.createExitError(
+        `pi process exited (code=${info.code}, signal=${info.signal})`,
+        info.code === 1 && info.signal === null,
+      );
       this.startupStderr = '';
       this.failAllPending(this.exitError);
       const turnDiagnostic = this.describeUnsettledExit();
@@ -153,10 +160,18 @@ export class PiRpcProcess {
     return this.transport.pid;
   }
 
-  private createExitError(message: string): Error {
-    return new Error(this.startupStderr
-      ? `${message}\nPi startup stderr:\n${this.startupStderr}`
-      : message);
+  private createExitError(message: string, startupFailureExit = false): Error {
+    if (!this.startupStderr) return new Error(message);
+    const hasBridgeToolConflict = startupFailureExit && this.startupStderr.split('\n').some((line) => {
+      const conflict = PI_EXTENSION_TOOL_CONFLICT.exec(line);
+      return conflict?.[1] === 'cindy-bridge.ts' || conflict?.[2] === 'cindy-bridge.ts';
+    });
+    const hint = hasBridgeToolConflict ? `\n${CINDY_TOOL_CONFLICT_HINT}` : '';
+    const diagnostics = this.opts.localExtensionDiagnostics
+      ? describeExtensionLoadFailure(this.startupStderr)
+      : null;
+    const head = `${message}${hint}\nPi startup stderr:\n${this.startupStderr}`;
+    return new Error(diagnostics ? `${head}\n${diagnostics}` : head);
   }
 
   get isClosed(): boolean {
@@ -318,10 +333,7 @@ export class PiRpcProcess {
   private recordEventFrameDiagnostics(event: PiRpcEvent): void {
     const type = sanitizeFrameLabel(event.type);
     if (type === 'agent_start' && this.eventFrameCounts.size > 0) {
-      this.logger.info('pi rpc turn frame histogram (no agent_settled)', {
-        frames: Object.fromEntries(this.eventFrameCounts),
-      });
-      this.eventFrameCounts.clear();
+      this.flushUnsettledFrameDiagnostics();
     }
     if (type === 'agent_start') {
       this.recentStderrKinds.length = 0;
@@ -371,23 +383,39 @@ export class PiRpcProcess {
         frames: Object.fromEntries(this.eventFrameCounts),
       });
       this.eventFrameCounts.clear();
+      this.assistantReplyAfterToolResultOpen = false;
+      this.recentStderrKinds.length = 0;
     }
+  }
+
+  private unsettledToolCallCount(): number {
+    return Math.max(
+      0,
+      (this.eventFrameCounts.get('tool_execution_start') ?? 0)
+        - (this.eventFrameCounts.get('tool_execution_end') ?? 0),
+    );
   }
 
   private describeUnsettledExit(): string | undefined {
     if (!this.eventFrameCounts.has('agent_start')) return undefined;
-    const reply = this.assistantReplyAfterToolResultOpen
-      ? 'A tool result was received. The following assistant reply was interrupted. '
-      : '';
-    return `${reply}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
+    const phase = this.unsettledToolCallCount() > 0
+      ? 'Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown). '
+      : this.assistantReplyAfterToolResultOpen
+        ? 'A tool result was received. The following assistant reply was interrupted. '
+        : '';
+    return `${phase}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
   }
 
   private flushUnsettledFrameDiagnostics(): void {
     if (this.eventFrameCounts.size === 0) return;
+    const unsettledToolCalls = this.unsettledToolCallCount();
     this.logger.info('pi rpc turn frame histogram (no agent_settled)', {
       frames: Object.fromEntries(this.eventFrameCounts),
+      ...(unsettledToolCalls > 0 ? { unsettledToolCalls } : {}),
     });
     this.eventFrameCounts.clear();
+    this.assistantReplyAfterToolResultOpen = false;
+    this.recentStderrKinds.length = 0;
   }
 
   private failOversizedPending(): void {

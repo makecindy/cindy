@@ -11,7 +11,15 @@ export interface PayloadPluginScope {
 }
 
 export type CompanionPayloadTarget = RuntimePluginTarget & { payloadScope: PayloadPluginScope };
-export type RuntimePluginDispatchTarget = RuntimePluginTarget & { payloadScope?: PayloadPluginScope };
+export interface NewTaskPluginScope {
+  signal: AbortSignal;
+  dispatchCurrent(): boolean;
+  resolutionCurrent(): boolean;
+}
+export type RuntimePluginDispatchTarget = RuntimePluginTarget & {
+  payloadScope?: PayloadPluginScope;
+  newTaskScope?: NewTaskPluginScope;
+};
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');
@@ -23,15 +31,28 @@ function withoutDecision<T extends { decision?: 'deny' | 'ask'; reason?: string 
   delete copy.reason;
   return copy as Omit<T, 'decision' | 'reason'>;
 }
-function createWaitBudget(limitMs: number, now: () => number) {
+const TURN_WAIT_MS = 5_000;
+const OPTIMIZATION_REFILL_PER_MS = 500 / 10_000;
+
+function createWaitBudget(limitMs: number, now: () => number, refillPerMs = 0) {
   let remaining = limitMs;
   let active = 0;
   let started = 0;
+  let idleSince = 0;
+  const available = (time: number) => Math.min(limitMs, remaining + (time - idleSince) * refillPerMs);
   return {
-    remaining: () => Math.max(0, remaining - (active ? now() - started : 0)),
+    remaining: () => active ? Math.max(0, remaining - (now() - started)) : available(now()),
     start: () => {
-      if (active++ === 0) started = now();
-      return () => { if (--active === 0) remaining = Math.max(0, remaining - (now() - started)); };
+      if (active++ === 0) {
+        started = now();
+        remaining = available(started);
+      }
+      return () => {
+        if (--active === 0) {
+          idleSince = now();
+          remaining = Math.max(0, remaining - (idleSince - started));
+        }
+      };
     },
   };
 }
@@ -60,14 +81,18 @@ export function createRuntimePluginControl(deps: {
   now?(): number;
 }) {
   const now = deps.now ?? (() => performance.now());
-  const turns = new Map<string, { budget: WaitBudget; current: () => boolean }>();
-  const beginTurn = (sessionId: string) => {
-    const turn = { budget: createWaitBudget(5_000, now), current: deps.captureOwner() };
+  const turns = new Map<string, { budget: WaitBudget; optimization: WaitBudget; current: () => boolean }>();
+  const startTurn = (sessionId: string) => {
+    const turn = {
+      budget: createWaitBudget(TURN_WAIT_MS, now),
+      optimization: createWaitBudget(TURN_WAIT_MS, now, OPTIMIZATION_REFILL_PER_MS),
+      current: deps.captureOwner(),
+    };
     turns.set(sessionId, turn);
-    return turn.budget;
+    return turn;
   };
   return {
-    beginTurn,
+    beginTurn: (sessionId: string) => startTurn(sessionId).budget,
     warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
     requestBudget: () => createWaitBudget(1_000, now),
@@ -86,12 +111,15 @@ export function createRuntimePluginControl(deps: {
       requestBudget?: WaitBudget,
       scope?: {
         taskSelectionOnly?: boolean;
+        explicitTaskSelection?: boolean;
+        independentTurnBudget?: boolean;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
       },
     ): Promise<Data> | undefined {
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
-      const read = taskOnly && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      const explicit = taskOnly || (point === 'will-model-request' && scope?.explicitTaskSelection === true);
+      const read = explicit && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
       const selected = read(sessionId)?.[point];
       const companionTargets = point === 'will-model-request' && !taskOnly
         ? scope?.companionPayloadTargets?.filter(target => !selected?.some(item => item.pluginId === target.pluginId))
@@ -102,10 +130,17 @@ export function createRuntimePluginControl(deps: {
         ? deps.readTaskSettings(sessionId)?.[point] ?? []
         : selected ?? []).map(target => target.pluginId));
       if (!targets?.length) return undefined;
-      const saved = turns.get(sessionId);
-      const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
-        ? createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now)
-        : saved?.current() ? saved.budget : beginTurn(sessionId);
+      const optimizationOnly = point === 'will-model-request' && targets.every(target => target.onFailure === 'skip-optimization');
+      let turnBudget: WaitBudget;
+      if (point === 'will-model-request' && scope?.independentTurnBudget) {
+        turnBudget = createWaitBudget(TURN_WAIT_MS, now);
+      } else if (point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result') {
+        turnBudget = createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now);
+      } else {
+        const saved = turns.get(sessionId);
+        const turn = saved?.current() ? saved : startTurn(sessionId);
+        turnBudget = optimizationOnly ? turn.optimization : turn.budget;
+      }
       const selection = JSON.stringify(selected);
       const ownerCurrent = deps.captureOwner();
       const assertCurrent = () => {
@@ -116,6 +151,9 @@ export function createRuntimePluginControl(deps: {
       };
       return (async () => {
         assertCurrent();
+        if (optimizationOnly && turnBudget.remaining() < (requestBudget?.remaining() ?? GHOST_CONTROL_POINTS[point].timeoutMs)) {
+          throw new RuntimePluginControlError('skip-optimization', targets[0].pluginId, true);
+        }
         let data = await readData();
         let beforeScoped: Data | undefined;
         const scopedTransforms: Array<{ scope: PayloadPluginScope; installationCurrent?: () => boolean }> = [];

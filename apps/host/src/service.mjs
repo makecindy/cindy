@@ -3,6 +3,9 @@ import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
+import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { isDeviceInputSource, stampLocalRendererInput } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { assertPluginInstallAlwaysAllowDecisionOrigin } from '../../desktop/src/main/maker-ipc/interactionResolveOrigin.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
@@ -17,17 +20,23 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
+    '/api/right-sidebar-tabs/list', '/api/bots/list', '/api/bots/get',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
-    '/api/model-groups/switch-offer', '/api/model-groups/decisions',
+    '/api/model-groups/switch-offer', '/api/model-groups/decisions', '/api/model-groups/settings-read',
   ]),
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
+    '/api/browser-backend/get-state',
     '/api/ghosts/mirrors', '/api/ghosts/composer-list',
     '/api/terminal/list', '/api/terminal/read',
   ]),
-  desktopControl: Object.freeze(['/api/plugin-engines/refresh', '/api/notifications/clear-session-attention']),
+  desktopControl: Object.freeze([
+    '/api/plugin-engines/refresh',
+    '/api/notifications/clear-session-attention',
+    '/api/notifications/mark-session-unread',
+    '/api/notifications/list-manual-unread',
+  ]),
   trustedStop: Object.freeze(['/api/terminal/stop', '/api/terminal/dispose', '/api/terminal/shutdown']),
   stop: Object.freeze(['/api/input/stop']),
   answer: Object.freeze(['/api/interactions/respond', '/api/ghosts/confirm/resolve', '/api/ghosts/install-consent/resolve']),
@@ -35,6 +44,14 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
 });
 const READ_DURING_OWNER_DRAIN = new Set([...HOST_PATHS_ALLOWED_WHILE_HELD.read, ...HOST_PATHS_ALLOWED_WHILE_HELD.trustedRead]);
 const ALLOWED_WHILE_HELD = new Set(Object.values(HOST_PATHS_ALLOWED_WHILE_HELD).flat());
+
+function inputOptions({ item, options }, context) {
+  if (context.trustedNativeClient !== true || getDeviceLinkInvokeContext() || !isDeviceInputSource(item)
+    || item?.fromMobileClient || item?.silent || item?.directSessionRecovery || item?.originalSyntheticTrigger !== undefined) {
+    return options;
+  }
+  return stampLocalRendererInput(options);
+}
 
 export function createHostService(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
@@ -97,7 +114,8 @@ export function createHostService(deps) {
 
     const allowed = held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? READ_DURING_OWNER_DRAIN : ALLOWED_WHILE_HELD;
     if (held && !allowed.has(pathname)) throw holdError(held);
-    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
+    const cancellingConfirmation = body?.cancel === true && body?.confirmed === undefined;
+    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false && !cancellingConfirmation)
       throw holdError(held);
 
     if (
@@ -127,8 +145,12 @@ export function createHostService(deps) {
     }
 
     for (const [action, handler] of Object.entries(HOST_BROWSER_SETTINGS_ACTIONS)) {
-      if (pathname === `/api/browser-backend/${action}`)
+      if (pathname === `/api/browser-backend/${action}`) {
+        if (!context || context.trustedNativeClient !== true) {
+          throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
         return { status: 200, body: await deps.browserBackend(handler, body) };
+      }
     }
 
     for (const action of ['list', 'ensure-singleton', 'upsert', 'close', 'setActive', 'reorder']) {
@@ -136,6 +158,10 @@ export function createHostService(deps) {
         return { status: 200, body: action === 'close'
           ? await deps.rightSidebarTabs[action](body, context)
           : await deps.rightSidebarTabs[action](body) };
+    }
+    if (pathname === '/api/project-search/start' || pathname === '/api/project-search/cancel') {
+      if (!context.trustedNativeClient) return { status: 403, body: { error: 'PERMISSION_DENIED' } };
+      return { status: 200, body: await deps.projectSearch.invoke(pathname.slice('/api/project-search/'.length), body) };
     }
     if (pathname.startsWith('/api/terminal/')) {
       return routeHostTerminal({ pathname, body, trustedNativeClient: context.trustedNativeClient === true,
@@ -212,6 +238,9 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.listRecentWorkdirs() };
     }
     if (url.pathname === '/api/sessions/create') {
+        if (deps.sshTaskPort && context.runSshTask && body?.remoteHostId) {
+          return context.runSshTask(201, check => deps.sshTaskPort.create(body, check));
+        }
         return { status: 201, body: await deps.createSession(body) };
     }
     if (url.pathname === '/api/sessions/update') {
@@ -250,6 +279,12 @@ export function createHostService(deps) {
     if (url.pathname === '/api/sessions/delete') {
         return { status: 200, body: await deps.deleteSession(String(body.sessionId ?? '')) };
     }
+    if (url.pathname === '/api/bots/list') {
+        return { status: 200, body: await deps.bots.list(body) };
+    }
+    if (url.pathname === '/api/bots/get') {
+        return { status: 200, body: await deps.bots.get(body?.botId) };
+    }
     if (url.pathname === '/api/sessions/get') {
         return readScopedHostSession(deps, body, context.trustedNativeClient);
     }
@@ -284,13 +319,35 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.ackInterrupted(body.sessionId) };
     }
     if (url.pathname === '/api/notifications/clear-session-attention') {
-        return { status: 200, body: await deps.clearSessionAttention(body.sessionId, body.intent) };
+        return {
+          status: 200,
+          body: await deps.clearSessionAttention(body.sessionId, body.intent, body.expectedCompletionToken),
+        };
+    }
+    if (url.pathname === '/api/notifications/mark-session-unread') {
+        return { status: 200, body: await deps.markSessionUnread(body.sessionId) };
+    }
+    if (url.pathname === '/api/notifications/list-manual-unread') {
+        return { status: 200, body: await deps.listManualUnread() };
     }
     if (url.pathname === '/api/messages/dismiss-error') {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
     }
     if (url.pathname === '/api/messages/create') {
-        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), body.message ?? {}) };
+        const message = { ...(body.message ?? {}) };
+        let agentMeta = message.agentMeta;
+        if (typeof agentMeta === 'string') {
+            try {
+                agentMeta = JSON.parse(agentMeta);
+            } catch {
+                agentMeta = null;
+            }
+        }
+        if (agentMeta && typeof agentMeta === 'object' && !Array.isArray(agentMeta)) {
+            message.agentMeta = { ...agentMeta };
+            delete message.agentMeta.botOpening;
+        }
+        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), message) };
     }
     if (url.pathname === '/api/messages/list') {
         return { status: 200, body: await (deps.messagesList ? deps.messagesList(String(body.sessionId ?? ''), Number(body.limit ?? 200), body.before ?? null) : deps.history(String(body.sessionId ?? ''), Number(body.limit ?? 200))) };
@@ -308,6 +365,10 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
+    }
+    if (url.pathname === '/api/ghosts/roster-changed') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop client is required');
+        return deps.ghostRosterChanged(body);
     }
     if (url.pathname === '/api/ghosts/mirrors') {
         if (!context.trustedNativeClient) {
@@ -338,10 +399,38 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts/confirm/resolve' || url.pathname === '/api/ghosts/install-consent/resolve') {
         if (!context.caller) return { status: 403, body: { error: 'authenticated_controller_required' } };
-        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean')
+        if (
+            body?.alwaysAllowForge !== undefined
+            || body?.grantForgeAlwaysAllow !== undefined
+            || body?.permissionUpdates !== undefined
+        ) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        const kind = url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install';
+        const rawDefer = body?.deferAfterEngineTurns;
+        if (rawDefer !== undefined && (typeof rawDefer !== 'boolean' || kind !== 'install' || !context.resolveDocumentConfirmation)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        const defer = rawDefer === true;
+        if (defer && (cancellingConfirmation || body?.confirmed !== true)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        if (context.resolveDocumentConfirmation) {
+            if (context.trustedNativeClient !== true) {
+                throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+            }
+            const answering = body?.cancel === undefined && typeof body?.confirmed === 'boolean';
+            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancellingConfirmation && !answering)
+                || (cancellingConfirmation && rawDefer !== undefined))
+                return { status: 400, body: { error: 'invalid_confirmation' } };
+            return { status: 200, body: { handled: defer
+                ? context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, false, true)
+                : context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, cancellingConfirmation) } };
+        }
+        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined || rawDefer !== undefined)
             return { status: 400, body: { error: 'invalid_confirmation' } };
         return { status: 200, body: { handled: deps.resolvePluginConfirmation(context.caller,
-            url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install', body.requestId, body.confirmed) } };
+            kind, body.requestId, body.confirmed) } };
     }
     if (url.pathname === '/api/plugins/list') {
         return { status: 200, body: await deps.listPlugins() };
@@ -353,7 +442,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.agentAuthState(body.agentKind) };
     }
     if (url.pathname === '/api/agents/status') {
-        return { status: 200, body: await deps.agentStatus(body.agentKind) };
+        return { status: 200, body: await deps.agentStatus(body.agentKind, body.binaryOnly === true) };
     }
     const authChannel = {
       '/api/agents/login': 'maker:auth:trigger-login',
@@ -387,7 +476,42 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.modelGroups.get(body) };
     }
     if (url.pathname === '/api/model-groups/set') {
-        return { status: 200, body: await deps.modelGroups.set(body.config ?? body) };
+        const saved = await deps.modelGroups.set(body.config ?? body);
+        return { status: 200, body: saved };
+    }
+    if (url.pathname === '/api/model-groups/settings-read') {
+        return { status: 200, body: await deps.modelGroups.readForSettings() };
+    }
+    if (url.pathname === '/api/model-groups/settings-save') {
+        if (typeof body?.revision !== 'string' || !body.revision) return { status: 400, body: { error: 'invalid_model_groups_revision' } };
+        const ingressOwner = deps.readOwnerStamp?.() ?? null;
+        const ingressHoldGeneration = deps.profileHoldGeneration?.();
+        const assertCurrent = () => {
+          const currentHold = deps.profileHold?.();
+          if (currentHold) throw holdError(currentHold);
+          if (ingressHoldGeneration !== undefined && deps.profileHoldGeneration?.() !== ingressHoldGeneration) {
+            throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed during smart routing save');
+          }
+          if (ingressOwner) {
+            const currentOwner = deps.readOwnerStamp?.() ?? null;
+            if (
+              !currentOwner
+              || currentOwner.dataOwnerId !== ingressOwner.dataOwnerId
+              || currentOwner.ownerGeneration !== ingressOwner.ownerGeneration
+            ) {
+              throwIpcError('OWNER_CHANGED', 'the instance account changed');
+            }
+          }
+          if (deps.isOwnerReady && !deps.isOwnerReady()) {
+            throwIpcError('OWNER_CHANGED', 'the instance account is changing');
+          }
+          context.assertCurrent?.();
+        };
+        assertCurrent();
+        return { status: 200, body: await deps.modelGroups.saveForSettings(body.update, {
+          expectedRevision: body.revision,
+          assertCurrent,
+        }) };
     }
     if (url.pathname === '/api/model-groups/resolve') {
         return { status: 200, body: await deps.modelGroups.resolve(body) };
@@ -412,6 +536,18 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/model-groups/decisions') {
         return { status: 200, body: await deps.modelGroups.decisions() };
+    }
+    if (url.pathname === '/api/model-groups/alignment-plan') {
+        return { status: 200, body: await deps.modelGroups.alignmentPlan(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-apply') {
+        return { status: 200, body: await deps.modelGroups.alignmentApply(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-undo') {
+        return { status: 200, body: await deps.modelGroups.alignmentUndo(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-pending') {
+        return { status: 200, body: await deps.modelGroups.alignmentPending(body) };
     }
     if (url.pathname === '/api/agents') {
         return { status: 200, body: await deps.agents() };
@@ -438,20 +574,41 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.interactions.pending(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/interactions/respond') {
-        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, String(body.requestId ?? ''), body.decision);
+        const requestId = String(body.requestId ?? '');
+        const rawDecision = body.decision;
+        const normalizedDecision = rawDecision && typeof rawDecision === 'object' && !Array.isArray(rawDecision)
+            && rawDecision.kind === undefined && rawDecision.behavior === 'allow'
+            ? { ...rawDecision, kind: 'permission' }
+            : rawDecision;
+        assertPluginInstallAlwaysAllowDecisionOrigin({
+            decision: normalizedDecision,
+            sharedTask: Boolean(getDeviceLinkInvokeContext()?.sharedTask),
+            assertTrustedLocalRenderer: () => {
+                if (context.trustedNativeClient !== true) {
+                    throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+                }
+            },
+            getPending: () => deps.interactions.getPending?.(requestId),
+        });
+        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision);
         return { status: accepted ? 200 : 404, body: { ok: accepted, accepted } };
     }
     if (url.pathname === '/api/input/projection') {
         return { status: 200, body: await deps.input.projection(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/enqueue') {
-        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}, body.options) };
+        const id = String(body.sessionId ?? '');
+        const options = inputOptions(body, context);
+        if (deps.sshTaskPort && context.runSshTask) {
+          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, options, check));
+        }
+        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/steer') {
-        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {});
+        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, inputOptions(body, context));
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {
@@ -465,7 +622,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.updateText(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.newText, body.opts) };
     }
     if (url.pathname === '/api/input/move') {
-        return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0)) };
+        return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0), body.opts) };
     }
     if (url.pathname === '/api/input/set-hold') {
         return { status: 200, body: await deps.input.setHold(String(body.sessionId ?? ''),
@@ -493,12 +650,14 @@ export function createHostService(deps) {
     if (url.pathname === '/api/input/retry-last-error') {
         const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0
           ? body.confirmedRecoveryClientId.trim() : undefined;
+        const tailGuard = Object.hasOwn(body, 'expectedTailRecoveryId') ? { expectedTailRecoveryId: body.expectedTailRecoveryId } : undefined;
         const retryOpts = body.ownerConfirmed === true && confirmedRecoveryClientId
-          ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined;
+          ? { ownerConfirmed: true, confirmedRecoveryClientId, ...tailGuard } : tailGuard;
         return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), retryOpts) };
     }
     if (url.pathname === '/api/input/clear-error') {
-        return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };
+        const tailGuard = Object.hasOwn(body, 'expectedTailRecoveryId') ? { expectedTailRecoveryId: body.expectedTailRecoveryId } : undefined;
+        return { status: 200, body: await (tailGuard ? deps.input.clearError(String(body.sessionId ?? ''), tailGuard) : deps.input.clearError(String(body.sessionId ?? ''))) };
     }
     if (url.pathname === '/api/agent-commands') {
         return { status: 200, body: await deps.agentCommands(body) };

@@ -122,6 +122,35 @@ describe('opening a task on a plugin engine', () => {
     expect(admitPluginEngineSession(body({ agentDeviceId, effort: 'turbo' }), []).effort).toBe('');
   });
 
+  it('admits a local BYOK relay engine and refuses execution on another computer', () => {
+    const approved = { ...harness({ state: 'available' }), byokModelRelay: true as const };
+    const routing = { protocols: ['anthropic-messages' as const] };
+    const local = { ...approved, hostModelRouting: routing };
+    const providerId = 'byok-00000000-0000-4000-8000-000000000001';
+    const input = body({ providerId: `acp-plugin:${local.key}@${providerId}`, model: `${providerId}/sonnet` });
+    expect(() => admitPluginEngineSession(input, [approved])).toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...harness({ state: 'available' }), hostModelRouting: routing }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...approved, hostModelRouting: { protocols: ['openai-responses'] } }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['xai'] } }]))
+      .toThrow('不支持绑定');
+    const byokOnly = { ...local, hostModelRouting: { ...routing, providers: ['byok'] } };
+    expect(admitPluginEngineSession(input, [byokOnly])).toMatchObject({ providerId: input.providerId });
+    for (const other of ['personal-messages', 'xai']) {
+      expect(() => admitPluginEngineSession({ ...input, providerId: `acp-plugin:${local.key}@${other}` }, [byokOnly]))
+        .toThrow('不支持绑定');
+    }
+    const union = { ...local, hostModelRouting: { ...routing, providers: ['byok', 'xai'] } };
+    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai` };
+    expect(admitPluginEngineSession(xaiInput, [union])).toMatchObject({ providerId: xaiInput.providerId });
+    expect(admitPluginEngineSession(input, [local])).toMatchObject({
+      providerId: input.providerId, model: input.model,
+    });
+    expect(() => admitPluginEngineSession({ ...input, agentDeviceId: 'other-computer' }, [local]))
+      .toThrow('仅能在本机使用');
+  });
+
   it('refuses a same-account remote plugin engine disabled locally while leaving received shares untouched', () => {
     const disabled = (deviceId: string, providerId: string) =>
       deviceId === 'mac-mini' && providerId === 'acp-plugin:_ns__local__dsh-acp:dsh';
@@ -220,6 +249,38 @@ describe('switching an existing task onto a plugin engine', () => {
       .toThrow('DeepSeek Harness 的这个模型已在「设置 → 模型供应商」中关闭');
     expect(admitPluginEngineSwitchTarget(target({ model: 'no-levels' }), [oneModelOff]).model).toBe('no-levels');
     expect(admitPluginEngineSwitchTarget(target({ model: 'default' }), [oneModelOff]).model).toBe('default');
+  });
+
+  it('only treats an unlisted local bound model as unconfirmed without any catalog evidence', () => {
+    const key = '_ns__local__dsh-acp:dsh~ab12cd34';
+    const empty = {
+      ...view({ state: 'available' }), key, providerId: `acp-plugin:${key}`, models: [], defaultModelAllowed: false,
+    };
+    const selected = target({ providerId: empty.providerId });
+    const admit = (engine: PluginEngineView, model = selected.model) => admitPluginEngineSwitchTarget(
+      { ...selected, model }, [engine], undefined, provider => ({
+        disabledModels: provider.key === key ? ['no-levels'] : ['deepseek-v4'],
+      }),
+    );
+    expect(() => admit(empty)).toThrow('[MODEL_CATALOG_UNCONFIRMED]');
+    expect(() => admit(empty, 'no-levels')).toThrow('已在「设置 → 模型供应商」中关闭');
+    expect(() => admit(empty, 'default')).toThrow('没有开放');
+    expect(() => admit({ ...empty, models: [{ id: 'different', displayName: 'Different' }] })).toThrow('没有开放');
+    expect(() => admit({ ...empty, disabledModels: [models[1]!] })).toThrow('没有开放');
+    expect(() => admit({ ...empty, disabledModels: models })).toThrow('已在「设置 → 模型供应商」中关闭');
+    expect(() => admitPluginEngineSwitchTarget(selected, [empty])).toThrow('没有开放');
+    expect(() => admitPluginEngineSwitchTarget(selected, [empty], undefined, () => ({}))).toThrow('没有开放');
+  });
+
+  it('does not interpret a restricted remote offer as a missing local catalog', async () => {
+    const remote = { ...offered, models: [], defaultModelAllowed: false };
+    await expect(admitRemotePluginEngineSwitchTarget({
+      listEngines: async () => ({ ok: true, result: [remote] }), unreachableCode: 'PRECONDITION_FAILED',
+    }, 'remote-device', target())).rejects.toThrow('没有开放');
+    await expect(admitRemotePluginEngineSwitchTarget({
+      listEngines: async () => ({ ok: true, result: [{ ...remote, remoteUse: { supported: true, enabled: false } }] }),
+      unreachableCode: 'PRECONDITION_FAILED',
+    }, 'remote-device', target())).rejects.toThrow('插件已停用或卸载');
   });
 
   it('admits host-routed plugin harness switch and dispatch targets only with concrete models', () => {

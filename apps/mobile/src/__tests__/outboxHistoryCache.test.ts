@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { cacheOutboxHistory, hasObservedOutboxHistory, observedOutboxHistory } from '@/session/outboxHistoryCache';
+import { cacheOutboxHistory, hasObservedOutboxHistory, historySnapshotAgedOutAnchor, observedOutboxHistory } from '@/session/outboxHistoryCache';
 import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheSessionMessagesIfCurrent, captureSessionMessageCacheWriteAuthority, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { remoteSessionStore, useSessionMessages } from '@/session/remoteSessionStore';
@@ -30,6 +30,7 @@ vi.mock('react', async (importOriginal) => ({
     const index = mount.cursor.ref++;
     return (mount.refs[index] ??= { current }) as { current: T };
   },
+  useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }));
 vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global' }));
@@ -340,5 +341,20 @@ describe('outbox to offline history handoff', () => {
     expect(persisted?.items).toHaveLength(13);
     expect(persisted?.items[0]?.key).toBe('p-1');
     expect(persisted?.items.at(-1)?.key).toBe('sent');
+  });
+  it('recognizes an aged-out send against a work-only snapshot strictly newer than its anchor', async () => {
+    state.rows = [];
+    const { entry } = await opened([
+      { ...row('work-1', 10), role: 'thinking', content: 'working' },
+      { ...row('work-2', 11), role: 'thinking', content: 'still working' },
+    ]);
+    const snapshot = entry.view.getSnapshot();
+    expect(snapshot.items.every(item => item.type === 'work')).toBe(true);
+    const olderAnchor = { createdAt: row('sent', 2).createdAt, rowid: 2 };
+    const equalOrNewerAnchor = { createdAt: row('sent', 10).createdAt, rowid: 1 };
+    expect(historySnapshotAgedOutAnchor(snapshot, olderAnchor)).toBe(true);
+    expect(historySnapshotAgedOutAnchor(snapshot, equalOrNewerAnchor)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, equalOrNewerAnchor)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, olderAnchor)).toBe(true);
   });
 });

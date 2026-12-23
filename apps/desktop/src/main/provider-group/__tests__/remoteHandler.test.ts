@@ -44,12 +44,13 @@ import { createGroupContinuityExecutor } from '../continuityExecutor';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
 
 vi.mock('@cindy/device-link', async () => {
-  const [protocol, transport, metadata, group, share] = await Promise.all([
+  const [protocol, transport, metadata, group, share, remoteAgent] = await Promise.all([
     import('../../../../../../packages/device-link/src/protocol.js'),
     import('../../../../../../packages/device-link/src/transport.js'),
     import('../../../../../../packages/device-link/src/metadataContinuity.js'),
     import('../../../../../../packages/device-link/src/providerGroup.js'),
     import('../../../../../../packages/device-link/src/providerShareCatalog.js'),
+    import('../../../../../../packages/device-link/src/remoteAgent.js'),
   ]);
   return {
     CATALOG_SOURCE_PUSH_CHANNELS: metadata.CATALOG_SOURCE_PUSH_CHANNELS,
@@ -66,6 +67,7 @@ vi.mock('@cindy/device-link', async () => {
     isProviderAccessDeniedError: metadata.isProviderAccessDeniedError,
     isScopedPeer: protocol.isScopedPeer,
     parseProviderSharePeer: protocol.parseProviderSharePeer,
+    parseRemoteAgentGroupCooling: remoteAgent.parseRemoteAgentGroupCooling,
     readProviderMetadataContinuity: metadata.readProviderMetadataContinuity,
     readProviderRunningTurns: group.readProviderRunningTurns,
     readProviderShareGuestRunning: share.readProviderShareGuestRunning,
@@ -94,7 +96,7 @@ function deps(overrides: Partial<ProviderGroupRemoteHandlerDeps> = {}) {
   let ownerCurrent = true;
   const externalLoad = createProviderGroupExternalLoad({ now: () => now });
   const router = {
-    pick: vi.fn(async (input: ProviderGroupPickInput) => {
+    pick: vi.fn(async (input: ProviderGroupPickInput): ReturnType<ProviderGroupRouter['pick']> => {
       input.onPicked?.(MINI.key);
       return { kind: 'member' as const, member: MINI, label: 'Mini', resolved: [] };
     }),
@@ -221,6 +223,42 @@ describe('provider-group:remote', () => {
     expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toMatchObject({ kind: 'member' });
   });
 
+  it('requires the owner to apply the requested quota reserve before accepting a member', async () => {
+    const d = deps();
+    let legacy = false;
+    const client = createProviderGroupRemoteClient(async (_device, _channel, args) => {
+      const result = await handleProviderGroupRemote(d, 'laptop', args[0]);
+      if (legacy && result && 'reserveApplied' in result) {
+        delete (result as { reserveApplied?: true }).reserveApplied;
+      }
+      return { ok: true, result };
+    });
+    const input = { ...PICK, agentKind: 'claude-code' as const, reservePercent: 20 };
+    expect(await client.pick('mini', input)).toMatchObject({ kind: 'member', member: { key: MINI.key } });
+    expect(d.router.pick).toHaveBeenLastCalledWith(expect.objectContaining({ reservePercent: 20 }));
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], usageLimit: { resetAtMs: null } });
+    expect(await client.pick('mini', input)).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs: null } });
+    legacy = true;
+    expect(await client.pick('mini', input)).toEqual({ kind: 'unavailable' });
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toMatchObject({ kind: 'member' });
+  });
+
+  it('returns only the bound task reserve decision and honors provider access', async () => {
+    const readBoundReserve = vi.fn(async () => true);
+    const isRemoteAllowed = vi.fn(() => true);
+    const d = deps({ readBoundReserve, isRemoteAllowed });
+    const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
+      ok: true, result: await handleProviderGroupRemote(d, 'laptop', args[0]),
+    }));
+    expect(await client.boundReserve('mini', 'anthropic', 's1', 'opus', 10)).toBe(true);
+    expect(readBoundReserve).toHaveBeenCalledWith('laptop', expect.objectContaining({
+      providerId: 'anthropic', sessionId: 's1', model: 'opus', reservePercent: 10,
+    }));
+    isRemoteAllowed.mockReturnValue(false);
+    expect(await client.boundReserve('mini', 'anthropic', 's1', 'opus', 10)).toBeUndefined();
+    expect(readBoundReserve).toHaveBeenCalledOnce();
+  });
+
   it('carries the confirmed message id to the task host', async () => {
     const rebalanceDecision = vi.fn(async () => true);
     const d = deps({ rebalanceDecision });
@@ -235,6 +273,25 @@ describe('provider-group:remote', () => {
       ok: true, result: await handleProviderGroupRemote(d, 'laptop', args[0]),
     }));
     expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs } });
+  });
+
+  it('preserves member cooling metadata across computers while honoring full and usageLimit precedence', async () => {
+    const d = deps();
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
+      ok: true, result: await handleProviderGroupRemote(d, 'laptop', args[0]),
+    }));
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', cooling });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code', reservePercent: 20 })).toEqual({ kind: 'unavailable', cooling });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], full: true, cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', full: true });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], usageLimit: { resetAtMs: 5_000_000 }, cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } });
   });
 
   it('stamps a group view with the host first-hop budget', async () => {
@@ -988,4 +1045,13 @@ describe('O1 directory budget expiry stays resource-local', () => {
     expect(bScope()).toBe(true); expect(dScope()).toBe(true);
     expect(c.pick.readConfig(O, 'openai')).toBeNull();
   });
+});
+
+it('does not expose local plugin groups through ordinary provider lists or shared group sizes', () => {
+  const providerId = 'acp-plugin:example:engine';
+  const readGroup = vi.fn(() => normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'ordinary'));
+  expect(sharedProviderGroupSize({ readGroup, isRemoteAllowed: () => true }, providerId)).toBeNull();
+  expect(decorateProviderListWithGroups({ providers: [{ id: providerId }] }, readGroup))
+    .toEqual({ providers: [{ id: providerId }] });
+  expect(readGroup).not.toHaveBeenCalled();
 });

@@ -108,6 +108,16 @@ export default {
         group?.scrollIntoView({ block: 'start' });
       });
       await ui.capture('pull-request-trigger');
+      await page.getByRole('combobox', { name: await ui.t('scheduler.prTrigger.condition') }).click();
+      await page.getByRole('option', { name: await ui.t('scheduler.prTrigger.review'), exact: true }).click();
+      await page.getByRole('checkbox', { name: await ui.t('scheduler.editor.preRunHook.enable'), exact: true }).check();
+      await page.getByPlaceholder(await ui.t('scheduler.editor.preRunHook.commandPlaceholder')).fill('node check.mjs');
+      const reviewHint = page.getByText(await ui.t('scheduler.prTrigger.githubReviewHint'), { exact: true });
+      const hookHint = page.getByText(await ui.t('scheduler.prTrigger.githubHookTimedHint'), { exact: true });
+      await reviewHint.waitFor();
+      await hookHint.waitFor();
+      await hookHint.evaluate(element => element.scrollIntoView({ block: 'center' }));
+      await ui.capture('review-pre-run-hook-guidance');
       return;
     }
     if (ui.case === 'script-settings') {

@@ -1,4 +1,5 @@
 import type { AnnotationRegion } from '@cindy/maker-shared/image-annotation';
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 
@@ -104,6 +105,7 @@ export interface AgentTaskUpdateEventData {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   createdAt?: string;
   updatedAt?: string;
   receiverThreadIds?: string[];
@@ -121,6 +123,8 @@ export interface SendOrigin {
   goalSessionId?: string;
 }
 
+export const ERROR_DRAIN_COMPLETE = Symbol('cindy.errorDrainComplete');
+
 export interface AgentEvent {
   type: AgentEventType;
   data: unknown;
@@ -131,11 +135,13 @@ export interface AgentEvent {
   turnAttemptToken?: number;
   sessionTurnGeneration?: number;
   sessionInstanceId?: string;
+  hostTurn?: { runtime: string; seq: number };
   runtimeRecovery?: true;
   hostProjection?: true;
   standaloneText?: true;
   turnContinuationId?: number;
   agentMeta?: Record<string, unknown>;
+  [ERROR_DRAIN_COMPLETE]?: true;
 }
 
 export function isTerminalAgentErrorEvent(event: AgentEvent): boolean {
@@ -196,7 +202,9 @@ export interface AskUserQuestionImageAttachment {
   annotated?: boolean;
   annotationSourceUrl?: string;
   annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationMarks?: AnnotationMark[];
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
 }
 
 export interface AskUserQuestionItem {
@@ -330,6 +338,11 @@ export interface ForkSdkSessionOptions {
   title?: string;
   workingDir?: string;
   stripEncryptedReasoning?: boolean;
+  shouldRestoreArchivedSource?: () => boolean | Promise<boolean>;
+  localStripWriter?: {
+    assertCurrent(): void;
+    registerRollout(receipt: { check(): void; discard(): void }): void;
+  };
   remoteHostId?: string | null;
 }
 

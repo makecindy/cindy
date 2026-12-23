@@ -1,8 +1,11 @@
+import path from 'node:path';
+import { formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
+
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
 export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
 
 const CINDY_SCHEDULER_TURN_GUIDANCE =
-  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
+  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Before finishing a turn, stop any leftover non-daemon background commands you no longer need so they do not keep the turn open. Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
 
 export interface PluginEngineBriefingSkill {
   name: string;
@@ -48,6 +51,10 @@ const HANDOFF_HEADERS = [
   '[Session handoff · internal context]',
   '[Session context rebuild · internal context]',
   '[Session fork · internal context]',
+] as const;
+
+const HANDOFF_HEADER_PREFIXES = [
+  '<prior_task_context',
 ] as const;
 
 const HANDOFF_TERMINATORS = [
@@ -210,19 +217,27 @@ export function defusePluginEngineWireEnvelope(
   extraCommands?: Iterable<string>,
 ): PluginEngineWireMessage {
   if (outgoing === userMessage) return outgoing;
-  const defuseBeforeTail = (full: string, tail: string): string => {
-    if (!full.endsWith(tail) || full.length === tail.length) return full;
-    const prefix = full.slice(0, full.length - tail.length);
-    const defused = defusePluginEngineSlashMentions(prefix, extraCommands);
-    return defused === prefix ? full : defused + tail;
+  const defuseSurroundingUserText = (full: string, userText: string): string => {
+    if (full.length === userText.length) return full;
+    if (full.endsWith(userText)) {
+      const prefix = full.slice(0, full.length - userText.length);
+      const defused = defusePluginEngineSlashMentions(prefix, extraCommands);
+      return defused === prefix ? full : defused + userText;
+    }
+    if (full.startsWith(userText)) {
+      const suffix = full.slice(userText.length);
+      const defused = defusePluginEngineSlashMentions(suffix, extraCommands);
+      return defused === suffix ? full : userText + defused;
+    }
+    return full;
   };
   if (typeof outgoing === 'string') {
-    return typeof userMessage === 'string' ? defuseBeforeTail(outgoing, userMessage) : outgoing;
+    return typeof userMessage === 'string' ? defuseSurroundingUserText(outgoing, userMessage) : outgoing;
   }
   const userContent = typeof userMessage === 'string' ? userMessage : userMessage.content;
   if (typeof outgoing.content === 'string') {
     if (typeof userContent !== 'string') return outgoing;
-    const next = defuseBeforeTail(outgoing.content, userContent);
+    const next = defuseSurroundingUserText(outgoing.content, userContent);
     return next === outgoing.content ? outgoing : { ...outgoing, content: next };
   }
   if (Array.isArray(userContent)) {
@@ -243,9 +258,9 @@ export function defusePluginEngineWireEnvelope(
   for (let i = content.length - 1; i >= 0; i -= 1) {
     const block = content[i]!;
     if (block.type !== 'text' || typeof block.text !== 'string') continue;
-    if (!userTailPreserved && block.text.endsWith(userContent)) {
+    if (!userTailPreserved && (block.text.endsWith(userContent) || block.text.startsWith(userContent))) {
       userTailPreserved = true;
-      const text = defuseBeforeTail(block.text, userContent);
+      const text = defuseSurroundingUserText(block.text, userContent);
       if (text !== block.text) {
         content[i] = { ...block, text };
         changed = true;
@@ -261,20 +276,54 @@ export function defusePluginEngineWireEnvelope(
   return changed ? { ...outgoing, content } : outgoing;
 }
 
+function skillListPriority(skill: PluginEngineBriefingSkill): number {
+  if (skill.managed) return 0;
+  if (skill.scope === 'repo') return 1;
+  return 2;
+}
+
+function normalizeBriefingSkillPathKey(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  const hadBackslash = trimmed.includes('\\');
+  const isUnc = trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+  const slashes = trimmed.replace(/\\/g, '/');
+  let normalized = path.posix.normalize(isUnc ? slashes.slice(2) : slashes);
+  if (isUnc) normalized = `//${normalized.replace(/^\/+/, '')}`;
+  while (normalized.length > 1 && normalized.endsWith('/') && !(isUnc && normalized === '//')) {
+    normalized = normalized.slice(0, -1);
+  }
+  if (path.posix.basename(normalized).toLowerCase() === 'skill.md') {
+    normalized = path.posix.dirname(normalized);
+  }
+  if (/^[A-Za-z]:$/.test(normalized)) normalized = `${normalized}/`;
+  const isWindowsPath = /^[A-Za-z]:(?:\/|$)/.test(normalized) || (isUnc && hadBackslash);
+  return isWindowsPath ? normalized.toLowerCase() : normalized;
+}
+
+function formatSkillListTruncationNotice(omittedCount: number): string {
+  const noun = omittedCount === 1 ? 'Skill' : 'Skills';
+  return `... (${omittedCount} more ${noun} omitted due to list limit; Cindy-managed and current-project Skills are shown first.)`;
+}
+
 export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): string {
   const skillNames = collectPluginEngineSkillNames(skills);
   const seen = new Set<string>();
   const lines: string[] = [];
   const ordered = [...skills].sort((a, b) => {
-    const priorityDiff = Number(Boolean(b.managed)) - Number(Boolean(a.managed));
+    const priorityDiff = skillListPriority(a) - skillListPriority(b);
     if (priorityDiff !== 0) return priorityDiff;
     return a.name.localeCompare(b.name);
   });
+  let totalUnique = 0;
   for (const skill of ordered) {
     const name = oneLine(skill.name);
     const file = skill.path?.trim();
-    if (!name || !file || seen.has(file)) continue;
-    seen.add(file);
+    if (!name || !file) continue;
+    const key = normalizeBriefingSkillPathKey(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    totalUnique += 1;
+    if (lines.length >= SKILL_LIST_MAX_ITEMS) continue;
     const rawDescription = skill.description
       ? defusePluginEngineSlashMentions(oneLine(skill.description), skillNames)
       : '';
@@ -282,9 +331,12 @@ export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefin
       ? defusePluginEngineSlashMentions(rawDescription.slice(0, SKILL_DESCRIPTION_MAX_CHARS), skillNames)
       : '';
     lines.push(`- ${name}${description ? `: ${description}` : ''} (${JSON.stringify(file)})`);
-    if (lines.length >= SKILL_LIST_MAX_ITEMS) break;
   }
-  const render = (): string => ['<cindy-skills>', SKILL_LIST_INTRO, ...lines, '</cindy-skills>'].join('\n');
+  const render = (): string => {
+    const omitted = totalUnique - lines.length;
+    const body = omitted > 0 ? [...lines, formatSkillListTruncationNotice(omitted)] : lines;
+    return ['<cindy-skills>', SKILL_LIST_INTRO, ...body, '</cindy-skills>'].join('\n');
+  };
   while (lines.length > 0 && render().length > SKILL_LIST_CHAR_BUDGET) lines.pop();
   return lines.length > 0 ? render() : '';
 }
@@ -304,32 +356,12 @@ export function formatPluginEngineDirectoryGrants(
   libraryRoot?: string | null,
   options?: PluginEngineDirectoryGrantFormatOptions,
 ): string {
-  const bypassPermissions = options?.bypassPermissions === true;
-  const sections: string[] = [];
-  const dedupReadOnly = [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupReadOnly.length > 0) {
-    const userDirs = typeof libraryRoot === 'string'
-      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
-      : dedupReadOnly;
-    sections.push(
-      '<cindy-extra-reference-directories>',
-      'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
-      ...userDirs.map((dir) => `- ${dir}`),
-      '</cindy-extra-reference-directories>',
-    );
-  }
-  const dedupWritable = [...new Set(writableDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupWritable.length > 0) {
-    sections.push(
-      '<cindy-extra-writable-directories>',
-      bypassPermissions
-        ? 'The user also listed additional writable locations for this task. Full access is enabled, so writes outside the task working directory are not restricted to this list; do not write the plugin library root.'
-        : 'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...dedupWritable.map((dir) => `- ${dir}`),
-      '</cindy-extra-writable-directories>',
-    );
-  }
-  return sections.join('\n');
+  return formatDirectoryGrants(
+    readOnlyDirs.map((dir) => dir.trim()),
+    writableDirs.map((dir) => dir.trim()),
+    libraryRoot,
+    options?.bypassPermissions,
+  );
 }
 
 export function formatPluginEngineDirectoryGrantsUpdate(
@@ -343,10 +375,9 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   if (!formatted) {
     return [
       '<cindy-directory-grants-update>',
-      'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
-      bypassPermissions
-        ? 'No extra reference directories are currently listed. Full access is enabled, so writes outside the task working directory are allowed.'
-        : 'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
+      'Updated task permissions and directory grants replace all earlier declarations.',
+      FULL_ACCESS_DISABLED_GUIDANCE,
+      'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
       '</cindy-directory-grants-update>',
     ].join('\n');
   }
@@ -354,13 +385,12 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   const dedupWritable = writableDirs.some((dir) => dir.trim().length > 0);
   const notes: string[] = [
     '<cindy-directory-grants-update>',
-    'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
+    'Updated task permissions and directory grants replace all earlier declarations.',
+    ...(bypassPermissions ? [] : [FULL_ACCESS_DISABLED_GUIDANCE]),
     ...(dedupReadOnly ? [] : ['No extra reference directories are currently authorized.']),
-    ...(bypassPermissions
-      ? ['Full access is enabled; writes outside the task working directory are not restricted to extra writable directory grants.']
-      : dedupWritable
-        ? []
-        : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
+    ...(bypassPermissions || dedupWritable
+      ? []
+      : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
     '</cindy-directory-grants-update>',
   ];
   return `${notes.join('\n')}\n${formatted}`;
@@ -441,6 +471,18 @@ function findStandaloneLineIndex(text: string, line: string): number {
   return -1;
 }
 
+function findStandaloneLinePrefixIndex(text: string, prefix: string): number {
+  let from = 0;
+  while (from <= text.length - prefix.length) {
+    const idx = text.indexOf(prefix, from);
+    if (idx < 0) return -1;
+    const startOk = idx === 0 || text.charCodeAt(idx - 1) === 10;
+    if (startOk) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
 function findHandoffBodySpan(text: string): { headerIdx: number; terminatorIdx: number } | null {
   let terminatorIdx = -1;
   for (const marker of HANDOFF_TERMINATORS) {
@@ -453,6 +495,12 @@ function findHandoffBodySpan(text: string): { headerIdx: number; terminatorIdx: 
   let headerIdx = -1;
   for (const header of HANDOFF_HEADERS) {
     const idx = findStandaloneLineIndex(text, header);
+    if (idx >= 0 && idx < terminatorIdx && (headerIdx < 0 || idx < headerIdx)) {
+      headerIdx = idx;
+    }
+  }
+  for (const prefix of HANDOFF_HEADER_PREFIXES) {
+    const idx = findStandaloneLinePrefixIndex(text, prefix);
     if (idx >= 0 && idx < terminatorIdx && (headerIdx < 0 || idx < headerIdx)) {
       headerIdx = idx;
     }

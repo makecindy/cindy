@@ -3,9 +3,12 @@ import type { AgentDeps } from '@cindy/maker-core';
 type UnreadPorts = { [K in keyof AgentDeps]?: undefined };
 
 export const PORTS_ONLY_CODEX_READS = {
+  codexReconnectSleepGate: undefined,
   closeCodexMcpSessionInstance: undefined,
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
+  getCodexBudgetResponse: undefined,
+  hasCodexUpstreamServerError: undefined,
   getRejectedCodexDownshiftModel: undefined,
   subscribeCodexUpstreamCapacity: undefined,
   createCodexAuthTokenReader: undefined,
@@ -15,6 +18,7 @@ export const PORTS_ONLY_CODEX_READS = {
   getOutboundPathFact: undefined,
   getRemoteCodexTransport: undefined,
   isCodexAccountProvider: undefined,
+  isCurrentCodexImport: undefined,
   isolateCodexAccountSessions: undefined,
   needsCodexFastCatalog: undefined,
   onCodexLocalModelsListed: undefined,
@@ -26,7 +30,10 @@ export const PORTS_ONLY_CODEX_READS = {
   prepareCodexSkills: undefined,
   recordCodexThreadLocation: undefined,
   registerCodexChildThreadForParent: undefined,
+  registerCodexDescendantMcpProbe: undefined,
+  registerCodexReviewerRouteContext: undefined,
   registerCodexMcpThreadContext: undefined,
+  resolveDisabledBuiltinPluginIds: undefined,
   registerCodexSystemPromptForThread: undefined,
   registerCodexTextOnlyPolicy: undefined,
   registerLocalCodexAppServerProcess: undefined,
@@ -35,6 +42,7 @@ export const PORTS_ONLY_CODEX_READS = {
   prepareCodexNativeRequestCatalog: undefined,
   supportsCodexNativeRequestTier: undefined,
   resolveCodexLocalAuthPolicy: undefined,
+  resolveCodexModelSupportsAudioInput: undefined,
   resolveCodexSubagentRoutingSignature: undefined,
   resolveCodexThreadContextWindow: undefined,
   resolveCodexThreadStorage: undefined,
@@ -72,10 +80,12 @@ export const PORTS_ONLY_PI_READS = {
   resolvePiRuntimeModels: undefined,
   resolveRemotePiBinaryPath: undefined,
   spawnPiSubagentRunner: undefined,
+  getGhostRosterSnapshot: undefined,
 } as const satisfies UnreadPorts;
 
 export const PORTS_ONLY_CLAUDE_READS = {
   claudeAllowedTools: undefined,
+  claudeCommandGate: undefined,
   claudeHooks: undefined,
   getClaudeSubagentTaskUsage: undefined,
   registerClaudeSubagentTask: undefined,

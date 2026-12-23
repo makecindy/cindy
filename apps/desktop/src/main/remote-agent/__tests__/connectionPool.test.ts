@@ -1,3 +1,4 @@
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +18,8 @@ import { RemoteAgentRunClient } from '../controller/runClient';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy';
 import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
 import { RemoteExecutor } from '../executor/executor';
+import { newRecoveryArchiveRunId } from '../archiveIdentity';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS } from '../workspaceNames';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { GoalController } from '../../goal-host/controller';
@@ -746,6 +749,29 @@ describe('remote connection pool with a real host', () => {
     expect(second.guardRemoteRunForArchive?.(latest.runId, 'check')).toBe(true);
   });
 
+  it('seals a released proxy with a recovery receipt after the provider process restarts', async () => {
+    const sessionId = randomUUID();
+    const handle = await start(undefined, { sessionId });
+    const probe = { op: 'worker-archive', sessionId };
+    const old = await host.handle(CONTROLLER, probe) as { runId: string };
+    expect(handle.guardRemoteRunForArchive?.(newRecoveryArchiveRunId(), 'check')).toBe(false);
+    expect(handle.guardRemoteRunForArchive?.(old.runId, 'check')).toBe(true);
+    await host.abortAll('app-quit');
+    await host.dispose();
+    host = createHost({ archiveStartupId: randomUUID() });
+    const recovery = await host.handle(CONTROLLER, probe) as { runId: string };
+    expect(recovery.runId).not.toBe(old.runId);
+    expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'seal')).toBe(false);
+    await vi.waitFor(() => expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'check')).toBe(true));
+    await expect(host.handle(CONTROLLER, { ...probe, runId: recovery.runId }))
+      .resolves.toEqual({ sessionId, runId: recovery.runId, runtimeClosed: true });
+    expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'seal')).toBe(true);
+    await handle.close();
+    const next = await start(undefined, { sessionId });
+    expect(next.guardRemoteRunForArchive?.(recovery.runId, 'check')).toBe(false);
+    await expect(host.handle(CONTROLLER, { ...probe, runId: recovery.runId })).rejects.toThrow(/cannot be confirmed/);
+  });
+
   it('offline Stop retires the Session so a new message can resume after recovery', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const transport = { ...deps(), codexPath: () => path.join(root, 'unused-codex') };
@@ -932,6 +958,11 @@ describe('remote connection pool with a real host', () => {
 
   it.each([
     { reason: 'missing' },
+    { reason: 'missing', authorization: true },
+    { reason: 'controller-gone', authorization: true },
+    { reason: 'missing', authorization: false },
+    { reason: 'missing', authorization: 'unclaimed' as const },
+    { reason: 'controller-gone', authorization: 'unclaimed' as const },
     { reason: 'aborted' },
     { reason: 'provider-restarting' },
     { reason: 'provider-restarting', message: 'provider is shutting down' },
@@ -939,7 +970,7 @@ describe('remote connection pool with a real host', () => {
     { reason: 'provider-restarting', message: 'prompt is too long' },
     { reason: 'provider-restarting', message: 'tool execution failed' },
     { reason: 'aborted', message: 'user rejected the request' },
-  ])('settles $reason ($message) during the first turn once and reconnects the live Session', async ({ reason, message }) => {
+  ])('settles $reason ($message, authorization=$authorization) during the first turn once and reconnects the live Session', async ({ reason, message, authorization }) => {
     const clients: RemoteAgentRunClient[] = [];
     const onData = RemoteAgentRunClient.prototype.onData;
     const receive = vi.spyOn(RemoteAgentRunClient.prototype, 'onData').mockImplementation(function (this: RemoteAgentRunClient, data, done) {
@@ -957,7 +988,12 @@ describe('remote connection pool with a real host', () => {
         return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
       }) };
     });
-    const handle = await start(undefined, { planMode: true });
+    const onRunEnded = vi.fn(() => authorization ?? false);
+    const handle = authorization === undefined ? await start(undefined, { planMode: true })
+      : await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1', planMode: true,
+      }, { ...deps(), remoteRunRecovery: true, onRunEnded });
+    if (authorization !== undefined) opened.push(handle);
     const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
     const session = new Session({ id: 'restart-live-session', agentKind: 'claude-code', workDir: project,
       handle, capabilities: {} as never, logger, turnStallMs: 0 });
@@ -976,18 +1012,28 @@ describe('remote connection pool with a real host', () => {
       const interruption = seen.find(e => e.type === 'error')!;
       expect(isContextOverflowErrorData(interruption.data)).toBe(false);
       expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, interruption)).toBe(false);
-      expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject({
-        action: 'switch', connection: 'lost', cool: false,
-      });
+      expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject(
+        typeof authorization === 'boolean' ? { action: 'stay' } : { action: 'switch', connection: 'lost', cool: false },
+      );
       expect(interruption.data).toMatchObject({
-        reason: 'remote_agent_restarted', isTerminal: true,
+        reason: typeof authorization !== 'boolean' ? 'remote_agent_restarted'
+          : authorization ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON,
+        isTerminal: true,
         remoteCloseReason: reason, remoteRunId: closedRunId,
         sdkError: `Remote agent stream closed (${reason}); runId: ${closedRunId}`,
-        message: '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
+        message: authorization === false || authorization === 'unclaimed'
+          ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
+          : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
       });
       expect(session.isTurnRunning()).toBe(false);
-      await expect(session.send('continued')).resolves.toMatchObject({ accepted: true });
-      await vi.waitFor(() => expect(seen.some(e => e.type === 'text' && textOf(e) === 'ok:continued')).toBe(true));
+      if (authorization !== undefined) expect(onRunEnded).toHaveBeenCalledWith(closedRunId, id);
+      if (authorization === false) {
+        expect(opens).toBe(1);
+        return;
+      }
+      const continuation = authorization === true ? CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT : 'continued';
+      await expect(session.send(continuation)).resolves.toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(seen.some(e => e.type === 'text' && textOf(e) === `ok:${continuation}`)).toBe(true));
       expect(scenario.started.at(-1)?.options).toMatchObject({ resumeSessionId: id, planMode: true });
       expect(clients).toHaveLength(2);
       clients[0].onData(Buffer.from(JSON.stringify({ t: 'closed', reason: 'superseded' }) + '\n'), true);
@@ -1168,6 +1214,38 @@ describe('remote connection pool with a real host', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('at capacity only releases a resumable plugin engine and reconnects its original native session', async () => {
+    limits = { perDevice: 1, total: 20, idleMinutes: 30 };
+    await host.dispose();
+    let resumable = false;
+    host = createHost({
+      pluginEngines: {
+        isOffered: providerId => providerId === 'acp-plugin:p:h',
+        start: async input => {
+          await connectStartupTools(input.tunnel);
+          const handle = fakeAgent({ ...input, kind: 'pi' });
+          return { ...handle, agentKind: 'acp' as const, canResumeAfterClose: () => resumable };
+        },
+      },
+    });
+    const onRemotePluginEngineReset = vi.fn();
+    const plugin = await startRemoteAgentSession('acp', {
+      sessionId: randomUUID(), workingDir: project, model: 'gemini-4-neon', providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, { ...deps(), onRemotePluginEngineReset });
+    opened.push(plugin);
+    const events = watch(plugin);
+    expect(await ask(plugin, events, 'first')).toBe('ok:first');
+    const nativeId = plugin.id;
+    await expect(start(undefined)).rejects.toThrow('[DEVICE_LIMIT]');
+    resumable = true;
+    const other = await start(undefined);
+    expect(await ask(other, watch(other), 'second')).toBe('ok:second');
+    await vi.waitFor(() => expect(onRemotePluginEngineReset).toHaveBeenCalledOnce());
+    expect(await ask(plugin, events, 'again')).toBe('ok:again');
+    expect(scenario.started.at(-1)?.options.resumeSessionId).toBe(nativeId);
+    expect(host.limitUsage().total).toBe(1);
   });
 
   it('records setting changes while released and opens with them, without reconnecting just for them', async () => {
@@ -2165,6 +2243,43 @@ describe('remote connection pool with a real host', () => {
     expect(sent.content).toBe(`look at ${path.join(replayed[0], 'f.txt')} and ${path.join(replayed[1], 'f.txt')}`);
     expect(await readVirtual(a, events, path.join(liveVirtual, 'f.txt'))).toContain('in-live');
     expect(await readVirtual(a, events, path.join(replayed[1], 'f.txt'))).toContain('in-later');
+  });
+
+  it('uses the directory of the latest connection when the provider is downgraded and updated again', async () => {
+    fs.writeFileSync(path.join(project, 'seen.txt'), 'in-project');
+    const pool = newPool();
+    const a = await start(pool);
+    const events = watch(a);
+    const records = path.join(hostRoot, 'workspace-layouts');
+    const parked = path.join(hostRoot, 'parked-layouts');
+    const levels: number[] = [];
+    const visit = async () => {
+      await ask(a, events, `look at ${path.join(project, 'seen.txt')}`);
+      const { shadowDir, mirrorRoot } = scenario.started.at(-1)!;
+      levels.push(path.relative(path.join(mirrorRoot, 'workspace'), shadowDir).split(path.sep).length);
+      const sent = scenario.calls.filter((call) => call.method === 'send').at(-1)!.args[0] as { content: string };
+      expect(sent.content).toBe(`look at ${path.join(shadowDir, 'seen.txt')}`);
+      await a.setExtraDirs!([project]);
+      expect(lastExtraDirs()).toEqual([shadowDir]);
+      await a.setExtraDirs!([]);
+      for (const input of scenario.started) {
+        expect(await readVirtual(a, events, path.join(input.shadowDir, 'seen.txt'))).toContain('in-project');
+      }
+    };
+    const replaceHost = async (from: string, to: string) => {
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      await host.dispose();
+      fs.renameSync(from, to);
+      host = createHost();
+    };
+    await visit();
+    await replaceHost(records, parked);
+    await visit();
+    await replaceHost(parked, records);
+    await visit();
+    expect(levels).toEqual([NAMED_WORKSPACE_LEVELS, LEGACY_WORKSPACE_SEGMENTS.length, NAMED_WORKSPACE_LEVELS]);
+    expect(new Set(scenario.started.map((input) => input.mirrorRoot)).size).toBe(1);
   });
 
   it('never points an old virtual path at another directory after a middle directory is removed and the task reconnects', async () => {

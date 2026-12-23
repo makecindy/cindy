@@ -1,9 +1,28 @@
 import type { InteractionDecision } from '@cindy/maker-core';
 
+export type PlanDecisionSource = 'user' | 'system' | 'shared_member' | 'unverified';
+export type MigratedDecisionResolver = (decision: InteractionDecision, source?: PlanDecisionSource) => void;
+
+interface DeferredInteraction {
+  deferredDecision?: InteractionDecision;
+  deferredPlanSource?: PlanDecisionSource;
+}
+
+export function migratedDecisionResolver(entry: DeferredInteraction, isCurrent: () => boolean,
+  isPaused: () => boolean, resolve: MigratedDecisionResolver): MigratedDecisionResolver {
+  return (decision, source) => {
+    if (!isCurrent() || entry.deferredDecision) return;
+    if (isPaused()) {
+      entry.deferredDecision = decision;
+      entry.deferredPlanSource = source;
+    } else resolve(decision, source);
+  };
+}
+
 export interface SessionExecutionPauseInteractions {
-  pending: ReadonlyMap<string, { sessionId: string; deferredDecision?: InteractionDecision;
+  pending: ReadonlyMap<string, DeferredInteraction & { sessionId: string;
     timeoutId?: ReturnType<typeof setTimeout>; timeoutDeadlineAt?: number; timeoutRemainingMs?: number }>;
-  resolve(requestId: string, decision: InteractionDecision): void;
+  resolve(requestId: string, decision: InteractionDecision, source?: PlanDecisionSource): void;
   resumeTimeout(requestId: string): void;
 }
 
@@ -29,8 +48,11 @@ export function applySessionExecutionPause(
     } else if (!deps.coordinator.isExecutionPaused?.(id)) {
       if (entry.deferredDecision) {
         const decision = entry.deferredDecision;
+        const source = entry.deferredPlanSource;
         entry.deferredDecision = undefined;
-        deps.interactions!.resolve(requestId, decision);
+        entry.deferredPlanSource = undefined;
+        if (source) deps.interactions!.resolve(requestId, decision, source);
+        else deps.interactions!.resolve(requestId, decision);
       } else deps.interactions!.resumeTimeout(requestId);
     }
   }
@@ -48,7 +70,7 @@ export async function runSessionExecutionAction(params: {
     setExecutionPaused(id: string, paused: boolean): void;
     isExecutionPaused(id: string): boolean;
     isQueuePaused(id: string): boolean;
-    getQueueBlockAfterResume(id: string): { code: string; queuedMessageId: string; nextAction: string; message: string } | undefined;
+    getQueueBlock(id: string): { code: string; queuedMessageId: string; nextAction: string; message: string } | undefined;
     resume(id: string): unknown;
     retryLastErrorWithOutcome(id: string, expectedQueueHeadClientId?: string, expectedSwitchRevision?: number,
       guards?: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void>; ownerConfirmed?: boolean }): Promise<{
@@ -90,7 +112,7 @@ export async function runSessionExecutionAction(params: {
   }
   await deps.persist(id);
   await beforeMutation();
-  const queueBlock = action === 'resume' ? coordinator.getQueueBlockAfterResume(id) : undefined;
+  const queueBlock = action === 'resume' ? coordinator.getQueueBlock(id) : undefined;
   return { ok: true as const, result: {
     ...(action === 'retry' ? { status: 'requested' as const } : {}),
     executionPaused: coordinator.isExecutionPaused(id),

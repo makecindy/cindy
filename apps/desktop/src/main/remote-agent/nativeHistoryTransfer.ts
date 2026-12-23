@@ -5,14 +5,24 @@ import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { claudeOwnerToManifestValue, isClaudeOwnerManifestValue, readClaudeTranscriptOwner } from './claudeSessionOwner';
 
 export const NATIVE_HISTORY_CHUNK_BYTES = 512 * 1024;
 export const NATIVE_HISTORY_BACKUP_BYTES = 16 * 1024 * 1024;
 export const NATIVE_HISTORY_BACKUP_CHUNK_BYTES = 128 * 1024;
+export const NATIVE_HISTORY_ACCOUNT_MISMATCH = 'NATIVE_HISTORY_ACCOUNT_MISMATCH';
 const TTL_MS = 10 * 60_000;
 type Kind = 'claude-code' | 'codex' | 'pi';
 export type NativeHistoryPrefix = Pick<NativeHistoryManifest, 'bytes' | 'sha256'>;
 export const NATIVE_HISTORY_CHECKPOINT = 'nativeHistoryCheckpoint';
+export interface NativeHistoryTransferContext {
+  taskSessionId?: string;
+  providerId?: string | null;
+}
+export function isNativeHistoryAccountMismatch(error: unknown): boolean {
+  return error instanceof Error
+    && (error.message === NATIVE_HISTORY_ACCOUNT_MISMATCH || error.message.includes(NATIVE_HISTORY_ACCOUNT_MISMATCH));
+}
 export interface NativeHistoryCheckpointSnapshot {
   prefix?: NativeHistoryPrefix;
   assistantSha256: string;
@@ -23,6 +33,7 @@ export interface NativeHistoryManifest {
   nativeId: string;
   bytes: number;
   sha256: string;
+  claudeOwner?: string;
   state?: {
     threads: Array<Record<string, unknown>>;
     threadDynamicTools: Array<Record<string, unknown>>;
@@ -32,7 +43,7 @@ export interface NativeHistoryManifest {
 export type NativeHistoryCommand =
   | { action: 'export'; kind: Kind; nativeId: string }
   | { action: 'checkpoint-export'; runId: string; checkpoint: string; prefix?: NativeHistoryPrefix }
-  | { action: 'import'; manifest: NativeHistoryManifest }
+  | { action: 'import'; manifest: NativeHistoryManifest; providerId?: string }
   | { action: 'read'; id: string; offset: number; limit?: number; backup?: true }
   | { action: 'write'; id: string; offset: number; data: string }
   | { action: 'restore'; id: string }
@@ -62,6 +73,10 @@ export function parseNativeHistoryManifest(value: unknown): NativeHistoryManifes
   };
   if (!result.bytes || !/^[a-f0-9]{64}$/.test(result.sha256)) invalid();
   if (result.kind !== 'pi' && !/^[a-f0-9-]{36}$/i.test(result.nativeId)) invalid();
+  if (v.claudeOwner !== undefined) {
+    if (result.kind !== 'claude-code' || !isClaudeOwnerManifestValue(v.claudeOwner)) invalid();
+    result.claudeOwner = v.claudeOwner;
+  }
   if (v.state !== undefined) {
     const state = record(v.state);
     if (result.kind !== 'codex' || JSON.stringify(state).length > 512 * 1024) invalid();
@@ -90,7 +105,10 @@ export function parseNativeHistoryCommand(value: unknown): NativeHistoryCommand 
     if (!bytes || bytes > NATIVE_HISTORY_BACKUP_BYTES || !/^[a-f0-9]{64}$/.test(sha256)) invalid();
     return { action: v.action, runId, checkpoint, prefix: { bytes, sha256 } };
   }
-  if (v.action === 'import') return { action: 'import', manifest: parseNativeHistoryManifest(v.manifest) };
+  if (v.action === 'import') {
+    const providerId = v.providerId === undefined ? undefined : text(v.providerId, 128);
+    return { action: 'import', manifest: parseNativeHistoryManifest(v.manifest), ...(providerId !== undefined ? { providerId } : {}) };
+  }
   const id = text(v.id, 36);
   if (!/^[a-f0-9-]{36}$/.test(id)) invalid();
   if (v.action === 'release') return { action: v.action, id, ...(v.backup === true ? { backup: true } : {}) };
@@ -144,14 +162,17 @@ async function validatePiCheckpoint(file: string, assistantSha256: string): Prom
 
 export interface NativeHistoryStorage {
   locate(kind: Kind, nativeId: string, checkpoint?: boolean): Promise<{ file: string; state?: NativeHistoryManifest['state'] }>;
-  restore(file: string, manifest: NativeHistoryManifest, workingDir: string, assertCurrent: () => void): Promise<string>;
+  prepareImport?(manifest: NativeHistoryManifest, context: NativeHistoryTransferContext, assertCurrent: () => void): Promise<void>;
+  restore(file: string, manifest: NativeHistoryManifest, workingDir: string, assertCurrent: () => void,
+    context?: NativeHistoryTransferContext): Promise<string>;
 }
 
 export function createNativeHistoryTransfer(root: string, storage: NativeHistoryStorage) {
   let creating = 0;
   const transfers = new Map<string, {
     scope: string; file: string; manifest: NativeHistoryManifest; direction: 'export' | 'import';
-    offset: number; touched: number; busy: boolean; assertOwner: () => void;
+    offset: number; touched: number; busy: boolean; assertCurrent: () => void; assertReleaseAllowed: () => void;
+    providerId?: string | null;
   }>();
   const expiry = new Map<string, ReturnType<typeof setTimeout>>();
   const remove = async (id: string) => {
@@ -171,7 +192,8 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
     expiry.set(id, timer);
   };
   return async (scope: string, raw: unknown, workingDir: string, assertCurrent: () => void,
-    checkpoint?: NativeHistoryCheckpointSnapshot): Promise<unknown> => {
+    checkpoint?: NativeHistoryCheckpointSnapshot, assertReleaseAllowed = assertCurrent,
+    transferContext?: NativeHistoryTransferContext): Promise<unknown> => {
     const command = parseNativeHistoryCommand(raw);
     if (command.action === 'checkpoint-export') invalid();
     assertCurrent();
@@ -183,6 +205,16 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
       creating += 1;
       let dir: string | undefined;
       try {
+        const importProviderId = command.action === 'import'
+          ? (command.providerId !== undefined ? command.providerId : transferContext?.providerId)
+          : undefined;
+        if (command.action === 'import') {
+          await storage.prepareImport?.(command.manifest, {
+            ...transferContext,
+            ...(importProviderId !== undefined ? { providerId: importProviderId } : {}),
+          }, assertCurrent);
+          assertCurrent();
+        }
         const id = randomUUID();
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
         dir = await fs.mkdtemp(path.join(root, 'history-'));
@@ -214,8 +246,13 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
             checkpoint.assertUnchanged();
             await validatePiCheckpoint(file, checkpoint.assistantSha256);
           }
+          const claudeOwner = command.kind === 'claude-code'
+            ? claudeOwnerToManifestValue(await readClaudeTranscriptOwner(file))
+            : undefined;
           manifest = parseNativeHistoryManifest({ kind: command.kind, nativeId: command.nativeId,
-            bytes: before.size, sha256: await nativeHistoryDigest(file), ...(source.state ? { state: source.state } : {}) });
+            bytes: before.size, sha256: await nativeHistoryDigest(file),
+            ...(claudeOwner ? { claudeOwner } : {}),
+            ...(source.state ? { state: source.state } : {}) });
         } else {
           manifest = command.manifest;
           await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 });
@@ -225,7 +262,8 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
           && (prefix.bytes === manifest.bytes ? manifest.sha256 : await nativeHistoryDigest(file, { end: prefix.bytes - 1 })) === prefix.sha256
           ? prefix.bytes : 0;
         assertCurrent();
-        transfers.set(id, { scope, file, manifest, direction: command.action, offset: 0, touched: Date.now(), busy: false, assertOwner: assertCurrent });
+        transfers.set(id, { scope, file, manifest, direction: command.action, offset: 0, touched: Date.now(), busy: false,
+          assertCurrent, assertReleaseAllowed, ...(importProviderId !== undefined ? { providerId: importProviderId } : {}) });
         renew(id);
         if (checkpoint) return { id, manifest, offset };
         return { id, manifest };
@@ -238,7 +276,8 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
     }
     const entry = transfers.get(command.id);
     if (!entry || entry.scope !== scope) throw new Error('REMOTE_AGENT_NOT_FOUND');
-    entry.assertOwner();
+    if (command.action === 'release') entry.assertReleaseAllowed();
+    else entry.assertCurrent();
     if (entry.busy) throw new Error('REMOTE_AGENT_BUSY');
     entry.busy = true;
     entry.touched = Date.now();
@@ -266,7 +305,11 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
       }
       if (entry.offset !== entry.manifest.bytes || await nativeHistoryDigest(entry.file) !== entry.manifest.sha256) throw new Error('NATIVE_HISTORY_INCOMPLETE');
       assertCurrent();
-      const nativeId = await storage.restore(entry.file, entry.manifest, workingDir, assertCurrent);
+      const restoreContext: NativeHistoryTransferContext = {
+        ...transferContext,
+        ...(entry.providerId !== undefined ? { providerId: entry.providerId } : {}),
+      };
+      const nativeId = await storage.restore(entry.file, entry.manifest, workingDir, assertCurrent, restoreContext);
       assertCurrent();
       await remove(command.id);
       return { nativeId };
@@ -275,8 +318,13 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
 }
 
 export type NativeHistoryEndpoint = (command: NativeHistoryCommand) => Promise<unknown>;
+export interface TransferNativeHistoryOptions {
+  providerId?: string | null;
+  targetSupportsClaudeAccountCheck?: boolean;
+}
 export async function transferNativeHistory(source: NativeHistoryEndpoint, target: NativeHistoryEndpoint,
-  kind: Kind, nativeId: string, assertCurrent: () => void): Promise<string> {
+  kind: Kind, nativeId: string, assertCurrent: () => void, onProgress?: () => void,
+  options?: TransferNativeHistoryOptions): Promise<string> {
   let exported: string | undefined;
   let imported: string | undefined;
   try {
@@ -285,16 +333,36 @@ export async function transferNativeHistory(source: NativeHistoryEndpoint, targe
     exported = text(snapshot.id, 36);
     const manifest = parseNativeHistoryManifest(snapshot.manifest);
     if (manifest.kind !== kind || manifest.nativeId !== nativeId) invalid();
+    if (kind === 'claude-code' && manifest.claudeOwner !== undefined && options?.targetSupportsClaudeAccountCheck === false) {
+      throw new Error(NATIVE_HISTORY_ACCOUNT_MISMATCH);
+    }
     assertCurrent();
-    imported = text(record(await target({ action: 'import', manifest })).id, 36);
+    onProgress?.();
+    const providerId = kind === 'claude-code'
+      && options?.targetSupportsClaudeAccountCheck !== false
+      && typeof options?.providerId === 'string'
+      && options.providerId.trim().length > 0
+      ? options.providerId.trim()
+      : undefined;
+    imported = text(record(await target({
+      action: 'import',
+      manifest,
+      ...(providerId ? { providerId } : {}),
+    })).id, 36);
+    assertCurrent();
+    onProgress?.();
     for (let offset = 0; offset < manifest.bytes;) {
       assertCurrent();
       const data = text(record(await source({ action: 'read', id: exported, offset })).data, Math.ceil(NATIVE_HISTORY_CHUNK_BYTES / 3) * 4);
       const bytes = Buffer.from(data, 'base64');
       if (!bytes.length || bytes.length > NATIVE_HISTORY_CHUNK_BYTES || offset + bytes.length > manifest.bytes) invalid();
+      assertCurrent();
+      onProgress?.();
       const receipt = record(await target({ action: 'write', id: imported, offset, data }));
       offset += bytes.length;
       if (receipt.offset !== offset) invalid();
+      assertCurrent();
+      onProgress?.();
     }
     assertCurrent();
     const restored = text(record(await target({ action: 'restore', id: imported })).nativeId);

@@ -29,6 +29,7 @@ import { setSessionProvider, getSessionProvider, clearSessionProvider } from '..
 import { createHostSessionUpdate } from './session-update.ts';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { createHostService } from '../service.mjs';
+import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import { createInputQueue } from './input-queue.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createEventHub } from '../events.mjs';
@@ -48,7 +49,7 @@ import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconcile
 import { setModelWithWindowConfirmation } from '../../../desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts';
 import { bindTaskRestoreRetention, createHostTaskRestore } from './task-restore.ts';
 import { taskManagementStore } from '../../../desktop/src/main/task-management/store.ts';
-import { ARCHIVE_CANDIDATE_SELECT, taskArchiveKeepReason } from '../../../desktop/src/main/task-management/eligibility.ts';
+import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL, taskArchiveKeepReason } from '../../../desktop/src/main/task-management/eligibility.ts';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
@@ -100,7 +101,7 @@ async function fixture(t, opts = {}) {
     getMaker: () => maker, getMakerIfReady: () => maker,
     modelGroups: opts.modelGroups?.(async id => (await database.drizzle.select().from(sessions).where(eq(sessions.id, id)))[0]),
     publish: event => events.push(event),
-    createDbMessage: async () => {},
+    createDbMessage: opts.createDbMessage ?? (async () => {}),
     pendingHandoff: { set() {}, readGeneration: () => 0 },
     listProviderViews: async () => opts.providerViews ?? VIEWS,
     resolveConfiguredContextWindow: (_catalog, _agentKind, _providerId, modelId, budget) => {
@@ -113,7 +114,7 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -134,6 +135,7 @@ async function fixture(t, opts = {}) {
     restoreTaskToActive,
     persistSessionFields: (...args) => selection.persistSessionFields(...args),
     publish: event => events.push(event),
+    onPinned: opts.onPinned ?? (() => {}),
     setModel: (...args) => selection.setModel(...args),
     move: sessionMove.move,
     ...(opts.onSoftDelete ? { onSoftDelete: opts.onSoftDelete } : {}),
@@ -514,7 +516,7 @@ function closeFixture(t) {
     resolveConfiguredContextWindow: () => null, readStoredSessionContextWindowBudget: () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -653,6 +655,41 @@ test('move: an idle Codex task moves to a project; its runtime is closed, and th
   assert.deepEqual(movedEvents(f, 'move-codex').at(-1).patch, { workingDir: storedDir(to), workspaceKind: 'project', projectDir: null });
   assert.deepEqual(recentPushes(f), [{ type: 'plugin_push', channel: 'local-db:recent-workdirs:changed', payload: { path: storedDir(to) } }]);
   assert.ok((await listRecentWorkdirs()).find(entry => entry.path === storedDir(to))?.lastUsedAt > new Date(1_000).toISOString());
+});
+
+test('move: a legacy SSH project cannot mint a saved directory through the generic update', async t => {
+  const f = await fixture(t);
+  const id = 'legacy-ssh-project';
+  await f.task(id, { agentKind: 'codex', workDir: '/project' });
+  await f.database.drizzle.update(sessions).set({
+    remoteHostId: 'fixture', workspaceKind: 'project', projectDir: null,
+  }).where(eq(sessions.id, id));
+  const service = createHostService({ updateSession: f.update });
+  await assert.rejects(service('/api/sessions/update', {
+    sessionId: id, patch: { workingDir: '/project/.worktrees/topic', workspaceKind: 'project' },
+  }), { code: 'PERMISSION_DENIED' });
+  const row = await f.row(id);
+  assert.deepEqual([row.remoteHostId, row.workingDir, row.projectDir], ['fixture', '/project', null]);
+  assert.equal(movedEvents(f, id).length, 0);
+  await f.update(id, { title: 'Still editable' });
+  assert.equal((await f.row(id)).title, 'Still editable');
+  await f.update(id, { workingDir: '/project', workspaceKind: 'project' });
+  assert.equal((await f.row(id)).projectDir, null);
+  assert.deepEqual(movedEvents(f, id).at(-1).patch, { workingDir: '/project', workspaceKind: 'project', projectDir: null });
+});
+
+test('move: saving the same SSH project preserves its confirmed directory', async t => {
+  const project = await fixture(t);
+  const id = 'confirmed-ssh-project';
+  await project.task(id, { agentKind: 'codex', workDir: '/project' });
+  await project.database.drizzle.update(sessions).set({
+    remoteHostId: 'fixture', workspaceKind: 'project', projectDir: '/project',
+  }).where(eq(sessions.id, id));
+  const updated = await project.update(id, { workingDir: '/project', workspaceKind: 'project' });
+  assert.equal(updated.projectDir, '/project');
+  const row = await project.row(id);
+  assert.deepEqual([row.remoteHostId, row.workingDir, row.projectDir], ['fixture', '/project', '/project']);
+  assert.deepEqual(movedEvents(project, id).at(-1).patch, { workingDir: '/project', workspaceKind: 'project', projectDir: '/project' });
 });
 
 test('move: cold Pi and Codex tasks still release their executor state', async t => {
@@ -982,6 +1019,30 @@ test('archive and soft-delete use terminal transaction, guard deleteTarget, stop
   assert.equal((await f.row('del')).status, 'deleted');
 });
 
+test('desktop contract deletes a follow-up and its independent task, and refuses the wrong target', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const invoke = createHostService({ updateSession: f.update });
+  const contract = HOST_CONTRACT_CHANNELS.find(channel => channel.desktopChannel === 'local-db:sessions:update');
+  const remove = (id, deleteTarget) => invoke(contract.hostPath,
+    JSON.parse(JSON.stringify(contract.body([id, { status: 'deleted', deleteTarget }]))));
+  for (const id of ['parent', 'follow-up', 'promoted']) await f.task(id);
+  await f.database.drizzle.update(sessions).set({ parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: false }).where(eq(sessions.id, 'follow-up'));
+  await f.database.drizzle.update(sessions).set({ parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: true }).where(eq(sessions.id, 'promoted'));
+
+  await assert.rejects(remove('parent', 'side-chat'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(remove('promoted', 'side-chat'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(remove('parent', 'other'), { code: 'INVALID_PARAMS' });
+  for (const id of ['parent', 'follow-up', 'promoted']) assert.equal((await f.row(id)).status, 'active');
+
+  for (const [id, target] of [['follow-up', 'side-chat'], ['promoted', 'task']]) {
+    const { status, body } = await remove(id, target);
+    assert.equal(status, 200);
+    assert.equal(body.status, 'deleted');
+    assert.equal((await f.row(id)).status, 'deleted');
+  }
+  assert.equal((await f.row('parent')).status, 'active');
+});
+
 test('soft delete releases the route lock before draining and isolates parent cleanup failure', { timeout: 10_000 }, async t => {
   const cleaned = [];
   const diagnostics = [];
@@ -1295,7 +1356,15 @@ test('soft delete receipts settle through the Host and Device Link without repla
 });
 
 test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {
-  const f = await fixture(t);
+  const binding = { selection: { type: 'route', id: 'fixture' }, routeName: 'Fixture', autoSwitch: true };
+  let projectedBinding = binding;
+  const f = await fixture(t, {
+    modelGroups: readTask => ({
+      projectBinding: () => projectedBinding,
+      readBeforeSendSessionRow: readTask,
+      evaluateTurnRouting: async () => ({ action: 'keep', reason: 'no-alternative' }),
+    }),
+  });
   const id = 'host-sched-clear';
   await f.task(id);
   f.runtime(id, { usage: { contextWindow: 200_000 } });
@@ -1309,10 +1378,12 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
     fastMode: false,
   });
   await f.database.drizzle.update(sessions).set({ scheduledModelBaseline: remoteBaseline }).where(eq(sessions.id, id));
+  assert.deepEqual(f.selection.sessionRuntimeProjector(await f.row(id)).modelGroupBinding, binding);
 
   await f.update(id, { model: 'small' });
   assert.equal(intentOf(f)?.agentDeviceId, null, 'staged intent overrides the projected remote device');
 
+  projectedBinding = null;
   f.events.length = 0;
   await f.selection.applyPendingAgentSwitch(id);
   assert.equal((await f.row(id)).scheduledModelBaseline, null, 'landing clears scheduledModelBaseline');
@@ -1321,6 +1392,9 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
   const serialized = JSON.parse(JSON.stringify(routePatches.at(-1).patch));
   assert.equal(serialized.agentDeviceId, null);
   assert.equal(serialized.model, 'small');
+  assert.equal(serialized.modelGroupBinding, null);
+  assert.equal(serialized.modelGroupCurrentBinding, null);
+  assert.equal(Object.hasOwn(f.selection.sessionRuntimeProjector(await f.row(id)), 'modelGroupBinding'), false);
 });
 
 test('Host smart-route recovery normalizes an offline scheduled baseline permission for the landed engine', { timeout: 30_000 }, async t => {
@@ -1359,6 +1433,44 @@ test('Host smart-route recovery normalizes an offline scheduled baseline permiss
   assert.equal(row.permissionMode, 'ask');
   assert.equal(runtime.stablePermissionModeState.mode, 'ask');
   assert.equal(sessionPatchEvents(f, id).findLast(event => Object.hasOwn(event.patch, 'permissionMode'))?.patch.permissionMode, 'ask');
+});
+
+test('Host moves a task off a source turned off in an auto route, counts the pick, explains it, and stays quiet when nothing else can take over', { timeout: 30_000 }, async t => {
+  const id = 'host-source-disabled';
+  const notes = [];
+  const committed = [];
+  let decision = {
+    action: 'switch', cause: 'source-disabled', selection: { type: 'route', id: 'src:auto' },
+    groupName: 'OpenAI Auto', fromLabel: 'Big · prov-a', toLabel: 'Big · prov-b', fromSource: 'Provider A', decisionId: 'pick-1',
+    crossEngine: false, crossLocation: false,
+    target: { agentKind: 'cc', providerId: 'prov-b', model: 'big', agentDeviceId: null },
+  };
+  const f = await fixture(t, {
+    createDbMessage: async (sessionId, message) => { notes.push([sessionId, message.agentMeta?.pluginModelRoute]); },
+    modelGroups: readTask => ({
+      projectBinding: () => null,
+      readBeforeSendSessionRow: readTask,
+      describeTurnSwitchCause: (cause, detail) => `${cause}:${detail?.source}`,
+      commitTurnRoutePick: decisionId => { committed.push(decisionId); },
+      evaluateTurnRouting: async () => decision,
+    }),
+  });
+  await f.task(id);
+
+  await f.selection.applyPendingAgentSwitch(id);
+  assert.equal((await f.row(id)).providerId, 'prov-b');
+  assert.deepEqual(committed, ['pick-1']);
+  assert.deepEqual(notes.at(-1), [id, {
+    pluginName: 'OpenAI Auto', outcome: 'routed', modelName: 'Big · prov-b',
+    reason: 'source-disabled:Provider A', source: 'model-group',
+  }]);
+
+  const notesBeforeKeep = notes.length;
+  decision = { action: 'keep', reason: 'no-alternative' };
+  await f.selection.applyPendingAgentSwitch(id);
+  assert.equal((await f.row(id)).providerId, 'prov-b');
+  assert.deepEqual(committed, ['pick-1']);
+  assert.equal(notes.length, notesBeforeKeep);
 });
 
 test('Host can recover an ACP companion task to a built-in engine without enabling ACP automation targets', { timeout: 30_000 }, async t => {
@@ -1409,4 +1521,38 @@ test('Host Worker runtime writes cannot stage a switch from an ACP source observ
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
   assert.equal(accepted.effectiveProfile.agentKind, 'acp');
   assert.equal(accepted.pendingMutation?.profile.agentKind, 'claude-code');
+});
+
+test('pin: pinning through /sessions/update asks for the card summary once, unpinning does not, and a failing request leaves the update applied', { timeout: 30_000 }, async t => {
+  const pinned = [];
+  let failNext = false;
+  const f = await fixture(t, { onPinned: id => {
+    pinned.push(id);
+    if (failNext) throw new Error('summary trigger failed');
+  } });
+  await f.task('pin-a');
+  await f.update('pin-a', { pinnedAt: new Date(5000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a']);
+  await f.update('pin-a', { title: 'Renamed while pinned' });
+  await f.update('pin-a', { pinnedAt: null });
+  assert.deepEqual(pinned, ['pin-a']);
+  failNext = true;
+  await f.update('pin-a', { pinnedAt: new Date(6000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a', 'pin-a']);
+  assert.equal((await f.row('pin-a')).pinnedAt, 6000);
+});
+
+
+test('idle archive protects Slack Hook sessions with a desktop source at scan and commit', async t => {
+  const f = await fixture(t);
+  const id = 'idle-slack-hook';
+  await archivedTask(f, id, { status: 'active' });
+  await f.database.drizzle.update(sessions).set({ lastActivityAt: 1, source: 'desktop', imChannel: null })
+    .where(eq(sessions.id, id));
+  const guard = () => f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, Date.now()]);
+  assert.ok(await guard());
+  await f.database.drizzle.update(sessions).set({ imChannel: 'slack' }).where(eq(sessions.id, id));
+  const row = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.ok(row.attached);
+  assert.ok(!await guard());
 });

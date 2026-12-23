@@ -21,6 +21,7 @@ interface ClaudeEnvBuildOptions {
   sessionProviderId?: string | null;
   smallFastModel?: string;
   subagentModel?: string | null;
+  preResolvedLocalEndpoint?: string;
 }
 
 function serializeModelContextWindows(
@@ -65,6 +66,7 @@ export const SENSITIVE_ANTHROPIC_ENV_KEYS = [
   'CLAUDE_CONFIG_DIR',
   'CLAUDE_SECURESTORAGE_CONFIG_DIR',
   'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
+  'ANTHROPIC_SMALL_FAST_MODEL',
   'CLAUDE_CODE_SUBAGENT_MODEL',
 ] as const;
 
@@ -179,22 +181,6 @@ export async function buildClaudeEnv(
   if (behaviorFlags) {
     Object.assign(env, behaviorFlags);
   }
-  if (runtimeConfig.resolveClaudeToolSearch) {
-    env.ENABLE_TOOL_SEARCH = await runtimeConfig.resolveClaudeToolSearch({
-      credentialMode: options.credentialMode, sessionProviderId: options.sessionProviderId, spawnMode: mode,
-    });
-  }
-  const endpoint = nativeCliAuth ? undefined
-    : mode === 'local' && runtimeConfig.resolveLocalEndpoint
-      ? await runtimeConfig.resolveLocalEndpoint()
-      : mode === 'remote' && runtimeConfig.remoteEndpoint
-      ? runtimeConfig.remoteEndpoint
-      : runtimeConfig.endpoint;
-  if (nativeCliAuth) {
-    delete env.ANTHROPIC_BASE_URL;
-  } else if (endpoint) {
-    env.ANTHROPIC_BASE_URL = endpoint;
-  }
   const authOptions = options.credentialMode
     ? {
         credentialMode: options.credentialMode,
@@ -205,11 +191,49 @@ export async function buildClaudeEnv(
     : options.authModel
       ? { model: options.authModel }
       : undefined;
-  const authEnv = { ...(await auth.getAuthEnv({
-    ...authOptions,
-    ...(mode === 'local' && nativeCliAuth && options.nativeSubscriptionAccount
-      ? { nativeSubscriptionAccount: options.nativeSubscriptionAccount } : {}),
-  })) };
+  const [toolSearchResult, endpointResult, authEnvResult] = await Promise.allSettled([
+    Promise.resolve().then(() =>
+      runtimeConfig.resolveClaudeToolSearch
+        ? runtimeConfig.resolveClaudeToolSearch({
+            credentialMode: options.credentialMode,
+            sessionProviderId: options.sessionProviderId,
+            spawnMode: mode,
+          })
+        : undefined,
+    ),
+    Promise.resolve().then(() =>
+      nativeCliAuth
+        ? undefined
+        : mode === 'local' && options.preResolvedLocalEndpoint !== undefined
+          ? options.preResolvedLocalEndpoint
+          : mode === 'local' && runtimeConfig.resolveLocalEndpoint
+            ? runtimeConfig.resolveLocalEndpoint()
+            : mode === 'remote' && runtimeConfig.remoteEndpoint
+              ? runtimeConfig.remoteEndpoint
+              : runtimeConfig.endpoint,
+    ),
+    Promise.resolve().then(() =>
+      auth.getAuthEnv({
+        ...authOptions,
+        ...(mode === 'local' && nativeCliAuth && options.nativeSubscriptionAccount
+          ? { nativeSubscriptionAccount: options.nativeSubscriptionAccount }
+          : {}),
+      }),
+    ),
+  ]);
+  if (toolSearchResult.status === 'rejected') throw toolSearchResult.reason;
+  if (endpointResult.status === 'rejected') throw endpointResult.reason;
+  if (authEnvResult.status === 'rejected') throw authEnvResult.reason;
+  if (toolSearchResult.value !== undefined) {
+    env.ENABLE_TOOL_SEARCH = toolSearchResult.value;
+  }
+  const endpoint = endpointResult.value;
+  if (nativeCliAuth) {
+    delete env.ANTHROPIC_BASE_URL;
+  } else if (endpoint) {
+    env.ANTHROPIC_BASE_URL = endpoint;
+  }
+  const authEnv = { ...authEnvResult.value };
   if (mode === 'remote') {
     delete authEnv.CLAUDE_CONFIG_DIR;
   }

@@ -1,10 +1,32 @@
 import { describe, expect, it, vi } from "vitest";
 
 const mockLanguageTag = { current: "en-US" };
+const localeChangeListeners: Array<() => void> = [];
+const mockManualLocaleOverride = { current: null as string | null };
 vi.mock("expo-localization", () => ({
-  getLocales: () => [{ languageTag: mockLanguageTag.current }],
+  getLocales: vi.fn(() => [{ languageTag: mockLanguageTag.current }]),
+}));
+vi.mock("expo-localization/build/ExpoLocalization", () => ({
+  addLocaleListener: (listener: () => void) => {
+    localeChangeListeners.push(listener);
+    return {
+      remove: () => {
+        const index = localeChangeListeners.indexOf(listener);
+        if (index >= 0) localeChangeListeners.splice(index, 1);
+      },
+    };
+  },
+}));
+vi.mock("@/i18n/appLanguage", () => ({
+  getManualLocaleOverride: () => mockManualLocaleOverride.current,
 }));
 
+function setMockSystemLanguageTag(languageTag: string) {
+  mockLanguageTag.current = languageTag;
+  for (const listener of [...localeChangeListeners]) listener();
+}
+
+import { getLocales } from "expo-localization";
 import {
   authErrorMessages,
   authErrorText,
@@ -14,7 +36,7 @@ import {
   resolveLoginLocale,
   type LoginLocale,
 } from "@/auth/loginMessages";
-import { LOGIN_CONSENT_DIALOG } from "@/auth/loginSkinLayout";
+import { LOGIN_CONSENT_DIALOG, LOGIN_ERROR_TEXT, LOGIN_TEXT_LINK } from "@/auth/loginSkinLayout";
 
 const LOCALES: LoginLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "id", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
 
@@ -48,6 +70,17 @@ describe("loginMessages 5 语 catalog", () => {
       expect(catalog.endpointGateSubtitle, `locale=${locale}`).toContain(
         "{reason}",
       );
+    }
+  });
+
+  it("首屏扫码提示逐语只含一个 {action},拼上扫码登录后单行放得下", () => {
+    const estimate = (text: string) =>
+      [...text].reduce((sum, character) => sum + ((character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : 1) * LOGIN_TEXT_LINK.font, 0);
+    for (const locale of LOCALES) {
+      const catalog = loginMessages[locale];
+      expect(catalog.scanPrompt.split("{action}"), `locale=${locale}`).toHaveLength(2);
+      const line = catalog.scanPrompt.replace("{action}", catalog.signupScan);
+      expect(estimate(line), `locale=${locale} ${line}`).toBeLessThanOrEqual(LOGIN_ERROR_TEXT.width * 0.9);
     }
   });
 
@@ -163,7 +196,7 @@ describe("resolveLoginLocale 系统 locale 解析", () => {
 
 describe("loginText / authErrorText 按系统 locale 取文案", () => {
   it("繁中系统 locale 下取 zh-TW 文案", () => {
-    mockLanguageTag.current = "zh-Hant-TW";
+    setMockSystemLanguageTag("zh-Hant-TW");
     expect(loginText("title")).toBe(loginMessages["zh-TW"].title);
     expect(authErrorText("INVALID_CODE")).toBe(
       authErrorMessages.INVALID_CODE["zh-TW"],
@@ -179,16 +212,47 @@ describe("loginText / authErrorText 按系统 locale 取文案", () => {
       ["en-US", "en"],
     ];
     for (const [tag, expected] of expectations) {
-      mockLanguageTag.current = tag;
+      setMockSystemLanguageTag(tag);
       expect(getAuthLocale(), tag).toBe(expected);
     }
   });
 
   it("未知错误码回退 errorFallback,null 返回 null", () => {
-    mockLanguageTag.current = "ko-KR";
+    setMockSystemLanguageTag("ko-KR");
     expect(authErrorText("SOME_UNKNOWN_CODE")).toBe(
       loginMessages.ko.errorFallback,
     );
     expect(authErrorText(null)).toBeNull();
+  });
+});
+
+describe("loginText 系统 locale 缓存与失效", () => {
+  it("重复取词只解析一次系统 locale,locale 变更事件触发重新解析", () => {
+    setMockSystemLanguageTag("ko-KR");
+    const localesMock = vi.mocked(getLocales);
+    localesMock.mockClear();
+    expect(loginText("title")).toBe(loginMessages.ko.title);
+    const resolvedCalls = localesMock.mock.calls.length;
+    expect(resolvedCalls).toBe(1);
+    for (let index = 0; index < 50; index += 1) {
+      expect(loginText("title")).toBe(loginMessages.ko.title);
+    }
+    expect(localesMock.mock.calls.length).toBe(resolvedCalls);
+    setMockSystemLanguageTag("ja-JP");
+    expect(loginText("title")).toBe(loginMessages.ja.title);
+    expect(localesMock.mock.calls.length).toBe(resolvedCalls + 1);
+  });
+
+  it("手动语言覆盖每次调用都优先于缓存的系统 locale", () => {
+    setMockSystemLanguageTag("en-US");
+    const localesMock = vi.mocked(getLocales);
+    localesMock.mockClear();
+    expect(loginText("title")).toBe(loginMessages.en.title);
+    mockManualLocaleOverride.current = "ja";
+    expect(loginText("title")).toBe(loginMessages.ja.title);
+    expect(localesMock.mock.calls.length).toBe(1);
+    mockManualLocaleOverride.current = null;
+    expect(loginText("title")).toBe(loginMessages.en.title);
+    expect(localesMock.mock.calls.length).toBe(1);
   });
 });

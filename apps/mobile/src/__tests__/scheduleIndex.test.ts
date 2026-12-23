@@ -16,6 +16,7 @@ import {
   loadSessionScheduleIndexThrottled,
   noteScheduleEventInIndexCache,
   replaceSessionScheduleIndexEntries,
+  restoreSessionScheduleIndexEntries,
   resetScheduleIndexThrottleForTesting,
   SCHEDULE_INDEX_EVENT_COALESCE_MS,
   SCHEDULE_INDEX_FAILURE_TTL_MS,
@@ -582,6 +583,7 @@ describe('scheduleIndex', () => {
     expect(next.get('session-1')).toEqual({
       ...current.get('session-1'),
       running: false,
+      runningBeforeOffline: true,
     });
     expect(next.get('session-2')).toBe(current.get('session-2'));
     expect(next.get('other-device-session')).toBe(current.get('other-device-session'));
@@ -1004,6 +1006,21 @@ it('publishes a follow-up binding change even when the latest run metadata is un
   expect(updated.get('task')?.hasActiveFollowUp).toBe(false);
 });
 
+it('restores saved entries without replacing loaded ones and forgets the remembered run on refresh', () => {
+  const saved: RemoteSessionScheduleInfo = { scheduleId: 'watch', scheduleName: 'Saved', running: false,
+    runningBeforeOffline: true, latestRunAt: 1, unreadCount: 0, unreadRunIds: [], hasActiveFollowUp: true };
+  const loaded = { ...saved, scheduleName: 'Loaded', runningBeforeOffline: undefined };
+  const current = new Map([['loaded', loaded]]);
+
+  const restored = restoreSessionScheduleIndexEntries(current, { loaded: saved, missing: saved });
+  expect([...restored]).toEqual([['loaded', loaded], ['missing', saved]]);
+  expect(restoreSessionScheduleIndexEntries(restored, { missing: saved })).toBe(restored);
+
+  const { runningBeforeOffline: _ended, ...refreshed } = saved;
+  const updated = replaceSessionScheduleIndexEntries(restored, ['missing'], new Map([['missing', refreshed]]));
+  expect(updated.get('missing')).toEqual(refreshed);
+});
+
 it('detects latestFailedRun.scheduleStatus changes when updating session schedule entries', () => {
   const info: RemoteSessionScheduleInfo = {
     scheduleId: 'other', scheduleName: 'Other', scheduleStatus: 'active',
@@ -1135,6 +1152,7 @@ it('preserves running, unread, and failure-notice semantics from compact sidebar
         finishedAt: 25,
         failureKind: 'precheck',
         preRunBlocked: true,
+        precheckContext: { script: 'check.mjs', failures: 2 },
         errorMsg: 'pre-run hook failed',
         prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },
         missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
@@ -1167,6 +1185,9 @@ it('preserves running, unread, and failure-notice semantics from compact sidebar
     hasUnreadFailedRun: true,
     latestFailedRun: {
       runId: 'r-failed',
+      preRunBlocked: true,
+      scheduleName: 'PR Check',
+      precheckContext: { script: 'check.mjs', failures: 2 },
       failureKind: 'precheck',
       errorMsg: 'pre-run hook failed',
       prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },

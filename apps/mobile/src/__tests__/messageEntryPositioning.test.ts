@@ -3,6 +3,14 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
+import {
+  computeMobileFocusViewportOffset,
+  MOBILE_ANCHOR_VERIFY_TOLERANCE,
+  mobileMessageListEffectiveContentHeight,
+  mobileMessageListEndOffset,
+  shouldAnimateMobileFocusScroll,
+} from '@/session/messageScroll';
+import { spacing } from '@/theme/tokens';
 
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -25,17 +33,29 @@ const ref = <T>(current: T) => ({ current });
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
-    historyPositioning: true, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
+    historyPositioning: true, companion: false, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
-    listRef: ref({ scrollToIndex: vi.fn(() => Promise.resolve()) }),
+    programmaticScrollGenerationRef: ref(0),
+    isDraggingRef: ref(false), isMomentumScrollingRef: ref(false), historyTouchStartYRef: ref(null),
+    scrollMetricsRef: ref({ contentHeight: 0, offsetY: 0, viewportHeight: 0 }),
+    topOverlayHeightRef: ref(0), bottomOverlayHeightRef: ref(0),
+    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll,
+    resolveMobileMessageHistoryAnchorOffset: vi.fn(() => null),
+    getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
+    mobileMessageHistoryAnchorIdentity: undefined,
+    listRef: ref({
+      scrollToIndex: vi.fn(() => Promise.resolve()),
+      getState: () => ({ scrollLength: 0, contentLength: 0, scroll: 0, data: [], sizeAtIndex: () => undefined }),
+    }),
     scrollToEndProgrammatically: vi.fn(), reconcileReopeningAnchor: vi.fn(),
     shouldRestoreMobileReadingPosition, canUseReadingTail: () => true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
@@ -61,6 +81,19 @@ describe('message entry lifecycle', () => {
     h.bindings.historyPositioning = true;
     h.layout(); h.layout();
     expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0, viewOffset: 24, animated: false });
+  });
+
+  it('relinquishes top-anchor ownership when restoring an eligible saved bookmark', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
+    h.bindings.anchoredTurnTopKeyRef.current = 'latest';
+    h.layout();
+    expect(h.bindings.anchoredTurnTopKeyRef.current).toBeNull();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0,
+      viewPosition: 0,
+      viewOffset: 24,
+      animated: false,
+    });
   });
 
   it('defers an explicit message seek while the task is hidden and applies it once on return', async () => {
@@ -99,7 +132,13 @@ describe('message entry lifecycle', () => {
     h.bindings.listRef.current.scrollToIndex.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
     h.layout(); h.focus();
     expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
-    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0.45, animated: false });
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0,
+      viewPosition: 0,
+      viewOffset: 16,
+      animated: false,
+    });
+    expect(h.bindings.reopeningAnchorRef.current?.source).toBe('focus');
     expect(h.state.revealed).toBe(false);
     finish(); await Promise.resolve();
     expect(h.state.revealed).toBe(true);
@@ -139,7 +178,13 @@ describe('message entry lifecycle', () => {
     expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0, viewOffset: 24, animated: false });
     expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
     const linked = fixture('latest', saved); linked.layout(); linked.focus();
-    expect(linked.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0.45, animated: false });
+    expect(linked.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 1,
+      viewPosition: 0,
+      viewOffset: 16,
+      animated: false,
+    });
+    expect(linked.bindings.reopeningAnchorRef.current?.source).toBe('focus');
   });
 });
 
@@ -160,15 +205,30 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     });
     const bindings = {
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
+      disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureFollowSuspendedRef: ref(false),
+      disclosureViewportRef: ref(null), listRef: ref(null),
+      processViewport: { inspecting: ref(false) },
+      clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
+      scrollToOffsetProgrammatically: (offset: number) => correct(offset),
+      isUserControllingScroll: () => false,
+      MOBILE_ANCHOR_VERIFY_TOLERANCE, mobileMessageListEndOffset,
+      mobileMessageListEffectiveContentHeight, Platform: { OS: 'ios' }, spacing,
       isDraggingRef: ref(false),
+      pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
+      historyPrependNativeMvcpDisabledRef: ref(false),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),
+      noteAndroidNativeMvcpActivity: vi.fn(),
       refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
+    Object.assign(bindings, { normalizeMessageScrollMetrics: callback('const contentHeight = mobileMessageListEffectiveContentHeight', bindings) });
     const resize = callback('contentHeight: height', bindings);
+    Object.assign(bindings, { reconcileDisclosureViewportShrink: callback('const endOffset = mobileMessageListEndOffset(metrics)', bindings) });
     const layout = callback('const viewportHeight = event.nativeEvent.layout.height', bindings);
     resize(390, 1800);
     expect(correct).toHaveBeenLastCalledWith(956);
@@ -190,4 +250,77 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     expect(correct).not.toHaveBeenCalled();
     follower.reset();
   } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
+it('re-enables automatic ownership before checking turn-top anchor when a stale bookmark is invalidated by a completed reply', () => {
+  const nearBottomRef = ref(false);
+  const userScrollForOlderRef = ref(true);
+  const scrollToBottom = vi.fn();
+  const checkTurnTopAnchor = vi.fn((contentHeight: number) => {
+    expect(nearBottomRef.current).toBe(true);
+    expect(userScrollForOlderRef.current).toBe(false);
+    expect(contentHeight).toBe(1800);
+    nearBottomRef.current = false;
+    return 'anchor-reply-top';
+  });
+  const saved = {
+    atEnd: false,
+    anchor: { key: 'older', viewportOffset: 24 },
+    readingTail: { clientId: 'old-tail' },
+  };
+  const effect = callback('if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK)', {
+    historyActive: true,
+    historyPositioning: true,
+    initialAnchorDoneRef: ref(true),
+    focusedItemKeyRef: ref(null),
+    entryBookmarkRef: ref(saved),
+    WAITING_FOR_ENTRY_BOOKMARK: 'waiting',
+    bookmarkHydrating: false,
+    readingPositionActiveRef: ref(() => true),
+    readingPosition: { read: () => saved, write: vi.fn() },
+    seekReadingBookmark: vi.fn(),
+    anchoredTurnTopKeyRef: ref(null),
+    canUseReadingTail: () => true,
+    shouldRestoreMobileReadingPosition,
+    readingTailRef: ref({ clientId: 'new-completed-reply' }),
+    nearBottomRef,
+    userScrollForOlderRef,
+    checkTurnTopAnchorRef: ref(checkTurnTopAnchor),
+    scrollMetricsRef: ref({ contentHeight: 1800, offsetY: 200, viewportHeight: 800 }),
+    scrollToBottom,
+  });
+  effect();
+  expect(checkTurnTopAnchor).toHaveBeenCalledExactlyOnceWith(1800);
+  expect(scrollToBottom).not.toHaveBeenCalled();
+
+  const holdNearBottomRef = ref(false);
+  const holdCheckTurnTopAnchor = vi.fn(() => {
+    expect(holdNearBottomRef.current).toBe(false);
+    return 'hold-reply-top';
+  });
+  const holdEffect = callback('if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK)', {
+    historyActive: true,
+    historyPositioning: true,
+    initialAnchorDoneRef: ref(true),
+    focusedItemKeyRef: ref(null),
+    entryBookmarkRef: ref(saved),
+    WAITING_FOR_ENTRY_BOOKMARK: 'waiting',
+    bookmarkHydrating: false,
+    readingPositionActiveRef: ref(() => true),
+    readingPosition: { read: () => saved, write: vi.fn() },
+    seekReadingBookmark: vi.fn(),
+    anchoredTurnTopKeyRef: ref('new-completed-reply'),
+    canUseReadingTail: () => true,
+    shouldRestoreMobileReadingPosition,
+    readingTailRef: ref({ clientId: 'new-completed-reply' }),
+    nearBottomRef: holdNearBottomRef,
+    userScrollForOlderRef: ref(false),
+    checkTurnTopAnchorRef: ref(holdCheckTurnTopAnchor),
+    scrollMetricsRef: ref({ contentHeight: 1800, offsetY: 200, viewportHeight: 800 }),
+    scrollToBottom,
+  });
+  holdEffect();
+  expect(holdCheckTurnTopAnchor).toHaveBeenCalledExactlyOnceWith(1800);
+  expect(holdNearBottomRef.current).toBe(false);
+  expect(scrollToBottom).not.toHaveBeenCalled();
 });

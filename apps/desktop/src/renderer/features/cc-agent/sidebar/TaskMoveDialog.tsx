@@ -15,6 +15,10 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
+import {
   formatTaskMoveBytes,
   readTaskMoveAutoContinue,
   requestTaskMove,
@@ -33,7 +37,34 @@ const actionButton = {
 
 const MOVE_INFO_REFRESH_MS = 2000;
 
-type Unavailable = 'offline' | 'remoteControl' | 'upgrade' | 'model' | 'unreachable' | 'checking';
+type Unavailable =
+  | 'offline'
+  | 'remoteControl'
+  | 'upgrade'
+  | 'model'
+  | 'unreachable'
+  | 'checking'
+  | 'MIGRATION_PEER_REJECTED'
+  | 'MIGRATION_NO_SPACE'
+  | 'MIGRATION_RELAY_BLOCKED'
+  | 'MIGRATION_HOST_NOT_READY';
+
+function unavailableReason(error: unknown): Unavailable {
+  const code = taskMoveErrorCode(error);
+  switch (code) {
+    case 'MIGRATION_UNSUPPORTED':
+      return 'upgrade';
+    case 'MIGRATION_TARGET_UNREACHABLE':
+      return 'offline';
+    case 'MIGRATION_PEER_REJECTED':
+    case 'MIGRATION_NO_SPACE':
+    case 'MIGRATION_RELAY_BLOCKED':
+    case 'MIGRATION_HOST_NOT_READY':
+      return code;
+    default:
+      return 'unreachable';
+  }
+}
 interface Candidate {
   device: DeviceLinkDeviceView;
   unavailable: Unavailable | null;
@@ -90,8 +121,18 @@ export function TaskMoveDialog({
     const team = session.orcaRole === 'lead';
     void (async () => {
       try {
+        if (await isDeviceLinkDirectoryStopped()) {
+          if (alive()) setCandidates([]);
+          return;
+        }
+        if (!alive()) return;
         const [list, source] = await Promise.all([
-          window.electronAPI.deviceLink.listDevices(),
+          window.electronAPI.deviceLink.listDevices().catch((err: unknown) => {
+            if (isDeviceLinkPermissionDeniedError(err)) {
+              return { devices: [] as DeviceLinkDeviceView[] };
+            }
+            throw err;
+          }),
           requestTaskMove(session, { action: 'caps' }),
         ]);
         if (!alive()) return;
@@ -131,8 +172,7 @@ export function TaskMoveDialog({
               }),
               (e: unknown): Candidate => ({
                 device,
-                unavailable:
-                  taskMoveErrorCode(e) === 'MIGRATION_UNSUPPORTED' ? 'upgrade' : 'unreachable',
+                unavailable: unavailableReason(e),
                 projects: [],
                 gitMove: false,
               }),
@@ -215,7 +255,10 @@ export function TaskMoveDialog({
     if (chosen && target === initialDeviceId) return;
     setTarget(candidates.find((c) => c.unavailable === null)?.device.deviceId ?? '');
   }, [candidates, target]);
-  useEffect(() => setProject(''), [target]);
+  useEffect(() => {
+    setProject('');
+    setError('');
+  }, [target]);
   const selected = candidates?.find((c) => c.device.deviceId === target && c.unavailable === null);
   const changesOnly = !!estimate?.changesOnly && selected?.gitMove !== false;
   const needsWholeEstimate = !!estimate?.changesOnly && selected?.gitMove === false;
@@ -394,7 +437,9 @@ export function TaskMoveDialog({
                               <span className="ml-auto text-xs text-[var(--confirm-desc)]">
                                 {unavailable === 'checking'
                                   ? t('taskMove.loading')
-                                  : t(`taskMove.dialog.unavailable.${unavailable}`)}
+                                  : unavailable.startsWith('MIGRATION_')
+                                    ? errorText(unavailable)
+                                    : t(`taskMove.dialog.unavailable.${unavailable}`)}
                               </span>
                             )}
                           </span>
@@ -519,12 +564,12 @@ export function TaskMoveDialog({
                 </p>
               </>
             )}
-            {error && (
-              <p role="alert" className="mt-3 text-sm text-[var(--error-fg)]">
-                {errorText(error)}
-              </p>
-            )}
           </div>
+          {error && (
+            <p role="alert" className="mt-3 max-h-[25vh] shrink-0 overflow-y-auto text-sm text-[var(--error-fg)]">
+              {errorText(error)}
+            </p>
+          )}
           <div className="mt-6 flex flex-wrap justify-end gap-2.5">
             <Button {...actionButton} variant="secondary" disabled={busy} onClick={onDismiss}>
               {t('taskMigration.cancel')}

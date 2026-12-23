@@ -200,6 +200,10 @@ export class GhostCardService {
 
   async flushWrites(): Promise<void> { await Promise.all(this.pendingWrites.keys()); }
 
+  pendingWriteCount(): number {
+    return this.pendingWrites.size;
+  }
+
   ownerOf(callId: string): string | null {
     return this.calls.get(callId)?.ghostId ?? null;
   }
@@ -348,7 +352,9 @@ export class GhostCardService {
         callId: p.callId,
         error: err instanceof Error ? err.message : String(err),
       });
-    }).finally(() => this.pendingWrites.delete(pending));
+    }).finally(() => {
+      this.pendingWrites.delete(pending);
+    });
     this.pendingWrites.set(pending, senderGhostId);
     this.deps.broadcast({
       callId: p.callId,

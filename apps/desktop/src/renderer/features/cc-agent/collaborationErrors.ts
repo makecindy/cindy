@@ -7,16 +7,16 @@ import type { CreateWorkerForm } from './CreateWorkerPopover';
 import { extractIpcError } from '@/utils/ipcError';
 
 export class RemoteWorkerProjectCapabilityError extends Error {
-  constructor() {
-    super('Could not confirm Worker project capability on the controlled computer');
+  constructor(cause?: unknown) {
+    super('Could not confirm Worker project capability on the controlled computer', { cause });
   }
 }
 
-type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree' | 'workerDialogue'>;
 
 export function hasWorkerProjectFields(options: WorkerProjectOptions): boolean {
   return !options.executionDeviceId && (
-    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined
+    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined || options.workerDialogue === true
   );
 }
 
@@ -36,6 +36,7 @@ export function remoteWorkerProjectFailure(err: unknown, options: WorkerProjectO
 interface CollaborationStartErrorOptions {
   continueAsSingleSession?: boolean;
   remoteDevice?: boolean;
+  executionDeviceName?: string;
 }
 
 const ACTIONABLE_COLLABORATION_ERROR_CODES = new Set([
@@ -55,7 +56,11 @@ export function getCollaborationStartErrorMessage(
   const accessRevoked = ipcError?.code === 'DEVICE_LINK_ACCESS_REVOKED';
   const recoveryKey = sharedTaskRecoveryI18nKey(err);
   const limitKey = remoteAgentLimitErrorKey(err);
+  const workdirError = ipcError?.code.startsWith('REMOTE_WORKDIR_')
+    ? executionDeviceErrorMessage(err, t, options.executionDeviceName, undefined)
+    : null;
   const base = (() => {
+    if (workdirError) return workdirError;
     if (accessRevoked) return t('settings.remoteControl.accessRevokedByPeer');
     if (err instanceof RemoteWorkerProjectCapabilityError) return t('orca.workerProject.remoteUnsupported');
     if (recoveryKey) return t(recoveryKey);
@@ -77,7 +82,7 @@ export function getCollaborationStartErrorMessage(
         : 'newChat.collaboration.startFailed',
     );
   })();
-  if (options.continueAsSingleSession && (options.remoteDevice || accessRevoked || recoveryKey || limitKey)) {
+  if (options.continueAsSingleSession && (options.remoteDevice || accessRevoked || recoveryKey || limitKey || workdirError)) {
     return `${base}${t('newChat.collaboration.remoteContinueNotice')}`;
   }
   return base;

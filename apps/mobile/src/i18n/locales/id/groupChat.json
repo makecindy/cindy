@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Chat grup tersembunyi",
+    "empty": "Tidak ada chat grup tersembunyi",
+    "restore": "Tampilkan",
+    "loading": "Memuat…",
+    "conflict": "Visibilitas grup berubah. Coba lagi."
+  },
   "assistant": {
     "actingFor": "{{name}} · untuk {{person}}"
   },
@@ -86,7 +93,18 @@
     "placeholderPlanProposed": "Ingin ganti orang atau ubah langkah? Katakan saja…",
     "placeholderPlanWaiting": "Ingin {{name}} mengubah sesuatu? Katakan saja…",
     "placeholderPlanRunning": "Yang kamu katakan diteruskan ke {{name}} yang sedang mengerjakannya…",
-    "send": "Kirim"
+    "send": "Kirim",
+    "topicPlaceholder": "Mulai topik baru…",
+    "titlePlaceholder": "Tambahkan judul (opsional)",
+    "addTitle": "Tambahkan judul",
+    "removeTitle": "Hapus judul",
+    "managersOnlyTopicNotice": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk membalas.",
+    "newTopic": "Topik baru",
+    "closeNewTopic": "Tutup kolom topik",
+    "slowmodeActive": "Mode lambat: 1 pesan setiap {{duration}}",
+    "slowmodeTopicActive": "Mode lambat: 1 topik baru setiap {{duration}}",
+    "slowmodeCooldown": "Mode lambat · tunggu {{duration}} untuk mengirim",
+    "slowmodeTopicCooldown": "Mode lambat · tunggu {{duration}} untuk membuat topik"
   },
   "timeline": {
     "newMessages_one": "{{count}} pesan baru",
@@ -137,16 +155,26 @@
         "details": "Setelah Cindy dan jaringan kembali normal, kirim ulang pesanmu."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Periksa komputer yang menjalankan asisten di pengaturan grup.",
+        "details": "Jika Anda yang mengirim permintaan, periksa komputer pilihan Anda untuk asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru."
+      },
+      "unknown": {
+        "advice": "Periksa anggota mana yang akan membalas.",
+        "details": "Periksa anggota mana yang akan membalas dan pastikan modelnya tersedia, lalu kirim ulang pesan."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas sesi jarak jauh.",
-        "advice": "Minta pemilik Rekan mengarsipkan sesi yang tidak dipakai.",
-        "details": "Minta pemilik Rekan mengarsipkan sesi yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”."
+        "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas tugas jarak jauh.",
+        "advice": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai.",
+        "details": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total sesi jarak jauh.",
-        "advice": "Minta pemilik komputer jarak jauh melepaskan sesi yang tidak dipakai atau menaikkan batas.",
-        "details": "Minta pemilik komputer itu melepaskan sesi yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”."
+        "summary": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total tugas jarak jauh.",
+        "advice": "Minta pemilik komputer jarak jauh melepaskan tugas yang tidak dipakai atau menaikkan batas.",
+        "details": "Minta pemilik komputer itu melepaskan tugas yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} tidak bisa membalas: model saat ini tidak mendukung gambar.",
@@ -196,15 +224,16 @@
     },
     "runtimeFailureSetupHint": "Untuk mengubah model atau pengaturan, lakukan di komputer tempat Rekan ini berjalan.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "Panggilan alat {{name}} tidak dijalankan: otorisasi di grup sudah kedaluwarsa atau tidak mengizinkan tindakan ini. Minta pemilik Rekan mengajukannya lagi di grup ini.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "Otorisasi obrolan grup untuk {{name}} belum bisa diverifikasi, jadi panggilan alat ini tidak dijalankan. Coba lagi setelah koneksi pulih.",
-      "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh atau melebihi batas jumlah. Kirim ulang lampiran yang dibutuhkan untuk permintaan ini.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-      "ATTACHMENTS_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline."
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} tidak bisa menjalankan tindakan ini karena izin grup sudah kedaluwarsa atau tidak diizinkan.\nMinta pemilik rekan untuk mengirim ulang permintaan di grup ini.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Izin grup untuk {{name}} sementara belum bisa diverifikasi, jadi tindakan ini tidak dijalankan.\nCoba lagi setelah koneksi pulih.",
+      "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran gagal dikirim ke {{name}} karena gagal diunduh atau melewati batas jumlah.\nKirim ulang lampiran yang diperlukan.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran gagal diunduh sehingga tidak sampai ke {{name}}.\nKirim ulang lampiran yang diperlukan.",
+      "ATTACHMENTS_LIMIT_REACHED": "Jumlah lampiran melewati batas sehingga sebagian tidak sampai ke {{name}}.\nKirim sisanya secara bertahap.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran gagal diunduh dan lainnya melewati batas jumlah untuk {{name}}.\nKirim ulang secara bertahap.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "Saat ini belum ada Cindy yang online di komputer {{name}}.\nBuka dan sambungkan Cindy di komputermu, lalu coba lagi.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} belum memilih komputer untuk grup ini.\nPilih satu komputer dan permintaan ini akan dilanjutkan otomatis.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.\nPastikan Cindy di komputer itu online, atau pilih komputer lain.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
     }
   },
   "plan": {
@@ -352,7 +381,30 @@
     "allowMemberMentionAll": "Izinkan semua anggota @everyone",
     "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
     "allowMentionAllBots": "Izinkan @semua Rekan",
-    "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
+    "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu.",
+    "botReplyInThread": "Balasan bot di utas",
+    "botReplyInThreadHint": "Cindy grup dan rekan membalas di utas pesan asli. Utas yang ada tidak berubah.",
+    "topicModeSection": "Mode Topik",
+    "topicMode": "Mode Topik",
+    "topicModeHint": "Mengatur beranda grup menjadi daftar topik. Balasan tetap di dalam masing-masing topik dan tidak bisa dibagikan ke beranda grup.",
+    "topicModeSwitchTitle": "Aktifkan Mode Topik?",
+    "topicModeSwitchMessage": "Balas otomatis sedang diatur ke “Semua Rekan membalas”. Mengaktifkan Mode Topik juga mengubahnya menjadi “Hanya yang di-@ membalas”.",
+    "topicModeSwitchConfirm": "Aktifkan Mode Topik",
+    "topicPostPermission": "Siapa yang dapat membuat topik baru",
+    "topicPostPermissionAll": "Semua anggota",
+    "topicPostPermissionManagers": "Hanya pemilik grup dan admin",
+    "replyModeTopicAllNote": "Di Mode Topik, balas otomatis hanya berlaku untuk topik baru di beranda grup. Balasan di dalam topik tetap memerlukan @mention atau kutipan.",
+    "slowmodeSection": "Mode lambat",
+    "slowmodeOff": "Nonaktif",
+    "slowmodeSeconds": "{{count}} dtk",
+    "slowmodeMinutes": "{{count}} mnt",
+    "slowmodeHours": "{{count}} jam",
+    "messageSlowmode": "Jeda pesan",
+    "messageSlowmodeHint": "Jeda minimum antar pesan untuk anggota. Pemilik grup, admin, dan rekan dikecualikan.",
+    "topicPostSlowmode": "Jeda topik baru",
+    "topicPostSlowmodeHint": "Jeda minimum untuk topik baru dan balasan. Pemilik grup, admin, dan rekan dikecualikan.",
+    "topicReplySlowmode": "Jeda balasan topik",
+    "topicReplySlowmodeHint": "Jeda minimum antar balasan di dalam topik. Pemilik grup, admin, dan rekan dikecualikan."
   },
   "errors": {
     "memberLimit": "Satu grup butuh 2–6 Rekan",
@@ -382,7 +434,19 @@
     "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone.",
     "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati",
     "stopOwnershipUnknown": "Sebagian pekerjaan tidak bisa dihentikan karena pengajunya tidak bisa dipastikan.",
-    "nothingToStop": "Tidak ada pekerjaan aktif yang bisa dihentikan."
+    "nothingToStop": "Tidak ada pekerjaan aktif yang bisa dihentikan.",
+    "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
+    "threadShareForbidden": "Berbagi balasan ke beranda grup tidak tersedia di Mode Topik.",
+    "topicRootDeleted": "Topik ini telah dihapus dan tidak menerima balasan lagi.",
+    "messageDeleteForbidden": "Kamu tidak memiliki izin untuk menghapus pesan ini.",
+    "slowmodeLimited": "Mode lambat aktif. Tunggu hingga jeda selesai sebelum mengirim lagi.",
+    "topicLocked": "Topik ini dikunci dan tidak lagi menerima balasan.",
+    "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka kunci topik.",
+    "botInviteForbidden": "Anda tidak memiliki izin untuk menambahkan rekan ke grup ini.",
+    "externalInviteForbidden": "Anggota eksternal tidak dapat mengundang anggota baru.",
+    "orgPolicyLocked": "Pengaturan ini dikunci oleh kebijakan organisasi Anda.",
+    "publicAddressConflict": "Nonaktifkan tautan publik grup sebelum beralih ke khusus organisasi.",
+    "joinRequestAlreadyDecided": "Permintaan bergabung ini sudah diproses oleh admin lain."
   },
   "followUp": {
     "next": "Pembagian kerja · Langkah berikutnya",
@@ -409,7 +473,7 @@
   },
   "lifecycle": {
     "dissolve": "Bubarkan grup",
-    "dissolveNote": "Setelah dibubarkan, grup tidak bisa dipulihkan. Semua anggota tidak bisa mengirim pesan, pekerjaan yang berjalan berhenti, dan undangan tidak berlaku. Anggota tetap bisa melihat riwayat pesan yang memang boleh mereka akses.",
+    "dissolveNote": "Tindakan ini tidak dapat dibatalkan. Pengiriman pesan dan pekerjaan berjalan akan berhenti untuk semua orang, undangan kedaluwarsa, dan grup otomatis dihapus dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian.",
     "hide": "Hapus dari daftarku",
     "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
     "leave": "Keluar dari grup",
@@ -417,7 +481,9 @@
     "unavailable": "Server atau komputer saat ini belum mendukung tindakan ini.",
     "dissolved": "Grup ini sudah dibubarkan. Riwayat yang boleh kamu akses masih bisa dibaca.",
     "failed": "Tindakan belum selesai. Coba lagi.",
-    "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar."
+    "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
+    "leaveAndDissolve": "Keluar dan bubarkan grup",
+    "leaveAndDissolveNote": "Tidak ada anggota lain di grup ini. Keluar akan membubarkan grup dan menghapusnya dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian."
   },
   "thread": {
     "openFailed": "Tidak bisa membuka topik ini. Coba lagi.",
@@ -504,11 +570,27 @@
       "card": "Kartu"
     },
     "selectText": "Pilih teks",
-    "repliedToTopic": "Membalas topik"
+    "repliedToTopic": "Membalas topik",
+    "rootDeletedReadOnly": "Topik asli telah dihapus. Balasan sebelumnya tetap bersifat hanya baca.",
+    "deleteMessage": "Hapus pesan",
+    "deleteMessageTitle": "Hapus pesan ini?",
+    "deleteMessageBody": "Pesan ini akan dihapus permanen untuk semua anggota grup.",
+    "deleteTopicTitle": "Hapus topik ini?",
+    "deleteTopicMessage": "Topik asli akan dihapus permanen. Balasan yang ada tetap bersifat hanya baca.",
+    "deleteMessageConfirm": "Hapus",
+    "lockTopic": "Kunci topik",
+    "unlockTopic": "Buka kunci topik",
+    "lockTopicFailed": "Tidak dapat memperbarui status kunci topik.",
+    "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
+    "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
+    "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
+    "chatModeSwitchedToStandardBy": "{{name}} beralih ke obrolan standar",
+    "openOriginalSession": "Lihat percakapan asli"
   },
   "mask": {
     "toolAccess": "Izin tool",
     "catchup": {
+      "mentionedYou": "Menyebut Anda",
       "title": "Sebutan untukmu",
       "me": "Kamu",
       "markAll": "Tandai semua sudah dibaca",
@@ -649,6 +731,8 @@
     "nickname": "Nama panggilanmu di grup ini",
     "nicknameHint": "Hanya tampil di grup ini; biarkan kosong untuk memakai nama profil.",
     "groupAvatarHint": "Hanya tampil di grup ini. Akun dan grup lain tidak terpengaruh. Setelah dipulihkan ke bawaan, avatar akun yang dipakai.",
+    "changeGroupPicture": "Ubah foto grup",
+    "resetGroupPicture": "Tampilkan foto anggota",
     "companionTitle": "{{name}} di grup ini",
     "accessQuestion": "Bagaimana anggota lain bisa memakai {{name}}?",
     "accessNoneTitle": "Hanya kamu",
@@ -678,6 +762,7 @@
     "changeAvatar": "Ganti avatarmu di grup ini",
     "resetAvatar": "Pulihkan avatar bawaan",
     "avatarFailed": "Gagal mengganti avatar-mu di grup ini. Coba lagi.",
+    "groupPictureFailed": "Gagal mengubah foto grup. Coba lagi.",
     "inviteLinkNote": "Kirim tautannya ke teman. Mereka bergabung setelah mengonfirmasi.",
     "publicAddressHint": "Ini adalah tautan publik grup. Semua anggota menggunakan tautan yang sama.",
     "copy": "Salin",
@@ -687,7 +772,44 @@
     "saveFailed": "Gagal menyimpan. Coba lagi.",
     "authorizeTitle": "Izinkan grup ini memakai alat dan info milik {{name}}?",
     "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan.",
-    "yourTeammate": "Rekanmu"
+    "yourTeammate": "Rekanmu",
+    "leaveAndDissolveHint": "Tidak ada anggota lain; membubarkan dan menghapus dari daftar",
+    "transferLeaveTitle": "Alihkan kepemilikan dan keluar",
+    "transferLeaveDescription": "Pilih pemilik grup baru sebelum keluar. Rekanmu juga akan keluar dari grup ini.",
+    "transferLeaveLabel": "Pemilik grup baru",
+    "transferLeaveConfirm": "Alihkan dan keluar",
+    "transferLeaveRowHint": "Pilih pemilik baru dan keluar dalam satu langkah",
+    "hideQuiet": "Hanya sembunyikan dari daftarku",
+    "inviteBotsLocked": "Hanya pemilik dan admin grup yang dapat menambahkan rekan.",
+    "inviteBotsLockedExternal": "Anggota eksternal tidak dapat menambahkan rekan ke grup ini.",
+    "joinControlSection": "Akses bergabung & undangan",
+    "joinRequestsTitle": "Permintaan bergabung",
+    "joinRequestsHint": "Tinjau permintaan bergabung yang tertunda.",
+    "joinRequestsEmpty": "Tidak ada permintaan bergabung yang tertunda.",
+    "joinRequestApprove": "Setujui",
+    "joinRequestReject": "Tolak",
+    "joinRequestRejectAndBan": "Tolak & blokir",
+    "joinScope": "Siapa yang dapat bergabung",
+    "joinScopeAny": "Siapa saja",
+    "joinScopeOrgOnly": "Khusus anggota organisasi",
+    "orgPolicyLockedHint": "Dikendalikan oleh kebijakan organisasi Anda.",
+    "joinScopeOrgOnlyConfirmTitle": "Batasi anggota baru hanya untuk organisasi?",
+    "joinScopeOrgOnlyExistingExternal": "Saat ini ada {{count}} anggota eksternal di grup ini. Perubahan hanya memblokir akun eksternal baru; anggota yang ada tidak akan dikeluarkan.",
+    "joinScopeOrgOnlyDisablePublicAddress": "Tautan publik grup akan dinonaktifkan saat beralih ke khusus organisasi.",
+    "joinVerification": "Verifikasi bergabung",
+    "joinVerificationOpen": "Gabung langsung",
+    "joinVerificationExternalApproval": "Anggota eksternal perlu persetujuan",
+    "joinVerificationApprovalRequired": "Semua perlu persetujuan",
+    "joinVerificationClosed": "Dijeda (tautan dinonaktifkan)",
+    "joinVerificationOpenHint": "Pengguna yang memenuhi syarat dengan tautan valid dapat langsung bergabung.",
+    "joinVerificationExternalApprovalHint": "Anggota organisasi langsung bergabung; akun eksternal memerlukan persetujuan admin.",
+    "joinVerificationApprovalRequiredHint": "Bergabung via tautan undangan atau publik memerlukan persetujuan pemilik atau admin.",
+    "joinVerificationClosedHint": "Tautan undangan dan publik dijeda sampai dibuka kembali.",
+    "memberInvitePermission": "Siapa yang dapat mengundang anggota",
+    "botInvitePermission": "Siapa yang dapat menambahkan rekan",
+    "invitePermissionManagers": "Pemilik & admin",
+    "invitePermissionOrgMembers": "Anggota organisasi",
+    "invitePermissionAllMembers": "Semua anggota"
   },
   "invitation": {
     "join": "Bergabung ke grup",
@@ -715,7 +837,11 @@
       "forbidden": "Hubungi pengundang untuk memastikan izin bergabungmu.",
       "auth": "Masuk dulu, lalu muat ulang undangan ini.",
       "network": "Periksa koneksi lalu coba lagi. Undangan ini tetap disimpan.",
-      "uncertain": "Belum bisa dipastikan apakah kamu berhasil bergabung. Mencoba lagi akan memeriksa permintaan bergabung yang sama."
+      "uncertain": "Belum bisa dipastikan apakah kamu berhasil bergabung. Mencoba lagi akan memeriksa permintaan bergabung yang sama.",
+      "org_required": "Grup ini khusus anggota organisasi. Beralih ke akun organisasi yang sesuai lalu coba lagi.",
+      "banned": "Anda tidak dapat bergabung ke grup ini.",
+      "join_disabled": "Bergabung melalui tautan undangan sedang dijeda untuk grup ini.",
+      "approval_required": "Grup ini memerlukan persetujuan pemilik atau admin grup sebelum bergabung."
     },
     "joining": "Bergabung…",
     "close": "Tutup",
@@ -726,9 +852,21 @@
       "forbidden": "Akun ini tidak bisa bergabung",
       "auth": "Masuk dulu",
       "network": "Undangan tidak bisa dimuat",
-      "uncertain": "Hasil bergabung belum dipastikan"
+      "uncertain": "Hasil bergabung belum dipastikan",
+      "org_required": "Akun organisasi diperlukan",
+      "banned": "Tidak dapat bergabung",
+      "join_disabled": "Bergabung dijeda",
+      "approval_required": "Persetujuan diperlukan"
     },
-    "externalFormatError": "Buka lagi tautan lengkapnya dari pesan asli."
+    "externalFormatError": "Buka lagi tautan lengkapnya dari pesan asli.",
+    "requestJoin": "Minta bergabung",
+    "withdrawRequest": "Tarik permintaan",
+    "submitting": "Mengirim permintaan…",
+    "withdrawing": "Menarik permintaan…",
+    "pendingHint": "Menunggu persetujuan pemilik atau admin grup.",
+    "approvalRequiredHint": "Permintaan Anda akan ditinjau oleh pemilik atau admin grup sebelum bergabung.",
+    "noteLabel": "Catatan permintaan (opsional)",
+    "notePlaceholder": "Tambahkan catatan singkat untuk admin grup (opsional)"
   },
   "waitingForOwner": "Menunggu konfirmasi pemilik",
   "externalBadge": "Eksternal",
@@ -748,6 +886,21 @@
     "loadReactorsFailed": "Tidak dapat memuat siapa yang bereaksi",
     "unknownMember": "Anggota",
     "you": "Kamu",
-    "formerMember": "Mantan anggota"
+    "formerMember": "Mantan anggota",
+    "remaining_one": "dan {{count}} orang lainnya",
+    "remaining_other": "dan {{count}} orang lainnya"
+  },
+  "failureHint": {
+    "title": "Rekan gagal membalas",
+    "one": "{{name}} tidak dapat membalas",
+    "oneAnonymous": "Rekan tidak dapat membalas",
+    "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas"
+  },
+  "topicCard": {
+    "replyTopic": "Balas topik",
+    "expand": "Luaskan",
+    "collapse": "Ciutkan",
+    "lockedBadge": "Dikunci",
+    "viewTopic": "Lihat topik"
   }
 }

@@ -11,7 +11,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
-import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
+import { augmentRouteWithSameAccountRemoteFailovers, effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
@@ -981,6 +981,25 @@ describe('provider routes', () => {
       target: { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
       crossLocation: true,
     });
+    const readOnlyLane = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => singlePausedForSelected,
+        candidateFacts: (r, ctx, opts) => turnResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy-readonly',
+      {
+        source: 'bot',
+        agentKind: 'acp',
+        providerId: agyProviderId,
+        model: 'gemini-4-neon',
+        readOnlyLocal: true,
+        sdkSessionId: 'native-1',
+        lastTurnEndedAt: 950_000,
+      },
+    );
+    expect(readOnlyLane).not.toMatchObject({ action: 'switch' });
 
     const boundRemoteKey = modelGroupCandidateKey({
       agentKind: 'acp',
@@ -1254,4 +1273,85 @@ it('keeps remote Anthropic pool devices in auto:anthropic when subscriptionAccou
     { providerId: 'anthropic', accountId: 'acc-2' },
     { providerId: 'anthropic', accountId: 'acc-3' },
   ]);
+});
+
+it('applies autoName overrides to automatic smart providers and expanded children, and reverts when cleared', () => {
+  const views = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const custom = effective({ routes: [], autoName: { 'auto:openai': '工作池 (2)' } }, views);
+  const autoRoute = custom.sourceRoutes?.find((r) => r.id === 'auto:openai');
+  expect(autoRoute).toMatchObject({ id: 'auto:openai', name: '工作池 (2)', auto: true, customName: true });
+  expect(childrenOf(custom, 'auto:openai')[0]?.parent).toMatchObject({ id: 'auto:openai', name: '工作池 (2)' });
+  expect(modelGroupsConfigForRemote(custom, { includeSourceRoutes: true }).sourceRoutes?.[0]).toMatchObject({
+    id: 'auto:openai',
+    name: '工作池 (2)',
+    customName: true,
+  });
+
+  const reverted = effective({ routes: [] }, views);
+  const defaultRoute = reverted.sourceRoutes?.find((r) => r.id === 'auto:openai');
+  expect(defaultRoute).toMatchObject({ id: 'auto:openai', name: 'OpenAI', auto: true });
+  expect(defaultRoute?.customName).toBeUndefined();
+});
+
+it('propagates autoReservePercent and manual source route reservePercent onto expanded children and remote payloads', () => {
+  const views = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const out = effective({
+    routes: [],
+    autoReservePercent: { 'auto:openai': 15 },
+    sourceRoutes: [{
+      id: 'sr-manual',
+      name: 'Manual OpenAI',
+      strategy: 'order',
+      reservePercent: 20,
+      sources: [{ providerId: 'openai' }],
+    }],
+  }, views);
+  expect(out.sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+  expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === 15)).toBe(true);
+  expect(childrenOf(out, 'sr-manual').every((child) => child.reservePercent === 20)).toBe(true);
+  expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+});
+
+it('skips disabled local candidates when expanding same-account remote failovers', () => {
+  const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+  });
+  const remoteOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+    remoteInvocationEnabled: true,
+  });
+  const catalog = {
+    views: [localOpenAi],
+    agents: AGENTS,
+    remote: new Map([['studio', [remoteOpenAi]]]),
+    localAccounts: new Map([['openai', [{ id: 'a1', label: 'a1', accountKey: 'acct-1', usable: true }]]]),
+    available: () => true,
+  };
+  const disabledOnly = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-off',
+    name: 'Manual Off',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna', off: true }],
+  }, catalog);
+  expect(disabledOnly.route.candidates).toHaveLength(1);
+  expect(disabledOnly.failoverCovers.size).toBe(0);
+
+  const enabled = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-on',
+    name: 'Manual On',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna' }],
+  }, catalog);
+  expect(enabled.route.candidates).toHaveLength(2);
+  expect(enabled.route.candidates[1]).toMatchObject({ agentDeviceId: 'studio', providerId: 'openai', tier: 'fallback' });
 });

@@ -1,8 +1,47 @@
 import { open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
+import type { ListAgentSkillsResult } from '../../types/palette.js';
 import type { PluginEngineBriefingSkill } from './briefing.js';
 
+export function formatPluginEngineAgentSkills(
+  skills: readonly PluginEngineBriefingSkill[],
+): ListAgentSkillsResult {
+  return {
+    skills: skills.flatMap((skill) => skill.path ? [{
+      kind: 'agent-skill' as const,
+      name: skill.name,
+      ...(skill.description ? { description: skill.description } : {}),
+      source: 'skill' as const,
+      path: skill.path,
+      scope: skill.scope ?? 'user',
+      enabled: true,
+    }] : []),
+  };
+}
+
+export async function expandMessageContentSlashInvocation<
+  T extends string | ReadonlyArray<{ type: string; text?: string }>,
+>(
+  content: T,
+  expand: (text: string) => Promise<string | null>,
+): Promise<T> {
+  if (typeof content === 'string') {
+    if (!content.trimStart().startsWith('/')) return content;
+    const expanded = await expand(content);
+    return (expanded ?? content) as T;
+  }
+  const opening = content.findIndex((block) => block.type === 'text');
+  const openingBlock = opening >= 0 ? content[opening] : undefined;
+  if (!openingBlock || typeof openingBlock.text !== 'string' || !openingBlock.text.trimStart().startsWith('/')) {
+    return content;
+  }
+  const expanded = await expand(openingBlock.text);
+  if (expanded === null) return content;
+  return content.map((block, index) => (
+    index === opening ? { ...block, text: expanded } : block
+  )) as unknown as T;
+}
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 
 const RUNTIME_PREFIX_RE = /^(?:skill|cindy|cindy-plugin-[^\s:/]+):(?=\S+$)/i;

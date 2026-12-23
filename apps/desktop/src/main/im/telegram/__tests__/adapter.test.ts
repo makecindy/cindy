@@ -63,7 +63,65 @@ describe('Telegram group history access scope', () => {
     expect(adapter.companionLane?.('g/-100/77')).toEqual({ kind: 'group', chatId: '-100', threadId: '77' });
   });
 
-  it('only lets owner-triggered group turns omit the policy in Full access', () => {
+  it('resolves connectedOwnerChatForInput only for the matching live companion bot and owner', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: 'tg-bot-1' });
+    const owner = vi.fn().mockReturnValue('123');
+    const companion = vi.fn<() => string | null>().mockReturnValue('bot-mimi');
+    const teammate = buildTelegramAdapter(
+      { getOwnerUserId: owner, getStatus: status } as never,
+      {} as never,
+      { companionBotId: companion },
+    );
+    const input = {
+      im: 'telegram' as const,
+      telegramDirectReply: { botContextId: 'tg-bot-1', companionId: 'bot-mimi', userId: '123' },
+    };
+
+    expect(teammate.connectedOwnerChatForInput?.('bot-mimi', input)).toBe('123');
+    expect(teammate.connectedOwnerChatForInput?.('other-bot', input)).toBeUndefined();
+    expect(teammate.connectedOwnerChatForInput?.('bot-mimi', { im: 'telegram' })).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'wecom',
+        wecomDirectReply: { botContextId: 'tg-bot-1', companionId: 'bot-mimi', userId: '123' },
+      }),
+    ).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'telegram',
+        telegramDirectReply: { botContextId: 'tg-bot-2', companionId: 'bot-mimi', userId: '123' },
+      }),
+    ).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'telegram',
+        telegramDirectReply: { botContextId: 'tg-bot-1', companionId: 'other-bot', userId: '123' },
+      }),
+    ).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'telegram',
+        telegramDirectReply: { botContextId: 'tg-bot-1', companionId: 'bot-mimi', userId: '999' },
+      }),
+    ).toBeUndefined();
+
+    for (const mutate of [
+      () => owner.mockReturnValue('999'),
+      () => owner.mockReturnValue(''),
+      () => companion.mockReturnValue(null),
+      () => companion.mockReturnValue('other-bot'),
+      () => status.mockReturnValue({ kind: 'disconnected' }),
+      () => status.mockReturnValue({ kind: 'connected', appId: 'tg-bot-2' }),
+    ]) {
+      owner.mockReturnValue('123');
+      companion.mockReturnValue('bot-mimi');
+      status.mockReturnValue({ kind: 'connected', appId: 'tg-bot-1' });
+      mutate();
+      expect(teammate.connectedOwnerChatForInput?.('bot-mimi', input)).toBeUndefined();
+    }
+  });
+
+  it('keeps owner-triggered group turns unrestricted while enforcing policy on guests', () => {
     const groupEvent = {
       messageId: 'm-policy',
       speaker: { id: 'guest', name: 'Guest', isOwner: false },
@@ -79,11 +137,8 @@ describe('Telegram group history access scope', () => {
       origin: { kind: 'im', channel: 'telegram', taskId: 'm-policy' },
       confirmationSurface: 'channel',
     });
-    expect(ownerPolicy).toBeDefined();
+    expect(ownerPolicy).toBeUndefined();
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', ownerPolicy!)).toBe(true);
-    expect(adapter.turnPolicyOptionalForMode?.('auto', ownerPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('ask', ownerPolicy!)).toBe(false);
   });
 
   it('settings bot: a teammate chosen in 谁来回复 takes effect per message and can be switched back', () => {
@@ -95,11 +150,18 @@ describe('Telegram group history access scope', () => {
       messageId: 'm-owner',
       speaker: { id: 'owner', name: 'Owner', isOwner: true },
     } as unknown as IMMessageEvent;
-    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+    const guestTurn = {
+      messageId: 'm-guest',
+      speaker: { id: 'guest', name: 'Guest', isOwner: false },
+    } as unknown as IMMessageEvent;
+    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
+    const guestPersonal = adapter.turnPermissionPolicyFor?.(guestTurn);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
     companion = 'bot-mimi';
     expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(true);
     companion = null;
-    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
   });
 
   it('teammate bot: owner turns carry no policy, guest turns confirm destructive calls only, Full access wins', () => {
@@ -291,14 +353,28 @@ describe('Telegram group history access scope', () => {
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: 'weird', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ triggerMessageId: '' });
-    const hostPersonal = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, { supportsChannelTools: false });
+    let hostOwner = '123';
+    let hostStatus: { kind: 'connected'; appId: string } | { kind: 'idle' } = { kind: 'connected', appId: 'bot-1' };
+    const hostPersonal = buildTelegramAdapter(
+      { getOwnerUserId: () => hostOwner, getStatus: () => hostStatus } as never,
+      {} as never,
+      { supportsChannelTools: false },
+    );
     const hostScope = hostPersonal.channelToolScopeFor?.({
       contextId: 'bot-1', senderId: '123', messageId: '123|9', chatId: '123', text: '发飞书给 Ricky',
     } as never);
     expect(hostScope).toEqual({
-      channel: 'telegram', botId: 'bot-1', laneUserId: '123', chatId: '123', chatKind: 'direct', requesterIsOwner: true, companion: false,
+      channel: 'telegram', botId: 'bot-1', laneUserId: '123', chatId: '123', chatKind: 'direct',
+      requesterIsOwner: true, companion: false, assertCurrent: expect.any(Function),
     });
     expect(hostScope && 'im' in hostScope).toBe(false);
+    expect(() => hostScope?.assertCurrent?.()).not.toThrow();
+    hostOwner = '999';
+    expect(() => hostScope?.assertCurrent?.()).toThrow('TELEGRAM_OWNER_CHANGED');
+    hostOwner = '123';
+    hostStatus = { kind: 'idle' };
+    expect(() => hostScope?.assertCurrent?.()).toThrow('TELEGRAM_CONNECTION_CHANGED');
+    expect(personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '   ', messageId: '1', chatId: '   ', text: 'hi' } as never)).toBeUndefined();
   });
 });
 

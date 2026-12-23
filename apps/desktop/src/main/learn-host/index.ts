@@ -8,6 +8,8 @@ import { createPluginEngineLearnSession, type LearnPluginEngineAdmission } from 
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
+import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { getCurrentDataOwnerId } from '../authManager';
 import { getResolvedMainLocale } from '../i18n.desktop.js';
@@ -33,6 +35,7 @@ import { LearnController, type LearnSessionLike } from './controller';
 import { computeExcludedOldSideRemovals } from './diff';
 import { LearnRunStore } from './runStore';
 import { applyProposal, resolveInstalledSkillDir } from './apply';
+import { buildMemoryScopeKey } from '@cindy/maker-core';
 import { collectUserProfile } from './profile';
 import { formatSkillsIndexBlock, listInstalledSkills } from './skillsIndex';
 import {
@@ -81,6 +84,7 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
 
   const controller = new LearnController({
     createSession: async (opts): Promise<LearnSessionLike> => {
+      const owner = getDataOwnerLifetime();
       const originMeta = opts.originSessionId
         ? await deps.maker.getSessionMeta(opts.originSessionId).catch(() => null)
         : null;
@@ -104,6 +108,11 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
         if (!deps.admitPluginEngine || !inheritedProviderId) throw new PluginEngineUnsupportedError('Learn');
         const session = await createPluginEngineLearnSession({
           maker: deps.maker, admitPluginEngine: deps.admitPluginEngine, setSessionProvider,
+          assertCurrent() {
+            if (owner !== getDataOwnerLifetime() || isAppSessionBoundaryPending()) {
+              throwIpcError('PERMISSION_DENIED', 'The account changed while creating the Learn session');
+            }
+          },
         }, opts, originMeta, inheritedProviderId);
         wireSessionToIpc(session);
         return session;
@@ -165,7 +174,7 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
         : Promise.resolve({ block: '', used: false }),
     getSessionWorkdir: async (sessionId) => {
       const meta = await deps.maker.getSessionMeta(sessionId).catch(() => null);
-      return meta?.workDir ?? null;
+      return meta?.workDir ? buildMemoryScopeKey(meta.workDir, meta.remoteHostId) : null;
     },
     getConversationBlock: async (sessionId) => {
       const db = getDbClient().drizzle;

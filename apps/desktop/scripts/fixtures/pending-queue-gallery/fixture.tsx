@@ -42,7 +42,8 @@ function makeQueue(kind: string) {
     entry('second', '把桌面版的交互对齐，保留图片、附件和引用。'),
   ];
   if (kind === 'empty' || kind === 'delivered') return [];
-  if (kind === 'single' || kind === 'cleanup-failure') return q.slice(0, 1);
+  if (kind === 'single' || kind === 'cleanup-failure' || kind === 'codex-metadata-stale')
+    return q.slice(0, 1);
   if (kind === 'remote-account') return [{ ...q[0], waitingForRemoteAccount: true }];
   if (kind === 'many')
     return Array.from({ length: 6 }, (_, i) =>
@@ -155,6 +156,7 @@ function Fixture({ kind }: { kind: string }) {
             <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
               key={entry.clientId}
               entry={entry}
+              missingWorkdirClientId={kind === 'missing-workdir' ? 'first' : undefined}
               index={index}
               count={queue.length}
               editingClientId={editing}
@@ -204,6 +206,15 @@ function Fixture({ kind }: { kind: string }) {
         {kind === 'cleanup-failure' && (
           <ErrorBanner
             error="Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL"
+            agentKind="codex"
+            queuedSendRecovery
+            retryText="先核对手机版的消息排队逻辑。"
+            onRetry={noop}
+          />
+        )}
+        {kind === 'codex-metadata-stale' && (
+          <ErrorBanner
+            error="LAZY_CREATE_FAILED: Codex native fallback metadata changed; update the bundled compatibility descriptor"
             agentKind="codex"
             queuedSendRecovery
             retryText="先核对手机版的消息排队逻辑。"
@@ -306,7 +317,7 @@ void mountPage({
       getDevices: async () => [],
       listDevices: async () => [],
     },
-    ghosts: { listSync: () => ({ ghosts: [] }) },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghostsChanged') },
   },
   render: (ctx) => <Fixture kind={ctx.case} />,
 });

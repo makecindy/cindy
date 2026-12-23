@@ -62,7 +62,8 @@ it("uses UIKit search to filter and clear without replaying JS text into native 
   await act(async () => root.render(createElement(PluginsScreen)));
   const search = fixture.props.get("stack").headerSearchBarOptions;
   expect(search).toMatchObject({
-    placement: "stacked",
+    placement: "integrated",
+    allowToolbarIntegration: true,
     hideWhenScrolling: false,
   });
   const setText = vi.fn();
@@ -500,6 +501,25 @@ it("keeps the shared no-host message as an empty state when the computer lookup 
     error: false,
     loading: false,
   });
+});
+
+it("lets only the first of two Connect computer taps reach the router from the directory action", async () => {
+  await act(async () => root.render(createElement(PluginsScreen)));
+  const connect = fixture.props.get("directory").onConnectComputer as () => void;
+  await act(async () => { connect(); connect(); });
+  expect(fixture.push).toHaveBeenCalledTimes(1);
+  expect(fixture.push).toHaveBeenCalledWith("/devices/manage");
+});
+
+it("lets only the first of two Connect computer taps reach the router from the empty-state button", async () => {
+  fixture.platform = "android";
+  fixture.devicesAbsent = true;
+  await act(async () => root.render(createElement(PluginsScreen)));
+  const connect = [...element.querySelectorAll("button")].find((button) => button.textContent === "plugins.connectComputer");
+  expect(connect, "the no-computer empty state offers Connect computer").toBeDefined();
+  await act(async () => { connect!.click(); connect!.click(); });
+  expect(fixture.push).toHaveBeenCalledTimes(1);
+  expect(fixture.push).toHaveBeenCalledWith("/devices/manage");
 });
 
 it("guides setup to PC without opening configuration or creating a task", async () => {
@@ -3545,4 +3565,18 @@ it("recovers the market list with its Retry after the first read failed (mock ma
     expect(shownMarket().status).toBe("ready");
     expect(shownMarket().items.map((entry: any) => entry.name)).toContain("Demo Agenda");
   } finally { setPluginMarketVisualScenario("normal", true); }
+});
+
+it("marks the selected computer explicit when launching a new task from plugin details", async () => {
+  fixture.push.mockClear();
+  await openDetail();
+  await act(async () => fixture.props.get("detail").onNewTask());
+  expect(fixture.push).toHaveBeenCalledWith({
+    pathname: "/sessions/new",
+    params: expect.objectContaining({
+      deviceId: "mac",
+      deviceName: "Mac",
+      deviceExplicit: "1",
+    }),
+  });
 });

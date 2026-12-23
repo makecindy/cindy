@@ -1,16 +1,22 @@
 import { Button } from '@/components/ui/button';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Building2, Copy, LogOut, Pencil, UserPlus, UserRound } from 'lucide-react';
+import { Building2, Copy, LogOut, Pencil, QrCode, UserPlus, UserRound } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
+import { checkAccountLeave } from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { Tip } from '@/components/ui/tooltip';
+import { MobileDownloadDialog } from '@/components/sidebar/MobileDownloadDialog';
 import { useLogout } from '@/hooks/useLogout';
+import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { ContactChangeAction } from './ContactChangeAction';
+import { generalSettings } from './GeneralSettings.settings-search';
 import { ProfileEditDialog } from './ProfileEditDialog';
+import { useSettingDefinition } from './useSettingDefinition';
 
 const ORGANIZATION_ROLE_I18N_KEYS = {
   owner: 'settings.userProfile.organization.roles.owner',
@@ -33,14 +39,19 @@ function abbreviateUserId(id: string): string {
 }
 
 export function UserProfileCard() {
-  const { user, mode, exitLocalMode } = useAuth();
+  const { user, mode } = useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const { handleLogout } = useLogout();
+  const signInToCindy = useSignInToCindy();
   const navigate = useNavigate();
   const location = useLocation();
   const [avatarError, setAvatarError] = useState(false);
   const [orgLogoError, setOrgLogoError] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [qrDialogMounted, setQrDialogMounted] = useState(false);
+  const [qrDialogOpen, setQrDialogOpen] = useState(false);
+  const qrButtonRef = useRef<HTMLButtonElement>(null);
+  const myQrCodeSetting = useSettingDefinition(generalSettings.myQrCode);
   const { t } = useTranslation();
   const userIdDescriptionId = useId();
 
@@ -53,14 +64,6 @@ export function UserProfileCard() {
   useEffect(() => {
     setOrgLogoError(false);
   }, [orgLogoUrl]);
-
-  const handleLocalSignIn = async () => {
-    try {
-      await exitLocalMode();
-    } catch {
-    }
-    navigate('/login');
-  };
 
   if (!user && mode === 'local') {
     return (
@@ -84,11 +87,12 @@ export function UserProfileCard() {
         </div>
         <div className="flex shrink-0 items-center">
           <Button
+            data-settings-search-action="Leave local mode and open the sign-in page"
             variant="secondary"
             size="sm"
             compact
             type="button"
-            onClick={() => void handleLocalSignIn()}
+            onClick={() => void signInToCindy()}
           >
             {t('settings.userProfile.local.signIn')}
           </Button>
@@ -120,24 +124,8 @@ export function UserProfileCard() {
     }
   };
 
-  const confirmRunningTaskInterruption = async (): Promise<boolean> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return true;
-    if (!confirmDialog) return false;
-    return confirmDialog.confirm({
-      title: t('sidebar.accountSwitcher.runningTaskTitle'),
-      description: t('sidebar.accountSwitcher.runningTaskDescription'),
-      confirmText: t('sidebar.accountSwitcher.runningTaskConfirm'),
-      cancelText: t('logic.confirm.cancel'),
-      confirmVariant: 'destructive',
-    });
-  };
-
   const openAddAccount = async () => {
-    if (!(await confirmRunningTaskInterruption())) return;
+    if ((await checkAccountLeave(confirmDialog?.confirm, t, 'add-account')) === 'cancelled') return;
     navigate('/add-account', {
       state: { returnTo: `${location.pathname}${location.search}` },
     });
@@ -152,6 +140,7 @@ export function UserProfileCard() {
       )}
     >
       <button
+        data-settings-search-action="Open the profile editor to change the name or avatar"
         type="button"
         onClick={() => setEditOpen(true)}
         aria-label={t('settings.userProfile.edit.open')}
@@ -192,6 +181,7 @@ export function UserProfileCard() {
             {displayName}
           </p>
           <button
+            data-settings-search-action="Open the profile editor to change the name or avatar"
             type="button"
             onClick={() => setEditOpen(true)}
             aria-label={t('settings.userProfile.edit.open')}
@@ -213,6 +203,7 @@ export function UserProfileCard() {
             </p>
           ) : null}
           <button
+            data-settings-search-action="Copy the full signed-in user ID to the clipboard"
             type="button"
             onClick={() => void handleCopyUserId()}
             aria-label={t('settings.userProfile.copyUserId.action')}
@@ -261,8 +252,32 @@ export function UserProfileCard() {
       </div>
 
       {mode === 'cloud' && (
+        <Tip text={myQrCodeSetting.title} side="bottom">
+          <Button
+            ref={qrButtonRef}
+            variant="secondary"
+            size="md"
+            className="w-8 shrink-0 px-0"
+            type="button"
+            aria-label={myQrCodeSetting.title}
+            {...myQrCodeSetting.anchorProps}
+            {...myQrCodeSetting.controlProps}
+            onPointerEnter={() => setQrDialogMounted(true)}
+            onFocus={() => setQrDialogMounted(true)}
+            onClick={() => {
+              setQrDialogMounted(true);
+              setQrDialogOpen(true);
+            }}
+          >
+            <QrCode size={16} aria-hidden="true" />
+          </Button>
+        </Tip>
+      )}
+
+      {mode === 'cloud' && (
         <div className="flex shrink-0 flex-col items-stretch gap-2">
           <Button
+            data-settings-search-action="Sign out of the current account"
             variant="secondary"
             size="md"
             compact
@@ -274,6 +289,7 @@ export function UserProfileCard() {
             {t('settings.logout.button')}
           </Button>
           <Button
+            data-settings-search-action="Open the page for adding another account"
             variant="secondary"
             size="md"
             compact
@@ -285,6 +301,23 @@ export function UserProfileCard() {
             {t('sidebar.user.menuAddAccount')}
           </Button>
         </div>
+      )}
+
+      {mode === 'cloud' && qrDialogMounted && (
+        <MobileDownloadDialog
+          open={qrDialogOpen}
+          onOpenChange={setQrDialogOpen}
+          remoteAvailable
+          onOpenRemoteSettings={() => {
+            setQrDialogOpen(false);
+            navigate('/settings?tab=remote-control');
+          }}
+          onOpenDevices={() => {
+            setQrDialogOpen(false);
+            navigate('/settings?tab=remote-control&section=devices');
+          }}
+          triggerRef={qrButtonRef}
+        />
       )}
 
       <ProfileEditDialog open={editOpen} onOpenChange={setEditOpen} />

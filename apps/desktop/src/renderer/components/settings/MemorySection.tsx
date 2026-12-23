@@ -5,6 +5,7 @@ import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eraser, RefreshCw, Sparkles } from 'lucide-react';
+import { localizeSubscriptionAccountError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -17,19 +18,17 @@ import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/sett
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ClaudeMark } from '@/components/icons/ClaudeMark';
 import { CodexMark } from '@/components/icons/CodexMark';
-import { PiMark } from '@/components/icons/PiMark';
 import { createLogger } from '@/lib/logger';
 import { useMemorySettings } from '@/hooks/useMemorySettings';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 
 const log = createLogger('MemorySection');
 
-type AgentKind = 'claude-code' | 'codex' | 'pi';
+type AgentKind = 'claude-code' | 'codex';
 
 interface AgentDescriptor {
   kind: AgentKind;
   Mark: () => ReactNode;
-  requiresMaker?: boolean;
 }
 
 const AGENTS: readonly AgentDescriptor[] = [
@@ -40,11 +39,6 @@ const AGENTS: readonly AgentDescriptor[] = [
   {
     kind: 'codex',
     Mark: () => <CodexMark size={18} className="text-[var(--settings-section-title)]" />,
-  },
-  {
-    kind: 'pi',
-    Mark: () => <PiMark size={18} className="text-[var(--settings-section-title)]" />,
-    requiresMaker: true,
   },
 ] as const;
 
@@ -65,15 +59,19 @@ interface MemoryTidyControl {
   onRunNow: () => Promise<void>;
 }
 
-export function MemorySection() {
-  const ownerGeneration = useOptionalDataOwnerGeneration();
-  return <MemorySectionForOwner key={ownerGeneration} />;
+interface MemorySectionProps {
+  openEntries: () => void;
 }
 
-function MemorySectionForOwner() {
+export function MemorySection(props: MemorySectionProps) {
+  const ownerGeneration = useOptionalDataOwnerGeneration();
+  return <MemorySectionForOwner key={ownerGeneration} {...props} />;
+}
+
+function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   const settingsRevision = useAppSettingsRevision('memory');
   const { confirm } = useConfirmDialog();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { makerEnabled } = useMemorySettings();
   const [settingsCustomized, setSettingsCustomized] = useState(false);
   const [settingsRead, setSettingsRead] = useState<'loading' | 'ready' | 'pending' | 'failed'>('loading');
@@ -85,7 +83,6 @@ function MemorySectionForOwner() {
   const [slots, setSlots] = useState<Record<AgentKind, MemorySlotState>>({
     'claude-code': INITIAL,
     codex: INITIAL,
-    pi: INITIAL,
   });
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
@@ -186,7 +183,17 @@ function MemorySectionForOwner() {
       } else if (result.outcome === 'skipped') {
         toast.success(t('settings.memory.tidy.toast.skipped'));
       } else {
-        toast.error(result.summary || t('settings.memory.tidy.toast.failed'));
+        const { summary } = result;
+        const guidance = parseAgentErrorCode(summary)?.code === 'SUBSCRIPTION_POOL_MODEL_LIMITED'
+          ? localizeSubscriptionAccountError(
+              summary,
+              (key, options) => key === 'chat.subscriptionAccountError.poolModelLimited'
+                ? t('subscriptionAccounts.quotaExhausted')
+                : t(key, options),
+              i18n.resolvedLanguage ?? i18n.language,
+            )
+          : null;
+        toast.error(guidance || summary || t('settings.memory.tidy.toast.failed'));
       }
     } catch (err) {
       log.warn('memoryTidyRun failed', err);
@@ -194,7 +201,7 @@ function MemorySectionForOwner() {
     } finally {
       setTidyRunning(false);
     }
-  }, [t]);
+  }, [t, i18n]);
 
   const handleResetSettings = useCallback(async () => {
     setMakerTogglePending(true);
@@ -348,6 +355,7 @@ function MemorySectionForOwner() {
   }
   return (
     <MemorySectionView
+      openEntries={openEntries}
       settingsCustomized={settingsCustomized || tidyCustomized}
       makerEnabled={makerEnabled}
       makerTogglePending={makerTogglePending}
@@ -380,6 +388,7 @@ export function MemorySectionView({
   handleMakerReset,
   handleToggle,
   handleReset,
+  openEntries,
   agentRows = true,
   headingStatus,
   tidyControl,
@@ -395,6 +404,7 @@ export function MemorySectionView({
   handleToggle: (kind: AgentKind, next: boolean, label: string) => Promise<void>;
   handleReset: ((kind: AgentKind, label: string) => Promise<void>) | undefined;
   agentRows?: boolean;
+  openEntries?: () => void;
   headingStatus?: ReactNode;
   tidyControl?: MemoryTidyControl;
 }) {
@@ -434,6 +444,14 @@ export function MemorySectionView({
           hint={t(personalizationDetailsSettings.memoryMakerLabel.descriptionKey)}
           trailing={
             <div className="flex items-center gap-2">
+              {openEntries && <Button data-setting-id={personalizationDetailsSettings.memoryEntriesTitle.id}
+                variant="secondary"
+                size="sm"
+                type="button"
+                onClick={openEntries}
+              >
+                {t('settings.memory.entries.open')}
+              </Button>}
               <Switch data-setting-id={personalizationDetailsSettings.memoryMakerLabel.id}
                 checked={makerEnabled}
                 disabled={makerResetPending || makerTogglePending}
@@ -460,20 +478,18 @@ export function MemorySectionView({
           }
         />
 
-        {(agentRows ? AGENTS : []).map((agent) => {
+        {agentRows && !makerEnabled && AGENTS.map((agent) => {
           const slot = slots[agent.kind];
           const supported = slot.enabled !== null;
           const loading = slot.enabled === undefined;
           const checked = slot.enabled === true;
-          const disabled = (agent.requiresMaker ? !makerEnabled : makerEnabled)
-            || !supported || slot.pending || loading;
-          const definition = agent.kind === 'claude-code' ? personalizationDetailsSettings.memoryAgentsClaudeCodeLabel : agent.kind === 'codex' ? personalizationDetailsSettings.memoryAgentsCodexLabel : personalizationDetailsSettings.memoryAgentsPiLabel;
+          const disabled = !supported || slot.pending || loading;
+          const definition = agent.kind === 'claude-code' ? personalizationDetailsSettings.memoryAgentsClaudeCodeLabel : personalizationDetailsSettings.memoryAgentsCodexLabel;
           const label = t(definition.titleKey);
           const description = t(definition.descriptionKey);
           return (
             <SettingsRow
               key={agent.kind}
-              className={cn((agent.requiresMaker ? !makerEnabled : makerEnabled) && 'opacity-50')}
               lead={
                 <span
                   className={cn(

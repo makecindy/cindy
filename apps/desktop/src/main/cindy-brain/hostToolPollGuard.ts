@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto';
 
 export const READONLY_HISTORY_HELPER_TOOLS: ReadonlySet<string> = new Set([
   'list_sessions',
+  'list_tasks',
   'get_chat_history',
   'list_workdirs',
   'search_chat_history',
   'get_task_digest',
+  'list_dispatched_tasks',
   'list_history_devices',
+  'host_devices',
   'list_teammates',
 ]);
 

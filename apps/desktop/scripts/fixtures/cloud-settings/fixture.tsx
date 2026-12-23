@@ -32,7 +32,8 @@ const catalogProviders = [
     .filter((p) => p.id === 'openai' || p.id === 'anthropic')
     .map((p) => ({ ...p, connected: false })),
 ];
-const current = () => window.__uiPage?.ctx?.data?.currentInstance === true;
+const older = () => window.__uiPage?.ctx?.data?.olderInstance === true;
+const holdList = () => window.__uiPage?.ctx?.data?.currentInstance === true;
 let releaseList = () => {};
 const listHeld = new Promise<void>((resolve) => {
   releaseList = resolve;
@@ -43,23 +44,21 @@ const providerSettings = async (request: { op: string; action?: string; command?
   if (request.op === 'list' && window.__uiPage?.ctx?.data?.providersUnreadable)
     throw Error('[DEVICE_LINK_TIMEOUT] timeout');
   if (request.op === 'list') {
-    if (current()) await listHeld;
+    if (holdList()) await listHeld;
     return {
       version: 1,
       ownerGeneration: 1,
       providers: catalogProviders,
       providerOrder: [],
       visibility: { status: 'ready', revision: 'r1', overrides: {} },
-      supportedOps: current()
-        ? ['list', 'cli-scan', ...REMOTE_PROVIDERS_PAGE_READS]
-        : ['list', 'share', 'cli-scan'],
-      ...(current() ? { shareActions: ['received', 'get-credential-consent', 'insights'] } : {}),
+      supportedOps: older() ? ['list', 'share', 'cli-scan'] : ['list', 'cli-scan', ...REMOTE_PROVIDERS_PAGE_READS],
+      ...(older() ? {} : { shareActions: ['received', 'get-credential-consent', 'insights'] }),
       efforts: {},
     };
   }
-  if (current() && request.op === 'xd' && request.action === 'status')
+  if (!older() && request.op === 'xd' && request.action === 'status')
     return receipt({ state: 'ok', source: 'server', endpoint: null, accountTier: null });
-  if (current() && request.op === 'byok' && request.action === 'status')
+  if (!older() && request.op === 'byok' && request.action === 'status')
     return receipt({ state: 'ok', providers: [] });
   if (request.op === 'share' && request.command?.action === 'received')
     return {

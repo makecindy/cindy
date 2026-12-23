@@ -3,17 +3,21 @@ import { describe, expect, it } from 'vitest';
 import {
   ACTION_INVOKE_TIMEOUTS_MS,
   canCoalesceRemoteListing,
+  DL_REMOTE_TERMINAL_CHANNEL,
   DL_SESSION_HANDOFF_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
   FILE_PEER_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   isBackgroundInvoke,
+  isBestEffortTeardownInvoke,
   isInteractiveInvoke,
   isPeerResetRetryableInvoke,
   PROVIDER_GROUP_REMOTE_CHANNEL,
+  PROVIDER_SHARE_GROUP_STATUS_REQUEST,
   REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
+  SSH_TUNNEL_CHANNEL,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
   isCompletedInvokeRetryableReadChannel,
@@ -131,12 +135,19 @@ describe('remote invoke policy boundaries', () => {
       'maker:remote-resources:manifest',
       'maker:remote-resources:list',
       'maker:model-catalog:read',
+      'maker:provider:models-auto-refresh',
+      'ghosts:composer-list',
       'sidebar-settings:get-project-auto-icon',
       'sidebar-settings:get-project-icon-image',
     ]) {
       expect(isBackgroundInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel)).toBe('background');
       expect(isInteractiveInvoke(channel)).toBe(false);
+    }
+    for (const channel of ['local-db:sessions:patch-meta', 'maker:schedule:mark-run-read']) {
+      expect(isInteractiveInvoke(channel)).toBe(true);
+      expect(resolveInvokePriority(channel, true)).toBe('interactive');
+      expect(isBackgroundInvoke(channel)).toBe(false);
     }
     expect(isPeerResetRetryableReadChannel('maker:model-catalog:read')).toBe(false);
     expect(isCompletedInvokeRetryableReadChannel('maker:model-catalog:read')).toBe(false);
@@ -193,6 +204,20 @@ describe('remote invoke policy boundaries', () => {
       expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice' }], platform)).toBe(59_000);
     }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png', skipCache: true }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, [{ action: 'open', connection: 'a', url: 'xdt-file://open?path=/a.webm', videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {
     const budget = (action: string) =>
@@ -221,6 +246,13 @@ describe('remote invoke policy boundaries', () => {
     expect(isControllerCoalescibleListingChannel('maker:get-capabilities')).toBe(true);
     expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(true);
     expect(isControllerCoalescibleListingChannel('maker:schedule:list-sidebar-index-runs')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('ghosts:composer-list')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:model-catalog:read')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-agent-commands')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-agent-skills')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-available-agents')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-plugin-engines')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:remote-resources:manifest')).toBe(true);
     expect(isControllerCoalescibleListingChannel('local-db:sessions:get')).toBe(false);
     expect(isControllerCoalescibleListingChannel('maker:send')).toBe(false);
 
@@ -282,6 +314,92 @@ describe('remote invoke policy boundaries', () => {
         preserveWireEncodingFlags: false,
       }),
     ).toEqual(scheduleCompact);
+
+    expect(normalizeRemoteListingArgsKey('maker:provider:list', [{ liveShareCatalog: true }])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:model-catalog:read', [{ op: 'locations' }])).toEqual({
+      key: 'maker:model-catalog:read\u0000[{"op":"locations"}]',
+      fresh: false,
+    });
+    expect(normalizeRemoteListingArgsKey('maker:model-catalog:read', [{ op: 'retry-share-directory', agentDeviceId: 'share:a' }])).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'share:a',
+        channel: 'maker:provider:list',
+        args: [{ liveShareCatalog: true }],
+      }]),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'share:a',
+        channel: 'maker:provider:list',
+        args: [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }],
+      }]),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        channel: 'maker:provider:list',
+        args: [],
+        op: 'read',
+        agentDeviceId: 'dev-a',
+      }]),
+    ).toEqual(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'dev-a',
+        channel: 'maker:provider:list',
+        args: [],
+      }]),
+    );
+    expect(canCoalesceRemoteListing({ channel: 'maker:model-catalog:read', args: [{ op: 'retry-share-directory', agentDeviceId: 'share:a' }] })).toBe(false);
+
+    const skillBase = normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo' }]);
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo', forceReload: false }])).toEqual(skillBase);
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo', forceReload: true }])).toEqual({
+      key: skillBase!.key,
+      fresh: true,
+    });
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo', forceReload: true }] })).toBe(false);
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo' }] })).toBe(true);
+
+    const commandBase = normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]);
+    expect(commandBase).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: false }])).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: true }])).toEqual({
+      key: normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined])!.key,
+      fresh: true,
+    });
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: true }] })).toBe(false);
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: false }] })).toBe(true);
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', null])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', new Date()])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', null])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', new Date()])).toBeNull();
+
+    const composerA = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['b', 'a', 'b'], omitIcons: false }]);
+    const composerASame = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { knownIcons: ['a', 'b'], iconRefs: 1 }]);
+    const composerB = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-b', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+    const composerOmit = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { iconRefs: 1, omitIcons: true, knownIcons: ['a', 'b'] }]);
+    const composerLegacy = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a']);
+    expect(composerA).toEqual(composerASame);
+    expect(composerB?.key).not.toBe(composerA?.key);
+    expect(composerOmit?.key).not.toBe(composerA?.key);
+    expect(composerLegacy?.key).not.toBe(composerA?.key);
+    for (const invalidComposerArgs of [
+      [null],
+      [null, { iconRefs: 1 }],
+      ['/repo-a', null],
+      ['/repo-a', {}],
+      ['/repo-a', { omitIcons: false }],
+      ['/repo-a', { knownIcons: [] }],
+      ['/repo-a', new Date()],
+      ['/repo-a', { iconRefs: 1, knownIcons: Array.from({ length: 513 }, () => 'a'.repeat(32)) }],
+    ]) {
+      expect(normalizeRemoteListingArgsKey('ghosts:composer-list', invalidComposerArgs)).toBeNull();
+      expect(canCoalesceRemoteListing({ channel: 'ghosts:composer-list', args: invalidComposerArgs })).toBe(false);
+    }
   });
 });
 
@@ -433,6 +551,30 @@ describe('properties from fix history', () => {
     );
   });
 
+  it('classifies only best-effort session teardown ops and never durable remote-agent closes', () => {
+    expect(isBestEffortTeardownInvoke(FILE_PEER_CHANNEL, [{ action: 'close', connection: 'c1' }])).toBe(true);
+    expect(isBestEffortTeardownInvoke(SSH_TUNNEL_CHANNEL, [{ action: 'close', tunnelId: 'tunnel_0123456789abcdef' }])).toBe(true);
+    expect(isBestEffortTeardownInvoke(DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: 't1' }])).toBe(true);
+    expect(isBestEffortTeardownInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'v1' }])).toBe(true);
+    for (const [channel, args] of [
+      [FILE_PEER_CHANNEL, [{ action: 'open' }]],
+      [SSH_TUNNEL_CHANNEL, [{ action: 'open', tunnelId: 'tunnel_0123456789abcdef' }]],
+      [SSH_TUNNEL_CHANNEL, [{ action: 'read', tunnelId: 'tunnel_0123456789abcdef', offset: 0 }]],
+      [SSH_TUNNEL_CHANNEL, [{ action: 'write', tunnelId: 'tunnel_0123456789abcdef', seq: 0, data: 'AA==' }]],
+      [DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'open' }]],
+      [DL_VOICE_CALL_CHANNEL, [{ op: 'start' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'close', runId: 'r1' }]],
+      [FILE_PEER_CHANNEL, undefined],
+      [FILE_PEER_CHANNEL, []],
+      [FILE_PEER_CHANNEL, [null]],
+      [FILE_PEER_CHANNEL, [['close']]],
+      [SSH_TUNNEL_CHANNEL, [null]],
+      ['maker:send', [{ action: 'close' }]],
+    ] as const) {
+      expect(isBestEffortTeardownInvoke(channel, args), `${channel}:${JSON.stringify(args)}`).toBe(false);
+    }
+  });
+
   it('property: default spellings of the same session read share a key and arbitrary args never throw', () => {
     fc.assert(
       fc.property(
@@ -440,7 +582,16 @@ describe('properties from fix history', () => {
         fc.constantFrom(undefined, null, 'all'),
         fc.constantFrom(undefined, null, {}, { includePinned: false }, { tagCatalog: 1 }, { fresh: true, includePinned: false }),
         fc.array(fc.anything({ withBigInt: true }), { maxLength: 4 }),
-        fc.constantFrom(SESSION_LIST, 'maker:get-capabilities', 'maker:provider:list', 'maker:send'),
+        fc.constantFrom(
+          SESSION_LIST,
+          'maker:get-capabilities',
+          'maker:provider:list',
+          'ghosts:composer-list',
+          'maker:model-catalog:read',
+          'maker:list-agent-commands',
+          'maker:list-agent-skills',
+          'maker:send',
+        ),
         (limit, status, options, junk, channel) => {
           expect(normalizeRemoteListingArgsKey(SESSION_LIST, [limit, status, options])?.key)
             .toBe(normalizeRemoteListingArgsKey(SESSION_LIST, [])?.key);

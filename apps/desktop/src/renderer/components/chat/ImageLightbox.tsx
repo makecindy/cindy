@@ -2,14 +2,30 @@ import { usePreviewFocusReturn } from './PreviewChrome';
 
 import { saveImageAs } from './DownloadImageMenuItem';
 import { useImageClipboard } from './useImageClipboard';
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  canOpenMediaInSidebar,
+  MediaSidebarAction,
+  mediaSidebarFallbackKey,
+  openMediaInSidebar,
+} from './MediaSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import {
   Minus,
   Plus,
   Maximize,
-  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -19,13 +35,13 @@ import {
   Globe,
   MessageSquarePlus,
   Pen,
-  Redo2,
-  Undo2,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { cn } from '@/lib/utils';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { extractIpcError } from '@/utils/ipcError';
@@ -36,24 +52,41 @@ import {
   isImageBytesReachable,
   loadImageSourceBase64,
 } from '@/lib/annotationBurnIn';
-import { parseRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import {
+  isRemoteMediaUrl,
+  nextRemoteMediaManualRetryToken,
+  parseRemoteMediaUrl,
+  toRemoteMediaManualRetryUrl,
+} from '../../../shared/remoteMediaUrl';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { openFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import {
-  extendDraftSvgPath,
-  normalizePoint,
-  shouldAppendPoint,
-  type AnnotationStroke,
-  type DraftSvgPathCache,
-} from './lightboxAnnotations';
+  ANNOTATION_MARK_INKS,
+  cloneAnnotationMark,
+} from '@cindy/maker-shared/image-annotation-marks';
+import type { AnnotationStroke } from './lightboxAnnotations';
+import type { ImageSize, PixelPoint } from './annotationMarks';
 import {
-  INTERRUPTED_STROKE_DISCARD_SCREEN_PX,
-  annotationStrokeScreenLength,
-} from '@cindy/maker-shared/image-annotation';
-import { AnnotationStrokesSvg, type AnnotationDraftPathRefs } from './AnnotationStrokesSvg';
+  AnnotationEditor,
+  annotationTargetKind,
+  annotationTargetStyle,
+  canFillAnnotation,
+  type PointerReach,
+} from './annotationEditor';
+import { readAnnotationPreference, saveAnnotationPreference } from './annotationPreference';
+import { AnnotationLayer, MIDDLE_HANDLE_MIN_EDGE_PX } from './AnnotationLayer';
+import {
+  ANNOTATION_TOOL_KEYS,
+  AnnotationCropToggle,
+  AnnotationStyleBar,
+  AnnotationTools,
+  AnnotationVisibilityButton,
+} from './AnnotationToolbar';
+import { Button } from '@/components/ui/button';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { getDraft, saveDraft } from '@/lib/composerDraftStore';
+import { getDraft, saveDraft, trackPendingDraftAttachment } from '@/lib/composerDraftStore';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -107,13 +140,19 @@ const FIT_VIEWPORT: LightboxViewport = { scale: 1, tx: 0, ty: 0 };
 
 const log = createLogger('ImageLightbox');
 
-const ANNOTATION_OVERLAY_STYLE: React.CSSProperties = {
-  position: 'absolute',
-  inset: 0,
-  width: '100%',
-  height: '100%',
-  pointerEvents: 'none',
-};
+const HIDE_HOLD_MS = 300;
+const FOOTER_BASE_HEIGHT = 80;
+const TOOL_BY_KEY = new Map(
+  Object.entries(ANNOTATION_TOOL_KEYS).map(([tool, key]) => [
+    key.toLowerCase(),
+    tool as keyof typeof ANNOTATION_TOOL_KEYS,
+  ]),
+);
+
+function keyboardLetter(event: KeyboardEvent): string {
+  if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase();
+  return /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key;
+}
 
 const EMPTY_STROKES: readonly AnnotationStroke[] = [];
 
@@ -134,6 +173,24 @@ function isSpacePanExemptTarget(target: EventTarget | null): boolean {
   );
 }
 
+const FOOTER_SIDE_PADDING = 32;
+const FOOTER_GROUP_GAP = 25;
+const COMPACT_CROP_TOGGLE_SAVING = 14;
+
+type AnnotationToolbarLayout = 'row' | 'stacked' | 'compact';
+
+function annotationToolbarLayout(footer: HTMLElement): AnnotationToolbarLayout {
+  const widthOf = (group: string) =>
+    footer.querySelector<HTMLElement>(`[data-annotation-toolbar-group="${group}"]`)?.offsetWidth ??
+    0;
+  const label = footer.querySelector<HTMLElement>('[data-annotation-crop-label].sr-only');
+  const collapsed = label ? label.scrollWidth + COMPACT_CROP_TOGGLE_SAVING : 0;
+  const available = footer.clientWidth - FOOTER_SIDE_PADDING;
+  const outer = widthOf('zoom') + FOOTER_GROUP_GAP + widthOf('actions') + collapsed;
+  if (available <= 0 || outer + FOOTER_GROUP_GAP + widthOf('tools') <= available) return 'row';
+  return outer <= available ? 'stacked' : 'compact';
+}
+
 function isMacPlatform(): boolean {
   return typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin';
 }
@@ -141,7 +198,9 @@ function isMacPlatform(): boolean {
 interface ImageLightboxProps {
   trackPresence?: boolean;
   src: string;
+  resolveOpeningSource?: () => Promise<string>;
   filename?: string;
+  caption?: string;
   onClose: () => void;
   galleryId?: string;
   galleryTarget?: string;
@@ -155,6 +214,7 @@ interface ImageLightboxProps {
   initialStrokes?: readonly AnnotationStroke[];
   annotationFallbackSrc?: string;
   autoAnnotate?: boolean;
+  forceModal?: boolean;
 }
 
 function xdtFileUrlToPath(url: string): string | null {
@@ -215,6 +275,36 @@ function useGalleryImageSrc(item: GalleryImage): { src: string; revision: number
 }
 
 export function ImageLightbox(props: ImageLightboxProps) {
+  const { t } = useTranslation();
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const file = useChatSessionFile();
+  const target = useSidebarTargetSessionId(file.disableFileSidebar ? undefined : props.sessionId ?? file.sessionId);
+  const hasAnnotatedFallback = Boolean(props.initialStrokes?.length && props.annotationFallbackSrc);
+  const autoSrc = hasAnnotatedFallback ? props.annotationFallbackSrc! : props.src;
+  const autoResolve = hasAnnotatedFallback ? undefined : props.resolveOpeningSource;
+  const suppressModal = useAutoOpenInSidebar({
+    enabled:
+      !props.forceModal &&
+      !props.autoAnnotate &&
+      !props.annotationEdit &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      Boolean(target) &&
+      canOpenMediaInSidebar({ kind: 'image', src: autoSrc, resolveSrc: autoResolve }),
+    open: (isCurrent) =>
+      openMediaInSidebar({
+        target: target!,
+        kind: 'image',
+        src: autoSrc,
+        filename: props.filename,
+        resolveSrc: autoResolve,
+        isCurrent,
+        fallbackName: t(mediaSidebarFallbackKey('image')),
+      }),
+    onOpened: props.onClose,
+  });
   const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src);
   const sessionImages = useContext(ImageGalleryContext);
   const scope = useContext(ImageGalleryScopeContext);
@@ -229,6 +319,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
         scope,
       }) >= 0,
   );
+  if (suppressModal) return null;
   return items && !browsesSession ? (
     <AttachmentCollectionPreview
       items={items}
@@ -243,7 +334,9 @@ export function ImageLightbox(props: ImageLightboxProps) {
 
 function ImageLightboxContent({
   src,
+  resolveOpeningSource,
   filename,
+  caption,
   onClose,
   enableGallery = false,
   galleryId,
@@ -266,11 +359,12 @@ function ImageLightboxContent({
   const [isVisible, setIsVisible] = useState(false);
   const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
+  const [manualRetry, setManualRetry] = useState<{ load: string; token: string } | null>(null);
   const [gallery] = useState<{ items: readonly GalleryImage[]; start: number }>(() => {
     const single: GalleryImage =
       annotationFallbackSrc && !annotationEdit && initialStrokes?.length
         ? { src: annotationFallbackSrc, annotationSourceUrl: src, annotationStrokes: initialStrokes }
-        : { src };
+        : { src, caption: galleryScope ? caption : undefined };
     if (!enableGallery) return { items: [single], start: 0 };
     const opening = {
       src: single.src,
@@ -297,19 +391,56 @@ function ImageLightboxContent({
   const [index, setIndex] = useState<number>(gallery.start);
   const hasMultiple = galleryItems.length > 1;
   const currentItem = galleryItems[index] ?? { src };
+  const [isAnnotating, setIsAnnotating] = useState(autoAnnotate);
+  const captionRef = useRef<HTMLParagraphElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
+  const [footerHeight, setFooterHeight] = useState(0);
+  const [toolbarLayout, setToolbarLayout] = useState<AnnotationToolbarLayout>('row');
+  const toolsStacked = toolbarLayout !== 'row';
+  const hasTallFooter = Boolean(currentItem.caption) || isAnnotating;
+  const imageBottomInset = hasTallFooter
+    ? Math.max(0, footerHeight + 8 - FOOTER_BASE_HEIGHT)
+    : 0;
+  useLayoutEffect(() => {
+    const footer = footerRef.current;
+    if (!hasTallFooter || !footer) return;
+    const measure = () => {
+      setFooterHeight(footer.offsetHeight);
+      setToolbarLayout(annotationToolbarLayout(footer));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(footer, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, [hasTallFooter, isAnnotating]);
   const [failedAnnotationSources, setFailedAnnotationSources] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const failedAnnotationSourcesRef = useRef(failedAnnotationSources);
   failedAnnotationSourcesRef.current = failedAnnotationSources;
   const itemImage = useGalleryImageSrc(currentItem);
-  const currentSrc =
+  const baseSrc =
     currentItem.annotationSourceUrl &&
     currentItem.annotationStrokes?.length &&
     !failedAnnotationSources.has(currentItem.annotationSourceUrl)
       ? currentItem.annotationSourceUrl
       : itemImage.src;
+  const baseLoad = itemImage.revision + ':' + baseSrc;
+  const [recoveredImage, setRecoveredImage] = useState<{
+    index: number; baseLoad: string; src: string;
+  } | null>(null);
+  const currentSrc =
+    recoveredImage?.index === index && recoveredImage.baseLoad === baseLoad
+      ? recoveredImage.src
+      : baseSrc;
   const currentLoad = `${itemImage.revision}:${currentSrc}`;
+  const previewImgSrc =
+    manualRetry?.load === currentLoad && isRemoteMediaUrl(currentSrc)
+      ? toRemoteMediaManualRetryUrl(currentSrc, manualRetry.token)
+      : currentSrc;
+  const previewRetryRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { previewRetryRef.current = null; }, [index, baseLoad]);
   const isClosingRef = useRef(false);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const lastMenuCloseAt = useRef(0);
@@ -326,20 +457,19 @@ function ImageLightboxContent({
   const isWheelingRef = useRef(false);
   const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [isAnnotating, setIsAnnotating] = useState(autoAnnotate);
-  const baselineStrokesRef = useRef<readonly AnnotationStroke[]>(
-    annotationEdit?.initialStrokes ??
-      initialStrokes ??
-      gallery.items[gallery.start]?.annotationStrokes ??
-      [],
+  const [editor] = useState(
+    () =>
+      new AnnotationEditor(
+        annotationEdit?.initialStrokes ??
+          initialStrokes ??
+          gallery.items[gallery.start]?.annotationStrokes ??
+          EMPTY_STROKES,
+        readAnnotationPreference(),
+        saveAnnotationPreference,
+      ),
   );
-  const [strokes, setStrokes] = useState<AnnotationStroke[]>(() => [...baselineStrokesRef.current]);
-  const redoStackRef = useRef<AnnotationStroke[]>([]);
-  const [canRedo, setCanRedo] = useState(false);
-  const setRedoStack = useCallback((next: AnnotationStroke[]) => {
-    redoStackRef.current = next;
-    setCanRedo(next.length > 0);
-  }, []);
+  const hasMarks = useSyncExternalStore(editor.subscribe, () => editor.marks.length > 0);
+  const annotateCursor = useSyncExternalStore(editor.subscribe, () => editor.getState().cursor);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const spaceHeldRef = useRef(false);
   const confirmPendingRef = useRef(false);
@@ -358,9 +488,7 @@ function ImageLightboxContent({
   );
   const imgRef = useRef<HTMLImageElement>(null);
   const isAnnotatingRef = useRef(false);
-  const strokesRef = useRef<AnnotationStroke[]>([]);
   isAnnotatingRef.current = isAnnotating;
-  strokesRef.current = strokes;
 
   useEffect(() => {
     if (isAnnotating || !spaceHeldRef.current) return;
@@ -381,46 +509,33 @@ function ImageLightboxContent({
     ? containImageSize(
         { width: currentNaturalSize.w, height: currentNaturalSize.h },
         viewportSize.width - 80,
-        viewportSize.height - 160,
+        viewportSize.height - 160 - imageBottomInset,
       )
     : null;
-
-  const replaceStrokes = useCallback((next: AnnotationStroke[]) => {
-    strokesRef.current = next;
-    setStrokes(next);
-  }, []);
-
-  const undoLastStroke = useCallback(() => {
-    const current = strokesRef.current;
-    if (current.length === 0) return;
-    setRedoStack([...redoStackRef.current, current[current.length - 1]]);
-    replaceStrokes(current.slice(0, -1));
-  }, [replaceStrokes, setRedoStack]);
-
-  const redoStroke = useCallback(() => {
-    const redo = redoStackRef.current;
-    if (redo.length === 0) return;
-    setRedoStack(redo.slice(0, -1));
-    replaceStrokes([...strokesRef.current, redo[redo.length - 1]]);
-  }, [replaceStrokes, setRedoStack]);
+  const imageSize = useMemo<ImageSize | null>(
+    () =>
+      currentNaturalSize && currentNaturalSize.w > 0 && currentNaturalSize.h > 0
+        ? { width: currentNaturalSize.w, height: currentNaturalSize.h }
+        : null,
+    [currentNaturalSize?.w, currentNaturalSize?.h],
+  );
+  const imageSizeRef = useRef(imageSize);
+  useLayoutEffect(() => {
+    imageSizeRef.current = imageSize;
+    editor.setImageSize(imageSize);
+  }, [editor, imageSize]);
 
   const performDiscardAnnotation = () => {
     if (autoAnnotate) {
       handleClose();
       return;
     }
-    resetDraftStroke();
-    setRedoStack([]);
-    replaceStrokes([...baselineStrokesRef.current]);
+    drawingPointerIdRef.current = null;
+    editor.discard();
     setIsAnnotating(false);
   };
 
-  const hasUnsavedStrokeChanges = (): boolean => {
-    if (draftStrokeRef.current) return true;
-    const current = strokesRef.current;
-    const baseline = baselineStrokesRef.current;
-    return current.length !== baseline.length || current.some((s, i) => s !== baseline[i]);
-  };
+  const hasUnsavedStrokeChanges = (): boolean => editor.hasChanges();
 
   const confirmDialog = useOptionalConfirmDialog();
   const discardAnnotation = async (): Promise<void> => {
@@ -547,13 +662,8 @@ function ImageLightboxContent({
     }
     resetViewport();
     setIsAnnotating(false);
-    baselineStrokesRef.current = editableItemStrokes(
-      galleryItems[index],
-      failedAnnotationSourcesRef.current,
-    );
-    resetDraftStroke();
-    setRedoStack([]);
-    replaceStrokes([...baselineStrokesRef.current]);
+    drawingPointerIdRef.current = null;
+    editor.reset(editableItemStrokes(galleryItems[index], failedAnnotationSourcesRef.current));
     setNaturalSize(null);
   }, [index, resetViewport]);
 
@@ -562,6 +672,7 @@ function ImageLightboxContent({
     if (!overlay) return;
     const trackWheelSource = createWheelSourceTracker();
     const onWheel = (e: globalThis.WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey && e.target instanceof Node && captionRef.current?.contains(e.target)) return;
       e.preventDefault();
       const current = viewportRef.current;
       const source =
@@ -591,7 +702,7 @@ function ImageLightboxContent({
       const rect = overlay.getBoundingClientRect();
       const point = {
         cx: e.clientX - rect.left - rect.width / 2,
-        cy: e.clientY - rect.top - rect.height / 2,
+        cy: e.clientY - rect.top - (rect.height - imageBottomInset) / 2,
       };
       const next = zoomAtPoint(
         current,
@@ -606,7 +717,7 @@ function ImageLightboxContent({
     };
     overlay.addEventListener('wheel', onWheel, { passive: false });
     return () => overlay.removeEventListener('wheel', onWheel);
-  }, [applyViewport, markWheeling]);
+  }, [applyViewport, imageBottomInset, markWheeling]);
 
   function startPan(clientX: number, clientY: number) {
     if (viewportRef.current.scale <= 1) return;
@@ -671,72 +782,32 @@ function ImageLightboxContent({
     );
   }
 
-  const draftStrokeRef = useRef<AnnotationStroke | null>(null);
   const drawingPointerIdRef = useRef<number | null>(null);
-  const draftPathCacheRef = useRef<DraftSvgPathCache | null>(null);
-  const draftRafRef = useRef<number | null>(null);
-  const draftOutlinePathRef = useRef<SVGPathElement>(null);
-  const draftStrokePathRef = useRef<SVGPathElement>(null);
-  const draftPathRefs = useRef<AnnotationDraftPathRefs>({
-    outline: draftOutlinePathRef,
-    stroke: draftStrokePathRef,
-  }).current;
-  const naturalSizeRef = useRef<{ w: number; h: number } | null>(null);
-  naturalSizeRef.current = currentNaturalSize;
 
-  function writeDraftPath(d: string) {
-    draftOutlinePathRef.current?.setAttribute('d', d);
-    draftStrokePathRef.current?.setAttribute('d', d);
-  }
-
-  function paintDraftStroke() {
-    draftRafRef.current = null;
-    const draft = draftStrokeRef.current;
-    const size = naturalSizeRef.current;
-    if (!draft || !size) return;
-    draftPathCacheRef.current = extendDraftSvgPath(
-      draft.points,
-      size.w,
-      size.h,
-      draftPathCacheRef.current,
-    );
-    writeDraftPath(draftPathCacheRef.current.d);
-  }
-
-  function scheduleDraftPaint() {
-    if (draftRafRef.current !== null) return;
-    draftRafRef.current = requestAnimationFrame(paintDraftStroke);
-  }
-
-  function resetDraftStroke() {
-    if (draftRafRef.current !== null) {
-      cancelAnimationFrame(draftRafRef.current);
-      draftRafRef.current = null;
-    }
-    draftStrokeRef.current = null;
-    drawingPointerIdRef.current = null;
-    draftPathCacheRef.current = null;
-    writeDraftPath('');
-  }
-
-  useEffect(
-    () => () => {
-      if (draftRafRef.current !== null) cancelAnimationFrame(draftRafRef.current);
-    },
-    [],
-  );
-
-  useLayoutEffect(() => {
-    if (drawingPointerIdRef.current === null && draftStrokeRef.current === null) {
-      draftPathCacheRef.current = null;
-      writeDraftPath('');
-    }
-  }, [strokes]);
-
-  function pointFromClient(clientX: number, clientY: number) {
+  function annotatePointer(event: {
+    clientX: number;
+    clientY: number;
+    pointerType?: string;
+  }): { at: (clientX: number, clientY: number) => PixelPoint; point: PixelPoint; reach: PointerReach } | null {
     const rect = imgRef.current?.getBoundingClientRect();
-    if (!rect) return null;
-    return normalizePoint(clientX, clientY, rect);
+    const size = imageSizeRef.current;
+    if (!rect || !size || !(rect.width > 0) || !(rect.height > 0)) return null;
+    const clamp = (value: number, limit: number) => Math.min(limit, Math.max(0, value));
+    const at = (clientX: number, clientY: number) => ({
+      x: clamp(((clientX - rect.left) / rect.width) * size.width, size.width),
+      y: clamp(((clientY - rect.top) / rect.height) * size.height, size.height),
+    });
+    const unit = (size.width / rect.width) * (event.pointerType === 'touch' ? 2 : 1);
+    return {
+      at,
+      point: at(event.clientX, event.clientY),
+      reach: {
+        tolerance: 7 * unit,
+        handle: 9 * unit,
+        slop: 3 * unit,
+        minMiddleHandleEdge: MIDDLE_HANDLE_MIN_EDGE_PX * (size.width / rect.width),
+      },
+    };
   }
 
   function handleAnnotateMouseDown(e: React.MouseEvent) {
@@ -751,67 +822,146 @@ function ImageLightboxContent({
   function handleAnnotatePointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (e.button !== 0 || spaceHeldRef.current) return;
     if (drawingPointerIdRef.current !== null) return;
-    const point = pointFromClient(e.clientX, e.clientY);
-    if (!point) return;
-    draftStrokeRef.current = { points: [point] };
-    draftPathCacheRef.current = null;
+    const pointer = annotatePointer(e);
+    if (!pointer) return;
+    const result = editor.press(pointer.point, pointer.reach, {
+      shift: e.shiftKey,
+      canPan: viewportRef.current.scale > 1,
+    });
+    if (result === 'pan') {
+      startPan(e.clientX, e.clientY);
+      return;
+    }
+    if (result !== 'capture') return;
     drawingPointerIdRef.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
     } catch {
     }
-    scheduleDraftPaint();
   }
 
   function handleAnnotatePointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    if (e.pointerId !== drawingPointerIdRef.current) return;
-    const draft = draftStrokeRef.current;
-    if (!draft) return;
-    const point = pointFromClient(e.clientX, e.clientY);
-    if (!point || !shouldAppendPoint(draft, point)) return;
-    draft.points.push(point);
-    scheduleDraftPaint();
-  }
-
-  function finishAnnotateStroke(e: React.PointerEvent<HTMLDivElement>) {
-    if (e.pointerId !== drawingPointerIdRef.current) return;
-    const draft = draftStrokeRef.current;
-    drawingPointerIdRef.current = null;
-    draftStrokeRef.current = null;
-    if (draftRafRef.current !== null) {
-      cancelAnimationFrame(draftRafRef.current);
-      draftRafRef.current = null;
-    }
-    if (draft && draft.points.length > 0) {
-      setRedoStack([]);
-      replaceStrokes([...strokesRef.current, draft]);
-    } else {
-      draftPathCacheRef.current = null;
-      writeDraftPath('');
-    }
-  }
-
-  function cancelAnnotateStroke(e: React.PointerEvent<HTMLDivElement>) {
-    if (e.pointerId !== drawingPointerIdRef.current) return;
-    const draft = draftStrokeRef.current;
-    const rect = imgRef.current?.getBoundingClientRect();
-    if (
-      draft &&
-      rect &&
-      annotationStrokeScreenLength(draft.points, rect.width, rect.height) <
-        INTERRUPTED_STROKE_DISCARD_SCREEN_PX
-    ) {
-      resetDraftStroke();
+    const pointer = annotatePointer(e);
+    if (!pointer) return;
+    if (drawingPointerIdRef.current === null) {
+      if (!isDragging && !spaceHeldRef.current) {
+        editor.hover(pointer.point, pointer.reach, e.shiftKey);
+      }
       return;
     }
-    finishAnnotateStroke(e);
+    if (e.pointerId !== drawingPointerIdRef.current) return;
+    const steps =
+      editor.getState().tool === 'pen' ? (e.nativeEvent.getCoalescedEvents?.() ?? []) : [];
+    for (const step of steps.slice(0, -1)) {
+      editor.drag(pointer.at(step.clientX, step.clientY), e.shiftKey);
+    }
+    editor.drag(pointer.point, e.shiftKey);
   }
 
-  async function materializeAnnotatedImage(
-    outMimeOverride?: 'image/png' | 'image/jpeg',
-  ): Promise<{ blob: Blob; mimeType: string }> {
-    const source = await loadImageSourceBase64(currentSrc);
-    return burnInAnnotations(source, strokesRef.current, outMimeOverride);
+  function handleAnnotatePointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.pointerId !== drawingPointerIdRef.current) return;
+    drawingPointerIdRef.current = null;
+    editor.release();
+  }
+
+  function handleAnnotatePointerCancel(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.pointerId !== drawingPointerIdRef.current) return;
+    drawingPointerIdRef.current = null;
+    const rect = imgRef.current?.getBoundingClientRect();
+    const size = imageSizeRef.current;
+    editor.cancel(rect && size ? rect.width / size.width : 1);
+  }
+
+  function handleAnnotateDoubleClick(e: React.MouseEvent) {
+    const pointer = annotatePointer(e);
+    if (pointer) editor.doublePress(pointer.point, pointer.reach);
+  }
+
+  function visibleMarks(): readonly AnnotationStroke[] {
+    editor.finishPending();
+    const { hidden, marks } = editor.getState();
+    return hidden ? EMPTY_STROKES : marks;
+  }
+
+  function completeAnnotation() {
+    void (annotationEdit ? handleAnnotationSave() : handleSendToChat());
+  }
+
+  function handleAnnotateShortcut(e: KeyboardEvent): boolean {
+    const mod = e.metaKey || e.ctrlKey;
+    const letter = keyboardLetter(e);
+    if (mod) {
+      if (e.altKey) return false;
+      if (letter === 'z') {
+        if (e.shiftKey) editor.redo();
+        else editor.undo();
+        return true;
+      }
+      if (letter === 'y' && !isMacPlatform() && !e.metaKey && !e.shiftKey) {
+        editor.redo();
+        return true;
+      }
+      if (e.key === 'Enter' && !e.repeat) {
+        completeAnnotation();
+        return true;
+      }
+      if (letter === 'c' && !e.shiftKey && canCopy && (getSelection()?.isCollapsed ?? true)) {
+        if (!e.repeat) void handleCopyImage();
+        return true;
+      }
+      return false;
+    }
+    if (e.altKey) return false;
+    if (e.key === 'Shift') {
+      editor.refreshConstraint(true);
+      return false;
+    }
+    const nudge = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    }[e.key];
+    if (nudge) {
+      const rect = imgRef.current?.getBoundingClientRect();
+      const size = imageSizeRef.current;
+      const distance = (rect && size ? size.width / rect.width : 1) * (e.shiftKey ? 10 : 1);
+      return editor.nudge(nudge[0]! * distance, nudge[1]! * distance);
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') return editor.deleteSelected();
+    if (e.key === 'Enter') {
+      if (e.repeat || isSpacePanExemptTarget(e.target)) return false;
+      return editor.finishPolygon() || editor.editSelectedText();
+    }
+    if (e.repeat || e.shiftKey) return false;
+    const state = editor.getState();
+    const ink = ANNOTATION_MARK_INKS[Number(e.key) - 1];
+    if (ink) {
+      editor.setStyle({ ink });
+      return true;
+    }
+    if (e.key === '[' || e.key === ']') {
+      const size = annotationTargetStyle(state).size + (e.key === ']' ? 1 : -1);
+      if (size === 0 || size === 1 || size === 2) editor.setStyle({ size });
+      return true;
+    }
+    if (letter === 'f') {
+      if (canFillAnnotation(annotationTargetKind(state))) {
+        editor.setStyle({ filled: !annotationTargetStyle(state).filled });
+      }
+      return true;
+    }
+    const tool = TOOL_BY_KEY.get(letter);
+    if (!tool) return false;
+    editor.setTool(tool);
+    return true;
+  }
+  const annotateShortcutRef = useRef(handleAnnotateShortcut);
+  annotateShortcutRef.current = handleAnnotateShortcut;
+
+  async function materializeAnnotatedImage(sourceUrl: string): Promise<{ blob: Blob; mimeType: string }> {
+    const source = await loadImageSourceBase64(sourceUrl);
+    return burnInAnnotations(source, visibleMarks());
   }
 
   useEffect(() => {
@@ -839,6 +989,7 @@ function ImageLightboxContent({
         e.preventDefault();
         e.stopPropagation();
         if (isAnnotatingRef.current) {
+          if (editor.escape()) return;
           if (!hasUnsavedStrokeChanges()) performDiscardAnnotation();
           else void requestCloseRef.current();
           return;
@@ -857,22 +1008,17 @@ function ImageLightboxContent({
         }
         return;
       }
-      if (isAnnotatingRef.current && (e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) {
+      if (isAnnotatingRef.current && annotateShortcutRef.current(e)) {
         e.preventDefault();
-        if (e.shiftKey) redoStroke();
-        else undoLastStroke();
         return;
       }
       if (
-        isAnnotatingRef.current &&
-        !isMacPlatform() &&
-        e.ctrlKey &&
-        !e.metaKey &&
-        !e.shiftKey &&
-        (e.key === 'y' || e.key === 'Y')
+        keyboardLetter(e) === 'h' &&
+        !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        editor.marks.length > 0
       ) {
         e.preventDefault();
-        redoStroke();
+        if (!e.repeat) editor.startPeek();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -902,6 +1048,8 @@ function ImageLightboxContent({
       }
     };
     const keyUpHandler = (e: KeyboardEvent) => {
+      if (e.key === 'Shift' && isAnnotatingRef.current) editor.refreshConstraint(false);
+      if (keyboardLetter(e) === 'h') editor.endPeek(HIDE_HOLD_MS);
       if ((e.code === 'Space' || e.key === ' ') && spaceHeldRef.current) {
         e.preventDefault();
         spaceHeldRef.current = false;
@@ -909,6 +1057,7 @@ function ImageLightboxContent({
       }
     };
     const blurHandler = () => {
+      editor.endPeek(0);
       if (!spaceHeldRef.current) return;
       spaceHeldRef.current = false;
       setSpaceHeld(false);
@@ -938,7 +1087,55 @@ function ImageLightboxContent({
     setTimeout(() => onClose(), 200);
   }
 
-  const { copyImage } = useImageClipboard(currentSrc);
+  const actionCancelled = () => !mountedRef.current || isClosingRef.current;
+  const resolveSource = currentItem.resolveActionSource
+    ?? (index === gallery.start && baseSrc === src ? resolveOpeningSource : undefined);
+  const resolveActionSrc = resolveSource
+    ? async () => {
+        if (actionCancelled()) return undefined;
+        try {
+          const resolved = await resolveSource(currentSrc);
+          return actionCancelled() ? undefined : resolved;
+        } catch (error) {
+          if (!actionCancelled()) throw error;
+          return undefined;
+        }
+      }
+    : undefined;
+  async function retryPreviewImage() {
+    if (actionCancelled() || previewRetryRef.current !== null) return;
+    let targetSrc = currentSrc;
+    if (resolveActionSrc) {
+      const attempt = Symbol();
+      const owner = getDataOwnerGeneration();
+      previewRetryRef.current = attempt;
+      try {
+        const recoveredSrc = await resolveActionSrc();
+        if (
+          !recoveredSrc || previewRetryRef.current !== attempt || actionCancelled() ||
+          !isDataOwnerGenerationCurrent(owner)
+        ) return;
+        if (recoveredSrc !== currentSrc) {
+          setRecoveredImage({ index, baseLoad, src: recoveredSrc });
+          targetSrc = recoveredSrc;
+        }
+      } catch {
+        return;
+      } finally {
+        if (previewRetryRef.current === attempt) previewRetryRef.current = null;
+      }
+    }
+    const targetLoad = `${itemImage.revision}:${targetSrc}`;
+    setManualRetry(
+      isRemoteMediaUrl(targetSrc)
+        ? { load: targetLoad, token: nextRemoteMediaManualRetryToken() }
+        : null,
+    );
+    setLoadFailed(null);
+    setRetryVersion((value) => value + 1);
+  }
+
+  const { copyImage } = useImageClipboard(currentSrc, resolveActionSrc);
 
   const { canCopy, canReveal, canOpenWith, canSaveAs, canSendToChat, canOpenInBrowser } =
     mediaActionCapabilities(currentSrc, Boolean(chatSessionId));
@@ -964,11 +1161,15 @@ function ImageLightboxContent({
     isImageBytesReachable(currentSrc);
 
   async function handleRevealInFolder(): Promise<void> {
-    const res = await window.electronAPI.showItemInFolder(legacyMediaIpcParams(currentSrc));
-    if (!res.success) {
-      toast.error(res.error ?? t('chat.media.openFolderFailed'));
-    }
     setMenuPos(null);
+    try {
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
+      const res = await window.electronAPI.showItemInFolder(legacyMediaIpcParams(actionSrc));
+      if (!res.success) toast.error(res.error ?? t('chat.media.openFolderFailed'));
+    } catch (error) {
+      toast.error(extractIpcError(error)?.message ?? t('chat.media.openFolderFailed'));
+    }
   }
 
   async function handleRevealRemote(): Promise<void> {
@@ -992,23 +1193,27 @@ function ImageLightboxContent({
 
   async function handleCopyImage(): Promise<void> {
     setMenuPos(null);
-    await copyImage(strokesRef.current);
+    await copyImage(visibleMarks());
   }
 
   async function handleOpenWithApp(): Promise<void> {
+    setMenuPos(null);
     try {
-      await window.electronAPI.openMediaWithDefaultApp({ url: currentSrc });
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
+      await window.electronAPI.openMediaWithDefaultApp({ url: actionSrc });
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.openWithAppFailed'));
     }
-    setMenuPos(null);
   }
 
   async function handleSaveAs(): Promise<void> {
+    setMenuPos(null);
     try {
-      let saveUrl = currentSrc;
-      if (strokesRef.current.length > 0) {
-        const { blob } = await materializeAnnotatedImage();
+      let saveUrl = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (saveUrl === undefined) return;
+      if (visibleMarks().length > 0) {
+        const { blob } = await materializeAnnotatedImage(saveUrl);
         saveUrl = await blobToDataUrl(blob);
       }
       const res = await saveImageAs(saveUrl);
@@ -1016,20 +1221,24 @@ function ImageLightboxContent({
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.saveFailed'));
     }
-    setMenuPos(null);
   }
 
   async function handleSendToChat(afterSave = handleClose): Promise<void> {
     if (!chatSessionId) return;
+    const composerDraftKey = composerDraftKeyForRightSidebarSession(chatSessionId);
+    const pending = trackPendingDraftAttachment(composerDraftKey);
     setMenuPos(null);
     try {
-      const strokes = strokesRef.current;
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
+      editor.finishPending();
+      const strokes = editor.marks.map(cloneAnnotationMark);
       let attached: AttachedFile;
       if (
         strokes.length > 0 &&
-        (currentSrc.startsWith('xdt-image://') || currentSrc.startsWith('cindy-media://'))
+        (actionSrc.startsWith('xdt-image://') || actionSrc.startsWith('cindy-media://'))
       ) {
-        const ext = extractExt(currentSrc) || '.png';
+        const ext = extractExt(actionSrc) || '.png';
         const name = `annotated-${Date.now()}${ext}`;
         attached = {
           id: crypto.randomUUID(),
@@ -1039,18 +1248,18 @@ function ImageLightboxContent({
           size: 0,
           category: 'image',
           mimeType: getMimeType(ext, 'image'),
-          url: currentSrc,
+          url: actionSrc,
           originalName: name,
           cacheUrlShared: true,
-          annotationStrokes: strokes.map((stroke) => ({ points: [...stroke.points] })),
+          annotationStrokes: strokes,
         };
       } else {
         const rasterizeToAttachment = async (): Promise<AttachedFile> => {
-          const source = await loadImageSourceBase64(currentSrc);
+          const source = await loadImageSourceBase64(actionSrc);
           const { blob, mimeType } = await burnInAnnotations(source, [], 'image/png');
           const name = `image-${Date.now()}.png`;
           const cached = await window.electronAPI.cacheImageFromBuffer({
-            sessionId: chatSessionId,
+            sessionId: composerDraftKey,
             buffer: new Uint8Array(await blob.arrayBuffer()),
             mimeType,
             suggestedName: name,
@@ -1065,22 +1274,16 @@ function ImageLightboxContent({
             mimeType,
             url: cached.url,
             originalName: name,
-            ...(strokes.length > 0
-              ? {
-                  annotationStrokes: strokes.map((stroke) => ({
-                    points: [...stroke.points],
-                  })),
-                }
-              : {}),
+            ...(strokes.length > 0 ? { annotationStrokes: strokes } : {}),
           };
         };
-        if (!isDirectCacheable(currentSrc)) {
+        if (!isDirectCacheable(actionSrc)) {
           attached = await rasterizeToAttachment();
         } else {
           try {
             const meta = await window.electronAPI.cacheMediaForSession({
-              url: currentSrc,
-              sessionId: chatSessionId,
+              url: actionSrc,
+              sessionId: composerDraftKey,
             });
             attached = {
               id: crypto.randomUUID(),
@@ -1092,13 +1295,7 @@ function ImageLightboxContent({
               mimeType: meta.mimeType,
               url: meta.url,
               originalName: meta.name,
-              ...(strokes.length > 0
-                ? {
-                    annotationStrokes: strokes.map((stroke) => ({
-                      points: [...stroke.points],
-                    })),
-                  }
-                : {}),
+              ...(strokes.length > 0 ? { annotationStrokes: strokes } : {}),
             };
           } catch (err) {
             if (extractIpcError(err)?.code !== 'INVALID_PARAMS') throw err;
@@ -1113,30 +1310,28 @@ function ImageLightboxContent({
       ) {
         attached = { ...attached, baseAnnotated: true };
       }
-      const existing = getDraft(chatSessionId);
+      const destination = pending.destination();
+      if (destination === undefined) return;
+      const existing = getDraft(destination) ?? { text: null, attachments: [] };
       saveDraft(
-        chatSessionId,
-        {
-          text: existing?.text ?? null,
-          attachments: [...(existing?.attachments ?? []), attached],
-          quotes: existing?.quotes ?? [],
-          browserComments: existing?.browserComments ?? [],
-        },
+        destination,
+        { ...existing, attachments: [...existing.attachments, attached] },
         { preserveRemoteOptimisticRecovery: true },
       );
       toast.success(t('chat.media.sentToChat'));
       afterSave();
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
+    } finally {
+      pending.release();
     }
   }
 
   async function handleAnnotationSave(afterSave = handleClose): Promise<void> {
     if (!annotationEdit) return;
     try {
-      await annotationEdit.onSave({
-        strokes: strokesRef.current.map((stroke) => ({ points: [...stroke.points] })),
-      });
+      editor.finishPending();
+      await annotationEdit.onSave({ strokes: editor.marks.map(cloneAnnotationMark) });
       afterSave();
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));
@@ -1153,6 +1348,8 @@ function ImageLightboxContent({
     handleClose();
   };
 
+  const previewName = (index === gallery.start ? filename : undefined) ||
+    currentItem.name || previewSourceName(currentSrc, t('attachmentPreview.image'));
   const overlay = (
     <>
     <PreviewScrim onClose={closeFromBackdrop} />
@@ -1176,6 +1373,7 @@ function ImageLightboxContent({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        paddingBottom: imageBottomInset || undefined,
         transition: 'opacity 200ms ease',
         opacity: isVisible ? 1 : 0,
         cursor: 'default',
@@ -1186,11 +1384,7 @@ function ImageLightboxContent({
       }}
     >
         <PreviewHeader
-          name={
-            (index === gallery.start ? filename : undefined) ||
-            currentItem.name ||
-            previewSourceName(currentSrc, t('attachmentPreview.image'))
-          }
+          name={previewName}
           detail={
             currentNaturalSize ? `${currentNaturalSize.w} × ${currentNaturalSize.h}` : undefined
           }
@@ -1198,6 +1392,29 @@ function ImageLightboxContent({
             void requestClose();
           }}
           onSave={canSaveAs ? handleSaveAs : undefined}
+          actions={
+            isAnnotating ? (
+              canCopy ? (
+                <LightboxToolbarButton
+                  label={t('chat.media.copyImage')}
+                  shortcut={isMacPlatform() ? '⌘C' : 'Ctrl+C'}
+                  onClick={() => void handleCopyImage()}
+                  keepPointerFocus
+                >
+                  <Copy className="h-4 w-4" />
+                </LightboxToolbarButton>
+              ) : undefined
+            ) : !annotationEdit ? (
+              <MediaSidebarAction
+                kind="image"
+                src={hasMarks && currentItem.annotationSourceUrl ? currentItem.src : currentSrc}
+                filename={previewName}
+                sessionId={chatSessionId}
+                resolveSrc={hasMarks ? undefined : resolveActionSrc}
+                onOpened={() => void requestClose()}
+              />
+            ) : undefined
+          }
           onMenuClose={() => {
             lastMenuCloseAt.current = performance.now();
           }}
@@ -1239,10 +1456,7 @@ function ImageLightboxContent({
             <button
               type="button"
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
-              onClick={() => {
-                setLoadFailed(null);
-                setRetryVersion((value) => value + 1);
-              }}
+              onClick={() => void retryPreviewImage()}
             >
               {t('attachmentPreview.retry')}
             </button>
@@ -1261,7 +1475,9 @@ function ImageLightboxContent({
                 ? scale > 1
                   ? 'grab'
                   : 'default'
-                : 'crosshair'
+                : annotateCursor === 'default' && scale > 1
+                  ? 'grab'
+                  : annotateCursor
             : scale > 1
               ? isDragging
                 ? 'grabbing'
@@ -1272,15 +1488,15 @@ function ImageLightboxContent({
         onMouseDown={isAnnotating ? handleAnnotateMouseDown : handleImageMouseDown}
         onPointerDown={isAnnotating ? handleAnnotatePointerDown : undefined}
         onPointerMove={isAnnotating ? handleAnnotatePointerMove : undefined}
-        onPointerUp={isAnnotating ? finishAnnotateStroke : undefined}
-        onPointerCancel={isAnnotating ? cancelAnnotateStroke : undefined}
-        onLostPointerCapture={isAnnotating ? finishAnnotateStroke : undefined}
-        onDoubleClick={isAnnotating ? undefined : handleImageDoubleClick}
+        onPointerUp={isAnnotating ? handleAnnotatePointerUp : undefined}
+        onPointerCancel={isAnnotating ? handleAnnotatePointerCancel : undefined}
+        onLostPointerCapture={isAnnotating ? handleAnnotatePointerUp : undefined}
+        onDoubleClick={isAnnotating ? handleAnnotateDoubleClick : handleImageDoubleClick}
       >
         <img
             key={`${retryVersion}:${itemImage.revision}`}
             ref={imgRef}
-          src={currentSrc}
+          src={previewImgSrc}
           alt=""
           draggable={false}
           style={{
@@ -1288,7 +1504,7 @@ function ImageLightboxContent({
             width: fittedImageSize?.width,
             height: fittedImageSize?.height,
             maxWidth: 'calc(var(--preview-width) - 80px)',
-            maxHeight: 'calc(var(--preview-height) - 160px)',
+            maxHeight: `calc(var(--preview-height) - ${160 + imageBottomInset}px)`,
             objectFit: 'contain',
             userSelect: 'none',
           }}
@@ -1311,22 +1527,20 @@ function ImageLightboxContent({
             if (sourceUrl && currentSrc === sourceUrl && currentItem.src !== sourceUrl) {
               log.info('annotation source missing, falling back to burned image');
               setFailedAnnotationSources((prev) => new Set(prev).add(sourceUrl));
-              baselineStrokesRef.current = EMPTY_STROKES;
-              resetDraftStroke();
-              setRedoStack([]);
-              replaceStrokes([]);
+              drawingPointerIdRef.current = null;
+              editor.reset(EMPTY_STROKES);
               return;
             }
               setLoadFailed(currentLoad);
           }}
         />
-        {currentNaturalSize && (strokes.length > 0 || isAnnotating) ? (
-          <AnnotationStrokesSvg
-            strokes={strokes}
-            naturalWidth={currentNaturalSize.w}
-            naturalHeight={currentNaturalSize.h}
-            style={ANNOTATION_OVERLAY_STYLE}
-            draftRefs={draftPathRefs}
+        {imageSize && fittedImageSize && (hasMarks || isAnnotating) ? (
+          <AnnotationLayer
+            editor={editor}
+            size={imageSize}
+            fit={fittedImageSize.width / imageSize.width}
+            scale={scale}
+            annotating={isAnnotating}
           />
         ) : null}
       </div>
@@ -1413,7 +1627,18 @@ function ImageLightboxContent({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-        <PreviewFooter>
+        <PreviewFooter ref={footerRef} hideCollection={isAnnotating}>
+          {currentItem.caption && !isAnnotating && (
+            <p
+              key={index}
+              ref={captionRef}
+              className="max-h-[min(5rem,20vh)] basis-full overflow-y-auto overscroll-contain whitespace-pre-wrap px-2 text-center text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]"
+            >
+              {currentItem.caption}
+            </p>
+          )}
+          {isAnnotating ? <AnnotationStyleBar editor={editor} /> : null}
+          <div data-annotation-toolbar-group="zoom" className="flex shrink-0 items-center gap-1">
           <LightboxToolbarButton
             label={t('chat.mermaidLightbox.zoomOut')}
             disabled={scale <= IMAGE_MIN_SCALE}
@@ -1466,46 +1691,53 @@ function ImageLightboxContent({
           >
             <Plus className="h-4 w-4" />
           </LightboxToolbarButton>
-          <LightboxToolbarButton label={t('attachmentPreview.fit')}
-          onClick={resetViewport}>
-            <Maximize className="h-4 w-4" />
-          </LightboxToolbarButton>
+          {isAnnotating ? null : (
+            <LightboxToolbarButton label={t('attachmentPreview.fit')} onClick={resetViewport}>
+              <Maximize className="h-4 w-4" />
+            </LightboxToolbarButton>
+          )}
+          </div>
           <div className="mx-2 h-5 w-px bg-[var(--border-default)]" />
           {isAnnotating ? (
             <>
-          <LightboxToolbarButton
-            onClick={() => void discardAnnotation()}
-            label={t('chat.media.annotateDiscard')}
-            keepPointerFocus
-          >
-            <X className="h-4 w-4" />
-          </LightboxToolbarButton>
-          <LightboxToolbarButton
-            onClick={undoLastStroke}
-            label={t('chat.media.annotateUndo')}
-            disabled={strokes.length === 0}
-            keepPointerFocus
-          >
-            <Undo2 className="h-4 w-4" />
-          </LightboxToolbarButton>
-          <LightboxToolbarButton
-            onClick={redoStroke}
-            label={t('chat.media.annotateRedo')}
-            disabled={!canRedo}
-            keepPointerFocus
-          >
-            <Redo2 className="h-4 w-4" />
-          </LightboxToolbarButton>
-          <LightboxToolbarButton
-              onClick={() => void (annotationEdit ? handleAnnotationSave() : handleSendToChat())}
-              label={t(annotationEdit ? 'chat.media.annotateSave' : 'chat.media.sendToChat')}
-              keepPointerFocus
-            >
-              <Check className="h-4 w-4" />
-            </LightboxToolbarButton>
+              <div className={cn('flex justify-center', toolsStacked && '-order-1 basis-full')}>
+                <AnnotationTools editor={editor} mac={isMacPlatform()} />
+              </div>
+              {toolsStacked ? null : (
+                <div className="mx-2 h-5 w-px bg-[var(--border-default)]" />
+              )}
+              <div
+                data-annotation-toolbar-group="actions"
+                className="flex shrink-0 items-center gap-1"
+              >
+                <AnnotationCropToggle
+                  editor={editor}
+                  size={imageSize}
+                  compact={toolbarLayout === 'compact'}
+                />
+                <LightboxToolbarButton
+                  onClick={() => void discardAnnotation()}
+                  label={t('chat.media.annotateDiscard')}
+                  shortcut="Esc"
+                  keepPointerFocus
+                >
+                  <X className="h-4 w-4" />
+                </LightboxToolbarButton>
+                <Button
+                  variant="cta"
+                  size="md"
+                  compact
+                  className="ml-1"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={completeAnnotation}
+                >
+                  {t(annotationEdit ? 'chat.media.annotateSave' : 'chat.media.sendToChat')}
+                </Button>
+              </div>
             </>
           ) : (
             <>
+              {hasMarks ? <AnnotationVisibilityButton editor={editor} /> : null}
               {canAnnotate ? (
                 <LightboxToolbarButton
                   onClick={() => setIsAnnotating(true)}

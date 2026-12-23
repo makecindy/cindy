@@ -33,7 +33,10 @@ import {
 type Invoke = (deviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
 
 interface RuntimeLike {
+  queueBlock?: TaskDigestActivity['queueBlock'];
   phase?: unknown;
+  currentTurnActive?: unknown;
+  currentActionSummary?: unknown;
   source?: unknown;
   interactionKind?: unknown;
   startedAtMs?: unknown;
@@ -63,6 +66,11 @@ export interface DesktopTaskDigestHost {
   readPersistedRouteChange?: (sessionId: string) => Promise<unknown>;
   getSessionRuntime(sessionId: string): Promise<{ ok: true; runtime: RuntimeLike } | { ok: false }>;
   listSessionQueuedCounts(sessionIds: string[]): Promise<{ ok: true; counts: Record<string, number> } | { ok: false }>;
+  readRemoteRuntime?: (
+    deviceId: string,
+    sessionId: string,
+    callerSessionId?: string,
+  ) => Promise<{ ok: true; runtime: RuntimeLike } | { ok: false; errorCode?: string }>;
   readLocalQueuePaused?(sessionId: string): boolean | undefined;
   readWorktreeProvisioning?(sessionId: string): {
     status: 'provisioning' | 'failed';
@@ -191,7 +199,11 @@ async function readCallerBotChain(callerSessionId: string) {
 
 async function unwrap(invoke: Invoke, deviceId: string, channel: string, args: unknown[]): Promise<unknown> {
   const response = await invoke(deviceId, channel, args);
-  if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`);
+  if (!response.ok) {
+    const error = new Error(`${response.error.code}: ${response.error.message}`);
+    if (channel === 'maker:list-active') throw Object.assign(error, { code: response.error.code });
+    throw error;
+  }
   return response.result;
 }
 
@@ -227,6 +239,22 @@ async function readRemoteMessageItems(invoke: Invoke, deviceId: string, sessionI
         text: historyContentText(message.content),
         at: message.createdAt,
       })),
+  };
+}
+
+function runtimeActivity(runtime: RuntimeLike): TaskDigestActivity {
+  return {
+    queueBlock: runtime.queueBlock,
+    phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
+    ...(runtime.currentTurnActive === true ? { currentTurnActive: true } : {}),
+    ...(typeof runtime.currentActionSummary === 'string' && runtime.currentActionSummary.trim()
+      ? { currentActionSummary: runtime.currentActionSummary.trim() }
+      : {}),
+    source: typeof runtime.source === 'string' ? runtime.source : undefined,
+    interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
+    startedAtMs: num(runtime.startedAtMs),
+    lastActivityAtMs: num(runtime.lastActivityAtMs),
+    runtimeGeneration: num(runtime.runtimeGeneration),
   };
 }
 
@@ -301,12 +329,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           : runtime.lastRouteChange;
         const lastRouteChange = visibleLocalRouteChange(sessionId, candidateRouteChange);
         return {
-          phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
-          source: typeof runtime.source === 'string' ? runtime.source : undefined,
-          interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
-          startedAtMs: num(runtime.startedAtMs),
-          lastActivityAtMs: num(runtime.lastActivityAtMs),
-          runtimeGeneration: num(runtime.runtimeGeneration),
+          ...runtimeActivity(runtime),
           route: routeFromProfile(runtime.effectiveProfile, runtime.routeSource, host.describeAgentDevice),
           ...(lastRouteChange || runtime.lastRouteChange === null || candidateRouteChange != null
             ? { lastRouteChange }
@@ -400,14 +423,20 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         }
       },
       readActivity: async (deviceId, sessionId) => {
-        const list = parseActiveSessionList(await unwrap(host.invokeRemote, deviceId, 'maker:list-active', [
+        const response = await unwrap(host.invokeRemote, deviceId, 'maker:list-active', [
           { summary: true, snapshotVersion: 2 },
-        ]));
-        if (!list) throw Object.assign(new Error('Unexpected active session list'), { code: 'REMOTE_SHAPE' });
+        ]);
+        const list = parseActiveSessionList(response);
+        if (!list) {
+          const missing = response == null || (typeof response === 'object'
+            && 'format' in response && response.format === 'active-sessions-v2' && Object.keys(response).length === 1);
+          throw Object.assign(new Error('Unexpected active session list'), { code: missing ? 'REMOTE_SHAPE' : 'REMOTE_REJECTED' });
+        }
         const row = (list as Array<{
           sessionId?: unknown;
           isTurnRunning?: unknown;
           activityPhase?: unknown;
+          activityCurrentActionSummary?: unknown;
           activityStartedAtMs?: unknown;
           activityLastActivityAtMs?: unknown;
           worktreeProvisioningStatus?: unknown;
@@ -441,8 +470,12 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const lastActivityAtMs = num(row.activityLastActivityAtMs);
         return {
           phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle',
+          ...(typeof row.activityCurrentActionSummary === 'string' && row.activityCurrentActionSummary.trim()
+            ? { currentActionSummary: row.activityCurrentActionSummary.trim() }
+            : {}),
           ...(startedAtMs !== null ? { startedAtMs } : {}),
           ...(lastActivityAtMs !== null ? { lastActivityAtMs } : {}),
+          ...(row.isTurnRunning === true ? { currentTurnActive: true } : {}),
         };
       },
       readError: async (deviceId, sessionId, activity, facts) => {
@@ -473,6 +506,10 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
       readLastExchange: async (deviceId, sessionId) => {
         const result = await readRemoteMessageItems(host.invokeRemote, deviceId, sessionId, 20);
         return result.ok ? lastExchange(result.items) : { lastUserAsk: null, lastAssistantLine: null };
+      },
+      readRuntime: async (deviceId, sessionId, callerSessionId) => {
+        const result = await host.readRemoteRuntime?.(deviceId, sessionId, callerSessionId);
+        return result?.ok && typeof result.runtime.phase === 'string' ? runtimeActivity(result.runtime) : null;
       },
       readQueueState: async (deviceId, sessionId) => {
         const projection = await unwrap(host.invokeRemote, deviceId, 'maker:input:get-projection', [sessionId, { summary: true }]);

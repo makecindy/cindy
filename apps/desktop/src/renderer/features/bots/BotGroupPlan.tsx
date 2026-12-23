@@ -258,6 +258,7 @@ export function BotGroupPlanCard({
   actionable,
   reassignable = false,
   readOnly = false,
+  inset = true,
   pending,
   runningSince = null,
   doneAt,
@@ -272,6 +273,7 @@ export function BotGroupPlanCard({
   actionable: boolean;
   reassignable?: boolean;
   readOnly?: boolean;
+  inset?: boolean;
   pending: BotGroupPlanCardAction | null;
   runningSince?: number | null;
   doneAt?: ReadonlyMap<number, number>;
@@ -346,7 +348,15 @@ export function BotGroupPlanCard({
       <p className="min-w-0 text-15 font-normal leading-[1.6] text-[var(--msg-assistant-text)]">
           {t('bots.groupChat.plan.intro', { count: plan.steps.length })}
       </p>
-      <div className="mt-2 w-fit min-w-0 max-w-full overflow-hidden rounded-lg bg-[var(--surface)]">
+      <div
+        data-testid="bot-group-plan-steps"
+        className={cn(
+          'mt-2 w-fit min-w-0 max-w-full overflow-hidden',
+          inset
+            ? 'rounded-lg bg-[var(--surface)]'
+            : 'rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
+        )}
+      >
         <ol className="flex flex-col py-1.5">
           {plan.steps.map((step, index) => {
             const identity = stepIdentity(step, members);
@@ -470,7 +480,7 @@ function BotGroupHandoffFileChip({ file, workDir }: { file: string; workDir: str
 
 function DividerRow({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
-    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
+    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
       {children}
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />

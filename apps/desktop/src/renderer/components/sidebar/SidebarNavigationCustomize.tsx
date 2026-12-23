@@ -1,3 +1,4 @@
+import { PluginNavIcon } from '@/cindy-brain/PluginNavIcon';
 import { useState } from 'react';
 import { GripVertical, Puzzle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -171,8 +172,10 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
                   onChange={() => toggle(id)}
                 />
               </span>
-              <Icon
-                aria-hidden="true"
+              <PluginNavIcon
+                fallback={Icon}
+                src={apps.get(ghostIdOfEntry(id) ?? '')?.navIconDataUrl}
+                staticSrc={apps.get(ghostIdOfEntry(id) ?? '')?.navIconStaticDataUrl}
                 size={15}
                 strokeWidth={1.8}
                 className="shrink-0 text-[var(--sidebar-nav-text)]"

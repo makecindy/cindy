@@ -12,6 +12,7 @@ import { isWorkdirRoot } from '../../shared/workdirPath.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { extractDirectoryArchive } from './dir-archive.js';
 import type { DirExportStatus } from './dir-export.js';
+import { downloadCandidateName } from './downloadNameCore.js';
 import type { FetchProgressFn } from './remote-file-cache.js';
 
 export type ChatDownloadPhase = 'pack' | 'upload' | 'download' | 'extract';
@@ -80,11 +81,7 @@ function splitParentAndBase(absPath: string): { parent: string; base: string } |
   return { parent, base };
 }
 
-function candidateName(name: string, n: number): string {
-  if (n === 0) return name;
-  const ext = path.extname(name);
-  return `${name.slice(0, name.length - ext.length)} (${n})${ext}`;
-}
+const pendingWindowsDownloads = new Set<string>();
 
 async function placeEntry(
   source: string,
@@ -93,24 +90,38 @@ async function placeEntry(
   directory: boolean,
 ): Promise<string> {
   for (let n = 0; ; n++) {
-    const target = path.join(dir, candidateName(name, n));
+    const target = path.join(dir, downloadCandidateName(name, n));
+    const key = process.platform === 'win32' ? target.toLowerCase() : undefined;
+    if (key && pendingWindowsDownloads.has(key)) continue;
+    if (key) pendingWindowsDownloads.add(key);
     try {
-      if (directory) await fsp.mkdir(target);
-      else await fsp.writeFile(target, '', { flag: 'wx' });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw err;
+      if (await tryPlaceEntry(source, target, directory)) return target;
+    } finally {
+      if (key) pendingWindowsDownloads.delete(key);
     }
-    try {
-      if (directory && process.platform === 'win32') await fsp.rmdir(target);
-      await fsp.rename(source, target);
-      return target;
-    } catch (err) {
+  }
+}
+
+async function tryPlaceEntry(source: string, target: string, directory: boolean): Promise<boolean> {
+  try {
+    if (directory) await fsp.mkdir(target);
+    else await fsp.writeFile(target, '', { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  const removePlaceholder = directory && process.platform === 'win32';
+  if (removePlaceholder) await fsp.rmdir(target);
+  try {
+    await fsp.rename(source, target);
+    return true;
+  } catch (err) {
+    if (!removePlaceholder) {
       await (directory ? fsp.rmdir(target) : fsp.rm(target, { force: true })).catch(
         () => undefined,
       );
-      throw err;
     }
+    throw err;
   }
 }
 

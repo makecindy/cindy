@@ -469,21 +469,24 @@ export function providerRoutingForModel(
         })
       : undefined;
   if (agent === 'pi' && piRoute === null) return null;
+  const inherited = { ...routing };
+  const effectiveWireProtocol = modelRoute?.wireProtocol
+    ?? routing.wireProtocol
+    ?? (agent === 'codex' ? 'openai-responses' : undefined);
+  if (agent === 'codex' && provider.source === 'user'
+    && effectiveWireProtocol === 'openai-responses'
+    && routing.authStrategy !== 'oauth-passthrough'
+    && inherited.supportsResponsesCustomTools === undefined) {
+    inherited.supportsResponsesCustomTools = false;
+  }
   if (
     !modelRoute &&
     (agent !== 'pi' ||
       (piRoute?.baseUrl === routing.upstream && piRoute.wireProtocol === routing.wireProtocol))
   )
-    return routing;
+    return inherited;
 
-  const inherited = { ...routing };
   delete inherited.requestPath;
-  if (agent === 'codex' && provider.source === 'user'
-    && modelRoute?.wireProtocol === 'openai-responses'
-    && routing.authStrategy !== 'oauth-passthrough'
-    && inherited.supportsResponsesCustomTools === undefined) {
-    inherited.supportsResponsesCustomTools = false;
-  }
   return {
     ...inherited,
     ...(model?.selectedInterface ? { modelInterface: model.selectedInterface } : {}),
@@ -540,12 +543,17 @@ export function getProviderRoutingDescriptor(
   providerId: string | null | undefined,
   agent: AgentKind,
   wireModel?: string,
+  sessionId?: string,
 ): RoutingDescriptor | null {
   const id = providerId?.trim();
   if (!id || isProviderRouteMutationInProgress(id)) return null;
   if (id === 'xd' && !getAppCapabilities().canUseCindyGateway) return null;
   const provider = getActiveCatalog().providers.find((candidate) => candidate.id === id);
-  const routing = provider ? providerRoutingForModel(provider, agent, wireModel) : null;
+  const routing = provider
+    ? (sessionId
+      ? sessionProviderRoutingForModel(sessionId, provider, agent, wireModel)
+      : providerRoutingForModel(provider, agent, wireModel))
+    : null;
   if (!routing || !routingServesWireModel(routing, wireModel)) return null;
   return routing;
 }

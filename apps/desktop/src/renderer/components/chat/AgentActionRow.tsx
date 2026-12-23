@@ -1,4 +1,5 @@
-import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -7,6 +8,7 @@ import { ChatImageView } from './ChatImageView';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 
 import {
+  createContext,
   useContext,
   useEffect,
   useMemo,
@@ -14,12 +16,14 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { formatPatch, parsePatch } from 'diff';
 import { useTranslation } from 'react-i18next';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
   describeToolUse,
   formatCollabToolResultText,
   formatWaitDuration,
+  isToolResultFailureLike,
   normalizeDisplayCommand,
   piEditReplacements,
   type CommandIntent,
@@ -37,6 +41,7 @@ import {
 } from '@/lib/agent-actions/verbAggregator';
 import {
   DIFF_MAIN_THREAD_MAX_CHARS,
+  DIFF_MAX_PREVIEW_ROWS,
   DIFF_MAX_SEGMENTS,
   diffSourcesForToolCall,
   getDiffDetailsSync,
@@ -182,6 +187,8 @@ export function extractGhostCardId(toolResult: string): string | null {
 export function extractAnchorCardId(toolResult: string): string | null {
   return getToolResultMetadata(toolResult).anchorId;
 }
+
+export const GeneratedImagesShownOutsideContext = createContext(false);
 
 export function extractToolResultMedia(toolResult: string): ToolMediaItem[] {
   return getToolResultMetadata(toolResult).media.slice();
@@ -478,6 +485,38 @@ function formatInlineInput(toolName: string, inp: Record<string, unknown> | null
 
 type FileChangeDescriptor = Extract<ToolUseDescriptor, { kind: 'fileChange' }>;
 
+function acpEditPayload(
+  descriptor: ToolUseDescriptor,
+  message: ChatMessage,
+  sessionId: string,
+  rawDiff: string | undefined,
+): ToolPayloadMode | null {
+  if (message.acp?.kind !== 'edit' || !message.toolUseId || message.payloadCompacted ||
+      descriptor.kind !== 'file' || descriptor.action !== 'edit') return null;
+  const { filePath } = descriptor;
+  if (!filePath || /[\r\n]/.test(filePath) || !rawDiff || rawDiff.length > DIFF_MAIN_THREAD_MAX_CHARS ||
+      !rawDiff.startsWith(`Index: ${filePath}\n`) || isToolResultFailureLike(descriptor, rawDiff)) return null;
+  const lines = rawDiff.split('\n');
+  if (lines.length > DIFF_MAX_PREVIEW_ROWS ||
+      lines.some((line) => line.startsWith('\\') && line !== '\\ No newline at end of file')) return null;
+
+  const [call, result, duplicate] = makerChatStore.getSnapshot(sessionId).messages
+    .filter((row) => row.toolUseId === message.toolUseId);
+  if (duplicate || call?.role !== 'tool_use' || call.clientId !== message.clientId ||
+      result?.role !== 'tool_result' || result.payloadCompacted || result.remoteContentTruncated ||
+      result.errorReason || result.content !== rawDiff) return null;
+
+  try {
+    const [patch, extra] = parsePatch(rawDiff);
+    if (!patch || extra || patch.oldFileName !== filePath || patch.newFileName !== filePath ||
+        !patch.hunks.some((hunk) => hunk.lines.some((line) => /^[+-]/.test(line))) ||
+        formatPatch({ ...patch, oldHeader: undefined, newHeader: undefined }) !== rawDiff) return null;
+  } catch {
+    return null;
+  }
+  return { kind: 'diff', files: [{ key: filePath, filePath, diffs: [{ key: 'acp:0', rawDiff }] }] };
+}
+
 function buildDiffPayload(
   descriptor: ToolUseDescriptor,
   inp: Record<string, unknown> | null,
@@ -650,7 +689,14 @@ export function AgentActionRow({
   onActivateOverride,
 }: AgentActionRowProps) {
   const { t } = useTranslation();
-  const processMedia = useMemo(() => readToolProcessMedia(toolResult), [toolResult]);
+  const resultUnconfirmed = message.piToolResultUnconfirmed === true && toolResult === undefined;
+  const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
+  const processMedia = useMemo(() => {
+    const media = readToolProcessMedia(toolResult);
+    if (!generatedImagesShownOutside) return media;
+    const shownOutside = new Set(generatedImageStepImages(message.toolName, toolResult).map((image) => image.url));
+    return shownOutside.size ? media.filter((item) => !shownOutside.has(item.url)) : media;
+  }, [toolResult, generatedImagesShownOutside, message.toolName]);
   const resultText = readToolProcessText(toolResult);
   const compactedToolResult = parseToolResultCompactionMarker(resultText);
   const displayedToolResult = compactedToolResult
@@ -818,6 +864,7 @@ export function AgentActionRow({
       return;
     }
     let activeMessage = message;
+    let activeResult = toolResult;
     let activeInput = inp;
     let activeDescriptor = descriptor;
     if (
@@ -829,6 +876,7 @@ export function AgentActionRow({
         message.clientId,
         message.toolUseId,
       );
+      if (hydrated.toolResult) activeResult = hydrated.toolResult.content;
       if (hydrated.toolUse && hydrated.toolUse.toolInput !== undefined) {
         activeMessage = hydrated.toolUse;
         activeInput = (hydrated.toolUse.toolInput as Record<string, unknown> | null) ?? null;
@@ -845,7 +893,12 @@ export function AgentActionRow({
       setExpanded(true);
       return;
     }
-    const diffPayload = buildDiffPayload(activeDescriptor, activeInput, asyncDiff ?? syncDiff);
+    const diffPayload = buildDiffPayload(activeDescriptor, activeInput, asyncDiff ?? syncDiff) ?? (
+      status === 'done' && (!timelineState || timelineState === 'completed') &&
+      fileCtx.localConfirmed && fileCtx.origin.kind === 'local' && fileCtx.sessionId
+        ? acpEditPayload(activeDescriptor, activeMessage, fileCtx.sessionId, activeResult)
+        : null
+    );
     if (diffPayload) {
       triggerRef.current = anchor;
       if (previewHost) {
@@ -905,9 +958,11 @@ export function AgentActionRow({
     [isInlineExpand, descriptor, toolName, inp, t],
   );
 
+  const chipAbsolutePath = resolveToolFilePath(chipFilePath, fileCtx.workingDir);
   const fileChipMenu = useFileChipContextMenu({
     fileName: chipFilePath,
-    getAbsPath: () => resolveToolFilePath(chipFilePath, fileCtx.workingDir),
+    getAbsPath: () => chipAbsolutePath,
+    location: chipAbsolutePath ? { absPath: chipAbsolutePath } : undefined,
     canOpenInBrowser: isBrowserOpenablePath(chipFilePath),
   });
 
@@ -1000,6 +1055,7 @@ export function AgentActionRow({
       <ToolActivityButton
         status={status}
         timelineState={timelineState}
+        resultUnconfirmed={resultUnconfirmed}
         chevronExpanded={!hasResultToggle && isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
@@ -1033,6 +1089,11 @@ export function AgentActionRow({
             ×{repeatCount}
           </span>
         )}
+        {resultUnconfirmed && (
+          <span className="shrink-0 text-13 text-[var(--msg-tool-card-chevron)]" aria-hidden="true">
+            {t('chat.agentActionRow.status.resultUnknown')}
+          </span>
+        )}
         {!timelineState && <span className="flex-1" />}
         {stats && (
           <span className="text-13 font-medium tabular-nums shrink-0 flex gap-1">
@@ -1064,8 +1125,8 @@ export function AgentActionRow({
       {processMedia.length > 0 && (
         <div className="flex min-w-0 flex-col gap-3 py-2 pl-8" data-tool-process-media="true">
           {processMedia.map((media) => media.kind === 'image'
-            ? <ChatImageView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={media.url.split('/').pop() ?? media.kind} />
-            : <ChatVideoView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={media.url.split('/').pop() ?? media.kind} />)}
+            ? <ChatImageView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={previewSourceName(media.url, media.kind)} />
+            : <ChatVideoView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={previewSourceName(media.url, media.kind)} />)}
         </div>
       )}
       {chipFilePath ? fileChipMenu.menu : null}
@@ -1075,7 +1136,7 @@ export function AgentActionRow({
         context: () => ({ tool: { clientId: message.clientId, name: toolName, input: message.toolInput, result: toolResult, status } }) } : undefined,
       isInlineExpand && expanded && (
         <ToolActivityDetails input={inlineInputText} output={userFacingToolResult}
-          empty={descriptor.kind === 'collab'
+          empty={resultUnconfirmed ? t('chat.agentActionRow.status.resultUnknown') : descriptor.kind === 'collab'
             ? t(status === 'running' ? 'chat.agentActionRow.status.running' : 'chat.agentActionRow.status.done')
             : t('chat.agentActionRow.noContent')} />
       ))}

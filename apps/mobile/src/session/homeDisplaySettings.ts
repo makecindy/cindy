@@ -72,6 +72,8 @@ export interface HomeContentFilters {
   teammates?: HomeTeammateFilter;
   plugins?: PluginSessionFilter;
   teammateKey?: (item: RemoteSessionListItem) => string | undefined;
+  isGroupAssistantSession?: (item: RemoteSessionListItem) => boolean;
+  wasWaitingBeforeOffline?: (sessionId: string) => boolean;
   vendor: HomeVendorFilter;
   lastActivity: HomeLastActivityFilter;
 }

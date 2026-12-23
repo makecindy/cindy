@@ -1,4 +1,5 @@
 import type { AgentKind } from '@cindy/model-providers';
+import type { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -6,12 +7,13 @@ import { codexScopedQuotaGroupKey, matchCodexBucketForModel } from '@cindy/maker
 import { earliestExpiringPerAccount, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   parsePluginQuotaWindowLabel,
+  pluginQuotaWindowKind,
   selectPluginWindowsForModel,
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
-import { antigravityGeminiModels, buildMenubarRouting, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
+import { antigravityGeminiModels, buildMenubarRouting, quotaOverview, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -82,15 +84,18 @@ export interface MenubarWindowInput {
   label?: string | null;
   displayLabel?: string | null;
   models?: readonly string[];
+  claudeScopeId?: string;
   usedPercent: number;
   resetsAtMs: number | null;
   expiresAtMs?: number;
+  bucketRef?: string;
   allowance?: { remaining: number; total: number; unit: 'credits' | 'tokens' };
   windowMinutes: number;
 }
 
 export interface MenubarCodexBucketInput {
   limitName?: string | null;
+  updatedAtMs?: number | null;
   windows?: MenubarWindowInput[];
 }
 
@@ -99,23 +104,36 @@ export interface MenubarCurrencyBalance {
   amount: number;
 }
 
+export interface CodexCreditReading {
+  remaining: number | null;
+  unlimited: boolean;
+}
+
 export interface MenubarSubscriptionInput {
   kind: 'subscription';
   id: string;
   providerId: string;
   family: MenubarFamily;
   routingAgent?: AgentKind;
+  [PROVIDER_QUOTA_REF]?: string;
   logoSvg: string;
   brand: string;
   label?: string | null;
   providerName?: string | null;
+  sharedAccountWindows?: MenubarWindowInput[][];
   shared?: { label: string; note: string; ownerName?: string; highestWeekly?: boolean };
   account: string | null;
   plan: string | null;
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
+  limitResetAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
+  quotaFacts?: {
+    unlimited?: boolean;
+    balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null }[];
+    windowMinutes?: number;
+  };
   credits: number | null;
   creditsUnlimited: boolean;
   prepaidUsd: number | null;
@@ -142,8 +160,13 @@ export interface QuotaRoutingPoolAccount {
   paused: boolean;
   status: QuotaRoutingPoolAccountStatus;
   windows: MenubarWindowInput[];
+  codexBuckets?: MenubarSubscriptionInput['codexBuckets'];
+  codexCredits?: CodexCreditReading;
+  limitResetAtMs?: number | null;
+  updatedAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   coolingScopes?: Record<string, number>;
+  routingModelIds?: string[];
   payAsYouGo?: boolean;
 }
 
@@ -245,6 +268,7 @@ export interface MenubarUsageBreakdownInput {
 
 export interface MenubarModelSeries {
   models: { name: string; harness: MenubarHarness | 'auxiliary' }[];
+  otherModelTokens?: { name: string; tokens: number }[];
   daily: number[][];
   tokens: number[][];
 }
@@ -282,7 +306,7 @@ const ROOMY_CELL_LIMIT = 4;
 const POOL_ACCOUNT_LIMIT = 6;
 const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
-const DAILY_SOFT_LIMIT_FACTOR = 4.5;
+export const DAILY_SOFT_LIMIT_FACTOR = 4.5;
 const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, copilot: 5, 'qianfan-personal': 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
@@ -354,6 +378,40 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
   return state;
 }
 
+function pickTightestWindow(candidates: readonly WindowState[]): WindowState | null {
+  return candidates.reduce<WindowState | null>((tightest, state) => {
+    if (!tightest) return state;
+    if (state.remaining !== tightest.remaining) {
+      return state.remaining < tightest.remaining ? state : tightest;
+    }
+    if (state.remaining <= 0) {
+      return (state.window.resetsAtMs ?? Infinity) > (tightest.window.resetsAtMs ?? Infinity)
+        ? state
+        : tightest;
+    }
+    return tightest;
+  }, null);
+}
+
+function resolveWindowGroupLimits(states: readonly WindowState[]): {
+  cycleLimit: WindowState | null;
+  limit: WindowState | null;
+} {
+  const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
+  const groupCycles = states.filter(isCycle);
+  const cycleLimit = pickTightestWindow(groupCycles.length > 0 ? groupCycles : states);
+  const shortLimit = groupCycles.length > 0 ? pickTightestWindow(states.filter((state) => !isCycle(state))) : null;
+  if (cycleLimit && cycleLimit.remaining <= 0) {
+    const spent = pickTightestWindow(states.filter((state) => state.remaining <= 0));
+    return { cycleLimit, limit: spent ?? cycleLimit };
+  }
+  const shortBlocked = shortLimit !== null
+    && shortLimit.remaining <= 0
+    && cycleLimit !== null
+    && Math.round(cycleLimit.remaining) > 0;
+  return { cycleLimit, limit: shortBlocked ? shortLimit : cycleLimit };
+}
+
 function subscriptionState(
   source: MenubarSubscriptionInput,
   nowMs: number,
@@ -362,44 +420,41 @@ function subscriptionState(
   const windows = source.windows.filter((window) => isLiveQuotaWindow(window, nowMs)).map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
   const focused = options?.skipPluginFocus ? limits : focusedPluginLimits(source, limits, nowMs);
-  const tightestOf = (candidates: WindowState[]) =>
-    candidates.reduce<WindowState | null>(
-      (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
-      null,
-    );
   const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
   const poolGroups = groupPoolWindows(source.family, focused);
   let cycleLimit: WindowState | null = null;
   let limit: WindowState | null = null;
-  const resolveGroupLimits = (states: WindowState[]): { gCycle: WindowState | null; gLimit: WindowState | null } => {
-    const groupCycles = states.filter(isCycle);
-    const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
-    const gShort = groupCycles.length > 0 ? tightestOf(states.filter((state) => !isCycle(state))) : null;
-    const gShortBlocked = gShort !== null
-      && gShort.remaining <= 0
-      && gCycle !== null
-      && Math.round(gCycle.remaining) > 0;
-    return { gCycle, gLimit: gShortBlocked ? gShort : gCycle };
-  };
-  const prefersLimit = (candidate: WindowState, current: WindowState | null): boolean => {
+  let limitCycleBlocked = false;
+  const prefersLimit = (
+    candidate: WindowState,
+    current: WindowState | null,
+    candidateCycleBlocked: boolean,
+    currentCycleBlocked: boolean,
+  ): boolean => {
     if (!current) return true;
     if (candidate.remaining !== current.remaining) return candidate.remaining < current.remaining;
     if (candidate.remaining <= 0) {
-      if (isCycle(candidate) !== isCycle(current)) return isCycle(candidate);
+      if (candidateCycleBlocked !== currentCycleBlocked) return candidateCycleBlocked;
       return (candidate.window.resetsAtMs ?? Infinity) > (current.window.resetsAtMs ?? Infinity);
     }
     return candidate.leftMs < current.leftMs;
   };
   if (poolGroups) {
     for (const group of poolGroups) {
-      const { gCycle, gLimit } = resolveGroupLimits(group.entries.map((entry) => entry.state));
-      if (gCycle && prefersLimit(gCycle, cycleLimit)) cycleLimit = gCycle;
-      if (gLimit && prefersLimit(gLimit, limit)) limit = gLimit;
+      const { cycleLimit: gCycle, limit: gLimit } = resolveWindowGroupLimits(group.entries.map((entry) => entry.state));
+      if (gCycle && prefersLimit(gCycle, cycleLimit, isCycle(gCycle), cycleLimit ? isCycle(cycleLimit) : false)) {
+        cycleLimit = gCycle;
+      }
+      const gCycleBlocked = gLimit !== null && !isShortWindowBlocked({ limit: gLimit, cycleLimit: gCycle });
+      if (gLimit && prefersLimit(gLimit, limit, gCycleBlocked, limitCycleBlocked)) {
+        limit = gLimit;
+        limitCycleBlocked = gCycleBlocked;
+      }
     }
   } else {
-    const resolved = resolveGroupLimits(focused);
-    cycleLimit = resolved.gCycle;
-    limit = resolved.gLimit;
+    const resolved = resolveWindowGroupLimits(focused);
+    cycleLimit = resolved.cycleLimit;
+    limit = resolved.limit;
   }
   return {
     windows,
@@ -527,6 +582,52 @@ function periodSortRank(periodRaw: string, window: MenubarWindowInput): number {
   if (window.windowMinutes >= 7 * 24 * 60) return 0;
   if (window.windowMinutes > 0 && window.windowMinutes < 24 * 60) return 1;
   return 2;
+}
+
+function isAntigravityDetailSource(source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand'>): boolean {
+  return (source.family === 'plugin' || source.family === 'shared')
+    && isAntigravityProviderId(source.providerId, source.brand);
+}
+
+function antigravityDisplayPeriodKind(periodRaw: string, window: MenubarWindowInput): 'short' | 'week' | null {
+  if (window.kind === 'session') return 'short';
+  if (window.kind === 'week') return 'week';
+  if (window.kind !== 'custom') return null;
+  const kind = pluginQuotaWindowKind({ label: periodRaw, windowMinutes: window.windowMinutes });
+  return kind === 'session' ? 'short' : kind === 'week' ? 'week' : null;
+}
+
+function detailWindowPeriodRaw(window: MenubarWindowInput): string {
+  const raw = window.displayLabel ?? window.label ?? '';
+  return splitCustomWindowLabel(raw)?.periodRaw ?? raw;
+}
+
+function orderAntigravityShortFirst<T>(
+  source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand'>,
+  items: readonly T[],
+  periodKindOf: (item: T) => 'short' | 'week' | null,
+): readonly T[] {
+  if (items.length < 2 || !isAntigravityDetailSource(source)) return items;
+  const slots: number[] = [];
+  const shortItems: T[] = [];
+  const weekItems: T[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const kind = periodKindOf(items[index]!);
+    if (kind === 'short') {
+      slots.push(index);
+      shortItems.push(items[index]!);
+    } else if (kind === 'week') {
+      slots.push(index);
+      weekItems.push(items[index]!);
+    }
+  }
+  if (shortItems.length === 0 || weekItems.length === 0) return items;
+  const reordered = [...items];
+  const sorted = [...shortItems, ...weekItems];
+  for (let index = 0; index < slots.length; index += 1) {
+    reordered[slots[index]!] = sorted[index]!;
+  }
+  return reordered;
 }
 
 function quotaWindowScope(window: MenubarWindowInput) {
@@ -801,11 +902,19 @@ class Builder {
     return this.sourceTitle(source);
   }
 
+  private pooledIdentityFamily(source: MenubarSubscriptionInput): string {
+    if (source.family !== 'plugin') return source.family;
+    if (isAntigravityProviderId(source.providerId, source.brand)) return 'plugin:antigravity';
+    return `plugin:${source.providerId.replace(/~[a-z0-9]{8}$/, '')}`;
+  }
+
   private who(source: MenubarSourceInput): string {
     const name = this.baseName(source);
     if (source.kind !== 'subscription' || !source.pooled || source.shared) return name;
+    const familyKey = this.pooledIdentityFamily(source);
     const peers = this.input.sources.filter((candidate): candidate is MenubarSubscriptionInput =>
-      candidate.kind === 'subscription' && !!candidate.pooled && !candidate.shared && this.baseName(candidate) === name);
+      candidate.kind === 'subscription' && !!candidate.pooled && !candidate.shared
+      && this.pooledIdentityFamily(candidate) === familyKey && this.baseName(candidate) === name);
     if (peers.length < 2) return name;
     const plan = source.plan?.trim() || '';
     const samePlan = peers.filter(candidate => (candidate.plan?.trim() || '') === plan);
@@ -1002,16 +1111,37 @@ class Builder {
     const scoped = state.windows.filter((item) => item.window.kind === 'scoped');
     const pick = (candidates: WindowState[]): WindowState | null => {
       if (candidates.length === 0) return null;
-      return [...candidates].sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs)[0]!;
+      return [...candidates].sort((a, b) => {
+        if (a.remaining !== b.remaining) return a.remaining - b.remaining;
+        if (a.remaining <= 0) {
+          const aReset = a.window.resetsAtMs ?? Infinity;
+          const bReset = b.window.resetsAtMs ?? Infinity;
+          if (aReset !== bReset) return aReset > bReset ? -1 : 1;
+          return 0;
+        }
+        return a.leftMs - b.leftMs;
+      })[0]!;
     };
     const cycleLimit = pick([...(state.cycleLimit ? [state.cycleLimit] : []), ...scoped]);
-    const limit = state.limit
+    let limit: WindowState | null;
+    if (cycleLimit && cycleLimit.remaining <= 0) {
+      const spent = [
+        ...(state.limit && state.limit.remaining <= 0 ? [state.limit] : []),
+        cycleLimit,
+        ...scoped.filter((item) => item.remaining <= 0),
+      ];
+      limit = pickTightestWindow(spent) ?? cycleLimit;
+    } else if (
+      state.limit
       && isShortQuotaWindow(state.limit.window)
       && state.limit.remaining <= 0
       && cycleLimit !== null
       && Math.round(cycleLimit.remaining) > 0
-      ? state.limit
-      : cycleLimit;
+    ) {
+      limit = state.limit;
+    } else {
+      limit = cycleLimit ?? state.limit;
+    }
     return { limit, cycleLimit, counted: [...state.counted, ...scoped], windows };
   }
 
@@ -1048,6 +1178,9 @@ class Builder {
     const capacityGroups = capacityIsOnePool(accountGroups) ? [] : [...new Set(liveWindows.map(capacityGroupOf).filter(Boolean))];
     const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0]
       : capacityGroups.length > 1 && capacityIsPerQuotaGroup(accountGroups) ? capacityGroupOf(state.cycleLimit?.window) : null;
+    const queriedModels = new Set(
+      (models ?? []).map((item) => item.id?.trim().toLowerCase()).filter((id): id is string => Boolean(id)),
+    );
     return {
       id: source.id,
       dedupeKey: quotaGroupKey ? JSON.stringify([accountKey, quotaGroupKey])
@@ -1055,15 +1188,23 @@ class Builder {
       name: this.who(source),
       family: this.capacityFamily(source),
       plan: source.capacityPlan ?? source.plan,
-      windows: liveWindows.map((w) => ({
-        remainingPercent: clamp(100 - w.usedPercent, 0, 100),
-        resetsAtMs: w.resetsAtMs,
-        windowMinutes: w.windowMinutes,
-        kind: w.kind,
-        label: w.displayLabel ?? w.label,
-        groupKey: onePluginPool || (models !== undefined && pluginGroups.length === 1)
-          ? '' : quotaWindowGroupKey(quotaWindowScope(w)),
-      })),
+      windows: liveWindows.map((w) => {
+        const narrowedModels = w.models?.length && queriedModels.size > 0
+          ? w.models.filter((id) => queriedModels.has(id.trim().toLowerCase()))
+          : w.models;
+        const forwardedModels = narrowedModels && narrowedModels.length > 0 ? narrowedModels : w.models;
+        return {
+          remainingPercent: clamp(100 - w.usedPercent, 0, 100),
+          resetsAtMs: w.resetsAtMs,
+          windowMinutes: w.windowMinutes,
+          kind: w.kind,
+          label: w.displayLabel ?? w.label,
+          groupKey: onePluginPool || (models !== undefined && pluginGroups.length === 1)
+            ? '' : quotaWindowGroupKey(quotaWindowScope(w)),
+          ...(forwardedModels ? { models: forwardedModels } : {}),
+        };
+      }),
+      multiPoolAggregation: 'tightest',
       capacity: source.capacity ?? null,
       capacityGroupName,
       quotaGroupKey,
@@ -1097,22 +1238,34 @@ class Builder {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
+    sharedPoolMembers?: QuotaPoolMemberInput[];
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
+    detailGroupId?: string;
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
     const state = narrowed ?? this.state(source);
     const cell = this.withLow(this.cell(source, false, roomy, narrowed), source, state);
     const poolMember = this.poolMemberOf(source, models, state);
+    const sharedPoolMembers = source.sharedAccountWindows?.flatMap((windows, index) => {
+      if (!windows.some(w => w.kind === 'week' && (w.resetsAtMs === null || w.resetsAtMs > this.input.nowMs))) return [];
+      const member = this.poolMemberOf({ ...source, id: JSON.stringify([source.id, index]), windows }, models);
+      return member ? [member] : [];
+    });
     const remaining = state.limit?.remaining ?? null;
     const cycleExpiring = remaining !== null && remaining > 0 ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
+    const detailGroupId = models?.length
+      ? this.poolForWindow(source, (state.limit ?? state.cycleLimit)?.window)?.id
+      : undefined;
     return {
       cell,
       remaining: source.lastSeenAtMs ? null : narrowed === undefined ? this.remaining(source) : narrowed.limit?.remaining ?? null,
       backed: this.keptWorking(cell, source),
       shortWindowBlocked: isShortWindowBlocked(state),
       ...(poolMember ? { poolMember } : {}),
+      ...(sharedPoolMembers ? { sharedPoolMembers } : {}),
       ...(cycleExpiring && remaining !== null ? { cycleExpiring } : {}),
+      ...(detailGroupId ? { detailGroupId } : {}),
     };
   }
 
@@ -1148,6 +1301,23 @@ class Builder {
     return base.endsWith(suffix) ? base : `${base}${suffix}`;
   }
 
+  private poolForWindow(
+    source: MenubarSubscriptionInput,
+    window: MenubarWindowInput | undefined,
+  ): { id: string; name: string } | undefined {
+    if (!window) return undefined;
+    const pools = groupPoolWindows(source.family, this.state(source).windows);
+    if (!pools) return undefined;
+    const targetRaw = window.displayLabel ?? window.label ?? '';
+    const matched = pools.find((pool) =>
+      pool.entries.some((entry) =>
+        entry.state.window === window
+        || (targetRaw
+          && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw
+          && entry.state.window.windowMinutes === window.windowMinutes)));
+    return matched ? { id: matched.id, name: matched.name } : undefined;
+  }
+
   private expiringMeta(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
     title: string;
     subtitle?: string;
@@ -1160,21 +1330,11 @@ class Builder {
       ? account
       : `${provider} · ${account}`;
     const state = this.state(source);
-    const governing = models === undefined ? (state.cycleLimit ?? state.limit) : this.narrowedState(source, models).cycleLimit;
-    const pools = groupPoolWindows(source.family, state.windows);
-    let detailGroupId: string | undefined;
-    let subtitle: string | undefined;
-    if (pools && governing) {
-      const targetRaw = governing.window.displayLabel ?? governing.window.label ?? '';
-      const matched = pools.find((pool) =>
-        pool.entries.some((entry) =>
-          entry.state.window === governing.window
-          || (targetRaw && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw && entry.state.window.windowMinutes === governing.window.windowMinutes)));
-      if (matched) {
-        detailGroupId = matched.id;
-        subtitle = matched.name;
-      }
-    }
+    const narrowed = models === undefined ? null : this.narrowedState(source, models);
+    const governing = narrowed ? (narrowed.cycleLimit ?? narrowed.limit) : (state.cycleLimit ?? state.limit);
+    const matched = this.poolForWindow(source, governing?.window);
+    const detailGroupId = matched?.id;
+    let subtitle = matched?.name;
     if (!subtitle && governing?.window.kind === 'scoped' && governing.window.label?.trim()) {
       subtitle = governing.window.label.trim();
     }
@@ -1488,6 +1648,7 @@ class Builder {
       notation: 'compact', maximumSignificantDigits: 3,
     }).format(source.credits ?? 0);
     const cycleLimit = modelOverride === undefined ? (state.cycleLimit ?? limit) : (modelOverride.cycleLimit ?? limit);
+    const fallbackCycleResetMs = limit.remaining <= 0 ? null : cycleLimit.window.resetsAtMs;
     const seenAtMs = source.lastSeenAtMs ?? null;
     let when = '';
     if (seenAtMs !== null) {
@@ -1496,17 +1657,18 @@ class Builder {
       when = this.shortDuration(limit.window.resetsAtMs - this.input.nowMs);
     } else if (limit.window.expiresAtMs !== undefined) {
       when = this.expiryLabel(limit.window.expiresAtMs);
-    } else if (cycleLimit.window.resetsAtMs !== null) {
-      when = this.shortDuration(cycleLimit.window.resetsAtMs - this.input.nowMs);
+    } else if (fallbackCycleResetMs !== null) {
+      when = this.shortDuration(fallbackCycleResetMs - this.input.nowMs);
     }
     const unusedAtReset = limit === cycleLimit && seenAtMs === null && cycleLimit.window.resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - cycleLimit.remaining, windowMs: cycleLimit.window.windowMinutes * 60_000, leftMs: cycleLimit.leftMs });
     const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
-    const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
-      ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
-    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, resetsAtMs);
+    const expiryOnly = limit.window.resetsAtMs === null && limit.window.expiresAtMs !== undefined;
+    const resetsAtMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
+    const recoveryResetMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
     return {
       ...base,
       name,
@@ -1667,11 +1829,11 @@ class Builder {
 
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
-    const ownerName = this.sharedIdentity(source)?.ownerName;
+    const sharedLabel = this.sharedIdentity(source)?.label;
     const custom = this.customLabel(source);
     const providerName = this.customProviderName(source);
-    const title = ownerName
-      ? `${ownerName} · ${source.brand}`
+    const title = sharedLabel && sharedLabel !== source.brand
+      ? `${sharedLabel} · ${source.brand}`
       : source.device && !source.shared
         ? this.who(source)
         : (custom ?? providerName ?? source.brand);
@@ -1743,18 +1905,24 @@ class Builder {
     if (poolGroups) {
       return this.groupedSubscriptionDetail(source, title, poolGroups, colors, resets, actionLabel, action);
     }
+    const detailWindows = orderAntigravityShortFirst(
+      source,
+      state.windows,
+      (entry) => antigravityDisplayPeriodKind(detailWindowPeriodRaw(entry.window), entry.window),
+    );
     const remaining = limit.remaining;
     const level = levelOf(remaining);
-    const multi = state.windows.length > 1;
+    const multi = detailWindows.length > 1;
     const ringColor = levelColor(level) ?? colors[0]!;
     const rings = multi
-      ? state.windows.map((window, index) => ({
+      ? detailWindows.map((window, index) => ({
           fraction: clamp(window.remaining / 100, 0, 1),
           color: colors[index % colors.length]!,
         }))
       : [{ fraction: clamp(remaining / 100, 0, 1), color: ringColor }];
     const limits = state.windows.filter((window) => window.window.kind !== 'scoped');
-    const refreshList = limits
+    const displayLimits = detailWindows.filter((window) => window.window.kind !== 'scoped');
+    const refreshList = displayLimits
       .filter((window) => window.window.resetsAtMs !== null)
       .map((window) => this.t('say.windowRefresh', { window: this.windowLabel(window.window), at: this.at(window.window.resetsAtMs!) }))
       .join(this.t('headline.joiner'));
@@ -1769,8 +1937,8 @@ class Builder {
       action = { kind: 'open-settings' };
     }
     const facts: MenubarFact[] = [];
-    for (const window of limits) {
-      if (window.window.expiresAtMs !== undefined) {
+    for (const window of displayLimits) {
+      if (window.window.resetsAtMs === null && window.window.expiresAtMs !== undefined) {
         facts.push({
           label: this.windowLabel(window.window),
           value: this.expiryLabel(window.window.expiresAtMs),
@@ -1784,7 +1952,7 @@ class Builder {
         sub: this.t('fact.timeLeft', { duration: this.duration(window.leftMs) }),
       });
     }
-    for (const window of state.windows.filter((entry) => entry.window.kind === 'scoped')) {
+    for (const window of detailWindows.filter((entry) => entry.window.kind === 'scoped')) {
       facts.push({
         label: this.windowLabel(window.window),
         value: this.t('fact.remainingPercent', { n: Math.round(window.remaining) }),
@@ -1812,7 +1980,7 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
-    const allowance = limit.window.allowance;
+    const allowance = source.family === 'stepfun-plan' ? undefined : limit.window.allowance;
     const format = new Intl.NumberFormat(this.input.locale, { maximumFractionDigits: 2 });
     const allowanceCaption = allowance
       ? this.t(allowance.unit === 'credits' ? 'detail.allowanceCredits' : 'detail.allowanceTokens', {
@@ -1836,7 +2004,7 @@ class Builder {
       bigCompact: multi,
       bigCaption: allowanceCaption ?? this.t('detail.windowLeft', { window: this.windowLabel(limit.window) }),
       legend: multi
-        ? state.windows.map((window, index) => ({
+        ? detailWindows.map((window, index) => ({
             label: `${this.windowLabel(window.window)} ${Math.round(window.remaining)}%`,
             color: rings[index]?.color ?? colors[index % colors.length]!,
           }))
@@ -1972,28 +2140,23 @@ class Builder {
     const extraFacts = this.subscriptionExtraFacts(source, resets);
     const builtGroups = poolGroups.map((group) => {
       const entries = group.entries;
-      const cycleEntries = entries.filter((entry) => !isShortQuotaWindow(entry.state.window));
-      const groupCycle = (cycleEntries.length > 0 ? cycleEntries : entries).reduce((tightest, entry) =>
-        entry.state.remaining < tightest.state.remaining ? entry : tightest,
+      const displayEntries = orderAntigravityShortFirst(
+        source,
+        entries,
+        (entry) => antigravityDisplayPeriodKind(entry.periodRaw, entry.state.window),
       );
-      const shortEntries = cycleEntries.length > 0 ? entries.filter((entry) => isShortQuotaWindow(entry.state.window)) : [];
-      const groupShort = shortEntries.length > 0
-        ? shortEntries.reduce((tightest, entry) => (entry.state.remaining < tightest.state.remaining ? entry : tightest))
-        : null;
-      const groupLimit = groupShort !== null
-        && groupShort.state.remaining <= 0
-        && Math.round(groupCycle.state.remaining) > 0
-        ? groupShort
-        : groupCycle;
+      const resolved = resolveWindowGroupLimits(entries.map((entry) => entry.state));
+      const groupCycle = entries.find((entry) => entry.state === resolved.cycleLimit) ?? entries[0]!;
+      const groupLimit = entries.find((entry) => entry.state === resolved.limit) ?? groupCycle;
       const remaining = groupLimit.state.remaining;
       const level = levelOf(remaining);
-      const multi = entries.length > 1;
-      const rings = entries.map((entry, index) => ({
+      const multi = displayEntries.length > 1;
+      const rings = displayEntries.map((entry, index) => ({
         fraction: clamp(entry.state.remaining / 100, 0, 1),
         color: levelColor(levelOf(entry.state.remaining)) ?? colors[index % colors.length]!,
       }));
       const limitPeriod = this.periodLabel(groupLimit.periodRaw);
-      const refreshList = entries
+      const refreshList = displayEntries
         .filter((entry) => entry.state.window.resetsAtMs !== null)
         .map((entry) => this.t('say.windowRefresh', {
           window: this.periodLabel(entry.periodRaw),
@@ -2005,7 +2168,7 @@ class Builder {
         this.detailSpare(source, groupCycle.state, this.periodLabel(groupCycle.periodRaw)),
       );
       const facts: MenubarFact[] = [];
-      for (const entry of entries) {
+      for (const entry of displayEntries) {
         const shortPeriod = this.periodLabel(entry.periodRaw);
         if (entry.state.window.resetsAtMs !== null) {
           facts.push({
@@ -2040,7 +2203,7 @@ class Builder {
         bigCompact: multi,
         bigCaption: this.t('detail.windowLeft', { window: limitPeriod }),
         legend: multi
-          ? entries.map((entry, index) => ({
+          ? displayEntries.map((entry, index) => ({
               label: `${this.periodLabel(entry.periodRaw)} ${Math.round(entry.state.remaining)}%`,
               color: rings[index]!.color,
             }))
@@ -2054,19 +2217,16 @@ class Builder {
     });
 
     const groups = builtGroups.map((item) => item.built);
-    const preferredItem = isAntigravityProviderId(source.providerId, source.brand)
-      ? (() => {
-          const state = this.state(source);
-          const governing = state.limit?.window ?? state.cycleLimit?.window;
-          if (governing) {
-            const index = poolGroups.findIndex((group) =>
-              group.entries.some((entry) => entry.state.window === governing),
-            );
-            if (index >= 0) return builtGroups[index]!;
-          }
-          return builtGroups.find((item) => /\bgemini\b/i.test(item.built.id) || /\bgemini\b/i.test(item.built.label)) ?? null;
-        })()
-      : null;
+    const state = this.state(source);
+    const governing = state.limit?.window ?? state.cycleLimit?.window;
+    const governingIndex = governing
+      ? poolGroups.findIndex((group) => group.entries.some((entry) => entry.state.window === governing))
+      : -1;
+    const preferredItem = governingIndex >= 0
+      ? builtGroups[governingIndex]!
+      : isAntigravityProviderId(source.providerId, source.brand)
+        ? builtGroups.find((item) => /\bgemini\b/i.test(item.built.id) || /\bgemini\b/i.test(item.built.label)) ?? null
+        : null;
     const defaultItem = preferredItem ?? builtGroups.reduce((tightest, item) =>
       item.remaining < tightest.remaining ? item : tightest,
     );
@@ -2176,7 +2336,9 @@ class Builder {
           kind: entry.window.kind,
           label: entry.window.displayLabel ?? entry.window.label,
           groupKey: onePluginPool ? '' : quotaWindowGroupKey(quotaWindowScope(entry.window)),
+          ...(entry.window.models ? { models: entry.window.models } : {}),
         })),
+        multiPoolAggregation: 'tightest',
         capacity: source.shared ? null : source.capacity ?? null,
         quotaGroupKey,
       }],
@@ -2498,15 +2660,28 @@ class Builder {
     return currency ? (currency === 'CNY' ? '¥' : '$') : this.input.moneySymbol;
   }
 
-  private statusTexts(): Record<MenubarStatusTextMode, string | null> {
+  private lowestQuota(routing: MenubarRouting | undefined): string | null {
+    const nodes = quotaOverview(routing).selected?.nodes;
+    if (nodes) {
+      const actionable = new Set(this.actionableSubscriptions().map(source => source.id));
+      const values = nodes.flatMap(({ cell, detailId }) =>
+        cell.kind === 'subscription' && !cell.stale && (!detailId || actionable.has(detailId))
+          && (cell.valueUnit === '%' || cell.reserve) ? [cell.reserve ? 0 : cell.fill!] : []);
+      const available = values.filter(value => value > 0);
+      return available.length ? `${Math.round(Math.min(...available) * 100)}%` : values.length ? '0%' : null;
+    }
     const tightest = this.tightest();
-    const hasSubscriptions = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    if (tightest) return `${Math.round(this.remaining(tightest) ?? 0)}%`;
+    return this.actionableSubscriptions().some(source => this.usableRemaining(source) !== null) ? '0%' : null;
+  }
+
+  private statusTexts(routing: MenubarRouting | undefined): Record<MenubarStatusTextMode, string | null> {
     const scope = this.input.usage.scopes[this.input.settings.scope];
     const today = scope.daily[scope.daily.length - 1];
     const running = this.input.tasks.filter((task) => task.running);
     return {
       icon: null,
-      lowest: tightest ? `${Math.round(this.remaining(tightest) ?? 0)}%` : hasSubscriptions ? '0%' : null,
+      lowest: this.lowestQuota(routing),
       today: today ? this.tokens(today.tokens.reduce((sum, value) => sum + value, 0)) : null,
       task: running.length ? this.tokens(running.reduce((sum, task) => sum + task.tokensToday, 0)) : null,
     };
@@ -2611,7 +2786,7 @@ class Builder {
       moneySymbol: this.input.moneySymbol,
       taskMoneySymbol: this.taskMoneySymbol(),
       strings: this.input.uiStrings,
-      statusTextByMode: this.input.gate ? { icon: null, lowest: null, today: null, task: null } : this.statusTexts(),
+      statusTextByMode: this.input.gate ? { icon: null, lowest: null, today: null, task: null } : this.statusTexts(routing),
       updatedAtMs: this.input.updatedAtMs,
       headlinePrimary: headline.primary,
       headlineSecondary: headline.secondary,

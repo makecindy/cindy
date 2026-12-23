@@ -1,7 +1,7 @@
 ---
 id: remote
 title: Remote workspaces and device control
-summary: Run agents on a remote machine over SSH, let your other signed-in devices (e.g. your phone) control this computer or view its desktop, and manage local app connections — all in Settings > Remote Connection.
+summary: Develop on one computer and test on another, control a computer from your phone, use Remote Desktop, run agents over SSH, or manage local app connections in Settings > Remote Connection.
 tab: remote-control
 ---
 **Settings > Remote Connection** has three parts: **My devices** (control your other signed-in devices, or let them control this one), **SSH remote hosts** (run an agent on another machine), and **Local App Connections**.
@@ -21,15 +21,22 @@ tab: remote-control
 **My devices (shown when you're signed in):**
 
 - **No manual pairing** — every device signed into the **same Cindy account** appears automatically (this is how the phone app connects to your computer). If none appear, sign in with the same account on the other device.
-- The **top card is this device**: rename it, see its connection status, and the master switch **"Allow same-account devices to control this machine"** (no per-connection approval; a visible indicator shows while it's being controlled, and you can disconnect at any time).
+- The **top card is this device**: rename it, see its connection status, and the switch **"Allow same-account devices to control this machine"** (no per-connection approval; a visible indicator shows while it's being controlled, and you can disconnect at any time).
 - Below it, **Allow remote desktop** lets your signed-in devices view and operate all apps on this computer (device control must also be on). On macOS this needs Screen Recording and Accessibility permission; on Windows, **Lock screen control** additionally needs administrator authorization.
   On macOS 27.3 and later, the Accessibility link opens **System & App Protection Override**. Select the running copy of Cindy, review its scope with ⓘ, or use + to add that exact app. Remote keyboard and mouse need **Control Your Entire Mac and All Apps** (when adding with +, **Override System Protections**): if Cindy may control only chosen apps, macOS blocks all remote keyboard and mouse input, and Settings says so. Full control allows access to all apps and data. Cindy checks the input helper again when you return.
+- **Allow remote sleep and restart** (also shown once device control is on) lets your signed-in devices put this computer to sleep or restart it after a second confirmation. Waking it over the network (Wake-on-LAN) doesn't need this.
 - Each **other device** shows what each side may do as two rows of toggle buttons: **I can — Control it** (you control that device) and **It can — Control this device** (it controls this computer). Each is independent; tap to turn it on or off. Rename and delete are on the card too. Desktops also have a **Remote desktop** button to open their screen. Phones can control this computer but can't be controlled.
 - While another device is connected, a "<device> is connected to Cindy" notice appears on this computer with a **Revoke** button (with several devices, **View** opens this page). A revoked device can't reconnect until you restore its access here.
 
 **Using another computer:**
 
 - On the new-session page, the **Device** picker chooses which computer the session runs on. The sidebar's device scope menu shows sessions from your other computers.
+
+**Develop on a Mac and test on Windows:**
+
+- Keep both computers online under the same account. Enable **Allow same-account devices to control this machine** on Windows and check **I can > Control it** for that computer on the Mac. When available, `list_machines` reports which computers are reachable. It does not confirm screen access or computer automation permissions.
+- On the Mac, start a task with the Windows computer selected. Choose a folder on Windows. Selecting a device does not copy a project. For example, give the task a repository URL accessible from Windows and a pushed commit to build in a fresh folder. Ask it to report the computer name, actual commit, test results and output path in that task. The files stay on Windows.
+- Command-line tests can run with Remote Desktop off. For Cindy to interact with a window, check **Settings > Automation > Computer automation** on Windows, complete driver setup and keep the window visible. The task on Windows can check local automation status and permissions if the computer tool is available. For manual checks, open **Remote Desktop** from the Mac and operate the window yourself.
 
 **What a controlling device can and can't do:**
 
@@ -43,5 +50,5 @@ tab: remote-control
 **Notes:**
 
 - Remote project sessions **can** be the lead in a collaboration workflow — workers then run on the same remote host (see the Collaboration topic).
-- To keep a computer reachable while you're away, turn on **Keep computer awake** in **Settings > General > App Behavior**.
+- To keep a computer reachable while you're away, choose **Screen off, stay awake** in **Settings > General > When You're Away** (or **Use privacy screen instead of locking**, which also keeps it awake).
 - Device control works only between devices on the **same account**; the relay just routes between them — your session data isn't stored on it.

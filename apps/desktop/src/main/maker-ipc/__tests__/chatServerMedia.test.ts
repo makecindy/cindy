@@ -1,7 +1,10 @@
 import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-const f = vi.hoisted(() => ({ fetch: vi.fn(), read: vi.fn(), ingest: vi.fn() }));
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+const f = vi.hoisted(() => ({ fetch: vi.fn(), read: vi.fn(), ingest: vi.fn(), ownerRoot: vi.fn<() => string>() }));
 vi.mock('electron', () => ({ net: { fetch: f.fetch } }));
 vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ readFile: f.read, supportedMime: () => true }));
 vi.mock('../../device-link/remoteMediaPersistentCache.js', () => ({
@@ -10,8 +13,7 @@ vi.mock('../../device-link/remoteMediaPersistentCache.js', () => ({
   chatMediaPersistentCache: () => ({ get: async () => null, put: f.ingest }),
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
-vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => '/unused-test-owner' }));
-vi.mock('../botGroupAttachments.js', () => ({ safeAttachmentFileName: (name: string) => name }));
+vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: f.ownerRoot }));
 import { createChatMedia } from '../chatServerMedia.js';
 import { ChatResponseError, chatRetryDeadline } from '../chatServerErrors.js';
 import type { ChatApi } from '../chatServerMigration.js';
@@ -54,9 +56,13 @@ describe('media prepare conflict recovery', () => {
     const upload = () => t.media().upload('room', 'reply', [missing, t.file], 'actor', undefined, omitted);
     expect(await upload()).toEqual([{ type: 'media', mediaId: 'file-0', caption: t.file.name }]);
     expect(omitted).toHaveBeenCalledOnce();
-    missing.readBytes = async () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); };
-    await expect(upload()).rejects.toMatchObject({ code: 'EACCES' });
-    expect(omitted).toHaveBeenCalledOnce();
+    const unreadable = { ...t.file, id: 'unreadable', readBytes: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'open' }); } };
+    expect(await t.media().upload('room', 'reply-eacces', [unreadable, t.file], 'actor', undefined, omitted))
+      .toEqual([{ type: 'media', mediaId: 'file-1', caption: t.file.name }]);
+    expect(omitted).toHaveBeenCalledTimes(2);
+    missing.readBytes = async () => { throw new ChatResponseError('PERMISSION_DENIED', 403); };
+    await expect(upload()).rejects.toMatchObject({ message: 'PERMISSION_DENIED', status: 403 });
+    expect(omitted).toHaveBeenCalledTimes(2);
   });
 
   it.each([429, 503])('preserves a signed PUT retry deadline on %s', async status => {
@@ -67,6 +73,17 @@ describe('media prepare conflict recovery', () => {
       message: 'MEDIA_UPLOAD_FAILED', status, retryAt,
     });
     expect(t.sealed.size).toBe(0);
+  });
+
+  it.each([401, 403])('omits only the attachment refused by signed storage on %s', async status => {
+    const t = uploadServer();
+    f.fetch.mockImplementation(async (url: string) => new Response(null, { status: url.endsWith('/file-0') ? status : 200 }));
+    const omitted = vi.fn();
+    const kept = { ...t.file, id: 'second-file', name: 'second.png' };
+    await expect(t.media().upload('room', 'reply', [t.file, kept], 'actor', undefined, omitted))
+      .resolves.toEqual([{ type: 'media', mediaId: 'file-1', caption: kept.name }]);
+    expect(omitted).toHaveBeenCalledOnce();
+    expect([...t.sealed]).toEqual(['file-1']);
   });
 
   it('keeps the later signed PUT deadline when the first attachment fails without one', async () => {
@@ -371,6 +388,23 @@ describe('companion skill media conflict sync', () => {
 });
 
 describe('chat private media', () => {
+  it('downloads a long Chinese PDF under its media ID without shortening the display name', async ({ onTestFinished }) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-media-'));
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+    f.ownerRoot.mockReturnValueOnce(root);
+    const name = `${'文'.repeat(84)}.pdf`;
+    const bytes = Buffer.from('%PDF-1.7\n测试\n%%EOF');
+    const { api } = fakeApi(() => ({ name, type: 'application/pdf', size: bytes.length, url: 'https://download.example.test/pdf' }));
+    f.fetch.mockReset().mockResolvedValueOnce(new Response(new Uint8Array(bytes)));
+
+    const file = await createChatMedia(api, () => true, 'https://chat.example.test').download('room', 'media');
+
+    expect(file).toMatchObject({ name, category: 'file', mimeType: 'application/pdf', size: bytes.length });
+    expect(path.dirname(file.path!)).toBe(path.join(root, 'bot-groups', 'room', 'attachments', 'media'));
+    expect(path.basename(file.path!)).toBe(`${'文'.repeat(83)}.pdf`);
+    expect(await fs.readFile(file.path!)).toEqual(bytes);
+  });
+
   it.each(['read', 'put', 'seal'])('awaits live authorization before %s', async deniedStage => {
     let stage = 'read';
     const readBytes = vi.fn(async () => Buffer.from('private report'));

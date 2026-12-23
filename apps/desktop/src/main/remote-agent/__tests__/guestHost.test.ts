@@ -15,8 +15,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { managedSkillDigest } from '../managedSkillDigest';
-import { createRemoteAgentHost, hostSessionIdFor, type HostedStartInput } from '../host/runHost';
+import { createRemoteAgentHost, hostSessionIdFor, REMOTE_AGENT_HOST_IDLE_MS, type HostedStartInput } from '../host/runHost';
 import { TunnelLinkActivity } from '../host/linkActivity';
+import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments } from '../workspaceNames';
 import { installExecutionReporting } from '../../usage/companyTokenFacts';
 import * as runTunnel from '../host/tunnel';
 
@@ -40,7 +41,8 @@ interface Started {
 function makeHost(
   started: Started[],
   options: {
-    nativeId?: string;
+    nativeId?: string | (() => string);
+    onNativeClose?: AgentSessionHandle['close'];
     withPollAuthorizationSnapshot?: Parameters<typeof createRemoteAgentHost>[0]['withPollAuthorizationSnapshot'];
     authorized?: () => boolean;
     directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
@@ -59,6 +61,8 @@ function makeHost(
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
+    decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
+    readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
   } = {},
 ) {
   const bindGuestProviderRoute = options.bindGuestProviderRoute === false
@@ -68,11 +72,14 @@ function makeHost(
     forkHosted: options.forkHosted,
     directGuestExecution: options.directGuestExecution,
     isAgentAvailable: () => true,
+    ...(options.readLimits ? { readLimits: options.readLimits } : {}),
     startHosted: async (input) => {
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
       const handle: AgentSessionHandle = {
-        id: options.nativeId ?? `sdk-${input.hostSessionId}`,
+        get id() {
+          return typeof options.nativeId === 'function' ? options.nativeId() : options.nativeId ?? `sdk-${input.hostSessionId}`;
+        },
         agentKind: input.kind,
         model: input.options.model,
         async send(message, opts) {
@@ -80,7 +87,7 @@ function makeHost(
         },
         async steer() {},
         async abort() {},
-        async close() {},
+        async close(teardown) { await options.onNativeClose?.(teardown); },
         async setVendorOptions(patch) {
           record.calls.push({ method: 'setVendorOptions', args: [patch] });
         },
@@ -128,6 +135,7 @@ function makeHost(
     isOwnerCurrent: () => options.ownerCurrent?.() ?? true,
     runsRoot,
     ...options.sharedImage,
+    ...options.decisions,
   });
 }
 
@@ -155,8 +163,12 @@ function guestHome(controller: string): string {
   return path.join(runsRoot, 'guest-homes', controllerDir);
 }
 
-function shadowDir(controller: string, sessionId: string): string {
-  return path.join(sessionRoot(controller, sessionId), 'fs', 'workspace', ...Array.from({ length: 24 }, () => 'p'));
+function shadowDir(controller: string, sessionId: string, segments = LEGACY_WORKSPACE_SEGMENTS): string {
+  return path.join(sessionRoot(controller, sessionId), 'fs', 'workspace', ...segments);
+}
+
+function namedDir(controller: string, sessionId: string): string {
+  return shadowDir(controller, sessionId, namedWorkspaceSegments(createHash('sha256').update(controller).digest('hex').slice(0, 16)));
 }
 
 async function waitForStarted(host: ReturnType<typeof makeHost>, controller: string, runId: string) {
@@ -238,6 +250,140 @@ describe('shared image authorization and relay', () => {
       expect(generateSharedImage).not.toHaveBeenCalled();
       memberAllowed = false;
       await expect(host.handle(GUEST, read)).rejects.toThrow();
+    } finally {
+      await host.dispose();
+    }
+  });
+});
+
+describe('remote decisions authorization and relay', () => {
+  const start = {
+    op: 'decisions', action: 'start', requestId: RUN_1,
+    providerId: 'openai', model: 'gpt-6-luna',
+    questions: { q: { type: 'noul', instructions: 'Check' } }, state: 'hello',
+  };
+  const read = { op: 'decisions', action: 'read', requestId: RUN_1 };
+  const outcome = { ok: true as const, model: 'gpt-6-luna', providerId: 'openai', answers: { q: { type: 'noul', noul: 0.9 } } };
+
+  it('allows both same-account owner and authorized guest, and blocks read after revocation', async () => {
+    let allowed = false;
+    const run = vi.fn(async (_request, assertAllowed: () => void) => {
+      assertAllowed();
+      return outcome;
+    });
+    const list = vi.fn(async (_controller, isGuest, isAllowed: (p: string, m: string) => boolean) =>
+      isAllowed('openai', 'gpt-6-luna')
+        ? [{ id: 'gpt-6-luna', providerId: 'openai', name: isGuest ? 'GPT-6 Luna' : 'GPT-6 Luna · OpenAI', modelName: 'GPT-6 Luna', subscription: true,
+            execution_mode: 'llm_simulated' as const, capabilities: { images: false, box: false, max_questions: 40 } }]
+        : []);
+    const host = makeHost([], { providerAllowed: () => allowed, decisions: { decisions: { list, run } } });
+    try {
+      expect(await host.handle(OWNER, { op: 'caps' })).toMatchObject({ decisions: true });
+      await expect(host.handle(OWNER, { op: 'decisions', action: 'list' })).resolves.toEqual({ models: [] });
+      await expect(host.handle(OWNER, start)).rejects.toThrow();
+      expect(run).not.toHaveBeenCalled();
+      allowed = true;
+      await expect(host.handle(OWNER, { op: 'decisions', action: 'list' })).resolves.toMatchObject({
+        models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna · OpenAI' }],
+      });
+      await expect(host.handle(GUEST, { op: 'decisions', action: 'list' })).resolves.toMatchObject({
+        models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna' }],
+      });
+      await expect(host.handle(OWNER, start)).resolves.toEqual({ accepted: true });
+      await vi.waitFor(async () => expect(await host.handle(OWNER, read)).toMatchObject({ state: 'complete', model: 'gpt-6-luna' }));
+      allowed = false;
+      await expect(host.handle(OWNER, read)).rejects.toThrow();
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('relays guest decision requests across provider-group members that support decisions', async () => {
+    const run = vi.fn(async () => outcome);
+    const invoke = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, decisions: true };
+      if (request.action === 'list') {
+        return { models: [{ id: 'gpt-6-luna', providerId: 'member-openai', name: 'GPT-6 Luna', modelName: 'GPT-6 Luna', subscription: true }] };
+      }
+      if (request.action === 'start') return { accepted: true };
+      if (request.action === 'release') return {};
+      return { state: 'complete', model: 'gpt-6-luna', providerId: 'member-openai', answers: outcome.answers };
+    });
+    const member = {
+      kind: 'member' as const, sameAccount: true, memberKey: 'member-key', agentDeviceId: 'remote',
+      providerId: 'member-openai',
+    };
+    const plan = vi.fn(async () => member);
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan, connect: () => ({ invoke, poller: {} as never }), noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    let memberAllowed = true;
+    const host = makeHost([], {
+      decisions: {
+        decisions: { list: async () => [], run },
+        groupRelay,
+        decisionMemberAllowed: () => memberAllowed,
+      },
+    });
+    try {
+      await expect(host.handle(GUEST, start)).resolves.toEqual({ accepted: true });
+      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toMatchObject({ state: 'complete', providerId: 'openai' }));
+      expect(invoke).toHaveBeenCalledWith([expect.objectContaining({ op: 'decisions', action: 'start', providerId: 'member-openai', model: 'gpt-6-luna' })]);
+      expect(run).not.toHaveBeenCalled();
+      memberAllowed = false;
+      await expect(host.handle(GUEST, read)).rejects.toThrow();
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('excludes simulated group members when a guest selected a native decision model', async () => {
+    const run = vi.fn(async () => outcome);
+    const invokeIneligible = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, decisions: true };
+      if (request.action === 'list') return { models: [{ id: 'gpt-6-luna', providerId: 'member-ineligible', name: 'GPT-6 Luna', modelName: 'GPT-6 Luna', subscription: true }] };
+      throw new Error('ineligible member must not receive start');
+    });
+    const invokeEligible = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, decisions: true };
+      if (request.action === 'list') return { models: [{ id: 'chatgpt/gpt-6-luna', providerId: 'member-eligible', name: 'GPT-6 Luna', modelName: 'GPT-6 Luna', subscription: false,
+        execution_mode: 'native', capabilities: { images: true, box: false, max_questions: 400 } }] };
+      if (request.action === 'start') return { accepted: true };
+      if (request.action === 'release') return {};
+      return { state: 'complete', model: 'gpt-6-luna', providerId: 'member-eligible', answers: outcome.answers };
+    });
+    const plan = vi.fn(async ({ exclude }: { exclude?: ReadonlySet<string> }) => {
+      if (!exclude?.has('local')) return { kind: 'local' as const };
+      if (!exclude.has('member-a')) {
+        return { kind: 'member' as const, sameAccount: true, memberKey: 'member-a', agentDeviceId: 'dev-a', providerId: 'member-ineligible' };
+      }
+      return { kind: 'member' as const, sameAccount: true, memberKey: 'member-b', agentDeviceId: 'dev-b', providerId: 'member-eligible' };
+    });
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan,
+      connect: deviceId => ({ invoke: deviceId === 'dev-a' ? invokeIneligible : invokeEligible, poller: {} as never }),
+      noteStartFailure: () => false,
+      noteRunFailure: () => false,
+      trackRun: () => ({ setRunning() {}, release() {} }),
+      async forget() {},
+    };
+    const host = makeHost([], {
+      decisions: {
+        decisions: { list: async () => [], supportsLocalModel: () => false, run },
+        groupRelay,
+        decisionMemberAllowed: () => true,
+      },
+    });
+    try {
+      await expect(host.handle(GUEST, { ...start, executionMode: 'native' })).resolves.toEqual({ accepted: true });
+      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toMatchObject({ state: 'complete', providerId: 'openai' }));
+      expect(run).not.toHaveBeenCalled();
+      expect(invokeIneligible).not.toHaveBeenCalledWith([expect.objectContaining({ action: 'start' })]);
+      expect(invokeEligible).toHaveBeenCalledWith([expect.objectContaining({
+        op: 'decisions', action: 'start', providerId: 'member-eligible', model: 'chatgpt/gpt-6-luna', executionMode: 'native',
+      })]);
     } finally {
       await host.dispose();
     }
@@ -806,6 +952,108 @@ describe('guest resume', () => {
   });
 });
 
+describe('shared run after its user is gone', () => {
+  it('ends the native session once nobody has read it for the idle limit', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    const nativeClose = vi.fn(async () => {});
+    const host = makeHost([], { onNativeClose: nativeClose });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await vi.advanceTimersByTimeAsync(REMOTE_AGENT_HOST_IDLE_MS - 10_000);
+      expect(nativeClose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(nativeClose).toHaveBeenCalledExactlyOnceWith({ reason: 'navigation' });
+    } finally {
+      vi.useRealTimers();
+      await host.dispose();
+    }
+  });
+});
+
+describe('workspace layout across updates', () => {
+  const fresh = (sessionId: string) => openPayload(sessionId, { acceptsWorkspaceNames: true });
+  const resume = (sessionId: string, resumeSessionId: string) =>
+    openPayload(sessionId, { acceptsWorkspaceNames: true, options: { model: 'claude-opus', resumeSessionId } });
+  const run = async (controller: string, json: unknown, agentKind = 'claude-code',
+    options: Parameters<typeof makeHost>[1] = {}, whileRunning?: () => Promise<void>) => {
+    const started: Started[] = [];
+    const host = makeHost(started, options);
+    try {
+      await host.handle(controller, { op: 'open', runId: RUN_1, agentKind, payload: { json } });
+      await waitForStarted(host, controller, RUN_1);
+      expect(fs.existsSync(started[0].input.shadowDir)).toBe(true);
+      await whileRunning?.();
+      return started[0].input.shadowDir;
+    } finally { await host.dispose(); }
+  };
+
+  it.each(['claude-code', 'codex', 'pi'])('keeps the original directory for a %s task that already has a conversation', async (agentKind) => {
+    expect(await run(OWNER, resume('task-1', 'native-before-update'), agentKind)).toBe(shadowDir(OWNER, 'task-1'));
+  });
+
+  it.each([OWNER, GUEST])('keeps the original directory while the project computer of %s is not updated', async (controller) => {
+    expect(await run(controller, openPayload('task-1'), 'claude-code', { nativeId: 'native-1' })).toBe(shadowDir(controller, 'task-1'));
+    expect(await run(controller, resume('task-1', 'native-1'))).toBe(shadowDir(controller, 'task-1'));
+    expect(fs.existsSync(path.join(runsRoot, 'workspace-layouts'))).toBe(false);
+  });
+
+  it.each([OWNER, GUEST])('gives new tasks of %s the new names and keeps them after a restart', async (controller) => {
+    expect(await run(controller, fresh('task-1'), 'claude-code', { nativeId: 'native-new' })).toBe(namedDir(controller, 'task-1'));
+    const moved = { ...resume('task-1', 'native-new'), acceptsWorkspaceNames: undefined,
+      workspace: { workingDir: `/${Array.from({ length: 20 }, () => 'd').join('/')}`, platform: 'darwin', shell: 'zsh' } };
+    expect(await run(controller, moved, 'claude-code', { nativeId: 'native-new' })).toBe(namedDir(controller, 'task-1'));
+  });
+
+  it('returns an earlier conversation of the same task to its own directory', async () => {
+    expect(await run(OWNER, fresh('task-1'), 'codex', { nativeId: 'native-codex' })).toBe(namedDir(OWNER, 'task-1'));
+    expect(await run(OWNER, resume('task-1', 'native-before-update'))).toBe(shadowDir(OWNER, 'task-1'));
+    expect(await run(OWNER, resume('task-1', 'native-codex'), 'codex', { nativeId: 'native-codex' })).toBe(namedDir(OWNER, 'task-1'));
+  });
+
+  it('remembers the directory when the engine only reports its conversation id later', async () => {
+    let nativeId = '<pending>';
+    let emit!: () => void;
+    const reported = new Promise<void>((resolve) => { emit = resolve; });
+    const events = async function* (): AsyncGenerator<AgentEvent> {
+      await reported;
+      yield { type: 'text', source: 'claude-code', data: { text: 'hello' } } as AgentEvent;
+      await new Promise(() => undefined);
+    };
+    const layouts = path.join(runsRoot, 'workspace-layouts');
+    await run(OWNER, fresh('task-1'), 'claude-code', { nativeId: () => nativeId, events }, async () => {
+      expect(fs.existsSync(layouts)).toBe(false);
+      nativeId = 'native-late';
+      emit();
+      await vi.waitFor(() => expect(fs.readdirSync(layouts, { recursive: true }).join()).toContain('.json'));
+    });
+    expect(await run(OWNER, resume('task-1', 'native-late'))).toBe(namedDir(OWNER, 'task-1'));
+  });
+
+  it.each([[OWNER, true], [OWNER, false], [GUEST, true]] as const)('forks for %s inside the source layout (new names: %s)', async (controller, updated) => {
+    const forkHosted = vi.fn(async (_kind: string, _input: { workingDir?: string }) => ({ newSdkSessionId: 'native-child', uuidMap: new Map<string, string>() }));
+    const expected = updated ? namedDir : shadowDir;
+    if (updated) await run(controller, fresh('task-1'), 'claude-code', { nativeId: 'native-source' });
+    const host = makeHost([], { forkHosted: forkHosted as never });
+    try {
+      await host.handle(controller, { op: 'fork', sourceSessionId: 'task-1', newSessionId: 'task-2',
+        agentKind: 'claude-code', sourceSdkSessionId: 'native-source', model: 'claude-opus' });
+    } finally { await host.dispose(); }
+    expect(forkHosted.mock.calls[0]?.[1].workingDir).toBe(expected(controller, 'task-1'));
+    expect(await run(controller, resume('task-2', 'native-child'))).toBe(expected(controller, 'task-2'));
+  });
+
+  it('forgets the directory records of a removed user', async () => {
+    await run(GUEST, fresh('task-1'), 'claude-code', { nativeId: 'native-guest' });
+    await run(OWNER, fresh('task-1'), 'claude-code', { nativeId: 'native-owner' });
+    const layouts = path.join(runsRoot, 'workspace-layouts');
+    expect(fs.readdirSync(layouts)).toHaveLength(2);
+    const host = makeHost([]);
+    try { await host.purgeControllers((controller) => controller === GUEST); } finally { await host.dispose(); }
+    expect(fs.readdirSync(layouts)).toHaveLength(1);
+  });
+});
+
 describe('shared-model native fork', () => {
   it.each([['claude-code', GUEST], ['codex', GUEST], ['pi', GUEST], ['claude-code', OWNER]] as const)('keeps %s children for %s across restart and rejects foreign history', async (agentKind, controller) => {
     const started: Started[] = [];
@@ -1051,6 +1299,18 @@ describe('guest provider access and usage', () => {
       expect(await read()).toEqual([{ ...preceding, ...extra }, preceding, { ...finalData, ...extra }, finalData]);
       expect(estimateTurn).toHaveBeenCalledTimes(controller === GUEST ? 2 : 0);
     } finally { releaseDone(); host.dispose(); tunnel.mockRestore(); }
+  });
+
+  it('uses the owner-specific capacity instead of the shared global capacity', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { readLimits: () => ({ perDevice: 1, total: 1, ownerPerDevice: 2, ownerTotal: 2 }) });
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('owner-1') } });
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('owner-2') } });
+      await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 2_000 });
+    } finally {
+      host.dispose();
+    }
   });
 
   it('meters guest turns into the guest ledger and same-account turns into the owner ledger', async () => {
@@ -1442,4 +1702,48 @@ describe('#6479 bounded resume projection', () => {
       }
     });
   }
+});
+
+describe('guest run closed while its session registration is pending', () => {
+  it('does not start event delivery for a handle closed during guest session registration', async () => {
+    const started: Started[] = [];
+    let eventStreams = 0;
+    const host = makeHost(started, {
+      events: () => {
+        eventStreams += 1;
+        return { async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> {} };
+      },
+    });
+    const guestIndex = path.join(runsRoot, 'guest-sessions.json');
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      return { promise, resolve };
+    };
+    const registrationBlocked = deferred();
+    const releaseRegistration = deferred();
+    const rename = fsp.rename.bind(fsp);
+    let blocked = false;
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === guestIndex && started.length > 0 && !blocked) {
+        blocked = true;
+        registrationBlocked.resolve();
+        await releaseRegistration.promise;
+      }
+      return rename(from, to);
+    });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('closing-registration') } });
+      await registrationBlocked.promise;
+      expect(started).toHaveLength(1);
+      await host.handle(GUEST, { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      releaseRegistration.resolve();
+      await host.dispose();
+      expect(eventStreams).toBe(0);
+    } finally {
+      releaseRegistration.resolve();
+      renameSpy.mockRestore();
+      await host.dispose();
+    }
+  });
 });

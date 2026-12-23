@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
+import { noteSidebarProgrammaticScroll } from './sidebarScrollAnchor';
+
 export function scrollIntoNearestView(el: Element | null | undefined): void {
   if (!el) return;
+  noteSidebarProgrammaticScroll();
   el.scrollIntoView({
     block: 'nearest',
     behavior: scrollBehavior(),
@@ -17,13 +20,24 @@ function scrollBehavior(): ScrollBehavior {
 
 export const SIDEBAR_TOP_FADE_PX = 24;
 
+export function scrollSidebarRowToCenter(container: HTMLElement, row: HTMLElement): void {
+  const view = container.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  const padding = Number.parseFloat(container.style.scrollPaddingTop) || 0;
+  const top = view.top + padding + SIDEBAR_TOP_FADE_PX;
+  const delta = (rect.top + rect.bottom - top - view.bottom) / 2;
+  noteSidebarProgrammaticScroll();
+  container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior() });
+}
+
 export function scrollProjectGroupIntoView(
   container: HTMLElement | null | undefined,
   group: Element | null | undefined,
 ): void {
   if (!container || !group) return;
   const view = container.getBoundingClientRect();
-  const top = view.top + SIDEBAR_TOP_FADE_PX;
+  const scrollPadding = Number.parseFloat(container.style.scrollPaddingTop) || 0;
+  const top = view.top + scrollPadding + SIDEBAR_TOP_FADE_PX;
   const groupRect = group.getBoundingClientRect();
   const headerRect = (group.querySelector('[data-project-header]') ?? group).getBoundingClientRect();
   let delta = 0;
@@ -34,6 +48,7 @@ export function scrollProjectGroupIntoView(
     delta = headerRect.top - top;
   }
   if (delta === 0) return;
+  noteSidebarProgrammaticScroll();
   container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior() });
 }
 
@@ -64,6 +79,7 @@ export function useScrollActiveRowIntoView(
     mounted.current = true;
     const row = ref.current;
     if (!row || !isActive || navigationOnly || (mounting && inboxMode)) return;
+    if (row.closest('[data-sidebar-locating]')) return;
     const sessionId = row.getAttribute('data-session-id');
     if (mounting && sessionId != null && sessionId === activeTaskUnpinnedInCommit) return;
     const focusedRow = row.ownerDocument.activeElement?.closest('[data-sidebar-session-row="true"]');

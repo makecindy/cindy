@@ -29,7 +29,7 @@ export interface GitContextSnapshot {
 }
 
 interface WatchEntry {
-  refCount: number;
+  consumers: Set<string>;
   subscription: WatcherHostSubscription | null;
   debounce: ReturnType<typeof setTimeout> | null;
   starting: Promise<void> | null;
@@ -63,20 +63,21 @@ export class GitContextService {
     return { workdir: key, head };
   }
 
-  async watch(workdir: string): Promise<void> {
+  async watch(workdir: string, consumer: string): Promise<void> {
     const key = path.resolve(workdir);
     const existing = this.watches.get(key);
     if (existing) {
-      existing.refCount++;
+      existing.consumers.add(consumer);
       if (existing.graceTimer) {
         clearTimeout(existing.graceTimer);
         existing.graceTimer = null;
         log.debug('watch revived within grace', { workdir: key });
       }
+      await existing.starting;
       return;
     }
     const entry: WatchEntry = {
-      refCount: 1,
+      consumers: new Set([consumer]),
       subscription: null,
       debounce: null,
       starting: null,
@@ -89,13 +90,11 @@ export class GitContextService {
     await entry.starting;
   }
 
-  async unwatch(workdir: string): Promise<void> {
+  async unwatch(workdir: string, consumer: string): Promise<void> {
     const key = path.resolve(workdir);
     const entry = this.watches.get(key);
     if (!entry) return;
-    if (entry.refCount <= 0) return;
-    entry.refCount--;
-    if (entry.refCount > 0) return;
+    if (!entry.consumers.delete(consumer) || entry.consumers.size) return;
     if (entry.graceTimer) return;
     entry.graceTimer = setTimeout(() => {
       entry.graceTimer = null;
@@ -121,7 +120,7 @@ export class GitContextService {
 
   private async teardownIfIdle(key: string, entry: WatchEntry): Promise<void> {
     if (this.watches.get(key) !== entry) return;
-    if (entry.refCount > 0) return;
+    if (entry.consumers.size) return;
     this.watches.delete(key);
     if (entry.debounce) clearTimeout(entry.debounce);
     if (entry.starting) await entry.starting.catch(() => undefined);

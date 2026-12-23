@@ -8,20 +8,110 @@ import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import {
   applyScheduledModelSelection,
   assertScheduledHarnessSupported,
+  assertScheduledCompanionModelSupported,
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
+  reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
+  recordScheduledBoundByokModel,
   resolveScheduledModelSelection,
   resolveScheduledModelSelectionWithRefresh,
   type ScheduledModelSelection,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
 } from '../scheduledModelSelection';
-import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
+import { admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
+import { AgentInputCoordinator } from '../agent-input-coordinator.desktop';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
+import { createSessionControlService } from '../sessionControlService';
+import { getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl';
+import { runModelGroupBeforeSend } from '../../model-groups/applyTurnRouting';
+import { createMakerSendTransaction } from '../makerSendTransaction';
+import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop';
+import { createHandleSetModel } from '../sessionRuntimeSelectionApply.js';
+import { createSelectSameAgentModel } from '../sessionRuntimeSelectionLanding.js';
+import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import { hasScheduledModelOverride } from '../../../shared/scheduledCompanionModel.js';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 
 const selection: ScheduledModelSelection = {
   agentKind: 'pi', model: 'test-model', providerId: 'custom', effort: null, fastMode: false,
 };
+
+describe('saved scheduling defaults', () => {
+  it('does not use the database default for speed as a model override', () => {
+    expect(hasScheduledModelOverride({ fastMode: false })).toBe(false);
+  });
+
+  it.each([
+    { model: 'scheduled-model', fastMode: false },
+    { providerId: 'scheduled-provider' },
+    { effort: 'low' },
+    { fastMode: true },
+    { fastMode: 'ultrafast' as const },
+  ])('recognizes a saved override %j', (override) => {
+    expect(hasScheduledModelOverride(override)).toBe(true);
+  });
+});
+
+describe('ACP companion scheduled model admission', () => {
+  it.each(['codex', 'acp'] as const)('rejects an explicit %s route', (agentKind) => {
+    const target = { agentKind: 'acp' as const, source: 'bot', status: 'active', providerId: 'acp-plugin:fixture:engine' };
+    const route = { ...selection, agentKind, providerId: target.providerId };
+    expect(() => assertScheduledCompanionModelSupported(target, { modelAgentKind: route.agentKind, model: route.model }))
+      .toThrow('Clear the model override');
+  });
+
+  it('admits inherited companion models and explicit routes for ordinary ACP tasks', () => {
+    const target = { agentKind: 'acp' as const, source: 'bot', status: 'active' };
+    expect(() => assertScheduledCompanionModelSupported(target, { fastMode: false })).not.toThrow();
+    expect(() => assertScheduledCompanionModelSupported({ ...target, source: 'desktop' }, { fastMode: 'ultrafast' })).not.toThrow();
+  });
+});
+
+describe('scheduled BYOK model diagnostics', () => {
+  const supplier = 'byok-fixture';
+  const model = 'byok-fixture/sonnet';
+  const engine: PluginEngineView = {
+    key: 'fixture:engine', providerId: 'acp-plugin:fixture:engine', ghostId: 'fixture', harnessId: 'engine',
+    name: 'Fixture engine', availability: { state: 'available' }, models: [],
+    permissionModes: [], defaultPermissionMode: 'default', byokModelRelay: true,
+    hostModelRouting: { protocols: ['anthropic-messages'] },
+  };
+  const route: ScheduledModelSelection = { ...selection, agentKind: 'acp', providerId: `${engine.providerId}@${supplier}`, model };
+
+  it.each([
+    { name: 'selected engine and supplier', engines: [{ ...engine, boundByokModels: { [supplier]: [model] } }], label: model },
+    { name: 'another engine only', engines: [engine, { ...engine, key: 'other:engine', boundByokModels: { [supplier]: [model] } }], label: '[redacted]' },
+  ])('checks a scheduled BYOK model against the $name', ({ engines, label }) => {
+    const admitted = admitPluginEngineSwitchTarget(route, engines);
+    const resolved = recordScheduledBoundByokModel({ ...route, model: admitted.model }, engines);
+    expect(new ScheduledModelSelectionApplyError(resolved, 'superseded').message)
+      .toContain(`model: ${label}, source: ${route.providerId}`);
+  });
+
+  it.each([
+    { providerId: 'byok-other', boundModel: model },
+    { providerId: supplier, boundModel: 'byok-fixture/opus' },
+  ])('keeps a scheduled BYOK model redacted without an exact supplier and model binding (%j)', ({ providerId, boundModel }) => {
+    const engines = [{ ...engine, boundByokModels: { [providerId]: [boundModel] } }];
+    expect(() => admitPluginEngineSwitchTarget(route, engines)).toThrow();
+    const resolved = recordScheduledBoundByokModel({ ...route }, engines);
+    expect(new ScheduledModelSelectionApplyError(resolved, 'superseded').message).toContain('model: [redacted]');
+  });
+
+  it('redacts a credential-shaped scheduled model even when it appears in the bound model list', () => {
+    const unsafe = { ...route, model: 'byok-fixture/ghp_synthetic-fixture' };
+    const engines = [{ ...engine, boundByokModels: { [supplier]: [unsafe.model] } }];
+    const admitted = admitPluginEngineSwitchTarget(unsafe, engines);
+    const resolved = recordScheduledBoundByokModel({ ...unsafe, model: admitted.model }, engines);
+    expect(new ScheduledModelSelectionApplyError(resolved, 'superseded').message).toContain('model: [redacted]');
+  });
+});
 
 describe('one-run automation model preferences', () => {
   function scopeFixture(
@@ -54,6 +144,71 @@ describe('one-run automation model preferences', () => {
       choose: () => { baseline = null; profile = { ...original, model: 'new-owner-model' }; },
     };
   }
+  it('clears a matching legacy scope without applying or changing the runtime', async () => {
+    const h = scopeFixture();
+    const clearNoop = vi.fn(async (id: string) => { await h.deps.write(id, null); return true; });
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop });
+    await scope.begin('task');
+    await scope.restoreBeforeSend('task');
+    expect(clearNoop).toHaveBeenCalledOnce();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state()).toEqual({ profile: h.original, baseline: null });
+  });
+
+  it('restores a genuinely different runtime through the original restoration path', async () => {
+    const h = scopeFixture();
+    const clearNoop = vi.fn(async () => true);
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop });
+    await scope.begin('task');
+    h.automate();
+    await scope.restoreBeforeSend('task');
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).toHaveBeenCalledOnce();
+    expect(h.state()).toEqual({ profile: h.original, baseline: null });
+  });
+
+  it('rechecks a disabled permanent baseline before applying the old route for a send', async () => {
+    const h = scopeFixture();
+    const recoverDisabledBaseline = vi.fn(async () => {
+      h.choose();
+      return true;
+    });
+    const scope = createScheduledModelScope({ ...h.deps, recoverDisabledBaseline });
+    await scope.begin('task');
+    h.automate();
+    const expected = h.state().baseline;
+    await scope.restoreBeforeSend('task', { hasImages: true });
+    expect(recoverDisabledBaseline).toHaveBeenCalledExactlyOnceWith('task', expected, { hasImages: true });
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state()).toMatchObject({ profile: { model: 'new-owner-model' }, baseline: null });
+  });
+
+  it('does not restore the old baseline when it changes during the pre-send check', async () => {
+    const h = scopeFixture();
+    const scope = createScheduledModelScope({
+      ...h.deps,
+      recoverDisabledBaseline: async () => {
+        h.choose();
+        return false;
+      },
+    });
+    await scope.begin('task');
+    h.automate();
+    await expect(scope.restoreBeforeSend('task')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(h.deps.apply).not.toHaveBeenCalled();
+  });
+
+  it('retains a pending bot profile even when the remaining axes match', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    await h.deps.write('task', { ...parseScheduledModelBaseline(h.state().baseline), pendingBotProfileVersion: 3 });
+    const clearNoop = vi.fn(async () => true);
+    await createScheduledModelScope({ ...h.deps, clearNoop }).restoreBeforeSend('task');
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(parseScheduledModelBaseline(h.state().baseline)?.pendingBotProfileVersion).toBe(3);
+  });
+
   it('stops scope creation when a permanent save wins the baseline compare-and-set', async () => {
     const h = scopeFixture();
     const scope = createScheduledModelScope({ ...h.deps, write: async () => false });
@@ -66,6 +221,47 @@ describe('one-run automation model preferences', () => {
     const scope = createScheduledModelScope({ ...h.deps, write: async () => false });
     await expect(scope.restore('task')).rejects.toThrow('changed');
     expect(h.state().baseline).not.toBeNull();
+  });
+
+  it('persists, updates, preserves, and clears modelGroupId across baseline reuse', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task', { modelGroupId: ' src:sonnet ' });
+    expect(parseScheduledModelBaseline(h.state().baseline)).toMatchObject({
+      scopeId: 'scope-1',
+      modelGroupId: 'src:sonnet',
+    });
+
+    await h.scope.begin('task');
+    expect(parseScheduledModelBaseline(h.state().baseline)?.modelGroupId).toBe('src:sonnet');
+
+    await h.scope.begin('task', { modelGroupId: 'src:opus' });
+    expect(parseScheduledModelBaseline(h.state().baseline)).toMatchObject({
+      scopeId: 'scope-1',
+      modelGroupId: 'src:opus',
+    });
+
+    await h.scope.begin('task', { modelGroupId: null });
+    expect(parseScheduledModelBaseline(h.state().baseline)?.modelGroupId).toBeUndefined();
+    expect(parseScheduledModelBaseline(h.state().baseline)?.scopeId).toBe('scope-1');
+
+    expect(parseScheduledModelBaseline(JSON.stringify({
+      scopeId: 'bad-blank',
+      modelGroupId: '   ',
+      agentKind: 'codex',
+      model: 'gpt',
+      providerId: 'openai',
+      effort: null,
+      fastMode: false,
+    }))).toBeNull();
+    expect(parseScheduledModelBaseline(JSON.stringify({
+      scopeId: 'bad-long',
+      modelGroupId: 'x'.repeat(257),
+      agentKind: 'codex',
+      model: 'gpt',
+      providerId: 'openai',
+      effort: null,
+      fastMode: false,
+    }))).toBeNull();
   });
   it.each(['owner-provider', null])('keeps the saved baseline with source %s when its catalog cannot be confirmed', async providerId => {
     const h = scopeFixture();
@@ -1066,11 +1262,6 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       subscriptionProvider?: ProviderView;
     } = {},
   ) {
-    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply.js');
-    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding.js');
-    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting.js');
-    const { createPendingAgentSwitchRegistry } = await import('../sessionAgentSwitchHandler.js');
-    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
     type SelectionPorts = import('../sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
 
     const id = 'scheduled-override-task';
@@ -1246,12 +1437,6 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
   }
 
   it('sends the failed head once on the explicitly selected local runtime', async () => {
-    const { AgentInputCoordinator } = await import('../agent-input-coordinator.desktop');
-    const { applyPendingAgentSwitchIfIdle } = await import('../sessionAgentSwitchHandler');
-    const { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } = await import('../sessionControlRuntimeWriter');
-    const { createSessionControlService } = await import('../sessionControlService');
-    const { getSessionRuntimeControlSnapshot } = await import('../sessionRuntimeControl');
-    const { runModelGroupBeforeSend } = await import('../../model-groups/applyTurnRouting');
     const store = testModelChoiceStore(() => 'fixture-owner');
     const model = 'gpt-6.2-astra';
     const h = await setupSetModelHarness({ agentKind: 'codex', model, providerId: 'openai', scheduledModelBaseline: null }, { choiceStore: store });
@@ -1283,10 +1468,12 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     const staleSelection = vi.fn(async () => { throw new Error('fixture route unavailable'); });
     const persisted = vi.fn();
     const dispatched = vi.fn();
+    const failedHead = Promise.withResolvers<void>();
+    const retrySettled = Promise.withResolvers<void>();
     const accepted = vi.fn();
+    let retryStarted = false;
+    const clientId = 'original';
     const botGroup = vi.fn(async () => ({ type: 'route' as const, id: 'bot-profile' }));
-    const { createMakerSendTransaction } = await import('../makerSendTransaction');
-    const { getMainClassicalStyle, getResolvedMainLocale } = await import('../../i18n.desktop');
     const local: import('../makerSendTransaction').MakerSendTransactionSession = {
       id: h.id, instanceId: 'local', agentKind: 'codex', workDir: '/repo', remoteHostId: null, isTurnRunning: () => false,
       send: async (_input, options) => {
@@ -1298,6 +1485,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       },
     };
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale,
       readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
       getSession: () => local, getSessionMeta: async () => ({}), closeSession: vi.fn(), closeSessionIfCurrent: vi.fn(),
@@ -1320,13 +1508,22 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       },
     });
     const coordinator = new AgentInputCoordinator({
-      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => {
+        try {
+          return (await transaction.sendToAgentAccepted(...args)).outcome;
+        } finally {
+          if (retryStarted) retrySettled.resolve();
+        }
+      },
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
-      isTurnRunning: () => false, hasPendingInteraction: () => false, emitProjection: vi.fn(),
+      isTurnRunning: () => false, hasPendingInteraction: () => false,
+      emitProjection: ({ recovery }) => {
+        if (recovery?.kind === 'queue-head' && recovery.clientId === clientId) failedHead.resolve();
+      },
       touchUserSend: vi.fn(async () => {}), createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
       onAcceptedQueuedMessage: accepted,
     });
-    const clientId = 'original';
     const owner = await import('../../ownerContext');
     const fixtureDir = await mkdtemp(join(tmpdir(), 'cindy-next-send-'));
     const ownerId = vi.spyOn(owner, 'activeDataOwnerId').mockReturnValue('fixture-owner');
@@ -1337,7 +1534,8 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         chatMessage: { clientId, role: 'user', content: 'fixture', createdAt: '2026-01-01', isStreaming: false },
         createOpts: { agentKind: 'codex', workingDir: '/repo', model, permissionMode: 'default' },
       } as Parameters<typeof coordinator.enqueue>[1]);
-      await vi.waitFor(() => expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
+      await failedHead.promise;
+      expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId });
       expect(persisted).not.toHaveBeenCalled();
       const selectLocal = (preserveModelGroupBinding: boolean) => control.setSessionRuntime({
         targetSessionId: h.id, expectedGeneration: getSessionRuntimeControlSnapshot(h.id).generation, preserveModelGroupBinding,
@@ -1349,8 +1547,10 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       expect(result).toMatchObject({ ok: true, status: 'deferred', effectiveBoundary: 'next_send' });
       coordinator.resume(h.id);
       expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId });
-      await coordinator.retryLastError(h.id, clientId);
-      await vi.waitFor(() => expect(dispatched, coordinator.getProjection(h.id).error ?? '').toHaveBeenCalledOnce());
+      retryStarted = true;
+      expect((await coordinator.retryLastErrorWithOutcome(h.id, clientId)).outcome).toBe('resumed');
+      await retrySettled.promise;
+      expect(dispatched, coordinator.getProjection(h.id).error ?? '').toHaveBeenCalledOnce();
       expect((await coordinator.retryLastErrorWithOutcome(h.id, clientId)).outcome).toBe('superseded');
       expect(persisted).toHaveBeenCalledExactlyOnceWith(clientId);
       expect(dispatched).toHaveBeenCalledExactlyOnceWith(null, 'openai', model);
@@ -1769,5 +1969,63 @@ describe('a send while the saved baseline points at an unreachable computer', ()
     moved.deps.apply.mockImplementationOnce(async () => { moved.switchOwner(); throw new Error('offline'); });
     await expect(moved.scope.restoreBeforeSend('task')).rejects.toThrow('Account changed');
     expect(moved.onRestoreDeferred).not.toHaveBeenCalled();
+  });
+});
+
+describe('reconcileResolvedSelectionRoute', () => {
+  const toEngine = (kind: string | null | undefined) => (kind === 'cc' ? 'claude-code' : (kind ?? 'codex')) as ScheduledModelSelection['agentKind'];
+
+  it('updates provider and device when recovery moved the matching model route', () => {
+    const resolved: ScheduledModelSelection = {
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-a',
+      effort: 'max',
+      fastMode: false,
+    };
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-b',
+      agentDeviceId: null,
+    }, toEngine)).toEqual({
+      ...resolved,
+      providerId: 'openai-b',
+      agentDeviceId: null,
+    });
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: null,
+      agentDeviceId: 'dev-remote',
+    }, toEngine)).toEqual({
+      ...resolved,
+      providerId: null,
+      agentDeviceId: 'dev-remote',
+    });
+  });
+
+  it('keeps the resolved selection unchanged when engine or model differs', () => {
+    const resolved: ScheduledModelSelection = {
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-a',
+      effort: 'max',
+      fastMode: false,
+    };
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'cc',
+      model: 'gpt-6.3-astra',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+    }, toEngine)).toBe(resolved);
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai-b',
+      agentDeviceId: null,
+    }, toEngine)).toBe(resolved);
   });
 });

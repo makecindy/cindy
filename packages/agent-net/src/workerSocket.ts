@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import WebSocket from 'ws';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { delegationVisibleTo, type DeviceCertificate, type DeviceView, type Delegation } from '@cindy/agent-net-protocol';
+import { delegationVisibleTo, extractDateHeader, type DeviceCertificate, type DeviceView, type Delegation } from '@cindy/agent-net-protocol';
 import { DatagramSendQueue, verifyDelegation } from '@cindy/agent-net-relay';
 import { delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
@@ -19,12 +19,14 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
   'send' | 'sendGuarded' | 'scrubUnauthorizedPending' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
     relayStalled?(deviceId?: string): void;
+    directStalled?(deviceId?: string): void;
     on(event: string, listener: (...args: any[]) => void): void;
     once(event: string, listener: (...args: any[]) => void): void;
     removeListener(event: string, listener: (...args: any[]) => void): void;
     useSessions?(config: SessionConfig): void;
     lastKnownCertificateFor?(id: string): DeviceCertificate | undefined;
     networkChanged?(): void;
+    refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
     relayConnected?(): boolean;
     relayRttMs?(): number | null;
@@ -39,7 +41,8 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
   };
 export function workerClient(client: AgentNetClient) {
   return { base: client.base, identity: client.identity, certificate: client.certificate, rootPublicKey: client.rootPublicKey,
-    delegation: client.delegation, ownerPinnedHttp: client.transport.ownerPinnedHttp };
+    delegation: client.delegation, ownerPinnedHttp: client.transport.ownerPinnedHttp,
+    ...(typeof client.clockOffsetMs === 'function' ? { clockOffsetMs: client.clockOffsetMs() } : {}) };
 }
 export interface AgentNetSocketLog {
   info(message: string): void;
@@ -149,6 +152,33 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
 
 export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSocket {
   private worker!: Worker;
+  private finishExecutor!: () => void;
+  private refuseExecutor!: (error: unknown) => void;
+  readonly executorClosed = new Promise<void>((resolve, reject) => {
+    this.finishExecutor = resolve;
+    this.refuseExecutor = reject;
+  });
+  private terminating = false;
+  private readonly parentTransports = new Set<Promise<void>>();
+
+  private monitorTransport(receipt: Promise<void>) {
+    this.parentTransports.add(receipt);
+    void receipt.then(() => this.parentTransports.delete(receipt), error => {
+      this.parentTransports.delete(receipt);
+      this.refuseExecutor(error);
+    });
+  }
+
+  private async terminateExecutor() {
+    if (this.terminating) return;
+    this.terminating = true;
+    try {
+      await this.worker.terminate();
+      await Promise.all(this.parentTransports);
+      this.finishExecutor();
+    } catch (error) { this.refuseExecutor(error); }
+  }
+
   private readonly network = new Map<number, WebSocket>();
   private readonly http = new Map<number, AbortController>();
   private readonly known = new Set<string>();
@@ -170,11 +200,14 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private readonly sessions = new WorkerSessions((message) => { if (!this.closed) this.worker.postMessage(message); },
     (deviceId, session) => this.emit('session', deviceId, session));
   private rtcHost: ReturnType<typeof createAgentNetRtcHost> | null = null;
-  private constructor(private readonly options: AgentNetWorkerSocketOptions, private client: AgentNetClient) { super(); }
+  private constructor(private readonly options: AgentNetWorkerSocketOptions, private client: AgentNetClient) { super(); void this.executorClosed.catch(() => {}); }
   static async open(options: AgentNetWorkerSocketOptions & { workerFile: string | URL }): Promise<AgentNetWorkerSocket> {
     options.assertCurrent?.();
     const socket = new AgentNetWorkerSocket(options, options.client);
-    socket.worker = new Worker(options.workerFile, { resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 } });
+    socket.worker = new Worker(options.workerFile, {
+      name: 'cindy-agentNet',
+      resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
+    });
     const ready = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('AGENT_NET_WORKER_START_TIMEOUT')), 15_000); timer.unref();
       const finish = (error?: Error) => { clearTimeout(timer); if (error) reject(error); else resolve(); };
@@ -182,7 +215,19 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         try {
         options.assertCurrent?.();
         if (message.type === 'ready') { finish(); return; }
-        if (message.type === 'failed') { finish(new Error(message.code)); socket.dispose(4410); return; }
+        if (message.type === 'failed') {
+          const error = new Error(message.code);
+          const confirmed =
+            message.code === 'DEVICE_REVOKED' ||
+            message.code === 'PROOF_INVALID' ||
+            message.code === 'CERTIFICATE_INVALID' ||
+            message.code === 'DEVICE_UNKNOWN';
+          finish(confirmed ? Object.assign(error, { code: message.code }) : error);
+          socket.dispose(
+            message.code === 'DEVICE_REVOKED' || message.code === 'AGENT_NET_CLOSED_4410' ? 4410 : 1006,
+          );
+          return;
+        }
         socket.receive(message);
         } catch { finish(new Error('AGENT_NET_OWNER_CHANGED')); socket.terminate(); }
       });
@@ -193,7 +238,15 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       log: _log, onLog: _onLog, uplinkKeepalive: _keepalive, uplinkMaxQueueDelayMs: _queueDelay, networkChangeProbeMs: _probe, pathMoveLogIntervalMs: _moveLog,
       relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, observeUdpTraffic, native, webrtcRuntime, webrtcRole, ...portable } = options;
     if (webrtcRuntime) {
-      socket.rtcHost = createAgentNetRtcHost(webrtcRuntime, (event) => {
+      socket.rtcHost = createAgentNetRtcHost({ create(id, events) {
+        let peer;
+        try { peer = webrtcRuntime.create(id, events); }
+        catch (error) { socket.refuseExecutor(error); throw error; }
+        const receipt = (peer as { executorClosed?: Promise<void> }).executorClosed;
+        if (receipt && typeof receipt.then === 'function') socket.monitorTransport(receipt);
+        else socket.refuseExecutor(new Error('DISCONNECT_UNVERIFIED'));
+        return peer;
+      } }, (event) => {
         if (!socket.closed) socket.worker.postMessage({ type: 'rtc-event', event });
       });
     }
@@ -219,8 +272,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   connectSession(key: string): Promise<boolean> { return this.closed ? Promise.resolve(false) : this.sessions.connect(key); }
   networkChanged(): void {
     if (this.closed) return;
+    this.client.resetMediaRoutes?.();
     for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a network change');
     this.worker.postMessage({ type: 'network-changed' });
+  }
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.worker.postMessage({ type: 'refresh-local-candidates' });
   }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
@@ -233,6 +290,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a relayed request timeout');
     }
     this.worker.postMessage({ type: 'relay-stalled', ...(deviceId ? { deviceId } : {}) });
+  }
+  directStalled(deviceId?: string): void {
+    if (this.closed || !deviceId) return;
+    this.worker.postMessage({ type: 'direct-stalled', deviceId });
   }
   private lastDirectoryRefreshAt = -Infinity;
   refreshDirectory(): void {
@@ -490,7 +551,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       if (message?.type === 'closed') {
         this.rtcHost?.dispose();
         this.rtcHost = null;
-        void this.worker.terminate();
+        void this.terminateExecutor();
       }
       return;
     }
@@ -574,13 +635,26 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       const expected = this.client.base.replace(/^http/, 'ws') + this.client.path('/ws');
       if (message.url !== expected || this.network.size >= 4 || this.network.has(message.id)) { this.dispose(1006); return; }
       const factory = this.client.transport.createWebSocket ?? ((url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options));
+      let relayClosed!: () => void;
+      this.monitorTransport(new Promise<void>(resolve => { relayClosed = resolve; }));
       void Promise.resolve(factory(message.url, { headers: message.headers, maxPayload: MAX_CONTROL_BYTES })).then((ws) => {
+        if (ws instanceof WebSocket) {
+          if (ws.readyState === WebSocket.CLOSED) relayClosed();
+          else ws.once('close', relayClosed);
+        } else this.refuseExecutor(new Error('DISCONNECT_UNVERIFIED'));
         const discard = () => { ws.on('error', () => {}); ws.terminate(); };
         try { this.options.assertCurrent?.(); } catch { discard(); this.terminate(); return; }
         if (this.closed) { discard(); return; }
         this.network.set(message.id, ws);
-        const relay = (event: string, value?: unknown, binary?: boolean) => { if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event, value, binary }); };
+        const relay = (event: string, value?: unknown, binary?: boolean, date?: string | null) => {
+          if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event, value, binary, ...(date ? { date } : {}) });
+        };
         let opened = false;
+        ws.once('upgrade', (response) => {
+          const date = extractDateHeader(response?.headers);
+          if (date) this.client.syncClockOffsetFromDate?.(date);
+          relay('upgrade', undefined, undefined, date);
+        });
         ws.on('open', () => {
           opened = true;
           this.relayCounted(1);
@@ -592,8 +666,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         ws.on('error', () => relay('error'));
         ws.on('unexpected-response', (_req, response) => {
           response.resume();
+          const date = extractDateHeader(response.headers);
+          if (date) this.client.syncClockOffsetFromDate?.(date);
           this.options.log?.warn(`agent-net relay connection refused status=${response.statusCode}`);
-          relay('unexpected-response', response.statusCode);
+          relay('unexpected-response', response.statusCode, undefined, date);
         });
         ws.on('close', (code, reason) => {
           const current = this.network.get(message.id) === ws;
@@ -609,7 +685,11 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           }
           relay('close', code);
         });
-      }).catch(() => { if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'error' }); });
+      }).catch(() => {
+        this.refuseExecutor(new Error('DISCONNECT_UNVERIFIED'));
+        relayClosed();
+        if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'error' });
+      });
       return;
     }
     const ws = this.network.get(message.id);
@@ -707,9 +787,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     const controller = new AbortController();
     try {
       this.options.assertCurrent?.();
-      const expected = message.method === 'GET' ? this.client.path('/directory')
-        : message.method === 'POST' ? this.client.path('/notify') : null;
-      if (!expected || message.url !== this.client.base + expected || this.http.size >= 4 || this.http.has(message.id)
+      const expected = message.method === 'GET' ? [this.client.path('/directory'), '/api/agent-net/info']
+        : message.method === 'POST' ? [this.client.path('/notify')] : [];
+      if (!expected.some((path) => message.url === this.client.base + path) || this.http.size >= 4 || this.http.has(message.id)
         || (message.body !== undefined && (typeof message.body !== 'string' || Buffer.byteLength(message.body) > 16_384))) {
         throw new Error('AGENT_NET_INVALID_CONTROL_REQUEST');
       }
@@ -717,6 +797,8 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       const response = await (this.client.transport.fetch ?? fetch)(message.url, { method: message.method,
         headers: message.headers, ...(message.body ? { body: message.body } : {}), redirect: 'error',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
+      const date = response.redirected ? null : extractDateHeader(response.headers);
+      if (date) this.client.syncClockOffsetFromDate?.(date);
       const parts: Uint8Array[] = []; let size = 0;
       const reader = response.body?.getReader();
       try {
@@ -729,7 +811,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       } finally { if (reader) { await reader.cancel().catch(() => undefined); reader.releaseLock(); } }
       this.options.assertCurrent?.();
       if (!this.closed && !controller.signal.aborted) this.worker.postMessage({ type: 'http-result', id: message.id,
-        status: response.status, body: new Uint8Array(Buffer.concat(parts)) });
+        status: response.status, body: new Uint8Array(Buffer.concat(parts)), ...(date ? { date } : {}) });
     } catch {
       if (!this.closed) this.worker.postMessage({ type: 'http-result', id: message.id, error: true });
     } finally { if (this.http.get(message.id) === controller) this.http.delete(message.id); }
@@ -749,12 +831,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       setTimeout(() => {
         this.rtcHost?.dispose();
         this.rtcHost = null;
-        void this.worker.terminate();
+        void this.terminateExecutor();
       }, TERMINATE_DRAIN_MS).unref();
     } else {
       this.rtcHost?.dispose();
       this.rtcHost = null;
-      void this.worker.terminate();
+      void this.terminateExecutor();
     }
     setImmediate(() => this.emit('close', code, ''));
   }

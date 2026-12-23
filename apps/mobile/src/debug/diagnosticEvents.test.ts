@@ -138,4 +138,64 @@ describe("local diagnostic privacy boundary", () => {
     ).toEqual([]);
     expect(JSON.stringify(events)).not.toMatch(/token|password/);
   });
+
+  it("keeps verified SIGSEGV frames through local history without attaching them to SIGKILL", () => {
+    const trace = "native-fault: tid=71 signal=11 code=-6\n#0 pc 100 libhermes.so (BuildId: aabbccdd)";
+    const record = { reason: "signaled", status: 11, trace: trace + "\nprivate" };
+    const event = projectDiagnostic(["native crash", record], 40);
+    expect(event?.fields.trace).toBe(trace);
+    const failure = projectDiagnostic(["native crash", { ...record, trace: "native-trace: failed\nprivate" }], 40);
+    expect(failure?.fields.trace).toBe("native-trace: failed");
+    expect(restoreDiagnosticEvents([failure])).toEqual([failure]);
+    expect(restoreDiagnosticEvents([event])).toEqual([event]);
+    expect(projectDiagnostic(["native crash", { ...record, status: 9 }], 40)?.fields.trace).toBeUndefined();
+  });
+
+  it("projects native crash events with strict enums and redacts trace content", () => {
+    const projected = projectDiagnostic(
+      [
+        "native crash",
+        {
+          source: "exit_info",
+          reason: "native_crash",
+          status: 11,
+          foreground: true,
+          errorName: "java.lang.RuntimeException",
+          sizeBucket: "256m-512m",
+          thread: "main",
+          trace: "Authorization: Bearer secret-token\nbacktrace libhermes.so",
+          secret: "drop-me",
+        },
+      ],
+      40,
+    );
+    expect(projected).toEqual({
+      at: 40,
+      event: "native crash",
+      fields: {
+        source: "exit_info",
+        reason: "native_crash",
+        status: 11,
+        foreground: "true",
+        errorName: "java.lang.RuntimeException",
+        sizeBucket: "256m-512m",
+        thread: "main",
+        trace: "[redacted credential header]\nbacktrace libhermes.so",
+      },
+    });
+    expect(restoreDiagnosticEvents([projected])).toEqual([projected]);
+    expect(
+      projectDiagnostic(
+        [
+          "native crash",
+          {
+            source: "unknown",
+            reason: "invalid",
+            errorName: "Bad Class With Spaces",
+          },
+        ],
+        41,
+      ),
+    ).toEqual({ at: 41, event: "native crash", fields: {} });
+  });
 });

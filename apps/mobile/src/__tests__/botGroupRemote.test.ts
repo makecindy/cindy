@@ -187,6 +187,16 @@ describe('parseBotGroupChatData', () => {
     expect(parseBotGroupChatData(chatData({ revision: -1 }))?.revision).toBeUndefined();
     expect(parseBotGroupChatData(chatData())?.supportsSettingsManagement).toBe(false);
   });
+  it('keeps computer topic lock management only when the computer declares it', () => {
+    const lockable = { id: 'root', sequence: 1, kind: 'message', authorKind: 'user', authorName: 'Leo', content: '话题', createdAt: 1, canLock: true, locked: true };
+    const declared = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicLock: true, supportsTopicLockManagement: true, messages: [lockable] }))!;
+    expect(declared).toMatchObject({ supportsTopicLock: true, supportsTopicLockManagement: true, messages: [{ canLock: true, locked: true }] });
+    const legacy = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicLock: true, messages: [lockable] }))!;
+    expect(legacy.supportsTopicLock).toBe(true);
+    expect(legacy.messages[0].canLock).toBe(true);
+    expect(legacy.supportsTopicLockManagement).toBeUndefined();
+    expect(parseBotGroupChatData(chatData({ supportsTopicLockManagement: 'true' }))?.supportsTopicLockManagement).toBeUndefined();
+  });
   it.each(['AUTH_REQUIRED', 'private diagnostic', undefined])('preserves only allowlisted runtime failure codes from the computer: %s', runtimeFailureCode => {
     const data = chatData({ messages: [{ id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system',
       authorName: 'Bot', content: '', createdAt: 1, noticeCode: 'member-failed', runtimeFailureCode }] });
@@ -442,6 +452,20 @@ describe('actions', () => {
     expect(nextBotGroupSendAttempt(first, 'hi', false, next)).toBe(first);
     expect(nextBotGroupSendAttempt(first, 'hi', true, next).clientId).toBe('c2');
     expect(nextBotGroupSendAttempt(first, 'hello', false, next).clientId).toBe('c3');
+  });
+
+  it('allocates a fresh clientId when only the effective topic title changes', () => {
+    let serial = 0;
+    const next = () => `c${++serial}`;
+    const attempt = (previous: ReturnType<typeof nextBotGroupSendAttempt> | null, title?: string) =>
+      nextBotGroupSendAttempt(previous, 'fixed body', false, next, [], undefined, undefined, title);
+    const first = attempt(null, 'Old title');
+    expect(attempt(first, 'Old title')).toBe(first);
+    expect(attempt(first, 'New title').clientId).toBe('c2');
+    const untitled = attempt(first);
+    expect(untitled.clientId).toBe('c3');
+    expect(attempt(untitled)).toBe(untitled);
+    expect(attempt(untitled, 'New title').clientId).toBe('c4');
   });
 
   it('treats different attachments as a different message', () => {

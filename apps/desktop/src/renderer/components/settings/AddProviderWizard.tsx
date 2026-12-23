@@ -1,3 +1,4 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
@@ -49,7 +50,9 @@ import { OfficialModelPluginStep } from './OfficialModelPluginStep';
 import {
   GOOGLE_GEMINI_SUBSCRIPTION_NAME,
   GoogleGeminiSubscriptionStep,
+  type GoogleSubscriptionPathMode,
 } from './GoogleGeminiSubscriptionStep';
+import { GoogleGeminiApiPlanHintCard } from './GoogleAiPlanBanner';
 import { useOfficialModelPlugins } from './useOfficialModelPlugins';
 import { cardIcon, ProviderRow } from './ProviderRow';
 import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaInstall';
@@ -65,12 +68,14 @@ import {
   isSpeechModel,
   realtimeReferenceModels,
   SPEECH_API_PRESETS,
+  speechModelRetirementNoticeKey,
   speechReferenceModels,
   speechSetupTarget,
   withSpeechApiPresets,
 } from '../../../shared/speechProviderSetup';
 
 import {
+  isOpenRouterApiBaseUrl,
   isOpenRouterModelsUrl,
   isOpenHubsModelsUrl,
   isLoopbackProviderUrl,
@@ -106,13 +111,14 @@ interface AddProviderWizardProps {
 
 type Selection =
   | { kind: 'oauth'; provider: ProviderView }
-  | { kind: 'preset'; preset: ProviderPreset; recommendationPreset?: ProviderPreset }
+  | { kind: 'preset'; preset: ProviderPreset; recommendationPreset?: ProviderPreset; fromGoogleSubscription?: boolean }
   | { kind: 'builtinApiKey'; provider: ProviderView }
   | { kind: 'ollama-onboarding' }
   | {
       kind: 'google-gemini-subscription';
       owner: ReturnType<typeof getDataOwnerGeneration>;
       knownPlugin?: OfficialModelPlugin;
+      initialMode?: GoogleSubscriptionPathMode;
     };
 
 type PresetBaseUrls = Partial<Record<AgentKind, string>>;
@@ -358,7 +364,7 @@ export function AddProviderWizard({
     ? normalizeGitHubEnterpriseDomain(copilotEnterpriseInput) : undefined;
   const copilotEnterpriseMissing = copilotSetup && copilotHost === 'enterprise' && !copilotEnterpriseDomain;
   const genericOAuthProviderId =
-    sel?.kind === 'oauth' && sel.provider.auth.oauth ? sel.provider.id : null;
+    sel?.kind === 'oauth' && (sel.provider.auth.oauth || sel.provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER) ? sel.provider.id : null;
   const genericDeviceFlow =
     sel?.kind === 'oauth' && sel.provider.auth.oauth?.flow === 'device-code';
   const accountLoginRef = useRef<{ providerId: string; ownerId: string } | null>(null);
@@ -369,7 +375,7 @@ export function AddProviderWizard({
     beginOwnedLogin: beginGenericOwnedLogin,
     cancelOwnedLogin: cancelGenericOwnedLogin,
   } = useProviderOAuthDeviceCode(setupSource ? null : genericOAuthProviderId, {
-    observeProgress: !setupSource && (genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai'].includes(sel.provider.id))),
+    observeProgress: !setupSource && (genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(sel.provider.id))),
     browserLoginRef: accountLoginRef,
   });
   const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected || directGoogleGeminiEntry ? 2 : 1);
@@ -506,7 +512,7 @@ export function AddProviderWizard({
     () => officialPlugins.items.find(item => isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name)),
     [officialPlugins.items],
   );
-  const googleGeminiSearchHaystack = `${GOOGLE_GEMINI_SUBSCRIPTION_NAME} antigravity agy ${t('settings.providers.wizard.metaOAuth')}`.toLowerCase();
+  const googleGeminiSearchHaystack = `${GOOGLE_GEMINI_SUBSCRIPTION_NAME} google ai ultra pro credits antigravity agy ${t('settings.providers.wizard.metaOAuthOrApi')} ${t('settings.providers.wizard.metaOAuth')}`.toLowerCase();
   const showGoogleGeminiSubscription = supportsGoogleGeminiSubscription
     && (!q || q.split(/\s+/).every(token => googleGeminiSearchHaystack.includes(token)));
   const matchingPlugins = officialPlugins.items.filter(item => {
@@ -516,7 +522,8 @@ export function AddProviderWizard({
     return !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q));
   });
   const filteredOauth = q
-    ? oauthChoices.filter((p) => p.name.toLowerCase().includes(q))
+    ? oauthChoices.filter(p => p.name.toLowerCase().includes(q)
+      || (p.id === PI_GOOGLE_AI_ULTRA_PROVIDER && (p.models.pi ?? []).some(model => model.name.toLowerCase().includes(q))))
     : oauthChoices;
   const isLocalPresetId = (id: string) =>
     (LOCAL_CONNECT_PRESET_IDS as readonly string[]).includes(id) ||
@@ -620,7 +627,7 @@ export function AddProviderWizard({
     setApiKey('');
     setStep(2);
   }, [consumePresetEntry]);
-  const pickGoogleGeminiSubscription = useCallback(() => {
+  const pickGoogleGeminiSubscription = useCallback((initialMode: GoogleSubscriptionPathMode = 'antigravity') => {
     if (savingRef.current) return;
     consumePresetEntry();
     const draft = oauthDraftRef.current;
@@ -632,6 +639,7 @@ export function AddProviderWizard({
       kind: 'google-gemini-subscription',
       owner: getDataOwnerGeneration(),
       knownPlugin: knownAntigravityPlugin,
+      initialMode,
     });
     setApiKey('');
     setStep(2);
@@ -670,7 +678,7 @@ export function AddProviderWizard({
   }, [onDone, providers, t, entry, onEntryUnavailable, consumePresetEntry]);
 
   const pickPreset = useCallback(
-    (preset: ProviderPreset, useApiKey = false) => {
+    (preset: ProviderPreset, useApiKey = false, fromGoogleSubscription = false) => {
       if (savingRef.current) return;
       consumePresetEntry();
       const oauth = providerPresetOAuth(preset.id);
@@ -694,7 +702,7 @@ export function AddProviderWizard({
       }
       fetchSeqRef.current += 1;
       setManualModelIds({});
-      setSel({ kind: 'preset', preset });
+      setSel({ kind: 'preset', preset, ...(fromGoogleSubscription ? { fromGoogleSubscription: true } : {}) });
       setName(presetDisplayName(preset, i18n.language));
       setApiKey('');
       setPresetBaseUrls({});
@@ -842,9 +850,9 @@ export function AddProviderWizard({
   }, [sel, onDone, t]);
 
   const handleAuthorize = useCallback(
-    async (method: 'browser' | 'device' = 'browser') => {
+    async (method: 'browser' | 'device' | 'local' = 'browser') => {
       const selected = sel?.kind === 'oauth' ? sel.provider : undefined;
-      if (!selected) return;
+      if (!selected || (method === 'local' && (setupSource || selected.id !== PI_GOOGLE_AI_ULTRA_PROVIDER))) return;
       const attempt = ++oauthAttemptRef.current;
       let id = selected.id;
       const preset = presets.find(p => p.id === id && providerPresetOAuth(p.id));
@@ -893,8 +901,14 @@ export function AddProviderWizard({
           try {
             const r = await api.providerOAuthLogin(id, {
               ownerId: ownedLogin.ownerId,
+              ...(method === 'local' ? { method } : {}),
             });
+            if (oauthAttemptRef.current !== attempt) return;
             ok = r.ok;
+            failureReason = r.reason;
+            if (r.reason === 'pi_local_login_unavailable') {
+              setCliDetections(previous => previous.filter(item => item.cli !== 'pi-cli'));
+            }
             if (!r.ok && r.reason === 'login_cancelled') return;
           } finally {
             ownedLogin.finish();
@@ -938,7 +952,9 @@ export function AddProviderWizard({
         } else {
           toast.error(failureReason === 'copilot_not_entitled'
             ? t('settings.providers.wizard.copilot.notEntitled')
-            : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
+            : failureReason === 'pi_local_login_unavailable'
+              ? t('settings.providers.localAccount.piUnavailable')
+              : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
       } catch {
         if (preset && id !== preset.id && !oauthDraftRef.current) await api.deleteCustomProvider(id).catch(() => undefined);
@@ -950,7 +966,7 @@ export function AddProviderWizard({
         }
       }
     },
-    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, t],
+    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, setupSource, t],
   );
 
   const cancelAuthorize = useCallback(() => {
@@ -1159,7 +1175,7 @@ export function AddProviderWizard({
             return {
               agent,
               modelsUrl: source.modelsUrl,
-              completeInventory: openHubsInventory || (/^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(source.baseUrl)
+              completeInventory: openHubsInventory || (r.complete !== false && isOpenRouterApiBaseUrl(source.baseUrl)
                 && (!source.modelsUrl || isOpenRouterModelsUrl(source.modelsUrl))),
               route: source.route,
               ok: !!(r.ok && r.models),
@@ -1812,8 +1828,12 @@ export function AddProviderWizard({
                         key="google-gemini-subscription"
                         icon={cardIcon({ providerId: GEMINI_API_PRESET_ID, name: GOOGLE_GEMINI_SUBSCRIPTION_NAME })}
                         name={GOOGLE_GEMINI_SUBSCRIPTION_NAME}
-                        meta={t('settings.providers.wizard.metaOAuth')}
-                        onClick={pickGoogleGeminiSubscription}
+                        meta={t(
+                          presets.some((preset) => preset.id === GEMINI_API_PRESET_ID)
+                            ? 'settings.providers.wizard.metaOAuthOrApi'
+                            : 'settings.providers.wizard.metaOAuth',
+                        )}
+                        onClick={() => pickGoogleGeminiSubscription('antigravity')}
                       />
                     )}
                   </>
@@ -1943,11 +1963,12 @@ export function AddProviderWizard({
             <GoogleGeminiSubscriptionStep
               owner={sel.owner}
               knownPlugin={sel.knownPlugin}
+              initialMode={sel.initialMode}
               onUseApiKey={
                 presets.some((preset) => preset.id === GEMINI_API_PRESET_ID)
                   ? () => {
                       const geminiPreset = presets.find((preset) => preset.id === GEMINI_API_PRESET_ID);
-                      if (geminiPreset) pickPreset(geminiPreset, true);
+                      if (geminiPreset) pickPreset(geminiPreset, true, true);
                     }
                   : undefined
               }
@@ -2045,6 +2066,13 @@ export function AddProviderWizard({
                         )}
                       </Button>
                     )}
+                    {!setupSource && sel.provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER
+                      && cliDetections.some(item => item.cli === 'pi-cli' && item.providerId === sel.provider.id && item.loggedIn) && (
+                        <Button data-settings-search-action="Import the local Pi Google AI Ultra login into the provider draft"
+                          variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize('local')}>
+                          {t('settings.providers.localAccount.usePi')}
+                        </Button>
+                      )}
                     {sel.provider.id !== 'anthropic' && (
                       <Button data-settings-search-action="Start signing in to the provider draft in this wizard"
                         variant="secondary" size="lg" type="button" disabled={copilotEnterpriseMissing} onClick={() => void handleAuthorize()}>
@@ -2150,16 +2178,26 @@ export function AddProviderWizard({
                   }}
                 />
               </div>
-              {providerSetupLink(sel.preset) && (
-                <a
-                  href={providerSetupLink(sel.preset)!.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-12 underline-offset-2 hover:underline"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {t(`settings.providers.wizard.setupLink.${providerSetupLink(sel.preset)!.kind}`)}
-                </a>
+              {sel.preset.id === GEMINI_API_PRESET_ID ? (
+                <GoogleGeminiApiPlanHintCard
+                  onSwitchToAntigravity={
+                    supportsGoogleGeminiSubscription
+                      ? () => pickGoogleGeminiSubscription('antigravity')
+                      : undefined
+                  }
+                />
+              ) : (
+                providerSetupLink(sel.preset) && (
+                  <a
+                    href={providerSetupLink(sel.preset)!.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-12 underline-offset-2 hover:underline"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {t(`settings.providers.wizard.setupLink.${providerSetupLink(sel.preset)!.kind}`)}
+                  </a>
+                )
               )}
               {presetNeedsApiKey ? (
                 <div className="flex flex-col gap-1.5">
@@ -2170,7 +2208,13 @@ export function AddProviderWizard({
                     data-settings-search-action="Enter the API key of the preset provider draft in this wizard"
                     value={apiKey}
                     onChange={setApiKey}
-                    placeholder={isMimoTokenPlanPreset(sel.preset) ? 'tp-…' : 'sk-…'}
+                    placeholder={
+                      isMimoTokenPlanPreset(sel.preset)
+                        ? 'tp-…'
+                        : sel.preset.id === GEMINI_API_PRESET_ID
+                          ? 'AIza…'
+                          : 'sk-…'
+                    }
                     size="md"
                     mono
                     secret
@@ -2244,7 +2288,16 @@ export function AddProviderWizard({
                     <InfoLine text={t('settings.providers.wizard.fetchFailed')} />
                   )}
                   {(speechTarget || speechPicks.length > 0) && <SpeechModelChoices
-                    choices={speechPicks.map(([id, value]) => ({ id, ...value, reference: value.speechReference, manual: value.manualSpeech }))}
+                    choices={speechPicks.map(([id, value]) => {
+                      const noticeKey = speechModelRetirementNoticeKey(id, speechTarget?.service);
+                      return {
+                        id,
+                        ...value,
+                        reference: value.speechReference,
+                        manual: value.manualSpeech,
+                        ...(noticeKey ? { notice: t(noticeKey) } : {}),
+                      };
+                    })}
                     onToggle={togglePick}
                     onAdd={id => {
                       const agent = speechTarget?.agent ?? speechPicks[0]?.[1].agents[0];
@@ -2454,6 +2507,9 @@ export function AddProviderWizard({
                 if (oauthDraftRef.current && sel?.kind === 'preset') {
                   pickPreset(presets.find(p => p.id === sel.preset.id) ?? sel.preset);
                 } else setStep(2);
+              }
+              else if (step === 2 && sel?.kind === 'preset' && sel.fromGoogleSubscription && supportsGoogleGeminiSubscription) {
+                pickGoogleGeminiSubscription('api-credits');
               }
               else if (step === 2 && sel?.kind === 'preset' && providerPresetOAuth(sel.preset.id)) {
                 pickPreset(sel.preset);

@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "Jendela konteks belum terverifikasi",
+    "nativePermissions": "Aplikasi lokal · Akses penuh",
+    "clientPermissions": "Aplikasi lokal · Hanya alat aplikasi",
     "adjust": "Sesuaikan",
     "chooseToAdjust": "Pilih model untuk disesuaikan",
     "useModel": "Pakai model",
@@ -23,7 +26,7 @@
     "budgetDisabledHint": "Model ini perlu API key yang dikonfigurasi di perangkat jarak jauh dulu",
     "priceLine": "Input {{input}} · Output {{output}} per 1 juta token",
     "priceTitle": "Per 1 juta token",
-    "priceAmounts": "Input {{input}} · Output {{output}}",
+    "priceAmounts": "Masukan {{input}} · Keluaran {{output}}",
     "discountedVsStandard": "Sedang diskon, hemat {{percent}}% dari harga standar",
     "contextSuffix": "Konteks {{size}}",
     "fastTag": "Cepat",
@@ -47,7 +50,8 @@
       "high": "Tinggi",
       "xhigh": "Sangat tinggi",
       "max": "Maksimum",
-      "ultra": "Ultra"
+      "ultra": "Ultra",
+      "persistent": "Persisten"
     }
   },
   "contextWindowSwitch": {
@@ -91,7 +95,7 @@
     "favoriteChanged": "Favorit ini sudah diubah atau dihapus. Batalkan pengubahan lalu buka lagi untuk mencoba.",
     "favoriteExists": "Konfigurasi ini sudah ada di favorit. Batalkan pengubahan untuk langsung memakainya.",
     "favorites": "Favorit",
-    "favoritesEmpty": "Belum ada favorit. Buka “Pengaturan lainnya” pada sebuah model, lalu simpan konfigurasi yang paling sering Anda pakai. Konfigurasi itu akan muncul di sini.",
+    "favoritesEmpty": "Belum ada favorit. Ketuk tombol di sebelah kanan model, lalu tambahkan konfigurasi yang paling sering Anda pakai. Konfigurasi itu akan muncul di sini.",
     "all": "Semua model",
     "recommended": "Disarankan",
     "source": "Sumber",
@@ -171,6 +175,8 @@
       "off": "Nonaktif di rute ini",
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih sekarang",
       "limited": "Kuota habis",
+      "belowReserve": "Mencapai cadangan kuota minimum",
+      "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
       "tight": "Kuota 5 jam hampir penuh, jadi untuk sementara dilewati",
       "noVision": "Pesan berisi gambar, dan model ini tidak bisa melihat gambar",
       "expiringQuota": "Sisa kuota {{left}}%, direset {{reset}}; pakai ini dulu",
@@ -180,6 +186,8 @@
       "only": "Saat ini hanya ini yang bisa dipakai",
       "soonest": "Kuota semua sumber habis; ini yang paling cepat pulih",
       "soonestUntil": "Kuota semua sumber habis; ini yang paling cepat pulih ({{reset}})",
+      "creditsFallback": "Kuota semua langganan habis; lanjut memakai credits",
+      "creditsFallbackSource": "Kuota semua langganan habis; lanjut memakai credits {{source}}",
       "cheapest": "Harga paling rendah",
       "cheapestFree": "Langganan masih punya kuota, tanpa biaya tambahan",
       "drain": "Masih memakainya sampai kuotanya habis",
@@ -191,13 +199,13 @@
       "exceptionImageFallback": "Pesan berisi gambar, tetapi tidak ada sumber yang bisa membaca gambar; tetap dipilih seperti biasa",
       "exceptionHours": "Pada jam ini dialihkan ke “{{name}}”",
       "separator": "; ",
-      "usageHabit": "Dipilih lebih dulu berdasarkan kebiasaan pemakaianmu",
-      "usageHabitQuota": "Dipilih lebih dulu berdasarkan kebiasaan pemakaianmu ({{left}}% kuota tersisa)",
-      "autoBalance": "Mengambil beban saat sumber lain ketat atau sibuk",
-      "autoBalanceQuota": "Diseimbangkan berdasarkan sisa kuota dan beban ({{left}}% kuota tersisa)",
+      "usageHabit": "Pilihan manualmu sebelumnya menjadi penentu saat hasilnya hampir sama",
+      "usageHabitQuota": "Pilihan manualmu sebelumnya menjadi penentu saat hasilnya hampir sama ({{left}}% kuota tersisa)",
+      "autoBalance": "Dipilih berdasarkan kebutuhan tugas, kuota, beban, dan kinerja terkini",
+      "autoBalanceQuota": "Dipilih berdasarkan kebutuhan tugas, kuota, beban, dan kinerja terkini ({{left}}% kuota tersisa)",
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
       "paygFallback": "Sumber utama dan cadangan tidak tersedia, jadi sumber darurat bayar per pemakaian digunakan",
-      "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
+      "secondaryFallback": "Semua sumber utama tidak tersedia, beralih ke sumber cadangan",
       "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat"
     },
     "picker": {

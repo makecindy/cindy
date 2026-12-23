@@ -6,7 +6,7 @@ import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useTaskListModeSwitch } from '@/features/cc-agent/sidebar/TaskInboxIntro';
 
-const ModeFolderListIcon = createLucideIcon('ModeFolderList', [
+export const ModeFolderListIcon = createLucideIcon('ModeFolderList', [
   [
     'path',
     {

@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import {
+  REQUEST_BUDGET_EXCEEDED_REASON,
   isAccountUsageLimitReachedText,
   matchesDeterministicUsageExhaustionText,
   isProviderSafetyRefusalError,
@@ -96,6 +97,10 @@ export function isMobileQuotaExhaustedError(message: string): boolean {
   return matchesDeterministicUsageExhaustionText(message) || PAYMENT_REQUIRED_RE.test(message);
 }
 
+export function mobileRequestBudgetGuidance(reason: unknown, t: TFunction): string | null {
+  return reason === REQUEST_BUDGET_EXCEEDED_REASON ? t('session.tail.requestBudgetExceeded') : null;
+}
+
 export function resolveMobileErrorExplain(
   {
     message,
@@ -115,10 +120,16 @@ export function resolveMobileErrorExplain(
   const trimmed = message.trim();
   if (!trimmed && !reason && !hasUsageLimitWait) return null;
   if (trimmed.startsWith('provider-rejected-before-dispatch:')) return null;
+  if (trimmed.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return null;
 
   const provider = resolveMobileExternalProviderName({ providerId, providerName });
   const reasonStr = typeof reason === 'string' ? reason : undefined;
 
+  const budgetGuidance = mobileRequestBudgetGuidance(reason, t);
+  if (budgetGuidance) {
+    if (providerId?.trim() === 'xd') return null;
+    return { ...buildMobileChatErrorExplain('providerQuotaExceeded', t, { providerName: provider }), summary: budgetGuidance };
+  }
   if (isProviderSafetyRefusalError(trimmed, reasonStr)) {
     return buildMobileChatErrorExplain('providerSafetyRefusal', t, { providerName: provider });
   }

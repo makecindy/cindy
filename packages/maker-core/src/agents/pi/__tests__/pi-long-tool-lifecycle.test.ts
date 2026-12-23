@@ -124,7 +124,7 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
           if (cmd.type === 'fixture_exit') {
             if (cmd.stderr) writeSync(2, cmd.stderr);
-            return process.exit(23);
+            return process.exit(cmd.code === 0 ? 0 : 23);
           }
           if (cmd.type === 'switch_session' && process.env.FIXTURE_HISTORY) {
             restored = fs.readFileSync(cmd.sessionPath, 'utf8').trim();
@@ -140,7 +140,7 @@ vi.mock('../transport.js', async (importOriginal) => {
             if (rejectedPrompt) return;
             if (loseNextPrompt) return endOutput();
             output({ type: 'agent_start' });
-            if (restored && cmd.message === 'Continue') {
+            if (restored && cmd.message === 'Full access is now disabled. Follow the current task permissions.\\n\\nNo extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.\\n\\nContinue') {
               output({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
                 content: [{ type: 'text', text: restored }] } });
               output({ type: 'agent_settled' });
@@ -277,7 +277,11 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   it('pushes the personalized turn-start status before pi emits any event', async () => {
     const { events } = await start(false, {}, {}, 'tool_use', { userName: '我是来买贵司股票的' });
-    const statuses = events.filter(event => event.type === 'status');
+    const statuses = await vi.waitFor(() => {
+      const seen = events.filter(event => event.type === 'status');
+      expect(seen.at(-1)).toMatchObject({ source: 'pi', data: { isRunning: true, status: 'Running bash…' } });
+      return seen;
+    });
     expect(statuses[0]).toMatchObject({
       source: 'pi',
       data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') },
@@ -383,7 +387,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
     ] }));
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
-      type: 'status', data: expect.objectContaining({ status: 'Compacting context…' }),
+      type: 'status', data: expect.objectContaining({ status: 'Compacting...' }),
     })));
     expect(events).toContainEqual(expect.objectContaining({
       type: 'text', data: expect.objectContaining({ text: 'Build finished.', isFinal: true }),
@@ -450,6 +454,35 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(usage.durationMs).toBeUndefined();
     expect(session!.isTurnRunning()).toBe(false);
   });
+
+  it.each([false, true])(
+    'reports the outstanding tool on a clean exit only when its result is missing (result=%s)',
+    async (withResult) => {
+      const { events, transport } = await start();
+      if (withResult) {
+        await transport.writeLine(JSON.stringify({
+          type: 'fixture_frames',
+          frames: [{ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash',
+            result: { content: [{ type: 'text', text: 'fixture result' }] } }],
+        }));
+        await vi.waitFor(() => expect(events.find(event => event.type === 'tool_result_full')?.data)
+          .toMatchObject({ toolUseId: 'build-1', fullText: 'fixture result' }));
+      }
+      await transport.writeLine(JSON.stringify({ type: 'fixture_exit', code: 0 }));
+      await vi.waitFor(() => expect(events.find(event => event.type === 'error')).toBeDefined());
+      const error = events.find(event => event.type === 'error')!.data;
+      expect(error).toMatchObject({ isTerminal: true, message: expect.stringContaining('code=0') });
+      if (withResult) {
+        expect(error).not.toHaveProperty('unconfirmedToolUseIds');
+      } else {
+        expect(error).toMatchObject({
+          reason: 'pi-tool-result-unknown',
+          unconfirmedToolUseIds: ['build-1'],
+        });
+        expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
+      }
+    },
+  );
 
   it('reports executor exit while a build descendant still holds the RPC pipes open', async () => {
     const { events, transport } = await start();

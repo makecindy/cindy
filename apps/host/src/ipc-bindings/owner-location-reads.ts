@@ -25,9 +25,11 @@ export interface OwnerLocationReadsDeps {
     profileDir: string;
     homeDir: string;
     appDataDir: string;
-    getAccountUser(): { id: string; name: string; avatar: string | null } | null;
+    getAccountUser(ctx: HostIpcHandlerContext): ProfileAccount | null | Promise<ProfileAccount | null>;
   };
 }
+
+type ProfileAccount = { id: string; name: string; avatar: string | null };
 
 const ROOT_FIELDS = { path: 'required', source: 'required', exists: 'required' } as const satisfies ResultFields<ProjectsRootState>;
 const WORKSPACE_FIELDS = { directory: 'required', isCustomized: 'required' } as const satisfies ResultFields<DialogueWorkspaceSettingsState>;
@@ -50,7 +52,7 @@ function relativeDirectory(root: string, directory: string): string | null {
   return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ? null : relative;
 }
 
-export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocationReadsDeps): Record<string, HostIpcBinding> {
+export function createOwnerLocationReaders({ ownerLocations: deps }: OwnerLocationReadsDeps) {
   async function capture(ctx: HostIpcHandlerContext) {
     const ownerId = ctx.owner.dataOwnerId;
     const db = getCurrentDbClientSnapshot();
@@ -162,16 +164,16 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     return { directory, isCustomized: active !== null, roots: candidates };
   }
 
-  async function projectsRoot(scope: Scope): Promise<ProjectsRootState> {
-    const stored = await settings(scope, 'projects-root-settings.json');
+  async function projectsRoot(scope: Scope, reset = false): Promise<ProjectsRootState> {
+    const stored = reset ? {} : await settings(scope, 'projects-root-settings.json');
     if (!stored) return invalid();
     if (stored.directory != null) {
       const chosen = await checkDirectory(stored.directory, scope);
       return chosen ? { ...chosen, source: 'setting' } : invalid();
     }
     const sidebar = await settings(scope, 'sidebar-settings.json', 4 * 1024 * 1024);
-    if (!sidebar) return invalid();
-    const keys = Array.isArray(sidebar.hiddenProjectKeys) ? sidebar.hiddenProjectKeys : [];
+    if (!sidebar && !reset) return invalid();
+    const keys = Array.isArray(sidebar?.hiddenProjectKeys) ? sidebar.hiddenProjectKeys : [];
     const hidden = new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
     const rows = await listRegisteredProjectPaths(scope.db);
     scope.assertDb();
@@ -199,7 +201,7 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     const { directory, isCustomized } = await workspace(scope, kind);
     return { directory, isCustomized };
   });
-  return {
+  const bindings: Record<string, HostIpcBinding> = {
     'buddy-workspace:get': workspaceHandler('buddy'),
     'create-project-from-task:prepare': read(async (scope, [id]) => {
       const [task] = await scope.db.drizzle.select({
@@ -223,12 +225,12 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
       return { suggestedName: suggestProjectFolderName(task.title), root, movesFiles };
     }),
     'dialogue-workspace:get': workspaceHandler('dialogue'),
-    'profile:get-state': (_args, ctx) => {
-      const user = deps.getAccountUser();
+    'profile:get-state': async (_args, ctx) => {
+      const user = await deps.getAccountUser(ctx);
       if (!user || user.id !== ctx.owner.dataOwnerId) throwIpcError('PERMISSION_DENIED', 'Profile requires a Cindy account');
       return { name: user.name, avatarUrl: user.avatar };
     },
-    'projects-root:get': read(projectsRoot),
+    'projects-root:get': read(scope => projectsRoot(scope)),
     'task-export-directory:get': read(async (scope): Promise<TaskExportDirectoryState> => {
       const data = await settings(scope, 'task-export-settings.json');
       if (!data) return { path: null, exists: false, unreadable: true };
@@ -238,4 +240,25 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
       return checked ? { ...checked, unreadable: false } : { path: null, exists: false, unreadable: true };
     }),
   };
+  return {
+    bindings,
+    async projectReset(ctx: HostIpcHandlerContext, kind: 'buddy' | 'dialogue' | null) {
+      const scope = await capture(ctx);
+      if (!kind) return projectsRoot(scope, true);
+      const directory = path.join(scope.logicalOwnerRoot, kind === 'buddy' ? 'bots' : 'dialogues');
+      if (!(await checkDirectory(directory, scope))) return invalid();
+      return { directory, isCustomized: false };
+    },
+    async projectSelection(ctx: HostIpcHandlerContext, directory: string) {
+      const scope = await capture(ctx);
+      const checked = await checkDirectory(directory, scope);
+      if (!checked) return invalid();
+      return { ...checked, physical: await scope.expectedPhysicalPath(checked.path) };
+    },
+  };
+}
+
+
+export function ownerLocationIpcBindings(deps: OwnerLocationReadsDeps): Record<string, HostIpcBinding> {
+  return createOwnerLocationReaders(deps).bindings;
 }

@@ -87,8 +87,9 @@ function normalizeEffort(params: {
   if (explicit && model.effortsUnknown === true) return { ok: true, effort };
   if (!explicit) {
     if (effort === 'minimal' && validEfforts.includes('low')) return { ok: true, effort: 'low' };
-    if (effort === 'ultra' && validEfforts.includes('max')) return { ok: true, effort: 'max' };
-    if (effort === 'ultra' && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
+    if (effort === 'persistent' && validEfforts.includes('ultra')) return { ok: true, effort: 'ultra' };
+    if ((effort === 'ultra' || effort === 'persistent') && validEfforts.includes('max')) return { ok: true, effort: 'max' };
+    if ((effort === 'ultra' || effort === 'persistent') && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
     if (effort === 'max' && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
     if (effort === 'xhigh' && validEfforts.includes('max')) return { ok: true, effort: 'max' };
     return {
@@ -482,7 +483,7 @@ export async function resolveSendToSessionCreateRoute(
     isSelfDeviceId: (deviceId: string) => boolean;
     readLocalRouting: (agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
     readDeviceRouting: (deviceId: string, agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
-    readLocalPluginEngines?: () => readonly PluginEngineView[];
+    readLocalPluginEngines?: (providerId?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
     readDevicePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
   },
 ): Promise<SendToSessionCreateRouteResult> {
@@ -548,7 +549,7 @@ export async function resolveSendToSessionCreateRoute(
           message: 'plugin engines are unavailable in this host',
         };
       }
-      engines = deps.readLocalPluginEngines();
+      engines = await deps.readLocalPluginEngines((overrides.providerId ?? params.source.providerId)?.trim());
     } else {
       if (!deps.readDevicePluginEngines) {
         return {

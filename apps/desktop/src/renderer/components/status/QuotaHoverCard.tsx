@@ -35,6 +35,7 @@ import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity'
 export interface QuotaHoverCardTurnUsage {
   costText?: string | null;
   costIsEstimate?: boolean;
+  costIsSubscriptionValue?: boolean;
   isUserTurnTotal?: boolean;
   totalTokensText?: string | null;
   inputTokensText?: string | null;
@@ -54,6 +55,7 @@ export interface QuotaHoverCardSessionUsage {
   costText?: string | null;
   tokensText?: string | null;
   costIsEstimate?: boolean;
+  costIsSubscriptionValue?: boolean;
   actualCostText?: string | null;
   estimatedValueText?: string | null;
 }
@@ -65,7 +67,9 @@ export interface QuotaHoverCardProps {
   sections?: React.ReactNode[];
   variant?: 'popover' | 'embedded';
   hideIdentity?: boolean;
+  updatedAtLabel?: string;
   account: UsageCardAccount;
+  detailNote?: string;
   pool?: WeightedQuotaPoolResult | null;
   routingInfo?: QuotaHoverCardRoutingInfo | null;
   switchNotice?: QuotaHoverCardSwitchNotice | null;
@@ -309,7 +313,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
 
   const renderCostLine = (
     costText: string | null | undefined,
-    isEstimate: boolean | undefined,
+    labelKey: string,
     unavailableKey: string,
   ) => (
     <div
@@ -320,7 +324,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       }
     >
       {costText != null
-        ? t(isEstimate ? 'quotaCard.valueLine' : 'quotaCard.costLine', { cost: costText })
+        ? t(labelKey, { cost: costText })
         : t(unavailableKey)}
     </div>
   );
@@ -335,7 +339,9 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       <div className="tabular-nums">
         {renderCostLine(
           turnUsage.costText,
-          turnUsage.costIsEstimate,
+          turnUsage.costIsSubscriptionValue
+            ? 'quotaCard.valueLine'
+            : turnUsage.costIsEstimate ? 'quotaCard.estimateLine' : 'quotaCard.costLine',
           'quotaCard.turnCostUnavailable',
         )}
       </div>
@@ -673,10 +679,13 @@ function SessionUsageSection({
 
   if (!sessionUsage) return null;
   const hasMixedBreakdown = Boolean(sessionUsage.actualCostText && sessionUsage.estimatedValueText);
+  const estimateKey = sessionUsage.costIsSubscriptionValue
+    ? 'todaySpend.codex.sessionValueLabel'
+    : 'todaySpend.sessionEstimateLabel';
   const totalKey = hasMixedBreakdown
     ? 'todaySpend.sessionCostLabel'
     : sessionUsage.costIsEstimate
-      ? 'todaySpend.codex.sessionValueLabel'
+      ? estimateKey
       : 'todaySpend.tooltip.sessionUsed';
 
   return (
@@ -701,7 +710,7 @@ function SessionUsageSection({
         <div className="mt-1 space-y-0.5 text-12 text-[var(--text-secondary)]">
           <div>{t('todaySpend.tooltip.sessionUsed', { cost: sessionUsage.actualCostText })}</div>
           <div>
-            {t('todaySpend.codex.sessionValueLabel', {
+            {t(estimateKey, {
               cost: sessionUsage.estimatedValueText,
             })}
           </div>
@@ -718,7 +727,9 @@ export function QuotaHoverCard({
   sections,
   variant = 'popover',
   hideIdentity = false,
+  updatedAtLabel,
   account,
+  detailNote,
   pool = null,
   routingInfo = null,
   switchNotice = null,
@@ -1018,7 +1029,7 @@ export function QuotaHoverCard({
             <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} maxWaves={2} />
           </>
         ) : null}
-        {details.length ? (
+        {details.length || detailNote ? (
           <>
             {!embedded && <CardDivider />}
             <section
@@ -1030,6 +1041,7 @@ export function QuotaHoverCard({
               {details.map((detail, index) => (
                 <div key={index}>{detail}</div>
               ))}
+              {detailNote && <p className="basis-full whitespace-normal">{detailNote}</p>}
             </section>
           </>
         ) : null}
@@ -1089,11 +1101,11 @@ export function QuotaHoverCard({
         </>
       ) : null}
 
-      {staleMinutes !== null ? (
+      {updatedAtLabel || staleMinutes !== null ? (
         <>
           <CardDivider />
           <div className="px-4 py-1.5 text-12 tabular-nums text-[var(--text-secondary)]">
-            {t('quotaCard.staleData', { minutes: staleMinutes })}
+            {updatedAtLabel ?? t('quotaCard.staleData', { minutes: staleMinutes })}
           </div>
         </>
       ) : null}

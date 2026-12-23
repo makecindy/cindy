@@ -77,7 +77,7 @@
       "busy": "另有語音通話未畢，請先止之。",
       "modelUnavailable": "電腦尚未設可用語音模型，請赴「設定 → 聲語」查之。",
       "hostOffline": "電腦已離網或斷連，俟復連再啟。",
-      "invalidCompanion": "此對談不支援夥伴語音通話。",
+      "invalidCompanion": "此對談不支援同伴語音通話。",
       "connection": "聲路已斷，請擊重連。",
       "invalidSession": "此差事不可用或不支援語音通話。"
     },
@@ -105,7 +105,7 @@
       "manualVoice": "手書聲色編號",
       "manualVoicePlaceholder": "書聲色編號，如 marin",
       "applyVoice": "存錄",
-      "scopeFootnote": "所擇僅存於此夥伴，手執與電腦同效。",
+      "scopeFootnote": "所擇僅存於此同伴，手執與電腦同效。",
       "nextCallHint": "今次通話無礙，所改於下通生效。",
       "offline": "「{{device}}」今離線，復連後可改。",
       "hostUpgrade": "「{{device}}」所行 Cindy 尚未通手執改設，請升電腦端後再試。",
@@ -114,16 +114,16 @@
       "retry": "重試",
       "globalCurrentSection": "今全域語音之設",
       "editGlobalVoice": "修全域語音之設",
-      "voiceFallbackNotice": "前所存夥伴自訂音色與今全域模型不合，已復歸全域音色。",
-      "companionModeSection": "夥伴對談之法",
-      "companionVoiceSection": "夥伴音色",
+      "voiceFallbackNotice": "前所存同伴自訂音色與今全域模型不合，已復歸全域音色。",
+      "companionModeSection": "同伴對談之法",
+      "companionVoiceSection": "同伴音色",
       "followGlobal": "隨全域",
       "modeRealtime": "即時語音",
       "modeRealtimeShort": "低延雙工即時對談",
       "modeSpeech": "語音合成",
       "modeSpeechShort": "承本事模型配 TTS 朗讀",
       "restoreFollowGlobal": "復歸隨全域",
-      "companionOverrideFootnote": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。",
+      "companionOverrideFootnote": "此處唯存此同伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。",
       "estimatedPerMinute": "約 {{price}} / 分，按實用計費"
     }
   },
@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 之 Cindy 所致",
+    "sourcePeerUnnamed": "Cindy 之訊一則",
     "sourceLocalApp": "此機應用程式「{{name}}」所遣",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
     "failedSamplingAttempt": "此答未竟，所言僅供參酌。",
@@ -235,6 +237,8 @@
     "statusStopped": "已止",
     "toolUseCount": "{{n}} 次喚工具",
     "subagentTaskTitle": "Subagent 差事",
+    "subagentRequestedCount_one": "所請 {{count}} 事",
+    "subagentRequestedCount_other": "所請 {{count}} 事",
     "subagentStarted": "Subagent {{name}} 已啟",
     "recentTool": "近用工具：{{name}}",
     "outputFile": "所出：{{file}}",
@@ -259,6 +263,9 @@
     "handoffCoverageComplete": "言談之錄悉承",
     "handoffCoverageCondensed": "舊訊已約，原錄猶存",
     "handoffContentTitle": "交接之文",
+    "resumedComplete": "舊談已續，間錄已補",
+    "resumedCondensed": "舊談已續，間錄從簡",
+    "workLogSize": "事錄 · {{total}} 項",
     "sessionResumedPill": "已續原差事",
     "handoffContentDesc": "交接之文——轉換時遣予新引擎之上下文摘要（不入言談錄，唯示於此）",
     "handoffContentDescEnglishSource": "交接之文——轉換時遣予新引擎之上下文摘要，原文為英文（不入言談錄，唯示於此）",
@@ -338,6 +345,24 @@
     "you": "君",
     "recentActivity": "近事"
   },
+  "svg": {
+    "viewSource": "觀原碼",
+    "viewImage": "觀圖",
+    "copy": "錄之",
+    "copied": "已錄",
+    "copyFailed": "錄之未成",
+    "viewOriginal": "觀原圖",
+    "lossyHint": "間有未顯之效，可觀原圖",
+    "unsupported": "不能示為圖",
+    "background": "底色",
+    "backgroundLight": "素",
+    "backgroundDark": "玄",
+    "backgroundChecker": "棋格",
+    "fit": "合於窗",
+    "actualSize": "1:1",
+    "download": "取之",
+    "downloadFailed": "取之未成"
+  },
   "actions": {
     "attachmentsPrefix": "附卷：{{names}}",
     "justNow": "方才",
@@ -355,6 +380,8 @@
     "loadingOriginal": "方載原圖…",
     "sourceMissing": "原圖已不在此機，請重納原卷。",
     "deviceOffline": "機尚未連線，請復連後再試。",
+    "agentNetUnavailable": "請查手機與電腦是否皆已啟用 Agent-Net，復連後再試。",
+    "checkAgentNet": "請查 Agent-Net 設定",
     "cancelAnnotation": "罷標註",
     "cancel": "罷",
     "undoLastStroke": "撤上一筆",
@@ -377,6 +404,7 @@
     "annotateImageUnavailable": "標註此圖（暫不可用）"
   },
   "queue": {
+    "savingLocally": "方存…",
     "continueSystemInstruction": "續未竟之差事（系統指令）",
     "systemInstruction": "系統之令",
     "withSource": "{{source}}：{{message}}",
@@ -387,8 +415,12 @@
     "networkRecoveryAutoContinue": "待網路復通後自續",
     "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
     "noRetryContent": "無可重遣之內容，請清謬誤後重書。",
+    "piRestoreTimeoutQueued": "Pi 復此差事逾時。訊未發，仍在列中。",
     "piImageInputUnsupported": "今 Pi 模型未啟圖之輸入。請轉至支圖之模型；若為自定模型，請於供方規制中啟“支援圖輸入”，然後新開 Pi 差事。",
+    "modelImageInputUnsupported": "今模型未啟圖片輸入。請易至支援圖片之模型，或於模型設定中啟「支援圖片輸入」後重試。",
     "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
+    "targetModelWindowUnverified": "所易型號之視窗暫未能驗，故未易。可於模型清單中改擇可用之型號，再續遣佇列。",
+    "acpModelNotOffered": "法器引擎未備所選型號。差事擁有者可試於輸入框旁改擇他型號，而後再試。若無可用之型號，請察引擎連線。",
     "credentialSwitchWait": "方候他 Codex 差事終了，終則自遣",
     "aborting": "方止，排隊之訊仍留於此",
     "paused": "佇列已暫止，排隊之訊不自遣",
@@ -407,6 +439,10 @@
     "moveUp": "前移一位",
     "moveDown": "後移一位",
     "cancelSend": "罷遣",
+    "hold": "暫止發送",
+    "releaseHold": "續發送",
+    "held": "已暫止",
+    "heldCount": "{{n}} 條已暫止，點訊下「已暫止」可續發",
     "collapseQueued": "收排隊之訊",
     "expandRemainingQueued": "展餘 {{n}} 條排隊之訊",
     "collapse": "收",
@@ -474,6 +510,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} 耗用已至上限，已易 {{to}} 續之",
         "auth": "{{from}} 登入已失效，已易 {{to}} 續之",
+        "source-unavailable": "{{from}} 現不可用，已易 {{to}} 續之",
         "unavailable": "{{from}} 連之不上，已易 {{to}} 續之",
         "overload": "{{from}} 之服務繁忙，已易 {{to}} 續之",
         "failed": "{{from}} 有恙，已易 {{to}} 續之"
@@ -541,7 +578,8 @@
       "syntheticHint": "此乃系統自生之指令，可罷之，然不可修或插言遣之。",
       "steeringHint": "插言方遣入今輪，暫不可修或移。",
       "editHint": "此訊方修，機上暫止自遣。",
-      "interactionHint": "佇列方排序或為他互動所鎖，暫不可修。"
+      "interactionHint": "佇列方排序或為他互動所鎖，暫不可修。",
+      "heldSteerDisabled": "此條已暫止，先續發乃可插話。"
     }
   },
   "payloadPresentation": {
@@ -600,7 +638,19 @@
   "learning": {
     "memory": "已記之：{{title}}",
     "skillCreated": "已立技藝：{{title}}",
-    "skillUpdated": "已更技藝：{{title}}"
+    "skillUpdated": "已更技藝：{{title}}",
+    "memoryReads_other": "已閱記憶 {{count}} 則",
+    "memoryScopeUser": "關於君",
+    "memoryScopeProject": "案",
+    "memoryReads_one": "已閱記憶 {{count}} 則",
+    "memoryHostUnsupported": "此機上 Cindy 版本暫未支援遙覽所存記憶，更新機端後即可徑直閱修。",
+    "memoryDeleteTitle": "刪此記憶乎？",
+    "memoryDeleteConfirm": "Cindy 此後不復參考「{{title}}」。",
+    "memoryTitleLabel": "標題",
+    "memoryBodyLabel": "內容",
+    "memoryTypeFeedback": "君之所求",
+    "memoryTypeProject": "案",
+    "memoryTypeReference": "參考"
   },
   "richAnswer": {
     "send": "遣訊",
@@ -611,6 +661,7 @@
     "sendTextUnavailable": "未能擬就待傳之訊。",
     "sendFailed": "訊未呈，所填猶存",
     "playVideo": "播影",
+    "switchToOriginalVideo": "今為略覽，播原影",
     "downloadVideo": "取下此影",
     "openVideoSource": "啟原影",
     "calculationUnavailable": "此項暫不可算。",
@@ -724,8 +775,8 @@
       "summaryWithProvider": "Cindy 已如實發君之請，然 {{provider}} 內置之安策阻此答。非 Cindy 所審，亦非本機插件所截。",
       "cause1": "所問之辭、附件或前文觸及供方安全審查之規。",
       "cause2": "模型方撰答之際，觸輸出安濾而中輟。",
-      "action1": "原辭再試多復見阻，宜先易辭或去觸規之段再發。",
-      "action2": "若前文已觸禁，可另起新事以續，或更用他型。"
+      "action1": "點「易模型復試」換他模型續行（原模型多復見阻），或改辭再發。",
+      "action2": "若用自動切換之智慧路由，遇安策相阻將自易他模型復試，並存前文正錄。"
     },
     "overload": {
       "title": "何以示供方繁忙",
@@ -806,6 +857,13 @@
     "untitled": "無名之差事",
     "startedOne": "已啟差事",
     "handedToOne": "付與差事",
+    "orcaHandedTo": "已付與",
+    "orcaSeparator": "、",
+    "orcaAnd": "及",
+    "orcaUnnamed_one": "未名 Worker {{count}} 人",
+    "orcaUnnamed_other": "未名 Worker {{count}} 人",
+    "orcaMore": "凡 Worker {{count}} 人",
+    "orcaCollapse": "斂",
     "status": {
       "running": "方行",
       "needsAction": "候君示下",

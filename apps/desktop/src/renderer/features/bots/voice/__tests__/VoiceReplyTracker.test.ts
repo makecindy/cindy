@@ -49,6 +49,42 @@ describe('voice reply correlation', () => {
     expect(tracker.take(messages)).toEqual({ id: 'answer', text: 'Done', complete: true });
     expect(tracker.take(messages)).toBeNull();
   });
+  it.each([false, true])('keeps completed ranges with sentence playback %s', (bySentence) => {
+    const tracker = new VoiceReplyTracker();
+    tracker.expect('mine');
+    const content = [
+      '~~原计划~~ **3~5 天**，[9:00~11:30](https://example.test)。',
+      '~删除~ 1~2~3，5~结束，~6。',
+      '```\n99~100\n```',
+    ].join('\n');
+    const messages = [
+      message('mine', 'user'),
+      message('answer', 'assistant', { content, turnCompleted: true }),
+    ];
+    expect(tracker.take(messages, bySentence)?.text).toBe(
+      '原计划 3~5 天，9:00~11:30。 删除 1~2~3，5结束，6。',
+    );
+  });
+  it('keeps a split numeric range when emitting a sentence and the final tail', () => {
+    const tracker = new VoiceReplyTracker();
+    tracker.expect('mine');
+    const take = (content: string, complete = false) =>
+      tracker.take(
+        [
+          message('mine', 'user'),
+          message('answer', 'assistant', {
+            content,
+            assistantPhase: 'final_answer',
+            isStreaming: !complete,
+            turnCompleted: complete,
+          }),
+        ],
+        true,
+      );
+    expect(take('9:00~')).toBeNull();
+    expect(take('9:00~11:30 开会。14:00~')?.text).toBe('9:00~11:30 开会。');
+    expect(take('9:00~11:30 开会。14:00~16:00 培训', true)?.text).toBe('14:00~16:00 培训');
+  });
   it('waits for a queued input and abandons speech ownership when another input takes over', () => {
     const tracker = new VoiceReplyTracker();
     tracker.expect('queued');
@@ -74,7 +110,83 @@ describe('voice reply correlation', () => {
   });
 });
 
+it('keeps both sides of comparisons when stripping inline HTML for read-aloud', () => {
+  expect(speechText('当 x < 10 且 y > 20 时，执行<b>下一步</b>。')).toBe('当 x < 10 且 y > 20 时，执行下一步。');
+  expect(speechText('`x < 10 && y > 2`')).toBe('x < 10 && y > 2');
+  expect(speechText('before <https://example.org> <me@example.org> after')).toBe('before after');
+  expect(speechText('a<b && c>d')).toBe('a<b && c>d');
+  expect(speechText('x<br />y<!-- hidden --><span title="a > b">z</span>')).toBe('xyz');
+});
+
+it('keeps angle brackets in code spans while stripping markup around them', () => {
+  expect(speechText('<b>Check</b> `min<score>max` and `Set<Key>` <i>now</i>')).toBe(
+    'Check min<score>max and Set<Key> now',
+  );
+  expect(speechText('``a`b<item>c`` <span>after</span>')).toBe('ab<item>c after');
+  expect(speechText('unclosed ` <b>keep</b>')).toBe('unclosed keep');
+  expect(speechText('\\`<b>keep</b>\\`')).toBe('\\keep\\');
+});
+
+it('keeps code spans within Markdown blocks when removing markup for speech', () => {
+  expect(speechText('Alpha `note\n \t\n<!-- draft -->\n\nend` omega')).toBe('Alpha note end omega');
+  expect(speechText('# `Title\n<b>Details</b>`')).toBe('Title Details');
+  expect(speechText('- `Done\n- <i>Next</i>`')).toBe('Done Next');
+  expect(speechText('See `left\nbox<Key>` here')).toBe('See left box<Key> here');
+  expect(speechText('`alpha\n\n`box<Key>`')).toBe('alpha box<Key>');
+});
+
+it('protects only real Markdown code spans when identical text occurs in an HTML block', () => {
+  const sample = '`<!-- example -->`';
+  expect(speechText('<section>\n' + sample + '\n</section>')).toBe('');
+  expect(speechText('<section>\n' + sample + '\n</section>\n\nRead ' + sample)).toBe('Read <!-- example -->');
+  expect(speechText('> First `left\n> Box<Key>`')).toBe('First left Box<Key>');
+});
+
+it('uses the original block boundaries when a Markdown image or empty link disappears', () => {
+  const marker = '`<!-- example -->`';
+  for (const line of ['![chart](local)', '[](details)', '[ ](details)']) {
+    const section = ['<section>', line, marker, '</section>'].join('\n');
+    expect(speechText(section)).toBe('');
+    expect(speechText(section + '\n\nVisible ' + marker)).toBe('Visible <!-- example -->');
+  }
+  expect(speechText('[see `Map<Key>`](details) ![chart](local)')).toBe('see Map<Key>');
+});
+
+it.each(['~~~', '```', '~~~~', '````'])('keeps prose between separate %s examples with incomplete HTML', fence => {
+  const example = (body: string) => [fence + 'text', body, fence].join('\n');
+  const opening = example('<!-- start');
+  const closing = example('finish -->');
+  expect(speechText([opening, 'Middle paragraph', closing].join('\n'))).toBe('Middle paragraph');
+  expect(speechText([opening, 'Use `Set<Key>` here.', closing, '<!-- private -->'].join('\n'))).toBe('Use Set<Key> here.');
+});
+
+it('isolates link metadata while reading formatted labels and surrounding prose', () => {
+  expect(speechText('[前言](intro "x<!--") 保留这一句。[结语](final "y-->")')).toBe('前言 保留这一句。结语');
+  const left = "[**Index**](guide(one) 'note <!--')";
+  const right = '[`Row<Id>` and <i>name</i>](index "end -->")';
+  expect(speechText(left + ' through <!-- hidden --> to ' + right)).toBe('Index through to Row<Id> and name');
+  expect(speechText(left + ' through to ' + right)).toBe('Index through to Row<Id> and name');
+  expect(speechText('[![pin](icon) Find](help "x<!--") <b>here</b> [now](doc "y-->")')).toBe('Find here now');
+});
+
+it('does not pair fragments from image titles or link destinations across visible words', () => {
+  expect(speechText('![first](one "x<!--") 继续阅读 ![last](two "y-->")')).toBe('继续阅读');
+  expect(speechText('[north](map<!--) via [south](map-->)')).toBe('north via south');
+  expect(speechText('[](page "x<!--") `Key<T>` [end](page "x-->")')).toBe('Key<T> end');
+});
+
+it('keeps reference labels without reading their definitions or image descriptions', () => {
+  const source = [
+    '[Read][doc] ![diagram][fig] <b>next</b>',
+    '[doc]: notes "a<!--"',
+    'Visible',
+    '[fig]: chart "b-->"',
+  ];
+  expect(speechText(source.join('\n\n'))).toBe('Read next Visible');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
+  expect(speechText('Start ```omitted``` <b>end</b>')).toBe('Start end');
   expect(
     speechText(
       '## **Hello**\n[world](https://example.test) ![image](https://image.test)\n```js\nsecretCode()\n```',

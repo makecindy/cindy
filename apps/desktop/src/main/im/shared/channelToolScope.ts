@@ -22,6 +22,7 @@ export interface TelegramToolScope {
   requesterIsOwner: boolean;
   triggerMessageId: string;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
 export type FeishuToolTransport = Pick<
@@ -29,6 +30,7 @@ export type FeishuToolTransport = Pick<
   | 'cardBindingGeneration'
   | 'getService'
   | 'getBotAppId'
+  | 'getCardSetupApp'
   | 'getOwnerOpenId'
   | 'sendText'
   | 'sendMarkdownText'
@@ -44,7 +46,7 @@ export type FeishuToolTransport = Pick<
   | 'unpinMessage'
   | 'recallMessage'
   | 'callApi'
->;
+> & Partial<Pick<FeishuIM, 'resolveGroupTopicReplyAnchor'>>;
 
 export interface FeishuToolScope {
   respondent?: string;
@@ -57,7 +59,9 @@ export interface FeishuToolScope {
   chatKind: 'direct' | 'group';
   requesterIsOwner: boolean;
   triggerMessageId: string;
+  parentMessageId?: string;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
 export interface LaneTurnScope {
@@ -68,23 +72,27 @@ export interface LaneTurnScope {
   chatKind: 'direct' | 'group';
   requesterIsOwner: boolean;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
 export interface HookTurnScope {
+  feishuPlacementRequestId?: string;
+  feishuPlacementChatId?: string;
   channel: 'hook';
-  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord';
+  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord' | 'wecom' | 'dingtalk';
   botId: string;
   laneUserId: string;
   chatId: string;
   chatKind: 'direct' | 'group';
   requesterIsOwner: boolean;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
-export type LaneTurnScopeChannel = Exclude<LaneTurnScope['channel'], 'telegram'>;
+export type LaneTurnScopeChannel = Exclude<LaneTurnScope['channel'], 'telegram' | 'x'>;
 
 export function isLaneTurnScopeChannel(channel: string): channel is LaneTurnScopeChannel {
-  return channel === 'wecom' || channel === 'dingtalk' || channel === 'discord' || channel === 'wechat' || channel === 'x';
+  return channel === 'wecom' || channel === 'dingtalk' || channel === 'discord' || channel === 'wechat';
 }
 
 export interface IMessageToolScope {
@@ -167,6 +175,7 @@ export function readChannelToolScope(args: {
 export function resetChannelToolScopeForTests(): void {
   activeBySession.clear();
   replyMediaBySession.clear();
+  replyFilesBySession.clear();
 }
 
 export type TelegramReplyMediaScope = Pick<TelegramToolScope, 'im' | 'laneUserId'> & {
@@ -197,5 +206,24 @@ export function readTelegramReplyMediaScope(args: {
 }): TelegramReplyMediaScope | null {
   if (!args.sessionId || !args.sessionInstanceId) return null;
   const entry = replyMediaBySession.get(args.sessionId);
+  return entry && entry.sessionInstanceId === args.sessionInstanceId && entry.isActive() ? entry.scope : null;
+}
+
+export interface FeishuReplyFileScope {
+  sendFile(path: string, displayName?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }>;
+}
+const replyFilesBySession = new Map<string, {
+  sessionInstanceId: string; scope: FeishuReplyFileScope; isActive(): boolean;
+}>();
+export function beginFeishuReplyFileScope(args: {
+  sessionId: string; sessionInstanceId: string; scope: FeishuReplyFileScope; isActive(): boolean;
+}): () => void {
+  replyFilesBySession.set(args.sessionId, args);
+  return () => { if (replyFilesBySession.get(args.sessionId) === args) replyFilesBySession.delete(args.sessionId); };
+}
+export function readFeishuReplyFileScope(args: {
+  sessionId?: string; sessionInstanceId?: string;
+}): FeishuReplyFileScope | null {
+  const entry = args.sessionId ? replyFilesBySession.get(args.sessionId) : undefined;
   return entry && entry.sessionInstanceId === args.sessionInstanceId && entry.isActive() ? entry.scope : null;
 }

@@ -10,7 +10,10 @@ const api = vi.hoisted(() => ({
   getProposalDiff: vi.fn(), apply: vi.fn(), discard: vi.fn(),
 }));
 const learnApiForMock = vi.hoisted(() => vi.fn());
-vi.mock('../learnTransport', () => ({ learnApiFor: learnApiForMock }));
+vi.mock('../learnTransport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../learnTransport')>(),
+  learnApiFor: learnApiForMock,
+}));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -55,10 +58,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function mockLearnRun(run: LearnRunPublic): void {
+  useLearnRunMock.mockReturnValue([run, vi.fn()]);
+}
+
 describe('LearnStatusCard proposal review', () => {
   function renderReview() {
     learnApiForMock.mockReturnValue(api);
-    useLearnRunMock.mockReturnValue({ ...runWithError(undefined), status: 'awaiting-review', error: undefined });
+    mockLearnRun({ ...runWithError(undefined), status: 'awaiting-review', error: undefined });
     return render(
       <DiffPanelContainer data-testid="viewport">
         <div data-testid="messages" style={{ position: 'relative', height: 4000 }}>
@@ -112,6 +119,67 @@ describe('LearnStatusCard proposal review', () => {
     expect(api.discard).toHaveBeenCalledWith({ runId: 'run-1' });
     expect(learnApiForMock.mock.calls.every(([owner]) => owner === 'remote-pane-session')).toBe(true);
   });
+
+  function reviewTree() {
+    return (
+      <DiffPanelContainer data-testid="viewport">
+        <LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />
+      </DiffPanelContainer>
+    );
+  }
+
+  const awaitingReview: LearnRunPublic = {
+    ...runWithError(undefined),
+    status: 'awaiting-review',
+    error: undefined,
+    skillName: 'fixture',
+    proposalFingerprint: 'v2:unchanged',
+  };
+
+  const applyButton = () => screen.getByText('learn.review.apply') as HTMLButtonElement;
+
+  it('reloads the open review when a revision turn rescans the proposal without changing its fingerprint', async () => {
+    learnApiForMock.mockReturnValue(api);
+    api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
+    mockLearnRun(awaitingReview);
+    const view = render(reviewTree());
+    fireEvent.click(screen.getByText('learn.card.review'));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+    expect(api.getProposalDiff).toHaveBeenCalledTimes(1);
+
+    mockLearnRun({ ...awaitingReview, updatedAt: awaitingReview.updatedAt + 1 });
+    view.rerender(reviewTree());
+
+    await waitFor(() => expect(api.getProposalDiff).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+    expect(screen.getByLabelText('learn.review.ariaLabel').getAttribute('aria-hidden')).toBe('false');
+  });
+
+  it('leaves the frozen proposal alone while applying and reloads the review once the apply is rejected', async () => {
+    learnApiForMock.mockReturnValue(api);
+    api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
+    let rejectApply!: (error: Error) => void;
+    api.apply.mockImplementationOnce(() => new Promise((_, reject) => { rejectApply = reject; }));
+    mockLearnRun(awaitingReview);
+    const view = render(reviewTree());
+    fireEvent.click(screen.getByText('learn.card.review'));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+
+    fireEvent.click(applyButton());
+    await waitFor(() => expect(api.apply).toHaveBeenCalledWith({ runId: 'run-1' }));
+    mockLearnRun({ ...awaitingReview, updatedAt: awaitingReview.updatedAt + 1 });
+    view.rerender(reviewTree());
+    await act(async () => {});
+    expect(api.getProposalDiff).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectApply(new Error("Error invoking remote method 'learn:apply': Error: [LEARN_INVALID_STATE] proposal changed after the last review"));
+    });
+
+    await waitFor(() => expect(api.getProposalDiff).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+    expect(screen.getByLabelText('learn.review.ariaLabel').getAttribute('aria-hidden')).toBe('false');
+  });
 });
 
 function runWithError(toolLoop: unknown): LearnRunPublic {
@@ -131,7 +199,7 @@ function runWithError(toolLoop: unknown): LearnRunPublic {
 
 it('localizes a bridge closure in the failed learn card', () => {
   const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend.';
-  useLearnRunMock.mockReturnValue({ ...runWithError(undefined), error: raw, errorReason: 'bridge_stream_closed' });
+  mockLearnRun({ ...runWithError(undefined), error: raw, errorReason: 'bridge_stream_closed' });
   render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
   expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
   expect(screen.queryByText(raw)).toBeNull();
@@ -139,7 +207,7 @@ it('localizes a bridge closure in the failed learn card', () => {
 
 describe('LearnStatusCard tool-loop error projection', () => {
   it('uses localized structured copy and hides the internal terminal message', () => {
-    useLearnRunMock.mockReturnValue(runWithError({ kind: 'contract', count: 3 }));
+    mockLearnRun(runWithError({ kind: 'contract', count: 3 }));
 
     render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
 
@@ -148,7 +216,7 @@ describe('LearnStatusCard tool-loop error projection', () => {
   });
 
   it('fails closed to generic localized copy for malformed details', () => {
-    useLearnRunMock.mockReturnValue(runWithError({ kind: 'contract', count: '3' }));
+    mockLearnRun(runWithError({ kind: 'contract', count: '3' }));
 
     render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
 

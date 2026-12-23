@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { unattendedCodec } from '../unattended/vault.ts';
 import { createNativeCredentialCodec } from './native-codec.mjs';
 
 import { deriveLinuxOsCryptKey, decryptOsCryptPayload, encryptOsCryptPayload } from './oscrypt.mjs';
 import { readLinuxKeyringSecret } from './linux-keyring.mjs';
+
+const MAX_DECRYPT_CACHE_ENTRIES = 256;
 
 export class SafeStorageUnavailableError extends Error {
   code = 'CREDENTIAL_STORE_UNAVAILABLE';
@@ -15,11 +18,112 @@ export class SafeStorageUnavailableError extends Error {
   }
 }
 
+async function captureRelayRecord(root, owner, relayId, codec, assertCurrent, expectedRoot) {
+  assertCurrent();
+  if (expectedRoot !== root) throw new SafeStorageUnavailableError('Original relay credential writer unavailable');
+  if (typeof owner !== 'string' || !owner || typeof relayId !== 'string' ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(relayId)) throw new Error('Invalid relay identity');
+  const [{ ownerScopedPath }, { pinDirectory, replacePinnedSibling }] = await Promise.all([
+    import('../../../desktop/src/main/dataOwnerPath.js'),
+    import('../../../desktop/src/main/utils/pinnedDirectory.js'),
+  ]);
+  assertCurrent();
+  const file = ownerScopedPath(root, owner, 'device-link-relay', 'secrets', relayId + '.enc');
+  const parent = path.dirname(file);
+  const unavailable = () => { throw new SafeStorageUnavailableError('Original relay credential writer unavailable'); };
+  assertCurrent();
+  const directory = fs.lstatSync(parent, { bigint: true });
+  const same = (a, b) => a?.ino !== 0n && a?.ino === b.ino && a?.dev === b.dev;
+
+  function readExisting(name) {
+    const before = fs.lstatSync(name, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > 1_048_576n) unavailable();
+    const fd = fs.openSync(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      if (!same(opened, before) || opened.ctimeNs !== before.ctimeNs) unavailable();
+      const bytes = fs.readFileSync(fd, 'utf8');
+      const after = fs.lstatSync(name, { bigint: true });
+      if (!same(opened, after) || after.ctimeNs !== opened.ctimeNs) unavailable();
+      return bytes;
+    } finally { fs.closeSync(fd); }
+  }
+
+  function inDirectory(operation) {
+    assertCurrent();
+    const pin = pinDirectory(root, parent);
+    try {
+      if (!same(pin.stat, directory)) unavailable();
+      return operation(path.join(pin.path, path.basename(file)));
+    } finally { pin.close(); }
+  }
+
+  function decode(bytes) {
+    try {
+      const plain = codec.decrypt(bytes);
+      const value = JSON.parse(plain);
+      if (typeof value?.seed !== 'string' || !value.seed || typeof value.credential !== 'string' ||
+          (!value.credential && !value.agentNet)) unavailable();
+      return plain;
+    } catch { return unavailable(); }
+  }
+
+  let expected = inDirectory(readExisting);
+  let plaintext = decode(expected);
+  assertCurrent();
+  function verify(name) {
+    assertCurrent();
+    const live = fs.lstatSync(parent, { bigint: true });
+    if (!same(live, directory) || readExisting(name) !== expected) unavailable();
+  }
+  return {
+    path: file,
+    read() {
+      inDirectory(verify);
+      return plaintext;
+    },
+    write(next) {
+      return inDirectory(name => {
+        verify(name);
+        const previous = JSON.parse(decode(expected));
+        const replacement = JSON.parse(next);
+        if (previous.seed !== replacement?.seed || typeof replacement.credential !== 'string') unavailable();
+        const encrypted = codec.encrypt(next);
+        if (!encrypted || encrypted === next || decode(encrypted) !== next) unavailable();
+        verify(name);
+        const tmp = name + '.tmp-' + randomUUID();
+        const fd = fs.openSync(tmp, 'wx', 0o600);
+        const stat = fs.fstatSync(fd, { bigint: true });
+        try {
+          try { fs.writeFileSync(fd, encrypted, 'utf8'); } finally { fs.closeSync(fd); }
+          verify(name);
+          if (!same(fs.lstatSync(tmp, { bigint: true }), stat)) unavailable();
+          replacePinnedSibling(tmp, name, stat.ino, true);
+          expected = encrypted;
+          plaintext = next;
+        } finally {
+          if (same(fs.lstatSync(tmp, { bigint: true, throwIfNoEntry: false }), stat)) fs.unlinkSync(tmp);
+        }
+      });
+    },
+    remove() {
+      inDirectory(name => {
+        decode(expected);
+        verify(name);
+        fs.unlinkSync(name);
+      });
+    },
+  };
+}
+
 /**
  * @typedef {object} CredentialStore
+ * @property {(owner: string, relayId: string, assertCurrent: () => void, expectedRoot: string) => ReturnType<typeof captureRelayRecord>} relayRecord
  * @property {(value: string) => string} encrypt
  * @property {(value: string) => string} decrypt
  * @property {(key: string) => string | null} read
+ * @property {(key: string, changed: () => void) => () => void} observeSnapshot
+ * @property {(key: string) => Promise<string | null>} readSnapshot
  * @property {(key: string) => string | null} revision
  * @property {(key: string, value: string, assertCommit?: () => void) => void} write
  * @property {(key: string, assertCommit?: () => void) => void} remove
@@ -29,12 +133,14 @@ export class SafeStorageUnavailableError extends Error {
  * Resolve the OS key once, then expose the same synchronous semantics the
  * Desktop credential helpers use.
  *
- * @param {{userDataDir: string, keyringApplication?: string, keyPromise?: Promise<Buffer>}} options
+ * @param {{userDataDir: string, keyringApplication?: string, keyPromise?: Promise<Buffer>,
+ *   codec?: {encrypt(value: string): string, decrypt(value: string): string,
+ *     decryptSnapshot?(value: string): Promise<string>} }} options
  * @returns {Promise<CredentialStore>}
  */
 export async function createCredentialStore(options) {
   const platform = options.platform ?? process.platform;
-  let codec = options.codec;
+  let codec = options.codec ?? unattendedCodec(options.userDataDir);
   if (!codec) {
     if (platform === 'linux') {
       const key = await (options.keyPromise
@@ -48,26 +154,115 @@ export async function createCredentialStore(options) {
     }
   }
   const dir = path.join(options.userDataDir, 'safe-storage');
+  const readCache = new Map();
+  const decryptCache = new Map();
+  const keyCiphertexts = new Map();
+
+  function setBounded(map, key, value) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > MAX_DECRYPT_CACHE_ENTRIES) {
+      map.delete(map.keys().next().value);
+    }
+  }
+
+  function readExistingCiphertext(file) {
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  function evictRecord(recordKey, previousDiskCiphertext = null) {
+    const cached = readCache.get(recordKey);
+    if (cached) {
+      readCache.delete(recordKey);
+      decryptCache.delete(cached.ciphertext);
+    }
+    const previousCiphertext = keyCiphertexts.get(recordKey);
+    if (previousCiphertext !== undefined) {
+      keyCiphertexts.delete(recordKey);
+      decryptCache.delete(previousCiphertext);
+    }
+    if (previousDiskCiphertext !== null) {
+      decryptCache.delete(previousDiskCiphertext);
+    }
+  }
+
+  function readFileRevision(file) {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : null;
+  }
+
+  function decryptCached(ciphertext) {
+    if (typeof ciphertext !== 'string') return codec.decrypt(ciphertext);
+    if (decryptCache.has(ciphertext)) {
+      const plaintext = decryptCache.get(ciphertext);
+      setBounded(decryptCache, ciphertext, plaintext);
+      return plaintext;
+    }
+    const plaintext = codec.decrypt(ciphertext);
+    setBounded(decryptCache, ciphertext, plaintext);
+    return plaintext;
+  }
+
   function recordPath(key) {
     if (typeof key !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(key)) throw new Error('invalid credential key');
     return path.join(dir, `${key}.enc`);
   }
 
   return {
+    relayRecord: (owner, id, guard, expectedRoot) => captureRelayRecord(options.userDataDir, owner, id, codec, guard, expectedRoot),
     encrypt: value => codec.encrypt(value),
-    decrypt: value => codec.decrypt(value),
-    revision(recordKey) {
-      const stat = fs.statSync(recordPath(recordKey), { bigint: true, throwIfNoEntry: false });
-      return stat ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : null;
-    },
-    read(recordKey) {
+    decrypt: value => decryptCached(value),
+    observeSnapshot(recordKey, changed) {
       const file = recordPath(recordKey);
+      fs.watchFile(file, { persistent: false, interval: 5000 }, changed);
+      return () => fs.unwatchFile(file, changed);
+    },
+    async readSnapshot(recordKey) {
+      let ciphertext;
       try {
-        return codec.decrypt(fs.readFileSync(file, 'utf8'));
+        ciphertext = await fs.promises.readFile(recordPath(recordKey), 'utf8');
       } catch (error) {
         if (error?.code === 'ENOENT') return null;
         throw error;
       }
+      return codec.decryptSnapshot ? await codec.decryptSnapshot(ciphertext) : codec.decrypt(ciphertext);
+    },
+    revision(recordKey) {
+      return readFileRevision(recordPath(recordKey));
+    },
+    read(recordKey) {
+      const file = recordPath(recordKey);
+      let ciphertext;
+      try {
+        ciphertext = fs.readFileSync(file, 'utf8');
+      } catch (error) {
+        if (error?.code === 'ENOENT') {
+          evictRecord(recordKey);
+          return null;
+        }
+        throw error;
+      }
+      const fileRevision = readFileRevision(file);
+      const cached = readCache.get(recordKey);
+      if (cached && cached.ciphertext === ciphertext && cached.revision === fileRevision) {
+        setBounded(readCache, recordKey, cached);
+        setBounded(decryptCache, ciphertext, cached.plaintext);
+        return cached.plaintext;
+      }
+      const plaintext = cached ? codec.decrypt(ciphertext) : decryptCached(ciphertext);
+      if (cached && cached.ciphertext !== ciphertext) {
+        decryptCache.delete(cached.ciphertext);
+      }
+      if (fileRevision !== null) {
+        setBounded(readCache, recordKey, { revision: fileRevision, ciphertext, plaintext });
+      }
+      setBounded(keyCiphertexts, recordKey, ciphertext);
+      setBounded(decryptCache, ciphertext, plaintext);
+      return plaintext;
     },
     write(recordKey, value, assertCommit) {
       const file = recordPath(recordKey);
@@ -75,22 +270,28 @@ export async function createCredentialStore(options) {
       assertCommit?.();
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const temporary = `${file}.tmp-${randomUUID()}`;
+      let previousDiskCiphertext = null;
       try {
         fs.writeFileSync(temporary, encrypted, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         assertCommit?.();
+        if (decryptCache.size > 0) previousDiskCiphertext = readExistingCiphertext(file);
         fs.renameSync(temporary, file);
       } finally {
         fs.rmSync(temporary, { force: true });
       }
+      evictRecord(recordKey, previousDiskCiphertext);
+      setBounded(keyCiphertexts, recordKey, encrypted);
     },
     remove(recordKey, assertCommit) {
       const file = recordPath(recordKey);
       assertCommit?.();
+      const previousDiskCiphertext = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
       try {
         fs.unlinkSync(file);
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;
       }
+      evictRecord(recordKey, previousDiskCiphertext);
     },
   };
 }

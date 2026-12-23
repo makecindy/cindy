@@ -234,7 +234,7 @@ describe('remote device model groups', () => {
     await act(async () => {
       setDataOwnerGeneration('owner', 2);
     });
-    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       resolveGen1({
@@ -242,6 +242,7 @@ describe('remote device model groups', () => {
       });
     });
     expect(result.current.config).toBeNull();
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       resolveGen2({

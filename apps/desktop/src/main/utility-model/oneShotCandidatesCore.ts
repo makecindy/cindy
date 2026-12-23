@@ -1,8 +1,8 @@
 import { auxiliaryNoticeOperation, type AuxiliaryNoticeOperation } from '../../shared/auxiliaryModelHealth.js';
-import { attachUpstreamMessage, extractUpstreamMessage, errorFrames, copyUpstreamDetail } from './auxiliaryUpstreamError.js';
+import { attachUpstreamMessage, extractUpstreamMessage, errorFrames, copyUpstreamDetail, markUnsentConnection } from './auxiliaryUpstreamError.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { matchesDeterministicUsageExhaustionText } from '@cindy/maker-shared/error-redaction';
-import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryUsageRecorder, type AuxiliaryAttribution } from '../../shared/auxiliaryUsage.js';
+import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryTokens, type AuxiliaryUsageRecorder, type AuxiliaryAttribution } from '../../shared/auxiliaryUsage.js';
 import { isProviderModelRouteDisabled } from '../maker-host/model-route-availability.js';
 import { readUtilityTextStream, streamTextResult } from './streamText.js';
 import { isOpenAiSubscriptionProvider, providerCatalogId } from '@cindy/model-providers';
@@ -81,6 +81,11 @@ export type UtilityTextCandidate = {
   execute: (prompt: string, opts?: UtilityTextRequestOptions) => Promise<string>;
 };
 
+export type UtilityTextUsageObserver = (
+  tokens: AuxiliaryTokens,
+  route: AuxiliaryAttribution,
+) => void | Promise<void>;
+
 export type UtilityTextRequestOptions = {
   source?: string;
   automaticTitle?: boolean;
@@ -92,6 +97,7 @@ export type UtilityTextRequestOptions = {
   signal?: AbortSignal;
   systemPrompt?: string;
   onText?: (text: string) => void;
+  onUsage?: UtilityTextUsageObserver;
   responseInstructions?: string;
   validateResponse?: (text: string) => boolean;
   beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
@@ -177,8 +183,12 @@ const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch,
 
 
 const log = createLogger('utility-model:one-shot');
-const diagnosticReads = new AsyncLocalStorage<boolean>();
-const usageContext = new AsyncLocalStorage<{ record: AuxiliaryUsageRecorder; route: AuxiliaryAttribution }>();
+const auxiliaryRequestContext = new AsyncLocalStorage<{ collect: boolean; connectRetry: boolean }>();
+const usageContext = new AsyncLocalStorage<{
+  record?: AuxiliaryUsageRecorder;
+  onUsage?: UtilityTextUsageObserver;
+  route: AuxiliaryAttribution;
+}>();
 async function recordUsage(tokens: ReturnType<typeof parseAuxiliaryTokens>, wire: string, model: string, reported?: string, failed = false) {
   const context = usageContext.getStore();
   if (!context || !tokens) return;
@@ -188,8 +198,15 @@ async function recordUsage(tokens: ReturnType<typeof parseAuxiliaryTokens>, wire
     const known = provider && Object.values(provider.models).some(models => models?.some(item => item.id === reported));
     if (!known) actualModel = model;
   }
-  try { await context.record(tokens, { ...context.route, model: actualModel, transport: wire }); }
-  catch { log.warn('auxiliary usage observer failed'); }
+  const route = { ...context.route, model: actualModel, transport: wire };
+  if (context.record) {
+    try { await context.record(tokens, route); }
+    catch { log.warn('auxiliary usage observer failed'); }
+  }
+  if (context.onUsage) {
+    try { await context.onUsage(tokens, route); }
+    catch { log.warn('auxiliary usage listener failed'); }
+  }
 }
 
 function checkProviderEnvelope(raw: string, status: number, secrets: string[], requestText: (string | undefined)[]) {
@@ -200,7 +217,7 @@ function checkProviderEnvelope(raw: string, status: number, secrets: string[], r
     if (!value || !(event === 'error' || event === 'response.failed' || value.error || value.type === 'error' || value.type === 'response.failed')) continue;
     const quotaExhausted = matchesDeterministicUsageExhaustionText(JSON.stringify([value.code, value.error, value.response?.error, value.message]));
     const failure = new UtilityTextExecutionError({ reason: 'request_failed', ...(quotaExhausted ? { quotaExhausted: true } : {}) });
-    if (diagnosticReads.getStore()) {
+    if (auxiliaryRequestContext.getStore()?.collect) {
       const message = Buffer.byteLength(frame) <= 4096 ? extractUpstreamMessage(frame, true, 'application/json', secrets, requestText) : undefined;
       attachUpstreamMessage(failure.failure, message, status);
     }
@@ -241,7 +258,7 @@ async function observeRejectedResponse(
       raw += decoder.decode(chunk, { stream: !next.done });
       if (checkQuota && matchesDeterministicUsageExhaustionText(raw)) {
         metadata.quotaExhausted = true;
-        if (!diagnosticReads.getStore()) break;
+        if (!auxiliaryRequestContext.getStore()?.collect) break;
         deadline ??= setTimeout(expire, 200);
       }
       if (next.done) {
@@ -249,7 +266,7 @@ async function observeRejectedResponse(
         break;
       }
     }
-    if (diagnosticReads.getStore()) {
+    if (auxiliaryRequestContext.getStore()?.collect) {
       attachUpstreamMessage(metadata, extractUpstreamMessage(raw, complete, response.headers?.get?.('content-type') ?? '', secrets, requestText));
     }
     const observed = parseAuxiliaryResponse(raw, wire);
@@ -267,8 +284,12 @@ function metered<Args extends unknown[], Result>(fn: (...args: Args) => Promise<
     const opts = args[args.length - 1] as UtilityTextRequestOptions | undefined;
     const route = { providerId: opts?.providerId, model: opts?.model, source: opts?.source ?? source, sessionId: opts?.sessionId };
     const record = ports.createUsageRecorder?.(route);
-    if (!record) return fn(...args);
-    return usageContext.run({ record, route }, () => fn(...args)).finally(() => { try { record.close(); } catch { log.warn('auxiliary usage recorder cleanup failed'); } });
+    const onUsage = opts?.onUsage;
+    if (!record && !onUsage) return fn(...args);
+    return usageContext.run({ record, onUsage, route }, () => fn(...args)).finally(() => {
+      if (!record) return;
+      try { record.close(); } catch { log.warn('auxiliary usage recorder cleanup failed'); }
+    });
   };
 }
 
@@ -458,7 +479,10 @@ async function requestUtilityText(
   const claims: (() => void)[] = [];
   try {
     let cancelled = false;
-    const result = await requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { cancelled = true; });
+    const connectRetry = !!observe && !opts?.pinnedProfileId && opts?.source !== 'auxiliary-model-connection-test';
+    const inherited = auxiliaryRequestContext.getStore();
+    const result = await auxiliaryRequestContext.run({ collect: inherited?.collect ?? false, connectRetry },
+      () => requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { cancelled = true; }));
     if (!cancelled && (chainBefore === null || chainBefore === stableSnapshot(getEffectiveAuxiliaryModelChain()))) {
       if (observe && !opts?.bypassAuxiliaryModelHealth && !opts?.signal?.aborted && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) {
         try {
@@ -547,7 +571,7 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
   const stillCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeKey
     && stableSnapshot(getEffectiveAuxiliaryModelChain()) === chainSnapshot && routesCurrent();
 
-  return async (prompt, opts) => {
+  return (prompt, opts) => auxiliaryRequestContext.run({ collect: false, connectRetry: true }, async () => {
     const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
     const attempts: UtilityTextAttempt[] = [];
     for (const ref of chain.refs) {
@@ -596,7 +620,7 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
       attempts.push(...result.attempts);
     }
     return failedChainResult(attempts);
-  };
+  });
 }
 
 async function requestDedicatedAutoReviewCandidateText(
@@ -1581,24 +1605,37 @@ async function resolveCodexCandidate(
       model: profile.model,
       transport: profile.transport,
       profile,
-      execute: (prompt, opts) => maker.oneShot(agentKind, prompt, {
-        source: opts?.source,
-        sessionId: opts?.sessionId,
-        providerId: utilityProfileRouteProviderId(profile),
-        model: profile.model,
-        maxTokens: opts?.maxTokens,
-        timeoutMs: opts?.timeoutMs,
-        signal: opts?.signal,
-        systemPrompt: opts?.systemPrompt,
-        responseInstructions: opts?.responseInstructions,
-        beforeDispatch: opts?.beforeDispatch
-          ? () => opts.beforeDispatch!({
-            providerId: utilityProfileRouteProviderId(profile),
-            agentKind,
-            model: profile.model,
-          })
-          : undefined,
-      }),
+      execute: (prompt, opts) => {
+        const current = usageContext.getStore();
+        const route = current?.route ?? {
+          providerId: utilityProfileRouteProviderId(profile),
+          model: profile.model,
+          source: opts?.source,
+          sessionId: opts?.sessionId,
+        };
+        const observer = opts?.onUsage ?? current?.onUsage;
+        return maker.oneShot(agentKind, prompt, {
+          source: opts?.source,
+          sessionId: opts?.sessionId,
+          providerId: utilityProfileRouteProviderId(profile),
+          model: profile.model,
+          maxTokens: opts?.maxTokens,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+          systemPrompt: opts?.systemPrompt,
+          responseInstructions: opts?.responseInstructions,
+          onUsage: observer
+            ? usage => observer(usage, { ...route, model: usage.model ?? route.model ?? profile.model, transport: 'agent-one-shot' })
+            : undefined,
+          beforeDispatch: opts?.beforeDispatch
+            ? () => opts.beforeDispatch!({
+              providerId: utilityProfileRouteProviderId(profile),
+              agentKind,
+              model: profile.model,
+            })
+            : undefined,
+        });
+      },
     },
   };
 }
@@ -1821,6 +1858,34 @@ const NON_SECRET_REQUEST_HEADERS = new Set([
 
 const RESPONSES_MIN_OUTPUT_TOKENS = 16;
 
+const TRANSIENT_CONNECTION_CODES: ReadonlySet<string> = new Set(['UND_ERR_CONNECT_TIMEOUT', 'EAI_AGAIN', 'ECONNRESET', 'ETIMEDOUT']);
+
+function transientConnectionFailure(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false;
+  const cause = error.cause;
+  if (cause instanceof AggregateError) {
+    return cause.errors.length > 0 && cause.errors.every(item =>
+      item instanceof Error && !(item instanceof AggregateError)
+      && TRANSIENT_CONNECTION_CODES.has(String((item as NodeJS.ErrnoException).code)));
+  }
+  return cause instanceof Error && TRANSIENT_CONNECTION_CODES.has(String((cause as NodeJS.ErrnoException).code));
+}
+
+function waitForConnectionRetry(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }, 250);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
+
 async function requestProviderHttpText(input: {
   targets: Partial<Record<ProviderWire, ProviderWireTarget>>;
   steps: readonly UtilityRequestStep[];
@@ -1847,6 +1912,8 @@ async function requestProviderHttpText(input: {
   else input.signal?.addEventListener('abort', abortFromParent, { once: true });
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let currentWire: ProviderWire | undefined;
+  let dispatches = 0;
+  let started = false;
   try {
     const instructions = [input.systemPrompt, input.responseInstructions]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -1936,10 +2003,17 @@ async function requestProviderHttpText(input: {
       if (input.beforeDispatch && !(await input.beforeDispatch())) return false;
       return !input.routeStillCurrent || input.routeStillCurrent();
     };
+    const context = auxiliaryRequestContext.getStore();
+    const observe: Parameters<typeof undiciFetch>[2] = context ? event => {
+      if (event === 'dispatch') dispatches += 1;
+      else started = true;
+    } : undefined;
     const send = async (step: UtilityRequestStep, body: Record<string, unknown>) => {
+      controller.signal.throwIfAborted();
       if (!(await canDispatch())) {
         throw new UtilityTextExecutionError({ reason: 'request_failed' });
       }
+      controller.signal.throwIfAborted();
       const target = targetFor(step);
       return undiciFetch(target.endpoint, {
         method: 'POST',
@@ -1949,7 +2023,7 @@ async function requestProviderHttpText(input: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
-      });
+      }, observe);
     };
 
     const memoryKey = input.memoryKey
@@ -1966,7 +2040,15 @@ async function requestProviderHttpText(input: {
     if (!step) throw new UtilityTextExecutionError({ reason: 'request_failed' });
     currentWire = step.wire;
     let body = buildBody(step);
-    let response = await send(step, body);
+    let response: Awaited<ReturnType<typeof send>>;
+    try {
+      response = await send(step, body);
+    } catch (error) {
+      if (!context?.connectRetry || dispatches !== 1 || started || !transientConnectionFailure(error)) throw error;
+      context.connectRetry = false;
+      await waitForConnectionRetry(controller.signal);
+      response = await send(step, body);
+    }
     let requests = 1;
     while (!response.ok) {
       const metadata = await rejected(response, step);
@@ -2065,6 +2147,7 @@ async function requestProviderHttpText(input: {
       : new UtilityTextExecutionError({
         reason: error instanceof Error && error.name === 'AbortError' ? 'timeout' : 'request_failed',
       });
+    if (dispatches > 0 && !started && transientConnectionFailure(error)) markUnsentConnection(failure.failure);
     failure.wire ??= currentWire;
     throw failure;
   } finally {
@@ -2480,7 +2563,7 @@ function requestWithDiagnostics(...args: Parameters<typeof requestUtilityText>) 
   const opts = args[2];
   const collect = opts?.source === 'auxiliary-model-connection-test'
     || (!!ports.captureAuxiliaryHealthObserver && !opts?.providerId && !opts?.agentKind && !opts?.bypassAuxiliaryModelHealth);
-  return diagnosticReads.run(collect, () => meteredUtilityText(...args));
+  return auxiliaryRequestContext.run({ collect, connectRetry: false }, () => meteredUtilityText(...args));
 }
 
 return { captureAuxiliaryRoutes, isUtilityRoutePaymentRequired, agentSupportsOneShot, getUtilityTextCandidates, isUtilityRouteDisabled, requestUtilityText: requestWithDiagnostics, requestExplicitUtilityText: metered(requestExplicitUtilityText), createCustomAutoReviewFallback, requestDedicatedAutoReviewCandidateText: metered(requestDedicatedAutoReviewCandidateText, 'auto-review'), toAnthropicApiModelId };

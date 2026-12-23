@@ -174,8 +174,9 @@ export interface AgentFacingTextSource {
 }
 
 export interface AgentSendToSessionHint {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   supportsRemote: boolean;
+  initiatorSessionId?: string;
 }
 
 export interface AgentSessionReadHint {
@@ -190,10 +191,14 @@ export function resolveAgentSendToSessionHint(options: {
   remoteHostId?: string | null;
   reviewMode?: boolean;
   supportsRemote?: boolean;
+  hasHelperMcp?: boolean;
+  hasSendToSession?: boolean;
 }): AgentSendToSessionHint | undefined {
   if (options.reviewMode === true) return undefined;
   const agentKind = options.agentKind === 'cc' ? 'claude-code' : options.agentKind;
-  if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+  if (agentKind === 'acp') {
+    if (options.hasHelperMcp !== true || options.hasSendToSession !== true) return undefined;
+  } else if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
     return undefined;
   }
   if (options.remoteHostId && agentKind !== 'pi') return undefined;
@@ -720,6 +725,15 @@ function createPlainSessionDeepLinkRegex(): RegExp {
   );
 }
 
+function isLinkEncodable(value: string): boolean {
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function parsePlainSessionQuery(rawQuery: string): {
   cleanQuery: string;
   trailingPunctuation: string;
@@ -808,12 +822,50 @@ function formatSessionReferenceAction(
   return null;
 }
 
+interface ProjectedSessionLinkTarget {
+  sessionId: string;
+  deviceId?: string | null;
+  explicitDeviceId?: string | null;
+}
+
+function appendUniqueSessionLink(
+  links: ProjectedSessionLinkTarget[],
+  seen: Set<string>,
+  link: ProjectedSessionLinkTarget,
+): void {
+  const key = JSON.stringify([link.sessionId, link.deviceId ?? null, link.explicitDeviceId ?? null]);
+  if (seen.has(key)) return;
+  seen.add(key);
+  links.push(link);
+}
+
+function formatMixedSessionLinksClassification(
+  links: readonly ProjectedSessionLinkTarget[],
+  readHint: AgentSessionReadHint,
+): string {
+  const lines = links.map((link) => {
+    const label = quotedMetadata(buildTaskDeepLink(link.sessionId, link.explicitDeviceId ?? link.deviceId ?? null));
+    if (!link.deviceId) {
+      return `- ${label} -> local task (use session_id ${quotedMetadata(link.sessionId)})`;
+    }
+    const target = quotedMetadata(`${link.deviceId}::${link.sessionId}`);
+    return readHint.supportsRemote
+      ? `- ${label} -> another computer (device ${quotedMetadata(link.deviceId)}, use ${target})`
+      : `- ${label} -> another computer (device ${quotedMetadata(link.deviceId)}, unavailable to read in this task)`;
+  });
+  const header = readHint.supportsRemote
+    ? 'Use the following targets in link order.'
+    : 'Read only the local targets below and do not strip ?device= from another computer to query it locally.';
+  return `${header}\n${lines.join('\n')}`;
+}
+
 export function formatPlainSessionLinksReadNote(
   readHint: AgentSessionReadHint,
   options: {
     hasLocalLink?: boolean;
     hasRemoteLink?: boolean;
     hasReferencedConversationBlocks?: boolean;
+    links?: readonly ProjectedSessionLinkTarget[];
   } = {},
 ): string {
   const hasRemote = options.hasRemoteLink === true;
@@ -825,24 +877,43 @@ export function formatPlainSessionLinksReadNote(
     return `${PROJECTED_SESSION_LINKS_NOTE_MARKER} ${subject} point to another computer. History messages are not pre-injected, and cross-computer reading is unavailable in this task.`;
   }
   const readCall = formatBoundedReadCall('<id>', readHint);
-  const remoteSuffix = hasRemote
-    ? (readHint.supportsRemote
-        ? ' For links with ?device=<deviceId>, pass "<deviceId>::<id>".'
-        : ' Links with ?device=<deviceId> belong to another computer and cannot be read directly from this task.')
-    : '';
+  const links = options.links ?? [];
+  const hasMixedClassification = hasLocal && hasRemote && links.length > 0;
+  let remoteSuffix = '';
+  if (hasMixedClassification) {
+    const routing = readHint.supportsRemote ? ' For links to another computer only, pass "<deviceId>::<id>".' : '';
+    remoteSuffix = routing + '\n' + formatMixedSessionLinksClassification(links, readHint);
+  } else if (hasRemote && readHint.supportsRemote) {
+    remoteSuffix = ' For links with ?device=<deviceId>, pass "<deviceId>::<id>".';
+  } else if (hasRemote) {
+    remoteSuffix = readHint.selfDeviceId
+      ? ' Only a matching ?device= identifies this computer. Do not strip a different device ID to query another computer locally.'
+      : ' Links with ?device=<deviceId> belong to another computer and cannot be read directly from this task.';
+  }
   return `${PROJECTED_SESSION_LINKS_NOTE_MARKER} ${subject} do not include pre-injected history. When needed, ${readCall}.${remoteSuffix}`;
+}
+
+function knownSessionDevice(
+  sessionRefDevices: Readonly<Record<string, string>> | undefined,
+  sessionId: string,
+): string | null {
+  if (!sessionRefDevices || !Object.hasOwn(sessionRefDevices, sessionId)) return null;
+  const deviceId: unknown = sessionRefDevices[sessionId];
+  return typeof deviceId === 'string' ? deviceId : null;
 }
 
 function projectPlainSessionLinksInLiteral(
   literal: string,
   sessionRefDevices: Readonly<Record<string, string>> | undefined,
   selfDeviceId: string | undefined,
-): { text: string; hasLocalLink: boolean; hasRemoteLink: boolean } {
+): { text: string; hasLocalLink: boolean; hasRemoteLink: boolean; links: ProjectedSessionLinkTarget[] } {
   if (!literal.includes('://session/')) {
-    return { text: literal, hasLocalLink: false, hasRemoteLink: false };
+    return { text: literal, hasLocalLink: false, hasRemoteLink: false, links: [] };
   }
   let hasLocalLink = false;
   let hasRemoteLink = false;
+  const links: ProjectedSessionLinkTarget[] = [];
+  const seen = new Set<string>();
   const regex = createPlainSessionDeepLinkRegex();
   const text = literal.replace(regex, (fullMatch, rawSessionId: string, rawQuery: string | undefined) => {
     let sessionId: string;
@@ -854,12 +925,17 @@ function projectPlainSessionLinksInLiteral(
     if (!sessionId) return fullMatch;
     const parsedQuery = parsePlainSessionQuery(rawQuery ?? '');
     if (parsedQuery.messageClientId) return fullMatch;
-    const rawDeviceId = parsedQuery.deviceId ?? sessionRefDevices?.[sessionId] ?? null;
+    const rawDeviceId = parsedQuery.deviceId ?? knownSessionDevice(sessionRefDevices, sessionId);
     const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
     const effectiveDeviceId = sharedTask || rawDeviceId !== selfDeviceId ? rawDeviceId : null;
     if (!sharedTask) {
       if (effectiveDeviceId) hasRemoteLink = true;
       else hasLocalLink = true;
+      appendUniqueSessionLink(links, seen, {
+        sessionId,
+        deviceId: effectiveDeviceId,
+        explicitDeviceId: parsedQuery.deviceId ?? effectiveDeviceId,
+      });
     }
 
     if (!parsedQuery.deviceId && effectiveDeviceId) {
@@ -873,7 +949,7 @@ function projectPlainSessionLinksInLiteral(
     }
     return fullMatch;
   });
-  return { text, hasLocalLink, hasRemoteLink };
+  return { text, hasLocalLink, hasRemoteLink, links };
 }
 
 function sessionReferenceLinkDevice(href: string): string | null {
@@ -891,16 +967,27 @@ export function buildLateSessionReferenceReadNote(
   let hasUnactionedBlock = false;
   let hasLocalLink = false;
   let hasRemoteLink = false;
-  const markAccountReference = (deviceId: string | null | undefined, isBlock = false) => {
+  const links: ProjectedSessionLinkTarget[] = [];
+  const seenLinks = new Set<string>();
+  const markAccountReference = (deviceId: string | null | undefined, isBlock = false, sessionId?: string) => {
     if (isScopedSharedTaskDeviceId(deviceId)) return;
     if (isBlock) hasUnactionedBlock = true;
-    if (deviceId && deviceId !== readHint.selfDeviceId) hasRemoteLink = true;
+    const effectiveDeviceId = deviceId && deviceId !== readHint.selfDeviceId ? deviceId : null;
+    if (effectiveDeviceId) hasRemoteLink = true;
     else hasLocalLink = true;
+    if (sessionId) {
+      appendUniqueSessionLink(links, seenLinks, {
+        sessionId,
+        deviceId: effectiveDeviceId,
+        explicitDeviceId: deviceId ?? null,
+      });
+    }
   };
   const scanLiteral = (literal: string) => {
-    const links = projectPlainSessionLinksInLiteral(literal, undefined, readHint.selfDeviceId);
-    hasLocalLink ||= links.hasLocalLink;
-    hasRemoteLink ||= links.hasRemoteLink;
+    const projected = projectPlainSessionLinksInLiteral(literal, undefined, readHint.selfDeviceId);
+    hasLocalLink ||= projected.hasLocalLink;
+    hasRemoteLink ||= projected.hasRemoteLink;
+    for (const link of projected.links) appendUniqueSessionLink(links, seenLinks, link);
   };
   const markers = [...wireText.matchAll(/(END_)?(SESSION_REFERENCE_DATA_V1)|\[(\/)?(Referenced (?:conversation|message))\]/g)];
   const lastOpen = new Map<string, number>();
@@ -924,14 +1011,25 @@ export function buildLateSessionReferenceReadNote(
     if (marker[4] !== 'Referenced conversation') continue;
     const block = wireText.slice(marker.index + marker[0].length, close.index);
     if (block.includes('\nAction: ')) continue;
-    const link = block.split('\n').find((line) => line.startsWith('Task link: '));
+    const blockLines = block.split('\n');
+    const sessionLine = blockLines.find((line) => line.startsWith('Session ID: '));
+    let sessionId: string | undefined;
+    if (sessionLine) {
+      try {
+        const parsed: unknown = JSON.parse(sessionLine.slice('Session ID: '.length));
+        if (typeof parsed === 'string' && parsed) sessionId = parsed;
+      } catch {
+      }
+    }
+    if (sessionId && !isLinkEncodable(sessionId)) continue;
+    const link = blockLines.find((line) => line.startsWith('Task link: '));
     if (!link) {
-      markAccountReference(null, true);
+      markAccountReference(null, true, sessionId);
       continue;
     }
     try {
       const href: unknown = JSON.parse(link.slice('Task link: '.length));
-      if (typeof href === 'string') markAccountReference(sessionReferenceLinkDevice(href), true);
+      if (typeof href === 'string') markAccountReference(sessionReferenceLinkDevice(href), true, sessionId);
     } catch {
       continue;
     }
@@ -942,6 +1040,7 @@ export function buildLateSessionReferenceReadNote(
     hasLocalLink,
     hasRemoteLink,
     hasReferencedConversationBlocks: hasUnactionedBlock,
+    links,
   });
 }
 
@@ -966,7 +1065,7 @@ function formatReference(
   }
   if (reference.kind === 'session') {
     const queryDeviceId = sessionReferenceLinkDevice(reference.href);
-    const rawDeviceId = queryDeviceId || sessionRefDevices?.[reference.sessionId] || null;
+    const rawDeviceId = queryDeviceId || knownSessionDevice(sessionRefDevices, reference.sessionId);
     const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
     const effectiveDeviceId = rawDeviceId && rawDeviceId !== readHint?.selfDeviceId
       ? rawDeviceId
@@ -1024,6 +1123,13 @@ function formatReference(
   }
   if (reference.kind === 'bot') {
     const snapshot = reference.hostSnapshot;
+    const contactAction = !sendToSession
+      ? 'This task cannot send messages to this buddy. If the user asks for contact, explain that delivery is unavailable in this task.'
+      : !snapshot?.mainSessionId || snapshot.availability === 'unavailable'
+        ? 'This buddy cannot be contacted from the current Host status. If the user asks for contact, explain the unavailable or unresolved main chat; do not invent a recipient or claim delivery.'
+        : snapshot.mainSessionId.includes('::') && !sendToSession.supportsRemote
+          ? 'This task cannot send messages to this buddy on another computer. If the user asks for contact, explain that cross-computer delivery is unavailable.'
+          : `If the user asks to contact this buddy, ${formatSendToSessionCall(snapshot.mainSessionId, sendToSession)} once for its main chat, with a message composed for the user's request.`;
     return [
       '[Referenced Cindy Bot]',
       `Name: ${quotedMetadata(oneLine(reference.name))}`,
@@ -1038,7 +1144,7 @@ function formatReference(
         : [
             "Host status: not refreshed. Do not invent availability or activity.",
           ]),
-      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. To contact this buddy, call send_to_session once with ${snapshot?.mainSessionId ? `target_session_id ${quotedMetadata(snapshot.mainSessionId)} (its main chat)` : 'the session_id that list_agents returns for this Bot ID'}.`,
+      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. ${contactAction}`,
       "Boundary: Do not blindly forward the surrounding user text. A buddy message only confirms delivery, not that any work is done.",
       '[/Referenced Cindy Bot]',
     ].join('\n');
@@ -1080,6 +1186,8 @@ export function projectAgentFacingText(source: AgentFacingTextSource): string {
 
   let hasPlainLocalLink = false;
   let hasPlainRemoteLink = false;
+  const plainLinks: ProjectedSessionLinkTarget[] = [];
+  const seenPlainLinks = new Set<string>();
   const projectLiteralSegment = (segment: string): string => {
     const base = projectLiteralText(segment, stripMarkers);
     const projected = projectPlainSessionLinksInLiteral(
@@ -1089,6 +1197,7 @@ export function projectAgentFacingText(source: AgentFacingTextSource): string {
     );
     if (projected.hasLocalLink) hasPlainLocalLink = true;
     if (projected.hasRemoteLink) hasPlainRemoteLink = true;
+    for (const link of projected.links) appendUniqueSessionLink(plainLinks, seenPlainLinks, link);
     return projected.text;
   };
 
@@ -1118,6 +1227,7 @@ export function projectAgentFacingText(source: AgentFacingTextSource): string {
     const note = formatPlainSessionLinksReadNote(effectiveReadHint, {
       hasLocalLink: hasPlainLocalLink,
       hasRemoteLink: hasPlainRemoteLink,
+      links: plainLinks,
     });
     return body.length > 0 ? `${body}\n\n${note}` : note;
   }
@@ -1186,4 +1296,38 @@ export function insertUnsentInputs<T>(
     else result.splice(nextTurn, 0, row);
   }
   return result;
+}
+
+export type AgentInputTailRecoveryAction = 'retry' | 'continue' | 'dismiss';
+
+export interface AgentInputTailRecovery {
+  id: string;
+  action: AgentInputTailRecoveryAction;
+  targetClientId?: string;
+}
+
+const TAIL_RECOVERY_ID_MAX_CHARS = 128;
+
+function readTailRecoveryId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= TAIL_RECOVERY_ID_MAX_CHARS && value.trim() === value
+    ? value : undefined;
+}
+
+export function readAgentInputTailRecovery(value: unknown): AgentInputTailRecovery | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const id = readTailRecoveryId(record.id);
+  const action = record.action;
+  if (!id || (action !== 'retry' && action !== 'continue' && action !== 'dismiss')) return null;
+  const targetClientId = typeof record.targetClientId === 'string' && record.targetClientId.length > 0
+    ? record.targetClientId : undefined;
+  if (action === 'retry' && !targetClientId) return null;
+  return { id, action, ...(action === 'retry' ? { targetClientId } : {}) };
+}
+
+export function readExpectedTailRecoveryId(opts: unknown): string | null | undefined {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return undefined;
+  const value = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  if (value === undefined) return undefined;
+  return readTailRecoveryId(value) ?? null;
 }

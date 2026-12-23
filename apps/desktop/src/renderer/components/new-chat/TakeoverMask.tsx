@@ -12,6 +12,8 @@ interface TakeoverMaskProps {
   channel: string;
   userId: string | null;
   displayName?: string | null;
+  unavailable?: boolean;
+  onAlreadyDetached?(): void;
 }
 
 function maskUserId(userId: string | null, fallback: string): string {
@@ -20,9 +22,14 @@ function maskUserId(userId: string | null, fallback: string): string {
   return `…${userId.slice(-6)}`;
 }
 
-export function TakeoverMask({ sessionId, channel, userId, displayName, unavailable }: TakeoverMaskProps & { unavailable?: boolean }) {
+export function TakeoverMask(props: TakeoverMaskProps) {
+  return <SessionTakeoverMask key={props.sessionId} {...props} />;
+}
+
+function SessionTakeoverMask({ sessionId, channel, userId, displayName, unavailable, onAlreadyDetached }: TakeoverMaskProps) {
   const { t } = useTranslation();
   const [revoking, setRevoking] = useState(false);
+  const [revokeUnavailable, setRevokeUnavailable] = useState(false);
   const channelLabels: Record<string, string> = {
     feishu: t('newChat.takeoverMask.channels.feishu'),
   };
@@ -32,11 +39,14 @@ export function TakeoverMask({ sessionId, channel, userId, displayName, unavaila
   const desktopOnly = clientMode && !isHostImProvider(channel);
 
   const handleRevoke = async () => {
-    if (revoking || unavailable || clientMode) return;
+    if (revoking || unavailable || desktopOnly) return;
+    setRevokeUnavailable(false);
     setRevoking(true);
     try {
-      await window.electronAPI.binding.revoke(sessionId);
+      const result = await window.electronAPI.binding.revoke(sessionId);
+      if (result.alreadyDetached) onAlreadyDetached?.();
     } catch {
+      if (clientMode) setRevokeUnavailable(true);
     } finally {
       setRevoking(false);
     }
@@ -65,11 +75,11 @@ export function TakeoverMask({ sessionId, channel, userId, displayName, unavaila
             {unavailable ? t('newChat.takeoverMask.bindingUnavailable') : t('newChat.takeoverMask.heading', { user: userLabel, channel: channelLabel })}
           </div>
           {!unavailable && <div className="text-12 font-normal leading-tight text-[var(--workingdir-text)]">
-            {t(desktopOnly ? 'newChat.takeoverMask.desktopOnly' : clientMode ? 'newChat.takeoverMask.revokeUnavailable' : 'newChat.takeoverMask.subtitle')}
+            {t(desktopOnly ? 'newChat.takeoverMask.desktopOnly' : revokeUnavailable ? 'newChat.takeoverMask.revokeUnavailable' : 'newChat.takeoverMask.subtitle')}
           </div>}
         </div>
       </div>
-      {!unavailable && !clientMode && <Button
+      {!unavailable && !desktopOnly && <Button
         variant="secondary"
         size="md"
         compact

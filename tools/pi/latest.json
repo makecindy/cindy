@@ -1,38 +1,38 @@
 {
-  "version": "1.8.0",
-  "tag_name": "v1.8.0",
-  "name": "v1.8.0",
-  "published_at": "2026-12-03T12:41:14Z",
+  "version": "1.11.0",
+  "tag_name": "v1.11.0",
+  "name": "v1.11.0",
+  "published_at": "2026-12-21T22:24:09Z",
   "runtimeAssets": {
     "darwin-arm64": {
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-darwin-arm64.tar.gz",
-      "sha256": "d5e34f47eea56ec0aad6ef1a3bebb7256dc33392cae5b642f51a35a8443604c4",
-      "size": 48179247
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-darwin-arm64.tar.gz",
+      "sha256": "44628583b354ea6ed3652befc8fbedffdea637086cd845d2e10e8347f2436621",
+      "size": 48239450
     },
     "darwin-x64": {
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-darwin-x64.tar.gz",
-      "sha256": "54f3bfabcac202c0787aa80e5948798e4d35afeed8e492dab8e11e1cad21eccb",
-      "size": 50688734
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-darwin-x64.tar.gz",
+      "sha256": "7a3dd4a2cc6ff92cca33553004b7137ed085c014eb6df0e902f9d0fe046f72ef",
+      "size": 50744902
     },
     "linux-x64": {
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-linux-x64.tar.gz",
-      "sha256": "acb943e33e71fe6f4db786f869724d3f43fa20dccac5d6b6b7e0d7461831a2f0",
-      "size": 59026468
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-linux-x64.tar.gz",
+      "sha256": "347e2f9f2a33eca08b60587e227ea9262772bf1f344708a9b7fc31f7d2bcb6ba",
+      "size": 59083830
     },
     "linux-arm64": {
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-linux-arm64.tar.gz",
-      "sha256": "028f26cc2d025091b994193660d5dc08ad50a71b4ec14928661ae3c9ab6e2f9e",
-      "size": 58892743
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-linux-arm64.tar.gz",
+      "sha256": "d13dfb0ea87bbac2b740b7a290e44aeded314aef8376a709cb01254528186ca9",
+      "size": 58949800
     },
     "win32-x64": {
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-windows-x64.zip",
-      "sha256": "0281e77aa0f6f0c7d7dbdc06dd1506595641fc33668bade8ab5e319d686ed879",
-      "size": 62045181
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-windows-x64.zip",
+      "sha256": "551ef784e8cb1e9ad72fe0ba266302072517794e695db2463c1b6f5a39115811",
+      "size": 62102743
     },
     "win32-arm64": {
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-windows-arm64.zip",
-      "sha256": "d7360bf2c005df7c263385b7de5673f3cdc0cf3ec82aa4f19715f3ab8631f44c",
-      "size": 56721719
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-windows-arm64.zip",
+      "sha256": "83f550a7f79a390394ece85068c71aae527a70c9282040db0af3253eac846464",
+      "size": 56778990
     }
   }
 }

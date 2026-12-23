@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const captured = vi.hoisted(() => ({
   os: "android" as "android" | "ios",
+  headerHeight: 88,
+  blurHeights: [] as number[],
   screenHeader: [] as Record<string, unknown>[],
   stackOptions: [] as Record<string, unknown>[],
 }));
@@ -40,6 +42,15 @@ vi.mock("@/components/MobilePrimitives", () => ({
     return null;
   },
 }));
+vi.mock("@/session/SessionHeaderNativeControls", () => ({
+  SessionHeaderNativeBlur: ({ height }: { height: number }) => {
+    captured.blurHeights.push(height);
+    return null;
+  },
+}));
+vi.mock("@/session/useOptionalHeaderHeight", () => ({
+  useOptionalHeaderHeight: () => captured.headerHeight,
+}));
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
   return {
@@ -54,6 +65,8 @@ import { SimpleStackHeader } from "@/platform/chrome/SimpleStackHeader";
 
 describe("SimpleStackHeader follows the iOS single-line title on Android", () => {
   beforeEach(() => {
+    captured.headerHeight = 88;
+    captured.blurHeights = [];
     captured.screenHeader = [];
     captured.stackOptions = [];
   });
@@ -93,6 +106,27 @@ describe("SimpleStackHeader follows the iOS single-line title on Android", () =>
     } }));
     expect(captured.stackOptions[0]).toMatchObject({ headerTransparent: false, headerStyle: { backgroundColor: lightColors.surface } });
     expect(captured.stackOptions[0]?.headerBlurEffect).toBeUndefined();
+    expect(captured.blurHeights).toEqual([]);
+  });
+
+  it("renders feathered native header blur inside scroll-edge mode only while wallpaper is visible", () => {
+    captured.os = "ios";
+    renderToStaticMarkup(createElement(SimpleStackHeader, {
+      scrollEdge: true,
+      title: "Direct thread",
+      wallpaper: { selected: "cindy-whisper", dynamic: false, custom: null, appearance: { visibility: 22, blur: 0 } },
+    }));
+    expect(captured.stackOptions[0]).toMatchObject({ headerTransparent: true, headerStyle: { backgroundColor: "transparent" } });
+    expect(captured.stackOptions[0]?.headerBlurEffect).toBeUndefined();
+    expect(captured.blurHeights).toEqual([88]);
+
+    captured.blurHeights = [];
+    renderToStaticMarkup(createElement(SimpleStackHeader, {
+      scrollEdge: true,
+      title: "Direct thread",
+      wallpaper: { selected: "cindy-whisper", dynamic: false, custom: null, appearance: { visibility: 0, blur: 0 } },
+    }));
+    expect(captured.blurHeights).toEqual([]);
   });
 
   it("keeps iOS on the system navigation bar", () => {

@@ -5,18 +5,27 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { isDeviceLinkPermissionDeniedError } from './deviceLinkDirectoryGuard';
 
 let devices: DeviceLinkDeviceView[] | null = null;
 let devicesUpdatedAt = 0;
 let cachedForApi: object | null = null;
 let cachedOwner: DataOwnerGeneration | null = null;
+let onOwnerGenerationChanged: (() => void) | null = null;
+let ownerRefreshPending = false;
 subscribeDataOwnerGeneration(() => {
   cachedOwner = null;
   cachedForApi = null;
   devicesUpdatedAt = 0;
+  onOwnerGenerationChanged?.();
 });
 let registeredDeviceIds: ReadonlySet<string> | null = null;
 const subs = new Set<() => void>();
+const changeListeners = new Set<() => void>();
+function notifySubscribers(): void {
+  subs.forEach((fn) => fn());
+  changeListeners.forEach((fn) => fn());
+}
 const removalSubs = new Set<(deviceId: string) => void>();
 let started = false;
 const DEVICE_LIST_RETRY_BASE_MS = 2_000;
@@ -80,6 +89,7 @@ function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView
     if (
       x.deviceId !== y.deviceId ||
       x.name !== y.name ||
+      (x.isSelf && x.selfName !== y.selfName) ||
       x.platform !== y.platform ||
       (x.app ?? 'cindy') !== (y.app ?? 'cindy') ||
       x.online !== y.online ||
@@ -192,7 +202,7 @@ function setDevices(
   if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
-  subs.forEach((fn) => fn());
+  notifySubscribers();
   return true;
 }
 
@@ -211,7 +221,7 @@ function clearDevices(): void {
   cachedForApi = null;
   cachedOwner = null;
   initialRequestSettled = true;
-  subs.forEach((fn) => fn());
+  notifySubscribers();
 }
 
 function clearDirectoryExpiry(): void {
@@ -275,7 +285,7 @@ function retireDirectoryAtExpiry(): void {
   devices = null;
   initialRequestSettled = false;
   const requestChanged = setRequestState('loading', null);
-  if (hadRows || wasSettled || requestChanged) subs.forEach((fn) => fn());
+  if (hadRows || wasSettled || requestChanged) notifySubscribers();
   directoryRetireReplayPending = true;
   if (directoryRefreshInFlight === 0) {
     directoryRetireReplayPending = false;
@@ -290,7 +300,7 @@ function markRequestFailed(error: unknown): void {
   );
   if (initialRequestSettled && !requestChanged) return;
   initialRequestSettled = true;
-  subs.forEach((fn) => fn());
+  notifySubscribers();
 }
 
 export function renameDeviceLinkDevice(deviceId: string, name: string): void {
@@ -298,7 +308,7 @@ export function renameDeviceLinkDevice(deviceId: string, name: string): void {
   if (next === devices) return;
   devices = next as DeviceLinkDeviceView[];
   devicesUpdatedAt = Date.now();
-  subs.forEach((fn) => fn());
+  notifySubscribers();
 }
 
 export function removeDeviceLinkDevice(deviceId: string): void {
@@ -317,8 +327,13 @@ export function removeDeviceLinkDevice(deviceId: string): void {
     devices = devices.filter(device => device.deviceId !== deviceId);
     devicesUpdatedAt = Date.now();
   }
-  if (devices !== previous || membershipChanged || hadAccountDirectory) subs.forEach(fn => fn());
+  if (devices !== previous || membershipChanged || hadAccountDirectory) notifySubscribers();
   refreshImpl?.();
+}
+
+export function subscribeDeviceLinkDeviceListChanges(fn: () => void): () => void {
+  changeListeners.add(fn);
+  return () => { changeListeners.delete(fn); };
 }
 
 export function subscribeDeviceLinkDeviceRemoval(fn: (deviceId: string) => void): () => void {
@@ -331,6 +346,7 @@ function ensureStarted(): void {
   started = true;
   let linkStatus: 'stopped' | 'connecting' | 'online' | null = null;
   let linkStatusRevision = 0;
+  let permissionDenied = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryDelayMs = 0;
   let retryDeadlineMs = 0;
@@ -347,7 +363,7 @@ function ensureStarted(): void {
     if (gen !== loadGeneration) return;
     const retireReplay = directoryRetireReplayPending;
     directoryRetireReplayPending = false;
-    const shouldRefresh = (backgroundRetryRefreshPending || retireReplay) && linkStatus !== 'stopped';
+    const shouldRefresh = (backgroundRetryRefreshPending || retireReplay) && linkStatus !== 'stopped' && !permissionDenied;
     backgroundRetryRefreshPending = false;
     backgroundRetryReplayActive = false;
     if (shouldRefresh) refresh(false, true);
@@ -360,8 +376,17 @@ function ensureStarted(): void {
     }
   };
 
+  const clearPendingRetryState = (): void => {
+    clearRetryTimer();
+    retryDelayMs = 0;
+    retryDeadlineMs = 0;
+    backgroundRetryGeneration = null;
+    backgroundRetryRefreshPending = false;
+    backgroundRetryReplayActive = false;
+  };
+
   const scheduleRetry = (): void => {
-    if (retryTimer !== null || linkStatus === 'stopped') return;
+    if (retryTimer !== null || linkStatus === 'stopped' || permissionDenied) return;
     retryDelayMs = nextDeviceListRetryDelay(retryDelayMs);
     const wait = Math.max(retryDelayMs, Math.max(0, retryDeadlineMs - Date.now()));
     const armRetry = (remainingMs: number): void => {
@@ -383,7 +408,7 @@ function ensureStarted(): void {
     const settledChanged = devices === null && initialRequestSettled;
     if (settledChanged) initialRequestSettled = false;
     const requestChanged = setRequestState('loading', null);
-    if (settledChanged || requestChanged) subs.forEach((fn) => fn());
+    if (settledChanged || requestChanged) notifySubscribers();
   };
 
   const runRefresh = async (probeState: boolean, background = false): Promise<void> => {
@@ -391,6 +416,7 @@ function ensureStarted(): void {
     directoryRefreshInFlight += 1;
     const gen = loadGeneration;
     const statusRevisionAtStart = linkStatusRevision;
+    const ownerAtStart = getDataOwnerGeneration();
     if (background) backgroundRetryGeneration = gen;
     if (!background) {
       if (backgroundRetryGeneration !== null) backgroundRetryReplayActive = true;
@@ -398,23 +424,43 @@ function ensureStarted(): void {
       enterLoading();
     }
 
-    if (probeState || linkStatus === null) {
+    const deviceLink = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+    if (!deviceLink || typeof deviceLink.listDevices !== 'function') {
+      directoryRetireReplayPending = false;
+      clearPendingRetryState();
+      finishRefresh(gen, background);
+      return;
+    }
+
+    const getStateFn = deviceLink.getState;
+    if ((probeState || linkStatus === null) && typeof getStateFn === 'function') {
       try {
-        const state = await window.electronAPI.deviceLink.getState();
-        if (gen !== loadGeneration || statusRevisionAtStart !== linkStatusRevision) {
+        const state = await getStateFn();
+        if (gen !== loadGeneration || statusRevisionAtStart !== linkStatusRevision || !isDataOwnerGenerationCurrent(ownerAtStart)) {
           finishRefresh(gen, background);
           return;
         }
         linkStatus = state.linkStatus;
-      } catch {
-        if (gen !== loadGeneration || statusRevisionAtStart !== linkStatusRevision) {
+        if (linkStatus !== 'stopped') permissionDenied = false;
+      } catch (error) {
+        if (gen !== loadGeneration || statusRevisionAtStart !== linkStatusRevision || !isDataOwnerGenerationCurrent(ownerAtStart)) {
           finishRefresh(gen, background);
           return;
         }
+        if (isDeviceLinkPermissionDeniedError(error)) {
+          permissionDenied = true;
+          clearPendingRetryState();
+          clearDevices();
+        } else {
+          markRequestFailed(error);
+          scheduleRetry();
+        }
+        finishRefresh(gen, background);
+        return;
       }
     }
 
-    if (linkStatus === 'stopped') {
+    if (linkStatus === 'stopped' || (permissionDenied && !probeState)) {
       clearDevices();
       finishRefresh(gen, background);
       return;
@@ -422,9 +468,14 @@ function ensureStarted(): void {
 
     try {
       const requestedAt = { wall: Date.now(), mono: performance.now() };
-      const ownerAtStart = getDataOwnerGeneration();
       const apiAtStart = typeof window !== 'undefined' ? (window.electronAPI?.deviceLink ?? null) : null;
-      const result = await window.electronAPI.deviceLink.listDevices();
+      if (!apiAtStart || typeof apiAtStart.listDevices !== 'function') {
+        directoryRetireReplayPending = false;
+        clearPendingRetryState();
+        finishRefresh(gen, background);
+        return;
+      }
+      const result = await apiAtStart.listDevices();
       if (gen !== loadGeneration || !isDataOwnerGenerationCurrent(ownerAtStart)) {
         finishRefresh(gen, background);
         return;
@@ -433,6 +484,7 @@ function ensureStarted(): void {
       if (!Array.isArray(list) || !list.every(isDeviceLinkDeviceView)) {
         throw new Error('Invalid device list response');
       }
+      permissionDenied = false;
       clearRetryTimer();
       const source = result.stale ? 'stale' : result.partial ? 'partial' : 'complete';
       const authoritative = source === 'complete';
@@ -451,7 +503,14 @@ function ensureStarted(): void {
       );
       if ((!displayed || result?.partial === true) && !directoryRetireReplayPending) scheduleRetry();
     } catch (error) {
-      if (gen !== loadGeneration) {
+      if (gen !== loadGeneration || !isDataOwnerGenerationCurrent(ownerAtStart)) {
+        finishRefresh(gen, background);
+        return;
+      }
+      if (isDeviceLinkPermissionDeniedError(error)) {
+        permissionDenied = true;
+        clearPendingRetryState();
+        clearDevices();
         finishRefresh(gen, background);
         return;
       }
@@ -462,11 +521,24 @@ function ensureStarted(): void {
   };
 
   const refresh = (probeState = false, background = false): void => {
+    ownerRefreshPending = false;
     clearRetryTimer();
     void runRefresh(probeState, background);
   };
   refreshImpl = () => refresh(true);
+  onOwnerGenerationChanged = () => {
+    linkStatusRevision += 1;
+    linkStatus = null;
+    permissionDenied = false;
+    ownerRefreshPending = getDataOwnerGeneration().dataOwnerId !== null;
+    clearPendingRetryState();
+    clearDevices();
+    if (subs.size > 0 && ownerRefreshPending) {
+      refresh(true);
+    }
+  };
   window.electronAPI.deviceLink.onPresenceChanged((snap) => {
+    if (linkStatus === 'stopped' || permissionDenied) return;
     if (backgroundRetryGeneration !== null || backgroundRetryReplayActive) {
       if (shouldRefreshForPresence(devices, snap, 'ready')) backgroundRetryRefreshPending = true;
       return;
@@ -477,31 +549,25 @@ function ensureStarted(): void {
       return;
     refresh(false, retryPending);
   });
-  window.electronAPI.deviceLink.onStatusChanged((p) => {
+  window.electronAPI.deviceLink.onStatusChanged?.((p) => {
     linkStatusRevision += 1;
     linkStatus = p.status;
     if (p.status === 'stopped') {
-      clearRetryTimer();
-      retryDelayMs = 0;
-      retryDeadlineMs = 0;
+      clearPendingRetryState();
       clearDevices();
-      backgroundRetryGeneration = null;
-      backgroundRetryRefreshPending = false;
-      backgroundRetryReplayActive = false;
       return;
     }
+    permissionDenied = false;
     refresh();
   });
   window.electronAPI.deviceLink.onDeviceDirectoryInvalidated?.(() => {
-    clearRetryTimer();
-    retryDelayMs = 0;
-    retryDeadlineMs = 0;
-    backgroundRetryGeneration = null;
-    backgroundRetryRefreshPending = false;
-    backgroundRetryReplayActive = false;
+    clearPendingRetryState();
     clearDevices();
   });
-  window.electronAPI.deviceLink.onControlTargetChanged(() => refresh());
+  window.electronAPI.deviceLink.onControlTargetChanged?.(() => {
+    if (linkStatus === 'stopped' || permissionDenied) return;
+    refresh();
+  });
 
   refresh(true);
 }
@@ -509,6 +575,7 @@ function ensureStarted(): void {
 function subscribe(fn: () => void): () => void {
   subs.add(fn);
   ensureStarted();
+  if (ownerRefreshPending) refreshImpl?.();
   return () => {
     subs.delete(fn);
   };
@@ -533,6 +600,18 @@ function getSnapshot(): DeviceLinkDeviceView[] | null {
 
 export function useDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
   return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+export function readDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
+  return getSnapshot();
+}
+
+export function readRegisteredDeviceIds(): ReadonlySet<string> | null {
+  return registeredDeviceIds;
+}
+
+export function readDeviceLinkDeviceListSettled(): boolean {
+  return getInitialRequestSettledSnapshot();
 }
 
 export interface DeviceLinkDeviceIconInputs {

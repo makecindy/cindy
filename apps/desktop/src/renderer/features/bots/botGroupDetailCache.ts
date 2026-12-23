@@ -5,21 +5,37 @@ import { patchBotGroupMessageAttachments, type BotGroupChangedPayload, type BotG
 
 const CACHE_MISS_TTL_MS = 5_000;
 
+type ReadLedger = { floor?: string; pending: Set<{ seq: string }> };
+
+const raiseRead = (read: string | undefined, seq: string) =>
+  BigInt(seq) > BigInt(read && /^\d+$/.test(read) ? read : '0') ? seq : read;
+const ledgerRead = (ledger: ReadLedger) =>
+  [...ledger.pending].reduce((read, request) => raiseRead(read, request.seq), ledger.floor);
+
 type Entry = {
   groupId: string;
   group?: BotGroupDetail;
   latestRead?: symbol;
   pending?: Promise<BotGroupDetail | undefined>;
   cacheMissAt?: number;
+  read?: ReadLedger;
 };
 const entries = new Map<string, Entry>();
+const subscribers = new Map<string, Set<(group: BotGroupDetail) => void>>();
 let stopOwner: (() => void) | undefined;
 let stopListening: (() => void) | undefined;
 const cacheKey = (owner: DataOwnerGeneration, groupId: string, direct: boolean) =>
   JSON.stringify([owner.dataOwnerId, owner.generation, groupId, direct]);
 
+function notifyDetail(key: string, group: BotGroupDetail) {
+  const bucket = subscribers.get(key);
+  if (!bucket) return;
+  for (const listener of [...bucket]) listener(group);
+}
+
 export function clearBotGroupDetails() {
   entries.clear();
+  subscribers.clear();
   stopListening?.();
   stopListening = undefined;
   stopOwner?.();
@@ -32,6 +48,74 @@ export function forgetBotGroupDetail(groupId: string) {
   }
 }
 
+export function patchBotGroupDetailRead(
+  groupId: string,
+  patch: {
+    readSeq?: string;
+    clearedThreadRootId?: string;
+  },
+): (ok: boolean) => void {
+  const owner = getDataOwnerGeneration();
+  const settles: Array<(ok: boolean) => void> = [];
+  const ownerPrefix = JSON.stringify([owner.dataOwnerId, owner.generation]).slice(0, -1) + ',';
+  for (const [key, entry] of entries) {
+    if (!key.startsWith(ownerPrefix)) continue;
+    if (entry.groupId !== groupId && entry.group?.id !== groupId) continue;
+    const group = entry.group;
+    if (!group) continue;
+    let next = group;
+    if (patch.readSeq && /^\d+$/.test(patch.readSeq)) {
+      const ledger: ReadLedger = entry.read && ledgerRead(entry.read) === group.readSequence
+        ? entry.read : { floor: group.readSequence, pending: new Set() };
+      const request = { seq: patch.readSeq };
+      ledger.pending.add(request);
+      entry.read = ledger;
+      const readSequence = raiseRead(group.readSequence, request.seq);
+      if (readSequence !== group.readSequence) next = { ...next, readSequence };
+      settles.push(ok => {
+        const current = entry.group;
+        if (entries.get(key) !== entry || entry.read !== ledger || !current || !ledger.pending.has(request)) return;
+        if (current.readSequence !== ledgerRead(ledger)) {
+          entry.read = undefined;
+          return;
+        }
+        ledger.pending.delete(request);
+        if (ok) ledger.floor = raiseRead(ledger.floor, request.seq);
+        const settled = ledgerRead(ledger);
+        if (settled !== current.readSequence) entry.group = { ...current, readSequence: settled };
+        if (!ledger.pending.size) entry.read = undefined;
+      });
+    }
+    if (patch.clearedThreadRootId) {
+      const rootId = patch.clearedThreadRootId;
+      if (next.threads?.some(thread => thread.rootId === rootId && (thread.unread.count > 0 || thread.unread.mentioned))) {
+        next = {
+          ...next,
+          threads: next.threads.map(thread =>
+            thread.rootId === rootId
+              ? { ...thread, unread: { count: 0, mentioned: false } }
+              : thread,
+          ),
+        };
+      }
+      if (next.messages.some(message => message.id === rootId && message.threadUnread && (message.threadUnread.count > 0 || message.threadUnread.mentioned))) {
+        next = {
+          ...next,
+          messages: next.messages.map(message =>
+            message.id === rootId && message.threadUnread
+              ? { ...message, threadUnread: { count: 0, mentioned: false } }
+              : message,
+          ),
+        };
+      }
+    }
+    if (next !== group) entry.group = next;
+  }
+  return ok => {
+    if (isDataOwnerGenerationCurrent(owner)) for (const settle of settles) settle(ok);
+  };
+}
+
 function applyChange(payload: BotGroupChangedPayload) {
   for (const [key, entry] of entries) {
     const group = entry.group;
@@ -42,7 +126,10 @@ function applyChange(payload: BotGroupChangedPayload) {
     } else if (payload.change === 'attachments' && group && payload.attachments) {
       const updates = new Map(payload.attachments.map(item => [item.id, item]));
       const messages = patchBotGroupMessageAttachments(group.messages, updates);
-      if (messages !== group.messages) entry.group = { ...group, messages };
+      if (messages !== group.messages) {
+        entry.group = { ...group, messages };
+        notifyDetail(key, entry.group);
+      }
     } else if (group && payload.messages?.length && payload.historyRevision && payload.historyRevision === group.historyRevision) {
       const floor = group.hasMoreBefore ? (group.pageOldestSequence ?? group.messages[0]?.sequence) : undefined;
       const existingIds = new Set(group.messages.map(item => item.id));
@@ -61,6 +148,7 @@ function applyChange(payload: BotGroupChangedPayload) {
         entry.group = { ...group, messages: page, hasMoreBefore: group.hasMoreBefore || messages.length > page.length,
           pageOldestSequence: messages.length > page.length ? page[0]?.sequence : group.pageOldestSequence,
           pageNewestSequence: added.at(-1)?.sequence ?? group.pageNewestSequence };
+        notifyDetail(key, entry.group);
       }
     } else {
       entries.delete(key);
@@ -91,6 +179,24 @@ export function cachedBotGroupDetail(groupId: string, direct: boolean) {
   return entry.group;
 }
 
+export function subscribeBotGroupDetail(groupId: string, direct: boolean, listener: (group: BotGroupDetail) => void): () => void {
+  stopOwner ??= subscribeDataOwnerGeneration(clearBotGroupDetails);
+  const owner = getDataOwnerGeneration();
+  const key = cacheKey(owner, groupId, direct);
+  let bucket = subscribers.get(key);
+  if (!bucket) {
+    bucket = new Set();
+    subscribers.set(key, bucket);
+  }
+  bucket.add(listener);
+  return () => {
+    const current = subscribers.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (!current.size) subscribers.delete(key);
+  };
+}
+
 export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: string, direct: boolean) {
   const entry = entryFor(owner, groupId, direct);
   const key = cacheKey(owner, groupId, direct);
@@ -105,7 +211,9 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
     }
     if (group.id === groupId) {
       entry.group = group;
+      entry.read = undefined;
       entry.cacheMissAt = undefined;
+      notifyDetail(key, group);
     }
   };
 }

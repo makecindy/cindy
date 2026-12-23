@@ -1,7 +1,7 @@
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import { conversationSearchStatusScope, matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
 import { isTeammateTaskSession } from '../../shared/sessionSource';
 import { conversationSearchTitle } from '../../shared/conversationSearch';
 import type {
@@ -14,17 +14,20 @@ import type {
   ConversationSearchSortBy,
   ConversationSearchStatusFilter,
 } from '../../shared/conversationSearch';
+import type { RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import type { Session } from '@/lib/ccAgent.types';
 import { fuzzyMatch } from '@/features/cc-agent/lib/fuzzyMatch';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isSearchableSession } from '@/lib/orcaSessionIdentity';
 import {
   MACHINE_ALL,
   MACHINE_LOCAL,
   type MachineSelection,
 } from '@/features/device-link/selectedMachineStore';
 import {
+  deviceLinkProjectKey,
   normalizeProjectKey,
   projectKeyComparisonKey,
+  type ProjectKeyComparisonScope,
 } from '../../shared/projectKeys';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -308,6 +311,7 @@ export function searchCachedSessionsByTitle(
 
   const parsed = parseConversationSearchQuery(query);
   const filters = request.filters ?? {};
+  const status = conversationSearchStatusScope(request);
   const sessionIds = normalizeSessionIds(filters.sessionIds);
   if (sessionIds && sessionIds.length === 0) {
     return emptyConversationSearchResponse(query);
@@ -316,19 +320,20 @@ export function searchCachedSessionsByTitle(
   const workingDirs = normalizeWorkingDirSet(filters.workingDirs);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all');
   const titleMatches: Array<{
-    session: ConversationSearchSessionSummary;
+    session: Session;
     score: number;
     indices: number[];
     index: number;
+    activityMs: number | undefined;
   }> = [];
 
   sessions.forEach((session, index) => {
-    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || isOrcaWorkerSession(session)) return;
+    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isSearchableSession(session, status)) return;
     if (projectTasksOnly && session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return;
     if (allowed && !allowed.has(session.id)) return;
     if (!matchesPluginSessionSource(session, filters.pluginSource)) return;
     if (!matchesWorkingDirSet(sessionTaskProjectDirectory(session), workingDirs)) return;
-    if (!matchesStatus(session.status, filters.status ?? 'all')) return;
+    if (!matchesStatus(session.status, status)) return;
     if (
       filters.agentKind &&
       filters.agentKind !== 'all' &&
@@ -336,7 +341,11 @@ export function searchCachedSessionsByTitle(
     ) {
       return;
     }
-    if (activityCutoff !== null && sessionActivityMs(session) < activityCutoff) return;
+    let activityMs: number | undefined;
+    if (activityCutoff !== null) {
+      activityMs = sessionActivityMs(session);
+      if (activityMs < activityCutoff) return;
+    }
     const title = session.source === 'plugin-page' ? session.title : conversationSearchTitle(session.title, request.unnamedLabel);
     const match = parsed.explicit ? matchExplicitConversationSearchText(title, parsed) : fuzzyMatch(title, query);
     const source = session.pluginSession?.name;
@@ -344,17 +353,19 @@ export function searchCachedSessionsByTitle(
       ? matchExplicitConversationSearchText(source, parsed) : fuzzyMatch(source, query));
     if (!match && !sourceMatch) return;
     titleMatches.push({
-      session: sessionToSearchSummary(session),
+      session,
+      activityMs,
       score: match?.score ?? (sourceMatch ? sourceMatch.score : 0),
       indices: match?.indices ?? [],
       index,
     });
   });
 
+  const activity = (match: typeof titleMatches[number]) => (match.activityMs ??= sessionActivityMs(match.session));
   titleMatches.sort(
     (a, b) =>
       b.score - a.score ||
-      sessionActivityMs(b.session) - sessionActivityMs(a.session) ||
+      activity(b) - activity(a) ||
       a.index - b.index,
   );
 
@@ -362,7 +373,7 @@ export function searchCachedSessionsByTitle(
   const results: ConversationSearchResultItem[] = titleMatches
     .slice(0, limit)
     .map((match, index) => ({
-      session: match.session,
+      session: sessionToSearchSummary(match.session),
       matchKind: 'title',
       titleMatchIndices: match.indices,
       titleScore: match.score,
@@ -418,14 +429,14 @@ export function filterResultsByWorkingDirs(
 
 export function filterResultsByRequestFilters(
   response: ConversationSearchResponse,
-  request: Pick<ConversationSearchRequest, 'filters'>,
+  request: Pick<ConversationSearchRequest, 'filters' | 'includeArchived'>,
   projectTasksOnly = false,
 ): ConversationSearchResponse {
   const filters = request.filters ?? {};
   const allowedDirs = normalizeWorkingDirSet(filters.workingDirs);
   const allowedIds = filters.sessionIds && new Set(filters.sessionIds);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all');
-  const status = filters.status ?? 'all';
+  const status = conversationSearchStatusScope(request);
   const agentKind = filters.agentKind ?? 'all';
   return {
     ...response,
@@ -435,7 +446,7 @@ export function filterResultsByRequestFilters(
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
       if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
       if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
-      if (isOrcaWorkerSession(item.session)) return false;
+      if (!isSearchableSession(item.session, status)) return false;
       if (!matchesStatus(item.session.status, status)) return false;
       if (agentKind !== 'all' && item.session.agentKind !== agentKind) return false;
       if (activityCutoff !== null && sessionActivityMs(item.session) < activityCutoff) {
@@ -449,8 +460,9 @@ export function filterResultsByRequestFilters(
 export function shouldReleaseConversationSearchLock(args: {
   lockedProjectKey: string | null;
   visibleProjects: readonly { projectKey: string }[];
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   machineSelection?: MachineSelection;
+  authoritativeRemoteCatalogs?: RemoteProjectCatalogs;
 }): boolean {
   if (!args.lockedProjectKey) return false;
   if (
@@ -459,11 +471,18 @@ export function shouldReleaseConversationSearchLock(args: {
   ) {
     return true;
   }
-  if (args.visibleProjects.length === 0) return false;
   const lockedComparison = projectKeyComparisonKey(
     args.lockedProjectKey,
     args.localPlatform,
   );
+  if (args.visibleProjects.length === 0) {
+    const deviceId = deviceIdFromProjectKey(args.lockedProjectKey);
+    const rows = deviceId === null ? undefined : args.authoritativeRemoteCatalogs?.get(deviceId);
+    return deviceId !== null && rows !== undefined && !rows.some(row =>
+      row.hidden !== true && row.exists !== false &&
+      projectKeyComparisonKey(deviceLinkProjectKey(deviceId, row.path), args.localPlatform) === lockedComparison,
+    );
+  }
   if (lockedComparison == null) return true;
   return !args.visibleProjects.some((project) => {
     const comparison = projectKeyComparisonKey(project.projectKey, args.localPlatform);

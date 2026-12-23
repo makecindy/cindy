@@ -4,7 +4,7 @@ import { messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source'
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import type { CompanionCloudState } from './state.js';
-import { chatRejection, errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionLog } from './types.js';
+import { chatRejection, errorCode, isTransientAttachmentFailure, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 
 export interface CompanionMirrorRow {
   id: string;
@@ -74,6 +74,7 @@ export function mirrorSourceLabel(meta: Record<string, unknown>): string | null 
 }
 
 export interface CompanionMirrorAttachment {
+  delivered?: boolean;
   id: string; name: string; category: 'image' | 'file'; mimeType: string; size: number; url: string | null; path: string | null;
 }
 
@@ -123,6 +124,16 @@ export function mirrorMessageText(row: CompanionMirrorRow, options: { placeholde
   return options.placeholders === false ? text.trim() : result;
 }
 
+function isRestoredCloudCopy(row: CompanionMirrorRow): boolean {
+  const [marker, sessionId, rowId, source, cloudId, ...rest] = row.clientId.split(':');
+  return marker === 'restored' && !!sessionId && rowId === row.id
+    && `${source}:` === COMPANION_HISTORY_CLIENT_PREFIX && !!cloudId && rest.length === 0;
+}
+
+function mirrorUploadText(text: string): string {
+  return text.replaceAll('\0', '\uFFFD');
+}
+
 export function splitMirrorText(text: string): string[] {
   const parts: string[] = [];
   let rest = text;
@@ -136,12 +147,57 @@ export function splitMirrorText(text: string): string[] {
   return parts;
 }
 
+export function partialMirrorUploadTail(row: CompanionMirrorRow, uploaded: readonly { name: string }[]): string | null {
+  if (row.role !== 'user' || !uploaded.length) return null;
+  const names = attachmentNames(parse(row.content));
+  if (uploaded.length >= names.length) return null;
+  const available = mirrorAttachments(row).filter(file => file.size <= MIRROR_ATTACHMENT_MAX_BYTES);
+  for (const { name } of uploaded) {
+    const index = available.findIndex(file => mirrorUploadText(file.name).trim() === name);
+    if (index < 0) return null;
+    const [file] = available.splice(index, 1);
+    const at = names.indexOf(file!.name);
+    if (at < 0) return null;
+    names.splice(at, 1);
+  }
+  const text = mirrorMessageText(row, { placeholders: false });
+  if (text === null) return null;
+  const body = [text, ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
+  return splitMirrorText(mirrorUploadText(body)).at(-1)?.trim() ?? null;
+}
+
+export function mirrorUploadTextPieces(row: CompanionMirrorRow): string[] {
+  const full = mirrorMessageText(row);
+  if (full === null) return [];
+  const pieces = new Set<string>();
+  const addPieces = (text: string) => {
+    for (const piece of splitMirrorText(mirrorUploadText(text))) {
+      const trimmed = piece.trim();
+      if (trimmed) pieces.add(trimmed);
+    }
+  };
+  addPieces(full);
+  const textOnly = mirrorMessageText(row, { placeholders: false }) ?? '';
+  if (textOnly !== full) {
+    if (textOnly) addPieces(textOnly);
+    else pieces.add('');
+  }
+  return [...pieces];
+}
+
 interface ImportMessage {
   sourceId: string; authorId: string; createdAt: string; content: Array<{ type: string; text?: string; mediaId?: string; caption?: string }>;
 }
 
 export type CompanionMediaUpload = (roomId: string, source: string, attachments: CompanionMirrorAttachment[], authorId: string) =>
   Promise<Array<{ type: string; mediaId?: string; caption?: string }>>;
+
+class CompanionMirrorStopped extends Error {
+  constructor() { super('COMPANION_MIRROR_STOPPED'); }
+}
+
+type MirrorGuard = () => Promise<void>;
+const unguarded: MirrorGuard = async () => {};
 
 export function createCompanionMirror(deps: {
   api: CompanionApi;
@@ -151,21 +207,34 @@ export function createCompanionMirror(deps: {
   rowsAfter: (sessionId: string, cursor: CompanionMirrorCursor, limit: number) => Promise<CompanionMirrorRow[]>;
   latestRows: (sessionId: string, limit: number) => Promise<CompanionMirrorRow[]>;
   uploadMedia?: CompanionMediaUpload;
-  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string, unavailable: (name: string) => void) => Promise<CompanionMirrorAttachment[]>;
+  syncSince?: (botId: string) => number | undefined;
+  sessionClearedAt?: (sessionId: string) => Promise<number | null>;
   log?: CompanionLog;
 }) {
-  async function ensureRoom(botId: string, actorId: string, name: string): Promise<string> {
+  async function ensureRoom(botId: string, actorId: string, name: string, assertWritable?: () => void, request = deps.api): Promise<string> {
     const known = deps.state.bot(botId);
-    if (known?.actorId === actorId && known.roomId) return known.roomId;
+    if (known?.actorId === actorId && known.roomId) {
+      if (assertWritable && !/^[0-9a-f-]{1,64}$/i.test(known.roomId)) throw new Error('INVALID_ROOM_ID');
+      return known.roomId;
+    }
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
     let room: { id: string };
     try {
-      room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body }),
+      );
     } catch (error) {
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
-      room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body }),
+      );
     }
+    if (assertWritable && (typeof room?.id !== 'string' || !/^[0-9a-f-]{1,64}$/i.test(room.id))) throw new Error('INVALID_ROOM_ID');
+    assertWritable?.();
     deps.state.update(botId, actorId, entry => { entry.roomId = room.id; });
     return room.id;
   }
@@ -177,27 +246,40 @@ export function createCompanionMirror(deps: {
     return typeof pending?.runtimeId === 'string' && pending.runtimeId === row.samplingRuntimeId;
   };
 
-  async function importRows(botId: string, actorId: string, roomId: string, sessionId: string, rows: CompanionMirrorRow[], advance = true) {
+  async function importRows(botId: string, actorId: string, roomId: string, sessionId: string, rows: CompanionMirrorRow[], advance = true,
+    guard: MirrorGuard = unguarded) {
+    await guard();
     const parts: Array<{ message: ImportMessage; row: number; last: boolean; bytes: number }> = [];
     const pendingAt = rows.findIndex(blocksCursor);
     const safeCount = pendingAt < 0 ? rows.length : pendingAt;
     const recent = new Set(deps.state.bot(botId)?.mirror?.recent ?? []);
+    const since = deps.syncSince?.(botId);
+    const clearedAt = deps.sessionClearedAt ? await deps.sessionClearedAt(sessionId) : null;
+    await guard();
     for (const [index, row] of rows.entries()) {
-      if (recent.has(row.id) || !mirrorMessageText(row)) continue;
+      if (recent.has(row.id) || isRestoredCloudCopy(row) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)
+        || (clearedAt !== null && row.createdAt <= clearedAt)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;
       const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];
       const uploaded: string[] = [];
+      await guard();
+      const unavailable = new Set<string>();
       const replyFiles = row.role === 'assistant' && deps.uploadMedia && deps.replyAttachments
-        ? await deps.replyAttachments(botId, sessionId, row, mirrorMessageText(row, { placeholders: false }) ?? '').catch((error: unknown) => {
+        ? await deps.replyAttachments(botId, sessionId, row, mirrorMessageText(row, { placeholders: false }) ?? '', name => unavailable.add(name)).catch((error: unknown) => {
           deps.log?.warn('Companion reply files could not be listed', { code: errorCode(error) });
           return [];
         }) : [];
       for (const file of deps.uploadMedia ? [...mirrorAttachments(row), ...replyFiles] : []) {
         if (file.size > MIRROR_ATTACHMENT_MAX_BYTES) continue;
-        try { media.push(...await deps.uploadMedia!(roomId, sourceId, [file], authorId)); uploaded.push(file.name); }
-        catch (error) {
+        await guard();
+        try {
+          const attachment = { ...file, name: mirrorUploadText(file.name) };
+          media.push(...await deps.uploadMedia!(roomId, sourceId, [attachment], authorId));
+          uploaded.push(file.name);
+        } catch (error) {
           if (isTransientAttachmentFailure(error)) throw error;
+          if (file.delivered) unavailable.add(file.name);
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
         }
       }
@@ -206,7 +288,8 @@ export function createCompanionMirror(deps: {
       const text = media.length
         ? [mirrorMessageText(row, { placeholders: false }) ?? '', ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n')
         : mirrorMessageText(row) ?? '';
-      const pieces = text ? splitMirrorText(text) : [''];
+      const body = [text, ...[...unavailable].map(name => '[附件未同步: ' + name + ']')].filter(Boolean).join('\n');
+      const pieces = body ? splitMirrorText(mirrorUploadText(body)) : [''];
       pieces.forEach((piece, n) => {
         const last = n === pieces.length - 1;
         const message: ImportMessage = {
@@ -245,6 +328,7 @@ export function createCompanionMirror(deps: {
       }
       const batch = parts.slice(start, end).map(part => part.message);
       const operationId = `companion-import:${createHash('sha256').update(JSON.stringify(batch)).digest('hex').slice(0, 48)}`;
+      await guard();
       try {
         await deps.api(`/conversations/${roomId}/import`, 'POST', { operationId, messages: batch });
       } catch (error) {
@@ -261,46 +345,60 @@ export function createCompanionMirror(deps: {
     return safeCount;
   }
 
-  async function syncBot(botId: string, actorId: string, name: string, options: { drain?: boolean } = {}): Promise<void> {
+  async function syncBot(botId: string, actorId: string, name: string, options: { drain?: boolean; allowed?: () => boolean | Promise<boolean> } = {}): Promise<void> {
+    const allowed = options.allowed;
+    const guard: MirrorGuard = allowed ? async () => { if (!await allowed()) throw new CompanionMirrorStopped(); } : unguarded;
+    try {
+      await mirrorBot(botId, actorId, name, options.drain === true, guard);
+    } catch (error) {
+      if (!(error instanceof CompanionMirrorStopped)) throw error;
+    }
+  }
+
+  async function mirrorBot(botId: string, actorId: string, name: string, drain: boolean, guard: MirrorGuard): Promise<void> {
+    await guard();
     const sessionId = await deps.canonicalSession(botId);
     if (!sessionId) return;
+    await guard();
     const roomId = await ensureRoom(botId, actorId, name);
+    await guard();
     const known = deps.state.bot(botId);
     const cursor = known?.actorId === actorId && known.mirror?.sessionId === sessionId ? known.mirror : null;
     if (!cursor) {
       const rows = (await deps.latestRows(sessionId, BACKFILL_SCAN)).reverse();
+      await guard();
       const eligible = rows.flatMap((row, index) => mirrorMessageText(row) ? [index] : []);
       const from = eligible.length > COMPANION_BACKFILL_LIMIT ? eligible[eligible.length - COMPANION_BACKFILL_LIMIT]! : 0;
       deps.state.update(botId, actorId, entry => { entry.mirror = { sessionId, createdAt: 0, id: '' }; });
       const selected = rows.slice(from);
       if (selected.length) {
-        const safeCount = await importRows(botId, actorId, roomId, sessionId, selected);
-        if (options.drain && safeCount < selected.length) throw new Error('COMPANION_STILL_CHANGING');
+        const safeCount = await importRows(botId, actorId, roomId, sessionId, selected, true, guard);
+        if (drain && safeCount < selected.length) throw new Error('COMPANION_STILL_CHANGING');
       }
-      if (options.drain) await backfillBot(botId, actorId, roomId, sessionId, true);
+      if (drain) await backfillBot(botId, actorId, roomId, sessionId, true, guard);
       return;
     }
     const recent = new Set(cursor.recent ?? []);
     const behind = (row: CompanionMirrorRow) => row.createdAt < cursor.createdAt || (row.createdAt === cursor.createdAt && row.id <= cursor.id);
     const missed = (await deps.rowsAfter(sessionId, { createdAt: cursor.createdAt - RESCAN_WINDOW_MS, id: '' }, RESCAN_LIMIT))
       .filter(row => behind(row) && !recent.has(row.id) && mirrorMessageText(row));
-    if (missed.length) await importRows(botId, actorId, roomId, sessionId, missed, false);
+    if (missed.length) await importRows(botId, actorId, roomId, sessionId, missed, false, guard);
     let after: CompanionMirrorCursor = { createdAt: cursor.createdAt, id: cursor.id };
-    for (let page = 0; options.drain || page < MAX_PAGES; page += 1) {
+    for (let page = 0; drain || page < MAX_PAGES; page += 1) {
       const rows = await deps.rowsAfter(sessionId, after, PAGE);
       if (!rows.length) break;
-      const safeCount = await importRows(botId, actorId, roomId, sessionId, rows);
+      const safeCount = await importRows(botId, actorId, roomId, sessionId, rows, true, guard);
       if (safeCount < rows.length) {
-        if (options.drain) throw new Error('COMPANION_STILL_CHANGING');
+        if (drain) throw new Error('COMPANION_STILL_CHANGING');
         break;
       }
       after = rows[rows.length - 1]!;
       if (rows.length < PAGE) break;
     }
-    await backfillBot(botId, actorId, roomId, sessionId, options.drain === true);
+    await backfillBot(botId, actorId, roomId, sessionId, drain, guard);
   }
 
-  async function backfillBot(botId: string, actorId: string, roomId: string, sessionId: string, drain: boolean) {
+  async function backfillBot(botId: string, actorId: string, roomId: string, sessionId: string, drain: boolean, guard: MirrorGuard) {
     const entry = deps.state.bot(botId);
     const mirror = entry?.mirror;
     if (!mirror || mirror.sessionId !== sessionId) return;
@@ -313,7 +411,7 @@ export function createCompanionMirror(deps: {
       const rows = fetched.filter(behindMirror);
       const recent = new Set(deps.state.bot(botId)?.mirror?.recent ?? []);
       const pending = rows.filter(row => !recent.has(row.id));
-      if (pending.length) await importRows(botId, actorId, roomId, sessionId, pending, false);
+      if (pending.length) await importRows(botId, actorId, roomId, sessionId, pending, false, guard);
       const pendingAt = rows.findIndex(blocksCursor);
       const safeCount = pendingAt < 0 ? rows.length : pendingAt;
       if (safeCount) after = rows[safeCount - 1]!;

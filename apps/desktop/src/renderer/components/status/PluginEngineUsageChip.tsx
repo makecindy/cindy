@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { PLUGIN_USAGE_ERROR_RETRY_MS, PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
@@ -10,8 +12,9 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
 import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
@@ -21,6 +24,7 @@ import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { pluginEngineProviderId } from '../../../shared/pluginEngines';
+import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
   registerStatusBarCard,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
@@ -53,6 +57,16 @@ import {
 } from './pluginEngineUsageAccount';
 
 const REMAINING_PLACEHOLDER = '__REMAINING__';
+const SETTLING_READ_DELAY_MS = 3 * PLUGIN_USAGE_READ_INTERVAL_MS;
+const settlingReads = new WeakMap<DataOwnerGeneration, Map<string, number | null>>();
+
+function settlingReadsFor(owner: DataOwnerGeneration): Map<string, number | null> {
+  const existing = settlingReads.get(owner);
+  if (existing) return existing;
+  const created = new Map<string, number | null>();
+  settlingReads.set(owner, created);
+  return created;
+}
 
 interface PluginChipWindowSegment extends ChipWindowSlot {
   label: string;
@@ -130,9 +144,25 @@ export function PluginEngineUsageChip({
 }) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
-  const [usage, setUsage] = useState<GhostHarnessUsage | null>(null);
+  const peekTask = sessionId ? {
+    sessionId,
+    ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
+  } : undefined;
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${deviceId ?? ''}:${engineKey}:${sessionId ?? ''}:${hosted ? '1' : '0'}:${hostedForDeviceId ?? ''}`;
+  const [usageState, setUsageState] = useState<{ targetKey: string; usage: GhostHarnessUsage | null }>(() => ({
+    targetKey,
+    usage: peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask),
+  }));
+  const usage = usageState.targetKey === targetKey
+    ? usageState.usage
+    : peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask);
   const [now, setNow] = useState(Date.now);
   const refresh = useRef<() => void>(() => {});
+  const pollsWhileRunning = !deviceId && !hosted && !hostedForDeviceId
+    && isAntigravityProviderId(pluginEngineProviderId(engineKey));
+  const runningRef = useRef(running);
+  runningRef.current = running;
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
@@ -140,9 +170,14 @@ export function PluginEngineUsageChip({
     let pending = false;
     let retriedMissingUsage = false;
     let nextRead = 0;
+    let resumeAt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const settling = settlingReadsFor(owner);
     const check = async () => {
-      if (!active || document.hidden || pending || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+      resumeAt = 0;
+      if (pollsWhileRunning && runningRef.current) settling.set(targetKey, null);
+      if (!isWindowShown() || pending) return;
       clearTimeout(timer);
       const delay = nextRead - Date.now();
       if (delay > 0) {
@@ -150,91 +185,128 @@ export function PluginEngineUsageChip({
         return;
       }
       pending = true;
+      const startedRunning = runningRef.current;
       const task = sessionId ? {
         sessionId,
         ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
       } : undefined;
+      const startedAt = Date.now();
       const read = readPluginEngineUsage(owner, deviceId, engineKey, task);
+      const requested = read.freshUntil === Infinity;
       const snapshot = await read.result;
       nextRead = read.freshUntil;
       pending = false;
       if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       setNow(Date.now());
-      setUsage(snapshot);
+      setUsageState({ targetKey, usage: snapshot });
       if (deviceId && !snapshot && !retriedMissingUsage) {
         retriedMissingUsage = true;
         timer = setTimeout(check, Math.max(0, nextRead - Date.now()) + 1);
         return;
       }
       if (snapshot) retriedMissingUsage = false;
+      if (pollsWhileRunning && (runningRef.current || startedRunning)) {
+        const now = Date.now();
+        const cachedMissingUsage = !requested && !snapshot;
+        const lastReadAt = cachedMissingUsage ? nextRead - PLUGIN_USAGE_ERROR_RETRY_MS : now;
+        const pollAt = runningRef.current ? Math.max(lastReadAt + PLUGIN_USAGE_READ_INTERVAL_MS, nextRead) : nextRead;
+        if (requested || cachedMissingUsage) resumeAt = pollAt;
+        timer = setTimeout(check, Math.max(0, pollAt - now) + 1);
+        return;
+      }
+      let settleAt = pollsWhileRunning ? settling.get(targetKey) : undefined;
+      if (settleAt === null) {
+        settleAt = Date.now() + SETTLING_READ_DELAY_MS;
+        settling.set(targetKey, settleAt);
+      } else if (settleAt !== undefined && requested && startedAt >= settleAt) {
+        settling.delete(targetKey);
+        settleAt = undefined;
+        resumeAt = nextRead;
+      }
       const resets =
         snapshot?.windows?.flatMap((row) =>
           row.resetsAt && row.resetsAt > Date.now() ? [row.resetsAt] : [],
         ) ?? [];
-      if (resets.length) {
-        timer = setTimeout(
-          check,
-          Math.min(2_147_483_647, Math.max(nextRead, Math.min(...resets)) - Date.now() + 1),
-        );
+      const wakeUps = settleAt === undefined ? resets : [...resets, settleAt];
+      if (wakeUps.length) {
+        const wakeAt = Math.max(nextRead, Math.min(...wakeUps));
+        if (settleAt !== undefined) resumeAt = wakeAt;
+        timer = setTimeout(check, Math.min(2_147_483_647, wakeAt - Date.now() + 1));
       }
+    };
+    const resume = () => {
+      if (Date.now() >= resumeAt) void check();
     };
     refresh.current = check;
     void check();
-    window.addEventListener('focus', check);
-    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', resume);
+    const unsubscribeShown = subscribeWindowShown((shown) => { if (shown) resume(); });
     return () => {
       active = false;
       clearTimeout(timer);
       refresh.current = () => {};
-      window.removeEventListener('focus', check);
-      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('focus', resume);
+      unsubscribeShown();
     };
-  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId]);
+  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey, pollsWhileRunning]);
 
   const wasRunning = useRef(running);
   useEffect(() => {
-    if (wasRunning.current && !running) refresh.current();
+    if ((wasRunning.current && !running) || (pollsWhileRunning && !wasRunning.current && running)) {
+      refresh.current();
+    }
     wasRunning.current = running;
-  }, [running]);
+  }, [running, pollsWhileRunning]);
 
   const modelRef = useMemo<PluginQuotaModelRef | null>(
     () => (modelId || modelName ? { id: modelId ?? null, displayName: modelName ?? null } : null),
     [modelId, modelName],
   );
 
-  const chipWindows = useMemo<PluginChipWindowSegment[]>(() => {
-    if (!usage?.windows?.length) return [];
+  const quotaProviderId = pluginEngineProviderId(engineKey);
+  const knownMultiPool = isAntigravityProviderId(providerId ?? quotaProviderId, name);
+  const hasConcreteModel = Boolean(modelRef?.id && modelRef.id.trim() !== 'default');
+
+  const { chipWindows, hasSelectedWindows } = useMemo<{
+    chipWindows: PluginChipWindowSegment[];
+    hasSelectedWindows: boolean;
+  }>(() => {
+    if (!usage?.windows?.length) return { chipWindows: [], hasSelectedWindows: false };
     const selected = selectPluginWindowsForModel(usage.windows, modelRef, now, {
-      strictModelMatch: false,
+      strictModelMatch: knownMultiPool && hasConcreteModel,
       includeExpired: true,
+      ...(knownMultiPool ? { knownMultiPool: true } : {}),
     });
     const activeOrPending = selected.windows.filter((row) => {
       if (row.resetsAt === undefined || !Number.isFinite(row.resetsAt)) return true;
       return row.resetsAt > now || isResetPending(row.resetsAt, now);
     });
-    return activeOrPending.slice(0, 3).map((row) => {
-      const minutes = effectivePluginWindowMinutes(row);
-      const resetsAtMs =
-        typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0
-          ? row.resetsAt
-          : null;
-      const countdown = formatCompactTimeUntilReset(
-        resetsAtMs !== null ? resetsAtMs / 1000 : null,
-        now,
-        t,
-        minutes,
-      );
-      const remainingPercent = clampPluginQuotaPercent(row.remainingPercent);
-      return {
-        key: JSON.stringify([engineKey, row.label, minutes ?? 'na']),
-        label: countdown ?? formatPluginWindowFallbackLabel(row, t),
-        remainingPercent,
-        resetsAtMs,
-        resetPending: isResetPending(resetsAtMs, now),
-        level: quotaLevelFromRemaining(remainingPercent),
-      };
-    });
-  }, [usage, modelRef, now, engineKey, t]);
+    return {
+      hasSelectedWindows: selected.windows.length > 0,
+      chipWindows: activeOrPending.slice(0, 3).map((row) => {
+        const minutes = effectivePluginWindowMinutes(row);
+        const resetsAtMs =
+          typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0
+            ? row.resetsAt
+            : null;
+        const countdown = formatCompactTimeUntilReset(
+          resetsAtMs !== null ? resetsAtMs / 1000 : null,
+          now,
+          t,
+          minutes,
+        );
+        const remainingPercent = clampPluginQuotaPercent(row.remainingPercent);
+        return {
+          key: JSON.stringify([engineKey, row.label, minutes ?? 'na']),
+          label: countdown ?? formatPluginWindowFallbackLabel(row, t),
+          remainingPercent,
+          resetsAtMs,
+          resetPending: isResetPending(resetsAtMs, now),
+          level: quotaLevelFromRemaining(remainingPercent),
+        };
+      }),
+    };
+  }, [usage, modelRef, now, engineKey, knownMultiPool, hasConcreteModel, t]);
 
   const windowSlotA = chipWindows[0] ?? null;
   const windowSlotB = chipWindows[1] ?? null;
@@ -383,7 +455,6 @@ export function PluginEngineUsageChip({
     refresh.current();
   }, [hasPendingResetWindow, now]);
 
-  const quotaProviderId = pluginEngineProviderId(engineKey);
   const capacityEstimates = useSubscriptionCapacity({
     providerId: quotaProviderId,
     sessionId,
@@ -431,6 +502,7 @@ export function PluginEngineUsageChip({
       costIsEstimate:
         totalMoney?.kind === 'value-estimate' ||
         Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+      costIsSubscriptionValue: isSessionSubscriptionEstimate(sessionUsage),
       ...(actualMoney?.amount ? { actualCostText: formatAmounts(actualAmounts, actualMoney) } : {}),
       ...(estimatedValueMoney?.amount
         ? { estimatedValueText: formatAmounts(estimatedAmounts, estimatedValueMoney) }
@@ -515,6 +587,8 @@ export function PluginEngineUsageChip({
           </span>,
         ]
       : [];
+  if (!mixed && !hasSelectedWindows && balanceSegments.length === 0) return null;
+
   const chipSegments = mixed
     ? mixedBalanceSegments(mixed, t, now)
     : windowSegments.length > 0

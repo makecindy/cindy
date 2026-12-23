@@ -115,7 +115,8 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   requestExplicitUtilityText: h.generate,
 }));
-vi.mock('../semanticExit.js', () => ({
+vi.mock('../semanticExit.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../semanticExit.js')>(),
   readVoiceCompanionRoute: async () => h.route,
   readVoiceSessionRoute: async () => h.route,
   isVoiceSessionBindingValid: async () => h.bindingValid,
@@ -148,7 +149,7 @@ vi.mock('../taskBridge.js', () => ({
   readVoiceCallUserMemory: async () => 'Call user Dash and reply in Chinese',
   readVoiceCallUserName: () => 'Dash',
 }));
-import { CompanionCallDialogue, classifyVoiceTaskErrorRow } from '../dialogue.js';
+import { CompanionCallDialogue, CompanionSpeechUnsupportedError, classifyVoiceTaskErrorRow } from '../dialogue.js';
 import * as messageStore from '../../localDb/ipc/messages.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 
@@ -179,7 +180,9 @@ beforeEach(() => {
   sqlite.exec(`
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY, cleared_at INTEGER, status TEXT DEFAULT 'active',
-      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER
+      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER,
+      provider_id TEXT DEFAULT 'selected', agent_kind TEXT DEFAULT 'codex', model TEXT DEFAULT 'chosen',
+      source TEXT DEFAULT 'bot', remote_host_id TEXT, agent_device_id TEXT
     );
     CREATE TABLE messages (
       id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -188,13 +191,16 @@ beforeEach(() => {
       UNIQUE(session_id, client_id)
     );
     CREATE TABLE bot_profiles (
-      id TEXT PRIMARY KEY, display_name TEXT, canonical_session_id TEXT, current_version INTEGER
+      id TEXT PRIMARY KEY, display_name TEXT, canonical_session_id TEXT, current_version INTEGER,
+      hidden_at INTEGER, status TEXT DEFAULT 'active'
     );
+    CREATE TABLE bot_session_links (bot_id TEXT, session_id TEXT, role TEXT, archived_at INTEGER);
     CREATE TABLE bot_profile_versions (
       bot_id TEXT, version INTEGER, identity_source TEXT, capabilities_json TEXT
     );
     INSERT INTO sessions (id) VALUES ('main');
-    INSERT INTO bot_profiles VALUES ('bot', 'Cindy', 'main', 1);
+    INSERT INTO bot_profiles (id, display_name, canonical_session_id, current_version) VALUES ('bot', 'Cindy', 'main', 1);
+    INSERT INTO bot_session_links VALUES ('bot', 'main', 'canonical', NULL);
     INSERT INTO bot_profile_versions VALUES ('bot', 1, 'Be kind', '{}');
   `);
   h.queryOne.mockImplementation(async (sql: string, params: unknown[] = []) =>
@@ -503,8 +509,8 @@ it('builds structured native context with user memory, active tasks snapshot and
     ALTER TABLE sessions ADD COLUMN project_dir TEXT;
     ALTER TABLE sessions ADD COLUMN workspace_kind TEXT DEFAULT 'project';
     ALTER TABLE sessions ADD COLUMN hidden_at INTEGER;
-    ALTER TABLE sessions ADD COLUMN source TEXT DEFAULT 'desktop';
     ALTER TABLE sessions ADD COLUMN orca_role TEXT;
+    ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT;
     ALTER TABLE sessions ADD COLUMN summary TEXT;
     ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
     ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
@@ -515,9 +521,11 @@ it('builds structured native context with user memory, active tasks snapshot and
     VALUES
       ('task-voice', '#13880 实时语音转写', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', '已上线生产', 2000, 1000, 5000, 1000),
       ('task-hidden', 'Hidden background task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 6000, 1000),
-      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000);
+      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000),
+      ('remote-worker', 'Remote worker', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 8000, 1000);
     UPDATE sessions SET hidden_at = 1 WHERE id = 'task-hidden';
     UPDATE sessions SET orca_role = 'worker' WHERE id = 'task-worker';
+    UPDATE sessions SET orca_remote_lead = '{"leadDeviceId":"other","leadSessionId":"lead","workerLabel":"developer"}' WHERE id = 'remote-worker';
   `);
   const call = new CompanionCallDialogue({
     callId: 'call',
@@ -635,6 +643,14 @@ it('derives transcription language without emitting echo-prone keyword prompts, 
   call.nativeTurn('a1', 'assistant', '好，我让后台去查一下这周的合并记录。', true);
   const resumed = call.nativeReconnectContext();
   expect(resumed.callResumeTurns).toEqual([
+    { role: 'user', content: '看看这周合并了哪些 PR' },
+    { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
+  ]);
+
+  call.beginNativeTurn('a2');
+  call.nativeTurn('a2', 'assistant', '这条回复中途被打断了。', true);
+  call.nativeInterrupt('a2', true);
+  expect(call.nativeReconnectContext().callResumeTurns).toEqual([
     { role: 'user', content: '看看这周合并了哪些 PR' },
     { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
   ]);
@@ -838,6 +854,7 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
 });
 
 it('allows realtime call startup and handoff_task on ACP companions while still rejecting invalid bindings', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'acp' WHERE id = 'main'").run();
   h.route = null;
   h.bindingValid = true;
   const speechCall = new CompanionCallDialogue({
@@ -847,7 +864,9 @@ it('allows realtime call startup and handoff_task on ACP companions while still 
     mode: 'speech',
     emit: h.emit,
   });
-  await expect(speechCall.start()).rejects.toThrow('call_model_unavailable');
+  await expect(speechCall.start()).rejects.toThrow(CompanionSpeechUnsupportedError);
+  expect(h.emit).not.toHaveBeenCalled();
+  expect(h.generate).not.toHaveBeenCalled();
 
   const realtimeCall = new CompanionCallDialogue({
     callId: 'realtime-acp',
@@ -872,6 +891,78 @@ it('allows realtime call startup and handoff_task on ACP companions while still 
   });
   realtimeCall.nativeTurn('u2', 'user', '再查一次', true);
   expect(await realtimeCall.nativeHandoff('u2', '再查')).toBe(false);
+});
+
+it.each(['speech', 'realtime'] as const)('rechecks the companion after switching back to Codex for %s', async mode => {
+  const switchEngine = h.sqlite!.prepare("UPDATE sessions SET agent_kind = ? WHERE id = 'main'");
+  switchEngine.run('acp');
+  await expect(start()).rejects.toThrow(CompanionSpeechUnsupportedError);
+  expect(storedRecord()).toBeUndefined();
+  switchEngine.run('codex');
+  const call = new CompanionCallDialogue({ callId: 'call', botId: 'bot', sessionId: 'main', mode, emit: h.emit });
+  calls.push(call);
+  await call.start();
+  expect(storedRecord()?.record.callId).toBe('call');
+});
+
+it('tells only an asking caller that the companion became realtime-only during a speech call', async () => {
+  const call = await start();
+  const switchEngine = h.sqlite!.prepare("UPDATE sessions SET agent_kind = ? WHERE id = 'main'");
+  switchEngine.run('acp');
+  h.route = null;
+  await expect(call.submit('u1', '你好', false, true)).rejects.toThrow(CompanionSpeechUnsupportedError);
+  await vi.waitFor(() => expect(storedRecord()?.record.turns).toMatchObject([
+    { id: 'u1', role: 'user', text: '你好' },
+    { id: 'u1:reply', role: 'assistant', failed: true },
+  ]));
+  expect(h.generate).not.toHaveBeenCalled();
+  h.dispatch.mockImplementationOnce(async (input) => {
+    await input.authorizationGuard.validate();
+    return true;
+  });
+  expect(await call.submit('u2', '查下日志，再见', true, true)).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+  expect(await call.submit('u3', '还在吗', false)).toBe(true);
+  await vi.waitFor(() =>
+    expect(storedRecord()?.record.turns.at(-1)).toMatchObject({ id: 'u3:reply', failed: true }));
+  expect(h.generate).not.toHaveBeenCalled();
+
+  switchEngine.run('codex');
+  h.route = { providerId: 'selected', agentKind: 'codex', model: 'chosen' };
+  expect(await call.submit('u4', '你好', false, true)).toBe(true);
+  await vi.waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+});
+
+it('keeps a speech turn flowing when the engine check itself cannot be read', async () => {
+  const call = await start();
+  const read = h.queryOne.getMockImplementation()!;
+  h.queryOne.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('bot_session_links')) throw new Error('synthetic read failure');
+    return read(sql, params);
+  });
+  expect(await call.submit('u1', '你好', false, true)).toBe(true);
+  await vi.waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+});
+
+it.each(['codex', 'acp'] as const)('keeps the words in the record when a %s call ends during the engine check', async (kind) => {
+  const call = await start();
+  h.sqlite!.prepare("UPDATE sessions SET agent_kind = ? WHERE id = 'main'").run(kind);
+  const sent = call.submit('u1', '你好', false, true);
+  await call.end();
+  expect(await sent).toBe(true);
+  expect(storedRecord()?.record.turns).toMatchObject([{ id: 'u1', role: 'user', text: '你好' }]);
+});
+
+it('accepts a recorded turn when the engine check stalls', async () => {
+  const call = await start();
+  const read = h.queryOne.getMockImplementation()!;
+  h.queryOne.mockImplementation((sql: string, params: unknown[] = []) =>
+    sql.includes('bot_session_links') ? new Promise(() => {}) : read(sql, params));
+  const accepted = vi.fn();
+  void call.submit('u1', '你好', false, true).then(accepted);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(accepted).toHaveBeenCalledWith(true);
+  expect(storedRecord()?.record.turns[0]).toMatchObject({ id: 'u1', text: '你好' });
 });
 
 it('suppresses taskProgress for pure send_to_session forwarding milestones', async () => {
@@ -1436,4 +1527,18 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   });
   await vi.advanceTimersByTimeAsync(700);
   expect(call.nativeReconnectContext().liveSessionState?.inFlightHandoffs).toBeUndefined();
+
+  call.nativeTurn('u-replayed', 'user', '待重放的用户发言', true);
+  expect(call.hasCompletedNativeUserTurn('u-replayed')).toBe(true);
+  expect(
+    call.nativeReconnectContext({ excludeTurnId: 'u-replayed' }).callResumeTurns?.map((t) => t.content),
+  ).not.toContain('待重放的用户发言');
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('待重放的用户发言');
+  call.beginNativeTurn('u-replayed', 'user');
+  expect(call.sidecarUserTurn('asr-after-replay', '重连后的下一句')).toBe(true);
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('重连后的下一句');
 });

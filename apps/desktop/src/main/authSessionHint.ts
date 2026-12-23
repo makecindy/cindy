@@ -3,6 +3,7 @@ import fs from 'node:fs';
 
 const PERSISTED_TOKEN_FILES = [
   'cindy_auth_session_v1.enc',
+  'cindy_auth_session_v1.enc.bak',
   'cindy_auth_refresh_token.enc',
   'cindy_auth_account_refresh_token.enc',
   'refresh_token.enc',

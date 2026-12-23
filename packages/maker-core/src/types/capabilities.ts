@@ -132,6 +132,7 @@ export interface ModelDescriptor {
   effortDisplayNames?: Partial<Record<Effort, string>>;
   defaultEffort: Effort | null;
   effortsUnknown?: boolean;
+  defaultEffortUnknown?: boolean;
   supportsFastMode?: boolean;
   supportsUltrafastMode?: boolean;
   group?: string;
@@ -142,6 +143,7 @@ export interface ModelDescriptor {
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
   maxOutputTokens?: number;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
 }
 
 export interface EffortDescriptor {

@@ -10,6 +10,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
   recordWorktreeRuntimeLeaseChild: () => {},
   releaseWorktreeRuntimeLease: async () => {},
   reclaimOrphanedWorktreeRuntimeLeases: reclaimOrphanedRuntimeLeasesMock,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import path from 'node:path';
@@ -358,7 +359,7 @@ describe('removeWorktreeForSession', () => {
       { canRemove: async () => true },
     )).resolves.toEqual({ status: 'preserved', reason: 'live-reference' });
 
-    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path);
+    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path, undefined);
     expect(storeMap.has(meta.sessionId)).toBe(true);
     expect(gitExecMock).not.toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
   });
@@ -751,6 +752,7 @@ describe('removeWorktreeForSession', () => {
     const gitOperations: string[] = [];
     gitExecMock.mockImplementation(async (args: string[]) => {
       gitOperations.push(args[0] ?? '');
+      if (args[0] === 'for-each-ref') return { stdout: `refs/heads/${meta.branch}\0abc123\0\0\n`, stderr: '' };
       return {
         stdout:
           args[0] === 'symbolic-ref'
@@ -775,7 +777,11 @@ describe('removeWorktreeForSession', () => {
     );
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123'],
+      ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', `refs/heads/${meta.branch}`],
+      BASE_REPO,
+    );
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123', '--no-deref'],
       BASE_REPO,
     );
     expect(gitOperations.filter((op) => op !== 'config')).toEqual([
@@ -783,6 +789,7 @@ describe('removeWorktreeForSession', () => {
       'worktree',
       'rev-parse',
       'rev-list',
+      'for-each-ref',
       'update-ref',
     ]);
     expect(storeMap.has('s1')).toBe(false);
@@ -825,6 +832,7 @@ describe('removeWorktreeForSession', () => {
       }
       if (args[0] === 'rev-parse') return { stdout: 'abc123\n', stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      if (args[0] === 'for-each-ref') return { stdout: `refs/heads/${meta.branch}\0abc123\0\0\n`, stderr: '' };
       if (args[0] === 'update-ref') throw new Error('cannot lock ref: expected abc123');
       return { stdout: '', stderr: '' };
     });
@@ -835,7 +843,7 @@ describe('removeWorktreeForSession', () => {
     });
 
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123'],
+      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123', '--no-deref'],
       BASE_REPO,
     );
   });
@@ -876,7 +884,7 @@ describe('removeWorktreeForSession', () => {
       }),
     ).resolves.toMatchObject({ status: 'discarded' });
 
-    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path);
+    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path, undefined);
     expect(storeMap.has(meta.sessionId)).toBe(false);
   });
 
@@ -898,14 +906,18 @@ describe('removeWorktreeForSession', () => {
         if (args[0] === 'symbolic-ref') {
           throw new Error('fatal: not a git repository');
         }
+        if (args[0] === 'rev-parse') return { stdout: 'abc123\n', stderr: '' };
+        if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
         return { stdout: '', stderr: '' };
       });
 
-      await expect(manager.discardPrecreatedWorktree(missingMeta.sessionId, missingMeta.path)).resolves.toMatchObject({
+      await expect(manager.discardPrecreatedWorktree(missingMeta.sessionId, missingMeta.path)).resolves.toEqual({
         status: 'discarded',
+        branchDeleted: false,
       });
       expect(storeMap.has(missingMeta.sessionId)).toBe(false);
       expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'prune'], base);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'update-ref')).toBe(false);
 
       await expect(manager.discardPrecreatedWorktree(existingMeta.sessionId, existingMeta.path)).resolves.toEqual({
         status: 'preserved',
@@ -1128,7 +1140,7 @@ describe('removeWorktreeForSession', () => {
     const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-bg-abort-'));
     try {
       const base = path.join(tmpRoot, 'repo');
-      fsSync.mkdirSync(base, { recursive: true });
+      fsSync.mkdirSync(path.join(base, '.claude'), { recursive: true });
       const recoveryKey = 'recovery-key-bg-abort-123456';
       let bgCheckoutSignal: AbortSignal | undefined;
       let sawBgCheckout = false;

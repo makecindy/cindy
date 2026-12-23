@@ -10,7 +10,13 @@
     "refused": "O Agent-Net recusou este celular; por enquanto, ele se conecta sem Agent-Net. Reintegre-o para voltar a se conectar pelo Agent-Net.",
     "rejoin": "Reintegrar ao Agent-Net",
     "rejoining": "Reintegrando ao Agent-Net…",
-    "rejoinFailed": "Não foi possível reintegrar ao Agent-Net. Verifique a rede e tente novamente."
+    "rejoinFailed": "Não foi possível reintegrar ao Agent-Net. Verifique a rede e tente novamente.",
+    "refusedNeedsApproval": "A identidade Agent-Net deste celular não corresponde ao registro na nuvem e ele voltou para o Device Link, impedindo que outros dispositivos Agent-Net se conectem. Tente entrar novamente abaixo ou remova primeiro este celular em Meus dispositivos em outro dispositivo.",
+    "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste celular ainda está ativa. Remova este celular em Meus dispositivos em outro dispositivo primeiro e depois toque em Entrar novamente no Agent-Net aqui.",
+    "bannerTitle": "Falha na verificação Agent-Net",
+    "bannerHint": "Outros dispositivos podem recusar a conexão. Abra as configurações para entrar novamente no Agent-Net.",
+    "bannerNeedsApprovalHint": "Identidade divergente da nuvem. Abra as configurações para entrar novamente.",
+    "openSettings": "Configurações"
   },
   "settings": {
     "sectionTitle": "Serviço de relay",

@@ -1,3 +1,4 @@
+import { orderEffortsForDisplay } from "@cindy/model-providers/effort-resolution";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
@@ -11,7 +12,6 @@ import type { ProviderView } from "@cindy/model-providers/registry";
 import type { AgentKind } from "@cindy/model-providers/types";
 import type { MobileModelMemoryAccessors } from "@/session/draftModelMemory";
 import { useDraftModelMemoryVersion } from "@/session/draftModelMemory";
-import { useSessionModelMirrorVersion } from "@/session/sessionModelMirror";
 import {
   buildRowMetaLine,
   effortLabelFor,
@@ -142,9 +142,7 @@ export function ModelOptionsSheetView({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const storeVersion =
-    useDraftModelMemoryVersion() + useSessionModelMirrorVersion();
-  void storeVersion;
+  useDraftModelMemoryVersion();
 
   const metaLine = buildRowMetaLine({
     provider,
@@ -267,7 +265,7 @@ export function ModelOptionsSheetView({
           <Text style={styles.sectionLabel}>
             {t("models.options.reasoningEffort")}
           </Text>
-          {model.efforts.map((effortId) => {
+          {orderEffortsForDisplay(model.efforts).map((effortId) => {
             const effortSelected = effortId === currentEffort;
             const label = effortLabelFor(model, effortId, capabilities);
             return (

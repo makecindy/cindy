@@ -1,6 +1,7 @@
 import './file-browser';
 import './web-browser';
 import './mail-preview';
+import './media-preview';
 import './retired-feature';
 import './terminal';
 import './review';
@@ -10,6 +11,7 @@ import './side-chat';
 import './group-thread';
 import './group-thread-list';
 import './dm-thread';
+import './bot-glance';
 import './background-tasks';
 import './resource-usage';
 import './plugin-view';

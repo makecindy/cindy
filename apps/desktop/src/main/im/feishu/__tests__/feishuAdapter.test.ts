@@ -146,6 +146,31 @@ describe('feishu ImChannelAdapter characterization', () => {
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-feishu-adapter-test');
   scopeMocks.join = path.join;
 
+  it('restores only the bound companion group or topic on the connected bot', () => {
+    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBe('g/oc_group');
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group:t:omt_thread')).toBe('g/oc_group/omt_thread');
+    for (const key of ['im:feishu:other:g:oc_group', 'im:feishu:cli_abc:dm:ou_owner', 'im:feishu:cli_abc:g:oc_group:bad']) {
+      expect(cold.connectedChatForLane?.('buddy', key)).toBeUndefined();
+    }
+    expect(cold.connectedChatForLane?.('other', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
+    getStatus.mockReturnValueOnce({ kind: 'idle' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
+  });
+
+  it('keeps private topics separate and restores only the original owner topic', () => {
+    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+    const scope = 'feishu-topic:om_root:omt_private:oc_private';
+    expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
+    expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
+    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
+    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
+    expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
+  });
+
   it('channel / source 恒为 feishu', () => {
     expect(adapter.channel).toBe('feishu');
     expect(adapter.sessions.source).toBe('feishu');
@@ -307,11 +332,16 @@ describe('feishu group lane adapter hooks', () => {
     ).toBe('飞书 · 567890');
   });
 
-  it('群轮次(speaker 存在)挂 channel 强确认策略; DM 不挂', () => {
-    const policy = adapter.turnPermissionPolicyFor?.(groupEvent());
-    expect(policy).toBeDefined();
-    expect(policy?.origin).toEqual({ kind: 'im', channel: 'feishu', taskId: 'om_trigger' });
-    expect(policy?.confirmationSurface).toBe('channel');
+  it('群轮次: 访客挂 channel 强确认策略; 本人轮次与 DM 均不挂额外策略', () => {
+    const ownerPolicy = adapter.turnPermissionPolicyFor?.(groupEvent());
+    expect(ownerPolicy).toBeUndefined();
+
+    const guestPolicy = adapter.turnPermissionPolicyFor?.(
+      groupEvent({ messageId: 'om_guest_trigger', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
+    );
+    expect(guestPolicy).toBeDefined();
+    expect(guestPolicy?.origin).toEqual({ kind: 'im', channel: 'feishu', taskId: 'om_guest_trigger' });
+    expect(guestPolicy?.confirmationSurface).toBe('channel');
 
     const dmPolicy = adapter.turnPermissionPolicyFor?.(
       groupEvent({ senderId: 'ou_owner', speaker: undefined }),
@@ -432,12 +462,9 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  it('turnPolicyOptionalForMode: 仅本人轮次在完全访问档可选(护栏取缔), 群成员与其余档保持挂策略', () => {
+  it('turnPolicyOptionalForMode: 本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
     const policy = adapter.turnPermissionPolicyFor?.(groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }));
-    expect(policy).toBeDefined();
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', policy!)).toBe(true);
-    expect(adapter.turnPolicyOptionalForMode?.('auto', policy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('acceptEdits', policy!)).toBe(false);
+    expect(policy).toBeUndefined();
     const guest = adapter.turnPermissionPolicyFor?.(
       groupEvent({ messageId: 'om_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
@@ -462,8 +489,10 @@ describe('feishu group lane adapter hooks', () => {
     });
     expect(guestPolicy!.forceConfirmToolCall('Bash', { command: 'rm -rf dist' })).toBe(true);
     expect(guestPolicy!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(false);
-    const personal = adapter.turnPermissionPolicyFor?.(groupEvent());
-    expect(personal!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
+    const personalGuest = adapter.turnPermissionPolicyFor?.(
+      groupEvent({ messageId: 'om_personal_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
+    );
+    expect(personalGuest!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
   });
@@ -797,9 +826,8 @@ describe('feishu group lane adapter hooks', () => {
   });
 
   it('channelToolScopeFor: 作用域钉在触发消息所在的 chat / 话题, 用户身份只认 Main 校验过的 speaker / owner', () => {
-    expect(
-      adapter.channelToolScopeFor?.(groupEvent({ senderId: 'g/oc_g1/omt_t1', chatId: 'oc_g1', messageId: 'om_t1' })),
-    ).toEqual({
+    const scope = adapter.channelToolScopeFor?.(groupEvent({ senderId: 'g/oc_g1/omt_t1', chatId: 'oc_g1', messageId: 'om_t1' }));
+    expect(scope).toEqual({
       channel: 'feishu',
       im: fakeIm,
       botId: 'cli_abc',
@@ -811,7 +839,15 @@ describe('feishu group lane adapter hooks', () => {
       requesterIsOwner: true,
       triggerMessageId: 'om_t1',
       companion: false,
+      assertCurrent: expect.any(Function),
     });
+    expect(() => scope?.assertCurrent?.()).not.toThrow();
+    getOwnerOpenId.mockReturnValueOnce('ou_other');
+    expect(() => scope?.assertCurrent?.()).toThrow('FEISHU_OWNER_CHANGED');
+    getBotAppId.mockReturnValueOnce('cli_other');
+    expect(() => scope?.assertCurrent?.()).toThrow('FEISHU_BOT_CHANGED');
+    getStatus.mockReturnValueOnce({ kind: 'idle' });
+    expect(() => scope?.assertCurrent?.()).toThrow('FEISHU_CONNECTION_CHANGED');
     expect(
       adapter.channelToolScopeFor?.(
         groupEvent({ senderId: 'g/oc_g1', speaker: { id: 'ou_alice', name: 'Alice', isOwner: false } }),
@@ -825,6 +861,9 @@ describe('feishu group lane adapter hooks', () => {
         groupEvent({ senderId: 'ou_guest', chatId: 'oc_p2p_guest', speaker: { id: 'ou_guest', name: '', isOwner: false } }),
       ),
     ).toMatchObject({ chatKind: 'direct', chatId: 'oc_p2p_guest', requesterIsOwner: false });
+    expect(
+      adapter.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', chatId: '   ', speaker: undefined })),
+    ).toBeUndefined();
   });
 
   it('prepareAgentTurnText: 不再让辅助模型判无关并丢弃首页', async () => {

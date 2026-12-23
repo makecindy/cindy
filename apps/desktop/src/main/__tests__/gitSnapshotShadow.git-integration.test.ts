@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OperationBudget } from '../utils/operationBudget';
+import { OperationBudget, SnapshotOperationDeadlineError } from '../utils/operationBudget';
 import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import { buildCodexFileRewindPlan } from '../git-snapshot/codexFileRewindPlanner';
+import { deterministicLabel } from '../git-snapshot/gitSnapshotLabeler';
 
 import { TestDirectoryTemplate } from '../../test/vitest/testDirectoryTemplate';
 import {
@@ -14,6 +15,7 @@ import {
   createShadowSavepoint,
   createSnapshotMarker,
   listShadowSavepoints,
+  listSnapshots,
   writeWorktreeTreeForPaths,
 } from '../git-snapshot/gitSnapshotService';
 import {
@@ -24,7 +26,7 @@ import {
   savepointRefForSession,
   SAVEPOINT_REF_NAMESPACE,
 } from '../git-snapshot/savepointRefs';
-import { SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
+import { isolatedGitExec, SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
 import * as gitExecModule from '../worktree/gitExec';
@@ -75,6 +77,41 @@ describe('durable attempt history', () => {
       const [dir] = await fs.readdir(path.join(root, 'git-snapshot-attempts'));
       await fs.writeFile(path.join(root, 'git-snapshot-attempts', dir, `${records[0].id}.json`), '{');
       expect(await store.read('s')).toBeNull();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('recreates an externally deleted attempt directory and cleans up late aborted writes', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'snapshot-attempts-'));
+    try {
+      const store = new SnapshotAttemptStore(root);
+      const first = await store.record('resilient-s', 'm1');
+      await fs.rm(path.join(root, 'git-snapshot-attempts'), { recursive: true, force: true });
+      const second = await store.record('resilient-s', 'm2');
+      expect(await store.read('resilient-s')).toEqual([second]);
+      expect(first.id).not.toBe(second.id);
+
+      const budget = new OperationBudget(10_000);
+      const writeGate = Promise.withResolvers<void>();
+      const originalWriteFile = fs.writeFile.bind(fs);
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (filePath, data, opts) => {
+        queueMicrotask(() => budget.cancel(new SnapshotOperationDeadlineError()));
+        await writeGate.promise;
+        const { signal: _ignored, ...rest } = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
+        return originalWriteFile(filePath, data, rest);
+      });
+      try {
+        await expect(budget.run(() => store.record('resilient-s', 'm3')))
+          .rejects.toThrow(SnapshotOperationDeadlineError);
+      } finally {
+        writeGate.resolve();
+      }
+      expect(writeSpy).toHaveBeenCalledOnce();
+      await writeSpy.mock.results[0].value;
+      await vi.waitFor(async () => {
+        expect(await store.read('resilient-s')).toEqual([second]);
+      });
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -185,6 +222,71 @@ afterAll(async () => {
 });
 
 describe('createShadowSavepoint', () => {
+  it('reads raw turn paths for persisted labels, including deletes and rename destinations', async () => {
+    await writeRepoFile('old name.txt', 'rename fixture\n');
+    await writeRepoFile('delete me.txt', 'delete fixture\n');
+    await gitExec(['add', '-A'], repoPath);
+    await gitExec(['commit', '-m', 'seed labels'], repoPath);
+    await gitExec(['config', 'core.quotePath', 'true'], repoPath);
+    const start = () => createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: 'baseline', meta: { kind: 'turn-start' },
+    });
+    const finish = (baseline: string) => createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: deterministicLabel,
+      meta: { kind: 'after-edit', baselineCommit: baseline },
+      skipIfTreeEquals: baseline, recordUnchanged: true,
+    });
+
+    const initial = await start();
+    await writeRepoFile('目录/中文 文档.txt', 'unicode\n');
+    const chinese = await finish(initial.commit!);
+    const duplicateStart = await start();
+    await writeRepoFile('a/readme.txt', 'first\n');
+    await writeRepoFile('b/readme.txt', 'second\n');
+    const duplicate = await finish(duplicateStart.commit!);
+    const next = await start();
+    await fs.rename(path.join(repoPath, 'old name.txt'), path.join(repoPath, 'new name.txt'));
+    await fs.rm(path.join(repoPath, 'delete me.txt'));
+    const renamed = await finish(next.commit!);
+    const unchanged = await finish(renamed.commit!);
+
+    const { entries } = await listShadowSavepoints(repoPath, SESSION);
+    expect(entries.find((entry) => entry.commit === chinese.commit)?.label).toBe('改动 中文 文档.txt');
+    expect(entries.find((entry) => entry.commit === duplicate.commit)?.label)
+      .toBe('改动 2 个文件: a/readme.txt, b/readme.txt');
+    expect(entries.find((entry) => entry.commit === renamed.commit)?.label)
+      .toBe('改动 2 个文件: delete me.txt, new name.txt');
+    expect(entries.find((entry) => entry.commit === unchanged.commit)?.label).toBe('保存改动');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each([false, true])('counts a rename across 80-path batches (other baseline paths: %s)', async (withOtherPaths) => {
+    const files = Array.from({ length: 79 }, (_, i) => `b${String(i).padStart(2, '0')}.txt`);
+    await writeRepoFile('a/move.txt', 'rename fixture\n');
+    await writeRepoFile('unchanged.txt', 'unchanged fixture\n');
+    await Promise.all(files.map((file) => writeRepoFile(file, `before ${file}\n`)));
+    await gitExec(['add', '-A'], repoPath);
+    await gitExec(['commit', '-m', 'seed rename batches'], repoPath);
+    if (withOtherPaths) await writeRepoFile('m/move.txt', 'rename fixture\n');
+    const baseline = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: 'baseline', meta: { kind: 'turn-start' },
+    });
+    if (withOtherPaths) await fs.rm(path.join(repoPath, 'm/move.txt'));
+    await writeRepoFile('z/move.txt', 'rename fixture\n');
+    await fs.rm(path.join(repoPath, 'a/move.txt'));
+    await Promise.all(files.map((file) => writeRepoFile(file, `after ${file}\n`)));
+    const before = await captureUserVisibleState();
+    const changed = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: deterministicLabel,
+      meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
+      skipIfTreeEquals: baseline.commit!, recordUnchanged: true,
+    });
+    expect((await listShadowSavepoints(repoPath, SESSION)).entries.find((entry) => entry.commit === changed.commit)?.label)
+      .toBe('改动 80 个文件: b00.txt, b01.txt');
+    expect(await gitStdout(['show', `${changed.commit}:unchanged.txt`])).toBe('unchanged fixture\n');
+    expect(await gitStdout(['show', `${changed.commit}:z/move.txt`])).toBe('rename fixture\n');
+    expect(await captureUserVisibleState()).toEqual(before);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('batches marker paths in a linked worktree with special characters and preserves its state', async () => {
     await commitSeed();
     const linked = path.join(repoPath, "linked 空格 & apostrophe's");
@@ -257,7 +359,7 @@ describe('createShadowSavepoint', () => {
     expect(await readSavepointTip(repoPath, SESSION)).toBeNull();
     expect(await captureUserVisibleState()).toEqual(before);
   }, REAL_GIT_TEST_TIMEOUT_MS);
-  it('shares the capture deadline with label diffs and waits for both readers before cleanup', async () => {
+  it('stops reading label paths when the shared capture deadline expires', async () => {
     await commitSeed();
     await Promise.all(Array.from({ length: 81 }, (_, i) => writeRepoFile(
       'changed-' + i + '.txt', 'changed\n',
@@ -288,8 +390,7 @@ describe('createShadowSavepoint', () => {
         captureBudget: { maxFiles: 100, maxTotalBytes: 1024, timeoutMs: 5_000 },
       })).rejects.toMatchObject({ name: 'SnapshotCaptureBudgetExceededError', reason: 'deadline' });
       expect(activeDiffReaders).toBe(0);
-      expect(diffCalls).toBeGreaterThan(0);
-      expect(diffCalls).toBeLessThanOrEqual(2);
+      expect(diffCalls).toBe(1);
       expect(deadlines.every((deadline) => typeof deadline === 'number')).toBe(true);
       expect(new Set(deadlines).size).toBe(1);
       expect(label).not.toHaveBeenCalled();
@@ -575,7 +676,7 @@ describe('createShadowSavepoint', () => {
       try {
         afterEdit = await createShadowSavepoint(repoPath, {
           sessionId: SESSION,
-          label: (diff) => `edited:${diff.diffStat.trim().length}`,
+          label: (paths) => `edited:${paths.length}`,
           meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
           skipIfTreeEquals: baseline.commit!,
           recordUnchanged: true,
@@ -871,6 +972,39 @@ describe('createShadowMarker', () => {
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });
 
+describe('snapshot history with localized Git diagnostics', () => {
+  beforeEach(() => {
+    process.env.LC_ALL = 'fr_FR.UTF-8';
+    process.env.LANG = 'fr_FR.UTF-8';
+    process.env.LANGUAGE = 'fr';
+  });
+
+  it('returns an empty history before the first commit', async () => {
+    await expect(listSnapshots(repoPath)).resolves.toEqual([]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('keeps the first savepoint readable without creating a branch commit', async () => {
+    await expect(listShadowSavepoints(repoPath, SESSION)).resolves.toEqual({ entries: [], truncated: false });
+    await writeRepoFile('first.txt', 'first\n');
+    const { commit } = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION,
+      label: 'first savepoint',
+      meta: { kind: 'turn-start' },
+    });
+    expect(commit).toBeTruthy();
+    const { entries } = await listShadowSavepoints(repoPath, SESSION);
+    expect(entries.map(entry => entry.commit)).toEqual([commit]);
+    await expect(listSnapshots(repoPath)).resolves.toEqual([]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('propagates failures to start Git in a missing directory', async () => {
+    const missing = path.join(repoPath, 'missing');
+    const spawnError = { exitCode: null, cause: { code: 'ENOENT' } };
+    await expect(listSnapshots(missing)).rejects.toMatchObject(spawnError);
+    await expect(listShadowSavepoints(missing, SESSION)).rejects.toMatchObject(spawnError);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+});
+
 describe('listShadowSavepoints', () => {
   it('returns [] when the session ref does not exist or the session id is invalid', async () => {
     await commitSeed();
@@ -1027,7 +1161,38 @@ describe('savepointRefs', () => {
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });
 
+describe('isolatedGitExec', () => {
+  it('uses the built-in diff despite external diff and textconv helpers', async () => {
+    await writeRepoFile('.gitattributes', 'seed.txt diff=converted\n');
+    await commitSeed();
+    await writeRepoFile('seed.txt', 'edited\n');
+    await gitExec(['config', 'diff.converted.textconv', 'echo textconv-ran'], repoPath);
+
+    const args = ['diff', '--', 'seed.txt'];
+    const opts = { extraEnv: { GIT_EXTERNAL_DIFF: 'echo external-diff-ran' } };
+    expect((await gitExec(args, repoPath, opts)).stdout).toContain('external-diff-ran');
+    expect(await gitStdout(['diff', '--no-ext-diff', '--', 'seed.txt'])).toContain('textconv-ran');
+
+    const { stdout } = await isolatedGitExec(args, repoPath, opts);
+    expect(stdout).toContain('-seed\n+edited\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+});
+
 describe('writeWorktreeTreeForPaths', () => {
+  it('captures an untracked root file named diff without changing the worktree or index', async () => {
+    await commitSeed();
+    await writeRepoFile('diff', 'rewind preview\n');
+    const before = await captureUserVisibleState();
+    expect(before.status).toContain('?? diff');
+
+    const tree = await writeWorktreeTreeForPaths(repoPath, ['diff']);
+
+    expect(await gitStdout(['show', `${tree}:diff`])).toBe('rewind preview\n');
+    expect(await gitStdout(['show', `${tree}:seed.txt`])).toBe('seed\n');
+    expect(await fs.readFile(path.join(repoPath, 'diff'), 'utf8')).toBe('rewind preview\n');
+    expect(await captureUserVisibleState()).toEqual(before);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('writes current worktree state and tolerates paths deleted and absent from HEAD', async () => {
     await writeRepoFile('a.txt', 'base\n');
     await writeRepoFile('del.txt', 'delete me\n');
