@@ -1,6 +1,8 @@
 import { ChevronRight, Shield, type LucideIcon } from 'lucide-react';
 import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { PluginReviewsPage } from '@cindy/plugin-protocol';
+import type { DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SettingsCard } from '@/components/ui/settings-rows';
 
 const steps = ['description', 'updates', 'readme', 'permissions', 'facts'] as const;
@@ -15,7 +17,10 @@ type DetailVisit = {
   relaxation?: DetailRelaxation;
   choices: Map<string, boolean>;
 };
-export type PluginDetailMemory = { visit?: DetailVisit };
+export type PluginDetailMemory = {
+  visit?: DetailVisit;
+  reviews?: { key: string; owner: DataOwnerGeneration; page: PluginReviewsPage };
+};
 export const PluginDetailMemoryContext = createContext<PluginDetailMemory | undefined>(undefined);
 type DetailTrail = {
   parents: DetailVisit[];

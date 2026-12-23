@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PluginRatingStatistics, PluginRatingSummary, MyPluginReview, PluginReview, PluginReviewsPage, PluginReviewStars } from '@cindy/plugin-protocol';
 import type { PluginMarketItem, PluginReviewTarget, PluginReviewTargetRequest } from '../../../../shared/pluginMarket';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
+import { PluginDetailMemoryContext } from '../PluginDetailRecord';
 
 interface ReviewState {
   review?: MyPluginReview | null;
@@ -105,6 +106,12 @@ export function usePluginReviews(
   const key = target ? pluginReviewKey(target) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
   const { busy } = state;
+  const memory = useContext(PluginDetailMemoryContext);
+  useLayoutEffect(() => {
+    if (!memory || !includePublic || !key || !state.page || busy) return;
+    memory.reviews = { key, owner: ownerGeneration, page: state.page };
+    return () => { delete memory.reviews; };
+  }, [memory, includePublic, key, ownerGeneration, state.page, busy]);
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
@@ -123,7 +130,11 @@ export function usePluginReviews(
         const key = pluginReviewKey(next);
         const canReadMine = next.canReadOwnReview !== false && Boolean(next.installedVersion || (includePublic && next.canReadOwnReview));
         const sameReview = previous?.key === key && previous.canReadMine === canReadMine;
-        if (includePublic && !sameReview) publish(next, { page: undefined }, owner);
+        if (includePublic && !sameReview) {
+          const saved = memory?.reviews;
+          const page = !reload && saved?.key === key && isDataOwnerGenerationCurrent(saved.owner) ? saved.page : undefined;
+          publish(next, page ? { page, summary: page.summary } : { page: undefined }, owner);
+        }
         setResolved({ requestKey, target: next, owner, installedVersion });
         if (includeMine && !sameReview) {
           if (canReadMine) {
@@ -141,7 +152,7 @@ export function usePluginReviews(
       finally { if (current()) setLoading(false); }
     })();
     return () => { active = false; };
-  }, [requestKey, selectionKey, ownerGeneration, reload, includePublic, includeMine, installedVersion, refreshKey]);
+  }, [requestKey, selectionKey, ownerGeneration, reload, includePublic, includeMine, installedVersion, refreshKey, memory]);
 
   useEffect(() => {
     setLoadingMore(false);
@@ -155,7 +166,7 @@ export function usePluginReviews(
     const page = await readOnce(`page:${pluginReviewKey(next)}:${revision}:${cursor ?? ''}`, () => window.electronAPI.pluginMarket.reviews(next, cursor));
     if (!isDataOwnerGenerationCurrent(owner) || snapshot(pluginReviewKey(next)).revision !== revision) return;
     const previous = snapshot(pluginReviewKey(next)).page;
-    if (cursor && previous?.nextCursor !== cursor) return;
+    if (cursor ? previous?.nextCursor !== cursor : previous) return;
     const items = cursor && previous ? [...previous.items] : [];
     const ids = new Set(items.map(item => item.id));
     for (const item of page.items) {

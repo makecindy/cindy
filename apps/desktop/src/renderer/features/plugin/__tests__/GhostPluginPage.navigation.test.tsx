@@ -3048,6 +3048,73 @@ describe('plugin use details and independent author management', () => {
     expect((await screen.findByRole('tabpanel', tab)).closest('main')!.scrollTop).toBe(152);
   });
 
+  it.each([true, false])('resumes loaded review pages and the next cursor after publishing (installed=%s)', async installed => {
+    const feedback = setupAuthorReviews(installed);
+    const summary = { count: 3, average: 5, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 3 } };
+    const reviews = vi.fn(async (_, cursor: string | null) => ({
+      items: [cursor ? { ...feedback, id: cursor, text: cursor } : feedback], summary,
+      nextCursor: !cursor ? 'page-two' : cursor === 'page-two' ? 'page-three' : null,
+    }));
+    Object.assign(window.electronAPI.pluginMarket, { reviews });
+    let intersect: () => void;
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        if (options?.root instanceof HTMLElement && options.root.classList.contains('plugin-detail-reviews-scroll')) {
+          intersect = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+        }
+      }
+      observe() {}
+      disconnect() {}
+    });
+    render(page(installed ? '/plugins?ghost=_root__navigation-plugin' : `/plugins?market=${detail.pluginId}`));
+    const tab = { name: 'settings.ghosts.reviews.tab' };
+    fireEvent.click(await screen.findByRole('tab', tab));
+    const panel = await screen.findByRole('tabpanel', tab);
+    await within(panel).findByText(feedback.text);
+    act(() => intersect());
+    await within(panel).findByText('page-two');
+    const list = { name: 'settings.ghosts.reviews.all' };
+    within(panel).getByRole('region', list).scrollTop = 430;
+    const pending = Promise.withResolvers<void>();
+    reviews.mockImplementationOnce(async () => {
+      await pending.promise;
+      return { items: [feedback], summary, nextCursor: 'page-two' };
+    });
+    fireEvent.click(await screen.findByRole('button', { name: `${prefix}.publishing` }));
+    await waitFor(() => expect(reviews).toHaveBeenCalledTimes(3));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    const restored = await screen.findByRole('tabpanel', tab);
+    await within(restored).findByText('page-two');
+    await act(async () => pending.resolve());
+    expect(within(restored).getByText('page-two')).toBeTruthy();
+    expect(within(restored).getByRole('region', list).scrollTop).toBe(430);
+    expect(reviews).toHaveBeenCalledTimes(3);
+    act(() => intersect());
+    await within(restored).findByText('page-three');
+    expect(reviews.mock.calls.map(([, cursor]) => cursor)).toEqual([null, 'page-two', null, 'page-three']);
+  });
+
+  it('discards the saved public reviews if the review owner changes while publishing', async () => {
+    const feedback = setupAuthorReviews(false);
+    const market = window.electronAPI.pluginMarket;
+    render(page(`/plugins?market=${detail.pluginId}`));
+    const tab = { name: 'settings.ghosts.reviews.tab' };
+    fireEvent.click(await screen.findByRole('tab', tab));
+    await screen.findByText(feedback.text);
+    fireEvent.click(await screen.findByRole('button', { name: `${prefix}.publishing` }));
+    await screen.findByRole('heading', { name: 'Published snapshot name' });
+    await screen.findByText(feedback.text);
+    vi.mocked(market.reviewTarget).mockResolvedValue({ ownerKey: 'another-owner', pluginId: detail.pluginId,
+      serverRoot: 'https://plugins.invalid', installedVersion: null, canReadOwnReview: false });
+    vi.mocked(market.reviews).mockResolvedValue({
+      items: [], nextCursor: null, summary: { count: 0, average: null, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    const restored = await screen.findByRole('tabpanel', tab);
+    await waitFor(() => expect(market.reviews).toHaveBeenCalledWith(expect.objectContaining({ ownerKey: 'another-owner' }), null));
+    expect(within(restored).queryByText(feedback.text)).toBeNull();
+  });
+
   it.each([true, false])('restores the reviews tab and both scroll positions after publishing (installed=%s)', async installed => {
     const feedback = setupAuthorReviews(installed);
     render(page(installed ? '/plugins?ghost=_root__navigation-plugin' : `/plugins?market=${detail.pluginId}`));

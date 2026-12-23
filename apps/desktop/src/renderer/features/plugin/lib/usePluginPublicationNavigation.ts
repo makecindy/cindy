@@ -77,7 +77,7 @@ export function usePluginPublicationNavigation({ owner, publishingId, pluginId, 
     leavePlugin(id: string) {
       saved.current = {
         ...plugin, owner, pluginId: id, origin: plugin?.origin ?? 'plugin',
-        plugin: { ...readPosition(frame.current), instanceId: instanceId ?? undefined, showingReviews, memory },
+        plugin: { ...readPosition(frame.current), instanceId: instanceId ?? undefined, showingReviews, memory: { ...memory } },
       };
     },
     leavePublishing(id: string) {
