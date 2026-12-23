@@ -366,7 +366,11 @@ export function invalidateScheduleIndexesAfterLinkRecovery(
       const entry = cache.entries.get(key);
       if (!entry && !cache.eventInvalidated.has(key) && !cache.coalesced.has(key)) continue;
       if (!entry?.failedTransient) {
-        if (entry && entry.failedAt !== null) continue;
+        if (entry && entry.failedAt !== null) {
+          // The failed index stays cached, but the computer was unreachable: events may have been missed.
+          forgetScheduleDefinitions(key);
+          continue;
+        }
         const lastRecoveryAt = cache.lastRecoveryAt.get(key);
         if (lastRecoveryAt !== undefined && currentTime >= lastRecoveryAt
           && currentTime - lastRecoveryAt < SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS) continue;
@@ -382,7 +386,9 @@ export function invalidateScheduleIndexesAfterLinkRecovery(
 export function invalidateOfflineScheduleIndexFailureFor(deviceId: string): void {
   for (const { entries } of scheduleIndexCaches) {
     const entry = entries.get(deviceId);
-    if (entry?.failedOffline) entries.delete(deviceId);
+    if (!entry?.failedOffline) continue;
+    entries.delete(deviceId);
+    forgetScheduleDefinitions(deviceId);
   }
 }
 

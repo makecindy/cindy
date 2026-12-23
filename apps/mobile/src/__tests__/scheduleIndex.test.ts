@@ -1271,6 +1271,23 @@ describe('reusing the schedule list while only runs change', () => {
     expect(host.reads()).toEqual({ lists: 2, single: [] });
   });
 
+  it.each([
+    ['the computer was offline', new DeviceLinkError('DEVICE_OFFLINE', 'device offline'), () => invalidateOfflineScheduleIndexFailureFor(device)],
+    ['the index load failed', new Error('boom'), () => invalidateScheduleIndexesAfterLinkRecovery(device)],
+  ])('downloads the list again after reconnecting when %s', async (_name, error, recover) => {
+    const host = setup();
+    await host.load();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await expect(loadSessionScheduleIndexThrottled(device, async () => { throw error; }, { force: true })).rejects.toBe(error);
+    await Promise.resolve();
+    host.setSchedules([{ id: 's1', name: 'Renamed', status: 'paused', targetSessionId: 'task-2', nextFireAt: 0 }]);
+    recover();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_FAILURE_TTL_MS);
+    const index = await host.load();
+    expect(index.get('task-2')).toMatchObject({ scheduleName: 'Renamed', scheduleStatus: 'paused' });
+    expect(host.reads().lists).toBe(2);
+  });
+
   it('corrects a schedule that changed while the list was downloading', async () => {
     const list = vi.fn();
     let finish: (value: unknown) => void = () => undefined;
