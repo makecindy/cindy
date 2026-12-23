@@ -73,6 +73,18 @@ describe('inbox cleared artwork while task lists sync', () => {
     expect(render({ states: { mac: 'syncing' } })).not.toBeNull();
   });
 
+  it('waits for the first list again when a computer leaves the scope and rejoins', () => {
+    owned.add('mac');
+    owned.add('studio');
+    expect(render({ deviceIds: ['mac', 'studio'], states: {} })).not.toBeNull();
+    expect(render({ deviceIds: ['mac'] })).not.toBeNull();
+    owned.delete('studio');
+    expect(render({ deviceIds: ['mac', 'studio'] })).toBeNull();
+    owned.add('studio');
+    expect(render({ states: { studio: 'syncing' } })).toBeNull();
+    expect(render({ states: {} })).not.toBeNull();
+  });
+
   it('waits again after switching the list scope even while the old states still read idle (no entry)', () => {
     owned.add('mac');
     expect(render({ states: {} })).not.toBeNull();

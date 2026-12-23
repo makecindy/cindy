@@ -21,11 +21,13 @@ export function useAwaitingFirstListSync({
 
   useLayoutEffect(() => {
     if (synced.current.scope !== scope) synced.current = { scope, deviceIds: new Set() };
+    const known = synced.current.deviceIds;
+    const present = new Set(deviceIds);
+    for (const id of known) if (!present.has(id)) known.delete(id);
     if (scopeChanging) return;
     for (const id of deviceIds) {
-      // HomeSurface stores an idle computer by deleting its key, so idle reads as undefined.
       const state = connectionStates[id];
-      if (ownedDeviceIds.has(id) && state !== 'syncing' && state !== 'failed') synced.current.deviceIds.add(id);
+      if (ownedDeviceIds.has(id) && state !== 'syncing' && state !== 'failed') known.add(id);
     }
   }, [scope, scopeChanging, deviceIds, ownedDeviceIds, connectionStates]);
 
