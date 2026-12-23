@@ -1144,8 +1144,8 @@ function install(s: State, link: JoinedLink): void {
           mediaRoute: desktopAgentNetMediaRoute(route.server) });
         socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, _serverReason, _localReason, grant) => {
           if ([4401, 4403, 4408, 4410].includes(closeCode)) {
-            lease.invalidate(grant);
-            if (!handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
+            const grantCurrent = lease.invalidate(grant);
+            if (grantCurrent && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
               if (connectedAt > 0 && Date.now() - connectedAt >= STABLE_LINKED_CONNECTION_MS) {
                 s.authRejectFailures.delete(linkedAuthRejectKey(link));
               }

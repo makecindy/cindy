@@ -879,8 +879,8 @@ function install(state: State, route: Route): void {
           userId: getMobileAuthOwner().accountId,
           onRelayClosed: (closeCode, _serverReason, _localReason, grant) => {
             if ([4401, 4403, 4408, 4410].includes(closeCode)) {
-              live.lease.invalidate(grant);
-              if (state.connections.get(key) === scoped && state.live.get(key) === live && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
+              const grantCurrent = live.lease.invalidate(grant);
+              if (grantCurrent && state.connections.get(key) === scoped && state.live.get(key) === live && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
                 relayAuthRejected = true;
                 recordMobileGuestAuthRejection(state, key, new Error('AGENT_NET_CLOSED_' + closeCode));
               }

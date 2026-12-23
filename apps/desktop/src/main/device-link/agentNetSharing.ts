@@ -2395,8 +2395,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           let relayAuthRejected = false;
           try { socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, serverReason, _localReason, grant) => {
             if (lease && [4401, 4403, 4408, 4410].includes(closeCode)) {
-              lease.invalidate(grant);
-              if (control && state.transportControls.get(key) === control && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
+              const grantCurrent = lease.invalidate(grant);
+              if (grantCurrent && control && state.transportControls.get(key) === control && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
                 relayAuthRejected = true;
                 recordGuestAuthRejection(control, new Error('AGENT_NET_CLOSED_' + closeCode));
               }
