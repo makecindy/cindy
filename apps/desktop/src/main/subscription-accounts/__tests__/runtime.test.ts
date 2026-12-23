@@ -1187,7 +1187,6 @@ it('keeps the selected created or legacy OpenAI subscription providerId for Pi s
   const fork = vi.fn<BaseAgent['forkSdkSession']>(async () => ({ newSdkSessionId: 'pi-pool-fork', uuidMap: new Map() }));
   const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start, forkSdkSession: fork } as unknown as BaseAgent);
 
-  // Created OpenAI subscription pool preserves openai-sub-* (does not rewrite to builtin 'openai').
   const createdHandle = await agent.startSession({
     sessionId: 'pi-created-pool',
     providerId: createdId,
@@ -1205,7 +1204,6 @@ it('keeps the selected created or legacy OpenAI subscription providerId for Pi s
   expect(fork.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/first');
   await createdHandle.close();
 
-  // Legacy Codex provider running a secondary pooled subscription account also keeps its providerId for Pi.
   h.pools.openai.accounts[1].paused = true;
   const legacyHandle = await agent.startSession({
     sessionId: 'pi-legacy-pool',
@@ -1216,7 +1214,6 @@ it('keeps the selected created or legacy OpenAI subscription providerId for Pi s
   expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/legacy-extra');
   await legacyHandle.close();
 
-  // Mixed pool leasing an API-key member still routes Pi to the API-key connectionId with stripped prefix.
   h.pools.openai.accounts[0].paused = true;
   h.apiMembers = [{ ...account('mixed-key'), connectionId: apiId, providerId: createdId }];
   setCustomProviderKeyReader(id => id === apiId ? 'synthetic-key' : null);

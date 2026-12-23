@@ -100,7 +100,6 @@ describe('DesktopPiAuthAdapter.getAuthEnv', () => {
       })).resolves.toMatchObject({ authenticated: true, identity: 'work@example.com' });
       expect(readState).toHaveBeenCalledOnce();
 
-      // Without a leased native subscription account, do not fall back to builtin 'openai'.
       await expect(desktopPiAuthAdapter.getState({ providerId: poolId })).resolves.toEqual({
         authenticated: false,
         errorReason: 'openai_oauth_unavailable',
