@@ -159,6 +159,8 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
   if (!record || !botId || name === null) return null;
   const actorKind = record.actorKind ?? defaultActorKind;
   const avatarUrl = parseAvatarUrl(record.avatarUrl);
+  const guestAccess = actorKind === 'bot' && (record.guestAccess === 'none' || record.guestAccess === 'chat' || record.guestAccess === 'tools')
+    ? record.guestAccess : null;
   return {
     botId,
     name,
@@ -173,6 +175,7 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
     ...(id(record.actorId) ? { actorId: id(record.actorId)! } : {}),
     ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
+    ...(guestAccess ? { guestAccess } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
     ...(id(record.homeDeviceId) ? { homeDeviceId: id(record.homeDeviceId)! } : {}),
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
