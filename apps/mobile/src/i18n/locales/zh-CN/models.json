@@ -95,7 +95,7 @@
     "favoriteChanged": "原收藏已被修改或删除。取消编辑后重新打开再试。",
     "favoriteExists": "已存在相同配置的收藏。取消编辑后可直接使用。",
     "favorites": "收藏",
-    "favoritesEmpty": "还没有收藏。从模型行尾进「更多设置」，收藏常用的配置，它会出现在这里。",
+    "favoritesEmpty": "还没有收藏。点模型右侧的按钮，收藏常用的配置，它会出现在这里。",
     "all": "全部模型",
     "recommended": "推荐",
     "source": "来源",

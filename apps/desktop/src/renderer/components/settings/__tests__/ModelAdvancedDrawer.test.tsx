@@ -703,23 +703,26 @@ describe('model advanced editor', () => {
     });
   });
 
-  it('does not display metered model specs or prices for a Kimi Code connection', () => {
-    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
-    const endpoint = preset.runtimes.codex!;
-    const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
-      codex: { ...endpoint, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
-    } }), connected: true } as ProviderView;
-    const published = { ...source.models.codex![0], maxOutput: 987_654, contextWindowMax: 1_987_654,
-      supportsFastMode: true, status: 'alpha' as const };
-    render(drawer(published, published.defaultEffort, published.efforts, source));
-    expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
-    expect(screen.queryByText('987,654')).toBeNull();
-    expect(screen.queryByText('1,987,654')).toBeNull();
-    expect(screen.getByText('1,048,576')).toBeTruthy();
-    expect(screen.getByText(/modalities\.video/)).toBeTruthy();
-    expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
-    expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
-  });
+  it.each(['k3.1-pro', 'k3.2-flash'] as const)(
+    'does not display metered model specs or prices for a Kimi Code %s connection',
+    (modelId) => {
+      const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+      const endpoint = preset.runtimes.codex!;
+      const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
+        codex: { ...endpoint, catalogPresetId: preset.id, models: [{ id: modelId, name: modelId }] },
+      } }), connected: true } as ProviderView;
+      const published = { ...source.models.codex![0], maxOutput: 987_654, contextWindowMax: 1_987_654,
+        supportsFastMode: true, status: 'alpha' as const };
+      render(drawer(published, published.defaultEffort, published.efforts, source));
+      expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+      expect(screen.queryByText('987,654')).toBeNull();
+      expect(screen.queryByText('1,987,654')).toBeNull();
+      expect(screen.getAllByText('1,048,576').length).toBeGreaterThan(0);
+      expect(screen.getByText(/modalities\.video/)).toBeTruthy();
+      expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
+      expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
+    },
+  );
 
   it.each([
     'aliyun-bailian-coding', 'aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn',
@@ -1404,6 +1407,104 @@ describe('model advanced editor', () => {
     for (const [agent, label] of [['Codex', 'supported'], ['Claude Code', 'unsupported'], ['Pi', 'undeclared']]) {
       expect(within(fast).getByText(agent).textContent).toContain(`settings.providers.models.advanced.${label}`);
     }
+  });
+
+  const windowSource = (id: string) => ({ ...provider, id, source: 'user', agents: ['codex', 'pi'], routing: {} }) as ProviderView;
+  const windowDrawer = (codex: Partial<CatalogModel>, pi: Partial<CatalogModel>, id = 'relay') => (
+    <ModelAdvancedDrawer provider={windowSource(id)} row={{ id: model.id, name: model.name, avail: ['codex', 'pi'],
+      byAgent: { codex: { ...model, ...codex }, pi: { ...model, ...pi } } }} open onOpenChange={vi.fn()}
+      pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />
+  );
+  const currentLine = () => screen.getByText(/contextLimitRoute/).textContent;
+
+  it('dashes the current window when saved engine windows differ and keeps each real value', () => {
+    mocks.limit = 1_004_000;
+    mocks.mixed = true;
+    render(windowDrawer({ contextWindowOverride: 1_004_000 }, { contextWindow: 1_000_000 }));
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute —');
+    expect(screen.getByTitle('1,004,000')).toBeTruthy();
+    expect(screen.getByTitle('1M')).toBeTruthy();
+    expect(input.value).toBe('1004000');
+    fireEvent.blur(input);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'invalid' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute —');
+    fireEvent.change(input, { target: { value: '600K' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 600,000');
+    fireEvent.blur(input);
+    expect(mocks.setLimit).toHaveBeenCalledExactlyOnceWith(600_000);
+  });
+
+  it.each([
+    ['a Codex default', 'relay', {}, { contextWindowOverride: 525_000 }],
+    ['equal engine windows', 'relay', { contextWindowOverride: 272_000 }, {}],
+    ['an unknown engine window', 'relay', { contextWindowOverride: 525_000 }, { contextWindow: 0 }],
+    ['a managed llama.cpp source', 'llama-cpp', { contextWindowOverride: 525_000 }, {}],
+    ['a local runtime source', 'ollama', { contextWindowOverride: 525_000 }, {}],
+  ] as const)('keeps the numeric current window for %s', (_name, id, codex, pi) => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    render(windowDrawer(codex, pi, id));
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 525,000');
+  });
+
+  it('keeps the numeric current window for a subscription plan', () => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    const id = 'zhipu-coding-plan-cn';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const source = { ...buildUserProvider({ id: 'glm-plan', name: 'GLM', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: id, models: [{ id: 'glm-test', name: 'GLM' }] },
+      'claude-code': { ...preset.runtimes['claude-code']!, catalogPresetId: id, models: [{ id: 'glm-test', name: 'GLM' }] },
+    } }), connected: true } as ProviderView;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: 'glm-test', name: 'GLM', avail: ['codex', 'claude-code'],
+      byAgent: {
+        codex: { ...source.models.codex![0]!, contextWindowOverride: 525_000 },
+        'claude-code': { ...source.models['claude-code']![0]!, contextWindowOverride: 750_000 },
+      } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 525,000');
+  });
+
+  it.each([
+    ['dashes conflicting known windows beside a Codex default', 525_000, { contextWindowOverride: 525_000 }, {}, '—', ['272K', '525K', '272K']],
+    ['keeps exact known values beside a Codex default', 1_004_000, { contextWindowOverride: 1_004_000 }, { contextWindow: 1_000_000 }, '—', ['272K', '1,004,000', '1M']],
+    ['keeps the number for equal known windows beside a Codex default', 525_000, { contextWindowOverride: 525_000 }, { contextWindowOverride: 525_000 }, '525,000', ['272K', '525K', '525K']],
+    ['keeps the number without any custom override', 525_000, { contextWindow: 525_000 }, {}, '525,000', ['272K', '525K', '272K']],
+  ] as const)('%s', (_name, limit, claude, pi, current, titles) => {
+    mocks.limit = limit;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    const base = { ...model, contextWindow: 272_000 };
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={{ id: model.id, name: model.name, avail: agents,
+        byAgent: { codex: base, 'claude-code': { ...base, ...claude }, pi: { ...base, ...pi } } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe(`settings.providers.models.advanced.contextLimitRoute ${current}`);
+    expect([...document.querySelectorAll('span[title]')].map(node => node.getAttribute('title'))).toEqual(titles);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['dashes a known conflict beside an unknown window', 0, 1_000_000, '—', ['1,004,000', '1M', '']],
+    ['dashes a known conflict beside an invalid window', Number.NaN, 1_000_000, '—', ['1,004,000', '1M', '']],
+    ['keeps the number for equal known windows beside an unknown window', 0, 1_004_000, '1,004,000', ['1M', '1M', '']],
+  ] as const)('%s', (_name, unknown, known, current, titles) => {
+    mocks.limit = 1_004_000;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={{ id: model.id, name: model.name, avail: agents, byAgent: {
+        codex: { ...model, contextWindowOverride: 1_004_000 },
+        'claude-code': { ...model, contextWindow: known },
+        pi: { ...model, contextWindow: unknown },
+      } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe(`settings.providers.models.advanced.contextLimitRoute ${current}`);
+    expect([...document.querySelectorAll('span[title]')].map(node => node.getAttribute('title'))).toEqual(titles);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
   });
 
   it('allows an intentional override above the maximum and rejects invalid input', () => {

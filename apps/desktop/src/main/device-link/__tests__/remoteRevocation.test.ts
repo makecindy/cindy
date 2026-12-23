@@ -55,7 +55,8 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     snapshotSubscriptions: (deviceId: string) => [{ deviceId, topics: ['sessions', 'session:detail'] }],
     sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions: vi.fn(), shortDeviceRef: String,
     deviceName: () => 'test', app: { getVersion: () => '1' }, linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [],
-    invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} }, linkedShareUpgrade: null,
+    invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} },
+    remotePluginCallService: { onPeerRevoked() {} }, linkedShareUpgrade: null,
     sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast() {},
     DEVICE_LINK_PUSH: {}, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };

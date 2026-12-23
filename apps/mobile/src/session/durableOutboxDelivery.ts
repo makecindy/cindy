@@ -583,7 +583,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         await finishHistory(true);
         return;
       }
-      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) return;
+      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) {
+        if (!record.historyAnchor) {
+          const observed = deps.observedHistory?.(record);
+          if (isDurableHistoryAnchor(observed)) {
+            await finishHistory(false, observed);
+          }
+        }
+        return;
+      }
       if (!current(record)) return;
       const clearBoundaryAtSend = record.clearBoundaryMs;
       const firstAttempt = !resending && neverSent(record);
@@ -739,6 +747,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           const history = await readHistory(record);
           if (history.kind === 'found') {
             await finishHistory(false, history.anchor);
+            return;
+          }
+          if (
+            history.kind === 'missing'
+            && projection.inputDeliveryVersion === 1
+            && receipt?.state === 'unknown'
+            && !projectionContainsInput(projection, record.item.clientId)
+          ) {
+            await finish();
             return;
           }
         }
