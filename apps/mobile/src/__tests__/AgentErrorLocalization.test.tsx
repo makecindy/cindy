@@ -227,6 +227,34 @@ it('offers continuation for a reconnect stall until automatic recovery takes ove
   })).toBeNull();
 });
 
+it('labels a settled error as a continuation and only offers resend for retained input', async () => {
+  await i18n.changeLanguage('en');
+  const message = 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  const resume = vi.fn(), retry = vi.fn(), clear = vi.fn();
+  const show = (error: string, errorRetryText: string | null) => act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText } as InputProjection}
+    onRetryError={retry} onContinueAfterError={resume} onClearError={clear} onResume={vi.fn()} />));
+  await show(message, null);
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(retry).not.toHaveBeenCalled();
+
+  const tail = resolveSessionTailBanner({ messages: [row(message)], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set<string>() });
+  expect(tail?.kind === 'error-tail' && tail.rawError).toBe(message);
+  await act(async () => root.render(<SessionTailBanner state={tail!} onContinue={resume} onDismiss={clear} />));
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(retry).not.toHaveBeenCalled();
+
+  await show('Request failed before sending', 'retained user input');
+  await act(async () => clickText(i18n.t('message.queue.retrySend')));
+  expect(retry).toHaveBeenCalledOnce();
+  expect(resume).toHaveBeenCalledTimes(2);
+});
+
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
   await i18n.changeLanguage('en');
   const onDiagnose = vi.fn();
