@@ -123,6 +123,37 @@ async function chooseEffect(trigger: HTMLElement, optionName: string): Promise<v
 }
 
 describe('AppearanceSection accessibility', () => {
+  it('keeps assistant bubbles opt-in and remembers the switch across mounts', () => {
+    const selector = { name: 'settings.appearance.assistantBubble.label' };
+    const { unmount } = render(<AppearanceSection />);
+    const control = screen.getByRole('switch', selector);
+    expect(control.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(control);
+    expect(localStorage.getItem('chat.assistantBubble')).toBe('true');
+    unmount();
+    render(<AppearanceSection />);
+    const restored = screen.getByRole('switch', selector);
+    expect(restored.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(restored);
+    expect(restored.getAttribute('aria-checked')).toBe('false');
+    expect(localStorage.getItem('chat.assistantBubble')).toBeNull();
+  });
+
+  it('keeps the wide preview unpadded until bubbles are enabled in another window', () => {
+    const key = 'chat.assistantBubble';
+    render(<AppearanceSection />);
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.appearance.chatLayout.wide' }));
+    const reply = screen.getByTestId('chat-layout-preview-column').lastElementChild!;
+    expect(reply.classList.contains('px-1')).toBe(false);
+    localStorage.setItem(key, 'true');
+    fireEvent(window, new StorageEvent('storage', { key }));
+    expect(reply.classList.contains('border')).toBe(true);
+    localStorage.removeItem(key);
+    fireEvent(window, new StorageEvent('storage', { key: null }));
+    expect(reply.classList.contains('border')).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.appearance.chatLayout.standard' }));
+  });
+
   it('offers a single live window switch with a privacy notice and tracks window state', () => {
     const { rerender } = render(<AppearanceSection />);
     const selector = { name: 'settings.appearance.liveView.label' };

@@ -106,6 +106,14 @@ export const appearanceSettings = defineSettings({
     descriptionKey: 'settings.appearance.chatLayout.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
   },
+  assistantBubble: {
+    id: 'appearance.assistantBubble',
+    tab: 'appearance',
+    targetId: 'settings-assistant-bubble',
+    titleKey: 'settings.appearance.assistantBubble.label',
+    descriptionKey: 'settings.appearance.assistantBubble.hint',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+  },
   playlist: {
     id: 'appearance.playlist',
     tab: 'appearance',

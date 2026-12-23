@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from "@/cindy-brain/PluginUiContributions";
 
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
+import { __resetGhostCardStoreForTest, ingestCardPush } from '@/cindy-brain/ghostCardStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -10,7 +11,7 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'copy-test' } }) }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 beforeEach(() => {
   vi.spyOn(console, 'error');
@@ -22,6 +23,7 @@ afterEach(async () => {
       typeof message === 'string' && message.includes('not wrapped in act'),
     )).toEqual([]);
   } finally {
+    __resetGhostCardStoreForTest();
     vi.restoreAllMocks();
   }
 });
@@ -59,12 +61,18 @@ async function renderSettled(element: ReactNode): Promise<HTMLElement> {
   return container;
 }
 
-const renderAssistant = (content: string) =>
+const renderAssistant = (content: string, taskBubble = false, messageClientId?: string) =>
   renderSettled(
     <MemoryRouter>
       <Tooltip.Provider>
         <ConfirmDialogProvider>
-          <AssistantMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/w" content={content} />
+          <AssistantMessage
+            pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+            workingDir="/w"
+            content={content}
+            taskBubble={taskBubble}
+            messageClientId={messageClientId}
+          />
         </ConfirmDialogProvider>
       </Tooltip.Provider>
     </MemoryRouter>,
@@ -81,6 +89,40 @@ const wholeItem2: Pick = (root) => {
 };
 
 describe('assistant reply copy', () => {
+  it('keeps blank replies and plugin cards bare but frames the original text', async () => {
+    const selector = '[data-plugin-appearance-speaker="assistant"]';
+    const empty = await renderAssistant('   ', true);
+    expect(empty.querySelector(selector)!.classList.contains('border')).toBe(false);
+    ingestCardPush({
+      callId: 'reply',
+      ghostId: 'test-card',
+      toolUseId: null,
+      html: '<p>Card</p>',
+      height: 80,
+    });
+    const root = await renderAssistant('Original', true, 'reply');
+    const bubble = root.querySelector(selector)!;
+    expect(bubble.classList.contains('border')).toBe(false);
+    fireEvent.click(within(root).getByRole('button', { name: 'chat.ghostHook.viewOriginal' }));
+    expect(bubble.textContent).toContain('Original');
+    expect(bubble.classList.contains('border')).toBe(true);
+  });
+
+  it('preserves the full-width copy surface when task bubbles are enabled', async () => {
+    const selector = '[data-plugin-appearance-speaker="assistant"]';
+    const plain = await renderAssistant(LIST);
+    expect(plain.querySelector(selector)?.classList.contains('border')).toBe(false);
+    const { html } = await copy(async (content) => {
+      const root = await renderAssistant(content, true);
+      const bubble = root.querySelector(selector)!;
+      expect(bubble.classList.contains('border')).toBe(true);
+      expect(bubble.classList.contains('w-full')).toBe(true);
+      expect(bubble.hasAttribute('data-bot-reply-bubble')).toBe(false);
+      return root;
+    }, wholeItem2);
+    expect(html).toContain('https://example.com');
+  });
+
   it('writes the item without the list wrapper (#7416)', async () => {
     const { prevented, setData, html } = await copy(renderAssistant, wholeItem2);
     expect(prevented).toBe(true);

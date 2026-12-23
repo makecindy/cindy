@@ -30,6 +30,42 @@ export default {
     }])),
     'width-min-window': { about: 'Native minimum800px window with the expanded260px sidebar', viewport: { width: 800, height: 700 } },
     default: { about: 'Large desktop, sidebar expanded' },
+    ...Object.fromEntries(
+      ['review', 'side-chat', 'bot', 'companion'].map((source) => [
+        `bubble-excluded-${source}`,
+        {
+          about: 'Task bubble preference leaves other conversation layouts unchanged',
+          storage: { 'chat.assistantBubble': 'true' },
+          data: {
+            source: source === 'companion' ? 'desktop' : source,
+            companion: source === 'companion',
+          },
+        },
+      ]),
+    ),
+    ...Object.fromEntries(['assistant-bubble', 'assistant-bubble-wallpaper', 'assistant-bubble-streaming'].map((name) => [name, {
+      about: 'Switch assistant bubbles on and off for a task with a quote, table and code',
+      viewport: { width: name.endsWith('streaming') ? 740 : 1260, height: 1040 },
+      data: {
+        interactive: true,
+        wallpaper: name.endsWith('wallpaper'),
+        streaming: name.endsWith('streaming'),
+        reply: [
+          '### 工作计划',
+          '本周先完成原型评审，再安排小范围试用。下表列出了各阶段的目标和验收方式。',
+          '> 评审前请确认每一项都有负责人和截止日期。',
+          '',
+          '| 工作阶段 | 责任团队 | 交付内容 | 截止时间 | 当前进度 | 验收方式 | 后续安排 |',
+          '| --- | --- | --- | --- | --- | --- | --- |',
+          '| 原型评审 | 设计组 | 交互原型和说明 | 周二 | 进行中 | 评审意见已记录 | 修改原型 |',
+          '| 小范围试用 | 产品组 | 试用记录和反馈 | 周五 | 待开始 | 完成反馈分类 | 复盘会议 |',
+          '',
+          '~~~ts',
+          'const nextSteps = plan.filter(item => item.status !== "done").map(item => ({ title: item.title, owner: item.owner, deadline: item.deadline }));',
+          '~~~',
+        ].join('\n'),
+      },
+    }])),
     'width-normal': { about: 'Ordinary laptop, sidebar expanded', viewport: { width: 1280, height: 900 } },
     'width-large': { about: 'Large desktop, sidebar expanded' },
     ...Object.fromEntries([1860, 3440].flatMap(width => [false, true].map(companion => [
@@ -138,6 +174,53 @@ export default {
       console.log('TASK_WIDTH', JSON.stringify({ case: ui.case, theme: ui.theme, paneIndex: index, ratio, ...m }));
       return m;
     };
+    if (ui.case.startsWith('assistant-bubble')) {
+      const reply = page.locator(
+        '[data-message-client-id="answer"] [data-plugin-appearance-speaker="assistant"]',
+      );
+      const toggle = page.locator('[data-setting-id="appearance.assistantBubble"]');
+      const border = () => reply.evaluate((element) => getComputedStyle(element).borderTopWidth);
+      assert.equal(
+        await page.locator('html[data-wallpaper-active="true"]').count(),
+        Number(ui.data.wallpaper),
+      );
+      assert.equal(await border(), '0px');
+      if (ui.role === 'before') return ui.capture('reply');
+      const plain = await measure();
+      await toggle.click();
+      assert.equal(await border(), '1px');
+      assert.equal(await reply.getAttribute('data-bot-reply-bubble'), null);
+      assert.equal(await reply.locator('blockquote').count(), 1);
+      const enabled = await measure();
+      const width = await reply.evaluate((element) => element.getBoundingClientRect().width);
+      assert.ok(Math.abs(width - plain.prose) <= 1, 'The task bubble fills the reply column');
+      assert.ok(enabled.prose < plain.prose && enabled.streamOverflow <= 1);
+      assert.ok(enabled.tableViewport <= enabled.prose + 1 && enabled.code <= enabled.prose + 1);
+      await ui.capture('reply');
+      assert.ok(enabled.table > 0 && enabled.code > 0);
+      if (enabled.pane < 500) {
+        assert.ok(enabled.table > enabled.tableViewport + 1, JSON.stringify(enabled));
+      }
+      if (enabled.table > enabled.tableViewport + 1) {
+        const reachable = await reply.locator('table').evaluate((table) => {
+          const viewport = table.parentElement;
+          viewport.scrollLeft = viewport.scrollWidth;
+          const last = table.getBoundingClientRect().right;
+          const visible =
+            ['auto', 'scroll'].includes(getComputedStyle(viewport).overflowX) &&
+            viewport.scrollLeft > 0 &&
+            last <= viewport.getBoundingClientRect().right + 1;
+          viewport.scrollLeft = 0;
+          return visible;
+        });
+        assert.ok(reachable, 'The final column is reachable inside the reply bubble');
+      }
+      await toggle.click();
+      assert.equal(await border(), '0px');
+      assert.equal((await measure()).prose, plain.prose);
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+      return;
+    }
     if (ui.data.splitWidth) {
       const gutter = page.locator('[data-split-branch] > [role="separator"]').first();
       const canvas = await page.locator('[data-split-canvas]').boundingBox();

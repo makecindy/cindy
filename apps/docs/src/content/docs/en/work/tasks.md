@@ -34,6 +34,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
+  - "apps/desktop/src/renderer/components/chat/AssistantMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
@@ -66,8 +68,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-22
-verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
+verified: 2026-12-23
+verifiedRevision: be5be70168d074131f0a1ef5b67acf2f34b7a497
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -148,6 +150,10 @@ Only enabled plugins with permission to open that file type appear. If the selec
 ## Return to an earlier question
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
+
+## Show assistant replies in bubbles
+
+On desktop, go to **Settings → Appearance → Sidebar & panels** and turn on **Assistant reply bubbles**. Replies in regular sessions get a background and border that match your theme. This does not affect buddy chats. The switch is off by default. Turn it off to restore the original look.
 
 ## See where a message came from
 

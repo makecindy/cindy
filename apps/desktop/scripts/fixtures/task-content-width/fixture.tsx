@@ -7,6 +7,8 @@ import { ChatLayoutSettings } from '../../../src/renderer/components/settings/Ch
 import { SettingsCard } from '../../../src/renderer/components/ui/settings-rows';
 import { PluginUiProvider } from '../../../src/renderer/cindy-brain/PluginUiContributions';
 import { useProportionalWidth } from '../../../src/renderer/hooks/useProportionalWidth';
+import { useWallpaperBackground } from '../../../src/renderer/hooks/useWallpaperBackground';
+import wallpaper from '../../../src/renderer/assets/wallpapers/indigo-folds.webp';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
 import { SplitGroup } from '../../../src/renderer/features/cc-agent/SplitGroup';
 import { splitGroupStore } from '../../../src/renderer/features/cc-agent/splitGroupStore';
@@ -41,8 +43,11 @@ export function Task({ sessionIdProp, compactToolbar }: { sessionIdProp?: string
   const attachmentState = useAttachments(`fixture-task-width-${sessionIdProp ?? 'main'}`);
   return <main className={`flex-1 h-full ${ctx.data.splitWidth ? 'min-w-0' : 'min-w-[400px]'}`} data-task-pane>
     <div ref={width.containerRef} className={`relative h-full w-full${width.isCompact ? ' chat-rail-compact' : ''}`} data-task-width>
-      <MessageStream workingDir="" historyLoaded simplifiedBotConversation={Boolean(ctx.data.companion)} messages={messages.map(message => message.clientId === 'answer'
-        ? { ...message, content: typeof ctx.data.longWord === 'string' ? ctx.data.longWord
+      <MessageStream workingDir="" historyLoaded simplifiedBotConversation={Boolean(ctx.data.companion)}
+        sessionSource={typeof ctx.data.source === 'string' ? ctx.data.source : 'desktop'}
+        messages={messages.map(message => message.clientId === 'answer'
+        ? { ...message, content: typeof ctx.data.reply === 'string' ? ctx.data.reply
+            : typeof ctx.data.longWord === 'string' ? ctx.data.longWord
             : ctx.data.textOnly ? textContent : ctx.data.shortTable ? `${content}\n\n${shortTable}` : content,
           ...(ctx.data.streaming ? { isStreaming: true, turnCompleted: false } : {}) }
         : message)} contentWidth={width.messageWidth}
@@ -67,10 +72,21 @@ function ReferencePanel() {
     <div className="p-5"><MarkdownRenderer content={'### 工作计划\n\n这里保留参考资料。聊天区与资料区由现有分割线分配空间。'} /></div>
   </aside>;
 }
+function BubbleWallpaper() {
+  useWallpaperBackground({
+    background: `url("${wallpaper}")`,
+    visibility: 0.35,
+    blur: 0,
+    reducedMotion: true,
+  });
+  return null;
+}
+
 function Fixture() {
   const [sidebar, setSidebar] = useState(!ctx.data.collapsed);
   const [panel, setPanel] = useState(Boolean(ctx.data.panel));
   return <PluginUiProvider>
+    {ctx.data.wallpaper && <BubbleWallpaper />}
     <div data-ui-page-control className="fixed left-0 top-0 z-50">
       <button data-testid="toggle-sidebar" onClick={() => setSidebar(value => !value)}>Toggle sidebar</button>
       <button data-testid="toggle-panel" onClick={() => setPanel(value => !value)}>Toggle panel</button>

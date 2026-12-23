@@ -6,14 +6,20 @@ import { ComposerCard } from '@/components/new-chat/ComposerCard';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsBlock, SettingsRow } from '@/components/ui/settings-rows';
 import { Slider } from '@/components/ui/slider';
+import { Switch } from '@/components/ui/switch';
 import { TrackbarRow } from '@/components/ui/trackbar-row';
-import { CHAT_WIDTH_PERCENT, useChatLayoutPreference } from '@/hooks/useChatLayoutPreference';
+import {
+  CHAT_WIDTH_PERCENT,
+  setAssistantBubble,
+  useAssistantBubble,
+  useChatLayoutPreference,
+} from '@/hooks/useChatLayoutPreference';
 import { getChatColumnWidths, STANDARD_CHAT_MESSAGE_WIDTH } from '@/hooks/useProportionalWidth';
 
 import { appearanceSettings } from './AppearanceSection.settings-search';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 
-function ChatLayoutPreview({ width }: { width: number }) {
+function ChatLayoutPreview({ width, bubble }: { width: number; bubble: boolean }) {
   const paneWidth = 1600;
   const { messageWidth, inputWidth } = getChatColumnWidths(paneWidth, STANDARD_CHAT_MESSAGE_WIDTH, width);
   return (
@@ -26,7 +32,10 @@ function ChatLayoutPreview({ width }: { width: number }) {
         <ChatBubble speaker="user" own className="ml-auto flex w-[30%] items-center justify-center px-1 py-0.5">
           <span className="h-px w-full rounded-full bg-current opacity-25" />
         </ChatBubble>
-        <ChatBubble bare className="flex flex-col gap-0.5">
+        <ChatBubble
+          bare={!bubble}
+          className={bubble ? 'flex w-full flex-col gap-0.5 px-1 py-0.5' : 'flex flex-col gap-0.5'}
+        >
           <span className="h-px w-full rounded-full bg-current opacity-20" />
           <span className="h-px w-3/5 rounded-full bg-current opacity-20" />
         </ChatBubble>
@@ -47,6 +56,9 @@ export function ChatLayoutSettings() {
   const { mode, width, savedWidth, setMode, setWidth, preview } = useChatLayoutPreference();
   const layout = appearanceSettings.chatLayout;
   const contentWidth = appearanceSettings.chatWidth;
+  const bubble = appearanceSettings.assistantBubble;
+  const enabled = useAssistantBubble();
+  const bubbleHintId = `${bubble.targetId}-hint`;
   const hintId = `${contentWidth.targetId}-hint`;
   const displayWidth = `${width}%`;
 
@@ -104,7 +116,7 @@ export function ChatLayoutSettings() {
             />
           </TrackbarRow>
           <div className="flex max-w-full flex-wrap items-center justify-end gap-3">
-            <ChatLayoutPreview width={width} />
+            <ChatLayoutPreview width={width} bubble={enabled} />
             <DefaultOverrideControls
               isCustomized={savedWidth !== CHAT_WIDTH_PERCENT.defaultValue}
               onReset={() => setWidth(CHAT_WIDTH_PERCENT.defaultValue)}
@@ -112,6 +124,20 @@ export function ChatLayoutSettings() {
           </div>
         </SettingsBlock>
       )}
+      <SettingsRow
+        id={bubble.targetId}
+        title={t(bubble.titleKey)}
+        hint={<span id={bubbleHintId}>{t(bubble.descriptionKey)}</span>}
+        trailing={
+          <Switch
+            data-setting-id={bubble.id}
+            aria-label={t(bubble.titleKey)}
+            aria-describedby={bubbleHintId}
+            checked={enabled}
+            onCheckedChange={setAssistantBubble}
+          />
+        }
+      />
     </>
   );
 }

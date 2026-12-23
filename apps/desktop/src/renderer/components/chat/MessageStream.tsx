@@ -109,6 +109,7 @@ import { findLastUserInputClientId, foldAutoResumedErrors, isAutoResumeRowInFlig
 import { InputHandoffRecordRow, readInputHandoffRecordData } from '@/features/input-handoff/InputHandoffRecordRow';
 export { findLastUserInputClientId, isAutoResumeRowInFlight } from '@/lib/autoResumePresentation';
 import { Spinner } from '@/components/ui/spinner';
+import { useAssistantBubble } from '@/hooks/useChatLayoutPreference';
 import { useMessageNavRailPreference } from '@/hooks/useMessageNavRailPreference';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { projectRemoteUsers } from '@/lib/remoteUserHandoff';
@@ -140,6 +141,7 @@ import { editableTargetConsumesKey } from '@/lib/editableKeyboardTarget';
 import { createLogger } from '@/lib/logger';
 import { subscribeWorkLouderCodexAction } from '@/lib/workLouderCodexActions';
 import { joystickScrollDelta } from '../../../shared/workLouderCodexScroll';
+import { isOrdinaryTaskListSession } from '../../../shared/sessionSource';
 import { stopAllMedia } from '@/lib/mediaPlaybackBus';
 import { basename, cn } from '@/lib/utils';
 import {
@@ -3365,6 +3367,10 @@ export function MessageStream({
 
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
   const { enabled: navRailEnabled } = useMessageNavRailPreference();
+  const taskBubble =
+    useAssistantBubble() &&
+    !simplifiedBotConversation &&
+    isOrdinaryTaskListSession({ source: sessionSource });
 
   const visibleMessages = useMemo(
     () => (navRailEnabled ? visibleMessagesProjection(displayMessages) : EMPTY_CHAT_MESSAGES),
@@ -7516,6 +7522,7 @@ export function MessageStream({
                         }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botAvatarFor(item.key)}
+                        taskBubble={taskBubble && msg.role === 'assistant'}
                         simplifiedBotConversation={simplifiedBotConversation}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
                         sessionSource={sessionSource}
@@ -7731,6 +7738,7 @@ const MessageItem = memo(function MessageItem({
   onReselectFailedModel,
   localFileRefs,
   assistantAvatar,
+  taskBubble,
   simplifiedBotConversation,
   starterOptionsLocked,
   sessionSource,
@@ -7769,6 +7777,7 @@ const MessageItem = memo(function MessageItem({
   onReselectFailedModel?: () => void;
   localFileRefs: readonly KnownLocalFileRef[];
   assistantAvatar?: ReactNode;
+  taskBubble?: boolean;
   simplifiedBotConversation?: boolean;
   starterOptionsLocked?: boolean;
   sessionSource?: string | null;
@@ -7928,6 +7937,7 @@ const MessageItem = memo(function MessageItem({
             modelMismatch={message.modelMismatch}
             failedSamplingAttempt={message.failedSamplingAttempt}
             ghostReplyPending={message.ghostReplyPending}
+            taskBubble={taskBubble}
             simplifiedBotConversation={simplifiedBotConversation}
             botLearning={simplifiedBotConversation || sessionSource !== 'bot' ? message.botLearning : undefined}
             memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}
