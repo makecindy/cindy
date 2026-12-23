@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "auth:contact-change:confirm",
+  "row": "| `auth:contact-change:confirm` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

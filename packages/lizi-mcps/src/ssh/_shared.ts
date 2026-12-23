@@ -34,6 +34,9 @@ export type SshErrorCode =
   | 'SSH_KEY_FILE_NOT_FOUND'
   | 'SSH_AGENT_UNAVAILABLE'
   | 'SSH_CONFIG_AUTH_UNSUPPORTED'
+  | 'SSH_CONNECT_TIMEOUT'
+  | 'SSH_HANDSHAKE_TIMEOUT'
+  | 'SSH_AUTH_TIMEOUT'
   | 'SSH_CONNECT_FAILED'
   | 'EXEC_TIMEOUT'
   | 'PLUGIN_DISABLED'
@@ -193,12 +196,27 @@ export function classifySshError(
     case 'SSH_AGENT_UNAVAILABLE':
       return {
         errorCode: 'SSH_AGENT_UNAVAILABLE',
-        hint: `SSH Agent 当前不可用（重复连接不会自行恢复）：${detail}。请启动 ssh-agent，并用 ssh-add 加载对应私钥后重试。`,
+        hint: `SSH Agent 当前不可用（重复连接不会自行恢复）：${detail}。请启动 ssh-agent，并用 ssh-add 加载对应私钥后重试。若同意让 Cindy 将未加密私钥读入进程内存用于签名，也可在首次声明该别名的实际 SSH 配置文件（~/.ssh/config 或其 Include 引入的文件，如 ~/.ssh/cindy.conf；不要在 Include 后追加同名 Host 块）的对应 Host 块内将已有认证标记（如 \`# xdt-maker:auth=agent\`）替换为 \`# xdt-maker:auth=key\`，没有标记时再单独添加 \`# xdt-maker:auth=key\`（保留同一块内的 IdentityFile），再到「设置 → 远程连接」点击「重新读取 ~/.ssh/config」后重试（直连仅支持未加密私钥）。`,
       };
     case 'SSH_CONFIG_AUTH_UNSUPPORTED':
       return {
         errorCode: 'SSH_CONFIG_AUTH_UNSUPPORTED',
         hint: `此主机的部分 SSH 配置规则超出 Cindy 当前支持的子集（重复连接无效，终端 SSH 仍可能成功）：${detail}。请检查 Match、条件 Include、IdentityAgent、IdentitiesOnly 和公钥设置。`,
+      };
+    case 'SSH_CONNECT_TIMEOUT':
+      return {
+        errorCode: 'SSH_CONNECT_TIMEOUT',
+        hint: `没在超时内建立到目标端口的 TCP 连接（卡在网络层，不是认证失败）：${detail}。请先检查目标地址、端口和防火墙或安全组规则，再重试。`,
+      };
+    case 'SSH_HANDSHAKE_TIMEOUT':
+      return {
+        errorCode: 'SSH_HANDSHAKE_TIMEOUT',
+        hint: `TCP 已经连上，但目标端口没有完成 SSH 握手（服务端未发版本行或握手停住）：${detail}。请确认该端口上确实是 sshd、服务未过载；排查方向与 TCP 连不上不同。`,
+      };
+    case 'SSH_AUTH_TIMEOUT':
+      return {
+        errorCode: 'SSH_AUTH_TIMEOUT',
+        hint: `TCP 与 SSH 握手都已完成，超时发生在认证阶段：${detail}。请检查本机 ssh-agent 是否在等待确认或缺少密钥、以及服务端认证（如 LDAP/2FA）是否响应缓慢；这不是端口或版本行问题。`,
       };
     default:
       return {

@@ -1,5 +1,18 @@
 import type { Session, SessionStatus } from '@cindy/maker-core';
 
+export function persistedLocalAcpSessionId(
+  session: Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'remoteHostId' | 'sdkSessionId'>,
+) {
+  if (session.agentKind !== 'acp' || session.agentDeviceId || session.remoteHostId) return null;
+  const id = session.sdkSessionId;
+  if (!id || id === '<pending>' || id === '<failed>' || id.length > 4096 || /[\r\n\0]/.test(id)) return null;
+  return {
+    sessionId: session.id,
+    event: { type: 'session_id', data: id },
+    sdkSessionIdPersisted: true,
+  };
+}
+
 type BindingSession = Pick<Session, 'id' | 'onStatusChange' | 'setInteractionListener'>;
 
 export interface SessionBindingRegistration<S extends BindingSession> {

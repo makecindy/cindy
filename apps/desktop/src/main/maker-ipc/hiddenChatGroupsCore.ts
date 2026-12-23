@@ -11,7 +11,10 @@ export const hiddenChatGroupsAction = z.discriminatedUnion('type', [
 export async function runHiddenChatGroups(action: HiddenChatGroupsAction, list: ReturnType<typeof createConversationListState>,
   request: ChatRequest, supportsRemoval: boolean, changed: (id: string) => void) {
   if (!supportsRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
-  if (action.type === 'list') return { groups: await list.listHiddenGroups(request) };
+  if (action.type === 'list') {
+    await list.sync(request);
+    return { groups: await list.listHiddenGroups(request) };
+  }
   await list.restoreHiddenGroup(request, action.id, action.revision, randomUUID());
   changed(action.id);
   return { groups: [] };

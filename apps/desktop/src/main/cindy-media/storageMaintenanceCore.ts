@@ -109,8 +109,8 @@ export function createStorageMaintenance(ports: {
   legacyDeadDirs: Pick<typeof import('./legacyDeadDirs.js'), 'cleanDeadDirs' | 'scanDeadDirs'>;
   log: Pick<Console, 'warn' | 'info' | 'error'>;
   captureRemoteMediaOwner(): () => void;
-  beginRemoteMediaCacheCleanup(): () => void;
-  clearRemoteMediaMemory?: () => void;
+  beginRemoteMediaCacheCleanup(): (() => void) & { drain?(): Promise<void>; assertDrained?(): void };
+  clearRemoteMediaMemory?: () => void | (() => void);
 }) {
   const { database, protection, legacyRoot, recycler, blobStore, legacyDeadDirs, log,
     captureRemoteMediaOwner, beginRemoteMediaCacheCleanup, clearRemoteMediaMemory } = ports;
@@ -171,10 +171,22 @@ export function createStorageMaintenance(ports: {
           const db = database(true);
           const finishCleanup = beginRemoteMediaCacheCleanup();
           try {
-            clearRemoteMediaMemory?.();
+            if (finishCleanup.drain) {
+              if (!finishCleanup.assertDrained) throw Error('Missing media drain check');
+              await finishCleanup.drain();
+              finishCleanup.assertDrained();
+              assertCurrent();
+            }
+            const verifyMemory = clearRemoteMediaMemory?.();
+            verifyMemory?.();
             const protectedLive = await protection(params.draftUrls ?? []);
             const { live, complete } = protectedLive;
-            const assertStillValid = () => { assertCurrent(); protectedLive.assertCurrent?.(); };
+            const assertStillValid = () => {
+              finishCleanup.assertDrained?.();
+              verifyMemory?.();
+              assertCurrent();
+              protectedLive.assertCurrent?.();
+            };
             assertStillValid();
             const cacheEvicted = complete ? await recycler.evictCacheBlobs({
               hashes: params.evictCacheHashes ?? [], live,
@@ -185,13 +197,19 @@ export function createStorageMaintenance(ports: {
               deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0, tmpFilesSkipped: 0,
               freedBytes: cacheEvicted.freedBytes };
           } finally {
-            finishCleanup();
-            assertCurrent();
-            clearRemoteMediaMemory?.();
+            try {
+              assertCurrent();
+              clearRemoteMediaMemory?.()?.();
+            } finally { finishCleanup(); }
           }
         }
         const db = database();
         const { live, complete, assertCurrent } = await protection(params.draftUrls ?? []);
+        let tmpFiles = { removed: 0, skipped: 0, freedBytes: 0 };
+        if (params.cleanTmpFiles) {
+          if (complete) tmpFiles = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent);
+          else tmpFiles.skipped = (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length;
+        }
         const zeroRef = complete ? await recycler.deleteZeroRefBlobs(
           { hashes: params.zeroRefHashes ?? [], live, assertStillValid: assertCurrent },
           db,
@@ -203,27 +221,21 @@ export function createStorageMaintenance(ports: {
         const deadDirs = complete
           ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot(), assertCurrent)
           : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
-        const tmpFilesRemoved = complete && params.cleanTmpFiles
-          ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent)
-          : 0;
-        const tmpFilesSkipped = !complete && params.cleanTmpFiles
-          ? (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length
-          : 0;
         const result: StorageCleanupResult = {
           protectionComplete: complete,
           zeroRef,
           cacheEvicted,
           deadDirs,
-          tmpFilesRemoved,
-          tmpFilesSkipped,
-          freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes,
+          tmpFilesRemoved: tmpFiles.removed,
+          tmpFilesSkipped: tmpFiles.skipped,
+          freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes + tmpFiles.freedBytes,
         };
         log.info('storage cleanup done', {
           zeroRefDeleted: zeroRef.deleted,
           zeroRefSkipped: zeroRef.skipped,
           cacheEvicted: cacheEvicted.deleted,
           deadDirsRemoved: deadDirs.removed,
-          tmpFilesRemoved,
+          tmpFilesRemoved: tmpFiles.removed,
           freedBytes: result.freedBytes,
         });
         return result;

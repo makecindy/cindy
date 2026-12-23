@@ -9,10 +9,13 @@ import ReanimatedSwipeable, {
 } from '@/platform/ReanimatedSwipeable';
 
 const runtime = vi.hoisted(() => ({
+  platform: 'ios',
   rowWidth: 420,
   leftPanelWidth: 148,
   rightPanelWidth: 148,
   panConfig: null as {
+    activeOffsetX: [number, number];
+    failOffsetY?: [number, number];
     onActivate?: () => void;
     onUpdate?: (event: { translationX: number; velocityX: number }) => void;
     onDeactivate?: (event: { translationX: number; velocityX: number; canceled?: boolean }) => void;
@@ -29,7 +32,7 @@ const runtime = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
-  Platform: { OS: 'ios' },
+  Platform: { get OS() { return runtime.platform; } },
   StyleSheet: {
     absoluteFill: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
     create: (value: unknown) => value,
@@ -158,6 +161,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  runtime.platform = 'ios';
   runtime.rowWidth = 420;
   runtime.leftPanelWidth = 148;
   runtime.rightPanelWidth = 148;
@@ -175,6 +179,24 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+});
+
+describe('ReanimatedSwipeable gesture direction', () => {
+  it('lets vertical Android scrolls fail the pan before horizontal drift can activate it', () => {
+    runtime.platform = 'android';
+    act(() => root.render(<ReanimatedSwipeable><div /></ReanimatedSwipeable>));
+    expect(runtime.panConfig?.activeOffsetX).toEqual([-16, 16]);
+    expect(runtime.panConfig?.failOffsetY).toEqual([-16, 16]);
+  });
+
+  it('preserves iOS defaults and custom horizontal activation distances', () => {
+    act(() => root.render(<ReanimatedSwipeable><div /></ReanimatedSwipeable>));
+    expect(runtime.panConfig?.activeOffsetX).toEqual([-10, 10]);
+    expect(runtime.panConfig?.failOffsetY).toBeUndefined();
+    runtime.platform = 'android';
+    act(() => root.render(<ReanimatedSwipeable key="custom" dragOffsetFromRight={-20} dragOffsetFromLeft={24}><div /></ReanimatedSwipeable>));
+    expect(runtime.panConfig?.activeOffsetX).toEqual([-20, 24]);
+  });
 });
 
 describe('ReanimatedSwipeable UI-thread full swipe', () => {

@@ -7,6 +7,7 @@ import {
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import { i18n } from '@/i18n';
+import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { shortSessionId } from '@/lib/sessionId';
 
@@ -89,15 +90,20 @@ export async function resolvePastedSessionTitle(sessionId: string, deviceId?: st
     const title = remoteProjectsStore.getDeviceSessions(deviceId).find(session => session.id === sessionId)?.title?.trim();
     return title ? projectResolvedChipTitle(title) : null;
   }
-  const sessionService = await import('@/lib/sessionService');
-  try {
-    const session = await sessionService.get(sessionId);
-    const title = session.title?.trim();
-    if (title) return projectResolvedChipTitle(title);
-  } catch {
+  if (!deviceId || deviceId === 'local' || deviceId === getCurrentAuthDeviceId()) {
+    const sessionService = await import('@/lib/sessionService');
+    try {
+      const session = await sessionService.get(sessionId);
+      const title = session.title?.trim();
+      if (title) return projectResolvedChipTitle(title);
+    } catch {
+    }
+    if (deviceId) return null;
   }
   const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
-  const remote = remoteProjectsStore.getVisibleMergedRemoteSessions().find((s) => s.id === sessionId);
+  const remote = remoteProjectsStore.getVisibleMergedRemoteSessions().find(
+    (s) => s.id === sessionId && (!deviceId || s.deviceLinkDeviceId === deviceId),
+  );
   const remoteTitle = remote?.title?.trim();
   return remoteTitle ? projectResolvedChipTitle(remoteTitle) : null;
 }

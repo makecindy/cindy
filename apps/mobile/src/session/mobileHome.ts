@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import type { RemoteSession } from '@/session/types';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -6,6 +7,8 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createSessionListTranslator, localizeRemoteSessionListItem } from '@/session/sessionList';
 import {
   buildMobileHomePresentation as buildMobileHomePresentationShared,
+  buildMobileHomeFilterIndex as buildSharedFilterIndex,
+  type MobileHomeFilterOptions,
   sessionMatchesProjectDir,
   type MobileHomeSessionLike,
   type MobileHomeNoDeviceContext,
@@ -14,6 +17,43 @@ import {
 } from '@cindy/maker-shared/mobile-home';
 
 export * from '@cindy/maker-shared/mobile-home';
+
+function localizedProjectLabels(
+  project: Pick<MobileHomePresentation['projects'][number], 'deviceId' | 'deviceName' | 'workingDir' | 'kind' | 'title'>
+    & { sessions: readonly { session: MobileHomeSessionLike }[] },
+  options: MobileHomeFilterOptions,
+) {
+  const sourceDeviceName = (project.sessions[0]?.session as MobileHomeSessionLike | undefined)?.deviceLinkDeviceName
+    ?? (project.deviceId
+      ? options.devices?.find((device) => device.deviceId === project.deviceId)?.name
+      : undefined);
+  const deviceName = sourceDeviceName == null
+    ? i18n.t('devices.presentation.home.unknownComputer')
+    : deviceDisplayName(project.deviceId ?? '', project.deviceName);
+  const workingDir = project.workingDir;
+  return {
+    deviceName,
+    subtitle: [deviceName, workingDir].filter(Boolean).join(' · '),
+    title: project.kind === 'cindy-make'
+      ? i18n.t('devices.presentation.home.cindyMake')
+      : project.workingDir
+        ? project.title
+        : i18n.t('devices.presentation.home.uncategorizedProject'),
+  };
+}
+
+export function buildMobileHomeFilterIndex(options: MobileHomeFilterOptions) {
+  const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
+    ? null : options.selectedDeviceId;
+  const index = buildSharedFilterIndex({ ...options, selectedDeviceId });
+  return {
+    ...index,
+    projects: index.projects.map(project => ({
+      key: project.key, sessionCount: project.sessionCount, workingDir: project.workingDir,
+      ...localizedProjectLabels(project, options),
+    })),
+  };
+}
 
 export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
   const now = options.now ?? Date.now();
@@ -49,24 +89,10 @@ export function buildMobileHomePresentation(options: MobileHomeOptions): MobileH
     pinned: base.pinned.map((item) => localizeRemoteSessionListItem(item, now, translate)),
     primaryDevice,
     projects: base.projects.map((project) => {
-      const sourceDeviceName = (project.sessions[0]?.session as MobileHomeSessionLike | undefined)?.deviceLinkDeviceName
-        ?? (project.deviceId
-          ? options.devices?.find((device) => device.deviceId === project.deviceId)?.name
-          : undefined);
-      const deviceName = sourceDeviceName == null
-        ? i18n.t('devices.presentation.home.unknownComputer')
-        : deviceDisplayName(project.deviceId ?? '', project.deviceName);
-      const workingDir = project.workingDir;
       return {
         ...project,
-        deviceName,
+        ...localizedProjectLabels(project, options),
         sessions: project.sessions.map((item) => localizeRemoteSessionListItem(item, now, translate)),
-        subtitle: [deviceName, workingDir].filter(Boolean).join(' · '),
-        title: project.kind === 'cindy-make'
-          ? i18n.t('devices.presentation.home.cindyMake')
-          : project.workingDir
-            ? project.title
-            : i18n.t('devices.presentation.home.uncategorizedProject'),
       };
     }),
   };
@@ -102,15 +128,15 @@ function formatDeviceNames(names: readonly string[]): string {
   }
 }
 
-export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole'>>(
+export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead'>>(
   sessions: readonly T[],
   visibleWorkers?: ReadonlySet<string>,
 ): T[] {
-  return sessions.filter((session) => session.orcaRole !== 'worker' || visibleWorkers?.has(session.id));
+  return sessions.filter((session) => isTaskListSession(session) || visibleWorkers?.has(session.id));
 }
 
 export function selectVisibleDeviceSessions<
-  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
+  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
 >(
   sessions: readonly T[],
   deviceId: string,

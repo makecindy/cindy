@@ -1,18 +1,23 @@
 import { execFile } from 'node:child_process';
 import { createConnection } from 'node:net';
+import { win32 as windowsPath } from 'node:path';
 import { promisify } from 'node:util';
 
 import WebSocket from 'ws';
 
 import { findPortOwnerPids, killPortOwner } from '../../cindy-brain/portReclaim.js';
+import { splitWindowsCommandLine } from '../../openWithApps.js';
 
 import {
   isBrowserProxyRequestUrlAllowedAsync,
+  ManagedChromeOwnershipError,
   managedProfilePidOwnsCdpPort,
   pidIsManagedChromeForProfile,
   readManagedProfileOwnerPid,
   type BrowserProxyRoute,
   type LookupFn,
+  type WindowsChromeProcessControl,
+  type WindowsChromeProxyGuard,
 } from '@cindy/browser-control-runtime';
 
 type CdpResponse = {
@@ -163,10 +168,13 @@ export type ManagedChromeCommandRunner = (
   options: { encoding: 'utf8'; timeout: number; windowsHide: boolean; maxBuffer: number },
 ) => Promise<{ stdout: string }>;
 
-export async function readWindowsProcessCommandLine(
+async function queryWindowsProcess(
   pid: number,
-  runCommand: ManagedChromeCommandRunner = execFileAsync,
+  output: string,
+  timeout: number,
+  runCommand: ManagedChromeCommandRunner,
 ): Promise<string | null> {
+  if (!Number.isSafeInteger(pid) || pid <= 4 || pid === process.pid || timeout <= 0) return null;
   try {
     const powershell = `${process.env.SystemRoot ?? 'C:\\Windows'}`
       + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
@@ -178,9 +186,9 @@ export async function readWindowsProcessCommandLine(
         '-Command',
         '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); '
           + `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; `
-          + 'if ($p) { [string]$p.CommandLine }',
+          + output,
       ],
-      { encoding: 'utf8', timeout: 5_000, windowsHide: true, maxBuffer: 64 * 1024 },
+      { encoding: 'utf8', timeout, windowsHide: true, maxBuffer: 64 * 1024 },
     );
     const text = stdout.trim();
     return text === '' ? null : text;
@@ -188,6 +196,124 @@ export async function readWindowsProcessCommandLine(
     return null;
   }
 }
+
+export async function readWindowsProcessCommandLine(
+  pid: number,
+  runCommand: ManagedChromeCommandRunner = execFileAsync,
+): Promise<string | null> {
+  return await queryWindowsProcess(pid, 'if ($p) { [string]$p.CommandLine }', 5_000, runCommand);
+}
+
+type WindowsChromeTarget = {
+  cdpPort: number;
+  userDataDir: string;
+  executablePath?: string;
+  launchedAt?: number;
+};
+
+type WindowsListener = NonNullable<Awaited<ReturnType<WindowsChromeProcessControl['find']>>>;
+
+export async function findManagedWindowsChromeListener(
+  target: WindowsChromeTarget,
+  timeoutMs: number,
+  deps: {
+    findPortOwners?: typeof findPortOwnerPids;
+    runCommand?: ManagedChromeCommandRunner;
+  } = {},
+): Promise<WindowsListener | null> {
+  const deadline = Date.now() + timeoutMs;
+  const findPortOwners = deps.findPortOwners ?? findPortOwnerPids;
+  const getPids = async () => {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return [];
+    return await findPortOwners(target.cdpPort, {
+      includeAllLoopbackListeners: true,
+      timeoutMs: remainingMs,
+    });
+  };
+
+  try {
+    const pids = await getPids();
+    if (pids.length !== 1) return null;
+    const [pid] = pids;
+    const result = await queryWindowsProcess(
+      pid,
+      'if ($p -and $p.CreationDate -and $p.SessionId -eq (Get-Process -Id $PID -ErrorAction Stop).SessionId) { '
+        + '@{commandLine=$p.CommandLine; executablePath=$p.ExecutablePath; '
+        + 'createdAt=$p.CreationDate.ToUniversalTime().ToString("o")} | ConvertTo-Json -Compress }',
+      Math.min(5_000, deadline - Date.now()),
+      deps.runCommand ?? execFileAsync,
+    );
+    if (!result) return null;
+    const { commandLine, executablePath, createdAt } = JSON.parse(result) as Record<string, unknown>;
+    if (typeof commandLine !== 'string' || typeof executablePath !== 'string' || typeof createdAt !== 'string') {
+      return null;
+    }
+    const creationTime = Date.parse(createdAt);
+    if (!Number.isFinite(creationTime) || creationTime <= 0 || creationTime < (target.launchedAt ?? 0)) {
+      return null;
+    }
+
+    const normalizedExecutable = windowsPath.normalize(executablePath).toLowerCase();
+    const knownExecutable = target.executablePath
+      ? normalizedExecutable === windowsPath.normalize(target.executablePath).toLowerCase()
+      : /^(?:chrome|chromium|msedge|brave)\.exe$/.test(windowsPath.basename(normalizedExecutable));
+    if (!knownExecutable) return null;
+
+    const args = splitWindowsCommandLine(commandLine).slice(1);
+    const exactArg = (name: string, value: string) => {
+      const matches = args.filter((arg) => arg === name || arg.startsWith(name + '='));
+      return matches.length === 1 && matches[0] === name + '=' + value;
+    };
+    if (!exactArg('--user-data-dir', target.userDataDir)
+      || !exactArg('--remote-debugging-port', String(target.cdpPort))
+      || args.some((arg) => arg === '--type' || arg.startsWith('--type='))) {
+      return null;
+    }
+
+    const currentPids = await getPids();
+    return Date.now() < deadline && currentPids.length === 1 && currentPids[0] === pid
+      ? { pid, createdAt: creationTime }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyWindowsListener(target: WindowsChromeTarget, listener: WindowsListener): Promise<boolean> {
+  const current = await findManagedWindowsChromeListener(target, 5_000);
+  return current?.pid === listener.pid && current.createdAt === listener.createdAt;
+}
+
+export const windowsChromeProcessControl: WindowsChromeProcessControl = {
+  find: findManagedWindowsChromeListener,
+  async close(launch, listener) {
+    const owned = await verifyWindowsListener(launch, listener);
+    const closed = owned
+      ? await closeAdoptedManagedBrowser(
+        launch.cdpUrl, launch.userDataDir, () => verifyWindowsListener(launch, listener),
+      )
+      : !(await isCdpPortListening(launch.cdpUrl));
+    if (!closed) return false;
+
+    const deadline = Date.now() + CDP_PORT_FREE_WAIT_MS;
+    while (Date.now() < deadline) {
+      const result = await queryWindowsProcess(
+        listener.pid,
+        'if (!$p) { "gone" } elseif ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString("o") }',
+        deadline - Date.now(),
+        execFileAsync,
+      );
+      if (!result) return false;
+      if (result === 'gone') return true;
+      const creationTime = Date.parse(result);
+      if (!Number.isFinite(creationTime)) return false;
+      if (creationTime !== listener.createdAt) return true;
+      await new Promise((resolve) => setTimeout(resolve, CDP_GONE_PROBE_INTERVAL_MS));
+    }
+    return false;
+  },
+};
 
 async function isManagedChromeProcess(params: {
   pid: number;
@@ -281,6 +407,13 @@ export async function terminateManagedChromePortOwner(params: {
     info: (message: string, meta?: Record<string, unknown>) => params.logger?.warn(message, meta),
     warn: (message: string, meta?: Record<string, unknown>) => params.logger?.warn(message, meta),
   };
+  if (process.platform === 'win32') {
+    const owner = await findManagedWindowsChromeListener(params, 5_000);
+    if (owner && await verifyWindowsListener(params, owner)) {
+      await killPortOwner(owner.pid, reclaimLogger);
+    }
+    return await waitForCdpPortFree(params.cdpHttpUrl);
+  }
   for (const owner of await findPortOwnerPids(params.cdpPort)) {
     if (!(await isManagedChromeProcess({
       pid: owner,
@@ -333,6 +466,7 @@ export async function readCdpBrowserCommandLine(cdpHttpUrl: string): Promise<str
 export async function closeAdoptedManagedBrowser(
   cdpHttpUrl: string,
   expectedUserDataDir: string,
+  verifyOwner?: () => Promise<boolean>,
 ): Promise<boolean> {
   let wsUrl: string;
   try {
@@ -341,9 +475,15 @@ export async function closeAdoptedManagedBrowser(
     return await confirmCdpGone(cdpHttpUrl);
   }
 
+  const expectedCdpPort = new URL(cdpHttpUrl).port || '80';
+  if (process.platform === 'win32' && !verifyOwner) {
+    const target = { cdpPort: Number(expectedCdpPort), userDataDir: expectedUserDataDir };
+    const listener = await findManagedWindowsChromeListener(target, 5_000);
+    if (!listener) return await confirmCdpGone(cdpHttpUrl);
+    verifyOwner = () => verifyWindowsListener(target, listener);
+  }
   const socket = new WebSocket(wsUrl, { handshakeTimeout: COMMAND_TIMEOUT_MS });
   let commandSent = false;
-  const expectedCdpPort = new URL(cdpHttpUrl).port || '80';
   const closeRequested = new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
       try { socket.terminate(); } catch { }
@@ -358,18 +498,19 @@ export async function closeAdoptedManagedBrowser(
         if (error) finish(false);
       });
     });
-    socket.on('message', (data) => {
+    socket.on('message', async (data) => {
       try {
         const message = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data)) as CdpResponse;
-        if (message.id === 1) {
+        if (message.id === 1 && !commandSent) {
           const commandLine = (message.result as { commandLine?: unknown } | undefined)?.commandLine;
           const owned = typeof commandLine === 'string'
             && commandLineHasArgumentValue(commandLine, '--remote-debugging-port', expectedCdpPort)
             && commandLineHasArgumentValue(commandLine, '--user-data-dir', expectedUserDataDir);
-          if (!owned) {
+          if (!owned || (verifyOwner && !(await verifyOwner())) || socket.readyState !== WebSocket.OPEN) {
             finish(false);
             return;
           }
+          if (commandSent) return;
           commandSent = true;
           socket.send(JSON.stringify({ id: 2, method: 'Browser.close' }), (error) => {
             if (error) finish(false);
@@ -406,13 +547,16 @@ export class BrowserProxyAuthCoordinator {
   private failed = false;
   private cdpHttpUrl: string | undefined;
   private teardown: Promise<void> | undefined;
+  private stopWatchingOwnership: (() => void) | undefined;
+  private ownershipFailure: ManagedChromeOwnershipError | undefined;
 
   constructor(
     private readonly route: BrowserProxyRoute,
     private readonly logger: { warn(message: string, ...args: unknown[]): void },
-    private readonly onFailure: () => void = () => {},
+    private readonly onFailure: (error?: ManagedChromeOwnershipError) => void = () => {},
     private readonly lookupFn?: LookupFn,
     private readonly managedUserDataDir?: string,
+    private readonly windowsHandoff?: WindowsChromeProxyGuard,
   ) {}
 
   private get hasCredentials(): boolean {
@@ -422,12 +566,17 @@ export class BrowserProxyAuthCoordinator {
   async start(cdpHttpUrl: string): Promise<void> {
     if (this.route.mode !== 'proxied') return;
     this.cdpHttpUrl = cdpHttpUrl;
+    if (this.windowsHandoff) {
+      this.stopWatchingOwnership = this.windowsHandoff.onRevoked?.(error => this.revokeOwnership(error));
+      await this.assertProxyOwnership();
+    }
     let wsUrl: string;
     try {
       wsUrl = await fetchBrowserWebSocketUrl(cdpHttpUrl);
     } catch {
-      throw new Error('proxy authentication setup could not reach the managed browser');
+      throw this.ownershipFailure ?? new Error('proxy authentication setup could not reach the managed browser');
     }
+    if (this.closing) throw this.ownershipFailure ?? new Error('proxy authentication channel is closed');
 
     const socket = new WebSocket(wsUrl, { handshakeTimeout: COMMAND_TIMEOUT_MS });
     this.socket = socket;
@@ -452,11 +601,11 @@ export class BrowserProxyAuthCoordinator {
       };
       const onError = () => {
         cleanup();
-        reject(new Error('proxy authentication channel could not open'));
+        reject(this.ownershipFailure ?? new Error('proxy authentication channel could not open'));
       };
       const onClose = () => {
         cleanup();
-        reject(new Error('proxy authentication channel closed before setup'));
+        reject(this.ownershipFailure ?? new Error('proxy authentication channel closed before setup'));
       };
       const cleanup = () => {
         socket.off('open', onOpen);
@@ -468,6 +617,7 @@ export class BrowserProxyAuthCoordinator {
       socket.once('close', onClose);
     });
 
+    if (this.windowsHandoff) await this.assertProxyOwnership();
     await this.command('Target.setDiscoverTargets', { discover: true });
     await this.command('Target.setAutoAttach', {
       autoAttach: true,
@@ -490,15 +640,23 @@ export class BrowserProxyAuthCoordinator {
     }
     await this.command('Target.getTargets');
     await this.drainEventTasks();
-    if (this.failed) throw new Error('proxy authentication setup failed');
+    if (this.ownershipFailure) throw this.ownershipFailure;
+    if (this.failed || this.closing) throw new Error('proxy authentication setup failed');
   }
 
   async dispose(): Promise<void> {
     const teardown = this.teardown;
     this.teardown = undefined;
     if (teardown) await teardown.catch(() => undefined);
+    this.closeConnection();
+  }
+
+  private closeConnection(): void {
+    if (this.closing) return;
     this.closing = true;
-    this.rejectPending(new Error('proxy authentication channel closed'));
+    this.stopWatchingOwnership?.();
+    this.stopWatchingOwnership = undefined;
+    this.rejectPending(this.ownershipFailure ?? new Error('proxy authentication channel closed'));
     const socket = this.socket;
     this.socket = undefined;
     if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
@@ -513,6 +671,22 @@ export class BrowserProxyAuthCoordinator {
     this.workerClosures.clear();
     this.sessionTargets.clear();
     this.eventTasks.clear();
+  }
+
+  private revokeOwnership(error?: ManagedChromeOwnershipError): void {
+    if (this.closing) return;
+    this.ownershipFailure = error;
+    this.closeConnection();
+    if (error) this.onFailure(error);
+  }
+
+  private async assertProxyOwnership(): Promise<void> {
+    try {
+      await this.windowsHandoff?.assertOwnership();
+    } catch (error) {
+      if (error instanceof ManagedChromeOwnershipError) this.revokeOwnership(error);
+      throw error;
+    }
   }
 
   private closeWorkerTarget(targetId: string): Promise<void> {
@@ -594,6 +768,7 @@ export class BrowserProxyAuthCoordinator {
   }
 
   private handleMessage(data: WebSocket.RawData): void {
+    if (this.closing) return;
     let message: CdpResponse;
     try {
       message = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data)) as CdpResponse;
@@ -627,6 +802,7 @@ export class BrowserProxyAuthCoordinator {
             await this.command('Runtime.runIfWaitingForDebugger', {}, sessionId);
           }
         } catch {
+          if (this.closing) return;
           this.logger.warn('browser proxy authentication could not prepare a new browser target');
           if (isWorkerTargetType(targetInfo?.type) && targetInfo?.targetId) {
             try {
@@ -726,6 +902,10 @@ export class BrowserProxyAuthCoordinator {
     if (this.failed || this.closing) return;
     this.failed = true;
     this.onFailure();
+    if (this.windowsHandoff) {
+      await this.windowsHandoff.close().catch(() => false);
+      return;
+    }
     await this.command('Browser.close').catch(() => {});
     await this.closeBrowserWithoutOwnSocket();
   }
@@ -789,10 +969,12 @@ export class BrowserProxyAuthCoordinator {
     await Promise.allSettled([...this.eventTasks]);
   }
 
-  private command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
+  private async command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
     const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('proxy authentication channel is not open'));
+    if (socket && this.windowsHandoff) await this.assertProxyOwnership();
+    if (!socket || this.socket !== socket || socket.readyState !== WebSocket.OPEN
+      || this.closing || this.windowsHandoff?.isRevoked()) {
+      throw this.ownershipFailure ?? new Error('proxy authentication channel is not open');
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
@@ -9,8 +9,16 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
-import { browserPath, chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
-import { adhocPage } from './registry.mjs';
+import {
+  browserPath,
+  chunkOverviewRows,
+  createPreviewCapture,
+  overviewCaptureScale,
+  overviewHtml,
+  runPlan,
+  sweepScratch,
+} from './run.mjs';
+import { adhocPage, loadPages } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
 import { prShots } from './pr.mjs';
@@ -62,7 +70,26 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test('bundles a real worker and tracks its transitive sources for compare and changed scans', async () => {
+test('loads the real endpoint adapter without manifest bootstrap configuration', async () => {
+  const endpoints = fileURLToPath(new URL('../../src/shared/endpoints.ts', import.meta.url));
+  const file = await entry('manifest-env', `
+import { ENDPOINT_MANIFEST_BASE_URL, ENDPOINT_MANIFEST_PEER_BASE_URL } from ${JSON.stringify(endpoints)};
+if (ENDPOINT_MANIFEST_BASE_URL !== '' || ENDPOINT_MANIFEST_PEER_BASE_URL !== '') throw new Error('Fixture endpoints must remain unset');
+mountPage({ render: () => <div>Endpoint adapter ready</div> });`);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+});
+
+test('runs a secure UI page with native crypto.randomUUID', async () => {
+  const file = await entry('web-crypto', `
+const id = crypto.randomUUID();
+if (!window.isSecureContext || !id) throw new Error('Missing secure UI page context');
+mountPage({ render: () => <div>Web Crypto ready</div> });`);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+});
+
+async function checkWorker(declaration) {
   const value = path.join(dir, 'worker-value.ts');
   const worker = path.join(dir, 'sample.worker.ts');
   await writeFile(value, 'export const value = 17;');
@@ -72,8 +99,7 @@ self.onmessage = ({ data }) => {
   data[0] += value;
   self.postMessage(data, [data.buffer]);
 };`);
-  const file = await entry('worker', `import SampleWorker from './sample.worker.ts?worker';
-const worker = new SampleWorker();
+  const file = await entry('worker', `${declaration}
 const input = new Uint8Array([3]);
 await new Promise<void>((resolve, reject) => {
   worker.onerror = reject;
@@ -84,6 +110,7 @@ await new Promise<void>((resolve, reject) => {
 mountPage({ render: () => <div>Worker finished</div> });`);
   const definition = adhocPage(file);
   const scanned = await scanPage(definition);
+  assert.ok(scanned.inputs.includes(worker));
   assert.ok(scanned.inputs.includes(value));
   const bundle = await buildPage(definition);
   const alternate = await buildPage(definition, {
@@ -93,7 +120,124 @@ mountPage({ render: () => <div>Worker finished</div> });`);
   });
   assert.notEqual(bundle.fingerprints.get(value), alternate.fingerprints.get(value));
   assert.notEqual(bundle.bundleDigest, alternate.bundleDigest);
-  assert.equal((await run(['--entry', file, '--theme', 'light', '--json'])).code, 0);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+}
+
+test('bundles a real worker and tracks its transitive sources for compare and changed scans', () =>
+  checkWorker(`import SampleWorker from './sample.worker.ts?worker';
+const worker = new SampleWorker();`));
+
+test('bundles a real worker from a static module URL and tracks its transitive sources', () =>
+  checkWorker(`const worker = new Worker(new URL('./sample.worker.ts', import.meta.url), { type: 'module' });`));
+
+test('Chromium settings search script fits the 100 MiB DevTools pipe after base64 encoding', async () => {
+  const pages = await loadPages();
+  const bundle = await buildPage(pages['settings-search'], undefined, 'chromium');
+  const bytes = bundle.files.get('/page.js').body.byteLength;
+  const encodedBytes = 4 * Math.ceil(bytes / 3);
+  assert.ok(encodedBytes < 100 * 1024 * 1024, `page.js needs ${encodedBytes} bytes before protocol headers`);
+});
+
+test('ignores worker-like text and non-module or unrelated URLs', async () => {
+  const ignored = path.join(dir, 'ignored.worker.ts');
+  await writeFile(ignored, 'self.onmessage = () => self.postMessage(1);');
+  const file = await entry('other-urls', `
+const text = "new Worker(new URL('./ignored.worker.ts', import.meta.url), { type: 'module' })";
+export const asset = new URL('./asset.worker.ts', import.meta.url);
+export const classic = () => new Worker(new URL('./classic.worker.ts', import.meta.url));
+export const outside = () => new Worker(new URL('../outside.worker.ts', import.meta.url), { type: 'module' });
+export const ordinary = () => new Worker(new URL('./ordinary.ts', import.meta.url), { type: 'module' });
+export const other = () => new Worker(new URL('./other.worker.ts', location.href), { type: 'module' });
+export const remote = () => new Worker(new URL('https://example.invalid/remote.worker.ts', import.meta.url), { type: 'module' });
+export const dynamic = path => new Worker(new URL(path, import.meta.url), { type: 'module' });
+mountPage({ render: () => <div>{text}</div> });`);
+  const scanned = await scanPage(adhocPage(file));
+  assert.ok(scanned.inputs.includes(file));
+  assert.ok(!scanned.inputs.includes(ignored));
+});
+
+test('resolves only global Worker and URL constructors in the same module', async () => {
+  const local = path.join(dir, 'local.worker.ts');
+  const global = path.join(dir, 'global.worker.ts');
+  await writeFile(local, 'self.postMessage(1);');
+  await writeFile(global, 'self.postMessage(2);');
+  const file = path.join(dir, 'constructors.ts');
+  await writeFile(file, `
+export function customWorker() {
+  class Worker { constructor(public url: URL, public options: object) {} }
+  return new Worker(new URL('./local.worker.ts', import.meta.url), { type: 'module' });
+}
+export const customURL = (URL: typeof globalThis.URL) =>
+  new Worker(new URL('./local.worker.ts', import.meta.url), { type: 'module' });
+export const standard = () => new Worker(new URL('./global.worker.ts', import.meta.url), { type: 'module' });`);
+  const { inputs } = await scanPage(adhocPage(file));
+  assert.ok(inputs.includes(global));
+  assert.ok(!inputs.includes(local));
+});
+
+test('requires an exact in-scope file for static worker URLs', async () => {
+  const source = path.join(dir, 'worker-source');
+  const sibling = path.join(dir, 'worker-sibling');
+  await mkdir(source);
+  await mkdir(sibling);
+  await symlink(sibling, path.join(source, 'linked'), 'junction');
+  const outside = path.join(sibling, 'outside.worker.ts');
+  const fallback = path.join(source, 'fallback.worker.ts');
+  await writeFile(outside, 'self.postMessage(1);');
+  await writeFile(fallback, 'self.postMessage(2);');
+  const file = path.join(source, 'paths.ts');
+  await writeFile(file, `
+export const direct = () => new Worker(new URL('./linked/outside.worker.ts', import.meta.url), { type: 'module' });
+export const indirect = () => new Worker(new URL('./linked/outside.worker.js', import.meta.url), { type: 'module' });
+export const other = () => new Worker(new URL('./fallback.worker.js', import.meta.url), { type: 'module' });`);
+  const { inputs } = await scanPage(adhocPage(file));
+  assert.ok(!inputs.includes(outside));
+  assert.ok(!inputs.includes(fallback));
+});
+
+test('tracks a worker and its dependencies through a linked base directory', async () => {
+  const source = path.join(dir, 'worker-base');
+  const linked = path.join(dir, 'worker-alias');
+  await mkdir(source);
+  await symlink(source, linked, 'junction');
+  const worker = path.join(source, 'local.worker.ts');
+  const value = path.join(source, 'value.ts');
+  const content = "new Worker(new URL('./local.worker.ts', import.meta.url), { type: 'module' });";
+  await writeFile(value, 'export const value = 17;');
+  await writeFile(worker, "import { value } from './value'; self.postMessage(value);");
+  const file = path.join(linked, 'start.ts');
+  await writeFile(file, content);
+  const scanned = await scanPage(adhocPage(file));
+  assert.ok(scanned.inputs.includes(worker));
+  assert.ok(scanned.inputs.includes(value));
+
+  const main = path.join(dir, 'linked-comparison.ts');
+  await writeFile(main, "import './worker-alias/start';");
+  const old = path.join(linked, 'start.tsx');
+  const bundle = await buildPage(adhocPage(main), {
+    has: file => file === old,
+    get: file => file === old ? content : undefined,
+    resolve: candidate => candidate + '.tsx' === old ? old : undefined,
+  });
+  assert.ok(bundle.inputs.includes(old));
+  assert.ok(bundle.inputs.includes(worker));
+  assert.ok(bundle.inputs.includes(value));
+});
+
+test('uses the exact static worker from the comparison snapshot', async () => {
+  const file = path.join(dir, 'comparison.ts');
+  const old = path.join(dir, 'before.worker.js');
+  const current = path.join(dir, 'before.worker.ts');
+  await writeFile(current, 'self.postMessage(1);');
+  await writeFile(file, "new Worker(new URL('./before.worker.js', import.meta.url), { type: 'module' });");
+  const bundle = await buildPage(adhocPage(file), {
+    has: file => file === old,
+    get: file => file === old ? 'self.postMessage(2);' : undefined,
+    resolve: () => undefined,
+  });
+  assert.ok(bundle.inputs.includes(old));
+  assert.ok(!bundle.inputs.includes(current));
 });
 
 test('loads PDF URL assets as real workers and tracks URL asset changes', async () => {
@@ -274,12 +418,20 @@ test('ad-hoc case discovery keeps a later default paired with its rendered conte
   const definition = adhocPage(file);
   definition.check = async (page, ui) => {
     assert.equal(await page.locator('[data-case]').textContent(), ui.case);
+    assert.deepEqual(await page.evaluate(() => {
+      const prior = [localStorage.getItem('marker'), document.cookie, Boolean(window.pageLeak)];
+      localStorage.setItem('marker', 'set');
+      document.cookie = 'marker=set; SameSite=Strict';
+      return prior;
+    }), [null, '', false]);
+    await page.addInitScript(() => { window.pageLeak = true; });
   };
   const summary = await runPlan(
     { pages: [{ definition, variants: variantsFor(definition, options) }] },
     options,
   );
   assert.equal(summary.status, 'passed', JSON.stringify(summary.variants.map((v) => v.errors)));
+  assert.equal(summary.electronLaunches, 1, 'one Electron process for all four windows and overview');
   assert.deepEqual(
     summary.variants.map((v) => [v.case, v.theme]),
     [['default', 'light'], ['default', 'dark'], ['plain', 'light'], ['plain', 'dark']],
@@ -310,6 +462,43 @@ test('late ad-hoc case discovery preserves the theme after a failed start', asyn
   );
   assert.match(summary.variants[0].errors.join('\n'), /light startup failed/);
   assert.equal(summary.variants[1].screenshots[0], `${dark}/initial.png`);
+});
+
+test('Electron uses an isolated home alongside its profile until the run finishes', async (t) => {
+  const file = await entry('isolated-home', 'mountPage({ render: () => <div>Ready</div> });');
+  const options = parseOptions(['--entry', file, '--engine', 'electron', '--output', dir]);
+  const definition = adhocPage(file);
+  const launch = _electron.launch.bind(_electron);
+  let runtime, home, profile;
+  t.mock.method(_electron, 'launch', async (launchOptions) => {
+    const { env } = launchOptions;
+    home = env.HOME;
+    profile = env.CINDY_UI_PROFILE;
+    assert.equal(home, path.join(path.dirname(profile), 'home'));
+    assert.deepEqual(await readdir(home), []);
+    assert.equal(existsSync(profile), false);
+    assert.equal(existsSync(env.CINDY_UI_BUNDLE_DIR), false);
+    runtime = await launch(launchOptions);
+    return runtime;
+  });
+  definition.check = async () => {
+    const paths = await runtime.evaluate(({ app }) => ({
+      home: process.env.HOME,
+      userData: app.getPath('userData'),
+      sessionData: app.getPath('sessionData'),
+    }));
+    assert.deepEqual(paths, { home, userData: profile, sessionData: profile });
+    await writeFile(path.join(home, 'sentinel'), 'child', { flag: 'wx' });
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify([summary.errors, summary.variants]));
+  assert.equal(summary.cleanup.runtimeClosed, true);
+  assert.equal(summary.cleanup.scratchRemoved, true);
+  assert.equal(existsSync(home), false);
+  assert.equal(existsSync(profile), false);
 });
 
 test('captures exact viewports and overviews in a hidden Electron window', async (t) => {
@@ -411,8 +600,9 @@ test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) 
       clockActive = false;
     };
     let checks = 0;
-    definition.check = async () => {
+    definition.check = async (page) => {
       checks++;
+      await page.context().addInitScript(() => { window.relaunchLeak = true; });
       if (checks !== 1) return;
       const clearNative = globalThis.clearTimeout;
       t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -661,6 +851,55 @@ test(
   },
 );
 
+test('preview keeps the last five successful reload screenshots within one run', async (t) => {
+  const evidence = await mkdtemp(path.join(dir, 'preview-'));
+  const other = await mkdtemp(path.join(dir, 'preview-'));
+  const page = { screenshot: async () => Buffer.from('shot') };
+  const capture = createPreviewCapture(page, evidence);
+  await createPreviewCapture(page, other)(1);
+  const untouched = ['initial.png', 'notes.txt', 'reload-7.png'];
+  for (const name of untouched) await writeFile(path.join(evidence, name), 'keep');
+  const check = async (...numbers) => {
+    const expected = [...untouched, ...numbers.map((n) => `reload-${n}.png`)];
+    assert.deepEqual((await readdir(evidence)).sort(), expected.sort());
+  };
+  for (let n = 1; n <= 5; n++) await capture(n);
+  await check(1, 2, 3, 4, 5);
+  t.mock.method(page, 'screenshot', async () => {
+    throw new Error('capture failed');
+  }, { times: 1 });
+  await assert.rejects(capture(6), /capture failed/);
+  await assert.rejects(capture(7), { code: 'EEXIST' });
+  await check(1, 2, 3, 4, 5);
+  await capture(8);
+  await check(2, 3, 4, 5, 8);
+  for (let n = 9; n <= 13; n++) await capture(n);
+  await check(9, 10, 11, 12, 13);
+  for (const name of untouched)
+    assert.equal(await readFile(path.join(evidence, name), 'utf8'), 'keep');
+  assert.equal(await readFile(path.join(other, 'reload-1.png'), 'utf8'), 'shot');
+});
+
+test('missing or blocked old screenshots do not stop preview rotation', async (t) => {
+  const evidence = await mkdtemp(path.join(dir, 'preview-'));
+  const capture = createPreviewCapture({ screenshot: async () => Buffer.from('shot') }, evidence);
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (let n = 1; n <= 5; n++) await capture(n);
+  for (let n = 1; n <= 3; n++) {
+    const file = path.join(evidence, `reload-${n}.png`);
+    await rm(file);
+    if (n > 1) await mkdir(file);
+  }
+  await capture(6);
+  assert.equal(warn.mock.callCount(), 0);
+  for (let n = 7; n <= 9; n++) await capture(n);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.deepEqual(
+    (await readdir(evidence)).sort(),
+    [2, 3, 5, 6, 7, 8, 9].map((n) => `reload-${n}.png`),
+  );
+});
+
 test('scratch sweep preserves legacy previews and live runners', async () => {
   const tmp = await mkdtemp(path.join(dir, 'scratch-sweep-'));
   const legacy = path.join(tmp, 'cindy-ui-check-AbCdEf');
@@ -844,6 +1083,17 @@ test('overview pages split a single long variant without losing its title, order
       assert.ok(continuation.includes('grid-template-columns:repeat(' + columns + ',minmax(0,1fr))'));
     }
   }
+});
+
+test('overview capture doubles 1x macOS output and caps the target height at 15000 pixels', () => {
+  assert.deepEqual(overviewCaptureScale(7500, 1, 'darwin'), { clipScale: 2 });
+  assert.deepEqual(overviewCaptureScale(7501, 1, 'darwin'), { clipScale: 1 });
+  assert.deepEqual(overviewCaptureScale(7500, 2, 'darwin'), { scale: 'device' });
+  assert.deepEqual(overviewCaptureScale(7501, 2, 'darwin'), { scale: 'css' });
+  assert.deepEqual(overviewCaptureScale(7500, 2, 'win32'), { clipScale: 2 });
+  assert.deepEqual(overviewCaptureScale(7501, 1, 'win32'), { clipScale: 1 });
+  assert.deepEqual(overviewCaptureScale(7500, 2), { scale: 'device' });
+  assert.deepEqual(overviewCaptureScale(7501, 2), { scale: 'css' });
 });
 
 test('overview.png renders at 2x Retina width without giant vertical whitespace', async () => {

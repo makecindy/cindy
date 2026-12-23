@@ -126,6 +126,10 @@ it.each(['final report', 'report timeout'])(
     expect(observer.open).not.toHaveBeenCalled();
     if (ending === 'final report') {
       fake.finalReport!({ data: { sent: 64, received: 64 } });
+      expect(old.isDestroyed()).toBe(false);
+      fake.handlers.get(DIRECT_LINK_LOCAL.EVENT)!(late, {
+        type: 'executor-close', id: fake.commands[0].id, connection: 'one', confirmed: true,
+      });
     } else {
       vi.advanceTimersByTime(999);
       expect(old.isDestroyed()).toBe(false);

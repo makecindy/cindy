@@ -19,11 +19,13 @@ import { SESSION_IMPORT_KEY_RE, type ImportJobView, type SourceAdapter } from '.
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import type { ProjectOperationResource } from '../../../../desktop/src/main/utils/importProjectOperationLease.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
 import { createImportProjectOperations } from '../../assembly/import-project-operations.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../../media-store.js';
 import { resolveHostAppDataDir } from '../../profile-path.mjs';
 import { getHostNewMakerDefaultsByVendor, getHostNewTaskDraftSelection } from '../remote-draft-preferences.js';
+import { bindSessionImportAttachment } from './sessionImportAttachmentCore.js';
 
 type Lease = { profile: string; assertCurrent(): void; assertDeliveryCurrent?(): void };
 
@@ -46,10 +48,16 @@ function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'Session import authority changed');
 }
 
+export function isRecordedRootSpelling(recorded: string, directory: string, platform: NodeJS.Platform = process.platform) {
+  if (recorded === directory) return true;
+  const stored = platform === 'win32' ? normalizeWorkingDirForStorage(directory) : null;
+  return stored === directory.replaceAll('\\', '/') && recorded === stored;
+}
+
 function destination(directory: string) {
   if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) unavailable();
   const grant = () => readAtResourceRootGrants([directory])
-    .find(item => !item.attachmentScope && item.root.path === directory)?.root ?? unavailable();
+    .find(item => !item.attachmentScope && isRecordedRootSpelling(item.root.path, directory))?.root ?? unavailable();
   const original = grant();
   assertProjectRootSync(original);
   return () => {
@@ -139,6 +147,13 @@ export function createHostSessionImportRuntime(ports: Ports) {
   const operations = createImportProjectOperations({
     profileDir: profile,
     lockRoot: ports.lockRoot,
+    bindAttachment(file) {
+      const { origin, cancelling } = active();
+      return bindSessionImportAttachment(file, () => {
+        origin.write();
+        if (cancelling) ownerOf(cancelling, origin);
+      });
+    },
     pin(directory) {
       const { origin, ownsJobs } = active();
       const resource = ports.pinImport(directory);

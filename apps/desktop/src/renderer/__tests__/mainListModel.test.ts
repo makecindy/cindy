@@ -10,6 +10,7 @@ beforeEach(() => { feature.enabled = true; });
 
 import { LIVE_TASK_PRIORITY } from '../../shared/liveTaskPriority';
 import type { Session } from '@/lib/ccAgent.types';
+import { compareDialogueSessions } from '../features/cc-agent/sidebar/sections/DialogueSection';
 import type { ProjectNode } from '../features/cc-agent/lib/projectGrouping';
 import {
   advanceViewedPriorityHold,
@@ -26,6 +27,7 @@ import {
   hasSettledOnlineDeviceSection,
   splitEntriesByDevice,
   type MainListEntry,
+  type MainListPriorityContext,
 } from '../features/cc-agent/lib/mainListModel';
 import {
   getAutomationSidebarGroupInfo,
@@ -1460,7 +1462,7 @@ it('keeps manual project order while creation-time tasks stay stable inside each
 });
 
 describe('per-sort numeric keys', () => {
-  it.each(['recency', 'created'] as const)('reads group %s keys at most once per sort and refreshes on the next sort', (sortBy) => {
+  it.each(['recency', 'created', 'priority'] as const)('reads group %s keys at most once per sort and refreshes on the next sort', (sortBy) => {
     let reads = 0;
     const field = sortBy === 'created' ? 'createdAt' : 'updatedAt';
     const projects = [3, 1, 5, 2, 4].map((day) => project(String(day),
@@ -1485,7 +1487,7 @@ describe('per-sort numeric keys', () => {
     expect(sort()[0]).toBe('p:1');
   });
 
-  it('reads each activity key a bounded number of times and observes later in-place updates', () => {
+  it.each(['recency', 'priority'] as const)('reads each %s key once and observes later in-place updates', (sortBy) => {
     let reads = 0;
     const rows = Array.from({ length: 100 }, (_, i) => {
       const row = session({ id: String(i), updatedAt: new Date(i * 1000).toISOString() });
@@ -1501,10 +1503,10 @@ describe('per-sort numeric keys', () => {
       });
       return row;
     });
-    expect(sortSessionsForMainList(rows, 'recency')[0].id).toBe('99');
+    expect(sortSessionsForMainList(rows, sortBy)[0].id).toBe('99');
     expect(reads).toBe(100);
     rows[0].updatedAt = '2030-01-01T00:00:00Z';
-    expect(sortSessionsForMainList(rows, 'recency')[0].id).toBe('0');
+    expect(sortSessionsForMainList(rows, sortBy)[0].id).toBe('0');
   });
   it('preserves stable ties, created-id ties and invalid userSendAt semantics', () => {
     const a = session({ id: 'z', updatedAt: '2026-01-01T00:00:00Z' });
@@ -1850,5 +1852,167 @@ describe('IM sidebar group (groupIm)', () => {
       [null, ['im:Local IM']],
       ['studio', ['im:Remote IM']],
     ]);
+  });
+
+  it('omits projects left empty after automation grouping when hideEmptyProjects is enabled', () => {
+    const scheduled = session({ id: 'sched-1', title: 'Daily', source: 'scheduler', updatedAt: '2026-12-03T10:00:00Z' });
+    const base = {
+      projects: [
+        { ...project('AutoOnly', [scheduled]), isPersistentLocal: true },
+        { ...project('Empty', []), isPersistentLocal: true },
+      ],
+      dialogues: [],
+      groupBy: 'project' as const,
+      groupDialogue: true,
+      groupAutomation: true,
+      sortBy: 'recency' as const,
+      manualProjectOrder: [],
+    };
+    expect(buildMainListEntries({ ...base, hideEmptyProjects: false }).filter((e) => e.kind === 'project')).toHaveLength(2);
+    const hidden = buildMainListEntries({ ...base, hideEmptyProjects: true });
+    expect(hidden.filter((e) => e.kind === 'project')).toEqual([]);
+    expect(hidden.find((e) => e.kind === 'automations-group')?.sessions.map((s) => s.id)).toEqual(['sched-1']);
+  });
+});
+
+describe('live running-progress recency sorting', () => {
+  it('promotes an actively progressing long-running task and its project in recency sort without mutating updatedAt or affecting created sort', () => {
+    const longRunning = session({
+      id: 'long-run',
+      title: 'Long run',
+      createdAt: '2026-12-01T08:00:00Z',
+      updatedAt: '2026-12-01T08:05:00Z',
+    });
+    const newerIdle = session({
+      id: 'newer-idle',
+      title: 'Newer idle',
+      createdAt: '2026-12-03T10:00:00Z',
+      updatedAt: '2026-12-03T10:00:00Z',
+    });
+    const progressMs = Date.parse('2026-12-03T12:00:00Z');
+    const runningCtx: MainListPriorityContext = {
+      runningSessionIds: new Set(['long-run']),
+      attentionSessionIds: new Set(),
+      runningActivityAtByRow: new Map([[':long-run', progressMs]]),
+    };
+
+    const flatRecency = buildMainListEntries({
+      projects: [],
+      dialogues: [newerIdle, longRunning],
+      groupBy: 'flat',
+      groupDialogue: false,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+      priorityContext: runningCtx,
+    });
+    expect(labels(flatRecency)).toEqual(['s:Long run', 's:Newer idle']);
+    expect(longRunning.updatedAt).toBe('2026-12-01T08:05:00Z');
+    expect(
+      [newerIdle, longRunning]
+        .sort((a, b) => compareDialogueSessions(a, b, 'recency', runningCtx))
+        .map((s) => s.title),
+    ).toEqual(['Long run', 'Newer idle']);
+    expect(
+      [newerIdle, longRunning]
+        .sort((a, b) => compareDialogueSessions(a, b, 'time', runningCtx))
+        .map((s) => s.title),
+    ).toEqual(['Long run', 'Newer idle']);
+    expect(
+      [longRunning, newerIdle]
+        .sort((a, b) => compareDialogueSessions(a, b, 'recency'))
+        .map((s) => s.title),
+    ).toEqual(['Newer idle', 'Long run']);
+
+    const groupedRecency = buildMainListEntries({
+      projects: [project('IdleProject', [newerIdle]), project('RunningProject', [longRunning])],
+      dialogues: [],
+      groupBy: 'project',
+      groupDialogue: false,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+      priorityContext: runningCtx,
+    });
+    expect(labels(groupedRecency)).toEqual(['p:RunningProject', 'p:IdleProject']);
+
+    const byCreated = buildMainListEntries({
+      projects: [project('IdleProject', [newerIdle]), project('RunningProject', [longRunning])],
+      dialogues: [],
+      groupBy: 'project',
+      groupDialogue: false,
+      sortBy: 'created',
+      manualProjectOrder: [],
+      priorityContext: runningCtx,
+    });
+    expect(labels(byCreated)).toEqual(['p:IdleProject', 'p:RunningProject']);
+
+    const stoppedRecency = buildMainListEntries({
+      projects: [project('IdleProject', [newerIdle]), project('RunningProject', [longRunning])],
+      dialogues: [],
+      groupBy: 'project',
+      groupDialogue: false,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+      priorityContext: {
+        runningSessionIds: new Set(),
+        attentionSessionIds: new Set(),
+        runningActivityAtByRow: new Map([[':long-run', progressMs]]),
+      },
+    });
+    expect(labels(stoppedRecency)).toEqual(['p:IdleProject', 'p:RunningProject']);
+  });
+
+  it('isolates live running recency by device row key and breaks ties between running tasks in priority sort', () => {
+    const devARunning = session({
+      id: 'shared',
+      title: 'DevA',
+      deviceLinkDeviceId: 'dev-a',
+      updatedAt: '2026-12-01T01:00:00Z',
+    });
+    const devBIdle = session({
+      id: 'shared',
+      title: 'DevB',
+      deviceLinkDeviceId: 'dev-b',
+      updatedAt: '2026-12-02T01:00:00Z',
+    });
+    const localRunningOlderProgress = session({
+      id: 'local-run',
+      title: 'LocalRun',
+      updatedAt: '2026-12-03T01:00:00Z',
+    });
+    const ctx: MainListPriorityContext = {
+      runningSessionIds: new Set(['shared', 'local-run']),
+      attentionSessionIds: new Set(),
+      remotePriorityByRow: new Map([
+        ['dev-a:shared', LIVE_TASK_PRIORITY.running],
+        ['dev-b:shared', LIVE_TASK_PRIORITY.rest],
+      ]),
+      runningActivityAtByRow: new Map([
+        ['dev-a:shared', Date.parse('2026-12-04T02:00:00Z')],
+        [':local-run', Date.parse('2026-12-04T01:00:00Z')],
+      ]),
+    };
+
+    expect(
+      sortSessionsForMainList([devBIdle, localRunningOlderProgress, devARunning], 'recency', ctx).map((s) => s.title),
+    ).toEqual(['DevA', 'LocalRun', 'DevB']);
+
+    expect(
+      sortSessionsForMainList([localRunningOlderProgress, devARunning, devBIdle], 'priority', ctx).map((s) => s.title),
+    ).toEqual(['DevA', 'LocalRun', 'DevB']);
+
+    const entries = buildMainListEntries({
+      projects: [],
+      dialogues: [devBIdle, devARunning],
+      groupBy: 'flat',
+      groupDialogue: false,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+      priorityContext: ctx,
+    });
+    const deviceSections = splitEntriesByDevice(entries, [], {
+      sortBy: 'recency',
+      priorityContext: ctx,
+    });
+    expect(deviceSections.map((section) => section.deviceId)).toEqual(['dev-a', 'dev-b']);
   });
 });

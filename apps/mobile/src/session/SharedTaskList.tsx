@@ -10,7 +10,9 @@ import { useWallpaper } from '@/theme/wallpaper';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeTaskDrawerHost, NativeHistorySlot } from './NativeResidentHistory';
 import { LocalHomeList, useSessionPaneLayout } from './ResidentHomeList';
+import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext';
+import { isPaneDetailRoute } from './taskListNavigationPolicy';
 
 type Entry = {
   owner: string; width: number; height: number; active: boolean; children: ReactNode; onDock?: () => void;
@@ -31,9 +33,7 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
   const geometry = useAdaptiveWindow();
   const { persistent } = useSessionPaneLayout();
   const segments = useSegments() as string[];
-  const detail = segments[0] === 'sessions' && segments[1] === '[sessionId]'
-    || segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
-  const column = persistent && detail;
+  const column = persistent && isPaneDetailRoute(segments);
   const { colors } = useTheme();
   const { selected } = useWallpaper();
   const publish = useCallback((next: Entry) => setEntry(previous => (
@@ -63,7 +63,11 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
         <NavigationContext.Provider value={entry.navigation}><NavigationRouteContext.Provider value={entry.route}>
           <NavigationActionContext.Provider value={entry.actionNavigation}>
             <SessionDrawerNavigationContext.Provider value={entry.handleHref}>
-              <LocalHomeList><HomePresentationFocus active={entry.active}>{entry.children}</HomePresentationFocus></LocalHomeList>
+              <LocalHomeList>
+                <RemoteSessionStoreSubscriptionGate enabled={entry.active}>
+                  <HomePresentationFocus active={entry.active}>{entry.children}</HomePresentationFocus>
+                </RemoteSessionStoreSubscriptionGate>
+              </LocalHomeList>
             </SessionDrawerNavigationContext.Provider>
           </NavigationActionContext.Provider>
         </NavigationRouteContext.Provider></NavigationContext.Provider>

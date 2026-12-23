@@ -177,13 +177,13 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   }) => Promise<
     ControlResult<{ workerId: string | null; queuedMessageId: string }, QueuedMessageControlErrorCode>
   >;
-  releaseOwnQueueHold: (params: { callerLeadSessionId: string }) => Promise<
+  releaseOwnQueueHold: (params: { callerLeadSessionId: string; queuedMessageId?: string }) => Promise<
     ControlResult<{ released: true }, QueuedMessageControlErrorCode>
   >;
   idleWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
     ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND' | 'ALREADY_IDLE'>
   >;
-  endTeam: (params: { leadSessionId: string }) => Promise<ControlResult>;
+  endTeam: import('../xdt-helper/end_team.js').EndTeamDeps['endTeam'];
   archiveWorker: ArchiveWorkerDeps['archiveWorker'];
   updateWorker: (params: {
     callerLeadSessionId: string;
@@ -311,7 +311,13 @@ class SharedToolCollector extends XdtHelperToolRegistry {
     this.entries.push({
       name: def.name,
       description: def.description,
-      schema: z.object(def.inputShape),
+      schema: def.name === 'create_worker'
+        ? z.strictObject(def.inputShape, {
+          error: issue => issue.code === 'unrecognized_keys' && issue.keys.includes('prompt')
+            ? 'create_worker 不接受 prompt，请使用 initial_task 传入首条任务。'
+            : undefined,
+        })
+        : z.object(def.inputShape),
       handler: def.handler as unknown as XdtHelperToolHandler,
     });
   }

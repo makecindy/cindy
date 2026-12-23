@@ -16,7 +16,7 @@ import {
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
-import type { SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
+import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
@@ -75,7 +75,7 @@ export interface RunModelGroupBeforeSendSessionRow {
 export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -138,6 +138,7 @@ export interface RunModelGroupBeforeSendPorts {
   releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
+  onSwitchCandidateFailed?(target: ModelGroupTurnDecisionSwitch['target'], error: unknown): void;
   commitRoutePick(decisionId: string): void;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
 }
@@ -307,6 +308,9 @@ export async function runModelGroupBeforeSend(
           fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
         }
       : current;
+    const excludedCandidateKeys = new Set(options.autoResume
+      ? getSessionRuntimeControlSnapshot(sessionId).visitedRoutes.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000'))
+      : []);
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
     let deferredBindingOptions: { taskEffort: boolean; taskEffortLevel?: string } | undefined;
@@ -357,10 +361,15 @@ export async function runModelGroupBeforeSend(
       const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
       const targetFastMode = deferred.options.fastMode === false ? false : target.fastMode;
       decisionId = resolved.decisionId;
-      const currentAccountId = current.providerId ? ports.readTaskAccount?.(sessionId, current.providerId) : undefined;
+      const currentAccountId = current.providerId
+        ? ports.readTaskAccount?.(sessionId, current.providerId, current.sdkSessionId)
+        : undefined;
       const pickedKey = modelGroupCandidateKey(resolved.route);
       const savedPermission = parseScheduledModelBaseline(row.scheduledModelBaseline)?.permissionMode;
-      if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
+      const override = getSessionRuntimeControlSnapshot(sessionId).effectiveOverride;
+      const runtimeMatches = !override || (targetMatchesPickedKey(pickedKey, override)
+        && override.effort === current.effort && override.fastMode === current.fastMode);
+      if (runtimeMatches && targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
           (target.accountId ?? null) === (currentAccountId ?? null) &&
           (savedPermission === undefined || savedPermission === row.permissionMode) &&
           (!target.effort || target.effort === current.effort) &&
@@ -396,6 +405,7 @@ export async function runModelGroupBeforeSend(
         autoResume: options.autoResume === true,
         scheduled: options.scheduled === true,
         overrideSelection,
+        ...(excludedCandidateKeys.size > 0 ? { excludedCandidateKeys } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
       });
     }
@@ -417,7 +427,7 @@ export async function runModelGroupBeforeSend(
         : (selectedFastMode ?? fallbackFastMode);
 
       const rowAccountId = recoveringScheduledBaseline && row.providerId
-        ? ports.readTaskAccount?.(sessionId, row.providerId)
+        ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId)
         : undefined;
       const effectiveCrossEngine = recoveringScheduledBaseline
         ? (switchDecision.target.agentKind !== agentKind
@@ -602,7 +612,6 @@ export async function runModelGroupBeforeSend(
 
     let mustBlockOnSwitchFailure = false;
     let blockGroupName = '';
-    const excludedCandidateKeys = new Set<string>();
     const MAX_PRE_SEND_SWITCH_ATTEMPTS = 4;
     for (let attempt = 0; attempt < MAX_PRE_SEND_SWITCH_ATTEMPTS; attempt++) {
       if (options.signal?.aborted) return { switched: false };
@@ -673,6 +682,7 @@ export async function runModelGroupBeforeSend(
           if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
           throw error;
         }
+        ports.onSwitchCandidateFailed?.(currentDecision.target, error);
         log.warn('model group pre-send switch candidate failed; trying next candidate', {
           sessionId,
           cause: currentDecision.cause,

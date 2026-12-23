@@ -276,7 +276,7 @@ function countRealMessages(messages: readonly RemoteMessage[]): number {
   return count;
 }
 
-function isHostMessageRow(message: RemoteMessage): boolean {
+export function isHostMessageRow(message: RemoteMessage): boolean {
   if (!message.id || message.id.startsWith('mobile-system-')) return false;
   return !message.id.startsWith('mobile-stream-')
     && !message.clientId.startsWith('mobile-stream-');

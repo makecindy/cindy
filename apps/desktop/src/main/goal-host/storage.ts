@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { isDeepStrictEqual } from 'node:util';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import * as schema from '../localDb/schema';
@@ -102,6 +103,21 @@ export class GoalStorage implements GoalStorageLike {
     if (Object.keys(set).length === 0) return this.get(sessionId);
     await this.write(this.getDb().update(sessionGoals).set(set).where(eq(sessionGoals.sessionId, sessionId)));
     return this.get(sessionId);
+  }
+
+  async updateIf(expected: GoalState, patch: Partial<GoalState>): Promise<GoalState | null> {
+    const row = stateToInsert(expected);
+    const matches: SQL[] = [];
+    for (const [key, value] of Object.entries(row) as [keyof GoalInsert, unknown][]) {
+      const column = sessionGoals[key as keyof typeof sessionGoals.$inferSelect];
+      matches.push(value === null || value === undefined ? isNull(column) : eq(column, value as never));
+    }
+    const next = { ...expected, ...patch };
+    const set: Partial<GoalInsert> = stateToInsert(next);
+    delete set.sessionId;
+    await this.write(this.getDb().update(sessionGoals).set(set).where(and(...matches)));
+    const saved = await this.get(expected.sessionId);
+    return saved && isDeepStrictEqual(saved, next) ? saved : null;
   }
 
   async clear(sessionId: string): Promise<void> {

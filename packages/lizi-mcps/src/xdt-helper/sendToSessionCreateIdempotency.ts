@@ -5,43 +5,71 @@ export interface SendToSessionCreateDeduplicatorOptions {
   now?: () => number;
 }
 
+export interface SendToSessionCreateRunInput<TResult extends { ok: boolean }> {
+  callerKey: string;
+  device?: string;
+  idempotencyKey: string;
+  signal?: AbortSignal;
+  execute: (signal: AbortSignal) => Promise<TResult>;
+  cancelledResult: () => TResult;
+}
+
 interface CompletedEntry<TResult> {
   result: TResult;
   expiresAt: number;
 }
 
+type SettledOutcome<TResult> =
+  | { kind: 'resolved'; value: TResult }
+  | { kind: 'rejected'; error: unknown };
+
 interface InFlightEntry<TResult> {
   controller: AbortController;
-  waiters: Set<symbol>;
-  promise: Promise<TResult>;
+  generation: number;
+  liveWaiters: Set<symbol>;
+  subscribers: Set<(outcome: SettledOutcome<TResult>) => void>;
+  aborted: boolean;
+  settled?: SettledOutcome<TResult>;
 }
 
 const DEFAULT_TTL_MS = 30 * 60_000;
 const DEFAULT_MAX_ENTRIES = 512;
 
+export function isCacheableSendToSessionCreateResult(result: {
+  ok: boolean;
+  errorCode?: unknown;
+  recoverySessionId?: unknown;
+}): boolean {
+  if (result.ok) return true;
+  if (typeof result.recoverySessionId === 'string' && result.recoverySessionId.length > 0) {
+    return true;
+  }
+  return result.errorCode === 'DELIVERY_UNKNOWN' || result.errorCode === 'CREATED_NOT_DELIVERED';
+}
+
 export interface SendToSessionCreateDeduplicator {
-  run<TResult extends { ok: boolean }>(input: {
-    callerKey: string;
-    device?: string;
-    idempotencyKey: string;
-    signal?: AbortSignal;
-    execute: (signal: AbortSignal) => Promise<TResult>;
-    cancelledResult: () => TResult;
-  }): Promise<TResult>;
+  run<TResult extends { ok: boolean }>(input: SendToSessionCreateRunInput<TResult>): Promise<TResult>;
   clear(): void;
 }
 
 export function createSendToSessionCreateDeduplicator(
   options: SendToSessionCreateDeduplicatorOptions = {},
 ): SendToSessionCreateDeduplicator {
-  const ttlMs = Math.max(1, options.ttlMs ?? DEFAULT_TTL_MS);
-  const maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_MAX_ENTRIES);
+  const ttlMs = Number.isFinite(options.ttlMs) ? Math.max(1, options.ttlMs!) : DEFAULT_TTL_MS;
+  const maxEntries = Number.isFinite(options.maxEntries)
+    ? Math.max(1, Math.floor(options.maxEntries!))
+    : DEFAULT_MAX_ENTRIES;
   const now = options.now ?? Date.now;
   const completed = new Map<string, CompletedEntry<unknown>>();
   const inFlight = new Map<string, InFlightEntry<unknown>>();
+  let generation = 0;
 
-  const buildKey = (callerKey: string, device: string | undefined, idempotencyKey: string): string =>
-    JSON.stringify([options.getScopeKey?.() ?? '', callerKey, device ?? 'local', idempotencyKey]);
+  const buildKey = (
+    scopeKey: string,
+    callerKey: string,
+    device: string | undefined,
+    idempotencyKey: string,
+  ): string => JSON.stringify([scopeKey, callerKey, device ?? 'local', idempotencyKey]);
 
   const pruneCompleted = (currentTime: number): void => {
     for (const [key, entry] of completed) {
@@ -64,114 +92,149 @@ export function createSendToSessionCreateDeduplicator(
   };
 
   return {
-    async run<TResult extends { ok: boolean }>(input: {
-      callerKey: string;
-      device?: string;
-      idempotencyKey: string;
-      signal?: AbortSignal;
-      execute: (signal: AbortSignal) => Promise<TResult>;
-      cancelledResult: () => TResult;
-    }): Promise<TResult> {
-      if (input.signal?.aborted) {
-        return input.cancelledResult();
-      }
-      const key = buildKey(input.callerKey, input.device, input.idempotencyKey);
-      const currentTime = now();
-      const cached = completed.get(key);
-      if (cached) {
-        if (cached.expiresAt > currentTime) {
-          completed.delete(key);
-          completed.set(key, cached);
-          return cached.result as TResult;
-        }
-        completed.delete(key);
-      }
+    async run<TResult extends { ok: boolean }>(
+      input: SendToSessionCreateRunInput<TResult>,
+    ): Promise<TResult> {
+      const initialScopeKey = options.getScopeKey?.() ?? '';
+      const key = buildKey(initialScopeKey, input.callerKey, input.device, input.idempotencyKey);
 
-      let active = inFlight.get(key) as InFlightEntry<TResult> | undefined;
-      if (!active) {
-        const controller = new AbortController();
-        const entry: InFlightEntry<TResult> = {
-          controller,
-          waiters: new Set<symbol>(),
-          promise: Promise.resolve() as unknown as Promise<TResult>,
-        };
-        entry.promise = Promise.resolve()
-          .then(() => input.execute(controller.signal))
-          .then(
-            (result) => {
-              if (inFlight.get(key) === entry) {
-                inFlight.delete(key);
-              }
-              if (result.ok) {
-                storeCompleted(key, result);
-              }
-              return result;
-            },
-            (error) => {
-              if (inFlight.get(key) === entry) {
-                inFlight.delete(key);
-              }
-              throw error;
-            },
-          );
-        entry.promise.catch(() => undefined);
-        inFlight.set(key, entry as InFlightEntry<unknown>);
-        active = entry;
-      }
-
-      const waiterId = Symbol('send-to-session-create-waiter');
-      active.waiters.add(waiterId);
-
-      const signal = input.signal;
-      if (!signal) {
-        try {
-          return await active.promise;
-        } finally {
-          active.waiters.delete(waiterId);
-        }
-      }
-
-      let onAbort: (() => void) | undefined;
-      const aborted = new Promise<{ kind: 'aborted' }>((resolve) => {
-        if (signal.aborted) {
-          resolve({ kind: 'aborted' });
-          return;
-        }
-        onAbort = () => resolve({ kind: 'aborted' });
-        signal.addEventListener('abort', onAbort, { once: true });
-      });
-
-      try {
-        const raced = await Promise.race([
-          active.promise.then(
-            (value) => ({ kind: 'done' as const, value }),
-            (error) => ({ kind: 'rejected' as const, error }),
-          ),
-          aborted,
-        ]);
-        if (raced.kind === 'aborted') {
-          active.waiters.delete(waiterId);
-          if (active.waiters.size === 0) {
-            if (inFlight.get(key) === active) {
-              inFlight.delete(key);
-            }
-            active.controller.abort();
-          }
+      for (;;) {
+        if (input.signal?.aborted) {
           return input.cancelledResult();
         }
-        if (raced.kind === 'rejected') {
-          throw raced.error;
+        const currentTime = now();
+        const cached = completed.get(key);
+        if (cached) {
+          if (cached.expiresAt > currentTime) {
+            completed.delete(key);
+            completed.set(key, cached);
+            return cached.result as TResult;
+          }
+          completed.delete(key);
         }
-        return raced.value;
-      } finally {
-        if (onAbort) signal.removeEventListener('abort', onAbort);
-        active.waiters.delete(waiterId);
+
+        let active = inFlight.get(key) as InFlightEntry<TResult> | undefined;
+        if (!active) {
+          const controller = new AbortController();
+          const entryGeneration = generation;
+          const entry: InFlightEntry<TResult> = {
+            controller,
+            generation: entryGeneration,
+            liveWaiters: new Set<symbol>(),
+            subscribers: new Set<(outcome: SettledOutcome<TResult>) => void>(),
+            aborted: false,
+          };
+          const finishEntry = (outcome: SettledOutcome<TResult>): void => {
+            if (inFlight.get(key) === entry) {
+              inFlight.delete(key);
+            }
+            if (
+              entryGeneration === generation &&
+              outcome.kind === 'resolved' &&
+              isCacheableSendToSessionCreateResult(outcome.value)
+            ) {
+              storeCompleted(key, outcome.value);
+            }
+            entry.settled = outcome;
+            const listeners = [...entry.subscribers];
+            entry.subscribers.clear();
+            entry.liveWaiters.clear();
+            for (const listener of listeners) {
+              listener(outcome);
+            }
+          };
+
+          inFlight.set(key, entry as InFlightEntry<unknown>);
+          Promise.resolve()
+            .then(() =>
+              entry.controller.signal.aborted
+                ? input.cancelledResult()
+                : input.execute(controller.signal),
+            )
+            .then(
+              (value) => finishEntry({ kind: 'resolved', value }),
+              (error) => finishEntry({ kind: 'rejected', error }),
+            );
+          active = entry;
+        }
+
+        const entry = active;
+        const waiterId = Symbol('send-to-session-create-waiter');
+        const signal = input.signal;
+        const waitResult = await new Promise<{ kind: 'aborted' } | { kind: 'settled'; outcome: SettledOutcome<TResult> }>(
+          (resolve) => {
+            if (entry.settled) {
+              resolve({ kind: 'settled', outcome: entry.settled });
+              return;
+            }
+            if (signal?.aborted) {
+              resolve({ kind: 'aborted' });
+              return;
+            }
+            if (!entry.aborted) {
+              entry.liveWaiters.add(waiterId);
+            }
+
+            let done = false;
+            const onSettled = (outcome: SettledOutcome<TResult>) => {
+              if (done) return;
+              done = true;
+              if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+              entry.liveWaiters.delete(waiterId);
+              resolve({ kind: 'settled', outcome });
+            };
+            const onAbort = signal
+              ? () => {
+                  if (done) return;
+                  done = true;
+                  entry.subscribers.delete(onSettled);
+                  entry.liveWaiters.delete(waiterId);
+                  if (!entry.aborted && entry.liveWaiters.size === 0) {
+                    entry.aborted = true;
+                    entry.controller.abort();
+                  }
+                  resolve({ kind: 'aborted' });
+                }
+              : undefined;
+
+            entry.subscribers.add(onSettled);
+            if (signal && onAbort) {
+              signal.addEventListener('abort', onAbort, { once: true });
+            }
+          },
+        );
+
+        if (waitResult.kind === 'aborted') {
+          return input.cancelledResult();
+        }
+
+        const { outcome } = waitResult;
+        if (entry.generation !== generation) {
+          if (outcome.kind === 'rejected') throw outcome.error;
+          return outcome.value;
+        }
+        if (outcome.kind === 'resolved' && isCacheableSendToSessionCreateResult(outcome.value)) {
+          return outcome.value;
+        }
+        if (
+          entry.aborted &&
+          (options.getScopeKey?.() ?? '') === initialScopeKey &&
+          !input.signal?.aborted
+        ) {
+          continue;
+        }
+        if (outcome.kind === 'rejected') {
+          throw outcome.error;
+        }
+        return outcome.value;
       }
     },
 
     clear(): void {
+      generation += 1;
       completed.clear();
       for (const entry of inFlight.values()) {
+        entry.aborted = true;
         entry.controller.abort();
       }
       inFlight.clear();

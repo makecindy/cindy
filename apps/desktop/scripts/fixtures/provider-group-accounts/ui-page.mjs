@@ -8,8 +8,15 @@ export default {
   notCovered:
     'Real subscription reads, sign-in and other computers over device link. Accounts and usage are fixture data.',
   stubs: {
-    'src/renderer/hooks/useProviders': `export const useProviders = () => ({
+    'src/renderer/hooks/useProviders': `
+      const { data } = JSON.parse(document.getElementById('ui-page-context').textContent);
+      const count = data.peerAccounts || data.single ? 1 : data.states ? 3 : 2;
+      const accounts = data.pending ? { subscriptionAccountPool: 'anthropic' } : {
+        subscriptionAccountKeys: Array.from({ length: count }, (_, index) => 'demo-' + (index + 1)),
+      };
+      export const useProviders = () => ({
       providers: [{
+        ...accounts,
         id: 'anthropic',
         name: 'Anthropic',
         source: 'builtin',
@@ -20,6 +27,24 @@ export default {
     });`,
   },
   cases: {
+    'local-three-accounts': {
+      about: 'Local group management expands two computers with three accounts by default',
+      viewport: { width: 900, height: 760 },
+      data: { peerAccounts: 2 },
+    },
+    'local-five-accounts': {
+      about: 'Local group management leaves two computers with five accounts collapsed',
+      data: { peerAccounts: 4 },
+    },
+    'remote-three-accounts': {
+      about: 'Remote group details expand two computers with three accounts by default',
+      viewport: { width: 900, height: 760 },
+      data: { remote: true, peerAccounts: 2 },
+    },
+    'remote-five-accounts': {
+      about: 'Remote group details leave two computers with five accounts collapsed',
+      data: { remote: true, peerAccounts: 4 },
+    },
     default: {
       about: 'Two signed-in accounts on one computer, one nearly out of weekly quota',
       data: {},
@@ -63,11 +88,14 @@ export default {
       await page.locator('[data-member-state="available"]').first().waitFor();
       return;
     }
-    await page.getByTestId('provider-group-member').first().waitFor();
-    await page
-      .locator('[data-testid="provider-group-member"] button[aria-expanded="false"]')
-      .first()
-      .click();
+    const peerCount = Number(await page.locator('main').getAttribute('data-peer-accounts'));
+    if (peerCount) {
+      await page.locator('[data-member-state="available"]').nth(1).waitFor();
+      if (peerCount > 2) return;
+      await page.getByTestId('provider-group-member-account').nth(2).waitFor();
+      return;
+    }
+    await page.locator('[data-testid="provider-group-member"] button[aria-expanded="true"]').first().waitFor();
     await page
       .getByTestId('provider-group-member-quota')
       .locator('[role="progressbar"], [data-testid="provider-group-member-account"], p')
@@ -79,6 +107,15 @@ export default {
       await page.locator('main').evaluate((element) => element.scrollWidth <= element.clientWidth),
       true,
     );
+    if (ui.data.peerAccounts) {
+      const rows = page.getByTestId(ui.data.remote ? 'remote-provider-group-member' : 'provider-group-member');
+      const expanded = ui.data.peerAccounts === 2;
+      assert.equal(await rows.count(), 2);
+      assert.equal(await rows.locator(`button.group[aria-expanded="${expanded}"]`).count(), 2);
+      assert.equal(await page.getByTestId('provider-group-member-quota').count(), expanded ? 2 : 0);
+      assert.equal(await page.getByTestId('provider-group-member-account').count(), expanded ? 3 : 0);
+      return;
+    }
     if (ui.data.pending) {
       const rowSelector = ui.data.remote
         ? '[data-testid="remote-provider-group-member"]'
@@ -167,7 +204,12 @@ export default {
       return;
     }
     assert.equal(await accounts.count(), 2);
-    const bars = await page.getByRole('progressbar').evaluateAll((elements) =>
+    const accountBars = accounts.getByRole('progressbar');
+    if (ui.case === 'default' || ui.case === 'narrow') {
+      assert.equal(await accountBars.count(), 5);
+      assert.equal(await page.getByRole('progressbar').count(), 6);
+    }
+    const bars = await accountBars.evaluateAll((elements) =>
       elements.map((element) => {
         const box = element.getBoundingClientRect();
         return `${Math.round(box.left)}-${Math.round(box.right)}`;

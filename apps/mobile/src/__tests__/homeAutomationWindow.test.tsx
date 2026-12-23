@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import * as jsxRuntime from 'react/jsx-runtime';
-import { act, Children, createContext, forwardRef, Fragment, isValidElement, useContext, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { act, Children, createContext, forwardRef, Fragment, isValidElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -14,6 +14,11 @@ import {
 } from '@/session/dragOrHoldOptions';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
+import { i18n } from '@/i18n';
+import { SUPPORTED_LOCALES } from '@/i18n/locale';
+import { automationGroupPreview } from '@/session/automationGroupPreview';
+import { buildMobileHomePresentation } from '@/session/mobileHome';
+import type { RemoteAutomationSessionGroup } from '@/session/sessionList';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -161,7 +166,11 @@ it('keeps task data out of the project drag worklet and requires long press befo
   expect(pinnedFinish).toHaveBeenCalledOnce();
 });
 
-function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}) {
+function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}, entry: {
+  group?: RemoteAutomationSessionGroup;
+  onOpenGroup?: (group: RemoteAutomationSessionGroup) => void;
+  t?: (key: string, params?: Record<string, unknown>) => string;
+} = {}) {
   const now = Date.now();
   const items = Array.from({ length: count }, (_, i) => toRemoteSessionListItem({
     id: `s${i}`, title: `Run ${i}`, status: 'active', agentKind: 'codex', model: 'model', workingDir: '/repo',
@@ -173,12 +182,13 @@ function renderChildren(count: number, anchor: number, old = false, activeSelect
     exports: {},
     require: () => jsxRuntime,
     useHomeStyles: () => ({}), useTheme: () => ({ colors: {} }),
-    useTranslation: () => ({ t: () => '' }), useRemoteHomeStatusVersion: () => 0,
+    useTranslation: () => ({ t: entry.t ?? (() => '') }), useRemoteHomeStatusVersion: () => 0,
     useHomeActiveSelection: () => activeSelection,
     getRemoteSessionPreviewCollapse, PROJECT_PREVIEW_LIMIT: 5,
     remoteSessionStore: { isSessionRunning: () => false },
     useContext: () => ({ scrollY: { value: 0 }, viewportHeight: 800 }), HomeListViewportContext: {},
     useAnimatedRef: () => ({}), useSharedValue: (value: number) => ({ value }), useState: () => [anchor, () => {}],
+    useMemo: (factory: () => unknown) => factory(), useStableNumberArray: (values: readonly number[]) => values,
     buildHomeProjectChildOffsets, estimateHomeSessionRowHeight: () => 60,
     useHomeRowDisplay: () => ({ taskInfoFields: ['time'], viewMode: 'list' }),
     shouldWindowHomeProjectChildren, resolveHomeProjectChildWindow,
@@ -188,9 +198,9 @@ function renderChildren(count: number, anchor: number, old = false, activeSelect
     HomeReadingRow: 'button', Pressable: 'button', Text: 'text', ChevronRight: 'chevron', iconSize: {}, iconStroke: {},
   };
   const render = new Function(...Object.keys(dependencies), `${compiled}; return AutomationGroupChildren;`)(...Object.values(dependencies));
-  const group = { key: 'group', items, sessionCount: count };
+  const group = entry.group ?? { key: 'group', items, sessionCount: count };
   const tree = render({ group, testID: 'fixture',
-    onOpenSession, onOpenGroup: () => {}, inBlock: true, swipe: { registry: {}, onArchive: vi.fn() } });
+    onOpenSession, onOpenGroup: entry.onOpenGroup ?? (() => {}), inBlock: true, swipe: { registry: {}, onArchive: vi.fn() } });
   const elements: ReactElement<Record<string, any>>[] = [];
   function visit(node: ReactNode) {
     Children.forEach(node, child => {
@@ -234,6 +244,67 @@ it('preserves small previews and the view-all action for old runs', () => {
   const { elements } = renderChildren(200, -1, true);
   expect(elements.filter(node => node.type === 'row')).toHaveLength(5);
   expect(elements.filter(node => node.type === 'button')).toHaveLength(1);
+});
+
+const viewAllRunsLabels: Record<string, string> = {
+  de: 'Alle Ausführungen anzeigen',
+  en: 'View all runs',
+  es: 'Ver todas las ejecuciones',
+  fr: 'Voir toutes les exécutions',
+  id: 'Lihat semua eksekusi',
+  ja: 'すべての実行を表示',
+  ko: '실행 모두 보기',
+  'pt-BR': 'Ver todas as execuções',
+  'pt-PT': 'Ver todas as execuções',
+  'zh-CN': '查看全部运行',
+  'zh-Hans-x-lzh': '尽览所行',
+  'zh-Hant-x-lzh': '盡覽所行',
+  'zh-TW': '檢視全部執行',
+};
+
+it.each([
+  { name: 'active runs only', statusFilter: 'active', active: 60, archived: 0, pinned: 0 },
+  { name: 'archived runs with active siblings', statusFilter: 'archived', active: 4, archived: 60, pinned: 0 },
+  { name: 'archived runs with a pinned sibling', statusFilter: 'archived', active: 0, archived: 60, pinned: 1 },
+] as const)('labels the view-all entry without the filtered count for $name', async ({ statusFilter, active, archived, pinned }) => {
+  expect(Object.keys(viewAllRunsLabels).sort()).toEqual([...SUPPORTED_LOCALES].sort());
+  const now = Date.UTC(2026, 1, 1);
+  const time = new Date(now - 30 * 86400000).toISOString();
+  const run = (id: string, status: 'active' | 'archived', pinnedAt: string | null = null) => ({
+    id, title: '[Schedule] Weekly', source: 'scheduler', status, pinnedAt, agentKind: 'codex' as const, model: 'model',
+    workingDir: '/repo', workspaceKind: 'project' as const, deviceLinkDeviceId: 'device', createdAt: time, updatedAt: time,
+  });
+  const sessions = [
+    ...Array.from({ length: active }, (_, i) => run(`active-${i}`, 'active')),
+    ...Array.from({ length: archived }, (_, i) => run(`archived-${i}`, 'archived')),
+    ...Array.from({ length: pinned }, (_, i) => run(`pinned-${i}`, 'archived', time)),
+  ];
+  const home = buildMobileHomePresentation({ sessions, statusFilter, now });
+  const item = home.projects[0].sessions[0];
+  const group = item.automationGroup!;
+  expect(group.sessionCount).toBe(60);
+  expect(home.pinned).toHaveLength(pinned);
+  const language = i18n.language;
+  try {
+    for (const locale of SUPPORTED_LOCALES) {
+      await i18n.changeLanguage(locale);
+      const onOpenGroup = vi.fn();
+      const { elements } = renderChildren(0, -1, true, {}, { group, onOpenGroup, t: (key, params) => i18n.t(key, params) });
+      const [entry, ...others] = elements.filter(node => node.type === 'button');
+      expect(others).toHaveLength(0);
+      const text = elements.filter(node => node.type === 'text').map(node => node.props.children);
+      expect(text, locale).toEqual([viewAllRunsLabels[locale]]);
+      expect(entry.props.accessibilityLabel, locale).toBe(viewAllRunsLabels[locale]);
+      expect(entry.props.accessibilityLabel, locale).not.toMatch(/\d/);
+      expect(entry.props.accessibilityRole).toBe('button');
+      entry.props.onPress();
+      expect(onOpenGroup).toHaveBeenCalledExactlyOnceWith(group);
+      expect(automationGroupPreview(item, group.sessionCount, i18n.t, now), locale).toContain('60');
+      expect(i18n.t('devices.list.viewAllRuns', { count: 6 }), locale).toContain('6');
+    }
+  } finally {
+    await i18n.changeLanguage(language);
+  }
 });
 
 it('keeps only the selected old run in the iPad sidebar preview without reordering other runs', () => {
@@ -305,7 +376,7 @@ it('connects native layout and scroll measurements through the real tracker to r
     useHomeActiveSelection: () => ({}),
     getRemoteSessionPreviewCollapse, PROJECT_PREVIEW_LIMIT: 5,
     remoteSessionStore: { isSessionRunning: () => false },
-    useContext, HomeListViewportContext: Viewport, useState,
+    useContext, HomeListViewportContext: Viewport, useState, useMemo, useStableNumberArray: (values: readonly number[]) => values,
     useAnimatedRef: () => useRef(null), useSharedValue: (value: number) => useRef({ value }).current,
     useAnimatedReaction: (p: typeof prepare, r: typeof react) => { prepare = p; react = r; },
     measure, runOnJS: (callback: unknown) => callback,

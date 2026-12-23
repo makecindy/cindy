@@ -23,16 +23,18 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  createdAt?: string;
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
   workingDir?: string;
+  worktreeBranch?: string;
   role: string;
   bot?: WorkerBotIdentity;
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   providerId?: string;
   modelGroupRouteName?: string;
-  model: string;
+  model?: string;
   permissionMode?: OrcaWorkerPermissionMode;
   effort: string | null;
   label: string | null;
@@ -41,6 +43,7 @@ export interface WorkerInfo {
   idleSince: string | null;
   agentDeviceId?: string;
   executionDevice?: WorkerExecutionDevice;
+  executionDeviceUnresolved?: true;
 }
 
 export interface WorkerExecutionDevice {
@@ -218,16 +221,20 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
   const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
   const model = identity ?? session;
+  const routeName = typeof model?.modelGroupRouteName === 'string' ? model.modelGroupRouteName : undefined;
+  const modelId = typeof model?.model === 'string' ? model.model : undefined;
   const bot = mapWorkerBot(raw.bot);
   const executionDevice = mapExecutionDevice(raw.executionDevice);
   const permissionMode = !raw.executionDevice && isOrcaWorkerPermissionMode(session?.permissionMode)
     ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
+    ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
     ...(typeof session?.workingDir === 'string' && session.workingDir ? { workingDir: session.workingDir } : {}),
+    ...(typeof raw.worktreeBranch === 'string' && raw.worktreeBranch ? { worktreeBranch: raw.worktreeBranch } : {}),
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),
     agent:
@@ -237,9 +244,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.providerId === 'string'
       ? { providerId: model.providerId }
       : {}),
-    ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
-      ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
-    model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    ...(routeName ? { modelGroupRouteName: routeName } : {}),
+    model: routeName && !modelId?.trim() ? undefined : modelId ?? 'claude-sonnet-4-6',
     ...(permissionMode ? { permissionMode } : {}),
     effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
@@ -249,7 +255,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
       ? { agentDeviceId: model.agentDeviceId }
       : {}),
-    ...(executionDevice ? { executionDevice } : {}),
+    ...(executionDevice ? { executionDevice } : raw.executionDevice ? { executionDeviceUnresolved: true as const } : {}),
   };
 }
 
@@ -301,6 +307,7 @@ function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
     a.focused === b.focused &&
     a.idleSince === b.idleSince &&
     a.agentDeviceId === b.agentDeviceId &&
+    a.executionDeviceUnresolved === b.executionDeviceUnresolved &&
     sameExecutionDevice(a.executionDevice, b.executionDevice)
   );
 }

@@ -81,6 +81,13 @@ const colorVariables: Record<PluginAppearanceColor, string[]> = {
   userBubble: ['--msg-user-bg'], userText: ['--msg-user-text'], assistantBubble: [],
 };
 
+function bodyFontFamily(family: string): string {
+  if (!family.includes(',') && !/^\s*["']/.test(family)) return JSON.stringify(family);
+  const style = document.createElement('span').style;
+  style.fontFamily = family;
+  return style.fontFamily || JSON.stringify(family);
+}
+
 function css(settings: AppearanceSettings, dark: boolean): string {
   const declarations: string[] = [], rules: string[] = [];
   const spacing: string[] = [], motion: string[] = [];
@@ -96,7 +103,7 @@ function css(settings: AppearanceSettings, dark: boolean): string {
   for (const [role, color] of Object.entries(settings.themeColors?.[dark ? 'dark' : 'light'] ?? {}))
     for (const variable of colorVariables[role as PluginAppearanceColor] ?? []) declarations.push(`${variable}:${color}`);
   const font = settings.bodyFont;
-  if (font?.family) declarations.push(`font-family:${JSON.stringify(font.family)},var(--app-font-ui-default)`);
+  if (font?.family) declarations.push(`font-family:${bodyFontFamily(font.family)},var(--app-font-ui-default)`);
   if (font?.size !== undefined) {
     declarations.push(`font-size:${font.size}px`);
     rules.push(`${region} .msg-markdown :is(p,li,blockquote){font-size:${font.size}px}`);

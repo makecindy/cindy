@@ -1,10 +1,17 @@
 import { useEffect, useRef, useMemo, useState, type ReactNode } from 'react';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
+import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserCheck, UserPlus } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
-import { BOT_GROUP_NAME_MAX_CHARS, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import {
+  BOT_GROUP_NAME_MAX_CHARS, normalizeBotGroupSlowmodeSeconds,
+  resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission,
+  type BotGroupInvitePermission, type BotGroupJoinScope, type BotGroupJoinVerification,
+  type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData,
+  type ChatJoinRequestDecision, type ChatJoinRequestItem, type ChatJoinRequestPage,
+} from '@cindy/maker-shared/botGroupChat';
+import { buildMobileBotGroupSlowmodeChoices } from './botGroupSlowmode';
 import { chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember, sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMentionDisplayName } from './botGroupMentions';
@@ -23,6 +30,7 @@ import { BOT_GROUP_ROW_AVATAR_SIZE, BotGroupAvatar, BotGroupDuoAvatar, type BotG
 import type { BotGroupIdentityLookup } from './BotGroupPlan';
 import { BotGroupMenu } from './BotGroupMenu';
 import { botGroupActionErrorText } from './botGroupCopy';
+import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { BOT_GROUP_TEAMMATES_COLLECTION_ID, botGroupMemberAvatar } from './botGroupRemote';
 import { useAssistantComputerOptions } from './useAssistantComputerOptions';
 import { CompanionSheet } from './CompanionSheet';
@@ -45,7 +53,7 @@ const ACCESS_TITLE = { none: 'accessNoneTitle', chat: 'accessChatTitle', tools: 
 const ACCESS_HINT = { none: 'accessNoneHint', chat: 'accessChatHint', tools: 'accessToolsHint' } as const;
 const AVATAR_LARGE = 72;
 
-type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' | 'transferLeave' } | { kind: 'companion'; actorId: string };
+type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' | 'transferLeave' | 'joinRequests' } | { kind: 'companion'; actorId: string };
 type Act = (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
 type Translate = (name: string, values?: Record<string, unknown>) => string;
 
@@ -109,9 +117,10 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const companion = page.kind === 'companion' ? ownBots.find(member => member.actorId === page.actorId) : undefined;
   useEffect(() => {
     if ((page.kind === 'companion' && !companion) || ((page.kind === 'manage' || page.kind === 'edit') && !manager)
+      || (page.kind === 'joinRequests' && (!manager || !group.supportsJoinControl))
       || (page.kind === 'transferLeave' && !mustTransferToLeave)
       || ((page.kind === 'profile' || page.kind === 'inviteBots') && dissolved)) setPage({ kind: 'home' });
-  }, [page.kind, companion, manager, mustTransferToLeave, dissolved]);
+  }, [page.kind, companion, manager, group.supportsJoinControl, mustTransferToLeave, dissolved]);
   useEffect(() => {
     if (page.kind !== 'transferLeave') return;
     if (!transferCandidates.some(candidate => candidate.actorId === transferTargetId)) {
@@ -210,10 +219,30 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   let content: ReactNode;
   let trailing: { label: string; onPress(): void; disabled?: boolean; busy?: boolean; testID?: string; tone?: 'primary' | 'danger-solid' } | undefined;
   let dirty = false;
-  if (page.kind === 'manage') {
+  if (page.kind === 'joinRequests') {
+    title = k('joinRequestsTitle');
+    content = <JoinRequestsPage
+      groupId={group.id}
+      k={k}
+      disabled={!writable || busy}
+      load={async () => {
+        const res = management
+          ? await management.act('list-join-requests', { limit: 50 })
+          : await act('list-join-requests', throughComputer({ limit: 50 }));
+        const pageData = (res as { result?: ChatJoinRequestPage } | null)?.result;
+        return pageData?.requests ?? [];
+      }}
+      decide={async (requestId, decision) => {
+        await (management
+          ? management.act('decide-join-request', { requestId, decision })
+          : act('decide-join-request', throughComputer({ requestId, decision })));
+      }}
+    />;
+  } else if (page.kind === 'manage') {
     title = k('manage');
     content = <ManagePage k={k} group={group} owner={owner} writable={writable} online={online} busy={busy} direct={direct}
       settings={settings} rename={direct ? undefined : openEdit}
+      openJoinRequests={() => setPage({ kind: 'joinRequests' })}
       archive={archive => void confirmed(k(archive ? 'archive' : 'unarchive'), k(archive ? 'archiveHint' : 'unarchiveHint'), k(archive ? 'archive' : 'unarchive'),
         async () => {
           await (management ? management.act('archive', { archived: archive }) : act('delete', throughComputer({})));
@@ -288,7 +317,9 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     const roleLabel = me?.role === 'owner' ? k('youAreOwner') : me?.role === 'admin' ? k('youAreAdmin') : '';
     const maskRow = !!onMask && !!mask?.state && !archived && !dissolved;
     const maskCompanion = mask?.state?.companions.find(item => item.id === mask.state?.settings.companionId);
-    const canInviteBots = direct ? selfWritable : writable;
+    const canInviteBots = (direct ? selfWritable : writable) && group.canInviteBots !== false;
+    const showBotsInviteItem = direct ? selfWritable : writable;
+    const selfExternal = me?.external === true;
     content = <>
       {management && (management.loading || management.reason === 'unavailable') ? <View style={styles.status} testID="botGroup.settings.management">
         {management.loading ? <ActivityIndicator size="small" color={colors.textSecondary} testID="botGroup.settings.connecting" /> : null}
@@ -311,13 +342,13 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
           <Text accessibilityRole="header" style={styles.heroName}>{group.name}</Text>
           <Text style={styles.heroMeta}>{[t('groupChat.memberCount', { count }), roleLabel].filter(Boolean).join(' · ')}</Text>
         </View>
-        {!dissolved && !archived && me?.actorId && (direct || canInviteBots) ? <BotGroupMenu title={k('inviteEntry')} accessibilityLabel={k('inviteEntry')}
+        {!dissolved && !archived && me?.actorId && (direct || showBotsInviteItem) ? <BotGroupMenu title={k('inviteEntry')} accessibilityLabel={k('inviteEntry')}
           disabled={!online || busy} testID="botGroup.settings.invite"
           sections={[{ id: 'invite', options: [
             ...(direct ? [{ id: 'friends', title: k('inviteFriendsItem'), subtitle: k(group.canInvite ? 'inviteFriendsItemHint' : 'inviteFriendsLocked'), disabled: !group.canInvite }] : []),
-            ...(canInviteBots ? [{ id: 'bots', title: k('inviteBotsItem'), subtitle: k('inviteBotsItemHint') }] : []),
+            ...(showBotsInviteItem ? [{ id: 'bots', title: k('inviteBotsItem'), subtitle: k(canInviteBots ? 'inviteBotsItemHint' : selfExternal ? 'inviteBotsLockedExternal' : 'inviteBotsLocked'), disabled: !canInviteBots }] : []),
           ] }]}
-          onSelect={id => { if (id === 'friends') void inviteFriends(); else setPage({ kind: 'inviteBots' }); }}>
+          onSelect={id => { if (id === 'friends') void inviteFriends(); else if (canInviteBots) setPage({ kind: 'inviteBots' }); }}>
           {open => <Pressable accessibilityRole="button" accessibilityLabel={k('inviteEntry')} onPress={open} disabled={!online || busy}
             style={({ pressed }) => [styles.invite, pressed && mobileInteractionStyles.pressed, (!online || busy) && styles.inactive]} testID="botGroup.settings.inviteButton">
             <UserPlus size={iconSize.md} color={colors.textPrimary} />
@@ -371,6 +402,14 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
           {manager ? <SettingsGroup footer={k('manageHintAdmin')} testID="botGroup.settings.manageGroup">
             <ActionInfoRow lead={<RowIcon><SlidersHorizontal size={iconSize.md} color={colors.textSecondary} /></RowIcon>} label={k('manage')}
               accessibilityLabel={k('manage')} onPress={() => setPage({ kind: 'manage' })} testID="botGroup.settings.manage" />
+            {group.supportsJoinControl ? <ActionInfoRow
+              lead={<RowIcon><UserCheck size={iconSize.md} color={colors.textSecondary} /></RowIcon>}
+              label={k('joinRequestsTitle')}
+              value={(group.pendingJoinRequestCount ?? 0) > 0 ? String(group.pendingJoinRequestCount) : undefined}
+              accessibilityLabel={k('joinRequestsTitle')}
+              onPress={() => setPage({ kind: 'joinRequests' })}
+              testID="botGroup.settings.joinRequests"
+            /> : null}
           </SettingsGroup> : null}
           {!dissolved && (canLeave || mustTransferToLeave || mustDissolveToLeave || owner) ? <SettingsGroup
             footer={mustDissolveToLeave ? k('leaveAndDissolveHint') : mustTransferToLeave ? k('transferLeaveRowHint') : k(ownBots.length ? 'leaveRowHint' : 'leaveRowHintAlone')}
@@ -461,8 +500,9 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
         ];
         const paused = !isActiveBotGroupMember(member);
         const orgInfo = !bot ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null)) : null;
+        const botOwner = bot && member.assistant !== true ? member.ownerName?.trim() : '';
         const meta = bot && member.assistant === true ? k(paused ? 'paused' : 'assistantHint') : bot
-          ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
+          ? `${botOwner ? k('companionOf', { name: botOwner }) : k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
           : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
         const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ')}
           disabled={!menu || busy} onPress={open} style={({ pressed }) => [styles.memberRow, pressed && menu && mobileInteractionStyles.pressed]}
@@ -480,7 +520,7 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           {index < shown.length - 1 ? <View style={styles.memberDivider} /> : null}
         </Pressable>;
         if (!options.length || group.dissolvedAt) return <View key={member.botId}>{row(false)}</View>;
-        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={displayName}
+        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : ''].filter(Boolean).join(', ')}
           testID={`botGroup.settings.memberMenu.${member.botId}`} sections={[{ id: 'member', options }]}
           onSelect={id => { if (id === 'access') access(member.actorId!); else if (id === 'role') role(member); else if (id === 'transfer') transfer(member); else remove(member); }}>
           {open => row(true, open)}
@@ -490,11 +530,12 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
   </>;
 }
 
-function ManagePage({ k, group, owner, writable, online, busy, direct, settings, archive, rename }: {
+function ManagePage({ k, group, owner, writable, online, busy, direct, settings, archive, rename, openJoinRequests }: {
   k: Translate; group: BotGroupRemoteChatData; owner: boolean; writable: boolean; online: boolean; busy: boolean; direct: boolean;
   settings(actionId: GroupSettingsActionId, input: Record<string, unknown>): Promise<boolean>;
   archive(archive: boolean): void;
   rename?(): void;
+  openJoinRequests(): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -505,6 +546,20 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
       {open => <ActionInfoRow label={label} value={options.find(option => option.id === value)?.title ?? ''} accessibilityLabel={label}
         disabled={!writable || busy} onPress={open} testID={`${testID}.row`} />}
     </BotGroupMenu>;
+  const slowmodeChoice = (label: string, currentSeconds: number | undefined, field: 'slowmodeSeconds' | 'topicPostSlowmodeSeconds', testID: string) => {
+    const normalized = normalizeBotGroupSlowmodeSeconds(currentSeconds);
+    const value = String(normalized);
+    const options = buildMobileBotGroupSlowmodeChoices(normalized, t);
+    return <BotGroupMenu title={label} accessibilityLabel={label} disabled={!writable || busy} testID={testID}
+      sections={[{ id: field, options: options.map(option => ({ ...option, selected: option.id === value })) }]}
+      onSelect={id => {
+        const next = normalizeBotGroupSlowmodeSeconds(Number(id));
+        if (next !== normalized) void settings('update', { [field]: next });
+      }}>
+      {open => <ActionInfoRow label={label} value={options.find(option => option.id === value)?.title ?? ''} accessibilityLabel={label}
+        disabled={!writable || busy} onPress={open} testID={`${testID}.row`} />}
+    </BotGroupMenu>;
+  };
   if (group.archived) return <>
     <Notice>{k('archived')}</Notice>
     {online && direct ? <SettingsGroup footer={k('unarchiveRowHint')}>
@@ -531,9 +586,111 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
     }
     void settings('update', { chatMode: 'topic' });
   };
+  const isOrgGroup = Boolean(group.orgName);
+  const joinScope: BotGroupJoinScope = group.joinScope === 'org_only' ? 'org_only' : 'any';
+  const joinVerification: BotGroupJoinVerification = group.joinVerification ?? 'open';
+  const memberInvitePermission = resolveBotGroupMemberInvitePermission({
+    memberInvitePermission: group.memberInvitePermission,
+    allowMemberInvites: group.allowMemberInvites,
+  });
+  const botInvitePermission = resolveBotGroupBotInvitePermission({
+    botInvitePermission: group.botInvitePermission,
+    isOrgGroup,
+  });
+  const joinScopeLocked = group.orgPolicyLocks?.joinScope === 'org_only';
+  const minExternalVerification = group.orgPolicyLocks?.minExternalVerification;
+  const verificationOptions: Array<{ id: BotGroupJoinVerification; title: string }> = [
+    ...(!minExternalVerification || joinScope === 'org_only' ? [{ id: 'open' as const, title: k('joinVerificationOpen') }] : []),
+    ...(isOrgGroup && joinScope === 'any' && minExternalVerification !== 'approval_required'
+      ? [{ id: 'external_approval' as const, title: k('joinVerificationExternalApproval') }]
+      : []),
+    { id: 'approval_required', title: k('joinVerificationApprovalRequired') },
+    { id: 'closed', title: k('joinVerificationClosed') },
+  ];
+  const invitePermissionOptions: Array<{ id: BotGroupInvitePermission; title: string }> = [
+    { id: 'managers_only', title: k('invitePermissionManagers') },
+    ...(isOrgGroup ? [{ id: 'org_members' as const, title: k('invitePermissionOrgMembers') }] : []),
+    { id: 'all_members', title: k('invitePermissionAllMembers') },
+  ];
+  const changeJoinScope = (nextScope: BotGroupJoinScope) => {
+    if (nextScope === joinScope) return;
+    const nextVerification = nextScope === 'org_only' && joinVerification === 'external_approval' ? 'open' : undefined;
+    if (nextScope === 'org_only') {
+      const externalCount = group.members.filter(member => member.actorKind === 'human' && member.external === true).length;
+      const hasPublicAddress = Boolean(group.publicAddress);
+      if (externalCount > 0 || hasPublicAddress) {
+        void (async () => {
+          const message = [
+            externalCount > 0 ? k('joinScopeOrgOnlyExistingExternal', { count: externalCount }) : '',
+            hasPublicAddress ? k('joinScopeOrgOnlyDisablePublicAddress') : '',
+          ].filter(Boolean).join('\n\n');
+          if (!await showConfirm({
+            title: k('joinScopeOrgOnlyConfirmTitle'),
+            message,
+            cancelLabel: t('devices.common.cancel'),
+            confirmLabel: k('confirm'),
+          })) return;
+          await settings('update', {
+            joinScope: nextScope,
+            ...(nextVerification ? { joinVerification: nextVerification } : {}),
+            ...(hasPublicAddress ? { disablePublicAddress: true } : {}),
+          });
+        })();
+        return;
+      }
+    }
+    void settings('update', {
+      joinScope: nextScope,
+      ...(nextVerification ? { joinVerification: nextVerification } : {}),
+    });
+  };
   return <>
     {rename ? <SettingsGroup>
       <ActionInfoRow label={k('name')} value={group.name} accessibilityLabel={k('name')} disabled={!writable || busy} onPress={rename} testID="botGroup.settings.rename" />
+    </SettingsGroup> : null}
+    {group.supportsJoinControl ? <SettingsGroup
+      title={k('joinControlSection')}
+      footer={joinScopeLocked ? k('orgPolicyLockedHint') : k(
+        joinVerification === 'closed' ? 'joinVerificationClosedHint'
+          : joinVerification === 'approval_required' ? 'joinVerificationApprovalRequiredHint'
+          : joinVerification === 'external_approval' ? 'joinVerificationExternalApprovalHint'
+          : 'joinVerificationOpenHint',
+      )}
+    >
+      <ActionInfoRow
+        label={k('joinRequestsTitle')}
+        value={(group.pendingJoinRequestCount ?? 0) > 0 ? String(group.pendingJoinRequestCount) : undefined}
+        accessibilityLabel={k('joinRequestsTitle')}
+        disabled={busy}
+        onPress={openJoinRequests}
+        testID="botGroup.settings.manageJoinRequests"
+      />
+      {isOrgGroup ? <BotGroupMenu
+        title={k('joinScope')}
+        accessibilityLabel={k('joinScope')}
+        disabled={!writable || busy || joinScopeLocked}
+        testID="botGroup.settings.joinScope"
+        sections={[{
+          id: 'joinScope',
+          options: [
+            { id: 'any', title: k('joinScopeAny'), selected: joinScope === 'any' },
+            { id: 'org_only', title: k('joinScopeOrgOnly'), selected: joinScope === 'org_only' },
+          ],
+        }]}
+        onSelect={id => changeJoinScope(id as BotGroupJoinScope)}
+      >
+        {open => <ActionInfoRow
+          label={k('joinScope')}
+          value={k(joinScope === 'org_only' ? 'joinScopeOrgOnly' : 'joinScopeAny')}
+          accessibilityLabel={k('joinScope')}
+          disabled={!writable || busy || joinScopeLocked}
+          onPress={open}
+          testID="botGroup.settings.joinScope.row"
+        />}
+      </BotGroupMenu> : null}
+      {choice(k('joinVerification'), joinVerification, verificationOptions, 'joinVerification', 'botGroup.settings.joinVerification')}
+      {choice(k('memberInvitePermission'), memberInvitePermission, invitePermissionOptions, 'memberInvitePermission', 'botGroup.settings.memberInvitePermission')}
+      {choice(k('botInvitePermission'), botInvitePermission, invitePermissionOptions, 'botInvitePermission', 'botGroup.settings.botInvitePermission')}
     </SettingsGroup> : null}
     {group.supportsTopicMode ? <SettingsGroup title={t('groupChat.settings.topicModeSection')} footer={t('groupChat.settings.topicModeHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.topicMode')} value={topicMode}
@@ -544,12 +701,21 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
         { id: 'managers', title: t('groupChat.settings.topicPostPermissionManagers') },
       ], 'topicPostPermission', 'botGroup.settings.topicPostPermission') : null}
     </SettingsGroup> : null}
-    {group.supportsMemberInvites ? <SettingsGroup title={k('memberPermissions')} footer={t('groupChat.settings.allowMemberInvitesHint')}>
+    {group.supportsSlowmode ? <SettingsGroup
+      title={t('groupChat.settings.slowmodeSection')}
+      footer={t(topicMode ? 'groupChat.settings.topicPostSlowmodeHint' : 'groupChat.settings.messageSlowmodeHint')}
+    >
+      {topicMode ? <>
+        {slowmodeChoice(t('groupChat.settings.topicPostSlowmode'), group.topicPostSlowmodeSeconds, 'topicPostSlowmodeSeconds', 'botGroup.settings.topicPostSlowmode')}
+        {slowmodeChoice(t('groupChat.settings.topicReplySlowmode'), group.slowmodeSeconds, 'slowmodeSeconds', 'botGroup.settings.topicReplySlowmode')}
+      </> : slowmodeChoice(t('groupChat.settings.messageSlowmode'), group.slowmodeSeconds, 'slowmodeSeconds', 'botGroup.settings.messageSlowmode')}
+    </SettingsGroup> : null}
+    {group.supportsMemberInvites && !group.supportsJoinControl ? <SettingsGroup title={k('memberPermissions')} footer={t('groupChat.settings.allowMemberInvitesHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.allowMemberInvites')} value={group.allowMemberInvites === true}
         disabled={!writable || busy} switchTestID="botGroup.settings.allowMemberInvites"
         onValueChange={allowMemberInvites => { void settings('update', { allowMemberInvites }); }} />
     </SettingsGroup> : null}
-    {group.supportsMemberMentionAll ? <SettingsGroup title={group.supportsMemberInvites ? undefined : k('memberPermissions')} footer={t('groupChat.settings.allowMemberMentionAllHint')}>
+    {group.supportsMemberMentionAll ? <SettingsGroup title={(group.supportsMemberInvites && !group.supportsJoinControl) ? undefined : k('memberPermissions')} footer={t('groupChat.settings.allowMemberMentionAllHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.allowMemberMentionAll')} value={group.allowMemberMentionAll === true}
         disabled={!writable || busy} switchTestID="botGroup.settings.allowMemberMentionAll"
         onValueChange={allowMemberMentionAll => { void settings('update', { allowMemberMentionAll }); }} />
@@ -588,6 +754,102 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
       <ActionInfoRow chevron={false} label={k('archive')} accessibilityLabel={k('archive')} disabled={!writable || busy} onPress={() => archive(true)} testID="botGroup.settings.archive" />
     </SettingsGroup>
     <Text style={[styles.note, styles.centered]}>{k('manageCaption')}</Text>
+  </>;
+}
+
+function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
+  groupId: string;
+  k: Translate;
+  disabled: boolean;
+  load(): Promise<ChatJoinRequestItem[]>;
+  decide(requestId: string, decision: ChatJoinRequestDecision): Promise<void>;
+}) {
+  const { t, i18n } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [requests, setRequests] = useState<ChatJoinRequestItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorValue, setErrorValue] = useState<unknown>(null);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const mounted = useRef(true);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    mounted.current = true;
+    setLoading(true);
+    setErrorValue(null);
+    void loadRef.current().then(
+      items => { if (mounted.current) { setRequests(items); setLoading(false); } },
+      err => { if (mounted.current) { setErrorValue(err); setLoading(false); } },
+    );
+    return () => { mounted.current = false; };
+  }, [groupId]);
+
+  const handle = async (request: ChatJoinRequestItem, decision: ChatJoinRequestDecision) => {
+    if (decidingId || disabled) return;
+    setDecidingId(request.id);
+    setErrorValue(null);
+    try {
+      await decide(request.id, decision);
+      if (mounted.current) setRequests(current => current.filter(item => item.id !== request.id));
+    } catch (err) {
+      if (mounted.current) {
+        if (/\bJOIN_REQUEST_ALREADY_DECIDED\b/.test(formatRemoteError(err))) {
+          setRequests(current => current.filter(item => item.id !== request.id));
+        }
+        setErrorValue(err);
+      }
+    } finally {
+      if (mounted.current) setDecidingId(null);
+    }
+  };
+
+  const error = errorValue ? botGroupActionErrorText(t, errorValue, 'groupChat.groupSettings.saveFailed') : '';
+
+  if (loading) return <ActivityIndicator size="small" color={colors.textSecondary} style={styles.spinner} testID="botGroup.joinRequests.loading" />;
+  return <>
+    {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+    {requests.length === 0
+      ? <Text style={styles.empty} testID="botGroup.joinRequests.empty">{k('joinRequestsEmpty')}</Text>
+      : <SettingsGroup title={k('joinRequestsTitle')} testID="botGroup.joinRequests.list">
+        {requests.map(request => {
+          const itemBusy = decidingId === request.id || disabled;
+          const meta = [
+            request.department || request.orgName || '',
+            request.sourceKind === 'public_address'
+              ? t('groupChat.invitation.publicGroup')
+              : request.inviterName
+                ? t('groupChat.invitation.invitedBy', { name: request.inviterName })
+                : '',
+            Number.isFinite(Date.parse(request.createdAt)) ? new Date(request.createdAt).toLocaleString(i18n.language) : '',
+          ].filter(Boolean).join(' · ');
+          return <View key={request.id} style={styles.requestRow} testID={`botGroup.joinRequest.${request.id}`}>
+            <View style={styles.nameLine}>
+              <Text numberOfLines={1} style={styles.rowTitle}>{request.displayName}</Text>
+              {request.external ? <BotGroupExternalBadge /> : null}
+            </View>
+            {meta ? <Text style={styles.rowMeta}>{meta}</Text> : null}
+            {request.note ? <Text style={styles.aboutText}>{request.note}</Text> : null}
+            <View style={styles.requestActions}>
+              <Pressable accessibilityRole="button" disabled={itemBusy} onPress={() => void handle(request, 'reject_and_ban')}
+                style={({ pressed }) => [styles.requestSecondaryBtn, pressed && mobileInteractionStyles.pressed, itemBusy && styles.inactive]}
+                testID={`botGroup.joinRequest.${request.id}.ban`}>
+                <Text style={styles.requestSecondaryText}>{k('joinRequestRejectAndBan')}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={itemBusy} onPress={() => void handle(request, 'reject')}
+                style={({ pressed }) => [styles.requestSecondaryBtn, pressed && mobileInteractionStyles.pressed, itemBusy && styles.inactive]}
+                testID={`botGroup.joinRequest.${request.id}.reject`}>
+                <Text style={styles.requestSecondaryText}>{k('joinRequestReject')}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={itemBusy} onPress={() => void handle(request, 'approve')}
+                style={({ pressed }) => [styles.requestPrimaryBtn, pressed && mobileInteractionStyles.pressed, itemBusy && styles.inactive]}
+                testID={`botGroup.joinRequest.${request.id}.approve`}>
+                <Text style={styles.requestPrimaryText}>{k('joinRequestApprove')}</Text>
+              </Pressable>
+            </View>
+          </View>;
+        })}
+      </SettingsGroup>}
   </>;
 }
 
@@ -806,4 +1068,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   quietAction: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md },
   quietActionText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   error: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },
+  requestRow: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, gap: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  requestActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: spacing.sm, paddingTop: spacing.xs },
+  requestSecondaryBtn: { minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
+  requestSecondaryText: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
+  requestPrimaryBtn: { minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.cta, alignItems: 'center', justifyContent: 'center' },
+  requestPrimaryText: { color: colors.ctaText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
 });
