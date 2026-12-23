@@ -759,13 +759,15 @@ export function createHostServer(input) {
 
       const webRoot = typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir;
       if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/boot.js') {
+        const bearer = isAuthorized(request.headers.authorization, deps.token);
+        const cookieAuth = !bearer && deps.webAuth.accepts(request.headers.cookie);
         const fetchSite = request.headers['sec-fetch-site'];
-        if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
-          send(response, 403, { error: 'origin_not_allowed' });
+        if (!bearer && !cookieAuth) {
+          send(response, 401, { error: 'unauthorized' });
           return;
         }
-        if (!isWebAuthorized(request, deps)) {
-          send(response, 401, { error: 'unauthorized' });
+        if (cookieAuth ? fetchSite !== 'same-origin' : (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+          send(response, 403, { error: 'origin_not_allowed' });
           return;
         }
         if (!webRoot) {
@@ -775,6 +777,8 @@ export function createHostServer(input) {
         response.writeHead(200, {
           'content-type': 'text/javascript; charset=utf-8',
           'cache-control': 'no-store',
+          'cross-origin-resource-policy': 'same-origin',
+          'vary': 'Sec-Fetch-Site, Origin, Cookie',
         });
         response.end(request.method === 'HEAD' ? undefined : serializeBootScript(deps));
         return;

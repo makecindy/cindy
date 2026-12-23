@@ -694,17 +694,26 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   assert.match(csp, /script-src 'self'/);
   assert.match(csp, /script-src-attr 'none'/);
   assert.equal(/script-src[^;]*'unsafe-inline'/.test(csp), false);
+  assert.equal((await request('/boot.js', { headers: { cookie } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-site' } })).status, 403);
   assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'none' } })).status, 403);
   const boot = await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } });
   assert.equal(boot.status, 200);
   assert.match(boot.headers.get('content-type') ?? '', /javascript/);
+  assert.equal(boot.headers.get('cross-origin-resource-policy'), 'same-origin');
   assert.equal(boot.body.includes('private-owner'), true);
   assert.equal(boot.body.includes('</script><script>bad()'), false);
+  const bearerBoot = await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal(bearerBoot.status, 200);
+  assert.equal(bearerBoot.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(bearerBoot.body.includes('private-owner'), true);
+  assert.equal((await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}`, 'sec-fetch-site': 'same-site' } })).status, 403);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 200);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie, origin: 'https://evil.example' } })).status, 403);
   assert.equal((await request('/sessions', { headers: { host: 'evil.example', authorization: `Bearer ${TOKEN}` } })).status, 403);
   await request('/logout', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
-  assert.equal((await request('/boot.js', { headers: { cookie } })).status, 401);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } })).status, 401);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 401);
 });
 
