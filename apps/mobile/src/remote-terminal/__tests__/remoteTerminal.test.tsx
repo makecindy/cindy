@@ -511,6 +511,86 @@ describe('RemoteTerminalScreen', () => {
     expect(alert?.textContent).toContain('remoteTerminal.errors.disabled');
   });
 
+  it.each(['BACKPRESSURE', 'DEVICE_OFFLINE'] as const)('keeps a restarted terminal usable when a previous write rejects with %s', async (code) => {
+    const sessionId = 'term_late_write';
+    await mountRunningSession(sessionId);
+    let rejectWrite!: (error: Error) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectWrite = reject; }));
+    const button = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="remoteTerminal.${id}"]`)!;
+    await act(async () => button('send').click());
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId, generation: 'gen-1', event: { type: 'exit', exit: { code: 0, signal: null }, cursor: 0 },
+      });
+    });
+    mocks.invoke.mockResolvedValueOnce({
+      version: 1, sessionId, generation: 'gen-2', shellId: 'zsh', shellDisplayName: 'zsh',
+      pid: 42, cwd: '/work/app', cols: 80, rows: 24, cursor: 0, status: 'running', exit: null, reattached: false,
+    });
+    await act(async () => button('restart').click());
+    await typeDraft('new draft');
+    const before = mocks.invoke.mock.calls.length;
+    await act(async () => rejectWrite(new DeviceLinkError(code, 'old write failed')));
+    expect(mocks.invoke.mock.calls.slice(before)).toEqual([]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector<HTMLInputElement>('[data-testid="remoteTerminal.input"]')?.value).toBe('new draft');
+    expect(button('send').disabled).toBe(false);
+  });
+
+  it('keeps a new host usable when the previous host rejects a write, even if both use the same session and generation', async () => {
+    await mountRunningSession('term_same_id');
+    let rejectWrite!: (error: Error) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectWrite = reject; }));
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.send"]')!.click());
+    mocks.params = { deviceId: 'pc-2', deviceName: 'Second computer' };
+    await act(async () => root.render(createElement(RemoteTerminalScreen)));
+    await typeDraft('second host draft');
+    const before = mocks.invoke.mock.calls.length;
+    await act(async () => rejectWrite(new DeviceLinkError('BACKPRESSURE', 'old host write failed')));
+    expect(mocks.invoke.mock.calls.slice(before)).toEqual([]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector<HTMLInputElement>('[data-testid="remoteTerminal.input"]')?.value).toBe('second host draft');
+  });
+
+  it.each(['BACKPRESSURE', 'DEVICE_OFFLINE'] as const)('keeps the restart control after exit when a pending write rejects with %s', async (code) => {
+    const sessionId = 'term_exited_write';
+    await mountRunningSession(sessionId);
+    let rejectWrite!: (error: Error) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectWrite = reject; }));
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.send"]')!.click());
+    const before = mocks.invoke.mock.calls.length;
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId, generation: 'gen-1', event: { type: 'exit', exit: { code: 2, signal: null }, cursor: 0 },
+      });
+      rejectWrite(new DeviceLinkError(code, 'write failed after exit'));
+    });
+    expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).not.toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(mocks.invoke.mock.calls.slice(before)).toEqual([]);
+  });
+
+  it.each(['BACKPRESSURE', 'DEVICE_OFFLINE'] as const)('preserves a rejected restart when an exited process reports a late %s write failure', async (code) => {
+    const sessionId = 'term_denied_restart';
+    await mountRunningSession(sessionId);
+    let rejectWrite!: (error: Error) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectWrite = reject; }));
+    const button = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="remoteTerminal.${id}"]`)!;
+    await act(async () => button('send').click());
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId, generation: 'gen-1', event: { type: 'exit', exit: { code: 2, signal: null }, cursor: 0 },
+      });
+    });
+    mocks.invoke.mockRejectedValueOnce(new DeviceLinkError('ACCESS_REVOKED', 'restart denied'));
+    await act(async () => button('restart').click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('remoteTerminal.errors.revoked');
+    const before = mocks.invoke.mock.calls.length;
+    await act(async () => rejectWrite(new DeviceLinkError(code, 'old write failed')));
+    expect(mocks.invoke.mock.calls.slice(before)).toEqual([]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('remoteTerminal.errors.revoked');
+  });
+
   it('streams output, dispatches shortcut keys & sticky Ctrl, handles exit/restart, and closes on unmount', async () => {
     mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
       const req = args[0] as { op: string };
