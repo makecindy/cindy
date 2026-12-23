@@ -2086,4 +2086,89 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
     expect(locHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
     await locHook.unmount();
   });
+
+  it('discards a roster probe that began before PEER_LINK_REOPENED instead of trusting its stopped link status', async () => {
+    const h = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      },
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'maker:list-available-agents') return ['claude-code'];
+        return sampleCapabilities;
+      },
+    });
+    const staleProbe = deferred<LinkStatePayload>();
+    h.getState.mockReturnValueOnce(staleProbe.promise);
+
+    const hook = await renderHookFixture(() => useAvailableAgents('peer-a'));
+    await flushMicrotasks();
+    expect(hook.result.current.loaded).toBe(false);
+
+    await act(async () => {
+      h.emitPeerReopened('peer-a');
+    });
+    await act(async () => {
+      staleProbe.resolve({
+        linkStatus: 'stopped',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: ['peer-a'],
+        revokedByRemoteDeviceIds: [],
+      });
+    });
+    await flushMicrotasks();
+
+    expect(hook.result.current.loaded).toBe(true);
+    expect(hook.result.current.availableVendors.has('cc')).toBe(true);
+    await hook.unmount();
+  });
+
+  it('retries a locations probe that began before PEER_LINK_REOPENED when its stale result reports the link unavailable', async () => {
+    resetControlledModelLocationsForTests();
+    let failInitialLocations = true;
+    const hLoc = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+          if (failInitialLocations) {
+            failInitialLocations = false;
+            throw new Error('[DEVICE_LINK_NOT_CONNECTED] transient');
+          }
+          return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+        }
+        return sampleCapabilities;
+      },
+    });
+    const locHook = await renderHookFixture(() => useControlledModelLocations('peer-q', 'self'));
+    await flushMicrotasks();
+    expect(locHook.result.current).toEqual([]);
+
+    const staleProbe = deferred<LinkStatePayload>();
+    hLoc.getState.mockReturnValueOnce(staleProbe.promise);
+    await act(async () => {
+      hLoc.emitPeerReopened('peer-q');
+    });
+    await act(async () => {
+      hLoc.emitPeerReopened('peer-q');
+    });
+    await act(async () => {
+      staleProbe.resolve({
+        linkStatus: 'stopped',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      });
+    });
+    await flushMicrotasks();
+
+    expect(locHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    await locHook.unmount();
+  });
 });

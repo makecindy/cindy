@@ -481,9 +481,13 @@ function createEntry(
         }
         if (statusRevision !== statusRevAtStart && !(prevRevoked && !accessRevoked)) {
           pendingProbeRequest = null;
-          if (flight.dirty && canInvoke()) {
-            if (hasResolved) reload();
-            else revalidate('none', true);
+          if (flight.dirty) {
+            if (canInvoke()) {
+              if (hasResolved) reload();
+              else revalidate('none', true);
+            } else if (peerAvailable && controlEnabled && !isModelCatalogTargetDisconnected(deviceId)) {
+              probeLinkState(pendingMode);
+            }
           }
           return;
         }
@@ -906,6 +910,8 @@ function createEntry(
     const offReopened = link.onPeerLinkReopened?.((event) => {
       if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
       invalidateModelCatalogTransportProbe(event.deviceId);
+      statusRevision += 1;
+      controlRevision += 1;
       const wasUnavailable = !peerAvailable;
       peerAvailable = true;
       if (activeProbeFlight !== null) {
