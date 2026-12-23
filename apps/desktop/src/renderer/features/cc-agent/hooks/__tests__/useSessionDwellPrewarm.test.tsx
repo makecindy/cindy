@@ -26,6 +26,8 @@ import {
 } from '../useSessionDwellPrewarm';
 
 const GIB = 1024 * 1024 * 1024;
+let nativeWindowHiddenListener: ((hidden: boolean) => void) | undefined;
+let originalElectronAPI: typeof window.electronAPI | undefined;
 
 function advancePostPaint(ms: number) {
   vi.advanceTimersToNextFrame();
@@ -81,11 +83,34 @@ describe('useSessionDwellPrewarm', () => {
     vi.setSystemTime(10_000_000);
     transportMocks.prewarmSessionFor.mockClear();
     setDocumentVisibility('visible');
+    originalElectronAPI = window.electronAPI;
+    nativeWindowHiddenListener = undefined;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        ...(originalElectronAPI ?? {}),
+        onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+          nativeWindowHiddenListener = listener;
+          return () => {
+            if (nativeWindowHiddenListener === listener) nativeWindowHiddenListener = undefined;
+          };
+        },
+      },
+    });
   });
 
   afterEach(() => {
     cleanup();
     setDocumentVisibility('visible');
+    nativeWindowHiddenListener = undefined;
+    if (originalElectronAPI === undefined) {
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    } else {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: originalElectronAPI,
+      });
+    }
     vi.useRealTimers();
   });
 
@@ -186,7 +211,7 @@ describe('useSessionDwellPrewarm', () => {
     expect(prewarm).toHaveBeenCalledTimes(1);
   });
 
-  it('defers dwell prewarm while window is hidden and arms on visibility restore', () => {
+  it('defers dwell prewarm while window is hidden and arms on visibility restore', async () => {
     const prewarm = vi.fn();
     setDocumentVisibility('hidden');
     renderHook(() => useSessionDwellPrewarm(makeParams({ prewarm })));
@@ -194,11 +219,35 @@ describe('useSessionDwellPrewarm', () => {
     act(() => advancePostPaint(1_000));
     expect(prewarm).not.toHaveBeenCalled();
 
-    act(() => {
+    await act(async () => {
       setDocumentVisibility('visible');
       document.dispatchEvent(new Event('visibilitychange'));
-      advancePostPaint(AGENT_PREWARM_DWELL_DELAY_MS - 1);
+      await Promise.resolve();
     });
+    act(() => advancePostPaint(AGENT_PREWARM_DWELL_DELAY_MS - 1));
+    expect(prewarm).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(1));
+    expect(prewarm).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels dwell prewarm when the native window hides and waits again after restore', async () => {
+    const prewarm = vi.fn();
+    renderHook(() => useSessionDwellPrewarm(makeParams({ prewarm })));
+
+    act(() => advancePostPaint(150));
+    await act(async () => {
+      nativeWindowHiddenListener?.(true);
+      await Promise.resolve();
+    });
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(prewarm).not.toHaveBeenCalled();
+
+    await act(async () => {
+      nativeWindowHiddenListener?.(false);
+      await Promise.resolve();
+    });
+    act(() => advancePostPaint(AGENT_PREWARM_DWELL_DELAY_MS - 1));
     expect(prewarm).not.toHaveBeenCalled();
 
     act(() => vi.advanceTimersByTime(1));
@@ -340,6 +389,37 @@ describe('useSessionDwellPrewarm', () => {
     expect(midMem.evicted).toEqual([]);
     expect(midMem.started).toEqual(['m32-a', 'm32-b', 'm32-c']);
     expect(midMem.warm).toEqual(['m32-b', 'm32-c', 'm32-a']);
+  });
+
+  it('keeps the full warm pool intact when a live session is outside the pool', async () => {
+    const live = new Set<string>();
+    const closeIfUnused = vi.fn(async (sessionId: string, stillUnused: () => boolean) => {
+      if (stillUnused()) live.delete(sessionId);
+    });
+    const prewarmer = createAgentPrewarmer(
+      {
+        start: async (sessionId) => {
+          live.add(sessionId);
+          return true;
+        },
+        isLive: (sessionId) => live.has(sessionId),
+        closeIfUnused,
+        setTimer: (fn, ms) => setTimeout(fn, ms),
+        clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        log: { info: vi.fn(), warn: vi.fn() },
+      },
+      { maxWarm: 2, idleMs: 10 * 60_000 },
+    );
+
+    await prewarmer.request('a', {});
+    await prewarmer.request('b', {});
+    live.add('c');
+
+    await expect(prewarmer.request('c', {})).resolves.toBe('warm');
+    expect(prewarmer.warmSessionIds()).toEqual(['a', 'b']);
+    expect(closeIfUnused).not.toHaveBeenCalled();
+
+    prewarmer.reset();
   });
 
   it('preserves a dwell-prewarmed runtime past idle expiry once send takes it over', async () => {

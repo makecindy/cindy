@@ -93,6 +93,7 @@ export function createAgentPrewarmer(
         }
         untrack(sessionId);
       }
+      if (deps.isLive(sessionId)) return Promise.resolve('warm');
       while (warm.size + starting.size >= maxWarm) {
         const oldest = warm.keys().next().value;
         if (oldest === undefined) return Promise.resolve('skipped');

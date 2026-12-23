@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useLayoutEffect } from 'react';
+import { useContext, useLayoutEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { ApiError } from '@/lib/httpClient';
 import { SplitGroup } from '../SplitGroup';
 import { getSplitPanes, splitGroupStore } from '../splitGroupStore';
+import { SplitPaneFocusContext } from '../splitPaneFocus';
 
 const {
   deferredRouteActionMock,
@@ -75,11 +76,13 @@ vi.mock('../CCAgentSessionView', () => ({
     disableAutofocus?: boolean;
   }) => {
     sessionViewRenderMock(sessionIdProp);
+    const paneFocused = useContext(SplitPaneFocusContext);
     return (
       <div
         data-testid={`session-view-${sessionIdProp}`}
         data-session-id={sessionIdProp}
         data-route-owner={routeOwner ? 'true' : 'false'}
+        data-pane-focused={paneFocused ? 'true' : 'false'}
         data-sidebar-target-session-id={sidebarTargetSessionId}
         data-disable-autofocus={disableAutofocus ? 'true' : 'false'}
         onDragOver={(event) => event.stopPropagation()}
@@ -419,6 +422,25 @@ describe('SplitGroup', () => {
     expect(sessionBView.dataset.routeOwner).toBe('true');
     expect(sessionAView.dataset.sidebarTargetSessionId).toBe('session-a');
     expect(sessionBView.dataset.sidebarTargetSessionId).toBe('session-b');
+  });
+
+  it('只有当前路由 owner pane 获得停留预热焦点', () => {
+    splitGroupStore.addSession('session-b', 'session-a', 'right');
+    const view = renderSplitGroup('session-a');
+
+    expect(screen.getByTestId('session-view-session-a').dataset.paneFocused).toBe('true');
+    expect(screen.getByTestId('session-view-session-b').dataset.paneFocused).toBe('false');
+
+    view.rerender(
+      <MemoryRouter>
+        <SplitGroup activeSessionId="session-b">
+          <div data-testid="route-outlet" />
+        </SplitGroup>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('session-view-session-a').dataset.paneFocused).toBe('false');
+    expect(screen.getByTestId('session-view-session-b').dataset.paneFocused).toBe('true');
   });
 
   it('在父级 layout 阶段运行前同步新路由任务到 pane 树', () => {

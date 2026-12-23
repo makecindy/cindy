@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { Session } from '@/lib/ccAgent.types';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import {
   AGENT_PREWARM_DWELL_DELAY_MS,
   isAgentPrewarmEligible,
@@ -80,6 +81,7 @@ export function useSessionDwellPrewarm(params: SessionDwellPrewarmParams): void 
   const permissionMode = eligible ? params.session?.permissionMode : undefined;
   const delayMs = params.delayMs ?? AGENT_PREWARM_DWELL_DELAY_MS;
   const prewarm = params.prewarm ?? makerChatStore.prewarmSession;
+  const windowShown = useWindowShown(eligible);
 
   useEffect(() => {
     if (
@@ -105,19 +107,17 @@ export function useSessionDwellPrewarm(params: SessionDwellPrewarmParams): void 
         timer = null;
       }
     };
-    const isDocumentVisible = () =>
-      typeof document === 'undefined' || document.visibilityState !== 'hidden';
     const startTimer = () => {
-      if (!isDocumentVisible()) return;
+      if (!windowShown) return;
       timer = setTimeout(() => {
         timer = null;
-        if (!isDocumentVisible()) return;
+        if (!windowShown) return;
         prewarm(sessionId, model, effort, permissionMode, workingDir);
       }, delayMs);
     };
     const arm = () => {
       clearPending();
-      if (!isDocumentVisible()) return;
+      if (!windowShown) return;
       if (typeof requestAnimationFrame === 'function') {
         rafId = requestAnimationFrame(() => {
           rafId = null;
@@ -127,23 +127,19 @@ export function useSessionDwellPrewarm(params: SessionDwellPrewarmParams): void 
         startTimer();
       }
     };
-    const handleVisibilityChange = () => {
-      if (isDocumentVisible()) {
-        arm();
-      } else {
-        clearPending();
-      }
-    };
-
     arm();
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
     return () => {
       clearPending();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
     };
-  }, [delayMs, effort, eligible, model, permissionMode, prewarm, sessionId, workingDir]);
+  }, [
+    delayMs,
+    effort,
+    eligible,
+    model,
+    permissionMode,
+    prewarm,
+    sessionId,
+    windowShown,
+    workingDir,
+  ]);
 }
