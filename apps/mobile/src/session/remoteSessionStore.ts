@@ -2603,6 +2603,26 @@ function stamp(session: RemoteSession, deviceId: string, deviceName: string): Re
   return { ...session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName };
 }
 
+function retainUnqueriedSessions(
+  shard: DeviceShard,
+  deviceName: string,
+  incoming: RemoteSession[],
+  status: 'active' | 'archived',
+): RemoteSession[] {
+  const other = status === 'active' ? 'archived' : 'active';
+  const received = new Set(incoming.map(row => row.id));
+  const merged: RemoteSession[] = [];
+  let index = 0;
+  for (const row of shard.sessions) {
+    if (row.status === other && !row.cacheSeeded && !row.creationPreviewOnly && !received.has(row.id)) {
+      merged.push(shard.deviceName === deviceName ? row : stamp(row, shard.deviceId, deviceName));
+    } else if (index < incoming.length) {
+      merged.push(incoming[index++]);
+    }
+  }
+  return merged.concat(incoming.slice(index));
+}
+
 function resolveStoredDeviceName(deviceId: string, incoming: string, existing?: string): string {
   const incomingKnown = knownMobileDeviceName(deviceId, incoming);
   if (incomingKnown) return incomingKnown;
@@ -4349,7 +4369,8 @@ export const remoteSessionStore = {
     rawSessions: readonly RemoteSession[],
     list?: { status: 'active' | 'archived' | 'all'; subscription: number | null | undefined },
   ): void {
-    const activeListSubscription = list?.status === 'archived' ? undefined : list?.subscription ?? undefined;
+    const status = list?.status ?? 'all';
+    const activeListSubscription = status === 'archived' ? undefined : list?.subscription ?? undefined;
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
       sessionListRefreshSeen.add(deviceId);
       sessionListRefreshArmed.delete(deviceId);
@@ -4397,6 +4418,9 @@ export const remoteSessionStore = {
         !snapshotIds.has(row.id) && (sessionPendingWrites.pendingFields(row.id).includes('status')
           || (isDetailOnlySession(row) && (row.status === 'active' || row.status === 'archived'))));
       if (pendingStatusRows.length > 0) nextSessions = [...pendingStatusRows, ...nextSessions];
+    }
+    if (existing && status !== 'all') {
+      nextSessions = retainUnqueriedSessions(existing, resolvedDeviceName, nextSessions, status);
     }
     if (
       existing
