@@ -1386,12 +1386,16 @@ async function openPrivateRelayProbe(t: test.TestContext, network: PrivateRelayN
   return { socket: opened, links: routed, online };
 }
 
-async function preparePrivateRelayPair(t: test.TestContext, ownerId: string) {
+async function preparePrivateRelayPair(
+  t: test.TestContext,
+  ownerId: string,
+  extras: { alphaExtra?: Partial<HostDeviceLinkPorts>; betaExtra?: Partial<HostDeviceLinkPorts> } = {},
+) {
   const alphaSecrets = new Map<string, string>();
   const betaSecrets = new Map<string, string>();
   const env = await setupPair(t, ownerId, {
-    alphaExtra: { taskCopyPrivateRelay: privateRelayRuntime(alphaSecrets) },
-    betaExtra: { taskCopyPrivateRelay: privateRelayRuntime(betaSecrets) },
+    alphaExtra: { ...extras.alphaExtra, taskCopyPrivateRelay: privateRelayRuntime(alphaSecrets) },
+    betaExtra: { ...extras.betaExtra, taskCopyPrivateRelay: privateRelayRuntime(betaSecrets) },
   });
   const network = await startPrivateRelayNetwork(t, env.ownerId, 'device-beta');
   const alphaActive = {
@@ -1674,6 +1678,127 @@ test('the private relay channel accepts only task-copy FILE_PEER_CHANNEL request
   assert.equal(taskCaps.ok, true);
   assert.equal(taskCaps.ok === true ? (taskCaps.result as { purpose?: unknown })?.purpose : null, 'task-copy');
   assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+test('maintenance drain rejects private inbound task attachment requests while still allowing connection close', async t => {
+  const maintenance = {
+    closed: false,
+    assertAccepting() {
+      if (maintenance.closed) {
+        const error = new Error('MAINTENANCE_RETRY: host drain in progress');
+        (error as Error & { code?: string }).code = 'PRECONDITION_FAILED';
+        throw error;
+      }
+    },
+    invalidate() {},
+  };
+  const { env, network } = await preparePrivateRelayPair(t, 'owner-private-relay-maintenance-admission', {
+    alphaExtra: { maintenance },
+  });
+  const probe = await openPrivateRelayProbe(t, network, 'device-probe');
+  await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-probe').allowed, 20_000);
+  await until(() => probe.online.has('device-alpha') && probe.socket.supports('device-alpha'), 20_000);
+  await until(async () => {
+    if (!probe.socket.supports('device-alpha')) return false;
+    await probe.socket.connectSession('device-alpha').catch(() => false);
+    return probe.socket.session('device-alpha') !== null;
+  }, 20_000);
+  await probe.links.openLink('device-alpha', {
+    controllerName: 'probe',
+    protocolVersion: 1,
+    capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+  }, 8_000);
+  maintenance.closed = true;
+  const rejected = await probe.links.invoke('device-alpha', {
+    channel: FILE_PEER_CHANNEL,
+    args: [{ action: 'caps', purpose: 'task-copy' }],
+  }, 8_000);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.ok === false ? rejected.error.message : '', /MAINTENANCE_RETRY/);
+  const closing = await probe.links.invoke('device-alpha', {
+    channel: FILE_PEER_CHANNEL,
+    args: [{ action: 'close', connection: randomUUID() }],
+  }, 8_000);
+  assert.equal(closing.ok, false);
+  assert.match(closing.ok === false ? closing.error.message : '', /FILE_PEER_DENIED/);
+});
+
+test('maintenance activity counts an in-flight private inbound task attachment request', async t => {
+  const observed: number[] = [];
+  let armed = false;
+  let probing = false;
+  let hostBeta: ReturnType<typeof createHostDeviceLink> | null = null;
+  const { env } = await preparePrivateRelayPair(t, 'owner-private-relay-maintenance-activity', {
+    betaExtra: {
+      businessWriteHold: () => {
+        if (armed && !probing && hostBeta) {
+          probing = true;
+          try {
+            const count = hostBeta.maintenanceActivity().count;
+            if (count !== null) observed.push(count);
+          } finally {
+            probing = false;
+          }
+        }
+        return null;
+      },
+    },
+  });
+  hostBeta = env.getHostBeta();
+  const payload = randomBytes(1536 * 1024 + 19);
+  armed = true;
+  const ref = await env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  armed = false;
+  assert.ok(parsePeerAttachmentRef(ref));
+  assert.ok(observed.some(count => count >= 1), `expected private inbound work in maintenance activity, observed ${JSON.stringify(observed)}`);
+});
+
+test('private relay simultaneous uploads in both directions do not invalidate each other', async t => {
+  const { env } = await preparePrivateRelayPair(t, 'owner-private-relay-bidirectional-upload');
+  const hostAlpha = env.hostAlpha;
+  const hostBeta = env.getHostBeta();
+  const alphaPayload = randomBytes(16 * 1024 * 1024 + 17);
+  const betaPayload = randomBytes(1024 * 1024 - 7);
+  let betaTransfer: Promise<string> | null = null;
+  let betaProgressed = false;
+  let alphaRef: string | null = null;
+  try {
+    alphaRef = await hostAlpha.uploadTaskMigrationFile('device-beta', alphaPayload, {
+      preSend: () => {},
+      signal: new AbortController().signal,
+      onProgress: () => {
+        betaTransfer ??= hostBeta.uploadTaskMigrationFile('device-alpha', betaPayload, {
+          preSend: () => {},
+          signal: new AbortController().signal,
+          onProgress: () => { betaProgressed = true; },
+        });
+      },
+      beforeFinish: () => {
+        assert.equal(betaProgressed, true, 'reverse upload did not interleave with the first upload');
+      },
+    });
+  } catch (error) {
+    await betaTransfer?.catch(() => undefined);
+    throw error;
+  }
+  assert.ok(alphaRef);
+  assert.ok(betaTransfer);
+  const betaRef = await betaTransfer;
+  const alphaParsed = parsePeerAttachmentRef(alphaRef);
+  const betaParsed = parsePeerAttachmentRef(betaRef);
+  assert.ok(alphaParsed);
+  assert.ok(betaParsed);
+  assert.equal(
+    sha256Hex(await fs.readFile(path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), alphaParsed.ticket))),
+    sha256Hex(alphaPayload),
+  );
+  assert.equal(
+    sha256Hex(await fs.readFile(path.join(ownerScopedPath(env.profileAlpha, env.ownerId, 'peer-attachment-inbox'), betaParsed.ticket))),
+    sha256Hex(betaPayload),
+  );
 });
 
 test('validated LAN relay reaches HTTP transport and repeat failures log once per state', async t => {
