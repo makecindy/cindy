@@ -32,6 +32,7 @@
   "usageOther": "Other",
   "usageTitle": "Usage overview",
   "usageAutomatic": "Automatic",
+  "usageAutomaticAway": "Can't reach {{name}} right now",
   "usageAllComputers": "All computers",
   "usageAllWaitingNotice": "Waiting for data: {{names}}",
   "usageAllOutdatedNotice": "Update Cindy on: {{names}}",

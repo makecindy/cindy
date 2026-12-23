@@ -2,7 +2,9 @@
 "Choose which computer this widget shows." = "Choisissez l'ordinateur affiché par ce widget.";
 "Computer" = "Ordinateur";
 "Automatic" = "Automatique";
-"The computer that answered last" = "L'ordinateur qui a répondu en dernier";
+"Automatic · %@" = "Automatique · %@";
+"The computer you use most" = "L'ordinateur que vous utilisez le plus";
+"Can't reach %@ right now" = "%@ est injoignable pour le moment";
 "Account" = "Compte";
 "Choose which computer this widget shows, which accounts come first and which to hide. Other accounts, including ones added later, follow in that computer's order." = "Choisissez l'ordinateur affiché par ce widget, les comptes à placer en premier et ceux à masquer. Les autres comptes, y compris ceux ajoutés plus tard, suivent dans l'ordre de cet ordinateur.";
 "Accounts first" = "Comptes en premier";

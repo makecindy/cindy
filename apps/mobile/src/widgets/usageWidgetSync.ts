@@ -12,6 +12,13 @@ import {
   subscribeSelfHostedRelayRoute,
 } from '@/device-link/selfHostedRelayRouting';
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
+import {
+  chooseAutomaticComputer,
+  rankUsageWidgetComputers,
+  usageWidgetComputerReadings,
+  usageWidgetDay,
+  type UsageWidgetAutomaticChoice,
+} from './usageWidgetAutomatic';
 
 export interface UsageWidgetFallbackStoragePort {
   getItem(key: string): Promise<string | null>;
@@ -30,6 +37,7 @@ export interface UsageWidgetStore {
   version: 2;
   accountId?: string;
   autoDeviceId: string | null;
+  automatic?: UsageWidgetAutomaticChoice;
   computers: { id: string; name: string }[];
   states: Record<string, UsageWidgetState>;
 }
@@ -233,6 +241,24 @@ export function usageWidgetCandidates(devices: readonly DeviceView[], preferred:
   return devices.filter(device => isWidgetComputer(device) && device.online).sort((a, b) => rank(a) - rank(b));
 }
 
+function automaticCandidates(
+  devices: readonly DeviceView[],
+  store: Pick<UsageWidgetStore, 'autoDeviceId' | 'automatic' | 'states'> | null,
+  nowMs: number,
+): DeviceView[] {
+  const usual = store?.automatic?.deviceId;
+  if (!usual) return usageWidgetCandidates(devices, store?.autoDeviceId);
+  const candidates = usageWidgetCandidates(devices, usual);
+  const others = candidates.filter(device => device.deviceId !== usual).map(device => device.deviceId);
+  const ranked = rankUsageWidgetComputers(usageWidgetComputerReadings(others, store.states, nowMs));
+  const rank = ({ deviceId }: DeviceView) => {
+    if (deviceId === usual) return -1;
+    const index = ranked.indexOf(deviceId);
+    return index < 0 ? ranked.length : index;
+  };
+  return candidates.sort((a, b) => rank(a) - rank(b));
+}
+
 type Invoke = <T>(deviceId: string, channel: string, args?: unknown[]) => Promise<T>;
 
 function isChannelNotAllowed(error: unknown): boolean {
@@ -255,6 +281,7 @@ interface UsageWidgetDelta {
   updates?: ReadonlyMap<string, { seq: number; state: UsageWidgetState }>;
   autoDeviceId?: string | null;
   autoMode?: 'fallback' | 'preserve';
+  automatic?: UsageWidgetAutomaticChoice;
 }
 
 function sameComputerList(
@@ -347,7 +374,7 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
       autoDeviceId = candidateAuto;
     } else if (!liveHasSnapshot && candidateHasSnapshot) {
       autoDeviceId = candidateAuto;
-    } else if (!delta.autoMode && rosterIsFresh && candidateHasSnapshot) {
+    } else if (!delta.autoMode && (rosterIsFresh || delta.automatic) && candidateHasSnapshot) {
       autoDeviceId = candidateAuto;
     }
   }
@@ -361,10 +388,13 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
     }
   }
 
+  const choice = delta.automatic ?? live?.automatic;
+  const automatic = choice && activeAccountDevices.has(choice.deviceId) ? choice : undefined;
   const next: UsageWidgetStore = {
     version: 2,
     accountId: delta.accountId,
     autoDeviceId,
+    ...(automatic ? { automatic } : {}),
     computers,
     states,
   };
@@ -372,7 +402,8 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
   const droppedAny = live ? Object.keys(live.states).some(id => !(id in states)) : false;
   const changed = !live
     ? (computers.length > 0 || Object.keys(states).length > 0)
-    : (appliedAnyUpdate || droppedAny || !sameComputerList(live.computers, computers) || live.autoDeviceId !== autoDeviceId);
+    : (appliedAnyUpdate || droppedAny || !sameComputerList(live.computers, computers) || live.autoDeviceId !== autoDeviceId
+      || live.automatic !== automatic);
 
   if (!changed) {
     return { store: live ?? next, persisted: native !== null, changed: false };
@@ -389,6 +420,7 @@ export async function refreshUsageWidgetStore(
   nowMs: () => number = Date.now,
   isCurrent: () => boolean = () => true,
   capturedUpdates?: Map<string, { seq: number; state: UsageWidgetState }>,
+  asked?: Set<string>,
 ): Promise<UsageWidgetStore> {
   const computers = devices.filter(isWidgetComputer);
   const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
@@ -404,6 +436,7 @@ export async function refreshUsageWidgetStore(
     if (!isCurrent()) throw new Error('Widget refresh expired');
     const seq = ++nextSyncSeq;
     deviceSeq.set(device.deviceId, seq);
+    asked?.add(device.deviceId);
     let outcome: 'answered' | 'too-old' | 'failed' = 'failed';
     let reason = 'unavailable';
     try {
@@ -428,7 +461,8 @@ export async function refreshUsageWidgetStore(
     return outcome;
   };
 
-  const candidates = usageWidgetCandidates(devices, autoDeviceId);
+  const automatic = previous?.automatic && onAccount.has(previous.automatic.deviceId) ? previous.automatic : undefined;
+  const candidates = automaticCandidates(devices, { autoDeviceId, automatic, states }, nowMs());
   let answered = false;
   for (const device of candidates) {
     if (await ask(device) === 'answered') {
@@ -460,6 +494,7 @@ export async function refreshUsageWidgetStore(
   return {
     version: 2,
     autoDeviceId,
+    ...(automatic ? { automatic } : {}),
     computers: computers.map(device => ({ id: device.deviceId, name: device.selfName || device.name })),
     states,
   };
@@ -516,26 +551,57 @@ export async function refreshUsageWidgets(
   }
   const stored = getStore();
   const capturedUpdates = new Map<string, { seq: number; state: UsageWidgetState }>();
+  const asked = new Set<string>();
   const store = await refreshUsageWidgetStore(
     stored, devices, latest.current.invoke,
-    scope === 'auto' ? [] : readPinnedUsageWidgetDevices(), nowMs, isSameAccount, capturedUpdates,
+    scope === 'auto' ? [] : readPinnedUsageWidgetDevices(), nowMs, isSameAccount, capturedUpdates, asked,
   );
   if (!isSameAccount()) return false;
   const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
-  return commitUsageWidgetDelta({
-    accountId: initialAccountId,
-    rosterSeq,
-    computers: store.computers,
-    onAccount,
-    updates: capturedUpdates,
-    autoDeviceId: store.autoDeviceId,
-  }, partialDeviceIds).persisted;
+  const base = { accountId: initialAccountId, rosterSeq, computers: store.computers, onAccount };
+  const committed = commitUsageWidgetDelta({
+    ...base, updates: capturedUpdates, autoDeviceId: store.autoDeviceId,
+  }, partialDeviceIds);
+  const switchedOff = new Set(devices.filter(device => device.online && !isWidgetComputer(device)).map(device => device.deviceId));
+  const choiceIsDue = () => {
+    const choice = getStore()?.automatic;
+    return choice?.checkedOn !== usageWidgetDay(nowMs()) || switchedOff.has(choice.deviceId);
+  };
+  if (!choiceIsDue()) return committed.persisted;
+  const answered = new Set([...capturedUpdates].flatMap(([id, { state }]) => state.kind === 'snapshot' ? [id] : []));
+  await refreshSelectedUsageWidgetStore(getStore, devices, latest.current.invoke, {
+    skip: asked,
+    nowMs,
+    isCurrent: isSameAccount,
+    onDelta: delta => {
+      if (!isSameAccount()) return null;
+      for (const [id, { state }] of delta.updates ?? []) {
+        if (state.kind === 'snapshot') answered.add(id);
+      }
+      return commitUsageWidgetDelta({ ...delta, accountId: initialAccountId, rosterSeq, autoMode: 'preserve' }, partialDeviceIds).store;
+    },
+  });
+  if (!isSameAccount()) return false;
+  const current = getStore();
+  if (!current || !choiceIsDue()) return committed.persisted;
+  const macs = new Set(devices.filter(device => device.platform === 'darwin').map(device => device.deviceId));
+  const preference = (id: string) => (id === current.autoDeviceId ? 0 : macs.has(id) ? 1 : 2);
+  const readings = usageWidgetComputerReadings(
+    Object.keys(current.states).filter(id => !switchedOff.has(id)).sort((a, b) => preference(a) - preference(b)),
+    current.states, nowMs(),
+  );
+  const automatic = chooseAutomaticComputer(current.automatic, readings, usageWidgetDay(nowMs()));
+  if (!automatic) return committed.persisted;
+  const shown = answered.has(automatic.deviceId) ? automatic.deviceId
+    : rankUsageWidgetComputers(readings.filter(reading => answered.has(reading.id)))[0] ?? current.autoDeviceId;
+  return commitUsageWidgetDelta({ ...base, automatic, autoDeviceId: shown }, partialDeviceIds).persisted;
 }
 
 export const USAGE_ALL_COMPUTERS_CONCURRENCY = 4;
 
 export interface RefreshSelectedUsageOptions {
   deviceId?: string;
+  skip?: ReadonlySet<string>;
   concurrency?: number;
   nowMs?: () => number;
   isCurrent?: () => boolean;
@@ -627,7 +693,8 @@ export async function refreshSelectedUsageWidgetStore(
   }
 
   const candidates = usageWidgetCandidates(devices, latestStore.autoDeviceId)
-    .filter(device => options.deviceId === undefined || device.deviceId === options.deviceId);
+    .filter(device => (options.deviceId === undefined || device.deviceId === options.deviceId)
+      && !options.skip?.has(device.deviceId));
   const outcomes = new Map<string, 'answered' | 'too-old' | 'failed'>();
   const reasons: string[] = [];
   let cursor = 0;

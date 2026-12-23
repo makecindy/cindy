@@ -32,6 +32,7 @@
   "usageOther": "기타",
   "usageTitle": "사용량 개요",
   "usageAutomatic": "자동",
+  "usageAutomaticAway": "지금은 {{name}}에 연결할 수 없음",
   "usageAllComputers": "모든 컴퓨터",
   "usageAllWaitingNotice": "동기화 대기 중: {{names}}",
   "usageAllOutdatedNotice": "Cindy 업데이트 필요: {{names}}",

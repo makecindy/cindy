@@ -48,7 +48,7 @@ If a turn hits an account limit after an automatic switch to a plugin source, th
 
 ## Check a model group's remaining quota on your phone
 
-Open the sidebar and tap **Usage overview**. Cindy automatically selects one computer. If the **Smart routing** tab appears, tap it to see each group's remaining quota. Tap a group with an arrow to explore its models and accounts. A label such as **×6** means the reading combines six accounts.
+Open the sidebar and tap **Usage overview**. Cindy automatically selects the computer you used most over the last 7 days. If that computer can't be reached, Cindy shows data from another one until it is back. If the **Smart routing** tab appears, tap it to see each group's remaining quota. Tap a group with an arrow to explore its models and accounts. A label such as **×6** means the reading combines six accounts.
 
 If you have multiple computers, tap the computer name at the top to switch computers, view **All computers**, or return to **Automatic**. This choice leaves your widget's automatic selection unchanged. **All devices** on the token chart describes the usage data the selected computer reports.
 

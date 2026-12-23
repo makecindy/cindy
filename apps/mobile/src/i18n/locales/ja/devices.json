@@ -32,6 +32,7 @@
   "usageOther": "その他",
   "usageTitle": "使用量",
   "usageAutomatic": "自動",
+  "usageAutomaticAway": "現在 {{name}} に接続できません",
   "usageAllComputers": "すべてのコンピュータ",
   "usageAllWaitingNotice": "未同期：{{names}}",
   "usageAllOutdatedNotice": "Cindy のアップデートが必要：{{names}}",

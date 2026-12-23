@@ -32,6 +32,7 @@
   "usageOther": "Outros",
   "usageTitle": "Resumo de uso",
   "usageAutomatic": "Automático",
+  "usageAutomaticAway": "Não é possível acessar {{name}} no momento",
   "usageAllComputers": "Todos os computadores",
   "usageAllWaitingNotice": "Aguardando dados: {{names}}",
   "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
