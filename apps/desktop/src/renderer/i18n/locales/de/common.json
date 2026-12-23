@@ -715,7 +715,7 @@
         "usageHint": "Wenn du zustimmst, können die Aufgaben von {{name}} auf diesem Computer laufen und die Nutzung wird {{owner}} zugerechnet.",
         "approve": "Zustimmen",
         "reject": "Ablehnen",
-        "summaryUsing_one": "{{count}} Person nutzt den Anbieter über die Anbietergruppe von {{owner}}",
+        "summaryUsing_one": "{{count}} Person nutzt den Anbieter über die Computergruppe von {{owner}}",
         "summaryUsing_other": "{{count}} Personen nutzen den Anbieter über die Computergruppe von {{owner}}",
         "summaryOwner": "Über die Computergruppe von {{owner}}",
         "summaryDeclined_one": "{{count}} abgelehnt",
@@ -1189,9 +1189,9 @@
       "pasteLink": "Freigabelink einfügen"
     },
     "toast": {
-      "added_one": "{{count}} Computer zur Anbietergruppe {{provider}} hinzugefügt",
+      "added_one": "{{count}} Computer zur Computergruppe {{provider}} hinzugefügt",
       "added_other": "{{count}} Computer zur Computergruppe {{provider}} hinzugefügt",
-      "addedAccounts_one": "{{count}} Konto zur Anbietergruppe {{provider}} hinzugefügt",
+      "addedAccounts_one": "{{count}} Konto zur Kontogruppe {{provider}} hinzugefügt",
       "addedAccounts_other": "{{count}} Konten zur Kontogruppe {{provider}} hinzugefügt",
       "removed": "{{name}} aus der Computergruppe entfernt",
       "deleted": "Computergruppe {{provider}} gelöscht"
@@ -3582,13 +3582,13 @@
         "remoteMediaClearTitle": "Cache für Remote-Bilder leeren?",
         "remoteMediaClearDescription": "Gibt {{size}} auf diesem Computer frei. Bilder werden beim Öffnen erneut heruntergeladen; Originaldateien und gespeicherte Anhänge bleiben erhalten.",
         "legacyImagesLabel": "Bildcache-Verzeichnis",
-        "legacyImagesDescription": "Cindy durchsucht oder bereinigt dieses Verzeichnis nicht automatisch. Durch das Löschen von Dateien können Bilder im Nachrichtenverlauf nicht mehr verfügbar sein. Prüfe sie vor dem Löschen.",
+        "legacyImagesDescription": "Das gesamte Verzeichnis wird erst nach Klick auf Bereinigen und Bestätigung geleert. Beim Löschen von Aufgaben oder Entfernen von Anhängen können trotzdem einzelne Anhänge gelöscht werden. Das Leeren betrifft alle Konten auf diesem Computer, die dasselbe Datenverzeichnis nutzen. Enthalten sein können Bilder, Dateien und Ordneranhänge. Es kann nicht rückgängig gemacht werden. Zugehörige Inhalte lassen sich dann möglicherweise nicht mehr öffnen. Sichere vorher benötigte Dateien.",
         "legacyImagesOpenButton": "Verzeichnis öffnen",
         "legacyImagesClearButton": "Bildcache leeren",
         "legacyImagesDirectoryMissing": "Das Bildcache-Verzeichnis wurde nicht gefunden",
         "legacyImagesOpenFailed": "Das Bildcache-Verzeichnis konnte nicht geöffnet werden. Versuch es erneut.",
         "legacyImagesClearConfirmTitle": "Bildcache bereinigen?",
-        "legacyImagesClearConfirmDescription": "Es werden nur Dateien im Bildcache-Verzeichnis gelöscht; die Nachrichtendatenbank wird nicht abgefragt. Bilder im Nachrichtenverlauf sind danach möglicherweise nicht mehr verfügbar. Dies kann nicht rückgängig gemacht werden.",
+        "legacyImagesClearConfirmDescription": "Das gesamte Bildcache-Verzeichnis wird geleert. Das Leeren betrifft alle Konten auf diesem Computer, die dasselbe Datenverzeichnis nutzen. Enthalten sein können Bilder, Dateien und Ordneranhänge. Es kann nicht rückgängig gemacht werden. Zugehörige Inhalte lassen sich dann möglicherweise nicht mehr öffnen. Sichere vorher benötigte Dateien. Die Nachrichtendatenbank wird nicht abgefragt.",
         "legacyImagesClearConfirmButton": "Bildcache leeren",
         "legacyImagesCleared": "Bildcache geleert",
         "legacyImagesClearFailed": "Der Bildcache konnte nicht bereinigt werden. Versuch es erneut.",
@@ -3795,7 +3795,7 @@
           "failure": {
             "credentialsMissing": "Erforderliche Zugangsdaten fehlen. Schließe zuerst die Einrichtung ab.",
             "authenticationFailed": "Authentifizierung fehlgeschlagen. Prüfe die Zugangsdaten für diesen Dienst.",
-            "routeUnavailable": "Das KI-Gateway unterstützt diese Echtzeit-ASR-Route nicht oder hat sie nicht aktiviert.",
+            "routeUnavailable": "Der Sprachdienst unterstützt diese Echtzeit-ASR-Route nicht oder hat sie nicht aktiviert.",
             "timeout": "Zeitüberschreitung bei der Verbindung. Prüfe das Netzwerk und den Dienststatus und versuch es erneut.",
             "network": "Verbindung konnte nicht hergestellt werden. Prüfe das Netzwerk, die Adresse und die Zertifikatseinstellungen.",
             "serviceError": "Der Handshake mit dem Dienst ist fehlgeschlagen. Versuch es später erneut oder prüfe die Diensteinrichtung.",
@@ -3826,7 +3826,7 @@
             "label": "WebSocket-URL",
             "hint": "Eine vollständige wss://-URL. Lokale Loopback-Dienste können ws:// verwenden.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Gib eine gültige wss://-URL ohne eingebettete Zugangsdaten ein. Nur lokale Loopback-Dienste dürfen ws:// verwenden."
+            "invalid": "Gib eine gültige wss://-URL ein (ws:// nur für lokales Loopback), ohne Zugangsdaten, #Fragment oder nicht unterstützte Abfrageparameter."
           },
           "model": {
             "label": "ASR-Modell",
@@ -5098,7 +5098,12 @@
           "saved": "API-Preisschätzung gespeichert",
           "invalid": "Gültige, nicht negative Eingabe- und Ausgabepreise eingeben",
           "loadFailed": "Preisschätzung konnte nicht geladen werden. Bitte versuche es erneut.",
-          "saveFailed": "Preisschätzung konnte nicht gespeichert werden. Bitte versuche es erneut."
+          "saveFailed": "Preisschätzung konnte nicht gespeichert werden. Bitte versuche es erneut.",
+          "timeOfUse": "Zeitabhängige Preise (Spitzen-/Nebenzeiten)",
+          "peakRates": "Spitzenzeit-Preise",
+          "offPeakRates": "Nebenzeit-Preise",
+          "deepseekScheduleNote": "Nach Pekinger Zeit (UTC+8): Mo–Fr 09:00–12:00 und 14:00–18:00 sind Spitzenzeiten (außer gesetzliche Feiertage in China); alle übrigen Zeiten sind Nebenzeiten. Nur lokale Schätzung; die tatsächliche Abrechnung richtet sich nach der Anbieterrechnung.",
+          "invalidTimeOfUse": "Gültige nicht-negative Eingabe- und Ausgabepreise für Spitzen- und Nebenzeiten eingeben"
         },
         "advanced": {
           "open": "Erweiterte Einstellungen",
@@ -5140,6 +5145,7 @@
           "pricing": "Preise",
           "pricingLabel": "Preise",
           "noPricing": "Keine Preisdaten für diese Route",
+          "mediaPrice": "{{price}} pro Million Tokens, nach Verbrauch abgerechnet",
           "perMtok": "/ Million Tokens",
           "discount": "Rabatt",
           "reasoningToggle": "Automatisch · Denken ein/aus",
@@ -5253,7 +5259,7 @@
         "modelsTitle": "Verfügbare Modelle",
         "modelsEmpty": "Für diesen Anbieter sind auf diesem Computer noch keine Modelle verfügbar.",
         "rowLabelGroup": "{{provider}} · {{device}} · Computergruppe",
-        "groupBadge_one": "Anbietergruppe · {{count}} Computer",
+        "groupBadge_one": "Computergruppe · {{count}} Computer",
         "groupBadge_other": "Computergruppe · {{count}} Computer",
         "groupNote": "{{device}} hat diesen Anbieter zu einer Computergruppe gemacht. Wenn du damit eine Aufgabe startest, weist {{device}} sie gemäß der Gruppenstrategie einem der unten aufgeführten Computer zu und verschiebt sie auf einen anderen, falls bei diesem Computer ein Problem auftritt. Solange {{device}} online ist, kannst du die Gruppe und ihre Freigaben hier unter „Fernzugriff & Freigabe“ verwalten.",
         "groupMembersTitle": "Computer in der Gruppe",
@@ -8475,7 +8481,7 @@
           "clearFilter": "Filter zurücksetzen",
           "expand": "Erweitern",
           "collapse": "Einklappen",
-          "groupTitle": "{{provider}}-Anbietergruppe",
+          "groupTitle": "{{provider}}-Computergruppe",
           "groupCount": "{{count}} gesamt",
           "groupIdleSummary": "{{count}} weitere Mitglieder: {{online}} online · {{offline}} offline",
           "filter": {
@@ -8563,10 +8569,22 @@
           "interopNote": "Gilt nur für diesen Computer. Verwenden zwei Geräte unterschiedliche Protokolle, weichen sie automatisch auf ein gemeinsames Protokoll aus."
         },
         "refused": "Die Agent-Net-Identität dieses Geräts wurde abgelehnt und auf Device Link zurückgesetzt. Andere Agent-Net-Geräte können sich nicht damit verbinden.",
-        "refusedNeedsApproval": "Die Agent-Net-Identität dieses Geräts stimmt nicht mit dem Cloud-Eintrag überein; es wurde auf Device Link zurückgesetzt. Versuchen Sie unten erneut beizutreten oder entfernen Sie dieses Gerät zuerst unter Meine Geräte auf einem anderen Gerät.",
+        "refusedNeedsApproval": "Die Agent-Net-Identität dieses Computers weicht vom Cloud-Eintrag ab. Device Link ist jetzt aktiv.",
         "refusedRejoin": "Agent-Net erneut beitreten",
         "refusedRejoining": "Trete erneut bei…",
-        "refusedRejoinRequiresRemoval": "Eine ältere Agent-Net-Identität dieses Geräts ist noch aktiv. Entfernen Sie dieses Gerät zuerst auf einem anderen Gerät unter Meine Geräte und klicken Sie dann hier auf Agent-Net erneut beitreten.",
+        "refusedRejoinRequiresRemoval": "Die Geräteliste lässt sich nicht prüfen. Auf einem anderen Computer mit demselben Konto, derselben Organisation und aktivem Agent-Net „Meine Geräte“ öffnen. Warten, bis dieser Computer offline ist. Seinen alten Eintrag nur bei eindeutiger Zuordnung und mit Berechtigung löschen. Dann hier „Agent-Net erneut beitreten“ wählen.",
+        "rejoinGuide": {
+          "reason": "Die alte Agent-Net-Identität dieses Computers ist noch in der Cloud gespeichert",
+          "denied": "Kein Zugriff auf die Geräteliste. Konto und Berechtigungen prüfen.",
+          "ambiguous": "Der alte Eintrag fehlt oder ist nicht eindeutig. Liste aktualisieren und im Zweifel nichts löschen.",
+          "phone": "Auf einem Smartphone wie {{names}} „Geräteverwaltung“ öffnen und den Eintrag nach links wischen.",
+          "computer": "Auf einem Computer wie {{names}} „Meine Geräte“ öffnen. Erst löschen, wenn dieser Computer offline ist.",
+          "unknown": "Namen oder Onlinestatus anderer Geräte sind unklar.",
+          "offline": "Kein geeignetes Gerät ist online sichtbar.",
+          "target": "Dasselbe Konto und dieselbe Organisation mit funktionierendem Agent-Net verwenden. Nur den alten Eintrag „{{name}}“ dieses Computers löschen, wenn er eindeutig und das Löschen erlaubt ist. Dann hier „Agent-Net erneut beitreten“ wählen.",
+          "connect": "Einen anderen Computer verbinden, „Meine Geräte“ öffnen und warten, bis dieser Computer offline ist.",
+          "steps": "Auf einem anderen Computer mit demselben Konto, derselben Organisation und aktivem Agent-Net „Meine Geräte“ öffnen. Warten, bis dieser Computer offline ist. Seinen alten Eintrag nur bei eindeutiger Zuordnung und mit Berechtigung löschen. Dann hier „Agent-Net erneut beitreten“ wählen."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Die lokal verschlüsselten Agent-Net-Anmeldedaten dieses Computers können nicht entschlüsselt werden. Reguläre geteilte Anbieter laufen über Device Link weiter; verschlüsselte Agent-Net-Funktionen sind pausiert.",
           "bannerMessageOnlyEncrypted": "Die lokal verschlüsselten Agent-Net-Anmeldedaten dieses Computers können nicht entschlüsselt werden. Reine verschlüsselte Verbindungen und Freigaben bleiben pausiert, bis die lokalen Daten zurückgesetzt werden.",
@@ -8713,7 +8731,7 @@
       "title": "Geräteverknüpfung",
       "description": "Geräte, die mit demselben Feishu-Konto angemeldet sind, können einander finden. Sobald „Steuerung erlauben“ aktiviert ist, können deine anderen Geräte {{appName}} auf diesem Computer fernsteuern.",
       "allowControl": "Geräten mit demselben Konto die Steuerung dieses Computers erlauben",
-      "allowControlHint": "Wenn aktiviert, können andere Geräte mit demselben Konto diesen Computer ohne Freigabe jeder einzelnen Verbindung steuern. Während der Fernsteuerung wird ein sichtbarer Hinweis angezeigt, und du kannst die Verbindung jederzeit trennen.",
+      "allowControlHint": "Diese Einstellung wird auf diesem Computer gespeichert und bleibt nach einem Kontowechsel unverändert. Wenn aktiviert, können andere Geräte mit dem aktuellen Konto diesen Computer ohne Freigabe jeder einzelnen Verbindung steuern. Während der Fernsteuerung wird ein sichtbarer Hinweis angezeigt, und du kannst die Verbindung jederzeit trennen.",
       "keepAwake": "Computer wach halten",
       "linkStatus": {
         "stopped": "Nicht verbunden",
@@ -10695,7 +10713,7 @@
         "hostTools_handoff": "Aufgabennachrichten",
         "hostTools_handoffDetail": "Mit Cindys Werkzeugen Nachrichten an vorhandene Aufgaben senden. Vorgänge, die eine aktuelle Aufgabe benötigen, erfordern ein ausdrücklich angegebenes Ziel.",
         "hostTools_usage": "Nutzung und Computergruppenstatus lesen",
-        "hostTools_usageDetail": "Liest IDs, Tarife, Kontingentzeiträume und Aktualisierungszeiten lokaler Claude/Codex-Konten, die mit deinem Cindy-Konto verbunden sind. Liest erfasste Nutzung nach Tag und Modell, geschätzte Kosten, Konfiguration und Status von Computergruppen sowie sichtbare IDs, Namen und Avatare von Mitgliedern und Geräten auf diesem Computer oder anderen autorisierten Computern desselben Kontos. Kein Zugriff auf Anmelde-E-Mail-Adressen von Abonnements, Kontoverzeichnisse, interne Identitätsfingerabdrücke, Zugangsdaten oder Dateien; keine Änderung von Konten oder Einstellungen. Liest auch das Kontingent für zugängliche Aufgaben, einschließlich autorisierter Computer im selben Konto und Freigaben, bei denen die Kontingentanzeige erlaubt ist.",
+        "hostTools_usageDetail": "Liest IDs, Tarife, Kontingentzeiträume und Aktualisierungszeiten der Claude/Codex-Konten, die auf diesem Computer oder anderen autorisierten Computern desselben Kontos mit deinem Cindy-Konto verbunden sind. Liest erfasste Nutzung nach Tag und Modell, geschätzte Kosten, Konfiguration und Status von Computergruppen sowie sichtbare IDs, Namen und Avatare von Mitgliedern und Geräten auf diesen Computern. Kein Zugriff auf Anmelde-E-Mail-Adressen von Abonnements, Kontoverzeichnisse, interne Identitätsfingerabdrücke, Zugangsdaten oder Dateien; keine Änderung von Konten oder Einstellungen. Liest auch das Kontingent für zugängliche Aufgaben, einschließlich autorisierter Computer im selben Konto und Freigaben, bei denen die Kontingentanzeige erlaubt ist.",
         "hostTools_github": "GitHub-PRs und Aufgabenverknüpfungen",
         "hostTools_githubDetail": "Liest Status, Änderungen und Details von GitHub-Pull-Requests und sucht oder verwaltet ihre Verknüpfungen mit Aufgaben auf diesem Computer oder anderen verbundenen Computern desselben Cindy-Kontos.",
         "hostTools_settings": "App-Einstellungen",
@@ -12595,7 +12613,7 @@
     "confirm": "Weiter",
     "migrating": "Daten werden migriert, bitte warten…",
     "failedTitle": "Migration unvollständig",
-    "failedDescription": "Die Datenmigration konnte diesmal nicht abgeschlossen werden. Du kannst {{appName}} weiter nutzen — bei deiner nächsten Anmeldung wird die Migration automatisch erneut versucht.",
+    "failedDescription": "Die Datenmigration konnte diesmal nicht abgeschlossen werden. Du kannst {{appName}} weiter nutzen.",
     "continueUsing": "Weiterverwenden",
     "stage": {
       "db": "Datenbank wird migriert…",
@@ -13999,6 +14017,8 @@
     "backToSessions": "Zurück zu den Aufgaben",
     "taskAttentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}",
     "teammateUnreadCount": "Ungelesene Chats: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} ungelesene Nachricht",
+    "teammateUnreadMessageCount_other": "{{count}} ungelesene Nachrichten",
     "vendorReadiness": {
       "loading": "Verfügbarkeit wird geprüft",
       "ready": "Bereit",
@@ -14818,7 +14838,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
-          "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
+          "buddy": "Bitte den Besitzer des Freundes, die Modelleinstellungen zu prüfen. Wurde unter „Laufzeiteinstellungen der Gruppe“ ein eigenes Modell gewählt, ändere es dort. Wähle andernfalls unter „Anbieter → Smartes Routing → Freund-Modelle“ ein verfügbares Modell und sende deine Nachricht erneut.",
           "unknown": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
         },
         "runtimeFailure": {
@@ -15011,8 +15031,8 @@
         "replyingTo": "Antwort an „{{name}}“: {{text}}",
         "filesUnavailable": "Einige Links verweisen auf Ordner, leere oder nicht mehr vorhandene Dateien. Diese wurden nicht angehängt.",
         "filesOutsideWorkingDir": "Dateien außerhalb des Arbeitsverzeichnisses wurden nicht angehängt.",
-        "modelFallback": "Das ausgewählte Modell ist auf diesem Computer nicht verfügbar, daher antwortet diesmal {{model}}.",
-        "modelFallbackUnnamed": "Das ausgewählte Modell ist auf diesem Computer nicht verfügbar, daher antwortet diesmal ein hier verfügbares Modell.",
+        "modelFallback": "Das Standardmodell ist nicht festgelegt oder kann nicht verwendet werden. Stattdessen wird {{model}} auf dem Ausführungscomputer verwendet.",
+        "modelFallbackUnnamed": "Das Standardmodell ist nicht festgelegt oder kann nicht verwendet werden. Stattdessen wird ein auf dem Ausführungscomputer verfügbares Modell verwendet.",
         "earlierOmitted": "(Ältere Nachrichten ausgelassen)",
         "checkout": {
           "preparing": "(Cindy) Das Projekt {{repo}} dieser Gruppe wird gerade in diesen Ordner auf diesem Computer heruntergeladen und sollte in wenigen Minuten bereit sein. Bis dahin kann der Ordner leer sein: Beantworte reine Gesprächsfragen sofort; Arbeit, die den Code braucht, erst wenn die Projektdateien da sind.",
@@ -15678,6 +15698,7 @@
       },
       "learned": {
         "group": "Gelernte Skills",
+        "loadFailed": "Die gelernten Skills konnten nicht geladen werden.",
         "empty": "Noch keine gelernten Skills. Das nächtliche Lernen macht aus wiederkehrenden Vorgehensweisen Skills, oder du bittest deinen Freund im Chat, sich eine zu merken.",
         "meta": "Gelernt · Aktualisiert am {{date}}",
         "metaUndated": "Gelernt",
@@ -19570,6 +19591,9 @@
       "inputItemLimit": "Die Anfrage enthält zu viele Eingabeelemente. Starte eine neue Aufgabe mit den Angaben, die du zum Fortfahren brauchst.",
       "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
       "attachmentAccessDeniedTitle": "Cindy kann den ursprünglichen Anhang nicht lesen. Die Nachricht wurde nicht gesendet.",
+      "attachmentSourceUnavailableNamed": "Der Anhang „{{name}}“ ist nicht mehr verfügbar",
+      "attachmentSourceUnavailable": "Ein Anhang ist nicht mehr verfügbar",
+      "attachmentSourceUnavailableRecovery": "Entferne den Anhang oder füge ihn erneut hinzu und sende dann die Nachricht.",
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",
       "providerSafetyRefusalWithProvider": "Die Sicherheitsrichtlinie von {{provider}} hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "overloadRetryingWithProvider": "{{provider}} ist vorübergehend ausgelastet. Automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
@@ -19729,11 +19753,26 @@
       "sentToChat": "Zum Eingabefeld hinzugefügt",
       "sendToChatFailed": "Senden an Chat fehlgeschlagen",
       "annotate": "Kommentieren",
-      "annotateUndo": "Letzten Strich rückgängig machen",
+      "annotateUndo": "Rückgängig",
       "annotateDiscard": "Anmerkungen verwerfen",
       "annotateSave": "Anmerkungen speichern",
       "annotateSaveFailed": "Anmerkungen konnten nicht gespeichert werden",
       "annotateRedo": "Wiederherstellen",
+      "annotateTools": "Anmerkungswerkzeuge",
+      "annotateSelect": "Auswählen",
+      "annotatePolygon": "Polygon",
+      "annotateFill": "Halbtransparente Füllung",
+      "annotateHide": "Anmerkungen ausblenden",
+      "annotateShow": "Anmerkungen einblenden",
+      "annotateClear": "Alle Anmerkungen entfernen",
+      "annotateDelete": "Anmerkung löschen",
+      "annotateCrop": "Nur markierten Bereich senden",
+      "annotateCropHint": "Sendet nur den Ausschnitt im Rahmen, Details bleiben scharf",
+      "annotateCropEmpty": "Markiere zuerst etwas im Bild, dann kannst du nur diesen Teil senden",
+      "annotateCropFull": "Die Anmerkungen decken bereits das ganze Bild ab",
+      "annotatePolygonHint": "Startpunkt anklicken oder Enter drücken, um abzuschließen",
+      "annotateSelectHint": "Wähle eine Anmerkung aus, um sie zu verschieben, umzufärben oder zu löschen",
+      "annotateTextPlaceholder": "Text eingeben",
       "annotateDiscardConfirmTitle": "Änderungen an Anmerkungen verwerfen?",
       "annotateDiscardConfirmDescription": "Die Anmerkungen werden auf den Stand beim Öffnen dieses Bildes zurückgesetzt.",
       "annotateDiscardConfirmAction": "Verwerfen",
@@ -19991,6 +20030,7 @@
         "ghApiCall": "GitHub-API aufrufen"
       },
       "status": {
+        "resultUnknown": "Ergebnis unbekannt",
         "running": "Wird ausgeführt",
         "done": "Abgeschlossen",
         "failed": "Fehlgeschlagen"
@@ -20949,8 +20989,8 @@
       "breakdownCategoryTools": "Werkzeuge",
       "breakdownCategoryMedia": "Medien",
       "breakdownCategoryUnattributed": "Nicht zugeordnet",
-      "breakdownTruncatedBadge": "Gekürzt",
-      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
+      "breakdownTruncatedBadge": "Teilinhalt",
+      "breakdownTruncatedNote": "Von einigen Tool-Ergebnissen liegt nur ein Teil vor. Die zugehörige Nutzung ist geschätzt.",
       "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {
@@ -22965,7 +23005,7 @@
           "sessions_dispatch": "{{appName}}-Aufgaben erstellen oder aktivieren und Nachrichten zustellen",
           "feishu_read": "Zuletzt aktive Chats auflisten; aktuelle Nachrichten aus einem Chat abrufen (Gruppe oder Direktnachricht)",
           "settings_read": "Liest Mitglieder deiner Freigaben und deren erlaubte Modelle auf diesem Computer oder anderen autorisierten Computern desselben Kontos; keine Änderungen",
-          "usage_read": "Liest IDs, Tarife, Kontingentzeiträume und Aktualisierungszeiten lokaler Claude/Codex-Konten, die mit deinem Cindy-Konto verbunden sind. Liest erfasste Nutzung nach Tag und Modell, geschätzte Kosten, Konfiguration und Status von Computergruppen sowie sichtbare IDs, Namen und Avatare von Mitgliedern und Geräten auf diesem Computer oder anderen autorisierten Computern desselben Kontos. Kein Zugriff auf Anmelde-E-Mail-Adressen von Abonnements, Kontoverzeichnisse, interne Identitätsfingerabdrücke, Zugangsdaten oder Dateien; keine Änderung von Konten oder Einstellungen."
+          "usage_read": "Liest IDs, Tarife, Kontingentzeiträume und Aktualisierungszeiten der Claude/Codex-Konten, die auf diesem Computer oder anderen autorisierten Computern desselben Kontos mit deinem Cindy-Konto verbunden sind. Liest erfasste Nutzung nach Tag und Modell, geschätzte Kosten, Konfiguration und Status von Computergruppen sowie sichtbare IDs, Namen und Avatare von Mitgliedern und Geräten auf diesen Computern. Kein Zugriff auf Anmelde-E-Mail-Adressen von Abonnements, Kontoverzeichnisse, interne Identitätsfingerabdrücke, Zugangsdaten oder Dateien; keine Änderung von Konten oder Einstellungen."
         },
         "capabilityWarn": {
           "ghostMissing": "Erfordert das Plugin „{{name}}“, das nicht installiert ist — diese Funktion wird zur Laufzeit fehlschlagen",
@@ -24921,6 +24961,7 @@
       "qrExpired": "QR-Code abgelaufen, bitte starte erneut",
       "registrationFailed": "Erstellung fehlgeschlagen, bitte versuche es später erneut",
       "silentStopExhausted": "Eine leere Antwort wurde erkannt. Die automatische Fortsetzung ist pausiert.",
+      "piToolResultUnknown": "Pi wurde beendet, bevor das Werkzeug ein Ergebnis zurückgab. Der Ausgang ist unbekannt.",
       "executionResultUnavailable": "Das Ausführungsergebnis konnte nicht abgerufen werden. Die automatische Fortsetzung wurde gestoppt. Bitte den Assistenten, das vorhandene Ausführungsergebnis zu prüfen.",
       "malformedToolMarkup": "Das Modell hat einen fehlerhaften Werkzeugaufruf zurückgegeben, daher wurden in diesem Durchgang keine Werkzeuge ausgeführt. Sende deine Nachricht erneut, um es noch einmal zu versuchen.",
       "worktreeReservationConflict": "Zusätzliche Dateien oder Ordner haben den Checkout blockiert. Alles blieb erhalten. Nur wenn der Checkout für diesen Arbeitsbereich noch aussteht, prüfe auch versteckte Einträge auf dem ausführenden Computer. Lass .git an Ort und Stelle, verschiebe nur eindeutig zusätzliche Einträge und versuche es erneut.",
@@ -28326,6 +28367,7 @@
     "boundUnavailable": "Konto nicht verfügbar",
     "codexLoginUnconfirmed": "Die ChatGPT-Anmeldung in Codex konnte nicht bestätigt werden. Prüfe, ob du bei Codex mit einem ChatGPT-Konto angemeldet bist, und versuche es erneut.",
     "providerManagedAuth": "Der aktuelle Codex-Anbieter stellt keine ChatGPT-Kontoinformationen bereit. Wähle beim Hinzufügen des Anbieters „$t(subscriptionAccounts.signIn.anotherAccount)“, um einen separaten Ordner zu verwenden.",
+    "providerManagedAuthRow": "Der aktuelle Codex-Anbieter stellt keine ChatGPT-Kontoinformationen bereit. Wechsle zurück zu einer Konfiguration mit ChatGPT-Anmeldung und melde dich dann erneut an.",
     "signIn": {
       "checking": "Lokales Konto wird geprüft…",
       "useAccount": "{{cli}}-Konto auf diesem Computer verwenden",
@@ -28525,7 +28567,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatisch",
-        "hint": "Nutzt zuerst das Abo-Kontingent, von dem viel übrig ist und das bald zurückgesetzt wird, damit nichts verfällt. Quellen ohne lesbares Kontingent kommen danach."
+        "hint": "Bevorzugt Abos mit mehr verbleibendem Kontingent und baldigem Zurücksetzen und berücksichtigt auch die aktuelle Auslastung. Manche Gruppen wählen auch Quellen mit unbekanntem Kontingent."
       },
       "order": {
         "title": "Der Reihe nach",

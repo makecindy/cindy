@@ -10,6 +10,7 @@ import { findBareColors, matchBareColors } from '../shared/hardcoded-color-match
 import { addedLines, inspectFile, readExemptions, validateExemptions, objectPathAt, audit } from '../hardcoded-color-audit.mjs';
 import { classifyDesignLayer, reportDesignLayers } from '../shared/design-layer-report.mjs';
 import { resolvePosixShell } from '../lib/posix-shell.mjs';
+import { HOST_SHARD_COUNTS, hostMatrix } from '../ci-changes.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const exemptions = readExemptions(root);
 const renderer = 'apps/desktop/src/renderer/';
@@ -18,6 +19,14 @@ const inspect = (file, source) => inspectFile(file, source, new Set(source.split
 const archivedExemptions = JSON.parse(fs.readFileSync(path.join(root, 'scripts/hardcoded-color-exemptions.archive.json'), 'utf8')).entries;
 const bash = resolvePosixShell('bash');
 const runBash = script => bash ? spawnSync(bash, ['-e', '-c', script]) : null;
+
+test('GitHub workflows parse with a trigger and at least one job on both runner tiers', () => {
+  const dir = path.join(root, '.github/workflows');
+  for (const file of fs.readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
+    const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    assert.ok(workflow?.on && Object.keys(workflow.jobs ?? {}).length > 0, file);
+  }
+});
 
 test('Tailwind palette candidates report light/dark variants without expanding blocking scope', () => {
   const hits = inspect(`${renderer}components/Example.tsx`, '<div className="bg-red-50 dark:bg-red-950/30 text-red-600 border-[var(--error-border)]" />');
@@ -486,6 +495,22 @@ test('actual layer reporter keeps visible keycap and chart marks separate from t
   }
 });
 
+test('PR closure uses the standard closed event and shares only the PR client CI group without checkout', () => {
+  const readWorkflow = name => matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8'));
+  const ci = readWorkflow('ci.yml');
+  const cleanup = readWorkflow('cancel-closed-pr-ci.yml');
+  assert.deepEqual(cleanup.on, { pull_request: { types: ['closed'] } });
+  assert.deepEqual(cleanup.permissions, {});
+  assert.equal(ci.concurrency.group, 'client-ci-${{ github.event.pull_request.number || github.ref }}');
+  assert.equal(cleanup.concurrency.group, "client-ci-${{ github.run_attempt == 1 && github.event.number || format('close-replay-{0}', github.run_id) }}");
+  assert.equal(cleanup.concurrency['cancel-in-progress'], true);
+  assert.deepEqual(Object.keys(cleanup.jobs), ['record']);
+  const { record } = cleanup.jobs;
+  assert.equal(record.permissions, undefined);
+  assert.equal(record.steps.length, 1);
+  assert.equal(record.steps[0].uses, undefined);
+});
+
 test('CI design commands feed the existing verify job and preserve Windows aggregation', (t) => {
   const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
@@ -527,20 +552,19 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
-  const hostMatrix = host.strategy.matrix;
-  assert.deepEqual(hostMatrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
   assert.equal(host.strategy['fail-fast'], false);
-  assert.deepEqual(hostMatrix.shard, hostMatrix.shard.map((_, index) => index + 1));
-  for (const entry of hostMatrix.include) assert.deepEqual(Object.keys(entry).sort(), ['count', 'os']);
-  const hostShardCounts = Object.fromEntries(hostMatrix.include.map(entry => [entry.os, entry.count]));
-  assert.deepEqual(Object.keys(hostShardCounts).sort(), [...hostMatrix.os].sort());
-  const hostLegs = hostMatrix.os.flatMap(os => hostMatrix.shard.map(shard => ({ os, shard })))
-    .filter(leg => !hostMatrix.exclude.some(rule => Object.entries(rule).every(([key, value]) => leg[key] === value)));
-  for (const os of hostMatrix.os) {
-    const count = hostShardCounts[os];
-    assert.ok(Number.isInteger(count) && count >= 6, `${os} needs shards 1-6 for the acceptance steps`);
-    assert.deepEqual(hostLegs.filter(leg => leg.os === os).map(leg => leg.shard), Array.from({ length: count }, (_, index) => index + 1), os);
+  assert.equal(host.strategy.matrix, '${{ fromJSON(needs.changes.outputs.host_matrix) }}');
+  assert.equal(workflow.jobs.changes.outputs.host_matrix, '${{ steps.changes.outputs.host_matrix }}');
+  assert.deepEqual(Object.keys(HOST_SHARD_COUNTS), ['ubuntu-latest', 'windows-latest', 'macos-latest']);
+  for (const macos of [true, false]) {
+    const hostLegs = JSON.parse(hostMatrix({ macos })).include;
+    for (const [os, count] of Object.entries(HOST_SHARD_COUNTS)) {
+      assert.ok(Number.isInteger(count) && count >= 6, `${os} needs shards 1-6 for the acceptance steps`);
+      const expected = os === 'macos-latest' && !macos ? []
+        : Array.from({ length: count }, (_, index) => ({ os, shard: index + 1, count }));
+      assert.deepEqual(hostLegs.filter(leg => leg.os === os), expected, os);
+    }
   }
   assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})');
   assert.equal(host['timeout-minutes'], 20);
