@@ -9,7 +9,7 @@ import { configureSessionModelInterfaceStorage, sessionModelInterface } from '..
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
 import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
-import { clearUsagePricing, registerUsagePricing } from '../../../desktop/src/main/maker-host/model-usage-pricing.js';
+import { clearUsagePricing, registerClaudeRequestStartedAt, registerUsagePricing } from '../../../desktop/src/main/maker-host/model-usage-pricing.js';
 import { getSessionFastMode, setSessionEffort, setSessionFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { resolveCompatibleSessionRuntimeEffort } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import type { createSubscriptionFastPolicies } from '../../../desktop/src/main/maker-host/subscriptionFastPolicyCore.js';
@@ -101,6 +101,9 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     }
     if (opts.agentKind === 'codex' || opts.agentKind === 'pi') {
       opts.resolveUsagePriceVariant = registerUsagePricing(sessionId, true);
+    }
+    if (opts.agentKind === 'claude-code') {
+      opts.resolveRequestStartedAt = registerClaudeRequestStartedAt(sessionId);
     }
     if (opts.agentKind === 'pi') {
       opts.getPriceVariant = () => (getSessionFastMode(sessionId) ? 'priority' : 'standard');
