@@ -74,7 +74,6 @@ export function buildTelegramAdapter(
     const status = telegramIm.getStatus?.();
     return botId && companion === botId && status?.kind === 'connected' ? status.appId : null;
   };
-  const ownerGroupTurnPolicies = new WeakSet<object>();
   return {
     channel: 'telegram',
     getBotDisplayName: () => telegramIm.botName,
@@ -159,17 +158,11 @@ export function buildTelegramAdapter(
     },
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion()) {
-        return event.speaker.isOwner
-          ? undefined
-          : createTelegramGuestTurnPermissionPolicy(event.messageId, false);
-      }
-      const policy = createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
-      if (event.speaker.isOwner) ownerGroupTurnPolicies.add(policy);
-      return policy;
+      if (event.speaker.isOwner === true) return undefined;
+      return createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode, policy) =>
-      mode === 'bypassPermissions' && (isCompanion() || ownerGroupTurnPolicies.has(policy)),
+    turnPolicyOptionalForMode: (mode) =>
+      mode === 'bypassPermissions' && isCompanion(),
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeTelegramLaneUserId(event.senderId);
       if (

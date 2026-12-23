@@ -740,14 +740,19 @@ export async function buildNativeContextReset(
   const needsReplay = !complete || kept.some((message) => message.role === 'user');
   const route = needsReplay ? await ports.getMaker().getSessionMeta(sessionId) : null;
   let targetContextWindow: number | null = null;
+  let acpRow: { contextWindow: number | null; model: string | null; providerId: string | null } | undefined;
   if (needsReplay) {
     if (ctx.agentKind === 'acp') {
-      const [row] = await getDbClient()
-        .drizzle.select({ contextWindow: sessions.contextWindow })
+      [acpRow] = await getDbClient()
+        .drizzle.select({
+          contextWindow: sessions.contextWindow,
+          model: sessions.model,
+          providerId: sessions.providerId,
+        })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
-      targetContextWindow = row?.contextWindow && row.contextWindow > 0 ? row.contextWindow : null;
+      targetContextWindow = acpRow?.contextWindow && acpRow.contextWindow > 0 ? acpRow.contextWindow : null;
     } else if (route) {
       targetContextWindow = await ports.resolveHandoffWindow(sessionId, { ...route, providerId: route.providerId ?? null });
     }
@@ -761,6 +766,12 @@ export async function buildNativeContextReset(
         reason: 'message-rewind',
       })
     : { handoff: '' };
+  const sourceAgentKind = ctx.agentKind === 'claude-code' ? 'cc' : ctx.agentKind;
+  const sourceModel = acpRow?.model ?? route?.model;
+  const hasSourceProvider = acpRow
+    ? Object.hasOwn(acpRow, 'providerId')
+    : Boolean(route && Object.hasOwn(route, 'providerId'));
+  const sourceProviderId = acpRow ? (acpRow.providerId ?? null) : (route?.providerId ?? null);
   return {
     markerId: createId(),
     markerClientId: `context-rebuild:${createId()}`,
@@ -768,7 +779,9 @@ export async function buildNativeContextReset(
       ...replay,
       consumed: false,
       reason: 'message-rewind',
-      ...(ctx.agentKind === 'acp' ? { sourceAgentKind: 'acp' } : {}),
+      sourceAgentKind,
+      ...(typeof sourceModel === 'string' && sourceModel ? { sourceModel } : {}),
+      ...(hasSourceProvider ? { sourceProviderId } : {}),
     }),
   };
 }

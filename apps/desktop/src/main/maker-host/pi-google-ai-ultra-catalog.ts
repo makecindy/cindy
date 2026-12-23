@@ -1,6 +1,7 @@
-import type { Effort, PiNativeProviderSpec } from '@cindy/maker-core';
+import type { Effort, PiNativeModelSpec, PiNativeProviderSpec } from '@cindy/maker-core';
 import type { Catalog, Provider } from '@cindy/model-providers';
 import { PI_GOOGLE_AI_ULTRA_NAME, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { catalogThinkingLevelMap } from './pi-native-catalog.js';
 
 const upstream = 'https://generativelanguage.googleapis.com/v1beta';
 const standardEfforts: Effort[] = ['low', 'medium', 'high'];
@@ -42,13 +43,13 @@ export function buildPiGoogleAiUltraProvider(nativeAuth: NonNullable<PiNativePro
     baseUrl: upstream,
     nativeAuth,
     inheritModels: true,
-    models: models.map(model => ({
+    models: models.map((model): PiNativeModelSpec => ({
       id: model.id,
       name: model.name,
       contextWindow: model.contextWindow,
       maxTokens: model.maxOutput,
-      efforts: model.efforts,
-      defaultEffort: model.defaultEffort ?? undefined,
+      reasoning: model.reasoning === true,
+      thinkingLevelMap: { ...catalogThinkingLevelMap(model.efforts, undefined), off: null },
       requiredThinkingDefault: 'medium',
       input: ['text', 'image'],
     })),
