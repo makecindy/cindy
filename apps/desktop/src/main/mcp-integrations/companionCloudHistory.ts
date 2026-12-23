@@ -241,7 +241,6 @@ async function readLocalRoomMatches(
       if (!removed && (!matchesWindow(row) || (candidates && !candidates.has(row.id)))) continue;
       localRows.push({
         id: row.id,
-        sessionId: row.sessionId,
         role: row.role,
         createdAt: row.createdAt,
         clientId: row.clientId,
@@ -777,7 +776,6 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             if (item.clientId === undefined || !ownRoom.sessions.has(item.sessionId) || snapshotRowIds.has(item.id)) continue;
             localRows.push({
               id: item.id,
-              sessionId: item.sessionId,
               role: item.role,
               createdAt: item.createdAt,
               clientId: item.clientId,
