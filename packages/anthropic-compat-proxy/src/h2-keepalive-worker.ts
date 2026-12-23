@@ -921,9 +921,8 @@ export function createH2KeepaliveWorkerController(
         state.uploadEnded = true;
         try { h2Stream.end(); } catch { ignoreCleanupError(); }
       }
-      if (h2Stream.closed) {
-        closedSnapshot = { rstCode: h2Stream.rstCode, aborted: h2Stream.aborted };
-        finalizeClosedStream(state, h2Stream.rstCode, h2Stream.aborted);
+      if (closedSnapshot) {
+        finalizeClosedStream(state, closedSnapshot.rstCode, closedSnapshot.aborted);
       }
     });
 

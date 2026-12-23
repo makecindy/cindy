@@ -1303,35 +1303,81 @@ describe('h2 keepalive isolated worker and proxy transport', () => {
   });
 
   it('rejects truncated HTTP/2 SSE streams on RST CANCEL, RST NO_ERROR, and clean END_STREAM missing [DONE]', async () => {
-    let scenario: 'rst_cancel' | 'rst_no_error' | 'eof_no_done' | 'valid_done' = 'rst_cancel';
-    const h2Server = http2.createSecureServer({ key: certPair.key, cert: certPair.cert });
-    h2Server.on('session', (s) => { s.on('error', () => {}); });
-    h2Server.on('stream', (stream: ServerHttp2Stream) => {
-      stream.on('error', () => {});
-      stream.resume();
-      stream.on('end', () => {
-        stream.respond({ ':status': 200, 'content-type': 'text/event-stream' });
-        const partialChunk = 'data: {"choices":[{"delta":{"content":"partial data: [DONE]"}}]}\n\n';
-        if (scenario === 'rst_cancel') {
-          stream.write(partialChunk, () => {
-            stream.close(http2.constants.NGHTTP2_CANCEL);
-          });
-        } else if (scenario === 'rst_no_error') {
-          stream.write(partialChunk, () => {
-            stream.close(http2.constants.NGHTTP2_NO_ERROR);
-          });
-        } else if (scenario === 'eof_no_done') {
-          stream.write(partialChunk);
-          stream.end('data: {"choices":[{"delta":{"content":"still no terminal event"}}]}\n\n');
-        } else {
-          stream.write(partialChunk);
-          stream.write('data: [DO');
-          stream.end('NE]\n\n');
+    let scenario: 'rst_cancel' | 'rst_internal_error' | 'rst_no_error' | 'eof_no_done' | 'valid_done' = 'rst_cancel';
+    const buildH2Frame = (type: number, flags: number, streamId: number, payload: Buffer = Buffer.alloc(0)): Buffer => {
+      const header = Buffer.alloc(9);
+      header[0] = (payload.length >>> 16) & 0xff;
+      header[1] = (payload.length >>> 8) & 0xff;
+      header[2] = payload.length & 0xff;
+      header[3] = type;
+      header[4] = flags;
+      header.writeUInt32BE(streamId & 0x7fffffff, 5);
+      return Buffer.concat([header, payload]);
+    };
+    const sse200HeaderBlock = Buffer.concat([
+      Buffer.from([0x88, 0x0f, 0x10, 17]),
+      Buffer.from('text/event-stream', 'ascii'),
+    ]);
+    const buildRstStreamFrame = (streamId: number, code: number): Buffer => {
+      const payload = Buffer.alloc(4);
+      payload.writeUInt32BE(code >>> 0, 0);
+      return buildH2Frame(0x03, 0x00, streamId, payload);
+    };
+    const activeSockets = new Set<tls.TLSSocket>();
+    const rawH2Server = tls.createServer({ key: certPair.key, cert: certPair.cert, ALPNProtocols: ['h2'] }, (sock) => {
+      activeSockets.add(sock);
+      sock.on('error', ignoreTestError);
+      sock.on('close', () => { activeSockets.delete(sock); });
+      let buf = Buffer.alloc(0);
+      let prefaceStripped = false;
+      const respondedStreams = new Set<number>();
+      sock.write(buildH2Frame(0x04, 0x00, 0));
+      sock.on('data', (chunk) => {
+        const chunkBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        buf = Buffer.concat([buf, chunkBuf]);
+        if (!prefaceStripped) {
+          if (buf.length < 24) return;
+          buf = buf.subarray(24);
+          prefaceStripped = true;
+        }
+        while (buf.length >= 9) {
+          const len = (buf[0] << 16) | (buf[1] << 8) | buf[2];
+          const type = buf[3];
+          const flags = buf[4];
+          const sid = buf.readUInt32BE(5) & 0x7fffffff;
+          if (buf.length < 9 + len) return;
+          buf = buf.subarray(9 + len);
+          if (type === 0x04 && (flags & 0x01) === 0) {
+            sock.write(buildH2Frame(0x04, 0x01, 0));
+          }
+          if ((type === 0x01 || type === 0x00) && sid > 0 && (flags & 0x01) !== 0 && !respondedStreams.has(sid)) {
+            respondedStreams.add(sid);
+            const partialChunk = Buffer.from('data: {"choices":[{"delta":{"content":"partial data: [DONE]"}}]}\n\n', 'utf8');
+            sock.write(buildH2Frame(0x01, 0x04, sid, sse200HeaderBlock));
+            sock.write(buildH2Frame(0x00, 0x00, sid, partialChunk));
+            if (scenario === 'rst_cancel') {
+              sock.write(buildRstStreamFrame(sid, http2.constants.NGHTTP2_CANCEL));
+            } else if (scenario === 'rst_internal_error') {
+              sock.write(buildRstStreamFrame(sid, http2.constants.NGHTTP2_INTERNAL_ERROR));
+            } else if (scenario === 'rst_no_error') {
+              sock.write(buildRstStreamFrame(sid, http2.constants.NGHTTP2_NO_ERROR));
+            } else if (scenario === 'eof_no_done') {
+              sock.write(buildH2Frame(0x00, 0x01, sid, Buffer.from('data: {"choices":[{"delta":{"content":"still no terminal event"}}]}\n\n', 'utf8')));
+            } else {
+              sock.write(buildH2Frame(0x00, 0x00, sid, Buffer.from('data: [DO', 'utf8')));
+              sock.write(buildH2Frame(0x00, 0x01, sid, Buffer.from('NE]\n\n', 'utf8')));
+            }
+          }
         }
       });
     });
-    const upstreamPort = await listenAnyLoopbackServer(h2Server);
-    cleanups.push(() => new Promise<void>((resolve) => h2Server.close(() => resolve())));
+    const upstreamPort = await listenAnyLoopbackServer(rawH2Server);
+    cleanups.push(() => new Promise<void>((resolve) => {
+      for (const s of activeSockets) {
+        try { s.destroy(); } catch { ignoreTestError(); }
+      }
+      rawH2Server.close(() => resolve());
+    }));
 
     const captured = createCaptureLogger();
     proxy = await createAnthropicCompatProxy({
@@ -1346,7 +1392,7 @@ describe('h2 keepalive isolated worker and proxy transport', () => {
       },
     });
 
-    for (const bad of ['rst_cancel', 'rst_no_error', 'eof_no_done'] as const) {
+    for (const bad of ['rst_cancel', 'rst_internal_error', 'rst_no_error', 'eof_no_done'] as const) {
       scenario = bad;
       const res = await postStreamRequest(proxy.url, '/chat/completions', JSON.stringify({ model: 'm', stream: true }));
       expect(res.error, bad).toBeDefined();
@@ -1356,7 +1402,23 @@ describe('h2 keepalive isolated worker and proxy transport', () => {
     expect(rstCancelErrors[0].msg).toBe('h2 keepalive upstream transport failed');
     expect(rstCancelErrors[0].ctx.reason).toBe('h2_rst_stream');
     expect(rstCancelErrors[0].ctx.rstCode).toBe(http2.constants.NGHTTP2_CANCEL);
-    expect(captured.logs.some((l) => l.msg === 'h2 keepalive upstream transport failed' && l.ctx.reason === 'h2_truncated_missing_done')).toBe(true);
+
+    const rstInternalErrors = captured.logs.filter((l) => l.level === 'error' && l.ctx.reqId === 2);
+    expect(rstInternalErrors).toHaveLength(1);
+    expect(rstInternalErrors[0].msg).toBe('h2 keepalive upstream transport failed');
+    expect(rstInternalErrors[0].ctx.reason).toBe('h2_rst_stream');
+    expect(rstInternalErrors[0].ctx.rstCode).toBe(http2.constants.NGHTTP2_INTERNAL_ERROR);
+    expect(rstInternalErrors[0].ctx.errorCode).toBe('ERR_HTTP2_STREAM_ERROR');
+
+    const rstNoErrorErrors = captured.logs.filter((l) => l.level === 'error' && l.ctx.reqId === 3);
+    expect(rstNoErrorErrors).toHaveLength(1);
+    expect(rstNoErrorErrors[0].msg).toBe('h2 keepalive upstream transport failed');
+    expect(rstNoErrorErrors[0].ctx.reason).toBe('h2_truncated_missing_done');
+
+    const eofNoDoneErrors = captured.logs.filter((l) => l.level === 'error' && l.ctx.reqId === 4);
+    expect(eofNoDoneErrors).toHaveLength(1);
+    expect(eofNoDoneErrors[0].msg).toBe('h2 keepalive upstream transport failed');
+    expect(eofNoDoneErrors[0].ctx.reason).toBe('h2_truncated_missing_done');
 
     scenario = 'valid_done';
     const okRes = await postStreamRequest(proxy.url, '/chat/completions', JSON.stringify({ model: 'm', stream: true }));
