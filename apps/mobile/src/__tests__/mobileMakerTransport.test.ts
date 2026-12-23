@@ -227,12 +227,16 @@ describe('complete absolute file downloads', () => {
     const bigSize = 163 * 1024 * 1024;
     const progress: number[] = [];
     const startCount = { value: 0 };
-    const began = Date.now();
+    let began = 0;
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
     const invoke = vi.fn(async (_device, _channel, [request]) => {
       if (request.prepareOnly) return { ...metadata, size: bigSize, mimeType: 'video/mp4' };
       const action = request.fileExport?.action;
       if (action === 'start') {
         startCount.value += 1;
+        began = Date.now();
+        started();
         return { transferId: 'exp-switch', uploaded: 0 };
       }
       if (action === 'accept') return { ok: true };
@@ -259,6 +263,7 @@ describe('complete absolute file downloads', () => {
         onProgress: (loaded) => { progress.push(loaded); },
       }, path);
       const completed = expect(promise).resolves.toBe('https://example.com/video-switch.mp4');
+      await ready;
       await vi.advanceTimersByTimeAsync(62_000);
       await completed;
       expect(startCount.value).toBe(1);

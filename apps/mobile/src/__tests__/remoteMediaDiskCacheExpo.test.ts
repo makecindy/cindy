@@ -8,12 +8,18 @@ import {
 } from '@/session/remoteMediaDiskCacheExpo';
 import { createRemoteMediaDiskCache } from '@/session/remoteMediaDiskCache';
 import { clearPeerMedia, recordPeerMedia, canStagePeerMedia } from '@/device-link/peerFileRegistry';
+import {
+  invalidateMobileAuthOwnerForSwitch,
+  setMobileAuthOwner,
+  __testing as authOwnerTesting,
+} from '@/auth/authOwnerGeneration';
 
 const io = vi.hoisted(() => ({
   os: 'android',
   size: 5,
   sizes: new Map<string, number>(),
   contents: new Map<string, Uint8Array>(),
+  missing: new Set<string>(),
   copying: new Set<string>(),
   copied: new Set<string>(),
   download: vi.fn(),
@@ -75,7 +81,7 @@ vi.mock('expo-file-system', () => ({
       if (buf !== undefined) return buf.byteLength;
       return io.sizes.get(this.uri) ?? io.size;
     }
-    get exists() { return true; }
+    get exists() { return !io.missing.has(this.uri); }
     async base64() { return 'aGVsbG8='; }
     async text() { return ''; }
     open() {
@@ -131,7 +137,9 @@ beforeEach(() => {
   io.size = 5;
   io.sizes.clear();
   io.contents.clear();
+  io.missing.clear();
   clearPeerMedia();
+  authOwnerTesting.reset();
   io.copying.clear();
   io.copied.clear();
   io.remove.mockClear();
@@ -659,5 +667,257 @@ describe('resumable signed-URL downloads', () => {
     expect(result).toBeNull();
     expect(io.resumable).toHaveBeenCalledOnce();
     expect(io.deleteAsync).toHaveBeenCalled();
+  });
+
+  it.each([401, 403])('preserves only a verified checkpoint on HTTP %s without retrying the rejected URL, then resumes with a refreshed signature', async status => {
+    setMobileAuthOwner('acct-1');
+    const prefix = new Uint8Array(checkpoint).fill(7);
+    const suffix = new Uint8Array([8, 9, 10, 11]);
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async () => ({ status }))
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      });
+    const options = { resumeKey: `acct-1:video:v1-${status}`, expectedSize: size, maxRetries: 2 };
+    expect(await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=expired', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    )).toBeNull();
+    expect(io.resumable).toHaveBeenCalledTimes(2);
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=refreshed', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    );
+    expect(uri).toMatch(/\/video\.mp4$/);
+    expect(io.createCalls.map(call => (call.options as { headers?: Record<string, string> })?.headers?.Range))
+      .toEqual([`bytes=0-${checkpoint - 1}`, `bytes=${checkpoint}-${size - 1}`, `bytes=${checkpoint}-${size - 1}`]);
+    const finalBytes = io.contents.get(uri!);
+    expect(finalBytes?.byteLength).toBe(size);
+    expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 7)).toBe(true);
+    expect(finalBytes?.slice(checkpoint)).toEqual(suffix);
+  });
+
+  it.each([401, 403])('does not retry or retain a checkpoint when HTTP %s happens at byte zero', async status => {
+    setMobileAuthOwner('acct-1');
+    io.resumable.mockResolvedValueOnce({ status });
+    const result = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=bad', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined,
+      { resumeKey: `acct-1:zero-${status}`, expectedSize: size, maxRetries: 2 },
+    );
+    expect(result).toBeNull();
+    expect(io.resumable).toHaveBeenCalledOnce();
+    expect(io.deleteAsync).toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'truncated', 'oversized', 'size-changed'] as const)(
+    'restarts safely from byte zero when the saved checkpoint is %s', async fault => {
+      setMobileAuthOwner('acct-1');
+      const prefix = new Uint8Array(checkpoint).fill(3);
+      const freshPrefix = new Uint8Array(checkpoint).fill(9);
+      const suffix = new Uint8Array([1, 2, 3, 4]);
+      const nextSize = fault === 'size-changed' ? size + 2 : size;
+      const nextSuffix = fault === 'size-changed' ? new Uint8Array([1, 2, 3, 4, 5, 6]) : suffix;
+      let savedTempUri = '';
+      io.resumable
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          savedTempUri = uri.replace(/\.part$/, '');
+          io.contents.set(uri, prefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+        })
+        .mockImplementationOnce(async () => ({ status: 403 }))
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, freshPrefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${nextSize}` } };
+        })
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, nextSuffix);
+          return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${nextSize - 1}/${nextSize}` } };
+        });
+      const resumeKey = `acct-1:fault-${fault}`;
+      expect(await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, { resumeKey, expectedSize: size, maxRetries: 0 },
+      )).toBeNull();
+      expect(savedTempUri).toBeTruthy();
+      expect(io.contents.has(savedTempUri)).toBe(true);
+      if (fault === 'missing') {
+        io.contents.delete(savedTempUri);
+        io.sizes.delete(savedTempUri);
+        io.missing.add(savedTempUri);
+      } else if (fault === 'truncated') {
+        io.contents.set(savedTempUri, prefix.slice(0, 1024));
+      } else if (fault === 'oversized') {
+        io.contents.set(savedTempUri, new Uint8Array(checkpoint + 5).fill(3));
+      }
+      const uri = await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, { resumeKey, expectedSize: nextSize, maxRetries: 0 },
+      );
+      expect(uri).toMatch(/\/video\.mp4$/);
+      expect(io.createCalls.map(call => (call.options as { headers?: Record<string, string> })?.headers?.Range))
+        .toEqual([
+          `bytes=0-${checkpoint - 1}`,
+          `bytes=${checkpoint}-${size - 1}`,
+          `bytes=0-${checkpoint - 1}`,
+          `bytes=${checkpoint}-${nextSize - 1}`,
+        ]);
+      const finalBytes = io.contents.get(uri!);
+      expect(finalBytes?.byteLength).toBe(nextSize);
+      expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 9)).toBe(true);
+      expect(finalBytes?.slice(checkpoint)).toEqual(nextSuffix);
+    },
+  );
+
+  it('restarts safely from byte zero if the verified temp file is lost or truncated before appending', async () => {
+    setMobileAuthOwner('acct-1');
+    const prefix = new Uint8Array(checkpoint).fill(2);
+    const freshPrefix = new Uint8Array(checkpoint).fill(6);
+    const suffix = new Uint8Array([4, 5, 6, 7]);
+    let savedTempUri = '';
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        savedTempUri = uri.replace(/\.part$/, '');
+        io.contents.set(uri, prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async () => ({ status: 403 }))
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(savedTempUri, prefix.slice(0, 16));
+        io.contents.set(uri, suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, freshPrefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      });
+    const options = { resumeKey: 'acct-1:mid-truncate', expectedSize: size, maxRetries: 0 };
+    expect(await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    )).toBeNull();
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    );
+    expect(uri).toMatch(/\/video\.mp4$/);
+    const finalBytes = io.contents.get(uri!);
+    expect(finalBytes?.byteLength).toBe(size);
+    expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 6)).toBe(true);
+    expect(finalBytes?.slice(checkpoint)).toEqual(suffix);
+  });
+
+  it.each(['switch-account', 'revoke', 'cancel-preaborted', 'cancel-midflight'] as const)(
+    'clears saved checkpoint and temp file on %s', async reason => {
+      setMobileAuthOwner('acct-1');
+      const prefix = new Uint8Array(checkpoint).fill(4);
+      const freshPrefix = new Uint8Array(checkpoint).fill(8);
+      const suffix = new Uint8Array([10, 11, 12, 13]);
+      let savedTempUri = '';
+      io.resumable
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          savedTempUri = uri.replace(/\.part$/, '');
+          io.contents.set(uri, prefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+        })
+        .mockImplementationOnce(async () => ({ status: 403 }));
+      const resumeKey = `shared:cleanup-${reason}`;
+      const options = { resumeKey, expectedSize: size, maxRetries: 0 };
+      expect(await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, options,
+      )).toBeNull();
+      expect(io.contents.has(savedTempUri)).toBe(true);
+
+      if (reason === 'switch-account') {
+        setMobileAuthOwner('acct-2');
+      } else if (reason === 'revoke') {
+        invalidateMobileAuthOwnerForSwitch();
+      } else if (reason === 'cancel-preaborted') {
+        const aborted = new AbortController();
+        aborted.abort();
+        expect(await downloadRemoteMediaShareTemp(
+          'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+          aborted.signal, undefined, options,
+        )).toBeNull();
+      } else {
+        const controller = new AbortController();
+        io.resumable.mockImplementationOnce(async () => {
+          controller.abort();
+          throw new Error('aborted');
+        });
+        expect(await downloadRemoteMediaShareTemp(
+          'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+          controller.signal, undefined, options,
+        )).toBeNull();
+      }
+      await vi.waitFor(() => expect(io.deleteAsync).toHaveBeenCalledWith(savedTempUri, { idempotent: true }));
+      expect(io.contents.has(savedTempUri)).toBe(false);
+
+      if (reason === 'revoke') setMobileAuthOwner('acct-1');
+      io.resumable
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, freshPrefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+        })
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, suffix);
+          return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+        });
+      const uri = await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=fresh', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, options,
+      );
+      expect(uri).toMatch(/\/video\.mp4$/);
+      expect(range()).toBe(`bytes=${checkpoint}-${size - 1}`);
+      expect(io.createCalls.filter(call => (call.options as { headers?: Record<string, string> })?.headers?.Range === `bytes=0-${checkpoint - 1}`)).toHaveLength(2);
+      const finalBytes = io.contents.get(uri!);
+      expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 8)).toBe(true);
+      expect(finalBytes?.slice(checkpoint)).toEqual(suffix);
+    },
+  );
+  it('does not reuse a checkpoint from one version for a different resumeKey', async () => {
+    setMobileAuthOwner('acct-1');
+    const v1Prefix = new Uint8Array(checkpoint).fill(1);
+    const v2Prefix = new Uint8Array(checkpoint).fill(5);
+    const v2Suffix = new Uint8Array([9, 8, 7, 6]);
+    let savedV1Uri = '';
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        savedV1Uri = uri.replace(/\.part$/, '');
+        io.contents.set(uri, v1Prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async () => ({ status: 403 }))
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, v2Prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, v2Suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      });
+    expect(await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, { resumeKey: 'acct-1:video:v1', expectedSize: size, maxRetries: 0 },
+    )).toBeNull();
+    expect(io.contents.has(savedV1Uri)).toBe(true);
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, { resumeKey: 'acct-1:video:v2', expectedSize: size, maxRetries: 0 },
+    );
+    expect(io.createCalls[2]?.options).toEqual({ headers: { Range: `bytes=0-${checkpoint - 1}` } });
+    const finalBytes = io.contents.get(uri!);
+    expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 5)).toBe(true);
+    expect(finalBytes?.slice(checkpoint)).toEqual(v2Suffix);
   });
 });

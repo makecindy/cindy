@@ -1,6 +1,12 @@
 import { Platform } from 'react-native';
 import { Directory, File, Paths } from "expo-file-system";
 import { isCanonicalBase64, isLooseBase64Chars, parseBase64DataUrl } from "@cindy/maker-shared";
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { releasePeerMedia } from '@/device-link/peerFileRegistry';
 
 import {
@@ -27,10 +33,13 @@ export interface ShareTempDownloadOptions {
 interface ResumableDownloadState {
   tempUri: string;
   bytesWritten: number;
+  expectedSize?: number;
+  owner: MobileAuthOwnerGeneration;
   savedAt: number;
 }
 
 const pendingResumes = new Map<string, ResumableDownloadState>();
+let ownerSubscriptionInstalled = false;
 
 async function deleteUriQuietly(uri: string) {
   try {
@@ -40,9 +49,13 @@ async function deleteUriQuietly(uri: string) {
   }
 }
 
+function isOwnerActive(owner: MobileAuthOwnerGeneration): boolean {
+  return !owner.switching && isMobileAuthOwnerCurrent(owner);
+}
+
 function prunePendingResumes(now = Date.now()) {
   for (const [key, entry] of [...pendingResumes]) {
-    if (now - entry.savedAt > RESUME_TTL_MS) {
+    if (now - entry.savedAt > RESUME_TTL_MS || !isOwnerActive(entry.owner)) {
       pendingResumes.delete(key);
       void deleteUriQuietly(entry.tempUri);
     }
@@ -56,7 +69,23 @@ function prunePendingResumes(now = Date.now()) {
   }
 }
 
+function ensureOwnerSubscription() {
+  if (ownerSubscriptionInstalled) return;
+  ownerSubscriptionInstalled = true;
+  subscribeMobileAuthOwner(() => {
+    prunePendingResumes();
+  });
+}
+
+async function discardPendingResume(key: string) {
+  const entry = pendingResumes.get(key);
+  if (!entry) return;
+  pendingResumes.delete(key);
+  await deleteUriQuietly(entry.tempUri);
+}
+
 function savePendingResume(key: string, state: ResumableDownloadState) {
+  ensureOwnerSubscription();
   const previous = pendingResumes.get(key);
   if (previous) {
     pendingResumes.delete(key);
@@ -70,10 +99,15 @@ function isRetryableDownloadStatus(status: number): boolean {
   return status === 408 || status === 429 || (status >= 500 && status <= 599);
 }
 
+function isAuthExpiredStatus(status: number): boolean {
+  return status === 401 || status === 403;
+}
+
 async function appendPartToFile(baseUri: string, partUri: string, offset: number): Promise<boolean> {
   const base = new File(baseUri);
   const part = new File(partUri);
   if (typeof base.open !== "function" || typeof part.open !== "function") return false;
+  if (!base.exists || (base.size ?? -1) !== offset) return false;
   const partSize = part.size ?? 0;
   if (partSize <= 0) return false;
   const reader = part.open();
@@ -146,18 +180,34 @@ async function downloadCancellable(
   onProgress?: (loaded: number, total: number) => void,
   options?: ShareTempDownloadOptions,
 ): Promise<File> {
+  const owner = getMobileAuthOwner();
+  const isCurrent = () => isOwnerActive(owner);
   const expectedSize = options?.expectedSize;
   const resumeKey = options?.resumeKey;
   const maxRetries = resumeKey ? Math.max(0, options?.maxRetries ?? 2) : 0;
   if (resumeKey) prunePendingResumes();
   const saved = resumeKey ? pendingResumes.get(resumeKey) : undefined;
   if (resumeKey) pendingResumes.delete(resumeKey);
-  const accumUri = saved?.tempUri ?? target.uri;
-  const partUri = resumeKey ? `${accumUri}.part` : accumUri;
-  let offset = saved?.bytesWritten ?? 0;
+  const savedFile = saved ? new File(saved.tempUri) : null;
+  const validSaved = Boolean(
+    saved
+    && isCurrent()
+    && saved.owner.accountKey === owner.accountKey
+    && saved.owner.generation === owner.generation
+    && saved.expectedSize === expectedSize
+    && saved.bytesWritten > 0
+    && (expectedSize === undefined || saved.bytesWritten < expectedSize)
+    && savedFile?.exists
+    && (savedFile.size ?? -1) === saved.bytesWritten,
+  );
+  if (saved && !validSaved) await deleteUriQuietly(saved.tempUri);
+  let accumUri = validSaved && saved ? saved.tempUri : target.uri;
+  let partUri = resumeKey ? `${accumUri}.part` : accumUri;
+  let offset = validSaved && saved ? saved.bytesWritten : 0;
   let useRanges = Boolean(resumeKey && expectedSize !== undefined && expectedSize > 0);
   let retry = 0;
   let keepCheckpoint = false;
+  let resetFromZero = false;
   try {
     for (;;) {
       const end = useRanges && expectedSize !== undefined
@@ -173,7 +223,7 @@ async function downloadCancellable(
           maxBytes,
         );
       } catch (error) {
-        if (signal.aborted || (error instanceof Error && error.message === "PREVIEW_TOO_LARGE")) throw error;
+        if (signal.aborted || !isCurrent() || (error instanceof Error && error.message === "PREVIEW_TOO_LARGE")) throw error;
         if (retry++ < maxRetries) {
           await deleteUriQuietly(partUri);
           continue;
@@ -181,7 +231,11 @@ async function downloadCancellable(
         keepCheckpoint = true;
         throw error;
       }
-      if (signal.aborted) throw new Error("DOWNLOAD_CANCELLED");
+      if (signal.aborted || !isCurrent()) throw new Error("DOWNLOAD_CANCELLED");
+      if (resumeKey && isAuthExpiredStatus(result.status)) {
+        if (offset > 0 && isCurrent()) keepCheckpoint = true;
+        throw new Error("DOWNLOAD_FAILED");
+      }
       if (resumeKey && isRetryableDownloadStatus(result.status)) {
         if (retry++ < maxRetries) {
           await deleteUriQuietly(partUri);
@@ -209,6 +263,20 @@ async function downloadCancellable(
         if (offset === 0) {
           part.moveSync(new File(accumUri), { overwrite: true });
         } else {
+          const base = new File(accumUri);
+          if (!base.exists || (base.size ?? -1) !== offset) {
+            if (!resetFromZero) {
+              resetFromZero = true;
+              await deleteUriQuietly(partUri);
+              await deleteUriQuietly(accumUri);
+              accumUri = target.uri;
+              partUri = `${accumUri}.part`;
+              offset = 0;
+              retry = 0;
+              continue;
+            }
+            throw new Error("DOWNLOAD_FAILED");
+          }
           if (!await appendPartToFile(accumUri, partUri, offset)) throw new Error("DOWNLOAD_FAILED");
           await deleteUriQuietly(partUri);
         }
@@ -224,7 +292,7 @@ async function downloadCancellable(
         }
         if (partUri !== accumUri) part.moveSync(new File(accumUri), { overwrite: true });
       }
-      if (signal.aborted) throw new Error("DOWNLOAD_CANCELLED");
+      if (signal.aborted || !isCurrent()) throw new Error("DOWNLOAD_CANCELLED");
       if (expectedSize !== undefined && new File(accumUri).size !== expectedSize) {
         throw new Error("DOWNLOAD_FAILED");
       }
@@ -233,8 +301,14 @@ async function downloadCancellable(
     }
   } catch (error) {
     if (partUri !== accumUri) await deleteUriQuietly(partUri);
-    if (resumeKey && keepCheckpoint && offset > 0 && !signal.aborted) {
-      savePendingResume(resumeKey, { tempUri: accumUri, bytesWritten: offset, savedAt: Date.now() });
+    if (resumeKey && keepCheckpoint && offset > 0 && !signal.aborted && isCurrent()) {
+      savePendingResume(resumeKey, {
+        tempUri: accumUri,
+        bytesWritten: offset,
+        expectedSize,
+        owner,
+        savedAt: Date.now(),
+      });
     } else {
       await deleteUriQuietly(accumUri);
     }
@@ -311,7 +385,10 @@ export async function downloadRemoteMediaShareTemp(
 ): Promise<string | null> {
   let ownedDownload: File | undefined;
   try {
-    if (signal?.aborted) return null;
+    if (signal?.aborted) {
+      if (options?.resumeKey) await discardPendingResume(options.resumeKey);
+      return null;
+    }
     const directDownload = Platform.OS === 'android' && !signal && !onProgress && !options?.resumeKey && /^https?:\/\//i.test(url);
     const root = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
     const dir = directDownload ? new Directory(root, 'direct-downloads') : root;
