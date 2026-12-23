@@ -5145,6 +5145,7 @@
           "pricing": "Preise",
           "pricingLabel": "Preise",
           "noPricing": "Keine Preisdaten für diese Route",
+          "mediaPrice": "{{price}} pro Million Tokens, nach Verbrauch abgerechnet",
           "perMtok": "/ Million Tokens",
           "discount": "Rabatt",
           "reasoningToggle": "Automatisch · Denken ein/aus",
