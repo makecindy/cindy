@@ -234,8 +234,8 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     const map = new Map<string, ReadonlyArray<SessionActivitySnapshot | undefined>>();
     for (const source of sources) {
       const sessionId = source.canonicalSessionId;
-      if (sessionId && deps.getSession(sessionId)?.isTurnRunning() === true) {
-        const waiting = (deps.interactions?.()?.pending(sessionId).length ?? 0) > 0;
+      const waiting = !!sessionId && (deps.interactions?.()?.pending(sessionId).length ?? 0) > 0;
+      if (sessionId && (waiting || deps.getSession(sessionId)?.isTurnRunning() === true)) {
         map.set(source.id, [{
           sessionId,
           phase: waiting ? 'needs-interaction' : 'running',

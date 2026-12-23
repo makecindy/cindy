@@ -26,6 +26,7 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { readPluginTaskConfig, writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import type { PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
+import { createInteractionBroker } from '../agent/interactions.mjs';
 import { createHostSessionReader } from '../agent/companion-assembly.js';
 import { createHostMessageStore } from '../message-store.js';
 import {
@@ -871,6 +872,90 @@ test('companions-request answers a waiting companion once, and an allow first as
     [session, 'perm-ls', 'permission', 'allow'],
   ]);
   assert.deepEqual(Object.values(responses[0]![2].answers as Record<string, string>), ['Blue']);
+  assertSlowFsObserved(t);
+});
+
+test('a companion question still open after its turn ends stays listed and answerable by its original reference, and the answer reaches the session', async t => {
+  const session = 'sess-bot-later';
+  let writable = true;
+  const broker = createInteractionBroker({ hub: { publish() {} } });
+  t.after(() => broker.dispose());
+  const f = await createQueryRuntimeFixture(t, {
+    assertWritable() { if (!writable) throw new Error('revoked'); },
+    pipeInteractions: broker,
+    plugins: [{
+      id: 'comp-later',
+      manifest: {
+        schemaVersion: 3, minCindyVersion: '0.1.61', id: 'comp-later', name: 'Comp Later',
+        kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+        agent: { companions: true, tasks: true, targets: true },
+      },
+    }],
+  });
+  f.db.prepare(`INSERT INTO bot_profiles (id, display_name, description, avatar, status, created_at, updated_at)
+    VALUES ('bot-later', 'Later Buddy', 'Local helper', '', 'active', 1000, 5000)`).run();
+  f.db.prepare(`INSERT INTO sessions (id, agent_kind, title, source, status, created_at, updated_at)
+    VALUES (?, 'cc', 'Later Chat', 'bot', 'active', 1000, 5000)`).run(session);
+  f.db.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, archived_at, created_at)
+    VALUES ('link-later', 'bot-later', ?, 'canonical', NULL, 1000)`).run(session);
+  companionHomes.update(companionSnapshot({
+    enabled: true, selfDeviceId: 'local-dev', humanActorId: null,
+    actors: [{ id: 'act-later', kind: 'bot', externalId: 'bot-later', name: 'Later Buddy', homeDeviceId: 'local-dev' }],
+    demotedBotIds: [],
+  }));
+  t.after(() => companionHomes.reset());
+  const agent = { id: session, listener: null as null | ((request: object) => Promise<Record<string, unknown>>),
+    setInteractionListener(listener: (request: object) => Promise<Record<string, unknown>>) { agent.listener = listener; } };
+  broker.attach(agent, session);
+  f.runningSessions.add(session);
+  const delivered = agent.listener!({
+    kind: 'ask_user_question', requestId: 'q-later', delivery: 'async', isBlocking: false,
+    questions: [{ question: 'Which one?', header: 'Pick', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }],
+  });
+  const ref = interactionRef(session, 'q-later');
+  const page = f.pages.get('comp-later')!;
+  type Reply = { ok: boolean; data?: Record<string, unknown>; error?: { code: string } };
+  const call = (body: object) => page.send('send', { type: 'companions-request', ...body }) as Promise<Reply>;
+  const listed = async () => {
+    const reply = await call({ kind: 'list' }) as unknown as {
+      data: { companions: Array<{ id: string; status: string; interactions: Array<{ ref: string; kind: string }> }> };
+    };
+    const companion = reply.data.companions.find(item => item.id === 'bot-later')!;
+    return [companion.status, companion.interactions.map(item => [item.ref, item.kind])];
+  };
+  const answer = (target = ref) => call({
+    kind: 'answer', companionId: 'bot-later', interactionRef: target,
+    answer: { kind: 'question', answers: [{ choices: ['Blue'] }] },
+  });
+
+  assert.deepEqual(await listed(), ['awaiting', [[ref, 'question']]]);
+  f.runningSessions.delete(session);
+  assert.deepEqual(await listed(), ['awaiting', [[ref, 'question']]],
+    'an open question must stay listed after the turn that asked it has ended');
+
+  writable = false;
+  assert.equal((await answer()).error?.code, 'PERMISSION_DENIED');
+  writable = true;
+  assert.equal(broker.pending(session).length, 1);
+
+  assert.deepEqual(await answer(), { ok: true, data: { answered: true } });
+  const decision = await delivered;
+  assert.equal(decision.kind, 'ask_user_question');
+  assert.deepEqual(Object.values(decision.answers as Record<string, string>), ['Blue']);
+  assert.deepEqual(await listed(), ['idle', []]);
+  assert.equal((await answer()).error?.code, 'TARGET_UNAVAILABLE');
+
+  void agent.listener!({
+    kind: 'ask_user_question', requestId: 'q-crossed', delivery: 'async', isBlocking: false,
+    questions: [{ question: 'Still there?', header: 'Check', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }],
+  });
+  const crossedRef = interactionRef(session, 'q-crossed');
+  assert.deepEqual(await listed(), ['awaiting', [[crossedRef, 'question']]]);
+  setCurrentDbClient(f.dbClient, 'another-account');
+  const crossed = await answer(crossedRef);
+  setCurrentDbClient(f.dbClient, f.ownerId);
+  assert.equal(crossed.ok, false, JSON.stringify(crossed));
+  assert.deepEqual(broker.pending(session).map(entry => entry.requestId), ['q-crossed']);
   assertSlowFsObserved(t);
 });
 
