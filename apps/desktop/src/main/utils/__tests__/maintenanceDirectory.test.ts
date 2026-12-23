@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import { openMaintenanceDirectory, realpathForContainment, withMaintenanceAnchor } from '../maintenanceDirectory.js';
+import { toUint64StatId } from '../pinnedDirectory.js';
 
 const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 const rejected = /Directory is redirected|Directory changed|Physical directory changed|Physical directory does not exist|Backup directory authorization changed|ENOENT/;
@@ -34,7 +35,7 @@ it('opens an approved linked userData root, its subdirectories, createTail dirs,
   const physicalStat = fs.lstatSync(physical, { bigint: true });
   const rootDir = openMaintenanceDirectory(linkedRoot);
   try {
-    expect(rootDir.identity).toBe(`${physicalStat.dev}:${physicalStat.ino}`);
+    expect(rootDir.identity).toBe(`${physicalStat.dev}:${toUint64StatId(physicalStat.ino)}`);
     const verified = openMaintenanceDirectory(linkedRoot, { expectedIdentity: rootDir.identity });
     verified.close();
     expect(() => openMaintenanceDirectory(linkedRoot, { expectedIdentity: '0:0' })).toThrow(/Backup directory authorization changed/);
@@ -45,7 +46,7 @@ it('opens an approved linked userData root, its subdirectories, createTail dirs,
   const nestedStat = fs.lstatSync(path.join(physical, 'owners', 'A'), { bigint: true });
   const nestedDir = openMaintenanceDirectory(nested);
   try {
-    expect(nestedDir.identity).toBe(`${nestedStat.dev}:${nestedStat.ino}`);
+    expect(nestedDir.identity).toBe(`${nestedStat.dev}:${toUint64StatId(nestedStat.ino)}`);
   } finally {
     nestedDir.close();
   }
@@ -198,7 +199,7 @@ it('opens a startup-approved link targeting a filesystem root', () => {
     const volumeStat = fs.lstatSync(volumeRoot, { bigint: true });
     const dir = openMaintenanceDirectory(volumeLink);
     try {
-      expect(dir.identity).toBe(`${volumeStat.dev}:${volumeStat.ino}`);
+      expect(dir.identity).toBe(`${volumeStat.dev}:${toUint64StatId(volumeStat.ino)}`);
     } finally {
       dir.close();
     }
@@ -221,11 +222,15 @@ it('rejects parent handle reuse after a createTail directory is moved out and re
 
   const journal = openMaintenanceDirectory(path.join(link, 'journal'), { createTail: 1 });
   try {
-    fs.renameSync(path.join(dest, 'journal'), moved);
-    fs.mkdirSync(path.join(dest, 'journal'));
-    expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: journal, createTail: 1 })).toThrow(rejected);
-    expect(fs.existsSync(path.join(moved, 'child'))).toBe(false);
-    expect(fs.existsSync(path.join(dest, 'journal', 'child'))).toBe(false);
+    if (process.platform === 'win32') {
+      expect(() => fs.renameSync(path.join(dest, 'journal'), moved)).toThrow();
+    } else {
+      fs.renameSync(path.join(dest, 'journal'), moved);
+      fs.mkdirSync(path.join(dest, 'journal'));
+      expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: journal, createTail: 1 })).toThrow(rejected);
+      expect(fs.existsSync(path.join(moved, 'child'))).toBe(false);
+      expect(fs.existsSync(path.join(dest, 'journal', 'child'))).toBe(false);
+    }
   } finally {
     journal.close();
   }
@@ -234,47 +239,125 @@ it('rejects parent handle reuse after a createTail directory is moved out and re
   try {
     const child = openMaintenanceDirectory(path.sep + 'history', { parent: nestedParent, createTail: 1 });
     try {
-      fs.renameSync(path.join(dest, 'owners', 'sub', 'history'), movedChild);
-      fs.mkdirSync(path.join(dest, 'owners', 'sub', 'history'));
-      expect(() => openMaintenanceDirectory(path.sep + 'leaf', { parent: child, createTail: 1 })).toThrow(rejected);
-      expect(fs.existsSync(path.join(movedChild, 'leaf'))).toBe(false);
-      expect(fs.existsSync(path.join(dest, 'owners', 'sub', 'history', 'leaf'))).toBe(false);
+      if (process.platform === 'win32') {
+        expect(() => fs.renameSync(path.join(dest, 'owners', 'sub', 'history'), movedChild)).toThrow();
+      } else {
+        fs.renameSync(path.join(dest, 'owners', 'sub', 'history'), movedChild);
+        fs.mkdirSync(path.join(dest, 'owners', 'sub', 'history'));
+        expect(() => openMaintenanceDirectory(path.sep + 'leaf', { parent: child, createTail: 1 })).toThrow(rejected);
+        expect(fs.existsSync(path.join(movedChild, 'leaf'))).toBe(false);
+        expect(fs.existsSync(path.join(dest, 'owners', 'sub', 'history', 'leaf'))).toBe(false);
+      }
     } finally {
       child.close();
     }
 
-    fs.renameSync(path.join(dest, 'owners'), movedIntermediate);
-    fs.mkdirSync(path.join(dest, 'owners', 'sub'), { recursive: true });
-    expect(() => openMaintenanceDirectory(path.sep + 'other', { parent: nestedParent, createTail: 1 })).toThrow(rejected);
-    expect(fs.existsSync(path.join(movedIntermediate, 'sub', 'other'))).toBe(false);
-    expect(fs.existsSync(path.join(dest, 'owners', 'sub', 'other'))).toBe(false);
+    if (process.platform === 'win32') {
+      expect(() => fs.renameSync(path.join(dest, 'owners'), movedIntermediate)).toThrow();
+    } else {
+      fs.renameSync(path.join(dest, 'owners'), movedIntermediate);
+      fs.mkdirSync(path.join(dest, 'owners', 'sub'), { recursive: true });
+      expect(() => openMaintenanceDirectory(path.sep + 'other', { parent: nestedParent, createTail: 1 })).toThrow(rejected);
+      expect(fs.existsSync(path.join(movedIntermediate, 'sub', 'other'))).toBe(false);
+      expect(fs.existsSync(path.join(dest, 'owners', 'sub', 'other'))).toBe(false);
+    }
   } finally {
     nestedParent.close();
   }
 
   const symlinkedTail = openMaintenanceDirectory(path.join(link, 'symlinked-tail'), { createTail: 1 });
   try {
-    fs.renameSync(path.join(dest, 'symlinked-tail'), movedSymlinked);
-    fs.symlinkSync(movedSymlinked, path.join(dest, 'symlinked-tail'), dirLinkType);
-    expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: symlinkedTail, createTail: 1 })).toThrow(rejected);
-    expect(fs.existsSync(path.join(movedSymlinked, 'child'))).toBe(false);
+    if (process.platform === 'win32') {
+      expect(() => fs.renameSync(path.join(dest, 'symlinked-tail'), movedSymlinked)).toThrow();
+    } else {
+      fs.renameSync(path.join(dest, 'symlinked-tail'), movedSymlinked);
+      fs.symlinkSync(movedSymlinked, path.join(dest, 'symlinked-tail'), dirLinkType);
+      expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: symlinkedTail, createTail: 1 })).toThrow(rejected);
+      expect(fs.existsSync(path.join(movedSymlinked, 'child'))).toBe(false);
+    }
   } finally {
     symlinkedTail.close();
   }
 
   const removedTail = openMaintenanceDirectory(path.join(link, 'removed-tail'), { createTail: 1 });
   try {
-    fs.renameSync(path.join(dest, 'removed-tail'), movedRemoved);
-    expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: removedTail, createTail: 1 })).toThrow(rejected);
-    expect(fs.existsSync(path.join(movedRemoved, 'child'))).toBe(false);
+    if (process.platform === 'win32') {
+      expect(() => fs.renameSync(path.join(dest, 'removed-tail'), movedRemoved)).toThrow();
+    } else {
+      fs.renameSync(path.join(dest, 'removed-tail'), movedRemoved);
+      expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: removedTail, createTail: 1 })).toThrow(rejected);
+      expect(fs.existsSync(path.join(movedRemoved, 'child'))).toBe(false);
+    }
   } finally {
     removedTail.close();
   }
 
   const traversalParent = openMaintenanceDirectory(path.join(link, 'traversal'), { createTail: 1 });
   try {
-    expect(() => openMaintenanceDirectory('/../outside-parent', { parent: traversalParent, createTail: 1 })).toThrow(rejected);
+    for (const badPath of ['/../outside-parent', '/a/../b', '/./foo', '//server/../share/x']) {
+      expect(() => openMaintenanceDirectory(badPath, { parent: traversalParent, createTail: 1 })).toThrow(rejected);
+    }
+    if (process.platform === 'win32') {
+      for (const badPath of ['\\a/../b', 'C:/../outside', '\\\\..\\share\\x']) {
+        expect(() => openMaintenanceDirectory(badPath, { parent: traversalParent, createTail: 1 })).toThrow(rejected);
+      }
+    }
   } finally {
     traversalParent.close();
+  }
+});
+
+it('rejects forward-slash, backslash, and UNC traversal segments under an approved parent on Windows', async () => {
+  const configuredPath = 'C:\\CindyGlobal';
+  const configuredPhysicalPath = 'D:\\CindyGlobal';
+  const physicalPath = 'D:\\CindyGlobal\\traversal';
+  const makeStat = (ino: bigint) => ({ dev: 1n, ino, isDirectory: () => true } as unknown as fs.BigIntStats);
+  const configuredPhysicalStat = makeStat(10n);
+  const physicalStat = makeStat(20n);
+  const logicalStat = makeStat(20n);
+  const openWindowsMock = vi.fn(() => ({ path: physicalPath, identity: '1:20', close() {} }));
+  const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+  // reset-modules: isolate mocked node:path (path.win32) and Windows backend for traversal validation
+  vi.resetModules();
+  vi.doMock('node:path', () => ({ ...path.win32, default: path.win32 }));
+  vi.doMock('../approvedUserDataRoot.js', () => ({
+    resolveApprovedUserDataRoot: () => ({
+      status: 'approved',
+      configuredPath,
+      configuredPhysicalPath,
+      configuredPhysicalStat,
+      physicalPath,
+      physicalStat,
+      logicalStat,
+      relativeFromConfigured: 'traversal',
+    }),
+  }));
+  vi.doMock('../windowsMaintenanceDirectory.js', () => ({
+    openWindowsMaintenanceDirectory: openWindowsMock,
+  }));
+
+  try {
+    const winModule = await import('../maintenanceDirectory.js');
+    const parent = winModule.openMaintenanceDirectory('C:\\CindyGlobal\\traversal', { createTail: 1 });
+    try {
+      expect(openWindowsMock).toHaveBeenCalledTimes(1);
+      for (const badPath of ['/../outside-parent', '/a/../b', '\\a/../b', 'C:/../outside', '/./foo', '//server/../share/x', '\\\\..\\share\\x']) {
+        expect(() => winModule.openMaintenanceDirectory(badPath, { parent, createTail: 1 })).toThrow('Directory is redirected');
+      }
+      expect(openWindowsMock).toHaveBeenCalledTimes(1);
+      const valid = winModule.openMaintenanceDirectory('\\child\\sub', { parent, createTail: 2 });
+      valid.close();
+      expect(openWindowsMock).toHaveBeenCalledTimes(2);
+    } finally {
+      parent.close();
+    }
+  } finally {
+    vi.doUnmock('node:path');
+    vi.doUnmock('../approvedUserDataRoot.js');
+    vi.doUnmock('../windowsMaintenanceDirectory.js');
+    // reset-modules: clear mocked win32 module cache after test
+    vi.resetModules();
+    platformSpy.mockRestore();
   }
 });

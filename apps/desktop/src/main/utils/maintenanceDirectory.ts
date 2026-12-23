@@ -110,8 +110,7 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   const parentState = parent ? approvedHandles.get(parent) : undefined;
   parentState?.verify();
   if (parentState) {
-    const childRoot = path.parse(candidate).root;
-    const childSegments = candidate.slice(childRoot.length).split(path.sep).filter(Boolean);
+    const childSegments = candidate.split(process.platform === 'win32' ? /[\\/]/ : path.sep).filter(Boolean);
     if (childSegments.some((segment) => segment === '.' || segment === '..')) {
       throw Error('Directory is redirected');
     }
