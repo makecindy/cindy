@@ -88,3 +88,41 @@ it('cancels the whole share on account change and discards staged files', async 
   expect(mock.release).toHaveBeenCalledOnce();
   expect(mock.remove).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ['a'.repeat(251) + '.pdf', 'a'.repeat(247) + ' (2).pdf'],
+  ['文'.repeat(83) + 'ab.pdf', '文'.repeat(82) + ' (2).pdf'],
+  ['🌐'.repeat(62) + 'abc.pdf', '🌐'.repeat(61) + ' (2).pdf'],
+])('keeps both distinct delivered originals shareable within 255 UTF-8 bytes', async (original, numbered) => {
+  await send([{ title: original, url: 'folder-a/1' }, { title: original, url: 'folder-b/2' }]);
+  const uris = mock.native.mock.calls[0]![0] as string[];
+  expect(uris.map(uri => uri.split('/').pop())).toEqual([original, numbered]);
+  expect(uris.map(uri => Array.from(mock.files.get(uri)!))).toEqual([[49], [50]]);
+});
+
+it('rechecks the shortened name when a real file already uses it', () => {
+  const stem = 'a'.repeat(251);
+  const reserved = 'a'.repeat(247) + ' (2).pdf';
+  const names = [stem + '.pdf', reserved, stem + '.pdf'].map((title, index) => ({ title, url: String(index) }));
+  expect(distinctShareNames(names)).toEqual([stem + '.pdf', reserved, 'a'.repeat(247) + ' (3).pdf']);
+});
+
+it('bounds an overlong source component, preserves a normal extension and leaves simple names unchanged', () => {
+  const names = ['文'.repeat(100) + '.docx', 'photo.jpg', '.env', '备份', 'A/B', 'a_b'];
+  expect(distinctShareNames(names.map((title, index) => ({ title, url: String(index) }))))
+    .toEqual(['文'.repeat(83) + '.docx', 'photo.jpg', '.env', '备份', 'A_B', 'a_b (2)']);
+});
+
+it('numbers dotfiles and two-digit collisions without splitting Unicode code points', () => {
+  const title = '.' + '🌐'.repeat(63);
+  const result = distinctShareNames(Array.from({ length: 12 }, (_, i) => ({ title, url: String(i) })));
+  expect(result[0]).toBe(title);
+  expect(result[9]).toBe('.' + '🌐'.repeat(62) + ' (10)');
+  expect(result.every(name => Buffer.byteLength(name) <= 255 && !name.includes('�'))).toBe(true);
+  expect(new Set(result).size).toBe(12);
+});
+
+it('retains the start of the source name and the suffix if the extension itself cannot fit', () => {
+  const title = 'a.' + 'x'.repeat(253);
+  expect(distinctShareNames([{ title, url: '1' }, { title, url: '2' }])).toEqual([title, title.slice(0, 251) + ' (2)']);
+});
