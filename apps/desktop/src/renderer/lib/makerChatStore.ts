@@ -7753,6 +7753,7 @@ const BACKGROUND_TASK_RECONCILE_DELAY_MS = 3000;
 const WAKE_BRIDGE_RECONCILE_MIN_AGE_MS = 10_000;
 const backgroundTaskReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const backgroundTaskReconcileEpoch = new Map<string, number>();
+const backgroundTaskReadBoundaries = new WeakMap<ReadonlySet<string>, number | null>();
 
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
 const remoteMessageRepairTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; noticedAt: number }>();
@@ -18851,6 +18852,7 @@ export const makerChatStore = {
   captureRunningClaudeTaskIds: (sessionId: string): ReadonlySet<string> => {
     const tasks = sessions.get(sessionId)?.taskUpdates;
     const out = new Set<string>();
+    backgroundTaskReadBoundaries.set(out, appliedClearBoundary(sessionId) ?? null);
     if (!tasks) return out;
     for (const task of tasks.values()) {
       if (task.status === 'running' && task.provider === 'claude-code') out.add(task.taskId);
@@ -18878,6 +18880,12 @@ export const makerChatStore = {
     },
   ): void => {
     const candidates = opts?.staleRunningCandidates;
+    const readBoundary = candidates && backgroundTaskReadBoundaries.get(candidates);
+    const boundary = appliedClearBoundary(sessionId);
+    if (readBoundary !== undefined && boundary !== undefined && readBoundary !== boundary) {
+      if (opts?.reconcileWakeBridge) scheduleBackgroundTaskReconcile(sessionId);
+      return;
+    }
     if (!tasks.length && !(candidates && candidates.size > 0) && !opts?.reconcileWakeBridge?.count)
       return;
     setState(sessionId, (s) => {

@@ -40,6 +40,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 }));
 
 import { makerChatStore, getRemoteHistoryView, type HistoryChatMessage } from '@/lib/makerChatStore';
+import { listSessionBackgroundTasksFor } from '@/lib/makerTransport';
 import * as sessionService from '@/lib/sessionService';
 import * as messageService from '@/lib/messageService';
 import { toast } from '@/lib/toast';
@@ -393,6 +394,64 @@ describe('local history during clear', () => {
     };
     const quiet = { rows: [], busy: false, wakes: 0 };
 
+    it('keeps live tasks without reviving a finished one when the sidebar list crosses a clear', async () => {
+      const s = sid();
+      const history = Promise.withResolvers<Awaited<ReturnType<typeof window.electronAPI.localDb.messages.historyView>>>();
+      vi.mocked(window.electronAPI.localDb.messages.historyView).mockReturnValueOnce(history.promise);
+      const list = Promise.withResolvers<Awaited<ReturnType<typeof listSessionBackgroundTasksFor>>>();
+      window.electronAPI.maker.listSessionBackgroundTasks = vi.fn(() => list.promise);
+      start(s, 'finished', -500);
+      start(s, 'live', -400);
+      const leave = makerChatStore.enterView(s);
+      try {
+        makerChatStore.ensureInitialMessages(s);
+        const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+        const pending = listSessionBackgroundTasksFor(s).then(({ tasks }) =>
+          makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates }));
+        expect(window.electronAPI.localDb.messages.historyView).toHaveBeenCalledTimes(1);
+        expect(state(s).rows).toEqual(['finished:running', 'live:running']);
+        report(s, 'finished', 'completed');
+        wakeTurn(s);
+        clearAt(s, 0);
+        expect(state(s).rows).toEqual(['live:running']);
+        start(s, 'new', 100);
+        history.resolve({ version: 1, items: [], hasMore: false, nextCursor: null });
+        await flush();
+        const tasks = ['finished', 'live'].map(taskId => ({ taskId, toolUseId: `tool-${taskId}`, taskType: 'local_agent' }));
+        list.resolve({ tasks });
+        await pending;
+        expect(state(s)).toEqual({ rows: ['live:running', 'new:running'], busy: true, wakes: 0 });
+        expect(makerChatStore.getSnapshot(s).taskUpdates?.has('tool-finished')).toBe(false);
+        report(s, 'finished', 'completed');
+        expect(state(s).wakes).toBe(0);
+      } finally {
+        leave();
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it('protects a restarted task from a pre-clear absence and reconciles the next list normally', async () => {
+      const s = sid();
+      await openSession(s);
+      try {
+        start(s, 'same', -500);
+        start(s, 'live', -400);
+        const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+        report(s, 'same', 'completed');
+        clearAt(s, 0);
+        start(s, 'same', 100);
+        const tasks = [{ taskId: 'live', taskType: 'local_agent' }];
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
+        expect(state(s).rows).toEqual(['live:running', 'same:running']);
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, {
+          staleRunningCandidates: makerChatStore.captureRunningClaudeTaskIds(s),
+        });
+        expect(state(s).rows).toEqual(['live:running', 'same:stopped']);
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+
     it.each([
       ['before the first clear', {}], ['before the first clear', { taskType: 'local_agent' }],
       ['between the clears', {}], ['between the clears', { taskType: 'local_agent' }],
@@ -518,6 +577,22 @@ describe('local history during clear', () => {
         run(s, 'completed', -500, { updatedAt: at(300) });
         if (when === 'before') clearAt(s, 0);
         expect(state(s)).toEqual(quiet);
+      }));
+
+      it('restores a same-id Pi run only from a list requested after the clear', () => inSession(s => {
+        run(s, 'running', -500);
+        const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+        const tasks = [{ taskId: 'pi-task', toolUseId: 'pi-task', taskType: 'pi_subagent', provider: 'pi' as const }];
+        run(s, 'completed', -500);
+        clearAt(s, 0);
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
+        expect(state(s)).toEqual(quiet);
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, {
+          staleRunningCandidates: makerChatStore.captureRunningClaudeTaskIds(s),
+        });
+        expect(state(s).rows).toEqual(['pi-task:running']);
+        run(s, 'completed', 100);
+        expect(row(s)).toMatchObject({ status: 'completed', createdAt: at(100) });
       }));
 
       it.each(['before', 'after'])('uses the reported start over a restored activity time %s the clear', when => inSession(s => {
