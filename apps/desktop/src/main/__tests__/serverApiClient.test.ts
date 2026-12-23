@@ -1125,12 +1125,16 @@ describe('serverApiFetch', () => {
   it.each([
     { status: 502, body: '<html>502 Bad Gateway</html>', randomValue: 0, expectedDelay: 200 },
     { status: 503, body: 'Service Temporarily Unavailable', randomValue: 0.5, expectedDelay: 400 },
+    { status: 503, body: '{}', randomValue: 0, expectedDelay: 200, retryAfter: '0' },
+    { status: 503, body: '{}', randomValue: 0, expectedDelay: 200, retryAfter: 'not-a-date' },
+    { status: 503, body: '{}', randomValue: 0, expectedDelay: 200, retryAfter: 'Thu, 01 Jan 1970 00:00:00 GMT' },
     { status: 504, body: '<html>504 Gateway Time-out</html>', randomValue: 0.999, expectedDelay: 599 },
-  ])('retries once with bounded jitter on transient gateway $status when opted in', async ({ status, body, randomValue, expectedDelay }) => {
+  ])('retries once with bounded jitter on transient gateway $status when opted in (#$#)', async ({ status, body, randomValue, expectedDelay, retryAfter }) => {
     vi.useFakeTimers();
     try {
+      const headers = retryAfter ? { 'Retry-After': retryAfter } : undefined;
       const transport = vi.fn()
-        .mockResolvedValueOnce(new Response(body, { status }))
+        .mockResolvedValueOnce(new Response(body, { status, headers }))
         .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
       const client = createServerApiClient({
         fetch: transport,
@@ -1163,6 +1167,8 @@ describe('serverApiFetch', () => {
   it.each([
     { label: 'default opt-out 502', status: 502, body: '{}', retry: undefined, headers: undefined },
     { label: '429 with Retry-After', status: 429, body: JSON.stringify({ error: { code: 'RATE_LIMITED' } }), retry: 1 as const, headers: { 'Retry-After': '120' } },
+    { label: '503 with Retry-After and no app code', status: 503, body: '{}', retry: 1 as const, headers: { 'Retry-After': '120' } },
+    { label: '503 with Retry-After and unreadable body', status: 503, body: 'Service Temporarily Unavailable', retry: 1 as const, headers: { 'Retry-After': '120' } },
     { label: '400 bad request', status: 400, body: JSON.stringify({ error: { code: 'BAD_REQUEST' } }), retry: 1 as const, headers: undefined },
     { label: '404 not found', status: 404, body: JSON.stringify({ error: { code: 'NOT_FOUND' } }), retry: 1 as const, headers: undefined },
     { label: '500 internal error', status: 500, body: JSON.stringify({ error: { code: 'INTERNAL_ERROR' } }), retry: 1 as const, headers: undefined },
@@ -1192,7 +1198,7 @@ describe('serverApiFetch', () => {
       const error = await rejected;
       expect(error).toBeInstanceOf(ServerApiError);
       expect((error as ServerApiError).statusCode).toBe(status);
-      if (status === 429) expect((error as ServerApiError).retryAt).toBeGreaterThan(Date.now());
+      if (headers?.['Retry-After']) expect((error as ServerApiError).retryAt).toBeGreaterThan(Date.now());
       expect(transport).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

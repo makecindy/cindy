@@ -9,7 +9,8 @@ vi.mock('../agentNetRuntime.js', () => ({ agentNetSelectionKey: () => v2.enabled
 vi.mock('../agentNetSharing.js', () => ({
   selectedAgentNetSharingRoute: () => v2.enabled ? v2.route : null,
   agentNetSharingRoute: (_kind: string, id: string) => v2.known.has(id) ? { ...v2.route, resourceId: id } : null,
-  listAgentNetSharedTasks: async () => null, agentNetSharingInvitation: () => null, joinAgentNetSharedTask: async () => null,
+  listAgentNetSharedTasks: async (legacy: () => Promise<unknown>) => v2.enabled ? legacy() : null,
+  agentNetSharingInvitation: () => null, joinAgentNetSharedTask: async () => null,
   rememberAgentNetSharingService: v2.rememberService,
   rememberAgentNetSharingHost: (_kind: string, id: string) => { v2.known.add(id); v2.rememberHost(id); },
   requestAgentNetSharing: v2.request,
@@ -22,6 +23,7 @@ vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated:
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => state.endpoint }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: http }));
 import { captureSharedTaskBoundaryClose, forgetSharedTaskList, runWithSharedTaskCallerGuard, sharedTaskApi } from '../sharedTaskApi.js';
+import { executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
 
 beforeEach(() => {
   state.key = 'account:1'; state.endpoint = 'https://relay.example.test'; state.authenticated = true; state.boundary = false;
@@ -153,6 +155,110 @@ describe('sharedTask Main HTTP adapter', () => {
 describe('sharedTask Main list reuse', () => {
   const listed = (id: string) => ({ sharedTasks: [{ sharedTaskId: id, sessionId: 'session', ownerAccountId: 'owner', hostDeviceId: 'desktop', title: 'Task', revision: 1 }] });
   const listCalls = () => http.mock.calls.filter(([path]) => path === '/api/device-link/shared-tasks').length;
+  const guard = (): void => {};
+  const readView = (view: 'owned' | 'list', check = guard) => runWithSharedTaskCallerGuard(check, () => sharedTaskApi.list(view));
+  it('shares a queued refresh between owned and guest views while keeping the projections separate', async () => {
+    state.key = 'online-refresh';
+    v2.enabled = true;
+    const owned = listed('mine').sharedTasks[0]!;
+    const guest = { ...owned, sharedTaskId: 'theirs', ownerAccountId: 'other' };
+    http.mockResolvedValue({ sharedTasks: [owned, guest] });
+    const refresh = (action: 'owned' | 'list') => {
+      forgetSharedTaskList('refresh');
+      return executeSharedTaskAccountCommand({ action, fresh: true }, { ...sharedTaskApi, list: () => readView(action) }, state.accountId);
+    };
+    const [mine, theirs] = await Promise.all([refresh('owned'), refresh('list')]);
+    expect(mine).toEqual([{ ...owned, local: false }]);
+    expect(theirs).toEqual([guest]);
+    expect(listCalls()).toBe(1);
+    expect(http.mock.calls[0]?.[1]).toMatchObject({ method: 'GET', timeoutMs: 1500 });
+    await refresh('list');
+    expect(listCalls()).toBe(2);
+  });
+  it('keeps explicit invalidation effective even before dispatch', async () => {
+    state.key = 'force-invalidation';
+    http.mockResolvedValueOnce(listed('old')).mockResolvedValueOnce(listed('new'));
+    const first = readView('owned');
+    forgetSharedTaskList();
+    const second = readView('list');
+    expect((await first)[0]?.sharedTaskId).toBe('old');
+    expect((await second)[0]?.sharedTaskId).toBe('new');
+    expect(listCalls()).toBe(2);
+  });
+  it('never joins a refresh after a request has already left the client', async () => {
+    state.key = 'refresh-in-flight';
+    const started = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<ReturnType<typeof listed>>();
+    http.mockImplementationOnce(() => { started.resolve(); return first.promise; }).mockResolvedValue(listed('new'));
+    const oldRead = readView('owned');
+    await started.promise;
+    forgetSharedTaskList('refresh');
+    const newRead = readView('list');
+    first.resolve(listed('old'));
+    expect((await oldRead)[0]?.sharedTaskId).toBe('old');
+    expect((await newRead)[0]?.sharedTaskId).toBe('new');
+    expect(listCalls()).toBe(2);
+  });
+  it.each(['owner', 'endpoint', 'realm', 'selection', 'pending', 'logout'])('rejects a queued read after a change to %s', async change => {
+    state.key = 'refresh-a';
+    http.mockResolvedValue(listed('old'));
+    const read = readView('owned');
+    if (change === 'owner') state.key = 'refresh-b';
+    if (change === 'endpoint') state.endpoint = 'https://changed.example.test';
+    if (change === 'realm') state.region = 'cn';
+    if (change === 'selection') v2.enabled = true;
+    if (change === 'pending') state.boundary = true;
+    if (change === 'logout') state.authenticated = false;
+    await expect(read).rejects.toThrow('account or region changed');
+    expect(listCalls()).toBe(0);
+  });
+  it('keeps helper reads, two refreshes of the same view and different caller guards separate', async () => {
+    state.key = 'independent-reads';
+    http.mockResolvedValue(listed('mine'));
+    await Promise.all([readView('owned'), readView('owned'), readView('list', () => {}),
+      runWithSharedTaskCallerGuard(guard, () => sharedTaskApi.list())]);
+    expect(listCalls()).toBe(4);
+  });
+  it('does not pair reads across a write', async () => {
+    state.key = 'intervening-write';
+    http.mockImplementation(async path => path.endsWith('/close') ? { sharedTaskId: 'mine', status: 'closed' } : listed('mine'));
+    const first = readView('owned');
+    await sharedTaskApi.close('mine');
+    await Promise.all([first, readView('list')]);
+    expect(listCalls()).toBe(2);
+  });
+  it('checks the runtime before dispatch and drops a failed pair', async () => {
+    state.key = 'retire-before-send';
+    let active = true;
+    const check = () => { if (!active) throw new Error('retired'); };
+    const pair = Promise.allSettled([readView('owned', check), readView('list', check)]);
+    active = false;
+    expect((await pair).map(item => item.status)).toEqual(['rejected', 'rejected']);
+    expect(listCalls()).toBe(0);
+    active = true;
+    http.mockResolvedValue(listed('mine'));
+    await Promise.all([readView('owned', check), readView('list', check)]);
+    expect(listCalls()).toBe(1);
+  });
+  it('rejects both views if the caller retires after dispatch', async () => {
+    state.key = 'retire-after-send';
+    let active = true;
+    const check = () => { if (!active) throw new Error('retired'); };
+    http.mockImplementationOnce(async () => { active = false; return listed('old'); });
+    const pair = await Promise.allSettled([readView('list', check), readView('owned', check)]);
+    expect(pair.map(item => item.status)).toEqual(['rejected', 'rejected']);
+    expect(listCalls()).toBe(1);
+  });
+  it('recovers both views after a failed directory read without caching the error', async () => {
+    state.key = 'offline-then-online';
+    http.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'NETWORK_ERROR' })).mockResolvedValue(listed('new'));
+    const pair = await Promise.allSettled([readView('list'), readView('owned')]);
+    expect(pair.map(item => item.status)).toEqual(['rejected', 'rejected']);
+    expect(listCalls()).toBe(1);
+    const next = await Promise.all([readView('owned'), readView('list')]);
+    expect(next.map(items => items[0]?.sharedTaskId)).toEqual(['new', 'new']);
+    expect(listCalls()).toBe(2);
+  });
   it('gives explicit helper queries fresh authority without contaminating UI caching or its caller scope', async () => {
     state.key = 'list-helper';
     http.mockResolvedValueOnce(listed('old')).mockResolvedValue(listed('new'));

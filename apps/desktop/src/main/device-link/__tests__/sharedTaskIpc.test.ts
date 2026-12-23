@@ -81,7 +81,12 @@ describe('shared-task IPC availability', () => {
     expect(h.forget).not.toHaveBeenCalled();
     await invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'list', fresh: true });
     expect(h.forget).toHaveBeenCalledOnce();
+    expect(h.forget).toHaveBeenCalledWith('refresh');
     expect(h.list).toHaveBeenCalledTimes(2);
+    expect(h.list).toHaveBeenNthCalledWith(1);
+    expect(h.list).toHaveBeenNthCalledWith(2, 'list');
+    await invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned', fresh: true });
+    expect(h.list).toHaveBeenLastCalledWith('owned');
   });
 
   it('recognizes unaccepted current-device shares as local and closes them via host', async () => {

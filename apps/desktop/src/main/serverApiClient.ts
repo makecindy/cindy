@@ -319,7 +319,8 @@ function waitWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
 function isTransientGatewayResponse<T>(result: RawResponse<T>): boolean {
   if (result.ok) return false;
   if (result.status === 502 || result.status === 504) return true;
-  return result.status === 503 && readErrorCode(result.data) === null;
+  return result.status === 503 && readErrorCode(result.data) === null
+    && (result.retryAt === undefined || result.retryAt <= Date.now());
 }
 
 async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<T> {
