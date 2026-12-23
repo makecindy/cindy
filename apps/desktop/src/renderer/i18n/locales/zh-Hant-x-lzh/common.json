@@ -14233,6 +14233,10 @@
       "avatarFailed": "不能易頭像，請擇小於 5 MB 之 PNG、JPEG 或 WebP 圖。",
       "summary": "自述",
       "summaryPlaceholder": "如：一嗜作小說之文士，略帶詼諧，好揣摩人物之微心。",
+      "keepAnimation": "留動圖",
+      "avatarOriginal": "動圖全存，不加裁剪，並去 EXIF、XMP 所附之訊。",
+      "avatarStaticCrop": "裁之則僅存一幀，像不復動。",
+      "avatarAnimationTooLarge": "動圖逾 5 MB，唯可裁作靜像。",
       "avatarSelectionFailed": "不能讀頭像，請擇 5 MB 以內之 PNG、JPEG 或 WebP 圖",
       "personality": "性情與言談之習",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（首尾空白不計）。",
@@ -14423,7 +14427,15 @@
       "title": "同伴",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
-      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"
+      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理差事預設啟法",
+        "hint": "點左欄同伴所轄待處理差事時，預設展於右欄抑或徑入主堂。",
+        "options": {
+          "split": "右欄",
+          "main": "主堂"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 所開",
@@ -16425,6 +16437,7 @@
       "canContinue": "可續",
       "prevTask": "前一務",
       "nextTask": "後一務",
+      "openInSplit": "於右欄啟之",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
       "summaryInProgress_other": "方行 {{count}} 事",
       "summaryTotal_other": "近務 {{count}} 事",
