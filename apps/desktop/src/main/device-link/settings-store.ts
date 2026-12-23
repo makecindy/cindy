@@ -1,8 +1,10 @@
+import { peekCommittedAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { advanceMemberEpochs, captureMemberPolicy, MemberPolicyUnavailable, MemberPolicyPending, MemberPolicyPublishedError } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import type { app } from 'electron';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -23,6 +25,11 @@ export interface DeviceLinkSettings {
   remoteDesktopEnabled: boolean;
   remoteTerminalEnabled?: boolean;
   remoteControlEnabled: boolean;
+  remoteControlAccounts?: {
+    legacyDefault: boolean;
+    active?: string;
+    choices: Record<string, boolean>;
+  };
   keepAwake: boolean;
   remotePowerControlEnabled?: boolean;
   wolTrustedProxyDeviceIdsByAccount?: Record<string, string[]>;
@@ -48,8 +55,15 @@ export function effectiveControllerRevocationVersion(
   return settings.controllerRevocationVersions?.[deviceId] ?? settings.controllerRevocationFloor ?? 0;
 }
 
+export function getRemoteControlAccountForSession(): string | null | false {
+  if (isAppSessionBoundaryPending()) return false;
+  const session = peekCommittedAppSession();
+  return session?.mode === 'cloud' ? session.dataOwnerId ?? false : null;
+}
+
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
+getRemoteControlAccount?: () => string | null | false;
 withAvailabilityPolicyMutation: typeof withAvailabilityPolicyMutation;
 preserveUnreadable: boolean;
 maxControllerRevocationVersions?: number;
@@ -127,6 +141,7 @@ function inspectDeviceLinkSettings() {
     validate: (raw) => validateOptionalSettingsFields(raw, {
       remoteDesktopEnabled: isSettingBoolean, remoteTerminalEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
       remotePowerControlEnabled: isSettingBoolean,
+      remoteControlAccounts: value => normalizeRemoteControlAccounts(value) !== undefined,
       wolTrustedProxyDeviceIdsByAccount: (value) =>
         isSettingsObject(value) && Object.values(value).every((list) => isSettingStringList(list)),
       sshAccessEnabled: isSettingBoolean,
@@ -188,6 +203,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
     remoteDesktopEnabled: r.remoteDesktopEnabled === true,
     remoteTerminalEnabled: r.remoteTerminalEnabled === true,
     remoteControlEnabled: r.remoteControlEnabled === true,
+    ...optional('remoteControlAccounts', normalizeRemoteControlAccounts(r.remoteControlAccounts)),
     keepAwake: r.keepAwake === true,
     ...(r.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     ...optional('wolTrustedProxyDeviceIdsByAccount', normalizeAccountScopedDeviceIdLists(r.wolTrustedProxyDeviceIdsByAccount)),
@@ -212,12 +228,33 @@ function optional<
     | 'agentNetPendingSwitch'
     | 'peerPathPreferences'
     | 'wolTrustedProxyDeviceIdsByAccount'
+    | 'remoteControlAccounts'
     | 'remoteControlRevocationVersion'
     | 'controllerRevocationSeq'
     | 'controllerRevocationFloor'
     | 'controllerRevocationVersions',
 >(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
   return value ? { [key]: value } as Partial<Pick<DeviceLinkSettings, K>> : {};
+}
+
+const MAX_REMOTE_CONTROL_ACCOUNTS = 64;
+const accountHashPattern = /^[a-f0-9]{24}$/;
+
+function normalizeRemoteControlAccounts(raw: unknown): DeviceLinkSettings['remoteControlAccounts'] {
+  if (!isSettingsObject(raw) || typeof raw.legacyDefault !== 'boolean' || !isSettingsObject(raw.choices)) return;
+  if (raw.active !== undefined && (typeof raw.active !== 'string' || !accountHashPattern.test(raw.active))) return;
+  const choices: Array<[string, boolean]> = [];
+  for (const [key, value] of Object.entries(raw.choices)) {
+    if (!accountHashPattern.test(key) || typeof value !== 'boolean') return;
+    if (choices.length === MAX_REMOTE_CONTROL_ACCOUNTS) return;
+    choices.push([key, value]);
+  }
+  return { legacyDefault: raw.legacyDefault, active: raw.active, choices: Object.fromEntries(choices) };
+}
+
+function remoteControlAccount() {
+  const scope = ports.getRemoteControlAccount?.() ?? null;
+  return typeof scope === 'string' ? createHash('sha256').update(scope).digest('hex').slice(0, 24) : scope;
 }
 
 function normalizeAccountScopedDeviceIdLists(raw: unknown): Record<string, string[]> | undefined {
@@ -351,7 +388,24 @@ function statFileIdentity(file: string): string | null {
 }
 
 let publishedFloor: { file: string; epochs: Record<string, number> } | undefined;
+function projectRemoteControlAccount(current: DeviceLinkSettings, account: string | null | false): DeviceLinkSettings {
+  if (!current.remoteControlEnabled || account === null) return current;
+  const accounts = current.remoteControlAccounts;
+  if (account !== false && accounts?.active === account && (accounts.choices[account] ?? accounts.legacyDefault)) {
+    return current;
+  }
+  return { ...current, remoteControlEnabled: false };
+}
+
+let lastReadAccount: string | null | false | undefined;
 function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
+  const account = remoteControlAccount();
+  const accountChanged = lastReadAccount !== account;
+  lastReadAccount = account;
+  return projectRemoteControlAccount(readStoredSettings(forceRead || accountChanged, maxAgeMs), account);
+}
+
+function readStoredSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
   const file = settingsFilePath();
   if (cachedPath !== file) {
     cached = null;
@@ -396,6 +450,13 @@ function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAge
         if ('memberEpochs' in raw && (!isSettingsObject(raw.memberEpochs) || !isSettingBoolean(raw.remoteControlEnabled)
           || !isSettingStringList(raw.revokedControllers) || !Object.values(raw.memberEpochs).every(n => Number.isSafeInteger(n) && Number(n) >= 0)))
           throw new Error('Invalid published member policy');
+      }
+      if (isSettingsObject(raw) && raw.remoteControlAccounts !== undefined && !normalizeRemoteControlAccounts(raw.remoteControlAccounts)) {
+        cachedUnreadable = true;
+        cached = { ...DEFAULTS };
+        cachedIdentity = identity;
+        if (forceRead === 'published') throw new Error('Invalid remote control account settings');
+        return cached;
       }
       const value = normalize(raw);
       if (forceRead === 'published' && publishedFloor?.file === file && Object.entries(publishedFloor.epochs)
@@ -477,16 +538,37 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
   peer?: string,
   publish?: (file: string, serialized: string) => void,
+  account?: string | null,
+  activating = false,
 ): () => DeviceLinkSettings[K] {
   assertSettingsTarget(file);
-  const current = readDeviceLinkSettings(true);
+  const current = readStoredSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
+  if (activating && current.remoteControlAccounts?.active === account) return () => current[key];
   const observer = observers.get(inspectDeviceLinkSettings);
   if (publish) observer?.retire();
   const pending = observer?.prepare(file, current);
-  const nextValue = updater(current[key]);
+  const accounts = current.remoteControlAccounts;
+  const legacyDefault = accounts?.legacyDefault ?? current.remoteControlEnabled;
+  const accountValue = account ? accounts?.choices[account] ?? legacyDefault : current.remoteControlEnabled;
+  const nextValue = activating ? accountValue as DeviceLinkSettings[K] : updater(
+    key === 'remoteControlEnabled' ? accountValue as DeviceLinkSettings[K] : current[key],
+  );
   const next: DeviceLinkSettings = { ...current, [key]: nextValue };
   if (key === 'remoteControlEnabled') {
+    if (account) {
+      const choices = new Map(Object.entries(accounts?.choices ?? {}));
+      if (!activating) {
+        choices.delete(account);
+        if (nextValue !== legacyDefault) choices.set(account, nextValue === true);
+        if (choices.size > MAX_REMOTE_CONTROL_ACCOUNTS) {
+          throw new Error('Remote control account settings limit reached');
+        }
+      }
+      next.remoteControlAccounts = { legacyDefault, active: account, choices: Object.fromEntries(choices) };
+    } else if (accounts) {
+      next.remoteControlAccounts = { ...accounts, active: undefined };
+    }
     if (current.remoteControlEnabled && nextValue === false) {
       next.remoteControlRevocationVersion = (current.remoteControlRevocationVersion ?? 0) + 1;
     }
@@ -523,15 +605,20 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
       }
     }
   }
-  if (key === 'remoteControlEnabled' || key === 'revokedControllers') advanceMemberEpochs(current, next, key, peer);
+  if (key === 'revokedControllers' || (key === 'remoteControlEnabled' && (!activating || current.remoteControlEnabled !== nextValue))) {
+    advanceMemberEpochs(current, next, key, peer);
+  }
   return () => {
     const serialized = JSON.stringify(next, null, 2);
     assertSettingsTarget(file);
+    if (account !== undefined && remoteControlAccount() !== account) {
+      throw new Error('Remote control settings account changed');
+    }
     if (publish) publish(file, serialized);
     else {
       const tmp = `${file}.${process.pid}.locked.tmp`;
-      fs.writeFileSync(tmp, serialized, 'utf-8');
       try {
+        fs.writeFileSync(tmp, serialized, 'utf-8');
         assertSettingsTarget(file);
         const committed = pending?.(tmp, next, serialized);
         fs.renameSync(tmp, file);
@@ -557,6 +644,25 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   peer?: string,
   publish?: (file: string, serialized: string) => void,
 ): Promise<DeviceLinkSettings[K]> {
+  return queueSettingsWrite(key, updater, peer, publish);
+}
+
+function activateRemoteControlAccount(assertWritable = () => {}): Promise<void> {
+  const account = remoteControlAccount();
+  if (!account || readStoredSettings().remoteControlAccounts?.active === account) return Promise.resolve();
+  return queueSettingsWrite('remoteControlEnabled', current => current, undefined, undefined, assertWritable)
+    .then(() => undefined);
+}
+
+function queueSettingsWrite<K extends keyof DeviceLinkSettings>(
+  key: K,
+  updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
+  peer?: string,
+  publish?: (file: string, serialized: string) => void,
+  activate?: () => void,
+): Promise<DeviceLinkSettings[K]> {
+  const account = key === 'remoteControlEnabled' ? remoteControlAccount() : undefined;
+  const target = account !== undefined ? settingsFilePath() : undefined;
   const queuedObserver = observers.get(inspectDeviceLinkSettings);
   const policy = captureMemberPolicy(key, readDeviceLinkSettings);
   const owner = policy && getCurrentDbClientSnapshot();
@@ -571,10 +677,14 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     let written: DeviceLinkSettings[K];
     try {
       if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
+      if (account !== undefined && (account === false || account !== remoteControlAccount() || target !== file)) {
+        throw new Error('Remote control settings account changed');
+      }
+      activate?.();
       const observer = observers.get(inspectDeviceLinkSettings);
       if (queuedObserver !== observer) observer?.retire();
-      written = prepareSettingsWrite(file, key, updater, peer, publish)();
-      if (policy) publishedEpochs = publishedFloor!.epochs;
+      written = prepareSettingsWrite(file, key, updater, peer, publish, account, !!activate)();
+      if (policy) publishedEpochs = publishedFloor?.file === file ? publishedFloor.epochs : {};
     } finally {
       unlock();
     }
@@ -585,8 +695,9 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     return written;
   };
-  const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
-    ? withAvailabilityPolicyMutation(undefined, write) : write());
+  const task = writeChain.then(() => !activate &&
+    ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
+      ? withAvailabilityPolicyMutation(undefined, write) : write());
   writeChain = task.catch(() => undefined);
   return policy ? task.then(async value => {
     try { await policy(publishedEpochs); } catch (cause) {
@@ -748,5 +859,5 @@ async function setPeerPathPreference(
 }
 
 const __testing = { normalize };
-return { inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
+return { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
 }
