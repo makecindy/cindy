@@ -170,6 +170,8 @@ function setup(first: ModelGroupCandidate, second: ModelGroupCandidate, options:
       { bindModelGroupSession(id, selection, pickedKey, NOW, bindingOptions); },
     isBound: options.isBound ?? isModelGroupSessionBound,
     bindingRevision: readModelGroupSessionBindingRevision,
+    readBoundAccount: () => undefined,
+    sourceNameFor: () => undefined,
     writeNote: (_id, note) => { notes.push(note.modelName.split(' · ')[0]); },
     t: key => key, locale: () => 'en-US', locationName: id => id, now: () => NOW, createToken: () => 'token',
   });
