@@ -538,6 +538,7 @@ import {
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { fontWeight, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme/tokens';
 import { iconSize, iconStroke, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { createReadingStyles } from '@/theme/useReadingStyles';
@@ -768,6 +769,8 @@ function sameMapEntries<V>(
   return a === b || (!!a && !!b && mapContentEqual(a, b, valueEqual));
 }
 
+const readingTailCheck = (fresh: boolean | (() => boolean)) => typeof fresh === 'function' ? fresh : () => fresh;
+
 export function MessageRenderer({
   boundByokLoginEngine,
   modelProviders,
@@ -983,9 +986,7 @@ export function MessageRenderer({
   itemsForStructureRef.current = items;
   const readingTailRef = useRef(readingTail);
   readingTailRef.current = readingTail;
-  const canUseReadingTail = useCallback(
-    () => typeof readingTailFresh === 'function' ? readingTailFresh() : readingTailFresh, [readingTailFresh],
-  );
+  const canUseReadingTail = useMemo(() => readingTailCheck(readingTailFresh), [readingTailFresh]);
   const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
     readingPosition?.read(), canUseReadingTail() ? readingTailRef.current : undefined,
   );
@@ -2562,9 +2563,7 @@ export function MessageRenderer({
 
   const handleFollowLatestRequest = useCallback((requestKey: unknown) => {
     if (requestKey === null || requestKey === undefined) return;
-    const currentItems = typeof listDataRef !== 'undefined'
-      ? listDataRef.current
-      : (typeof listData !== 'undefined' ? listData : []);
+    const currentItems = listDataRef.current;
     const currentReply = findMobileLatestTurnReply(currentItems);
     const parsedRequest = parseMobileFollowLatestRequest(requestKey);
     if (parsedRequest.isSend && currentReply) {
@@ -2602,7 +2601,7 @@ export function MessageRenderer({
     }
     replyBaselineContentHeightRef.current = null;
     scrollToBottom();
-  }, [listData, scrollToBottom]);
+  }, [scrollToBottom]);
 
   const followRequestWasActiveRef = useRef(historyActive);
   useEffect(() => {
@@ -3541,9 +3540,9 @@ export function MessageRenderer({
     scheduleHistoryAnchorRestore,
   ]);
 
-  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined) => {
+  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined, tailUsable: boolean) => {
     if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
-      saved, canUseReadingTail() ? readingTailRef.current : undefined,
+      saved, tailUsable ? readingTailRef.current : undefined,
     )) return 'ineligible';
     const rows = listDataRef.current;
     for (const candidate of [saved.anchor, ...(saved.anchor.fallbacks ?? [])]) {
@@ -3564,7 +3563,7 @@ export function MessageRenderer({
       return 'applied';
     }
     return 'waiting-for-row';
-  }, [canUseReadingTail, markProgrammaticScroll, reconcileReopeningAnchor]);
+  }, [markProgrammaticScroll, reconcileReopeningAnchor]);
 
   useLayoutEffect(() => {
     if (initialAnchorDoneRef.current) return;
@@ -3604,7 +3603,7 @@ export function MessageRenderer({
       setIsAwayFromBottom(true);
     } else {
       const saved = readingPosition?.read();
-      const result = seekReadingBookmark(saved);
+      const result = seekReadingBookmark(saved, canUseReadingTail());
       if (result === 'applied') return;
       if (entryBookmarkRef.current === undefined
         && (result === 'waiting-for-row' || (!saved && readingPosition?.isHydrating()))) {
@@ -3629,6 +3628,7 @@ export function MessageRenderer({
   }, [
     historyPositioning,
     readingPosition,
+    canUseReadingTail,
     seekReadingBookmark,
     initialRevealProgress,
     listData.length,
@@ -3653,7 +3653,7 @@ export function MessageRenderer({
         return;
       }
       const saved = readingPosition?.read();
-      const seekResult = seekReadingBookmark(saved);
+      const seekResult = seekReadingBookmark(saved, canUseReadingTail());
       if (seekResult === 'waiting-for-row') return;
       if (seekResult === 'applied' && typeof anchoredTurnTopKeyRef !== 'undefined') {
         anchoredTurnTopKeyRef.current = null;
@@ -7713,7 +7713,7 @@ function MarkdownBodyBase({
       selectable === true
     && !inlines.some((inline) => inline.type === 'image' && imageRendersPreview(inline))
   ), [imageRendersPreview, selectable]);
-  const openMarkdownImage = useCallback((url: string, alt?: string) => {
+  const openMarkdownImage = useStableCallback((url: string, alt?: string) => {
     if (!onOpenPayload) return;
     const resolvedUrl = managedImagePreviewUrl(url) ?? mobileMarkdownImageUrlForWorkdir(
       url,
@@ -7728,19 +7728,11 @@ function MarkdownBodyBase({
       { kind: 'image', url: resolvedUrl, title, previewable: isMobileMarkdownImageDirectUrl(resolvedUrl) },
       title,
     ));
-  }, [
-    chatFilePathContext?.remoteHostId,
-    chatFilePathContext?.sessionId,
-    chatFilePathContext?.workdir,
-    markdownImageCacheKey,
-    managedImagePreviewUrl,
-    onOpenPayload,
-  ]);
-  const openMarkdownMedia = useMemo(() => onOpenPayload
-    ? (url: string, title: string, kind: 'video') => {
-      onOpenPayload(buildMediaPayload({ kind, url, title, previewable: false }, title));
-    }
-    : undefined, [onOpenPayload]);
+  });
+  const openVideo = useStableCallback((url: string, title: string, kind: 'video') => {
+    onOpenPayload?.(buildMediaPayload({ kind, url, title, previewable: false }, title));
+  });
+  const openMarkdownMedia = onOpenPayload ? openVideo : undefined;
   const renderManagedImage = useCallback((inline: Extract<MobileMarkdownInline, { type: 'image' }>) => {
     const url = managedImagePreviewUrl(inline.url);
     if (!url) return null;
@@ -7859,41 +7851,10 @@ function MarkdownBodyBase({
       </MarkdownSelectableText>
     );
   };
-  const renderCodeBlock = useCallback((block: { key?: string; language?: string; text: string }): ReactNode => {
-    const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
-    const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
-    return (
-      <View key={block.key} style={styles.markdownCodeFrame}>
-        <View
-          style={[
-            styles.markdownCodeContent,
-            {
-              paddingHorizontal: layout.codePaddingHorizontal,
-              paddingBottom: layout.codePaddingVertical,
-              paddingTop: layout.codePaddingVertical,
-            },
-            showCodeCopyButton && styles.markdownCodeContentWithCopy,
-          ]}
-        >
-          <HighlightedCodeText
-            SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
-            allowIosUITextView={singleBlockAllowsIosUITextView}
-            language={block.language}
-            selectable={selectable === true}
-            styles={styles}
-            text={block.text}
-          />
-        </View>
-        {showCodeCopyButton ? (
-            <MarkdownBlockCopyButton text={block.text} />
-          ) : null}
-      </View>
-    );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, styles]);
-  const renderSvgSource = useCallback(
-    (svgText: string): ReactNode => renderCodeBlock({ language: 'svg', text: svgText }),
-    [renderCodeBlock],
-  );
+  const renderCodeBlock = useMemo(() => codeBlockRenderer({
+    allowIosUITextView: allowIosUITextView && !boundTextRuns, copyEnabled: codeCopyEnabled, layout, selectable, spanFor, styles,
+  }), [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, styles]);
+  const renderSvgSource = useMemo(() => svgSourceRenderer(renderCodeBlock), [renderCodeBlock]);
   const renderSingleBlock = useCallback((block: MobileMarkdownBlock): ReactNode => {
     const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
     const singleBlockSpanFor = (blockSelectable: boolean) => blockSelectable && singleBlockAllowsIosUITextView
@@ -8143,6 +8104,50 @@ function MarkdownBodyBase({
       ) : null}
     </View>
   </MarkdownLinkActivationContext.Provider>;
+}
+
+function codeBlockRenderer({ allowIosUITextView, copyEnabled, layout, selectable, spanFor, styles }: {
+  allowIosUITextView: boolean;
+  copyEnabled: boolean;
+  layout: MessageContentLayout;
+  selectable: boolean | undefined;
+  spanFor: (blockSelectable: boolean) => typeof Text | undefined;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  return (block: { key?: string; language?: string; text: string }): ReactNode => {
+    const showCodeCopyButton = copyEnabled && block.text.trim().length > 0;
+    return (
+      <View key={block.key} style={styles.markdownCodeFrame}>
+        <View
+          style={[
+            styles.markdownCodeContent,
+            {
+              paddingHorizontal: layout.codePaddingHorizontal,
+              paddingBottom: layout.codePaddingVertical,
+              paddingTop: layout.codePaddingVertical,
+            },
+            showCodeCopyButton && styles.markdownCodeContentWithCopy,
+          ]}
+        >
+          <HighlightedCodeText
+            SpanComponent={spanFor(selectable === true && allowIosUITextView) ?? Text}
+            allowIosUITextView={allowIosUITextView}
+            language={block.language}
+            selectable={selectable === true}
+            styles={styles}
+            text={block.text}
+          />
+        </View>
+        {showCodeCopyButton ? (
+            <MarkdownBlockCopyButton text={block.text} />
+          ) : null}
+      </View>
+    );
+  };
+}
+
+function svgSourceRenderer(renderCodeBlock: ReturnType<typeof codeBlockRenderer>) {
+  return (svgText: string): ReactNode => renderCodeBlock({ language: 'svg', text: svgText });
 }
 
 function clickableInlineStyle(
