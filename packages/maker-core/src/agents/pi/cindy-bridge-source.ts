@@ -65,6 +65,7 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
 export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
+export const CINDY_PI_QUESTION_SELECT_STATUS = 'cindy:question-select';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
 export const CINDY_PI_MODEL_REQUEST_INPUT_PREFIX = '[CINDY_MODEL_REQUEST]:';
 export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
@@ -3736,11 +3737,16 @@ class CindyMcpGateway {
     if (!tool) return null;
     const args = recordInput(record.args);
     if (tool.serverName === 'cindy_helper' && tool.name === 'call_tool'
-      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args') && Object.hasOwn(args, 'args2')
-      && !Object.hasOwn(recordInput(tool.inputSchema.properties), 'args2')) {
-      return 'Invalid send_to_session call: no message was sent. Received args.args2 instead of args.args. '
-        + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
-        + 'Keep the outer args unchanged.';
+      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args')) {
+      const declared = recordInput(tool.inputSchema.properties);
+      const misplaced = Object.keys(args).filter(key => key !== 'name' && !Object.hasOwn(declared, key));
+      if (misplaced.length > 0) {
+        const named = misplaced.filter(key => /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(key)).sort().slice(0, 5);
+        return 'Invalid send_to_session call: no message was sent. Received '
+          + (named.length > 0 ? named.map(key => 'args.' + key).join(', ') : 'unrecognized keys') + ' instead of args.args. '
+          + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
+          + 'Keep the outer args unchanged.';
+      }
     }
     if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
     const schema = tool.inputSchema;
@@ -4822,7 +4828,7 @@ function registerCindyQuestionTool(pi: any): void {
         } },
       }, required: ['questions'], additionalProperties: false,
     },
-    execute: async (_id: string, params: any, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) => {
+    execute: async (toolCallId: string, params: any, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) => {
       const questions = params?.questions;
       if (!Array.isArray(questions) || questions.length < 1 || questions.length > 3
         || questions.some((q: any) => !q || typeof q.question !== 'string'
@@ -4839,6 +4845,7 @@ function registerCindyQuestionTool(pi: any): void {
       let cancelled = false;
       for (const q of questions) {
         if (signal?.aborted) { cancelled = true; break; }
+        if (q.options) ctx.ui.setStatus?.(${JSON.stringify(CINDY_PI_QUESTION_SELECT_STATUS)}, toolCallId);
         const answer = q.options
           ? await ctx.ui.select(q.question, q.options)
           : await ctx.ui.input(q.question);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { useTranslation } from 'react-i18next';
 import { Share } from 'lucide-react-native';
@@ -7,6 +7,7 @@ import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
+import { useMessageHistoryActive } from './messageHistoryActivity';
 import { formatRemoteMediaSize, type ResolveRemoteMediaFn } from './remoteMedia';
 import { nativeFileShare } from './nativeFileShare';
 
@@ -17,6 +18,7 @@ export function DeliveredFiles({ files, open, resolve }: {
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
+  const focused = useMessageHistoryActive();
   const request = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState('');
   const [failed, setFailed] = useState('');
@@ -42,6 +44,15 @@ export function DeliveredFiles({ files, open, resolve }: {
       request.current = null;
     }
   };
+  const failureText = failed ? failed + ' · ' + t('files.browser.shareFailed') : '';
+  const lastFailure = useRef('');
+  useEffect(() => {
+    if (lastFailure.current === failureText) return;
+    lastFailure.current = failureText;
+    if (failureText && focused && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibilityWithOptions(failureText, { queue: true });
+    }
+  }, [failureText, focused]);
   const visible = expanded ? files : files.slice(0, 5);
   const batch = files.length > 1 && resolve;
   const zip = batch && (!nativeFileShare() || files.length > 20);
@@ -60,7 +71,7 @@ export function DeliveredFiles({ files, open, resolve }: {
           </View>
         </MessageContentOpenButton>
         {resolve && <MessageContentOpenButton accessibilityLabel={t('files.browser.exportShare') + ' ' + name}
-          disabled={!!progress} style={styles.share} onPress={() => void share([file])}>
+          disabled={!!progress} busy={!!progress} style={styles.share} onPress={() => void share([file])}>
           <Share color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
         </MessageContentOpenButton>}
       </View>;
@@ -69,7 +80,7 @@ export function DeliveredFiles({ files, open, resolve }: {
       onPress={() => setExpanded(true)} style={styles.action}>
       <Text style={[styles.name, { color: colors.textPrimary }]}>{t('files.browser.showAll')} ({files.length})</Text>
     </MessageContentOpenButton>}
-    {!!failed && <Text style={[styles.detail, styles.status, { color: colors.errorText }]}>{failed} · {t('files.browser.shareFailed')}</Text>}
+    {!!failureText && <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.errorText }]}>{failureText}</Text>}
     {progress ? <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.textSecondary }]}>
       {t('files.browser.exporting')} {progress}
     </Text> : batch ? <MessageContentOpenButton accessibilityLabel={label}
