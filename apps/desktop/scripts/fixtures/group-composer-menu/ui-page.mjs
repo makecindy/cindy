@@ -43,6 +43,7 @@ export default {
     'src/renderer/components/new-chat/ComposerAttachments': 'export const AttachmentRejectionStrip = () => null; export const ThumbnailStrip = () => null;',
   },
   cases: {
+    suggestion: { about: 'Tab fills a group draft without sending it', data: { suggestion: true } },
     default: { about: 'Group + menu with its short description' },
     steps: { about: 'Group + menu with a wrapping step-by-step description', data: { divisionSteps: true } },
     'custom-font': {
@@ -51,6 +52,19 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'suggestion') {
+      const input = page.getByRole('textbox');
+      const prompt = '帮我查一下返程车票';
+      await input.focus();
+      await page.getByText(prompt, { exact: true }).waitFor();
+      await ui.capture('suggestion');
+      await input.press('Tab');
+      assert.equal(await input.inputValue(), prompt);
+      await input.press('Backspace');
+      assert.equal(await input.inputValue(), prompt.slice(0, -1));
+      await ui.capture('editable');
+      return;
+    }
     const trigger = page.getByRole('button', { name: await ui.t('bots.groupChat.composer.more'), exact: true });
     await trigger.click();
     const menu = page.getByRole('menu');
@@ -73,8 +87,10 @@ export default {
       }
     };
     const rows = menu.getByRole('menuitem');
+    const rowCount = await rows.count();
+    assert.ok(rowCount > 0, 'The composer menu must expose at least one action');
     for (let repeat = 0; repeat < 2; repeat++) {
-      for (let index = 0; index < await rows.count(); index++) {
+      for (let index = 0; index < rowCount; index++) {
         await rows.nth(index).hover();
         await stable();
         assert.equal(await rows.nth(index).evaluate(el => getComputedStyle(el).fontWeight), '500');
@@ -85,7 +101,7 @@ export default {
     for (const [key, index] of [['Home', 0], ['ArrowDown', 1], ['ArrowUp', 0]]) {
       await page.keyboard.press(key);
       await stable();
-      assert.equal(await rows.nth(index).evaluate(el => el === document.activeElement), true);
+      assert.equal(await rows.nth(Math.min(index, rowCount - 1)).evaluate(el => el === document.activeElement), true);
     }
     await ui.capture('keyboard');
     await page.keyboard.press('Escape');

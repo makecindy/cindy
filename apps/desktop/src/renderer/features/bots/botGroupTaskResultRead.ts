@@ -1,7 +1,43 @@
 import { makerChatStore } from '@/lib/makerChatStore';
 import { acknowledgeGroupReply } from '@/lib/sessionAttentionStore';
-import type { BotGroupDetail, BotGroupMessageView } from '../../../shared/botGroupChat';
+import type { BotGroupDetail, BotGroupMemberView, BotGroupMessageView } from '../../../shared/botGroupChat';
 import { getCompanionCloudSnapshot } from './companionCloudStore';
+
+export function isLocalGroupTaskResult(groupId: string, members: readonly BotGroupMemberView[],
+  message: BotGroupMessageView, selfDevice = getCompanionCloudSnapshot().selfDeviceId) {
+  if (!selfDevice) return false;
+  const ref = message.process;
+  return ref && ref.groupId === groupId && ref.deviceId === selfDevice
+    && !message.deleted && message.authorKind === 'bot' && message.kind === 'message'
+    && ['group-cindy:', 'group-task:'].some(prefix => ref.clientId.startsWith(prefix + ref.executionId + ':'))
+    && members.some(member => member.botId === message.authorBotId && (member.isOwned || member.assistant));
+}
+
+export function localGroupTaskIdentity(
+  groupId: string,
+  members: readonly BotGroupMemberView[],
+  messages: readonly BotGroupMessageView[],
+  message: BotGroupMessageView,
+  selfDevice = getCompanionCloudSnapshot().selfDeviceId,
+) {
+  if (!isLocalGroupTaskResult(groupId, members, message, selfDevice)) return null;
+  const childSessionId = message.process?.sessionId;
+  if (!childSessionId) return null;
+  const threadRootId = message.threadRootId ?? undefined;
+  const matches = messages.filter((candidate) => {
+    const meta = candidate.task?.meta;
+    return (candidate.threadRootId ?? undefined) === threadRootId
+      && candidate.task?.state === 'completed'
+      && meta?.role === 'delegation-request'
+      && meta.childSessionId === childSessionId
+      && meta.delegationId
+      && (meta.toBotId ?? meta.fromBotId) === message.authorBotId;
+  });
+  const delegationIds = new Set(matches.map(candidate => candidate.task!.meta.delegationId));
+  if (delegationIds.size !== 1) return null;
+  const delegationId = [...delegationIds][0]!;
+  return { childSessionId, delegationId, partnerBotId: message.authorBotId! };
+}
 
 export function acknowledgeVisibleGroupTaskResults(
   group: BotGroupDetail,
@@ -11,11 +47,7 @@ export function acknowledgeVisibleGroupTaskResults(
   const selfDevice = getCompanionCloudSnapshot().selfDeviceId;
   if (!selfDevice) return;
   const candidates = new Map(messages.filter(message => {
-    const ref = message.process;
-    return ref && ref.groupId === group.id && ref.deviceId === selfDevice
-      && !message.deleted && message.authorKind === 'bot' && message.kind === 'message'
-      && ['group-cindy:', 'group-task:'].some(prefix => ref.clientId.startsWith(prefix + ref.executionId + ':'))
-      && group.members.some(member => member.botId === message.authorBotId && (member.isOwned || member.assistant));
+    return isLocalGroupTaskResult(group.id, group.members, message, selfDevice);
   }).map(message => [message.id, message]));
   if (!candidates.size) return;
   const viewport = element.getBoundingClientRect();
