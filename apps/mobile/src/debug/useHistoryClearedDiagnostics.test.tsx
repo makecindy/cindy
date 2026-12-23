@@ -234,3 +234,26 @@ it('treats opening, switching or leaving a detached section as a new list, not a
   vi.advanceTimersByTime(60_000);
   expect(native.health).not.toHaveBeenCalled();
 });
+
+it('stops excusing a disappearance with a clear that has been on screen for longer than the confirmation window', () => {
+  show();
+  show({ clearedAtMs: 200 });
+  vi.advanceTimersByTime(2_000);
+  show({ clearedAtMs: 200, messageCount: 0 });
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).not.toHaveBeenCalled();
+
+  show({ clearedAtMs: 200 });
+  show({ clearedAtMs: 300 });
+  vi.advanceTimersByTime(10_000);
+  show({ clearedAtMs: 300, messageCount: 0 });
+  vi.advanceTimersByTime(3_000);
+  expect(native.health).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ previousItemCount: 12 }));
+
+  show({ clearedAtMs: 300 });
+  show({ resets: 2, clearedAtMs: 300 });
+  vi.advanceTimersByTime(10_000);
+  show({ resets: 3, clearedAtMs: 300, messageCount: 0 });
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).toHaveBeenCalledTimes(1);
+});
