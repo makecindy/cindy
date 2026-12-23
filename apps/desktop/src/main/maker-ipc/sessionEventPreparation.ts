@@ -477,7 +477,6 @@ export function prepareSessionEvent(
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
     if (
-      session.sdkSessionId &&
       event.turnScope !== 'background' &&
       !event.runtimeRecovery &&
       !isPlannedUpgradeClose &&

@@ -721,7 +721,7 @@ export function createTurnExecutor(deps) {
         const hasRecoverableContext =
           session.resumedFromNativeSession === true ||
           autoResumeStepDeps()?.interruptedTurnAutoResumeGuard.hasObservedProgress?.(sessionId) === true;
-        if (session.sdkSessionId && !event.runtimeRecovery && event.data?.reason !== 'remote_daemon_closed') {
+        if (!event.runtimeRecovery && event.data?.reason !== 'remote_daemon_closed') {
           rememberSessionZeroUsageFailure(
             sessionId,
             session.sdkSessionId,

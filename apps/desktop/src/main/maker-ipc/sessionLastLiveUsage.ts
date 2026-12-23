@@ -53,13 +53,9 @@ export function rememberSessionZeroUsageFailure(
   eventUsage?: unknown,
   canRecord = true,
 ): void {
-  if (!sessionId || !sdkSessionId) return;
-  const contextTokens = positiveOrZero(usage?.contextTokens);
-  if ((contextTokens !== null && contextTokens > 0) || hasPositiveTokenUsage(eventUsage)) {
-    zeroUsageFailureBySession.delete(sessionId);
-    return;
-  }
-  if (!canRecord || contextTokens !== 0) return;
+  forgetSessionZeroUsageFailure(sessionId);
+  if (!sessionId || !sdkSessionId || !canRecord) return;
+  if (positiveOrZero(usage?.contextTokens) !== 0 || hasPositiveTokenUsage(eventUsage)) return;
   const previous = lastLiveUsageBySession.get(sessionId);
   if (previous && previous.contextTokens > 0) return;
   zeroUsageFailureBySession.set(sessionId, {

@@ -1072,41 +1072,39 @@ describe('production Session event pipeline', () => {
     }
   });
 
-  it('records a zero-usage failure only when a fresh session fails before producing usage', async () => {
+  it.each([
+    { name: 'output without usage', progress: true, expected: false },
+    { name: 'positive error usage', usage: { inputTokens: 120_000 }, expected: false },
+    { name: 'successful completion', success: true, expected: false },
+    { name: 'another empty 403', expected: true },
+    { name: 'resumed native session', resumed: true, expected: false },
+    { name: 'positive context snapshot', contextTokens: 1200, expected: false },
+  ])('records a zero-usage failure after a first 403 and $name only when eligible', async ({
+    progress, usage, success, resumed, contextTokens, expected,
+  }) => {
     _resetSessionLastLiveUsageForTests();
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
     Object.defineProperty(h.session, 'sdkSessionId', { value: 'pi-native-403', configurable: true });
+    const forbidden = { message: '403 Forbidden', errorStatus: 403, isTerminal: true };
+    let snapshotTokens = 0;
+    let observedProgress = false;
+    h.session.getUsageSnapshot = () => ({
+      contextTokens: snapshotTokens, contextWindow: 250_000, tokenUsage: snapshotTokens, costUsd: 0,
+    });
+    h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => observedProgress);
     try {
-      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
-      h.session.getUsageSnapshot = () => ({ contextTokens: 0, contextWindow: 250_000, tokenUsage: 0, costUsd: 0 });
-      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
+      h.emit(event('error', forbidden, { source: 'pi' }));
       expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(true);
 
-      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => true);
-      h.emit(event('error', {
-        message: 'Provider failed after producing output',
-        isTerminal: true,
-        usage: { inputTokens: 120_000 },
-      }, { source: 'pi' }));
-      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
-
-      _resetSessionLastLiveUsageForTests();
-      Object.defineProperty(h.session, 'resumedFromNativeSession', { value: true, configurable: true });
-      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
-      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
-
-      _resetSessionLastLiveUsageForTests();
-      Object.defineProperty(h.session, 'resumedFromNativeSession', { value: false, configurable: true });
-      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => true);
-      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
-      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
-
-      _resetSessionLastLiveUsageForTests();
-      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
-      h.session.getUsageSnapshot = () => ({ contextTokens: 1200, contextWindow: 250_000, tokenUsage: 1200, costUsd: 0 });
-      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
-      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
+      observedProgress = progress ?? false;
+      snapshotTokens = contextTokens ?? 0;
+      Object.defineProperty(h.session, 'resumedFromNativeSession', { value: resumed ?? false, configurable: true });
+      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+      h.emit(success
+        ? event('done', {}, { source: 'pi' })
+        : event('error', { ...forbidden, usage }, { source: 'pi' }));
+      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(expected);
     } finally {
       _resetSessionLastLiveUsageForTests();
       await h.dispose();
