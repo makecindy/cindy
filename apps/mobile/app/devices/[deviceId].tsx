@@ -65,7 +65,9 @@ import {
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import { selectVisibleDeviceSessions, sessionMatchesProjectDir } from '@/session/mobileHome';
-import { automationScopeItems, nestedAutomationRouteParams, parseRouteStringList, useHomeViewAllFilter } from '@/session/homeSearchScope';
+import {
+  automationScopeItems, homeViewAllSearchOrigins, nestedAutomationRouteParams, parseRouteStringList, useHomeViewAllFilter, useHomeViewAllSearch,
+} from '@/session/homeSearchScope';
 import { HomeListViewportContext, HomeSessionRow, useHomeFilterClock } from '@/session/HomeSurface';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { createDisclosureListCell, ListDisclosureScope, useListDisclosureTransition } from '@/session/listDisclosureTransition';
@@ -171,9 +173,10 @@ function DeviceDetailScreenContent() {
     viewAllAgent?: string;
     viewAllActivity?: string;
     viewAllProjects?: string;
+    viewAllDevices?: string;
     search?: string;
   }>();
-  const { search, viewAllStatus, viewAllAgent, viewAllActivity } = params;
+  const { search, viewAllStatus, viewAllAgent, viewAllActivity, viewAllDevices } = params;
   const deviceId = readRouteString(params.deviceId) ?? '';
   const deviceName = deviceDisplayName(deviceId, readRouteString(params.name) ?? readRouteString(params.deviceName));
   const projectWorkingDir = readRouteString(params.workingDir);
@@ -265,11 +268,11 @@ function DeviceDetailScreenContent() {
   const effectiveError = resolveVisibleConnectionError(error, deviceUnresponsive);
   const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
     && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
-  const searchOrigins = useMemo(() => (deviceId ? [{
+  const searchOrigins = useMemo(() => homeViewAllSearchOrigins(deviceId ? [{
     deviceId,
     deviceName,
     reachable: !deviceUnresponsive,
-  }] : []), [deviceId, deviceName, deviceUnresponsive]);
+  }] : [], projectWorkingDir, viewAllFilter && viewAllDevices), [deviceId, deviceName, deviceUnresponsive, projectWorkingDir, viewAllFilter, viewAllDevices]);
   const searchProjects = useMemo(
     () => listConversationSearchProjects(sessions, deviceId ? new Set([deviceId]) : undefined, projectAliases),
     [deviceId, sessions, projectAliases],
@@ -281,6 +284,7 @@ function DeviceDetailScreenContent() {
     projects: searchProjects,
     projectAliases,
   });
+  useHomeViewAllSearch(indexedSearch, viewAllFilter && params);
   const searchQuery = indexedSearch.query;
   const setSearchQuery = indexedSearch.setQuery;
   const searchFilterA11y = t('devices.list.search.filterAria', {
@@ -546,10 +550,10 @@ function DeviceDetailScreenContent() {
     guardedPush({
       pathname: '/devices/[deviceId]',
       params: nestedAutomationRouteParams(group, { deviceId, name: deviceName }, {
-        search, viewAllStatus, viewAllAgent, viewAllActivity,
+        search, viewAllStatus, viewAllAgent, viewAllActivity, viewAllDevices,
       }),
     });
-  }, [deviceId, deviceName, guardedPush, search, viewAllStatus, viewAllAgent, viewAllActivity]);
+  }, [deviceId, deviceName, guardedPush, search, viewAllStatus, viewAllAgent, viewAllActivity, viewAllDevices]);
 
   const actionOverlays = (
     <>

@@ -1,11 +1,12 @@
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo } from 'react';
 import {
-  createConversationSearchSessionFilter,
+  createConversationSearchDirectoryFilter, createConversationSearchSessionFilter,
   type ConversationSearchAgentFilter,
   type ConversationSearchLastActivityFilter,
   type ConversationSearchStatusFilter,
 } from '@cindy/maker-shared/conversation-search';
 import { automationGroupKey, type RemoteAutomationSessionGroup, type RemoteSessionListItem } from '@cindy/maker-shared/session-list';
+import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
 import {
   cachedHomeSearchOrigins, createHomeSearchSessionFilter, homeSearchDeviceIdentity, selectedProjectDirectories,
@@ -15,6 +16,7 @@ import {
 import type { HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { excludeOrcaWorkerSessions, sessionMatchesProjectDir } from './mobileHome';
 import type { RemoteSession } from './types';
+import type { useConversationSearch } from './useConversationSearch';
 
 export function homeSearchScope(
   sessions: readonly RemoteSession[],
@@ -87,6 +89,7 @@ interface ViewAllParams {
   viewAllAgent?: string;
   viewAllActivity?: string;
   viewAllProjects?: string;
+  viewAllDevices?: string;
 }
 
 interface AutomationDestination {
@@ -110,10 +113,28 @@ function automationRouteParams(
   };
 }
 
+export function homeProjectRouteParams(filters: ViewAllParams, { selection, projects }: {
+  selection: ConversationSearchProjectSelection;
+  projects: readonly ConversationSearchProjectOption[];
+}): ViewAllParams {
+  if (!filters.viewAllStatus || selection === 'all' || !projects.some(project => project.physicalProjects)) return filters;
+  const scopes = [...selectedProjectDirectories(selection, projects, 'home')].flatMap(([id, dirs]) => dirs.map(dir => `${id}\n${dir}`));
+  return { ...filters, viewAllDevices: JSON.stringify(scopes).replace(/%/g, '\\u0025') };
+}
+
+function physicalProjectMatcher(devices: string) {
+  const scopes = parseRouteStringList(devices).flatMap((scope) => {
+    const split = scope.indexOf('\n');
+    const dir = scope.slice(split + 1);
+    return split > 0 && dir.trim() ? [{ id: scope.slice(0, split), matches: createConversationSearchDirectoryFilter([dir]) }] : [];
+  });
+  return (id: string | undefined, dir: string | null | undefined) => scopes.some(scope => scope.id === id && scope.matches(dir));
+}
+
 export function homeAutomationRouteParams(
   group: RemoteAutomationSessionGroup,
   destination: AutomationDestination,
-  viewAll: ViewAllParams,
+  filters: ViewAllParams,
   scope: {
     allProjects?: boolean;
     selection: ConversationSearchProjectSelection;
@@ -121,6 +142,7 @@ export function homeAutomationRouteParams(
   },
 ) {
   const { allProjects, selection, projects } = scope;
+  const viewAll = homeProjectRouteParams(filters, scope);
   if (!allProjects) return automationRouteParams(group, destination, group.items[0]?.session.workingDir?.trim(), viewAll);
   if (!viewAll.viewAllStatus || selection === 'all') return automationRouteParams(group, destination, undefined, viewAll);
   const selected = selectedProjectDirectories(selection, projects, 'home');
@@ -136,9 +158,9 @@ export function nestedAutomationRouteParams(
   current: ViewAllParams & { search?: string },
 ) {
   const primary = group.items.find((item) => item.session.id === group.primarySessionId) ?? group.items[0];
-  const { search, viewAllStatus, viewAllAgent, viewAllActivity } = current;
+  const { search, viewAllStatus, viewAllAgent, viewAllActivity, viewAllDevices } = current;
   return automationRouteParams(group, destination, primary?.session.workingDir?.trim(),
-    viewAllStatus && search !== '1' ? { viewAllStatus, viewAllAgent, viewAllActivity } : {});
+    viewAllStatus && search !== '1' ? { viewAllStatus, viewAllAgent, viewAllActivity, viewAllDevices } : {});
 }
 
 export function parseRouteStringList(value: string | null): string[] {
@@ -157,13 +179,17 @@ export function homeViewAllFilter(
   activity?: string | null,
   now = Date.now(),
   projects?: string,
+  devices?: string,
 ) {
   if (status !== 'active' && status !== 'archived' && status !== 'all') return undefined;
   if (agent !== 'cc' && agent !== 'codex' && agent !== 'pi' && agent !== 'acp' && agent !== 'all') return undefined;
   if (activity !== '1d' && activity !== '3d' && activity !== '7d' && activity !== '30d' && activity !== 'all') return undefined;
   const workingDirs = projects === undefined ? undefined : parseRouteStringList(projects).filter((dir) => dir.trim());
   if (workingDirs?.length === 0) return () => false;
-  return createConversationSearchSessionFilter({ status, agentKind: agent, lastActivity: activity, workingDirs }, now);
+  const matches = createConversationSearchSessionFilter({ status, agentKind: agent, lastActivity: activity, workingDirs }, now);
+  const inScope = devices === undefined ? undefined : physicalProjectMatcher(devices);
+  return (session: RemoteSession) => matches(session)
+    && (!inScope || inScope(session.deviceLinkDeviceId, sessionTaskProjectDirectory(session)));
 }
 
 export function useHomeViewAllFilter(params: {
@@ -174,13 +200,30 @@ export function useHomeViewAllFilter(params: {
   viewAllAgent?: string;
   viewAllActivity?: string;
   viewAllProjects?: string;
+  viewAllDevices?: string;
 }, tick: number) {
   const status = (params.workingDir || params.automationGroupKey) && params.search !== '1'
     ? params.viewAllStatus : undefined;
-  const { viewAllAgent, viewAllActivity } = params;
+  const { viewAllAgent, viewAllActivity, viewAllDevices } = params;
   const projects = params.automationGroupKey ? params.viewAllProjects : undefined;
-  return useMemo(() => homeViewAllFilter(status, viewAllAgent, viewAllActivity, tick || Date.now(), projects),
-    [status, viewAllAgent, viewAllActivity, tick, projects]);
+  return useMemo(() => homeViewAllFilter(status, viewAllAgent, viewAllActivity, tick || Date.now(), projects, viewAllDevices),
+    [status, viewAllAgent, viewAllActivity, tick, projects, viewAllDevices]);
+}
+
+export function homeViewAllSearchOrigins(origins: ConversationSearchDeviceOrigin[], dir: string | null, devices?: string) {
+  if (devices === undefined) return origins;
+  const inScope = physicalProjectMatcher(devices);
+  return origins.filter(({ deviceId }) => inScope(deviceId, dir)).map(origin => ({ ...origin, physicalOnly: true }));
+}
+
+export function useHomeViewAllSearch(search: ReturnType<typeof useConversationSearch>, params?: ViewAllParams) {
+  const { setStatusFilter, setAgentFilter, setLastActivityFilter } = search;
+  const { viewAllStatus: status = 'all', viewAllAgent: agent = 'all', viewAllActivity: activity = 'all' } = params ?? {};
+  useLayoutEffect(() => {
+    setStatusFilter(status as ConversationSearchStatusFilter);
+    setAgentFilter(agent as ConversationSearchAgentFilter);
+    setLastActivityFilter(activity as ConversationSearchLastActivityFilter);
+  }, [status, agent, activity, setStatusFilter, setAgentFilter, setLastActivityFilter]);
 }
 
 export function automationScopeItems(

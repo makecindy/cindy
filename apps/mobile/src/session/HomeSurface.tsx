@@ -285,7 +285,7 @@ import {
   useRemoteScheduleMirrorInvalidations,
 } from '@/scheduler/remoteScheduleEvents';
 import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilterSheet';
-import { homeAutomationRouteParams, homeSearchScope, homeViewAllParams, useFilteredHomeQuestions } from '@/session/homeSearchScope';
+import { homeAutomationRouteParams, homeProjectRouteParams, homeSearchScope, homeViewAllParams, useFilteredHomeQuestions } from '@/session/homeSearchScope';
 import {
   homeSearchProjectsReady,
   conversationSearchAllowsLocalWrites,
@@ -4368,7 +4368,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         deviceId: project.deviceId,
         name: project.deviceName,
         statusFilter: listStatus,
-        ...(search ? { search: '1' } : viewAllParams),
+        ...(search ? { search: '1' } : homeProjectRouteParams(viewAllParams, projectScopeRef.current)),
         workingDir: project.workingDir,
         projectName: project.title,
       },
