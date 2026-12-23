@@ -90,7 +90,7 @@ export function buildNativeCrashDiagnostic(
   now?: number,
 ): StructuredDiagnosticEventInput {
   const scene = safeCrashScene(record.scene);
-  const { origin, work, anr, summaryMs } = safeProcessEvidence(record);
+  const { origin, work, anr, summaryMs, resource } = safeProcessEvidence(record);
   const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
   const signal = record.reason === 'signaled'
     ? record.status === 11 ? 'SIGSEGV' : record.status === 9 ? 'SIGKILL' : undefined
@@ -113,7 +113,7 @@ export function buildNativeCrashDiagnostic(
       action: scene,
       component: enhanced ? `${origin ?? 'unknown'}|summary=${summaryMs ?? 'u'}` : undefined,
       phase: work,
-      stage: anr ?? signal,
+      stage: anr ?? signal ?? resource,
       errorName: safeCrashClass(record.exceptionClass),
       sizeBucket: record.pssBucket,
       source: record.source,
