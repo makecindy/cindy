@@ -62,6 +62,23 @@ const deps = (remote?: PluginCompanionRemoteDeps) => ({
 const refOf = (sessionId: string, requestId: string) => createHash('sha256').update(`${sessionId}\n${requestId}`).digest('hex').slice(0, 32);
 const answering = { ghostId: 'office', guard: () => {} };
 
+vi.mock('../botLinkedProjects.js', () => ({
+  botLinkedProjectAccess: async (id: string) => ({
+    read: async () => [
+      { name: id, path: '/local', linked: true, available: true },
+      { name: 'other', path: '/other', linked: false, available: true },
+      { name: 'remote', path: '/remote', linked: true, deviceId: 'far', available: false },
+    ],
+  }),
+}));
+
+it('only exposes linked local projects of a visible local companion', async () => {
+  const host = createPluginCompanionHost(deps());
+  expect(await host.projects('ada', answering.guard)).toEqual([{ name: 'ada', path: '/local', available: true }]);
+  await expect(host.projects('far', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+  await expect(host.projects('gone', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+});
+
 beforeEach(() => {
   mocks.sources = [source('ada'), source('bo', { needsAttention: true }), source('gone', { hiddenAt: 1 }), source('far')];
   mocks.activities.clear();

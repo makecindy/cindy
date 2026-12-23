@@ -4740,6 +4740,19 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
     await bridge.api.host.capabilities();
     expect(sent).toEqual([{ type: 'host-request', kind: 'capabilities' }]);
   });
+
+  it('routes linked project reads to the companion slot without sending a conversation message', async () => {
+    const sent: unknown[] = [];
+    const bridge = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'demo' }),
+      send: async (payload) => {
+        sent.push(payload);
+        return { ok: true, data: { projects: [] } };
+      },
+    });
+    expect(await bridge.api.companions.projects({ companionId: 'a' })).toEqual({ projects: [] });
+    expect(sent).toEqual([{ type: 'companions-request', kind: 'projects', companionId: 'a' }]);
+  });
 });
 
 describe('ghost · 宿主代启子进程(node.childSpawn,2026-07-23)', () => {

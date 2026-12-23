@@ -10889,12 +10889,13 @@ export function registerGhostIpc(
         if (!window || !isTrustedAppRendererWindow(window)) return Promise.resolve(false);
         return createWindowGhostInstallConsentPrompt(window.webContents)({ purpose: 'task-capability', initiator: 'user', origin: 'local-file', facts });
       };
-      const answering = (payload as { kind?: unknown } | null)?.kind === 'answer';
-      if (answering && findGhostForInstanceId(id)?.manifest.agent?.targets !== true) {
+      const kind = (payload as { kind?: unknown } | null)?.kind;
+      const needsTargets = kind === 'answer' || kind === 'projects';
+      if (needsTargets && findGhostForInstanceId(id)?.manifest.agent?.targets !== true) {
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       try {
-        const capabilities: PluginTaskCapability[] = answering ? ['companions', 'tasks', 'targets'] : ['companions'];
+        const capabilities: PluginTaskCapability[] = needsTargets ? ['companions', 'tasks', 'targets'] : ['companions'];
         for (const capability of capabilities) {
           if (!await requestPluginTaskApproval(id, isCurrent, confirmCapability, false, capability)) {
             return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
@@ -10904,12 +10905,12 @@ export function registerGhostIpc(
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       const revision = pluginCompanionAuthorizationRevision(id);
-      const targetRevision = answering ? pluginTargetAuthorizationRevision(id) : null;
+      const targetRevision = needsTargets ? pluginTargetAuthorizationRevision(id) : null;
       return handlePluginCompanionRequest(pluginCompanionAdapter, pluginCompanionHub, payload, {
         ghostId: id,
         assertAuthorized: () => {
           if (!isCurrent() || !revision || pluginCompanionAuthorizationRevision(id) !== revision ||
-              (answering && (!targetRevision || pluginTargetAuthorizationRevision(id) !== targetRevision)))
+              (needsTargets && (!targetRevision || pluginTargetAuthorizationRevision(id) !== targetRevision)))
             throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
         },
       });

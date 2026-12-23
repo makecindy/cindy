@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { GhostPipeCompanionsChanged } from '../../shared/ghost.js';
 import type {
-  PluginCompanion, PluginCompanionAnswer, PluginCompanionAvatar, PluginCompanionHistory, PluginCompanionInteractionDetail, PluginCompanionReply,
+  PluginCompanion, PluginCompanionAnswer, PluginCompanionAvatar, PluginCompanionHistory, PluginCompanionInteractionDetail, PluginCompanionProject, PluginCompanionReply,
 } from '../../shared/pluginCompanions.js';
 
 export interface PluginCompanionAdapter {
+  projects(companionId: string, guard: () => void): Promise<PluginCompanionProject[]>;
   list(guard: () => void): Promise<PluginCompanion[]>;
   avatar(companionId: string, guard: () => void): Promise<PluginCompanionAvatar>;
   reply(companionId: string, guard: () => void): Promise<PluginCompanionReply | null>;
@@ -68,6 +69,14 @@ export async function handlePluginCompanionRequest(
         const companions = await adapter.list(ctx.assertAuthorized);
         ctx.assertAuthorized();
         return { ok: true as const, data: { companions, observedAt: Date.now() } };
+      }
+      case 'projects': {
+        const companionId = idParam(request.companionId);
+        if (!companionId) return fail('INVALID_PARAMS');
+        ctx.assertAuthorized();
+        const projects = await adapter.projects(companionId, ctx.assertAuthorized);
+        ctx.assertAuthorized();
+        return { ok: true as const, data: { projects } };
       }
       case 'avatar': {
         const companionId = idParam(request.companionId);

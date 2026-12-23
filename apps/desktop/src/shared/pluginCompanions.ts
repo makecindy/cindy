@@ -1,5 +1,11 @@
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 
+export interface PluginCompanionProject {
+  name: string;
+  path: string;
+  available: boolean;
+}
+
 export type PluginCompanionInteractionKind = 'question' | 'permission' | 'plan' | 'other';
 
 export interface PluginCompanionInteraction {
