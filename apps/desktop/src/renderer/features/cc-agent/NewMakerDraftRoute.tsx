@@ -9280,7 +9280,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 await window.electronAPI.deviceLink.invoke(
                   deviceId,
                   'local-db:sessions:patch-meta',
-                  // Older receivers validate patch keys and ignore the trailing argument.
                   [remoteSessionId, { title: placeholderTitle }, { titleRepeatsInput: true }],
                 );
               } catch {
