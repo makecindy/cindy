@@ -25,6 +25,8 @@ import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCor
 import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider';
 import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
 import { useSessionMessageNavigation } from '../features/cc-agent/hooks/useSessionMessageNavigation';
+import * as history from '../features/cc-agent/lib/sessionHistoryLocation';
+import { toast } from '../lib/toast';
 import { requestChatTaskFocus } from '../features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import * as transport from '../lib/makerTransport';
 import * as makerChatModule from '../lib/makerChatStore';
@@ -505,6 +507,164 @@ describe('MessageStream follow-latest lifecycle', () => {
       expect(rig.root.scrollTop).toBe(userTop);
     } finally {
       rig.dispose();
+    }
+  });
+
+  function pendingHistorySearchRig(sessionId: string, ownsHardwareScrollActions = true) {
+    let now = 0;
+    let frames: Array<[number, FrameRequestCallback]> = [];
+    let nextFrame = 0;
+    const pendingResolvers: Array<(value: { location: history.SessionHistoryLocation | null } | null) => void> = [];
+    const pendingRejectors: Array<(error: Error) => void> = [];
+    const locateSpy = vi.spyOn(history, 'locateSessionHistoryHit').mockImplementation(
+      () => new Promise((resolve, reject) => {
+        pendingResolvers.push(resolve);
+        pendingRejectors.push(reject);
+      }),
+    );
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockReturnValue('toast-id');
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const nav = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const mounted = mountStream(sessionId, undefined, 'raw', [older, recent], {
+      ...nav.result.current,
+      ownsHardwareScrollActions,
+    } as never);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.push([++nextFrame, cb]); return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames = frames.filter(([key]) => key !== id); });
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const root = mounted.viewport;
+    Object.defineProperty(root, 'scrollBy', { value: ({ top }: ScrollToOptions) => { root.scrollTop += top!; } });
+    const step = (at: number) => {
+      now = at;
+      const pending = frames;
+      frames = [];
+      act(() => { for (const [, cb] of pending) cb(at); });
+    };
+    const hardware = (input: 'command' | 'stick', direction: 'up' | 'down' = 'up') => {
+      if (input === 'command') {
+        act(() => { dispatchInputDeviceAction({ type: 'command',
+          commandId: direction === 'up' ? 'conversation.scrollUp' : 'conversation.scrollDown' }); });
+      } else {
+        act(() => { dispatchInputDeviceAction({ type: 'scroll', direction, intensity: 1 }); });
+        step(116);
+        act(() => { dispatchInputDeviceAction({ type: 'scroll-stop' }); });
+      }
+      return root.scrollTop;
+    };
+    const dispose = () => {
+      nav.unmount();
+      mounted.dispose();
+      clock.mockRestore();
+      locateSpy.mockRestore();
+      toastErrorSpy.mockRestore();
+      focus.mockRestore();
+      vi.useRealTimers();
+    };
+    return {
+      nav, mounted, root, step, hardware, dispose,
+      locateSpy, toastErrorSpy, pendingResolvers, pendingRejectors,
+      startSearch: (clientId: string) => act(() => {
+        requestChatTaskFocus(sessionId, clientId, 'history-search');
+      }),
+      makeLocation: () => ({
+        sessionId,
+        section: new HistoryViewController<HistoryChatMessage>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() }),
+        tail: new HistoryViewController<HistoryChatMessage>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() }),
+      }),
+    };
+  }
+
+  it.each((['command', 'stick'] as const).flatMap(input =>
+    (['up', 'down'] as const).map(direction => ({ input, direction }))))(
+    'invalidates a pending standalone history search on hardware $input $direction and preserves later searches',
+    async ({ input, direction }) => {
+      const rig = pendingHistorySearchRig(`hardware-history-${input}-${direction}`);
+      try {
+        rig.root.scrollTop = 500;
+        rig.startSearch('stale-hit');
+        const userTop = rig.hardware(input, direction);
+        if (direction === 'up') expect(userTop).toBeLessThan(500);
+        else expect(userTop).toBeGreaterThan(500);
+        expect(rig.locateSpy.mock.calls[0]?.[5]()).toBe(false);
+        const staleLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[0]!({ location: staleLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBeNull();
+        expect(rig.nav.result.current.focusedMessageTarget).toBeNull();
+        expect(rig.root.scrollTop).toBe(userTop);
+        expect(rig.toastErrorSpy).not.toHaveBeenCalled();
+
+        rig.startSearch('fresh-hit');
+        const freshLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[1]!({ location: freshLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBe(freshLocation);
+        expect(rig.nav.result.current.focusedMessageTarget?.clientId).toBe('fresh-hit');
+      } finally {
+        rig.dispose();
+      }
+    },
+  );
+
+  it.each(['command', 'stick'] as const)(
+    'does not invalidate a pending standalone history search on boundary no-op hardware %s',
+    async (input) => {
+      const rig = pendingHistorySearchRig(`hardware-history-boundary-${input}`);
+      try {
+        rig.root.scrollTop = 0;
+        rig.startSearch('boundary-top-hit');
+        rig.hardware(input, 'up');
+        expect(rig.locateSpy.mock.calls[0]?.[5]()).toBe(true);
+        const topLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[0]!({ location: topLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBe(topLocation);
+        expect(rig.nav.result.current.focusedMessageTarget?.clientId).toBe('boundary-top-hit');
+
+        rig.root.scrollTop = rig.root.scrollHeight - rig.root.clientHeight;
+        rig.startSearch('boundary-bottom-hit');
+        rig.hardware(input, 'down');
+        expect(rig.locateSpy.mock.calls[1]?.[5]()).toBe(true);
+        const bottomLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[1]!({ location: bottomLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBe(bottomLocation);
+        expect(rig.nav.result.current.focusedMessageTarget?.clientId).toBe('boundary-bottom-hit');
+      } finally {
+        rig.dispose();
+      }
+    },
+  );
+
+  it('keeps an arrived history window, ignores non-owning streams, and ignores scroll-stop or stale errors', async () => {
+    const owned = pendingHistorySearchRig('hardware-history-arrived');
+    try {
+      owned.root.scrollTop = 500;
+      owned.startSearch('arrived-hit');
+      const arrived = owned.makeLocation();
+      await act(async () => { owned.pendingResolvers[0]!({ location: arrived }); });
+      expect(owned.nav.result.current.readingLocation).toBe(arrived);
+      owned.hardware('command', 'up');
+      expect(owned.nav.result.current.readingLocation).toBe(arrived);
+
+      owned.startSearch('stop-only-hit');
+      act(() => { dispatchInputDeviceAction({ type: 'scroll-stop' }); });
+      expect(owned.locateSpy.mock.calls[1]?.[5]()).toBe(true);
+      owned.hardware('command', 'up');
+      expect(owned.locateSpy.mock.calls[1]?.[5]()).toBe(false);
+      await act(async () => { owned.pendingRejectors[1]!(new Error('late failure')); });
+      expect(owned.toastErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      owned.dispose();
+    }
+
+    const inactive = pendingHistorySearchRig('hardware-history-non-owner', false);
+    try {
+      inactive.root.scrollTop = 500;
+      inactive.startSearch('non-owner-hit');
+      inactive.hardware('command', 'up');
+      expect(inactive.locateSpy.mock.calls[0]?.[5]()).toBe(true);
+    } finally {
+      inactive.dispose();
     }
   });
 
