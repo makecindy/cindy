@@ -18,6 +18,7 @@ import {
   type ProviderModelRow,
 } from "./providerModelSections";
 import type { draftModelMemoryFor } from "./draftModelMemory";
+import type { MobileModelOption } from "./agentCapabilities";
 
 type HiddenModelText = (key: string, options: { model: string }) => string;
 
@@ -276,6 +277,7 @@ export function restoreNewSessionEffortPreference({
   draft,
   activeSourceId,
   modelRows,
+  availableModels,
   draftMemory,
   getRememberedEffort,
   userTouched,
@@ -285,6 +287,7 @@ export function restoreNewSessionEffortPreference({
   draft: NewSessionDraft;
   activeSourceId: string | null;
   modelRows: readonly ProviderModelRow[];
+  availableModels?: readonly MobileModelOption[];
   draftMemory: Pick<ReturnType<typeof draftModelMemoryFor>, "getEffort">;
   getRememberedEffort?: (
     agentKind: NewSessionDraft["agentKind"],
@@ -302,10 +305,11 @@ export function restoreNewSessionEffortPreference({
     getRememberedEffort?.(draft.agentKind, pid, draft.model) ??
     draftMemory.getEffort(draft.agentKind, pid, draft.model);
   if (!remembered) return;
-  const row =
-    modelRows.find((entry) => entry.provider.id === pid && entry.model.id === draft.model) ??
-    modelRows.find((entry) => entry.model.id === draft.model);
-  const effort = row ? reconcileEffortForModel(row.model, remembered) : remembered;
+  const model = modelRows.find((entry) => entry.provider.id === pid && entry.model.id === draft.model)?.model
+    ?? modelRows.find((entry) => entry.model.id === draft.model)?.model
+    ?? availableModels?.find((entry) => entry.id === draft.model);
+  if (!model) return;
+  const effort = reconcileEffortForModel(model, remembered);
   if (!effort || effort !== remembered || effort === draft.effort) return;
   setDraft((current) =>
     current.agentKind === draft.agentKind &&

@@ -2821,6 +2821,35 @@ describe('effort memory restore', () => {
     restore();
     expect(draft.effort).toBe('low');
   });
+
+  it('validates remembered effort against flat capability models when catalog rows are unavailable', () => {
+    const availableModels = [{
+      id: 'gpt', label: 'GPT', efforts: ['low', 'medium'], effortDisplayNames: {},
+      defaultEffort: 'medium', supportsFastMode: false,
+    }] as MobileModelOption[];
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    let remembered: string | undefined = 'high';
+    const restore = () => restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: [], availableModels,
+      draftMemory: { getEffort: () => remembered }, userTouched: false,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    restore();
+    expect(draft.effort).toBe('medium');
+    remembered = 'low';
+    restore();
+    expect(draft.effort).toBe('low');
+  });
+
+  it('defers effort restoration when neither catalog rows nor flat capability models are known', () => {
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: [], availableModels: [],
+      draftMemory: { getEffort: () => 'high' }, userTouched: false,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    expect(draft.effort).toBe('medium');
+  });
 });
 
 describe('compensatePrecreatedWorktree —— 设备切换补偿分阶段(独立 review P1-3)', () => {

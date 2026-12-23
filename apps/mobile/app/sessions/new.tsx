@@ -599,7 +599,7 @@ import {
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import { draftModelMemoryFor, hydrateDraftModelMemory, useDraftModelMemoryVersion } from '@/session/draftModelMemory';
-import { mergedModelMemory, rememberModelChoice, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
+import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
@@ -1574,9 +1574,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     model: string,
   ): string | undefined => {
     if (!providerId || !model) return undefined;
-    if (!activeDraftSourceRoute) return draftMemory.getEffort(agentKind, providerId, model);
+    const source = { agent: agentKind, providerId, modelId: model };
+    if (!activeDraftSourceRoute || !routeContainsModel(activeDraftSourceRoute, source)) {
+      return draftMemory.getEffort(agentKind, providerId, model);
+    }
     return mergedModelMemory((agent) => agent === 'acp' ? null : {
-      current: { agent, providerId, modelId: model, agentDeviceId: null },
+      current: { ...source, agent, agentDeviceId: null },
       route: activeDraftSourceRoute,
     }, (agentDeviceId) => agentDeviceId ? remoteAgentModelMemoryFor(agentDeviceId) : draftMemory).getEffort(agentKind, providerId, model);
   }, [activeDraftSourceRoute, draftMemory]);
@@ -2782,13 +2785,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   useEffect(() => {
     restoreNewSessionEffortPreference({
       selectedDeviceId, draft, activeSourceId: activeSourceIdRef.current,
-      modelRows: modelRowsRef.current, draftMemory,
+      modelRows: modelRowsRef.current, availableModels: capabilities?.availableModels, draftMemory,
       getRememberedEffort: rememberedDraftEffortFor,
       userTouched: userTouchedRuntimeRef.current,
       setDraft,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor]);
+  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
 
   useEffect(() => {
     if (!selectedDeviceId) {

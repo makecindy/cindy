@@ -31,6 +31,19 @@ interface SourceMemory {
   current: boolean;
 }
 
+export function routeContainsModel(
+  route: HostExpandedRoute | null | undefined,
+  model: { agent: ModelMemoryAgent; providerId: string; modelId: string },
+): boolean {
+  return !!route?.candidates.some((candidate) => {
+    if (candidate.off) return false;
+    const source = modelSourceOf(candidate);
+    return source.agent === model.agent
+      && source.providerId === model.providerId
+      && source.modelId === model.modelId;
+  });
+}
+
 export function modelSourceOf(candidate: HostExpandedCandidate): ModelSource {
   return {
     agent: candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind,
