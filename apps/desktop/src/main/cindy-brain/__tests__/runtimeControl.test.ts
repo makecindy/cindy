@@ -4,6 +4,7 @@ import type { GhostControlPointData, GhostRuntimeControlPointResult, GhostRuntim
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../../shared/pluginRuntime.js';
 import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
+import { createModelRequestIdentity } from '@cindy/maker-core/tool-lifecycle';
 import { createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
 import { createModelRequestPayloadRunner, createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
 import { createToolResultRetention } from '../toolResultRetention.js';
@@ -573,6 +574,22 @@ describe('task runtime plugin control', () => {
     expect(result!.hits[1].truncated).toBe(true);
   });
 
+  it('keeps one request identity across the Pi payload control chain and out of the provider body', async () => {
+    const settings = { 'will-model-request': ['a', 'b'].map(pluginId => ({ pluginId, onFailure: 'allow' as const })) };
+    const delivered: GhostControlPointData[] = [];
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async (_point, data) => { delivered.push(data); return { action: 'allow' }; } });
+    const service = createTaskRuntimePlugins({ control, readSettings: () => settings, readRoute: async () => input.route,
+      routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
+    const callback = (await service.prepare('task', 'message'))![MODEL_REQUEST_CONTROL]!;
+    const requestIdentity = createModelRequestIdentity();
+    const request = { model: 'm1', requestId: 'provider-value' };
+    const result = await callback({ phase: 'payload', providerId: 'p', model: 'm1', request, requestIdentity });
+    expect(delivered).toHaveLength(2);
+    for (const payload of delivered) expect(payload).toMatchObject({ phase: 'payload', ...requestIdentity, request });
+    expect(result.request).toEqual({ model: 'm1', requestId: 'provider-value' });
+  });
+
   it('shares one request budget across select and payload and resets it for the next request', async () => {
     let clock = 0;
     const settings = { 'will-model-request': [{ pluginId: 'request', onFailure: 'allow' as const }] };
@@ -665,8 +682,9 @@ describe('task runtime plugin control', () => {
         control: () => f.control, readSettings: () => undefined,
         hasCompanionPayloadPlugins: () => granted, readCompanionPayloadTargets,
       });
+      const onRequestIdentity = vi.fn();
       const send = async (sessionId: string, companionEligible: () => boolean = () => true) => {
-        const identity = { sessionId, agentKind, providerId: 'p', companionEligible } as const;
+        const identity = { sessionId, agentKind, providerId: 'p', companionEligible, onRequestIdentity } as const;
         if (websocket) return policy.transformWebSocketModelRequest(wireBody, request, identity);
         const decision = await policy.withScopedRuntimeModelRequestPolicy(null, identity, ctx);
         expect(decision?.headerDelete).toBeUndefined();
@@ -686,7 +704,11 @@ describe('task runtime plugin control', () => {
       const result = await send('main');
       expect(JSON.parse((compressed ? gunzipSync(result) : result).toString())).toEqual(rewritten);
       expect(f.screen).toHaveBeenCalledOnce();
-      expect(f.screen.mock.calls[0]?.[1]).toMatchObject({ sessionId: 'main', phase: 'payload', request });
+      expect(f.screen.mock.calls[0]?.[1]).toMatchObject({
+        sessionId: 'main', phase: 'payload', request, requestId: expect.any(String), requestStartedAt: expect.any(Number),
+      });
+      expect(onRequestIdentity).toHaveBeenCalledTimes(1);
+      expect(f.screen.mock.calls[0]?.[1]).toMatchObject(onRequestIdentity.mock.calls[0]![0]);
 
       f.screen.mockImplementationOnce(async () => {
         granted = false;
@@ -694,8 +716,53 @@ describe('task runtime plugin control', () => {
       });
       expect(await send('main')).toBe(wireBody);
       expect(f.screen).toHaveBeenCalledTimes(2);
+      const ids = f.screen.mock.calls.map(([, data]) => 'requestId' in data && data.requestId);
+      expect(ids[1]).toEqual(expect.any(String));
+      expect(ids[1]).not.toBe(ids[0]);
     },
   );
+
+  it.each(['HTTP', 'WebSocket'] as const)('keeps the original %s request when child eligibility is revoked during transformation', async transport => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const request = { model: 'm1', input: 'original' };
+    const raw = Buffer.from(JSON.stringify(request));
+    const ctx = { reqId: 1, method: 'POST', url: '/v1/responses', headers: {} };
+    const f = fixture(settings);
+    let eligible = true;
+    f.screen.mockImplementationOnce(async () => {
+      eligible = false;
+      return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...request, input: 'folded' } };
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const identity = { sessionId: 'main', agentKind: 'codex' as const, requestEligible: () => eligible };
+    if (transport === 'WebSocket') {
+      expect(await policy.transformWebSocketModelRequest(raw, request, identity)).toBe(raw);
+    } else {
+      const decision = await policy.withScopedRuntimeModelRequestPolicy(null, identity, ctx);
+      expect((await decision!.transformRequestBody!(raw, ctx)).body).toBe(raw);
+    }
+    expect(f.screen).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an unknown child transform only after checking its declared readback tool and plugin instance', async () => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const request = { model: 'm1', input: 'original' };
+    const rewritten = { ...request, input: 'folded' };
+    const raw = Buffer.from(JSON.stringify(request));
+    const f = fixture(settings);
+    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const check = vi.fn(async (instance: string, tool: string) => instance === 'folder-instance' && tool === 'read_original');
+    const identity = { sessionId: 'main', agentKind: 'codex' as const, isReadbackAvailable: check };
+    const send = () => policy.transformWebSocketModelRequest(raw, request, identity);
+    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'folder-instance', ghostName: 'Folder', request: rewritten });
+    expect(await send()).toBe(raw);
+    expect(check).not.toHaveBeenCalled();
+    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'other-instance', ghostName: 'Folder', request: rewritten, readbackTool: 'read_original' });
+    expect(await send()).toBe(raw);
+    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'folder-instance', ghostName: 'Folder', request: rewritten, readbackTool: 'read_original' });
+    expect(JSON.parse((await send()).toString())).toEqual(rewritten);
+    expect(check.mock.calls).toEqual([['other-instance', 'read_original'], ['folder-instance', 'read_original']]);
+  });
 
   it('skips inherited defaults before and during managed ACP request preparation', async () => {
     const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'default-plugin', onFailure: 'skip-optimization' }] };
@@ -1250,6 +1317,46 @@ describe('task runtime plugin control', () => {
   });
 
 
+
+  it.each(['A', 'B'])('keeps in-flight originals while overlapping requests use %s', async secondChar => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'concurrent-retained-'));
+    const retention = createToolResultRetention();
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const tokens: string[] = [];
+    const releases: Array<() => void> = [];
+    const screen = vi.fn(async (_point, data) => {
+      const retained = (data as { retained?: Array<{ token: string }> }).retained;
+      if (retained?.length) {
+        tokens.push(retained[0].token);
+        await new Promise<void>(resolve => { releases.push(resolve); });
+      }
+      return { action: 'allow' as const };
+    });
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
+    const runner = createModelRequestPayloadRunner({ control: () => control, readSettings: () => settings,
+      retention, rootDir, readOwnerId: () => 'owner', tokenSecret: 'concurrency-test' });
+    const send = (text: string) => runner.runPayload({ sessionId: 'task', route: { agentKind: 'codex', providerId: 'p', model: 'm' },
+      request: { model: 'm', messages: [{ role: 'user', content: text }] } });
+    try {
+      const first = send('A'.repeat(2_000_000));
+      await vi.waitFor(() => expect(releases).toHaveLength(1));
+      const second = send(secondChar.repeat(2_000_000));
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      expect(retention.read(tokens[0], 0, 5, 'owner').text).toBe('AAAAA');
+      expect(retention.read(tokens[1], 0, 5, 'owner').text).toBe(secondChar.repeat(5));
+      releases[1]();
+      await second;
+      expect(retention.read(tokens[0], 0, 5, 'owner').text).toBe('AAAAA');
+      releases[0]();
+      await first;
+      await send('short');
+      expect(retention.stats.entries).toBe(0);
+    } finally {
+      for (const release of releases) release();
+      retention.dropSession('task');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 
   it('retains each session latest model request, prunes departed tokens, and skips over-cap writes before disk', async () => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-latest-req-cap-'));

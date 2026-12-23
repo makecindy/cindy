@@ -1,5 +1,6 @@
 import { isScopedPeer } from '@cindy/device-link';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteProjectsStore';
 import { extractIpcError } from '@/utils/ipcError';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -125,13 +126,27 @@ export async function probeDeviceLinkState(
   }
 }
 
+const catalogTransportProbes = new WeakMap<Pick<ModelCatalogLinkShape, 'getState'>, {
+  owner: DataOwnerGeneration;
+  result: ReturnType<typeof probeDeviceLinkState>;
+}>();
+
 export async function probeModelCatalogTransportReady(
   link: Pick<ModelCatalogLinkShape, 'getState'> | null | undefined,
   key: string,
 ): Promise<ModelCatalogTransportProbeStatus> {
   if (isModelCatalogTargetDisconnected(key)) return 'disconnected';
-  if (!canProbeModelCatalogTransport(link, key)) return 'ready';
-  const probed = await probeDeviceLinkState(link);
+  if (!link || !canProbeModelCatalogTransport(link, key)) return 'ready';
+  const owner = getDataOwnerGeneration();
+  let probe = catalogTransportProbes.get(link);
+  if (probe?.owner !== owner) {
+    const result = probeDeviceLinkState(link).finally(() => {
+      if (catalogTransportProbes.get(link)?.result === result) catalogTransportProbes.delete(link);
+    });
+    probe = { owner, result };
+    catalogTransportProbes.set(link, probe);
+  }
+  const probed = await probe.result;
   if (!probed) return 'ready';
   if (!probed.ok) return probed.permissionDenied ? 'permission-denied' : 'unavailable';
   return classifyDeviceLinkStateForTarget(probed.state, modelCatalogTransportDeviceId(key));

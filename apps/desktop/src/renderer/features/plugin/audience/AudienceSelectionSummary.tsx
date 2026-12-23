@@ -16,7 +16,7 @@ import {
   toggleEmail,
   toggleMember,
   type AudienceDraft,
-} from './audienceDraft';
+} from '@cindy/plugin-protocol/audience-draft';
 
 const copy = 'settings.ghosts.audience';
 

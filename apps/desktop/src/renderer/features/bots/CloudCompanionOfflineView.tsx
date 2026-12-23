@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -17,7 +17,7 @@ import type { BotProfileSourceFailure } from '../../../shared/botProfileSources'
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { BotAvatar } from './BotAvatar';
 import { BotDeleteDialog } from './BotDeleteDialog';
-import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { BotGroupMessageAttachments, useBotGroupInlineAttachments } from './BotGroupMessageAttachments';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './BotSessionContentHeader';
 import { ensureBotProfilesLoaded } from './botStore';
@@ -25,6 +25,9 @@ import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, us
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
+import { BotConfigSyncDialog } from './BotConfigSyncDialog';
+import { useRemoteControlConsent } from './useRemoteControlConsent';
+import { useRemoteBotsSnapshot } from './remoteBotsSnapshot';
 
 export interface CloudCompanionOfflineViewProps {
   botId: string;
@@ -58,8 +61,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const devices = useDeviceLinkDeviceList();
   const recoveryHere = localCompanionNeedsRecovery(useCompanionCloud(), botId);
   const device = deviceName.trim() || t('bots.cloud.unknownDevice');
-  const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null }),
-    [botId, deviceId, device, name, avatar, avatarColor]);
+  const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null, canonicalChat: !recoveryHere }),
+    [botId, deviceId, device, name, avatar, avatarColor, recoveryHere]);
   const [messages, setMessages] = useState<CompanionTranscriptMessage[]>(() => transcriptPages.get(botId)?.messages ?? []);
   const [nextBefore, setNextBefore] = useState<string | undefined>(() => transcriptPages.get(botId)?.nextBefore);
   const [loading, setLoading] = useState(true);
@@ -68,6 +71,15 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const [repairOpen, setRepairOpen] = useState(false);
   const [missingProfileOpen, setMissingProfileOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
+  const remoteBots = useRemoteBotsSnapshot();
+  const canCopyConfigHere = botId !== 'cindy-default'
+    && !remoteBots.some((candidate) => candidate.id === botId && candidate.templateId === 'cindy')
+    && typeof companionCloudApi()?.getCompanionProfileSnapshot === 'function';
+  const consent = useRemoteControlConsent({
+    deviceId,
+    purpose: t('bots.cloud.requestRemoteControlPurpose', { name }),
+  });
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const stickToBottom = useRef(true);
@@ -189,6 +201,23 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
       <CompanionProfileRepairDialog botId={botId} open={repairOpen} onOpenChange={setRepairOpen} />
+      <BotConfigSyncDialog
+        open={configSyncOpen}
+        onOpenChange={setConfigSyncOpen}
+        source={configSyncOpen ? {
+          kind: 'remote',
+          bot: {
+            id: botId,
+            name,
+            avatar,
+            avatarColor,
+            deviceId,
+            deviceName: device,
+            online: false,
+          },
+          cloudSynced: true,
+        } : null}
+      />
       <ConfirmDialog
         open={missingProfileOpen}
         onOpenChange={(open) => { if (!open && state.kind !== 'running') setMissingProfileOpen(false); }}
@@ -226,7 +255,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
               {state.kind === 'running' ? t('bots.cloud.takingOver', { name })
                 : state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
                   : state.kind === 'error' ? t(state.key, { name })
-                    : t('bots.cloud.takeOverHint', { name })}
+                    : controlOff && consent.feedbackKey ? t(consent.feedbackKey, { device })
+                      : t('bots.cloud.takeOverHint', { name })}
             </p>
           </div>
         </div>
@@ -243,18 +273,41 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
             tone="danger"
             size="md"
             type="button"
-            disabled={state.kind === 'running'}
+            disabled={state.kind === 'running' || consent.pending}
             onClick={() => setDeleteOpen(true)}
           >
             {t('bots.lifecycle.delete')}
           </Button>
         ) : null}
+        {canCopyConfigHere ? (
+          <Button
+            variant="secondary"
+            size="md"
+            type="button"
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => setConfigSyncOpen(true)}
+          >
+            {t('bots.configSync.copyHereShort')}
+          </Button>
+        ) : null}
+        {controlOff && consent.available ? (
+          <Button
+            variant={needsModelSetup ? 'secondary' : 'primary'}
+            size="md"
+            type="button"
+            loading={consent.pending}
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => void consent.request()}
+          >
+            {t('bots.cloud.requestRemoteControl')}
+          </Button>
+        ) : null}
         <Button
-          variant={needsModelSetup ? 'secondary' : 'primary'}
+          variant={needsModelSetup || (controlOff && consent.available) ? 'secondary' : 'primary'}
           size="md"
           type="button"
           loading={state.kind === 'running'}
-          disabled={state.kind === 'running'}
+          disabled={state.kind === 'running' || consent.pending}
           onClick={() => void takeOver()}
         >
           {t('bots.cloud.continueHere')}
@@ -298,8 +351,28 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
             </article>
           ) : (
             <article key={message.id} className={`flex min-w-0 flex-col gap-2 text-[var(--msg-assistant-text)] ${CHAT_BODY_CLASS}`}>
-              {message.text ? <MarkdownRenderer renderRichAnswers streamFadeKey={`cloud:${botId}:${message.id}`} workingDir="" content={message.text} allowPrivilegedLinks={false} /> : null}
-              {message.attachments?.length ? <CloudMessageAttachments botId={botId} files={message.attachments} align="start" /> : null}
+              {message.attachments?.length ? (
+                <CloudMessageAttachments
+                  botId={botId}
+                  files={message.attachments}
+                  align="start"
+                  renderText={message.text
+                    ? (inline) => (
+                        <MarkdownRenderer
+                          renderRichAnswers
+                          streamFadeKey={`cloud:${botId}:${message.id}`}
+                          workingDir=""
+                          content={message.text}
+                          allowPrivilegedLinks={false}
+                          resolveInlineAttachment={inline.resolveInlineAttachment}
+                          onOpenInlineAttachment={inline.openInlineAttachment}
+                        />
+                      )
+                    : undefined}
+                />
+              ) : message.text ? (
+                <MarkdownRenderer renderRichAnswers streamFadeKey={`cloud:${botId}:${message.id}`} workingDir="" content={message.text} allowPrivilegedLinks={false} />
+              ) : null}
             </article>
           ))}
         </div>
@@ -359,10 +432,11 @@ function useNearView(ref: { current: Element | null }): boolean {
   return near;
 }
 
-function CloudMessageAttachments({ botId, files, align }: {
+function CloudMessageAttachments({ botId, files, align, renderText }: {
   botId: string;
   files: ReadonlyArray<{ mediaId: string; name: string }>;
   align: 'start' | 'end';
+  renderText?: (inline: ReturnType<typeof useBotGroupInlineAttachments>) => ReactNode;
 }) {
   const [loaded, setLoaded] = useState<Record<string, BotGroupAttachment | 'unavailable'>>({});
   const key = files.map((file) => file.mediaId).join(',');
@@ -442,7 +516,20 @@ function CloudMessageAttachments({ botId, files, align }: {
     return { id: file.mediaId, name: file.name, category: 'file', mimeType: '', size: 0, url: null, path: null,
       state: value === 'unavailable' ? 'unavailable' : 'loading' };
   });
-  return <div ref={box} className="min-w-0 max-w-full"><BotGroupMessageAttachments attachments={attachments} align={align}
-    resolveAttachmentPath={resolveAttachmentPath} recoverAttachmentImage={recoverAttachmentImage}
-    resolveAttachmentImage={resolveAttachmentImage} /></div>;
+  const inline = useBotGroupInlineAttachments({
+    attachments,
+    resolveAttachmentPath,
+    resolveAttachmentImage,
+  });
+  return (
+    <>
+      {renderText ? renderText(inline) : null}
+      <div ref={box} className="min-w-0 max-w-full">
+        <BotGroupMessageAttachments attachments={attachments} align={align}
+          resolveAttachmentPath={resolveAttachmentPath} recoverAttachmentImage={recoverAttachmentImage}
+          resolveAttachmentImage={resolveAttachmentImage} />
+      </div>
+      {inline.previewNode}
+    </>
+  );
 }

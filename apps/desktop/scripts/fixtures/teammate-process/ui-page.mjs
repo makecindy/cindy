@@ -13,7 +13,7 @@ export default {
     'long-tool-title': { about: 'A title-only ACP command stays compact until inspected' },
     'feishu-columns': { about: 'Saved and incoming Feishu cards align with companion replies and keep quoted context collapsible' },
     'feishu-edit': { about: 'The inline Feishu editor keeps the source card’s responsive column' },
-    'reply-columns': { about: 'Generated media, plan, running task and MCP App share the companion reply column', data: { columns: true } },
+    'reply-columns': { about: 'Generated media, plan, running task and Interactive view share the companion reply column', data: { columns: true } },
     'reply-columns-narrow': { about: 'All four top-level card kinds fit a narrow reply column', data: { columns: true }, viewport: { width: 320, height: 850 } },
     'reply-columns-task': { about: 'Ordinary tasks keep their original unindented card column', data: { columns: true, ordinary: true } },
     'unread-turn': { about: 'NEW precedes the portrait and completed process instead of splitting the answer', data: { unread: true, done: true } },
@@ -297,6 +297,7 @@ export default {
         await page.getByTestId('refresh-end').click();
         assert.equal((await journal.boundingBox()).height, height);
         assert.equal(await heading.locator('.animate-spinner').count(), ui.data.done ? 0 : 1);
+        assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), ui.data.done ? 1 : 0, 'Completed heading restores the resting icon after refresh');
         assert.equal((await title.boundingBox()).x, titleX, 'Finishing the refresh keeps the title in place');
       }
       await page.getByTestId('refresh-fail').click();
@@ -428,6 +429,8 @@ export default {
     }
     if (definition.data.done) {
       assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+      assert.equal(await heading.locator('.animate-spinner').count(), 0);
+      assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), 1, 'Completed process heading displays the resting icon');
       assert.equal(await journal.getByText('任务与 PR 的进展已整理。未处理完的事项和需要你判断的部分，已分别列出。').count(), 0);
       await ui.capture('collapsed');
       await heading.click();

@@ -16,9 +16,14 @@ interface MaintenanceImportPorts {
   setup: SetupMigrationServiceDeps;
 }
 
-type Lease = { assertCurrent(): void };
+type Lease = { assertCurrent(): void; assertDeliveryCurrent?(): void };
 
-export function createMaintenanceScope(lease: Lease) {
+export function assertMaintenanceDelivery(lease: Lease) {
+  if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+  else lease.assertCurrent();
+}
+
+export function createMaintenanceScope(lease: Lease, assertDelivery = () => assertMaintenanceDelivery(lease)) {
   const retirement = new AbortController();
   const pending = new Set<Promise<unknown>>();
   function check() {
@@ -32,7 +37,7 @@ export function createMaintenanceScope(lease: Lease) {
       return run(...args);
     };
   }
-  function admitted<A extends unknown[], R>(run: (...args: A) => R) {
+  function admitted<A extends unknown[], R>(run: (...args: A) => R, after = check) {
     return async (...args: A): Promise<Awaited<R>> => {
       check();
       const result = Promise.resolve().then(() => {
@@ -42,7 +47,7 @@ export function createMaintenanceScope(lease: Lease) {
       pending.add(result);
       try {
         const value = await result;
-        check();
+        after();
         return value;
       } finally {
         pending.delete(result);
@@ -50,7 +55,13 @@ export function createMaintenanceScope(lease: Lease) {
     };
   }
 
-  return { check, current, admitted, signal: retirement.signal, async drain() {
+  function committed<A extends unknown[], R>(run: (...args: A) => R) {
+    return admitted(run, () => {
+      retirement.signal.throwIfAborted();
+      assertDelivery();
+    });
+  }
+  return { check, current, admitted, committed, signal: retirement.signal, async drain() {
     retirement.abort();
     await Promise.allSettled(pending);
   } };
@@ -72,7 +83,7 @@ export function createDatabaseMaintenance(scope: Scope, ports: MaintenanceImport
     chooseBackupDirectory: admitted(db.chooseBackupDirectory),
     schedule: admitted(db.schedule),
     lastResult: admitted(db.getLastResult),
-    cancelStartup: admitted(db.cancelStartup),
+    cancelStartup: scope.committed(db.cancelStartup),
   };
 }
 
@@ -93,9 +104,9 @@ export function createWorkspaceMaintenance(scope: Scope, ports: MaintenanceImpor
   return {
     status: admitted(workspace.getStatus),
     chooseTarget: admitted(workspace.chooseTarget),
-    schedule: admitted(workspace.schedule),
-    cancel: admitted(workspace.cancel),
-    restart: admitted(workspace.restartForPending),
+    schedule: scope.committed(workspace.schedule),
+    cancel: scope.committed(workspace.cancel),
+    restart: scope.committed(workspace.restartForPending),
     startupProgress: admitted(workspace.startupProgress),
   };
 }

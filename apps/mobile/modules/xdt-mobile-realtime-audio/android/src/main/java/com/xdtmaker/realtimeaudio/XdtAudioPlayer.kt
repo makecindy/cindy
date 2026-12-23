@@ -82,8 +82,8 @@ internal class XdtAudioPlayer(
     return mapOf("itemId" to itemId, "playedMs" to floor(playedMs))
   }
 
-  fun playCue(kind: String) {
-    if (!running.get()) return
+  fun playCue(kind: String, canPlay: (() -> Boolean)? = null) {
+    if (!(canPlay?.invoke() ?: running.get())) return
     val rate = trackSampleRate
     val isDisconnect = kind == "disconnect"
     val totalSec = if (isDisconnect) 0.36 else 0.16
@@ -120,6 +120,7 @@ internal class XdtAudioPlayer(
           .build()
         try {
           cueTrack.write(pcm, 0, pcm.size)
+          if (canPlay?.invoke() == false) return@runCatching
           cueTrack.play()
           Thread.sleep((totalSec * 1000).toLong() + 40L)
         } finally {

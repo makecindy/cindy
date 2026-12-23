@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/botImConnection';
 
 export interface WecomConnectionRegistrationOptions {
+  validate?(): Promise<void>;
   request: () => Promise<WecomAppRegistrationBeginResult>;
   poll: (scode: string) => Promise<WecomAppRegistrationPollResult>;
   commit: (success: WecomAppRegistrationSuccessResult, isCurrent: () => boolean) => Promise<void>;
@@ -34,11 +35,23 @@ export function cancelWecomConnectionRegistration(runId?: number): void {
 
 export async function startWecomConnectionRegistration(
   options: WecomConnectionRegistrationOptions,
+  onAllocated?: (runId: number) => void,
 ): Promise<BotImWecomRegistrationBeginResult> {
   cancelWecomConnectionRegistration();
   const id = ++nextRunId;
   active = { id, onStatus: options.onStatus };
+  onAllocated?.(id);
   const isCurrent = () => active?.id === id && options.isCurrent();
+
+  if (options.validate) {
+    try {
+      await options.validate();
+    } catch (error) {
+      if (active?.id === id) active = null;
+      throw error;
+    }
+    if (!isCurrent()) return { ok: false, error: 'CANCELLED' };
+  }
 
   let begin: WecomAppRegistrationBeginResult;
   try {

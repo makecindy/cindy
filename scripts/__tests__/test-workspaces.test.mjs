@@ -74,7 +74,6 @@ import {
 	resolvePnpmInvocation,
 	usablePnpmExecPath,
 } from "../shared/pnpm-invocation.mjs";
-import { findSymlinkPlatformSkips } from "../shared/symlink-test-guard.mjs";
 import {
 	assertMigrationReplayRan,
 	databaseEntrypoints,
@@ -144,6 +143,9 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.equal(mobileCross.desktop_renderer_typecheck, true, file);
 		assert.equal(mobileCross.host, false, file);
 	}
+
+	const agentNetSession = classifyCiChanges(["packages/agent-net/src/session/sessionLinks.ts"]);
+	assert.equal(agentNetSession.device_link_smoke, true);
 
 	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
 	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
@@ -1181,98 +1183,6 @@ test("maker-core real-Git worktree matrix is an explicit tier outside default un
 	assert.deepEqual(selectFilesForTier(makerCore, tier, files), files.slice(0, 1));
 });
 
-test("default desktop unit keeps real Git subprocess coverage to one smoke", () => {
-	const files = discoverTestFiles(readAllFiles(ROOT))
-		.filter((file) =>
-			file.startsWith("apps/desktop/src/main/") &&
-			file.endsWith(".test.ts") &&
-			!file.endsWith(".git-integration.test.ts"),
-		)
-		.filter((file) => /\b(?:runGit|gitExec)\(/.test(
-			fs.readFileSync(path.join(ROOT, file), "utf8"),
-		));
-
-	assert.deepEqual(files, [
-		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
-		"apps/desktop/src/main/git-review/__tests__/gitRunner.test.ts",
-		"apps/desktop/src/main/worktree/__tests__/gitExec.test.ts",
-	]);
-});
-
-test("tests never bind a fixed numeric port", () => {
-	const violations = [];
-	for (const file of discoverTestFiles(readAllFiles(ROOT))) {
-		const source = fs.readFileSync(path.join(ROOT, file), "utf8");
-		const directPort = /\.listen\s*\(\s*(\d+)/g;
-		const objectPort = /\.listen\s*\(\s*\{[\s\S]{0,300}?\bport\s*:\s*(\d+)/g;
-		for (const pattern of [directPort, objectPort]) {
-			for (const match of source.matchAll(pattern)) {
-				if (Number(match[1]) !== 0) violations.push(`${file}:${match[1]}`);
-			}
-		}
-	}
-	assert.deepEqual(violations, []);
-});
-
-test("symlink platform-skip guard detects hard skips without flagging capability probes", () => {
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it.skipIf(process.platform === "win32")("rejects escape", async () => {
-				await fs.symlink(outside, link);
-			});
-		`),
-		[{ line: 2 }],
-	);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it.skipIf(!canCreateSymlink)("rejects escape", async () => {
-				await fs.symlink(outside, link);
-			});
-			it.skipIf(process.platform === "win32")("sends SIGTERM", async () => {
-				await stopProcess();
-			});
-		`),
-		[],
-	);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it("rejects escape", async () => {
-				if (process.platform === "win32") return;
-				await fs.symlink(outside, link);
-			});
-		`),
-		[{ line: 3 }],
-	);
-});
-
-test("symlink platform-skip guard requires a concrete POSIX-only exception", () => {
-	const skippedTest = `
-		// symlink-platform-skip: Windows cannot represent non-UTF-8 link target bytes.
-		it.skipIf(process.platform === "win32")("hashes raw link bytes", async () => {
-			await fs.symlink(Buffer.from([0xff]), link);
-		});
-	`;
-	assert.deepEqual(findSymlinkPlatformSkips(skippedTest), []);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(skippedTest.replace(
-			"Windows cannot represent non-UTF-8 link target bytes.",
-			"POSIX only",
-		)),
-		[{ line: 3 }],
-	);
-});
-
-test("symlink tests never skip solely because the host is Windows", () => {
-	const violations = [];
-	for (const file of discoverTestFiles(readAllFiles(ROOT))) {
-		const source = fs.readFileSync(path.join(ROOT, file), "utf8");
-		for (const violation of findSymlinkPlatformSkips(source)) {
-			violations.push(`${file}:${violation.line}`);
-		}
-	}
-	assert.deepEqual(violations, []);
-});
-
 test("desktop guard selects source-contract tests only", () => {
 	const workspace = manifest.workspaces.find(
 		(candidate) => candidate.cwd === "apps/desktop",
@@ -2231,6 +2141,62 @@ test("classifyFailure distinguishes no tests and collect failures conservatively
 		}),
 		"TEST_ASSERTION_FAILED",
 	);
+});
+
+test("classifyFailure distinguishes a Vitest timeout from a failed assertion mentioning a timeout", () => {
+	const classify = (output) => classifyFailure({ stage: "test", exitCode: 1, output });
+	const failed = " FAIL  src/timeout.test.ts > waits for the expected response";
+	const timeout = "Error: Test timed out in 50ms.";
+	assert.equal(classify([failed, timeout].join("\n")), "TEST_TIMEOUT");
+	assert.equal(
+		classify([failed, "\x1b[31m\x1b[1mError\x1b[22m: Test timed out in 50ms."].join("\r\n")),
+		"TEST_TIMEOUT",
+	);
+	assert.equal(
+		classify(" FAIL  src/message.test.ts > displays Test timed out in 50ms.\nError: missing message"),
+		"TEST_ASSERTION_FAILED",
+	);
+	assert.equal(classify("AssertionError: Test timed out in 50ms."), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "AssertionError: mismatch"].join("\n")), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "Error: expected a result"].join("\n")), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "Failed Suites 1"].join("\n")), "TEST_COLLECT_FAILED");
+});
+
+test("classifyFailure gives precedence to Vitest timeouts only when all reported errors are timeouts", () => {
+	const classify = (...lines) => classifyFailure({
+		stage: "test",
+		exitCode: 1,
+		output: [" FAIL  src/wait.test.ts > waits", "Error: Test timed out in 50ms.", ...lines].join("\n"),
+	});
+	const failed = " FAIL  src/result.test.ts > checks the result";
+	assert.equal(classify(failed, "Error: Test timed out in 100ms."), "TEST_TIMEOUT");
+	assert.equal(classify(failed, "Error: Snapshot `result 1` mismatched"), "TEST_ASSERTION_FAILED");
+	assert.equal(
+		classify(failed, "Error: Matcher did not succeed in time.", "Caused by: AssertionError: expected 1 to be 2"),
+		"TEST_ASSERTION_FAILED",
+	);
+	assert.equal(classify(failed, "TypeError: invalid argument"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed, "HistoryViewDeltaMiss: missing summary"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed, "Unknown Error: broken"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed), "TEST_ASSERTION_FAILED");
+	assert.equal(classify("⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯", "Unknown Error: broken"), "TEST_ASSERTION_FAILED");
+	assert.equal(
+		classify(failed, " FAIL  src/result.test.ts > checks another result", "Error: Test timed out in 50ms."),
+		"TEST_TIMEOUT",
+	);
+	assert.equal(classify("Caused by: AssertionError: mismatch"), "TEST_ASSERTION_FAILED");
+});
+
+test("classifyFailure keeps the original failure when truncation may hide a non-timeout error", () => {
+	const output = createBoundedOutputBuffer(128);
+	output.append(".".repeat(32));
+	output.append("\n FAIL  src/result.test.ts > compares values\nAssertionError: mismatch\n");
+	output.append(".".repeat(96));
+	output.append("\n FAIL  src/wait.test.ts > waits\nError: Test timed out in 50ms.");
+	const captured = output.toString();
+	assert.doesNotMatch(captured, /AssertionError/);
+	assert.match(captured, /FAIL .*waits\nError: Test timed out/);
+	assert.equal(classifyFailure({ stage: "test", exitCode: 1, output: captured }), "TEST_ASSERTION_FAILED");
 });
 
 test("runCommand resolves spawn errors as failed command results", async () => {

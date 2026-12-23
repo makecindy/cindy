@@ -1,9 +1,12 @@
+import { captureCompanionSchedules, type CompanionScheduleSource } from '../agent/m8/companionSchedulesCore.js';
 import type { createHostScheduler } from '../agent/scheduler.js';
 import type { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createScheduleWebhooksCore } from '../agent/maintenance/scheduleWebhooksCore.js';
+import { createPluginEventReceiverKeeper } from '../agent/maintenance/pluginEventReceiverCore.js';
 
-type HostScheduler = Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>;
+type HostScheduler = CompanionScheduleSource & Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>
+  & Partial<Pick<ReturnType<typeof createHostScheduler>, 'onStarted' | 'taskMoveBindings'>>;
 type Provisioning = Pick<ReturnType<typeof createHandoffProvisioningService>, 'retryProvisioning'>;
 type WebhookResources = Parameters<typeof createScheduleWebhooksCore>[1];
 type Lease = WebhookResources['lifetime'] & { assertDeliveryCurrent?(): void };
@@ -16,11 +19,18 @@ export function createMaintenanceServices(ports: {
   assertWritable(): void;
   provisioning(): Provisioning | null;
   receiver(): ReceiverPorts | null;
+  pluginEventRetryMs?: number;
 }) {
+  const schedulerWrites = new Set<Promise<unknown>>();
+  function track<T>(work: Promise<T>) {
+    schedulerWrites.add(work);
+    return work.finally(() => schedulerWrites.delete(work));
+  }
   let generation = 0;
   let draining: Promise<void> = Promise.resolve();
-  let receiver: { lease: Lease; scheduler: WebhookResources['scheduler']; stop(): Promise<void>;
-    handle: { start(): Promise<void>; stop(): Promise<void>; operations: ReturnType<typeof createScheduleWebhooksCore>['operations'] } } | null = null;
+  let receiver: { lease: Lease; scheduler: WebhookResources['scheduler']; full: boolean; stop(): Promise<void>;
+    handle: { start(): Promise<void>; startPlugins(): Promise<void>; stop(): Promise<void>;
+      operations: ReturnType<typeof createScheduleWebhooksCore>['operations'] } } | null = null;
   function stopReceiver() {
     const previous = receiver;
     receiver = null;
@@ -29,7 +39,7 @@ export function createMaintenanceServices(ports: {
   }
   function retire() {
     generation++;
-    return stopReceiver();
+    return Promise.all([stopReceiver(), Promise.allSettled(schedulerWrites)]).finally(() => keeper.ensure());
   }
   function capture() {
     const lease = ports.current();
@@ -60,13 +70,25 @@ export function createMaintenanceServices(ports: {
       assertCurrent,
       deliver,
       getSchedulerIfInitialized() { assertCurrent(); return scheduler === ports.scheduler.getSchedulerIfInitialized() ? scheduler : null; },
+      companionSchedules: () => captureCompanionSchedules(ports.scheduler, checkScheduler, track),
       createFromTemplate: scheduler && ((raw: unknown, authority: Parameters<HostScheduler['createFromTemplate']>[1]) => {
         checkScheduler();
-        return ports.scheduler.createFromTemplate(raw, {
+        const work = ports.scheduler.createFromTemplate(raw, {
           check() { checkScheduler(); authority.check(); },
-          deliver() { lease.assertCurrent(); authority.deliver(); },
+          deliver: () => { deliver(); authority.deliver(); },
         });
+        return track(work);
       }),
+      taskMoveBindings: scheduler && ports.scheduler.taskMoveBindings && ((owner: NonNullable<HostScheduler['taskMoveBindings']>) => ({
+        restore(input: Parameters<typeof owner.restore>[0], move: Parameters<typeof owner.restore>[1], check: () => void) {
+          checkScheduler();
+          return track(owner.restore(input, move, () => { checkScheduler(); check(); }));
+        },
+        settle(id: string, decide: Parameters<typeof owner.settle>[1], check: () => void) {
+          checkScheduler();
+          return track(owner.settle(id, decide, () => { checkScheduler(); check(); }));
+        },
+      }))(ports.scheduler.taskMoveBindings),
       retryProvisioning: provisioning && (async (sessionId: string) => {
         const check = () => {
           assertCurrent();
@@ -77,12 +99,23 @@ export function createMaintenanceServices(ports: {
         deliver();
         return value;
       }),
-      webhookReceiver() {
+      async isPluginEventSchedule(id: unknown) {
+        if (typeof id !== 'string' || !scheduler) return false;
+        checkScheduler();
+        return (await scheduler.get(id))?.webhookTrigger?.source?.preset === 'plugin';
+      },
+      webhookReceiver(scope: 'webhooks' | 'plugins' = 'webhooks') {
         if (!scheduler) return null;
         checkScheduler();
-        if (receiver) return receiver.lease === lease && receiver.scheduler === scheduler ? receiver.handle : null;
+        if (receiver && (receiver.lease !== lease || receiver.scheduler !== scheduler)) {
+          if (scope === 'webhooks') return null;
+          void stopReceiver();
+        }
+        if (receiver) return scope === 'plugins' || receiver.full ? receiver.handle : null;
         if (!resources || resources !== ports.receiver()) return null;
-        if (!resources.credentials || !resources.options.remote) return null;
+        const full = Boolean(resources.credentials && resources.options.remote);
+        if (scope === 'webhooks' && !full) return null;
+        let remoteActive = false;
         const pending = new Set<Promise<unknown>>();
         let stopped = false;
         const checkReceiver = () => {
@@ -95,11 +128,20 @@ export function createMaintenanceServices(ports: {
           pending.add(job);
           try { const value = await job; deliver(); return value; }
           finally { pending.delete(job); }
-        } }, { ...resources, scheduler, lifetime: { assertCurrent: checkReceiver } });
+        } }, { ...resources, scheduler, lifetime: { assertCurrent: checkReceiver }, remoteActive: () => remoteActive });
         const previousDrain = draining;
         let stoppedAt: Promise<void> | null = null;
         const handle = {
-          async start() { await previousDrain; checkReceiver(); await core.start({ assertCurrent: checkReceiver }); },
+          async start() {
+            if (!full) throwIpcError('PRECONDITION_FAILED', 'Schedule webhooks are unavailable');
+            const activating = !remoteActive;
+            remoteActive = true;
+            await previousDrain;
+            checkReceiver();
+            await core.start({ assertCurrent: checkReceiver });
+            if (activating) core.remoteChanged();
+          },
+          async startPlugins() { await previousDrain; checkReceiver(); await core.start({ assertCurrent: checkReceiver }); },
           stop() {
             if (receiver?.handle === handle) {
               stopped = true;
@@ -109,7 +151,7 @@ export function createMaintenanceServices(ports: {
           },
           operations: core.operations,
         };
-        receiver = { lease, scheduler, handle, async stop() {
+        receiver = { lease, scheduler, full, handle, async stop() {
           stopped = true;
           await Promise.allSettled(pending);
           await core.stop();
@@ -118,5 +160,17 @@ export function createMaintenanceServices(ports: {
       },
     };
   }
-  return { capture, retire };
+  const keeper = createPluginEventReceiverKeeper({
+    start() {
+      const handle = capture()?.webhookReceiver('plugins');
+      return handle ? handle.startPlugins() : null;
+    },
+    waiting: () => ports.current() !== null && ports.receiver() !== null,
+    retryMs: ports.pluginEventRetryMs,
+    onError: error => ports.receiver()?.logger.warn?.('[schedule-webhook] plugin event receiver start failed', {
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  });
+  ports.scheduler.onStarted?.(keeper.arm);
+  return { capture, retire, pluginEventsIdle: keeper.idle };
 }

@@ -160,10 +160,13 @@ export async function hibernateIdleProjectWorktrees(ports: IdleProjectWorktreePo
   return removed;
 }
 
-export function startIdleWorktreeMaintenance(read: () => IdleProjectWorktreePorts | null): () => void {
+const POLICY_RESCAN_DELAY_MS = 15_000;
+export function startIdleWorktreeMaintenance(read: () => IdleProjectWorktreePorts | null): (() => void) & { rescan(): void } {
   let stopped = false;
+  let scanning = false, requested = false;
   let timer: ReturnType<typeof setTimeout>;
   const scan = async () => {
+    scanning = true;
     try {
       const ports = read();
       if (ports && !stopped) {
@@ -180,7 +183,9 @@ export function startIdleWorktreeMaintenance(read: () => IdleProjectWorktreePort
     } catch {
       log.warn('Worktree maintenance postponed');
     } finally {
-      if (!stopped) schedule(6 * 60 * 60_000);
+      scanning = false;
+      if (!stopped) schedule(requested ? POLICY_RESCAN_DELAY_MS : 6 * 60 * 60_000);
+      requested = false;
     }
   };
   const schedule = (delay: number) => {
@@ -188,5 +193,11 @@ export function startIdleWorktreeMaintenance(read: () => IdleProjectWorktreePort
     timer.unref?.();
   };
   schedule(60_000);
-  return () => { stopped = true; clearTimeout(timer); };
+  return Object.assign(() => { stopped = true; clearTimeout(timer); }, {
+    rescan() {
+      if (stopped) return;
+      if (scanning) requested = true;
+      else { clearTimeout(timer); schedule(POLICY_RESCAN_DELAY_MS); }
+    },
+  });
 }

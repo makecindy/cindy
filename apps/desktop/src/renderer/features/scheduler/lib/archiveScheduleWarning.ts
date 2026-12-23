@@ -8,6 +8,7 @@ import {
   type OrcaBoundSessionRef,
   type OrcaRetainedWorkerProjection,
 } from '@cindy/maker-shared/orca-team';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import type { TFunction } from 'i18next';
 
 import { isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -59,6 +60,7 @@ async function readLocalSchedules(strict = false) {
 async function readRemoteBindingsOnce(
   deviceId: string,
 ): Promise<readonly ScheduleBinding[] | null> {
+  if (isSharedTaskPeer(deviceId)) return null;
   const timeout = new Promise<null>((resolve) =>
     setTimeout(() => resolve(null), COLD_SCHEDULE_LOAD_WAIT_MS),
   );
@@ -126,7 +128,7 @@ export async function readRemoteLeadWorkersOnce(
   selfDeviceId: string | null,
 ): Promise<{ workers: OrcaBoundSessionRef[]; ok: boolean }> {
   const invoke = typeof window !== 'undefined' ? window.electronAPI?.deviceLink?.invoke : undefined;
-  if (!invoke) return { workers: [], ok: false };
+  if (!invoke || isSharedTaskPeer(deviceId)) return { workers: [], ok: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const raw = await Promise.race([

@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { isSharedHomeSession } from './sharedHomeGroup';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react-native';
@@ -14,7 +16,7 @@ import {
   type AskUserCardClassification,
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
-import { parseToolResultPayload } from '@cindy/maker-shared';
+import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { Text, TextInput } from '@/components/AppText';
 import { AskOptionTitle } from './AskOptionRecommendation';
 import type { RemoteMessage } from '@/session/types';
@@ -70,26 +72,7 @@ function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionConte
   const clientId = msg.clientId || msg.id;
   let result: AskQuestionContextMessage;
   if (msg.role === 'tool_result') {
-    const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
-    const payload = parseToolResultPayload(raw);
-    const imageRefs: string[] = [];
-    if (payload && payload._xdt_render_image !== false) {
-      if (Array.isArray(payload.xdt_media_produced)) {
-        for (const url of payload.xdt_media_produced) {
-          if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
-        }
-      }
-      const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
-      if (Array.isArray(processMedia)) {
-        for (const entry of processMedia) {
-          if (!entry || typeof entry !== 'object') continue;
-          const rec = entry as { kind?: unknown; url?: unknown };
-          if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
-            imageRefs.push(rec.url.trim());
-          }
-        }
-      }
-    }
+    const imageRefs = questionToolImageRefs(msg.content);
     result = {
       clientId,
       id: msg.id,
@@ -119,6 +102,8 @@ export function toMobileAskQuestionContextMessages(
 }
 
 interface AskUserHistoryCardProps {
+  sessionId?: string;
+  deviceId?: string;
   requestId?: string;
   classification: AskUserCardClassification;
   followUpEntry?: AskUserFollowUpEntry | null;
@@ -128,6 +113,8 @@ interface AskUserHistoryCardProps {
 }
 
 export function AskUserHistoryCard({
+  sessionId,
+  deviceId,
   requestId,
   classification,
   followUpEntry,
@@ -135,6 +122,7 @@ export function AskUserHistoryCard({
   onJumpToMessage,
   onFollowUp,
 }: AskUserHistoryCardProps) {
+  const { sessions } = useContext(OwnedSharedTasksContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -148,6 +136,7 @@ export function AskUserHistoryCard({
 
   const allowFollowUp = Boolean(onFollowUp) && classification.canFollowUp;
 
+  const shared = sessionId && isSharedHomeSession({ id: sessionId, deviceLinkDeviceId: deviceId }, sessions);
   const collaboratorLabel =
     classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
       ? classification.answeredBy.displayName
@@ -155,7 +144,7 @@ export function AskUserHistoryCard({
             name: classification.answeredBy.displayName,
           })
         : t('interaction.panel.answeredByCollaborator')
-      : classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
         ? t('interaction.panel.answeredByOwner')
         : null;
 

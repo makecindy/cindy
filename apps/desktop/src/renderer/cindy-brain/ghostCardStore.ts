@@ -2,7 +2,7 @@ import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } fr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
-import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import { isGhostCardPendingLocking, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 
 export type GhostCardEntry =
   | {
@@ -55,6 +55,7 @@ let unsubscribePendingOwner: (() => void) | undefined;
 const loadedSessions = new Set<string>();
 const localPending = new Map<string, GhostCardPendingView>();
 const localReportSeq = new Map<string, number>();
+const pendingSnapshotPushes = new Set<Set<string>>();
 
 const localViews = new Map<string, number>();
 const viewedIds = new Map<string, Set<string>>();
@@ -258,38 +259,48 @@ function ensureSubscribed(): void {
     electronAPI?: { ghosts?: { onCardUpdated?: (cb: (p: never) => void) => () => void } };
   }).electronAPI;
   api?.ghosts?.onCardUpdated?.((payload) => ingestCardPush(payload as Parameters<typeof ingestCardPush>[0]));
-  const ghosts = window.electronAPI?.ghosts;
-  let snapshotPushes: Set<string> | undefined;
-  ghosts?.onCardPending?.((payload) => {
-    snapshotPushes?.add(payload.callId);
+  window.electronAPI?.ghosts?.onCardPending?.((payload) => {
     ingestCardPending(payload.callId, payload.pending);
   });
-  function loadPendingSnapshot(): void {
-    if (!ghosts?.getCardPendingSnapshot) return;
-    const owner = getDataOwnerGeneration();
-    const pushed = new Set<string>();
-    snapshotPushes = pushed;
-    void ghosts.getCardPendingSnapshot().then((views) => {
-      if (!isDataOwnerGenerationCurrent(owner) || !views) return;
-      let changed = false;
-      for (const [callId, view] of Object.entries(views)) {
-        if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
-      }
-      if (changed) bump();
-    }).catch(() => {}).finally(() => {
-      if (snapshotPushes === pushed) snapshotPushes = undefined;
-    });
-  }
   unsubscribePendingOwner = subscribeDataOwnerGeneration(() => {
     localPending.clear();
     localReportSeq.clear();
-    loadPendingSnapshot();
+    void refreshGhostCardPending();
     bump();
   });
-  loadPendingSnapshot();
+  void refreshGhostCardPending();
+}
+
+export async function refreshGhostCardPending(targetCallId?: string): Promise<boolean> {
+  const ghosts = window.electronAPI?.ghosts;
+  if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
+  const owner = getDataOwnerGeneration();
+  const pushed = new Set<string>();
+  pendingSnapshotPushes.add(pushed);
+  try {
+    const views = await ghosts.getCardPendingSnapshot();
+    if (!isDataOwnerGenerationCurrent(owner) || !views) return false;
+    if (targetCallId !== undefined) {
+      const view = views[targetCallId];
+      if (!view?.label || !isGhostCardPendingLocking(view)) return false;
+      if (!pushed.has(targetCallId)) ingestCardPending(targetCallId, view);
+      return true;
+    }
+    let changed = false;
+    for (const [callId, view] of Object.entries(views)) {
+      if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
+    }
+    if (changed) bump();
+    return changed;
+  } catch {
+    return false;
+  } finally {
+    pendingSnapshotPushes.delete(pushed);
+  }
 }
 
 export function ingestCardPending(callId: string, pending: GhostCardPendingView | null): void {
+  for (const pushed of pendingSnapshotPushes) pushed.add(callId);
   if (storeCardPending(callId, pending)) bump();
 }
 
@@ -550,6 +561,7 @@ export function __resetGhostCardStoreForTest(): void {
   unsubscribePendingOwner?.();
   unsubscribePendingOwner = undefined;
   loadedSessions.clear();
+  pendingSnapshotPushes.clear();
   localPending.clear();
   localReportSeq.clear();
   unsupportedRemoteHosts.clear();

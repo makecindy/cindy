@@ -113,9 +113,10 @@ else if (mode === 'desktop') {
     } else await checkAccess();
 
     async function checkAccess() {
-      let runtime = openRuntime(renew, access);
+      let runtime = openRuntime(renew, access, true);
       const read = () => runtime.request('/resource', { baseUrl });
       assert.equal(runtime.projection().authenticated, true);
+      assert.equal(runtime.projection().accountDeletionRestored, true);
       await read();
       assert.deepEqual(trace.splice(0), ['resource:200']);
       accepted = 'renewed';
@@ -126,6 +127,7 @@ else if (mode === 'desktop') {
         assert.deepEqual(trace.splice(0), ['resource:401', 'refresh:' + status]);
         assert.deepEqual(runtime.reasons, expected === 'retry' ? [] : ['account-unavailable']);
         assert.equal(runtime.projection().authenticated, expected === 'retry');
+        assert.equal(runtime.projection().accountDeletionRestored, expected === 'retry');
         assert.deepEqual(fs.readFileSync(protectedFile), before);
         if (status === 503) {
           runtime.resumeAfterBackoff();
@@ -146,6 +148,7 @@ else if (mode === 'desktop') {
       assert.equal((await cold()).read(AUTH_SESSION_KEY), serializeAuthSessionRecord('global', saved));
       store = await cold();
       runtime = openRuntime(renew, 'expired');
+      assert.equal(runtime.projection().accountDeletionRestored, false);
       refreshStatus = 200;
       await read();
       assert.deepEqual(trace, ['resource:401', 'refresh:200', 'resource:200']);

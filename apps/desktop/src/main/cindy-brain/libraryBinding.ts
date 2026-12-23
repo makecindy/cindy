@@ -85,7 +85,7 @@ function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is D
   const identity = value as { dev?: unknown; ino?: unknown };
   return typeof identity.dev === 'number' && Number.isFinite(identity.dev) &&
     typeof identity.ino === 'number' && Number.isFinite(identity.ino) &&
-    (identity.ino > 0 || (allowZeroInode && identity.ino === 0));
+    (identity.ino !== 0 || allowZeroInode);
 }
 
 export function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {

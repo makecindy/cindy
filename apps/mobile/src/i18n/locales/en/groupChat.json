@@ -100,7 +100,11 @@
     "removeTitle": "Remove title",
     "managersOnlyTopicNotice": "Only the group owner and admins can start new topics. Open an existing topic to reply.",
     "newTopic": "New topic",
-    "closeNewTopic": "Close topic composer"
+    "closeNewTopic": "Close topic composer",
+    "slowmodeActive": "Slowmode: 1 message every {{duration}}",
+    "slowmodeTopicActive": "Slowmode: 1 new topic every {{duration}}",
+    "slowmodeCooldown": "Slowmode · wait {{duration}} to send",
+    "slowmodeTopicCooldown": "Slowmode · wait {{duration}} to start a topic"
   },
   "timeline": {
     "newMessages_one": "{{count}} new message",
@@ -389,7 +393,18 @@
     "topicPostPermission": "Who can start new topics",
     "topicPostPermissionAll": "Everyone",
     "topicPostPermissionManagers": "Group owner and admins only",
-    "replyModeTopicAllNote": "In Topic Mode, auto-reply applies only to new topics on the main feed. Replies inside a topic still require an @mention or quote."
+    "replyModeTopicAllNote": "In Topic Mode, auto-reply applies only to new topics on the main feed. Replies inside a topic still require an @mention or quote.",
+    "slowmodeSection": "Slowmode",
+    "slowmodeOff": "Off",
+    "slowmodeSeconds": "{{count}}s",
+    "slowmodeMinutes": "{{count}}m",
+    "slowmodeHours": "{{count}}h",
+    "messageSlowmode": "Message slowmode",
+    "messageSlowmodeHint": "Minimum wait between messages for members. Group owners, admins, and buddies are exempt.",
+    "topicPostSlowmode": "New topic slowmode",
+    "topicPostSlowmodeHint": "Minimum wait between new topics and replies for members. Group owners, admins, and buddies are exempt.",
+    "topicReplySlowmode": "Topic reply slowmode",
+    "topicReplySlowmodeHint": "Minimum wait between replies inside topics for members. Group owners, admins, and buddies are exempt."
   },
   "errors": {
     "memberLimit": "A group chat needs 2–6 buddies",
@@ -423,7 +438,15 @@
     "topicPostForbidden": "Only the group owner and admins can start new topics.",
     "threadShareForbidden": "Sharing replies to the main feed is unavailable in Topic Mode.",
     "topicRootDeleted": "This topic was deleted and no longer accepts replies.",
-    "messageDeleteForbidden": "You do not have permission to delete this message."
+    "messageDeleteForbidden": "You do not have permission to delete this message.",
+    "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
+    "topicLocked": "This topic is locked and no longer accepts replies.",
+    "topicLockForbidden": "Only the group owner or admins can lock or unlock topics.",
+    "botInviteForbidden": "You do not have permission to add buddies to this group.",
+    "externalInviteForbidden": "External members cannot invite new members to this group.",
+    "orgPolicyLocked": "This setting is locked by your organization policy.",
+    "publicAddressConflict": "Disable the public group link before switching to organization-only access.",
+    "joinRequestAlreadyDecided": "This join request has already been handled by another admin."
   },
   "followUp": {
     "next": "Plan · Next step",
@@ -554,7 +577,15 @@
     "deleteMessageBody": "This message will be permanently removed for everyone in the group.",
     "deleteTopicTitle": "Delete this topic?",
     "deleteTopicMessage": "The original topic will be permanently removed. Existing replies remain read-only.",
-    "deleteMessageConfirm": "Delete"
+    "deleteMessageConfirm": "Delete",
+    "lockTopic": "Lock topic",
+    "unlockTopic": "Unlock topic",
+    "lockTopicFailed": "Could not update topic lock status.",
+    "chatModeSwitchedToTopic": "Topic mode starts here",
+    "chatModeSwitchedToStandard": "Standard chat resumes here",
+    "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
+    "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat",
+    "openOriginalSession": "View original conversation"
   },
   "mask": {
     "toolAccess": "Tool access",
@@ -748,7 +779,37 @@
     "transferLeaveLabel": "New group owner",
     "transferLeaveConfirm": "Transfer and leave",
     "transferLeaveRowHint": "Pick a new group owner and leave in one step",
-    "hideQuiet": "Hide from my list only"
+    "hideQuiet": "Hide from my list only",
+    "inviteBotsLocked": "Only the group owner and admins can add buddies.",
+    "inviteBotsLockedExternal": "External members cannot add buddies to this group.",
+    "joinControlSection": "Join & invite access",
+    "joinRequestsTitle": "Join requests",
+    "joinRequestsHint": "Review pending requests to join this group.",
+    "joinRequestsEmpty": "No pending join requests.",
+    "joinRequestApprove": "Approve",
+    "joinRequestReject": "Decline",
+    "joinRequestRejectAndBan": "Decline & ban",
+    "joinScope": "Who can join",
+    "joinScopeAny": "Anyone",
+    "joinScopeOrgOnly": "Organization members only",
+    "orgPolicyLockedHint": "Controlled by your organization policy.",
+    "joinScopeOrgOnlyConfirmTitle": "Limit new joins to organization members?",
+    "joinScopeOrgOnlyExistingExternal": "There are currently {{count}} external members in this group. Switching will only block new external accounts from joining; existing members will not be removed.",
+    "joinScopeOrgOnlyDisablePublicAddress": "The public group link will be disabled when switching to organization-only access.",
+    "joinVerification": "Join verification",
+    "joinVerificationOpen": "Direct join",
+    "joinVerificationExternalApproval": "External members need approval",
+    "joinVerificationApprovalRequired": "Everyone needs approval",
+    "joinVerificationClosed": "Paused (links disabled)",
+    "joinVerificationOpenHint": "Eligible people with a valid link can join directly.",
+    "joinVerificationExternalApprovalHint": "Organization members join directly; external accounts require admin approval.",
+    "joinVerificationApprovalRequiredHint": "Joining via invite links or public links requires owner or admin approval.",
+    "joinVerificationClosedHint": "Invite links and public links are paused until reopened.",
+    "memberInvitePermission": "Who can invite members",
+    "botInvitePermission": "Who can add buddies",
+    "invitePermissionManagers": "Owner and admins",
+    "invitePermissionOrgMembers": "Organization members",
+    "invitePermissionAllMembers": "All members"
   },
   "invitation": {
     "join": "Join group",
@@ -776,7 +837,11 @@
       "forbidden": "Contact the inviter to confirm your permission to join.",
       "auth": "Sign in, then reload this invitation.",
       "network": "Check your connection and retry. This invitation will be kept.",
-      "uncertain": "We have not confirmed whether you joined. Retrying checks the same join request."
+      "uncertain": "We have not confirmed whether you joined. Retrying checks the same join request.",
+      "org_required": "This group is limited to organization members. Switch to the matching organization account and try again.",
+      "banned": "You cannot join this group.",
+      "join_disabled": "Joining via invite links is currently paused for this group.",
+      "approval_required": "This group requires approval from a group owner or admin before joining."
     },
     "joining": "Joining…",
     "close": "Close",
@@ -787,9 +852,21 @@
       "forbidden": "This account cannot join",
       "auth": "Sign in first",
       "network": "Unable to load invitation",
-      "uncertain": "Join result not confirmed"
+      "uncertain": "Join result not confirmed",
+      "org_required": "Organization account required",
+      "banned": "Unable to join",
+      "join_disabled": "Joining paused",
+      "approval_required": "Approval required"
     },
-    "externalFormatError": "Reopen the complete link from the original message."
+    "externalFormatError": "Reopen the complete link from the original message.",
+    "requestJoin": "Request to join",
+    "withdrawRequest": "Withdraw request",
+    "submitting": "Submitting request…",
+    "withdrawing": "Withdrawing request…",
+    "pendingHint": "Waiting for a group owner or admin to review your request.",
+    "approvalRequiredHint": "Your request will be reviewed by a group owner or admin before you join.",
+    "noteLabel": "Request note (optional)",
+    "notePlaceholder": "Add a short note for the group admins (optional)"
   },
   "waitingForOwner": "Waiting for confirmation",
   "externalBadge": "External",
@@ -809,7 +886,9 @@
     "loadReactorsFailed": "Could not load who reacted",
     "unknownMember": "Member",
     "you": "You",
-    "formerMember": "Former member"
+    "formerMember": "Former member",
+    "remaining_one": "and {{count}} more person",
+    "remaining_other": "and {{count}} more people"
   },
   "failureHint": {
     "title": "Buddy failed to reply",
@@ -820,6 +899,8 @@
   "topicCard": {
     "replyTopic": "Reply to topic",
     "expand": "Expand",
-    "collapse": "Collapse"
+    "collapse": "Collapse",
+    "lockedBadge": "Locked",
+    "viewTopic": "View topic"
   }
 }

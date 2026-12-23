@@ -53,6 +53,17 @@ describe('plugin delivery contract', () => {
     organizationId: null, defaultInstall: false,
     currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
       publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
+  it('reads an optional whenToUse from the catalog without changing the schema version', () => {
+    const page = (plugin: Record<string, unknown>) => ({ schemaVersion: 2, plugins: [plugin], nextCursor: null, counts: null });
+    expect(parsePluginCatalogPage(page(candidate)).plugins[0]).not.toHaveProperty('whenToUse');
+    const whenToUse = '读'.repeat(300);
+    expect(parsePluginCatalogPage(page({ ...candidate, whenToUse: ` \u202e${whenToUse}\u200f \n` })).plugins[0])
+      .toMatchObject({ whenToUse });
+    for (const invalid of ['', '  \n', '\u202e\u200f', '读'.repeat(301), null, 42]) {
+      expect(parsePluginCatalogPage(page({ ...candidate, whenToUse: invalid })).plugins[0]).not.toHaveProperty('whenToUse');
+    }
+  });
+
   it('keeps the organization-adopted mark only when it is true on a public plugin', () => {
     const page = (plugin: Record<string, unknown>) => ({ schemaVersion: 2, plugins: [plugin], nextCursor: null });
     expect(parseListPluginsResponse(page(candidate)).plugins[0]).not.toHaveProperty('organizationAdopted');

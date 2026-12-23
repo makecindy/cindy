@@ -1,12 +1,10 @@
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+
 const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
-const MOBILE_PLATFORMS = new Set(['ios', 'android']);
+export { isMobilePlatform };
 
 export function isDesktopPlatform(platform: string | undefined | null): boolean {
   return typeof platform === 'string' && DESKTOP_PLATFORMS.has(platform);
-}
-
-export function isMobilePlatform(platform: string | undefined | null): boolean {
-  return typeof platform === 'string' && MOBILE_PLATFORMS.has(platform);
 }
 
 export function supportsRemoteGhostGrantPlatform(platform: string | undefined | null): boolean {

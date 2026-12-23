@@ -55,6 +55,11 @@ export interface ImPersonalPorts {
   personalChannel(): PersonalChannelCoreDeps | null;
 }
 
+export function assertImDeliveryCurrent(lease: ImWriterAdmission & { assertDeliveryCurrent?(): void }): void {
+  if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+  else lease.assertCurrent();
+}
+
 function providerOf(channel: string): ImPersonalRuntimeProvider {
   const prefix = channel.slice(0, channel.indexOf('Bot:'));
   if (prefix === 'telegram' || prefix === 'feishu' || prefix === 'discord') return prefix;
@@ -82,7 +87,8 @@ export function createImPersonalBindings(ports: ImPersonalPorts): Record<(typeof
   };
   const settle = async <T>(admission: ImWriterAdmission, run: () => Promise<T> | T): Promise<T> => {
     const value = await run();
-    admission.assertCurrent();
+    if (ports.admission() !== admission) throwIpcError('PRECONDITION_FAILED', 'IM writer changed');
+    assertImDeliveryCurrent(admission);
     return value;
   };
   const connections = (): HostTeammateConnections => {
@@ -111,7 +117,7 @@ export function createImPersonalBindings(ports: ImPersonalPorts): Record<(typeof
     if (!deps) throwIpcError('UNSUPPORTED_CAPABILITY', 'Personal channel settings are not available on this Host');
     return createPersonalChannelCore({
       ...deps,
-      assertOwnerSettled: ownerKey => { admission.assertCurrent(); deps.assertOwnerSettled(ownerKey); },
+      assertOwnerSettled: ownerKey => { assertImDeliveryCurrent(admission); deps.assertOwnerSettled(ownerKey); },
     });
   };
 
@@ -141,12 +147,13 @@ export function createImPersonalBindings(ports: ImPersonalPorts): Record<(typeof
     },
     'botImConnection:feishu-registration-begin': ([payload]) => {
       const admission = admitted();
-      return settle(admission, () => beginFeishuRegistration(guardedRegistration(admission, connections().feishuRegistration), payload));
+      return settle(admission, () => beginFeishuRegistration(guardedRegistration(admission, connections().feishuRegistration), payload, admission));
     },
     'botImConnection:feishu-registration-cancel': ([payload]) => {
-      admitted();
-      connections();
-      return cancelFeishuRegistration(payload);
+      const lease = admitted();
+      const deps = connections().feishuRegistration;
+      if (deps.isOwnerBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+      return cancelFeishuRegistration(payload, { owner: deps.activeOwnerKey(), lease });
     },
     'imPersonalChannel:get': ([payload]) => {
       const admission = admitted();

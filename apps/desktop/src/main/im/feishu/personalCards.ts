@@ -87,7 +87,7 @@ export function scheduledPersonalChannel(sessionId: string) {
     generation ??= bindingId(im, binding.id, true);
     if (!generation) throw new Error('CARD_CONNECTION_UNAVAILABLE');
     return personalScheduleChannel(im, { channel: 'personal', scopeId, respondent, ownerOpenId: respondent,
-      bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent);
+      bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent, sessionId);
   };
 }
 export async function sendPersonalCardReply(row: CardRecord, text: string, clientId: string) {

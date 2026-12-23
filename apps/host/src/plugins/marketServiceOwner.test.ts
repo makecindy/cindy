@@ -10,6 +10,8 @@ import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { marketCloneSlug } from '../../../desktop/src/main/plugin-market/sources/index.js';
+import { PluginMarketService } from '../../../desktop/src/main/plugin-market/service.js';
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.js';
 import { createHostDocumentRegistry, getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import { createSessionControlAdmission } from '../assembly/wiring/services.js';
@@ -88,6 +90,7 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   cleanup.after(() => manager.disposeNotificationIndex());
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId: owner, manager, log,
+    chromium: { available: false, code: 'CHROMIUM_START_FAILED', message: 'Chromium disabled in marketServiceOwner test' },
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() { assert.fail('credential write'); }, remove() { return assert.fail('credential delete'); } },
     getLoginEmail: () => null, getUser: () => null, getSession: () => undefined,
@@ -201,13 +204,18 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
     hostWriteRefusal: createHostWriteAdmission(reason, () => state.drain).reason,
   };
   const commands = createHostMarketServiceOwner(ports);
+  cleanup.after(() => commands.close());
   const target = () => commands['plugin-market:review-target'](open().request, { pluginId: id });
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
 }
 
-test('the nine market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the ten market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
-  assert.equal(Object.keys(commands).length, 9);
+  const { localIcons, ...market } = commands;
+  assert.equal(typeof localIcons, 'function');
+  const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
+  assert.equal(ipcKeys.length, 10);
+  assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
     const root = runtime.root();
     const paths = await fs.readdir(root, { recursive: true });
@@ -576,4 +584,399 @@ test('sign-out cancels the outgoing review even when the old runtime is still re
   await assert.rejects(commands['plugin-market:put-my-review'](open().request, review, draft));
   assert.equal(signOut, true);
   assert.equal(sent.filter(h => h.method === 'PUT').length, 0);
+});
+
+async function localMarket(t: TestContext, options: Parameters<typeof fixture>[1] = {}) {
+  const f = await fixture(t, options);
+  const source = f.runtime.root('local-source');
+  const plugin = path.join(source, 'plugins', ghostId);
+  const index = path.join(source, '.agents', 'plugins');
+  const file = f.runtime.root('plugin-market', 'sources.v1.json');
+  const icon = path.join(plugin, 'icon.png');
+  const bytes = Buffer.from('89504e470d0a1a0a121212', 'hex');
+  const name = 'team';
+  await fs.mkdir(index, { recursive: true });
+  await fs.mkdir(plugin, { recursive: true });
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(icon, bytes);
+  await fs.writeFile(path.join(plugin, 'main.js'), '');
+  await fs.writeFile(path.join(plugin, 'ghost.json'), JSON.stringify({ ...manifest, icon: 'icon.png' }));
+  await fs.writeFile(path.join(index, 'marketplace.json'), JSON.stringify({
+    name, plugins: [{ name: ghostId, source: 'plugins/' + ghostId }],
+  }));
+  await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, sources: [{
+    name, source: { type: 'local', path: source }, addedAt: '2026-07-30T00:00:00.000Z', lastRevision: null, lastSyncedAt: null,
+  }] }));
+  async function project() {
+    const page = await f.commands['plugin-market:query'](f.open().request, { scope: 'custom', counts: false });
+    const item = page.items.find(entry => entry.ghostId === ghostId);
+    assert.ok(item?.customIconKey);
+    return { pluginId: item.pluginId, expectedIconKey: item.customIconKey };
+  }
+  const input = await project();
+  const dataUrl = 'data:image/png;base64,' + bytes.toString('base64');
+  const loaded = { ...input, status: 'loaded', dataUrl };
+  const read = (doc = f.open()) => f.commands.localIcons(doc.request, [input]);
+  return { ...f, file, plugin, icon, source, input, loaded, read, project };
+}
+
+test('local icons read matching custom keys in order without repairing the source store or fetching', async t => {
+  const f = await localMarket(t);
+  await fs.rename(f.file, f.file + '.bak');
+  const wrong = { ...f.input, expectedIconKey: f.input.expectedIconKey.slice(0, -1) + (f.input.expectedIconKey.endsWith('a') ? 'b' : 'a') };
+  const inventory = async () => {
+    const paths = (await fs.readdir(f.runtime.root(), { recursive: true })).sort();
+    return Promise.all(paths.map(async name => {
+      const stat = await fs.lstat(f.runtime.root(name), { bigint: true });
+      return [name, stat.ino, stat.ctimeNs, stat.size];
+    }));
+  };
+  const before = await inventory();
+  const doc = f.open();
+  assert.deepEqual(await f.commands.localIcons(doc.request, [wrong, f.input]), [{ ...wrong, status: 'missing' }, f.loaded]);
+  assert.ok(doc.current());
+  assert.deepEqual(await inventory(), before);
+  assert.equal(f.sent.length, 0);
+  await assert.rejects(f.commands.localIcons(f.open().request, Array(9).fill(f.input)), { code: 'INVALID_PARAMS' });
+  await assert.rejects(f.commands.localIcons(f.open().request, [f.input, { ...wrong, expectedIconKey: 'bad' }]), { code: 'INVALID_PARAMS' });
+});
+
+test('local icons share a two-batch gate and isolate each authenticated document', async t => {
+  const f = await localMarket(t);
+  const first = f.open();
+  const second = f.open();
+  const a = f.read(first);
+  const b = f.read(second);
+  const extra = f.read();
+  first.retire();
+  await Promise.all([
+    assert.rejects(a),
+    assert.rejects(extra, { code: 'PRECONDITION_FAILED' }),
+    b.then(result => assert.deepEqual(result, [f.loaded])),
+  ]);
+  assert.equal(first.current(), false);
+  assert.equal(second.current(), true);
+  assert.deepEqual(await f.read(), [f.loaded]);
+  second.abort.abort();
+  assert.equal(second.current(), false);
+});
+
+test('a completed local icon read survives only a hold on the same delivery lease', async t => {
+  const f = await localMarket(t);
+  const doc = f.open();
+  const read = PluginMarketService.prototype.localIcons;
+  const probe = t.mock.method(PluginMarketService.prototype, 'localIcons', async function (
+    this: PluginMarketService, input: Parameters<typeof read>[0],
+  ) {
+    const result = await read.call(this, input);
+    f.hold();
+    return result;
+  });
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  assert.equal(doc.current(), true);
+  await assert.rejects(f.read());
+  assert.equal(probe.mock.callCount(), 1);
+  f.state.held = false;
+  assert.equal(doc.current(), true);
+  f.state.active = false;
+  assert.equal(doc.current(), false);
+});
+
+test('legacy icon readers retain strict admission through delivery', async t => {
+  const f = await localMarket(t, { legacy: true });
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  f.hold();
+  assert.equal(doc.current(), false);
+});
+
+test('local icons are tied to the installation that issued the key even before the next dispatch', async t => {
+  const f = await localMarket(t, { install: true });
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  await f.manager.runExclusiveMutation(async () => {});
+  assert.equal(doc.current(), false);
+  await assert.rejects(f.read(), { code: 'PRECONDITION_FAILED' });
+  const next = await f.project();
+  assert.deepEqual(await f.commands.localIcons(f.open().request, [next]), [{ ...f.loaded, ...next }]);
+});
+
+test('a second document requesting detail after installation changes cannot renew the first icon key', async t => {
+  const f = await localMarket(t, { install: true });
+  const first = f.open();
+  const second = f.open();
+  assert.deepEqual(await f.read(first), [f.loaded]);
+  await f.manager.runExclusiveMutation(async () => {});
+  const detail = await f.commands['plugin-market:detail'](second.request, f.input.pluginId, { includeReadme: false });
+  assert.ok(detail.customIconKey);
+  const next = { pluginId: detail.pluginId, expectedIconKey: detail.customIconKey };
+  assert.notEqual(next.expectedIconKey, f.input.expectedIconKey);
+  assert.deepEqual(await f.commands.localIcons(second.request, [next]), [{ ...f.loaded, ...next }]);
+  await assert.rejects(f.read(first), { code: 'PRECONDITION_FAILED' });
+});
+
+test('a missing or replaced installation projection denies a local icon reply even without a revision bump', async t => {
+  const f = await localMarket(t, { install: true });
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  const installed = f.manager.readUninstallRoster()!.find(ghost => ghost.manifest.id === ghostId)!;
+  await fs.rename(installed.dir, installed.dir + '.retired');
+  await fs.cp(installed.dir + '.retired', installed.dir, { recursive: true });
+  assert.equal(doc.current(), false);
+  await assert.rejects(f.read());
+  const mock = t.mock.method(f.manager, 'readUninstallRoster', () => null);
+  await assert.rejects(f.read());
+  mock.mock.restore();
+});
+
+test('a later source directory swap invalidates the registered local icon delivery', async t => {
+  const f = await localMarket(t);
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  await fs.rename(f.source, f.source + '.old');
+  await fs.mkdir(f.source);
+  assert.equal(doc.current(), false);
+});
+
+test('an escaped plugin directory never supplies local icon bytes', async t => {
+  const f = await localMarket(t);
+  const outside = f.runtime.root('other-plugin');
+  await fs.rename(f.plugin, outside);
+  await fs.symlink(outside, f.plugin, process.platform === 'win32' ? 'junction' : 'dir');
+  const result = await f.read();
+  assert.notEqual(result[0]?.status, 'loaded');
+  assert.equal(f.sent.length, 0);
+});
+
+test('local icon replies cannot survive a session change, caller revocation or sign-out', async t => {
+  const f = await localMarket(t);
+  const invoke = async () => {
+    const doc = f.open();
+    assert.deepEqual(await f.read(doc), [f.loaded]);
+    return doc;
+  };
+  const a = await invoke();
+  f.invalidate();
+  assert.equal(a.current(), false);
+  const b = await invoke();
+  f.state.revoked = true;
+  assert.equal(b.current(), false);
+  await assert.rejects(f.read());
+  f.state.revoked = false;
+  const c = await invoke();
+  commitVolatileAppSession('signed-out');
+  assert.equal(c.current(), false);
+  await assert.rejects(f.read());
+});
+
+test('the opened source plugin and icon remain pinned through delivery', async t => {
+  const f = await localMarket(t);
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  await fs.rename(f.plugin, f.plugin + '.old');
+  await fs.mkdir(f.plugin);
+  for (const leaf of ['ghost.json', 'icon.png', 'main.js']) {
+    await fs.rename(path.join(f.plugin + '.old', leaf), path.join(f.plugin, leaf));
+  }
+  assert.equal(doc.current(), false);
+  const second = f.open();
+  const input = await f.project();
+  assert.equal((await f.commands.localIcons(second.request, [input]))[0]?.status, 'loaded');
+  await fs.rename(f.icon, f.icon + '.old');
+  await fs.writeFile(f.icon, 'replacement');
+  assert.equal(second.current(), false);
+  assert.equal((await f.commands.localIcons(f.open().request, [input]))[0]?.status, 'missing');
+});
+
+test('a projection change after reading bytes aborts the batch before it can return', async t => {
+  const f = await localMarket(t);
+  const read = PluginMarketService.prototype.localIcons;
+  t.mock.method(PluginMarketService.prototype, 'localIcons', async function (
+    this: PluginMarketService, input: Parameters<typeof read>[0],
+  ) {
+    const result = await read.call(this, input);
+    assert.equal(result[0]?.status, 'loaded');
+    await fs.rename(f.file, f.file + '.old');
+    return result;
+  });
+  await assert.rejects(f.read(), { code: 'PRECONDITION_FAILED' });
+});
+
+test('a marketplace index replacement invalidates icons even when the plugin files survive', async t => {
+  const f = await localMarket(t);
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  await fs.writeFile(path.join(f.source, '.agents', 'plugins', 'marketplace.json'), JSON.stringify({ name: 'team', plugins: [] }));
+  assert.equal(doc.current(), false);
+  assert.deepEqual(await f.read(), [{ ...f.input, status: 'missing' }]);
+});
+
+test('a higher priority marketplace index invalidates a pending icon delivery', async t => {
+  const f = await localMarket(t);
+  const primary = path.join(f.source, '.agents', 'plugins', 'marketplace.json');
+  const fallback = path.join(f.source, '.claude-plugin', 'marketplace.json');
+  await fs.mkdir(path.dirname(fallback));
+  await fs.rename(primary, fallback);
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  const lower = path.join(f.source, '.cursor-plugin', 'marketplace.json');
+  await fs.mkdir(path.dirname(lower));
+  await fs.writeFile(lower, JSON.stringify({ name: 'team', plugins: [] }));
+  assert.ok(doc.current());
+  await fs.writeFile(primary, JSON.stringify({ name: 'team', plugins: [] }));
+  assert.equal(doc.current(), false);
+  assert.deepEqual(await f.read(), [{ ...f.input, status: 'missing' }]);
+});
+
+test('a file link outside the source cannot be followed for an icon', async t => {
+  const f = await localMarket(t);
+  const other = f.runtime.root('outside.png');
+  await fs.rename(f.icon, other);
+  await fs.link(other, f.icon);
+  assert.notEqual((await f.read())[0]?.status, 'loaded');
+  assert.equal(f.sent.length, 0);
+});
+
+test('an expired or absent origin is rejected before the market reads icons', async t => {
+  const f = await localMarket(t);
+  const read = t.mock.method(PluginMarketService.prototype, 'localIcons');
+  const invoke = (request: HostIpcHandlerContext) => f.commands.localIcons(request, [f.input]);
+  const first = f.open();
+  await assert.rejects(invoke({ ...first.request }));
+  const second = f.open();
+  Object.assign(second.request, { caller: 'remote' });
+  await assert.rejects(invoke(second.request));
+  first.retire();
+  await assert.rejects(f.read(first));
+  f.hold();
+  await assert.rejects(f.read());
+  f.state.held = false;
+  f.state.active = false;
+  await assert.rejects(f.read());
+  assert.equal(read.mock.callCount(), 0);
+});
+
+test('an offline git marketplace uses its selected checkout and retires the reply on a pointer change', async t => {
+  const f = await localMarket(t);
+  const name = 'team';
+  const source = { type: 'git' as const, url: 'https://fixture.invalid/team.git', sparsePaths: [] };
+  const slot = f.runtime.root('plugin-market', 'sources', marketCloneSlug(name, source));
+  await fs.mkdir(path.join(slot, 'versions'), { recursive: true });
+  await fs.rename(f.source, path.join(slot, 'versions', 'first'));
+  await fs.writeFile(path.join(slot, 'current'), 'first');
+  await fs.writeFile(f.file, JSON.stringify({ schemaVersion: 1, sources: [{
+    name, source, addedAt: '2026-07-30T00:00:00.000Z', lastRevision: 'a'.repeat(40), lastSyncedAt: null,
+  }] }));
+  const detail = await f.commands['plugin-market:detail'](f.open().request, f.input.pluginId, { includeReadme: false });
+  assert.ok(detail.customIconKey);
+  const icon = { pluginId: detail.pluginId, expectedIconKey: detail.customIconKey };
+  const doc = f.open();
+  assert.deepEqual(await f.commands.localIcons(doc.request, [icon]), [{ ...f.loaded, ...icon }]);
+  assert.ok(doc.current());
+  await fs.writeFile(path.join(slot, 'current'), 'other');
+  assert.equal(doc.current(), false);
+  assert.equal(f.sent.length, 0);
+});
+
+test('the original document and its market must survive the last await even under a hold', async t => {
+  const f = await localMarket(t);
+  const read = PluginMarketService.prototype.localIcons;
+  let retire = () => {};
+  t.mock.method(PluginMarketService.prototype, 'localIcons', async function (
+    this: PluginMarketService, input: Parameters<typeof read>[0],
+  ) {
+    const result = await read.call(this, input);
+    f.hold();
+    retire();
+    return result;
+  });
+  for (const end of ['document', 'lease', 'session', 'owner']) {
+    const doc = f.open();
+    retire = () => {
+      if (end === 'document') doc.retire();
+      if (end === 'lease') f.state.active = false;
+      if (end === 'session') f.invalidate();
+      if (end === 'owner') commitVolatileAppSession('cloud', owner, true);
+    };
+    await assert.rejects(f.read(doc));
+    assert.equal(doc.current(), false);
+    f.state.active = true;
+    f.state.held = false;
+  }
+});
+
+for (const change of ['same', 'endpoint', 'organization'] as const) {
+  test(`one market writer stays exclusive when the catalog identity is ${change}`, async t => {
+    const { commands, endpoint, ports } = await fixture(t);
+    const entered = Promise.withResolvers<void>();
+    const unblock = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const first = commands.withWriteLock(async () => {
+      order.push('first-enter');
+      entered.resolve();
+      await unblock.promise;
+      order.push('first-leave');
+    });
+    await entered.promise;
+    const original = ports.accountUser;
+    let second: Promise<void> | undefined;
+    try {
+      if (change === 'endpoint') await endpoint('https://replacement.invalid');
+      if (change === 'organization') {
+        Object.defineProperty(ports, 'accountUser', {
+          configurable: true,
+          get: () => ({ ...original, membershipKind: 'organization', orgId: 'other', orgSlug: 'other' }),
+        });
+      }
+      second = commands.withWriteLock(async () => { order.push('second-enter'); });
+      await new Promise<void>(done => setImmediate(done));
+    } finally {
+      unblock.resolve();
+      await Promise.all([first, second]);
+    }
+    assert.deepEqual(order, ['first-enter', 'first-leave', 'second-enter']);
+  });
+}
+
+test('a replaced catalog drops its queued writes and the replacement waits for the failing writer', async t => {
+  const { commands, endpoint } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const running = commands.withWriteLock(async () => {
+    order.push('first-enter');
+    entered.resolve();
+    await unblock.promise;
+    order.push('first-leave');
+    throw new Error('expected failure');
+  });
+  const runningRejected = assert.rejects(running, /expected failure/);
+  await entered.promise;
+  const stale = commands.withWriteLock(async () => { order.push('stale'); }).then(() => false, () => true);
+  await endpoint('https://replacement.invalid');
+  const next = commands.withWriteLock(async () => { order.push('new'); });
+  await new Promise<void>(done => setImmediate(done));
+  unblock.resolve();
+  await Promise.all([runningRejected, next]);
+  assert.equal(await stale, true);
+  assert.deepEqual(order, ['first-enter', 'first-leave', 'new']);
+});
+
+test('closing the market waits for the previous catalog writer and refuses new catalogs', async t => {
+  const { commands, endpoint } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const first = commands.withWriteLock(async () => { entered.resolve(); await unblock.promise; });
+  await entered.promise;
+  await endpoint('https://replacement.invalid');
+  const second = commands.withWriteLock(async () => {}).catch(() => {});
+  let closed = false;
+  const closing = commands.close().then(() => { closed = true; });
+  await new Promise<void>(done => setImmediate(done));
+  const early = closed;
+  unblock.resolve();
+  await Promise.all([first, second, closing]);
+  assert.equal(early, false);
+  assert.equal(closed, true);
+  await assert.rejects(async () => commands.withWriteLock(async () => {}));
 });

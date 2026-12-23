@@ -103,7 +103,7 @@ export function buildMobileHistoryRenderItems(options: {
 }
 
 export function buildMobileSessionRenderWindow({
-  history, raw, previousRenderState, forkOrigin, errorTailClientId, activeErrorClientId,
+  history, raw, previousRenderState, forkOrigin, errorTailClientId, activeError,
 }: {
   history: Parameters<typeof buildMobileHistoryRenderItems>[0];
   raw: Parameters<typeof buildMobileStreamingRenderWindow>[0];
@@ -114,7 +114,12 @@ export function buildMobileSessionRenderWindow({
   } | null;
   forkOrigin?: MobileForkOrigin | null;
   errorTailClientId?: string | null;
-  activeErrorClientId?: string | null;
+  activeError?: {
+    clientId?: string | null;
+    targetClientId?: string | null;
+    message: string;
+    reason?: string | null;
+  } | null;
 }) {
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
@@ -131,13 +136,19 @@ export function buildMobileSessionRenderWindow({
     historyItems,
     forkOrigin,
   );
-  const hasHiddenError = Boolean(errorTailClientId || activeErrorClientId);
+  const hasHiddenError = Boolean(errorTailClientId || activeError);
   if (hasHiddenError) {
-    items = items.filter(
-      (item) => !(item.type === 'message' && item.message.role === 'error'
-        && (item.message.source.clientId === errorTailClientId
-          || item.message.source.clientId === activeErrorClientId)),
-    );
+    items = items.filter((item) => {
+      if (item.type !== 'message' || item.message.role !== 'error') return true;
+      const { source, rawError, errorReason } = item.message;
+      if (!activeError) return source.clientId !== errorTailClientId;
+      if (activeError.clientId) return source.clientId !== activeError.clientId;
+      const replyTo = source.agentMeta?.replyToClientId;
+      return !readingTail?.clientId || source.clientId !== readingTail.clientId
+        || Boolean(activeError.targetClientId && replyTo && activeError.targetClientId !== replyTo)
+        || rawError !== activeError.message
+        || Boolean(activeError.reason && errorReason && activeError.reason !== errorReason);
+    });
   }
   const committed = previousRenderState?.sessionId === history.sessionId ? previousRenderState : null;
   const previous = committed?.items ?? [];

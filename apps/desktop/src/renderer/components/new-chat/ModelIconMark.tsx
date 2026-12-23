@@ -1,10 +1,12 @@
-import { Sparkles } from 'lucide-react';
+import { Box, Sparkles } from 'lucide-react';
 import { AnthropicMark } from '@/components/icons/AnthropicMark';
 import { OpenAIMark } from '@/components/icons/OpenAIMark';
+import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
+import { modelBrand } from '@/lib/modelDisplayNames';
 import { CindyMark } from '@/components/icons/CindyMark';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
-import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
+import { isSourceRouteProviderId, sourceRouteCatalogModel } from '@/features/model-groups/sourceRouteProviders';
 import { providerMonogram } from '@/lib/providerModels';
 import { resolveModelIconKind, type ProviderView } from '@cindy/model-providers';
 import { isProviderLogoKind } from '@cindy/model-providers/branding';
@@ -113,5 +115,21 @@ export function ModelIconMark({
       withMargin={withMargin}
       dense={dense}
     />
+  );
+}
+
+export function SourceRouteModelMark({ modelId, className, size = 14 }: {
+  modelId: string;
+  className?: string;
+  size?: number;
+}) {
+  const catalogModel = sourceRouteCatalogModel(modelId);
+  const logoKind = (catalogModel && modelBrand(catalogModel)?.logoKind)
+    ?? modelBrand({ id: modelId })?.logoKind
+    ?? modelBrand({ id: modelId.slice(modelId.lastIndexOf('/') + 1) })?.logoKind;
+  return (
+    <RouteSourceMark markSize={size} className={className}>
+      {logoKind ? <ProviderLogoMark providerId={logoKind} logoKind={logoKind} size={size} /> : <Box size={size} />}
+    </RouteSourceMark>
   );
 }

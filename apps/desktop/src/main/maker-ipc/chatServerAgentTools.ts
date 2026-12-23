@@ -63,6 +63,7 @@ async function assertBeforeWrite(beforeWrite?: () => Promise<void> | void): Prom
 export interface GroupMessageWriteGuard {
   prepare?: () => Promise<void> | void;
   check?: () => void;
+  acceptResponse?: () => boolean;
 }
 
 export interface ChatServerAgentToolsPorts {
@@ -79,6 +80,13 @@ export interface ChatServerAgentToolsPorts {
   };
   api: ChatRequest;
   postMessage<T>(roomId: string, body: Record<string, unknown>, actorId?: string, guard?: GroupMessageWriteGuard): Promise<T>;
+  postReaction(
+    roomId: string,
+    messageId: string,
+    body: Record<string, unknown>,
+    actorId?: string,
+    guard?: GroupMessageWriteGuard,
+  ): Promise<unknown>;
   changed(roomId: string): void;
   isHiddenRoom?(roomId: string): boolean;
   resolveGroup?(groupId: string): Promise<string>;
@@ -309,18 +317,31 @@ function mapShareFailure(error: unknown, shareOperationId: string): Record<strin
   };
 }
 
+type GroupPostBody = Record<string, unknown> & { mentions: string[] };
+
+function teammateMentionReceipt(snapshot: Snapshot, mentions: string[]) {
+  const targets = new Set(mentions);
+  const teammates = snapshot.members.filter(member => member.kind === 'bot' && targets.has(member.id));
+  if (teammates.length === 0) return {};
+  return {
+    mentioned_teammate_actor_ids: teammates.map(member => member.id),
+    teammate_execution_status: 'unconfirmed',
+    note: '群消息已发送。仅凭发送回执无法确认被提及的伙伴是否已开始处理。请查看原消息下的回复或失败提示，避免重复发送。',
+  };
+}
+
 export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): GroupChatAgentService {
   const idempotentSendCache = new Map<
     string,
     {
       signature: string;
       quotedMessageId: string | null;
-      body: Record<string, unknown>;
+      body: GroupPostBody;
     }
   >();
   const rememberIdempotentSend = (
     key: string,
-    entry: { signature: string; quotedMessageId: string | null; body: Record<string, unknown> },
+    entry: { signature: string; quotedMessageId: string | null; body: GroupPostBody },
   ) => {
     idempotentSendCache.delete(key);
     idempotentSendCache.set(key, entry);
@@ -417,10 +438,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     s: Snapshot,
     input: { asBotId?: string; beforeWrite?: () => Promise<void> | void },
     actorId: string | undefined,
+    denied?: (reason: 'NOT_GROUP_MEMBER' | 'BOT_UNAVAILABLE') => Error,
   ): GroupMessageWriteGuard {
     return {
       prepare: input.beforeWrite ? () => assertBeforeWrite(input.beforeWrite) : undefined,
-      check: companionWriteGuard(s, input.asBotId, actorId),
+      check: companionWriteGuard(s, input.asBotId, actorId, denied),
     };
   }
 
@@ -1266,7 +1288,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
-        let postBody: Record<string, unknown>;
+        let postBody: GroupPostBody;
         let quotedMessageId: string | null;
         if (cached && cached.signature === signature) {
           postBody = cached.body;
@@ -1324,6 +1346,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(posted.seq ? { seq: posted.seq } : {}),
           author_actor_id: authorActorId,
           quoted_message_id: quotedMessageId,
+          ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, postBody.mentions) : {}),
         };
       }),
 
@@ -1356,8 +1379,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             `目标消息 ${targetId} 不存在、已删除或是系统通知，无法在其上发起或回复话题。`,
           );
         }
-        const createdNewThread = target.threadRootId === null && (target.replyCount ?? 0) === 0;
         const rootId = target.threadRootId ?? target.id;
+        const createdNewThread = target.threadRootId === null && (target.replyCount ?? 0) === 0
+          && ports.projection.shownMessages(
+            s.messages.filter(message => message.threadRootId === rootId && !message.deleted && message.origin !== 'system'),
+            s.members, s.room.assistant_device_id ?? null,
+          ).length === 0;
         if (target.threadRootId !== null) {
           const root = await readSingleMessage(roomId, rootId);
           if (!root || root.deleted) {
@@ -1441,6 +1468,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(posted.seq ? { seq: posted.seq } : {}),
           created_new_thread: createdNewThread,
           author_actor_id: authorActorId,
+          ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, recipients) : {}),
           ...(input.alsoShareToMain
             ? {
                 shared_to_main: sharedToMain,
@@ -1457,21 +1485,46 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
+        let reactActorId: string | undefined;
+        if (input.asBotId) {
+          const bot = resolveBotActorInSnapshot(s, input.asBotId);
+          if ('reason' in bot) {
+            throw new AgentGroupToolError(
+              bot.reason,
+              bot.reason === 'NOT_GROUP_MEMBER'
+                ? '当前伙伴尚未加入目标群聊，无法以伙伴身份操作表情。'
+                : '当前电脑无法代表该伙伴在群内操作表情（伙伴未启用或宿主在另一台电脑）。',
+            );
+          }
+          reactActorId = bot.actorId;
+        }
+        const actorId = reactActorId ?? ports.selfId();
         const messageId = chatId.parse(input.messageId);
         const emoji = z.string().trim().min(1).max(128).parse(input.emoji);
-        await assertBeforeWrite(input.beforeWrite);
-        await ports.api(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', {
-          operationId: randomUUID(),
-          emoji,
-          present: input.present,
-        });
+        const guard = interactiveWriteGuard(
+          s,
+          input,
+          reactActorId,
+          reason => new AgentGroupToolError(reason, '当前电脑已无法代表该伙伴操作表情。'),
+        );
+        await ports.postReaction(
+          roomId,
+          messageId,
+          {
+            operationId: randomUUID(),
+            emoji,
+            present: input.present,
+          },
+          reactActorId,
+          guard,
+        );
         ports.changed(roomId);
         return {
           group_id: roomId,
           message_id: messageId,
           emoji,
           present: input.present,
-          actor_id: ports.selfId(),
+          actor_id: actorId,
         };
       }),
   };

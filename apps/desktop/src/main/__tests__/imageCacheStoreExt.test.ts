@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
 import { pipeline } from 'node:stream/promises';
@@ -15,13 +15,24 @@ vi.mock('electron', () => ({
 
 const imageCacheStore = await import('../imageCacheStore.desktop');
 
+const tempDirs: string[] = [];
+
 async function makeSource(contents = 'data'): Promise<string> {
   const dir = path.join(os.tmpdir(), `ext-src-${randomUUID()}`);
+  tempDirs.push(dir);
   await fs.mkdir(dir, { recursive: true });
   const p = path.join(dir, 'src.tmp');
   await fs.writeFile(p, contents);
   return p;
 }
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+afterAll(async () => {
+  await fs.rm(userDataDir, { recursive: true, force: true });
+});
 
 async function copiedExt(originalName: string): Promise<string> {
   const sourcePath = await makeSource();
@@ -87,6 +98,7 @@ describe('imageCacheStore.copyFromPath — extension preservation', () => {
     expect(path.extname(cachedPath).toLowerCase()).toBe('.bin');
 
     const targetDir = path.join(os.tmpdir(), `ext-save-${randomUUID()}`);
+    tempDirs.push(targetDir);
     const targetPath = path.join(targetDir, 'chosen-setup.exe');
     await fs.mkdir(targetDir, { recursive: true });
     const showSaveDialog = vi.fn(async () => ({ canceled: false, filePath: targetPath }));

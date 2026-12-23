@@ -28,6 +28,14 @@ export function isPluginEngineEffort(value: unknown): value is PluginEngineEffor
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
 }
 
+const BYOK_MESSAGES_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export function byokMessagesEffortOptions(model: { efforts: readonly string[]; defaultEffort?: string | null }) {
+  const efforts = BYOK_MESSAGES_EFFORTS.filter(effort => model.efforts.includes(effort));
+  const defaultEffort = efforts.find(effort => effort === model.defaultEffort) ?? null;
+  return { efforts, defaultEffort };
+}
+
 export interface PluginEngineReportedModelDetails {
   modelId: string;
   imageInput?: boolean;
@@ -239,6 +247,13 @@ export function pluginEngineHostProviderIdFromProviderId(providerId: string | nu
   if (separator <= 0 || separator >= base.length - 1) return null;
   const harness = base.slice(separator + 1);
   return harness.includes('~') ? null : hostProvider;
+}
+
+export function listedPluginEngine<T extends { engine: Pick<PluginEngineView, 'models' | 'providerId'>; modelId: string }>(
+  active: T | null,
+): T | null {
+  if (!active || active.engine.models.length > 0 || pluginEngineHostProviderIdFromProviderId(active.engine.providerId)) return active;
+  return { ...active, modelId: PLUGIN_ENGINE_DEFAULT_MODEL };
 }
 
 export function isPluginEngineKind(kind: unknown): kind is typeof PLUGIN_ENGINE_AGENT_KIND {

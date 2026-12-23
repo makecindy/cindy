@@ -49,12 +49,17 @@ export class RecipeBrowserSessions {
     const unsubscribe = transport.subscribe((method, params) => {
       void this.onEvent(session, method, params);
     });
+    session.unsubscribe = unsubscribe;
+    this.sessions.set(id, session);
     const stopWatchingClose = transport.onClose?.(() => this.end(id));
+    if (!this.sessions.has(id)) {
+      stopWatchingClose?.();
+      throw new Error("Recipe browser connection closed");
+    }
     session.unsubscribe = () => {
       unsubscribe();
       stopWatchingClose?.();
     };
-    this.sessions.set(id, session);
     return id;
   }
 

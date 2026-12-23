@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import {
   _clearRemotePathVerdictCache,
   MAX_CONCURRENT_REMOTE_STATS,
@@ -247,5 +248,77 @@ describe('并发去重', () => {
     const verdicts = await Promise.all([...calls, otherCall]);
     expect(verdicts.every((verdict) => verdict === 'file')).toBe(true);
     expect(chatStat).toHaveBeenCalledTimes(totalPaths + 1);
+  });
+});
+
+describe('deleted remote workdir', () => {
+  it('short-circuits queued and later siblings, then retries on demand at the original deadline', async () => {
+    const until = Date.now() + 30_000;
+    const stat = stubChatStat(async () => ({ verdict: 'nonfile', workdirMissingUntil: until }));
+    const paths = Array.from({ length: 100 }, (_, i) => WORKDIR + '/' + i);
+    const results = await Promise.all(paths.map(path => verifyRemotePathCached(ORIGIN, WORKDIR, path)));
+    expect(results.every(result => result === 'nonfile')).toBe(true);
+    expect(stat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS);
+    await vi.advanceTimersByTimeAsync(29_999);
+    await expect(verify()).resolves.toBe('nonfile');
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, ABS, { startMs: 0, endMs: null })).resolves.toBe('nonfile');
+    expect(stat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS);
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, ABS)).toBe('nonfile');
+    const listener = vi.fn();
+    subscribeRemotePathVerdictChange(listener);
+    stat.mockResolvedValue({ verdict: 'file' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listener).not.toHaveBeenCalled();
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, ABS)).toBeUndefined();
+    await expect(verify()).resolves.toBe('file');
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, paths[0])).resolves.toBe('file');
+  });
+
+  it.each(['unknown', 'nonfile'])('preserves %s and never polls a rejected root', async (verdict) => {
+    const stat = stubChatStat(async () => ({ verdict, workdirMissingUntil: Date.now() + 30_000 }));
+    await expect(verify()).resolves.toBe(verdict);
+    const sibling = WORKDIR + '/other';
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, sibling)).resolves.toBe(verdict);
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, sibling)).toBe(verdict);
+    const onChange = vi.fn(() => { void verify(); });
+    subscribeRemotePathVerdictChange(onChange);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(stat).toHaveBeenCalledTimes(1);
+    stat.mockResolvedValue({ verdict: 'file' });
+    await expect(verify()).resolves.toBe('file');
+    expect(stat).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps outside paths, SSH and other devices independent of a missing root', async () => {
+    const stat = stubChatStat(async () => ({ verdict: 'nonfile', workdirMissingUntil: Date.now() + 30_000 }));
+    await verify();
+    stat.mockResolvedValue({ verdict: 'unknown' });
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, '/other')).resolves.toBe('unknown');
+    await expect(verifyRemotePathCached({ ...ORIGIN, deviceId: 'b' }, WORKDIR, ABS)).resolves.toBe('unknown');
+    await expect(verifyRemotePathCached({ ...ORIGIN, ssh: { remoteHostId: 'h', sessionId: 's' } }, WORKDIR, ABS)).resolves.toBe('unknown');
+    setDataOwnerGeneration('next');
+    await expect(verify()).resolves.toBe('unknown');
+    expect(stat).toHaveBeenCalledTimes(5);
+  });
+
+  it('drops previous generation verdicts, queued work and late replies while keeping subscriptions', async () => {
+    const stat = stubChatStat(async () => ({ verdict: 'directory' }));
+    await verify();
+    let finish!: () => void;
+    const pending = new Promise<{ verdict: string }>(resolve => {
+      finish = () => resolve({ verdict: 'file' });
+    });
+    stat.mockReturnValue(pending);
+    const old = Array.from({ length: 8 }, (_, i) => verifyRemotePathCached(ORIGIN, WORKDIR, WORKDIR + '/' + i));
+    const listener = vi.fn();
+    subscribeRemotePathVerdictChange(listener);
+    setDataOwnerGeneration('next');
+    stat.mockResolvedValue({ verdict: 'nonfile' });
+    await expect(verify()).resolves.toBe('nonfile');
+    finish();
+    expect(await Promise.all(old)).toEqual(Array(8).fill('unknown'));
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(2 + MAX_CONCURRENT_REMOTE_STATS);
   });
 });

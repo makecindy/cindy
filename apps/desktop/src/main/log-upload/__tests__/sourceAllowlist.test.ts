@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { isAllowedScope, __testing } from '../sourceAllowlist';
 
 describe('working directory diagnostics scope', () => {
+  it('keeps share send diagnostics local', () => {
+    expect(isAllowedScope('provider-share-send-diagnostics')).toBe(false);
+  });
+
   it('allows only the path-free exact scope, not content-bearing roots or future children', () => {
     expect(isAllowedScope('workdir-diagnostics')).toBe(true);
     for (const scope of ['workdir-diagnostics/paths', 'workdir-diagnostics:paths', 'r:workdir-diagnostics', 'maker-ipc', 'workdir-probe-host']) {

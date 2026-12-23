@@ -362,6 +362,30 @@ describe('provider share catalog cache', () => {
     expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
   });
 
+  it('allows force refresh to supersede an older inflight refresh without losing newer results', async () => {
+    let resolveStale!: (value: unknown) => void;
+    let resolveFresh!: (value: unknown) => void;
+    const stale = refreshProviderShareCatalogs(
+      'controlled',
+      () => new Promise((done) => { resolveStale = done; }),
+    );
+    const fresh = refreshProviderShareCatalogs(
+      'controlled',
+      () => new Promise((done) => { resolveFresh = done; }),
+      { force: true },
+    );
+    expect(fresh).not.toBe(stale);
+    await Promise.resolve();
+
+    resolveFresh({ shares: [rawShare()] });
+    const freshEntries = await fresh;
+    expect(freshEntries[0].payload?.providers).toHaveLength(1);
+
+    resolveStale({ shares: [rawShare({ catalog: null })] });
+    await stale;
+    expect(getCachedProviderShareCatalogs('controlled')?.[0].payload?.providers).toHaveLength(1);
+  });
+
   it('broadcasts [] to listeners on clearAll', async () => {
     const events = vi.fn();
     const off = subscribeProviderShareCatalogs('controlled', events);

@@ -19,7 +19,8 @@ describe('mobile cross-device quote wiring', () => {
     expect(bubbleSource).toContain("segment.kind === 'quote' ? [segment.quote] : []");
     expect(bubbleSource).toContain('joinChatQuoteTextSegments(quoteSegments)');
     expect(bubbleSource).toContain('actions.onPreviewRewind?.(clientId, {');
-    expect(bubbleSource).toContain('const draftBody = item.message.draftBody ?? item.message.body;');
+    expect(bubbleSource).toContain('const message = sourceItem.message;');
+    expect(bubbleSource).toContain('const draftBody = message.draftBody ?? message.body;');
     expect(bubbleSource).toContain('{ orderedBody: draftBody }');
   });
 
@@ -62,7 +63,7 @@ it('downgrades only legacy hook rows (stored prompt) and keeps local IM rows as 
     expect(source).toContain('&& !item.message.hookSource.userTextContent');
     expect(source).toContain("kind: 'system' as const, align: 'agent' as const");
     expect(source).toContain('testID="message.hookSource"');
-    expect(source).toContain('{imSourceHeaderTitle(hookSource.im)}');
+    expect(source).toContain('{imSourceHeaderTitle(hookSource.im, hookSource)}');
     expect(source).not.toContain("hookSource.im === 'x' ? 'X' : 'Slack'");
     expect(source).toContain('{hookSource.channelName}');
     expect(source).toContain('presentation.isUserAligned && !item.message.hookSource');

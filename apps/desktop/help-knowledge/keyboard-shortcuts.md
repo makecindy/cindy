@@ -38,7 +38,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 
 - **Toggle sidebar** — Mod+B
 - **Toggle right sidebar** — Mod+Shift+B
-- **Open terminal** — Ctrl+` (opens or focuses the right-sidebar terminal; works even while the terminal is focused)
+- **Open terminal** — Ctrl + backtick (opens a terminal tab in the right sidebar or focuses the existing one)
 - **Toggle review panel** — Mod+D (yields inside code editors)
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
@@ -58,7 +58,8 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - Click any shortcut badge directly to record a new combination, or click the trash button to clear it (showing **Click to set**).
 - If a new key conflicts with another rebindable Cindy shortcut, an inline bar lets you **Replace binding**, **Record again**, or **Cancel** in one click.
 - Existing custom bindings and voice input shortcuts always take priority; newly added default shortcuts automatically yield rather than overwriting your setup.
-- Under **Terminal & Related Input**, **Let built-in terminal receive Ctrl shortcuts first** is on by default so Shell, Vim, and Tmux keys (Ctrl+B/C/E/K/N/F/R) stay inside the terminal while `Ctrl+`` still toggles the terminal panel.
+- Under **Terminal & Related Input**, **Let built-in terminal receive Ctrl shortcuts first** is on by default so Shell, Vim, and Tmux keys (Ctrl+B/C/E/K/N/F/R) stay inside the terminal. **Ctrl + backtick** still opens or focuses the terminal.
+- To hide or show the right sidebar, press **Mod+Shift+B**. On Windows and Linux, click outside the terminal first if terminal shortcut priority is on.
 - Other shortcuts live in **Settings > Voice Input** and **Settings > General > Message input**.
 
 **Accessories (keyboards and controllers):**

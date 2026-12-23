@@ -21,7 +21,8 @@ import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { flashThreadTarget } from '../BotGroupThreadViews';
+import { locateGroupMessage } from '../groupMessageLocate';
+import { BotGroupTopicCardFooter } from '../BotGroupThreadViews';
 import { chatErrorKey } from '../chatError';
 import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary, ChatMaskState } from '../../../../shared/botGroupChat';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
@@ -36,7 +37,7 @@ vi.mock('../useBotGroupVoiceInput', () => {
 }) }; });
 
 const mocks = vi.hoisted(() => ({
-  status: vi.fn(), react: vi.fn(), reactors: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(),
+  status: vi.fn(), react: vi.fn(), reactorsPage: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), manage: vi.fn(),
   mask: vi.fn(), mentions: vi.fn(), refresh: vi.fn(), shareToMain: vi.fn(), ownerCurrent: true,
   owner: { dataOwnerId: 'account-a' as string | null, generation: 1 },
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
@@ -75,12 +76,13 @@ beforeEach(() => {
   mocks.mask.mockResolvedValue({ ok: false, errorCode: 'UNSUPPORTED_OPERATION' });
   mocks.mentions.mockResolvedValue({ ok: true, mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false });
   mocks.react.mockResolvedValue({ ok: true });
-  mocks.reactors.mockResolvedValue({ ok: true, reactors: [] });
+  mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [] });
   mocks.readers.mockResolvedValue({ ok: true, readers: { messageId: 'm1', eligibleCount: 1, readCount: 0, listed: true, readers: [] } });
   mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false });
   mocks.createInvite.mockResolvedValue({ ok: true, link: 'cindy://chat-invite/test', expiresAt: '' });
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
   mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
+  mocks.manage.mockResolvedValue({ ok: true });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
@@ -470,7 +472,7 @@ describe('chat interaction controls', () => {
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
     mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
     const joined = vi.fn();
-    render(<ChatInviteDialog initialLink="cindy://chat-invite/test" onClose={vi.fn()} onJoined={joined} />);
+    render(<ChatInviteDialog initialLink={`cindy://chat-invite/${'a'.repeat(43)}`} onClose={vi.fn()} onJoined={joined} />);
     await screen.findByText('Invited group');
     const toggle = screen.queryByRole('checkbox', { name: 'bots.groupChat.mask.joinSetup' });
     expect(toggle).toBeNull();
@@ -695,6 +697,7 @@ describe('chat interaction controls', () => {
     expect(screen.getByTestId('group-attention-hint')).toBeTruthy();
     fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     expect(openList).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(document.querySelector('[data-mention-message="main"]'));
     expect(screen.getByText('Please confirm')).toBeTruthy();
     const reply = screen.getByText('Waiting for the owner');
     const toggle = screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.answered' });
@@ -718,6 +721,72 @@ describe('chat interaction controls', () => {
     expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
     reopened.rerender(<Tooltip.Provider><Inbox entries={[]} /></Tooltip.Provider>);
     expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
+  });
+
+  it('renders long markdown mentions as clamped plain-text previews without auto-focusing the first row', () => {
+    const longMarkdown = [
+      '已完成「跨设备管理伙伴」补全（未修改 `cindy-server`）：',
+      '- **PR**: https://github.com/makecindy/cindy/pull/19355',
+      '---',
+      '### 4 项实现摘要',
+      '1. **支持建群** - [BotSessionContentHeader.tsx](file:///workspace/apps/desktop/src/renderer/features/bots/BotSessionContentHeader.tsx)',
+    ].join('\n');
+    render(
+      <GroupMentionHistoryButton
+        mentions={[{ messageId: 'long-md', threadRootId: 'root', authorName: 'Cindy', text: longMarkdown }]}
+        onOpen={vi.fn()}
+        onLocate={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    const rowButton = document.querySelector<HTMLButtonElement>('[data-mention-message="long-md"]');
+    expect(rowButton).toBeTruthy();
+    expect(document.activeElement).not.toBe(rowButton);
+    expect(rowButton?.textContent).toContain('已完成「跨设备管理伙伴」补全（未修改 cindy-server）：');
+    expect(rowButton?.textContent).toContain('BotSessionContentHeader.tsx');
+    expect(rowButton?.textContent).not.toContain('**PR**');
+    expect(rowButton?.textContent).not.toContain('file:///');
+    const previewSpan = rowButton?.querySelector('span');
+    expect(previewSpan?.className).toContain('line-clamp-2');
+  });
+
+  it('keeps the mention hint persistent in topic mode until explicitly dismissed and renders mention/unread badges on topic cards', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const locate = vi.fn();
+    const mentions = [{ messageId: 'topic-m1', threadRootId: 'topic-root', authorName: 'Peer', text: '@我 请确认' }];
+    const view = render(
+      <BotGroupThreadHint groupId="topic-persist-room" threads={[]} openRootId={null} onOpen={vi.fn()}
+        mentions={mentions} onLocateMention={locate} active persistMentionHint />,
+    );
+    expect(screen.getByTestId('group-mention-hint').getAttribute('data-count')).toBe('1');
+    act(() => { vi.advanceTimersByTime(10_000); });
+    expect(screen.getByTestId('group-mention-hint')).toBeTruthy();
+    view.rerender(
+      <Tooltip.Provider>
+        <BotGroupThreadHint groupId="topic-persist-room" threads={[]} openRootId={null} onOpen={vi.fn()}
+          mentions={mentions} onLocateMention={locate} active={false} persistMentionHint />
+      </Tooltip.Provider>,
+    );
+    view.rerender(
+      <Tooltip.Provider>
+        <BotGroupThreadHint groupId="topic-persist-room" threads={[]} openRootId={null} onOpen={vi.fn()}
+          mentions={mentions} onLocateMention={locate} active persistMentionHint />
+      </Tooltip.Provider>,
+    );
+    expect(screen.getByTestId('group-mention-hint')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('group-mention-dismiss'));
+    expect(screen.queryByTestId('group-mention-hint')).toBeNull();
+
+    render(
+      <BotGroupTopicCardFooter
+        message={{ ...message, id: 'topic-root', replyCount: 3, threadUnread: { count: 2, mentioned: true, latest: 9 } }}
+        members={[]}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('bot-group-topic-unread-mention').textContent).toContain('bots.groupChat.server.thread.mentionedYou');
+    expect(screen.getByTestId('bot-group-topic-unread-count').textContent).toContain('bots.groupChat.server.thread.newReplies');
   });
 
   it('preserves thread unread in the background and acknowledges on returning to the window', async () => {
@@ -981,12 +1050,13 @@ describe('chat interaction controls', () => {
     expect(fireEvent.mouseDown(sendButton)).toBe(true);
   });
 
-  it('closes from the square button surface outside the icon and retains the standard focus treatment', () => {
+  it('closes from the square hit area and uses the rounded chrome hover treatment', () => {
     const onClose = vi.fn();
     render(<ChatThreadPanel group={group} rootId="root" onClose={onClose} />);
     const close = screen.getByRole('button', { name: 'bots.close' });
     expect(close.className).toContain('w-8 rounded-none px-0');
-    expect(close.className).toContain('[&::before]:rounded-full');
+    expect(close.classList.contains('[&.cindy-button::before]:rounded-full')).toBe(true);
+    expect(close.classList.contains('enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]')).toBe(true);
     expect(close.className).toContain('focus-visible:ring-2');
     expect(close.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     fireEvent.click(close, { clientX: 1, clientY: 1 });
@@ -1137,10 +1207,19 @@ describe('chat interaction controls', () => {
 
   it.each([[true, 'auto'], [false, 'smooth']] as const)('jumps to a shared reply without smooth scrolling when reduced motion is %s', (reduced, behavior) => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
+    const scroller = document.createElement('div');
+    const row = document.createElement('div');
+    row.dataset.botGroupMessageId = 'reply';
+    const overlay = document.createElement('div');
+    overlay.dataset.groupLocateHighlight = '';
+    overlay.hidden = true;
     const target = document.createElement('article');
     target.scrollIntoView = vi.fn();
-    flashThreadTarget(target);
+    row.append(overlay, target);
+    scroller.append(row);
+    locateGroupMessage(scroller, target, { align: 'center' });
     expect(target.scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior });
+    expect(overlay.hidden).toBe(false);
   });
 
   it('keeps looking for a shared reply when group pushes overtake its older-page reads', async () => {
@@ -1166,7 +1245,7 @@ describe('chat interaction controls', () => {
     }
     olderReads.at(-1)!({ ok: true, root: message, replies: [target], hasMore: false });
     expect(await screen.findByText('Target reply')).toBeTruthy();
-    await waitFor(() => expect(screen.getByText('Target reply').closest('article')?.className).toContain('ring-2'));
+    await waitFor(() => expect(screen.getByText('Target reply').closest('[data-bot-group-message-id]')?.querySelector('[data-group-locate-highlight]:not([hidden])')).not.toBeNull());
   });
 
   it('keeps only the last reaction picker when activating three message triggers', () => {
@@ -1401,14 +1480,14 @@ describe('chat interaction controls', () => {
     const rerender = (revisions: Pick<BotGroupDetail, 'reactionRevision' | 'reactionRevisions'>) =>
       view.rerender(<Tooltip.Provider>{thread(revisions)}</Tooltip.Provider>);
     await screen.findByRole('button', { name: k('reactionCount') });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(1));
     rerender({ reactionRevision: 0, reactionRevisions: { root: 1, other: 1 } });
     await act(async () => {});
-    expect(mocks.reactors).toHaveBeenCalledTimes(1);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
     rerender({ reactionRevision: 0, reactionRevisions: { root: 2, other: 1 } });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(2));
     rerender({ reactionRevision: 1, reactionRevisions: {} });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(3));
   });
 
   it('uses the refreshed Thread root reaction state while the main timeline remains stale', async () => {
@@ -1463,7 +1542,7 @@ describe('chat interaction controls', () => {
     const joined = vi.fn();
     render(<StrictMode><ChatInviteDialog onClose={vi.fn()} onJoined={joined} /></StrictMode>);
     expect(mocks.previewInvite).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: 'cindy://chat-invite/test' } });
+    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: `cindy://chat-invite/${'a'.repeat(43)}` } });
     fireEvent.click(screen.getByRole('button', { name: k('previewInvite') }));
     await screen.findByText('Invited group');
     expect(mocks.acceptInvite).not.toHaveBeenCalled();
@@ -2076,6 +2155,105 @@ describe('chat interaction controls', () => {
       await screen.findByText('Inside topic');
       expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
       expect(screen.getByText('bots.groupChat.errors.topicRootDeleted')).toBeTruthy();
+    });
+    it('renders locked topic read-only banner with one-click admin unlock in ChatThreadPanel', async () => {
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Locked thread reply' };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, locked: true, canLock: true }, replies: [replyMsg], hasMore: false });
+      const onToggleLockTopic = vi.fn(async () => undefined);
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true, supportsTopicLock: true };
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} onToggleLockTopic={onToggleLockTopic} />);
+      await screen.findByText('Locked thread reply');
+      expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
+      expect(screen.getByText('bots.groupChat.errors.topicLocked')).toBeTruthy();
+      const unlockButtons = screen.getAllByRole('button', { name: 'bots.groupChat.timeline.unlockTopic' });
+      fireEvent.click(unlockButtons[unlockButtons.length - 1]!);
+      await waitFor(() => expect(onToggleLockTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root', locked: true })));
+    });
+
+    it('renders the root message immediately from loaded group messages while replies are still loading', async () => {
+      let resolveThread!: (value: unknown) => void;
+      mocks.thread.mockReturnValue(new Promise(resolve => { resolveThread = resolve; }));
+      const rootMessage: BotGroupMessageView = { ...message, id: 'cold-root', content: 'Visible root immediately', replyCount: 1 };
+      const replyMessage: BotGroupMessageView = { ...message, id: 'cold-reply', sequence: 2, threadRootId: 'cold-root', content: 'Arrived reply' };
+      render(<ChatThreadPanel group={{ ...group, messages: [rootMessage] }} rootId="cold-root" onClose={vi.fn()} />);
+      expect(screen.getByText('Visible root immediately')).toBeTruthy();
+      expect(screen.getByTestId('bot-group-thread-replies').textContent).toContain('bots.groupChat.server.replyCount');
+      await act(async () => {
+        resolveThread({ ok: true, root: rootMessage, replies: [replyMessage], hasMore: false });
+      });
+      await screen.findByText('Arrived reply');
+    });
+
+    it('hydrates cached thread replies immediately via cachedThread while the authoritative read is still pending', async () => {
+      let resolveAuthoritative!: (value: unknown) => void;
+      const rootMessage: BotGroupMessageView = { ...message, id: 'cache-root', content: 'Cached root', replyCount: 1 };
+      const cachedReply: BotGroupMessageView = { ...message, id: 'cache-reply-1', sequence: 2, threadRootId: 'cache-root', content: 'Cached reply instant' };
+      const freshReply: BotGroupMessageView = { ...message, id: 'cache-reply-2', sequence: 3, threadRootId: 'cache-root', content: 'Fresh reply arrived' };
+      const cachedThread = vi.fn().mockResolvedValue({ ok: true, historyRevision: 'rev-cache-only', root: rootMessage, replies: [cachedReply], hasMore: false });
+      window.electronAPI.maker.chatServer.cachedThread = cachedThread;
+      onTestFinished(() => { delete window.electronAPI.maker.chatServer.cachedThread; });
+      mocks.thread.mockImplementation(() => new Promise(resolve => { resolveAuthoritative = resolve; }));
+      render(<ChatThreadPanel group={{ ...group, id: 'room-cache-only', historyRevision: 'rev-cache-only', messages: [rootMessage] }} rootId="cache-root" onClose={vi.fn()} />);
+      await screen.findByText('Cached reply instant');
+      expect(cachedThread).toHaveBeenCalledOnce();
+      expect(mocks.thread).toHaveBeenCalledOnce();
+      expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+      await act(async () => {
+        resolveAuthoritative({ ok: true, historyRevision: 'rev-cache-only', root: rootMessage, replies: [cachedReply, freshReply], hasMore: false });
+      });
+      await screen.findByText('Fresh reply arrived');
+    });
+
+    it('delays thread reply skeletons by 150ms, skips them for zero-reply roots, and removes them once replies arrive', async () => {
+      vi.useFakeTimers();
+      try {
+        let resolveThread!: (value: unknown) => void;
+        mocks.thread.mockImplementation(() => new Promise(resolve => { resolveThread = resolve; }));
+        const emptyRoot: BotGroupMessageView = { ...message, id: 'zero-root', content: 'No replies root', replyCount: 0 };
+        const first = render(<ChatThreadPanel group={{ ...group, id: 'room-skel-zero', messages: [emptyRoot] }} rootId="zero-root" onClose={vi.fn()} />);
+        await act(async () => { vi.advanceTimersByTime(300); });
+        expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+        first.unmount();
+
+        const slowRoot: BotGroupMessageView = { ...message, id: 'slow-root', content: 'Slow root', replyCount: 2 };
+        const slowReply: BotGroupMessageView = { ...message, id: 'slow-reply', sequence: 2, threadRootId: 'slow-root', content: 'Loaded after skeleton' };
+        render(<ChatThreadPanel group={{ ...group, id: 'room-skel-slow', messages: [slowRoot] }} rootId="slow-root" onClose={vi.fn()} />);
+        await act(async () => { vi.advanceTimersByTime(100); });
+        expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+        await act(async () => { vi.advanceTimersByTime(60); });
+        expect(screen.getByTestId('bot-group-thread-skeleton')).toBeTruthy();
+        await act(async () => {
+          resolveThread({ ok: true, root: slowRoot, replies: [slowReply], hasMore: false });
+          await Promise.resolve();
+        });
+        expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+        expect(screen.getByText('Loaded after skeleton')).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('places the follow action on the replies divider in embedded tabs and floats a compact pill once scrolled past it', async () => {
+      mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false, following: false });
+      render(<ChatThreadPanel embedded group={group} rootId="root" onClose={vi.fn()} />);
+      const divider = await screen.findByTestId('bot-group-thread-replies');
+      await waitFor(() => expect(within(divider).getByRole('button', { name: k('thread.follow') })).toBeTruthy());
+      const panel = divider.closest('[data-thread-panel-embedded]') as HTMLElement;
+      const viewport = panel.querySelector('[data-group-mention-viewport]') as HTMLElement;
+      expect(panel.querySelector('header')).toBeNull();
+      expect(panel.firstElementChild?.contains(viewport)).toBe(true);
+      expect(panel.querySelector('[data-thread-follow-floating]')).toBeNull();
+
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 500, left: 0, right: 400, width: 400, height: 500, x: 0, y: 0, toJSON: () => ({}) });
+      const dividerRect = vi.spyOn(divider, 'getBoundingClientRect').mockReturnValue({ top: -40, bottom: -16, left: 0, right: 400, width: 400, height: 24, x: 0, y: -40, toJSON: () => ({}) });
+      Object.defineProperty(viewport, 'scrollTop', { configurable: true, writable: true, value: 240 });
+      fireEvent.scroll(viewport);
+      expect(panel.querySelector('[data-thread-follow-floating]')).toBeTruthy();
+
+      dividerRect.mockReturnValue({ top: 120, bottom: 144, left: 0, right: 400, width: 400, height: 24, x: 0, y: 120, toJSON: () => ({}) });
+      viewport.scrollTop = 0;
+      fireEvent.scroll(viewport);
+      expect(panel.querySelector('[data-thread-follow-floating]')).toBeNull();
     });
   });
 });

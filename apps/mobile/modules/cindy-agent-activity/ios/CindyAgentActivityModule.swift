@@ -247,8 +247,8 @@ private final class AgentActivityController {
     let now = Date()
     var state = snapshot.state
     state.confirmedAt = now.timeIntervalSince1970
-    let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(state.freshnessInterval))
-    log.debug("local content confirmed; freshness seconds: \(state.freshnessInterval)")
+    let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(state.localFreshnessInterval))
+    log.debug("local content confirmed; freshness seconds: \(state.localFreshnessInterval)")
     if let current {
       observed = current
       observe(current)

@@ -27,6 +27,7 @@ export {
 } from './ghost/mcpServer.js';
 export type {
   CindyForgePackErrorCode,
+  CindyForgeAuthoringReview,
   CindyForgePackResult,
   CindyForgeInstallResult,
   CindyForgePublishAudienceHint,
@@ -46,6 +47,7 @@ export type {
   CindyGhostManualRequest,
   CindyGhostManualIndexItem,
   CindyGhostManualResult,
+  CindyRemoteGhostSummary,
   CindyGhostSetupAllowedAction,
   CindyGhostSetupAssessment,
   CindyGhostSetupPlan,

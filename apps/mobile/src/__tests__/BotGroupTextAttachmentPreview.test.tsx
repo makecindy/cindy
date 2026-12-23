@@ -50,7 +50,8 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('@/session/HtmlFileReader', async () => {
   const React = await import('react');
   return {
-    HtmlFileReader: ({ html, javaScriptEnabled, testID }: any) => React.createElement('div', {
+    HtmlFileReader: ({ html, javaScriptEnabled, testID, onFailure }: any) => React.createElement('div', {
+      onClick: () => onFailure(),
       'data-testid': testID,
       'data-javascript-enabled': String(javaScriptEnabled),
     }, html),
@@ -59,7 +60,8 @@ vi.mock('@/session/HtmlFileReader', async () => {
 vi.mock('@/session/MarkdownFileReader', async () => {
   const React = await import('react');
   return {
-    MarkdownFileReader: ({ markdown, imageSources, testID }: any) => React.createElement('div', {
+    MarkdownFileReader: ({ markdown, imageSources, testID, onFailure }: any) => React.createElement('div', {
+      onClick: () => onFailure(),
       'data-testid': testID,
       'data-image-source-count': String(imageSources?.size ?? 'missing'),
     }, markdown),
@@ -85,7 +87,12 @@ vi.mock('react-native', async () => {
   return {
     Alert: { alert: vi.fn() },
     Platform: { OS: 'android' },
-    ScrollView: render('div'),
+    ScrollView: ({ children, testID, horizontal, contentContainerStyle }: any) => React.createElement('div', {
+      'data-testid': testID,
+      'data-scroll-axis': horizontal ? 'horizontal' : 'vertical',
+      'data-content-flex-grow': contentContainerStyle?.flexGrow,
+      'data-content-flex': contentContainerStyle?.flex,
+    }, children),
     TextInput: render('input'),
     ActivityIndicator: render('span'),
     FlatList: React.forwardRef((props: any, ref) => {
@@ -185,6 +192,22 @@ describe('bot-group text attachment preview kinds', () => {
 });
 
 describe('BotGroupTextAttachmentPreview', () => {
+  it.each([
+    ['html', 'report.html', 'Html'],
+    ['markdown', 'notes.md', 'Markdown'],
+  ] as const)('reopens a fresh %s reader only after manual retry', async (kind, fileName, reader) => {
+    const { container, resolve } = await renderPreview(kind, fileName, 'Report');
+    const selector = `[data-testid="groupChat.server.attachment${reader}Preview"]`;
+    const first = container.querySelector<HTMLElement>(selector)!;
+    act(() => first.click());
+    expect(container.querySelector(selector)).toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!.click());
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(selector)?.textContent).toBe('Report');
+    expect(container.querySelector(selector)).not.toBe(first);
+  });
+
   it('keeps the timeline covered during a failed text preview and until the last preview closes', async () => {
     downloadState.failedCount = 1;
     expect(hasActiveNativeModal()).toBe(false);
@@ -298,6 +321,21 @@ describe('BotGroupTextAttachmentPreview', () => {
     const { container } = await renderPreview('json', 'empty.json', '');
     expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.empty"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.failed"]')).toBeNull();
+  });
+
+  it('keeps the retry and browser fallback reachable together in a scrollable error view', async () => {
+    downloadState.tooLargeCount = 1;
+    const { container } = await renderPreview('markdown', 'notes.md', 'body');
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!;
+    const outside = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewOpenOutside"]')!;
+    const scroller = retry.closest('[data-scroll-axis="vertical"]');
+    expect(scroller).not.toBeNull();
+    expect(scroller?.contains(outside)).toBe(true);
+    expect(scroller?.textContent).toContain('groupChat.server.attachmentPreviewTooLarge');
+    expect(scroller?.getAttribute('data-content-flex-grow')).toBe('1');
+    expect(scroller?.hasAttribute('data-content-flex')).toBe(false);
+    await act(async () => retry.click());
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentMarkdownPreview"]')).not.toBeNull();
   });
 
   it('renews the attachment URL before opening the browser fallback', async () => {

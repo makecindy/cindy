@@ -38,6 +38,7 @@ import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
 import type { RemoteExecutor } from '../../remote-agent/executor/executor.js';
 import { sessions } from '../../localDb/schema.js';
 import { createAttachmentRecoveryService } from '../oversizedAttachmentRecoveryCore.js';
+import { createBlobStore } from '../../cindy-media/blobStore.js';
 import * as blobs from '../../cindy-media/blobStore.desktop.js';
 import * as ingest from '../../cindy-media/ingest.js';
 import * as journal from '../../cindy-media/refCompensationJournal.desktop.js';
@@ -615,6 +616,76 @@ it('creates one scratch directory only after preprocessing and persists removed 
   expect(rm).toHaveBeenCalledExactlyOnceWith(vi.mocked(mkdtemp).mock.settledResults[0].value, { recursive: true, force: true });
   expect(state.ingest).toHaveBeenCalled();
   expect(state.addRef).toHaveBeenCalled();
+});
+
+it('leaves audio at the byte limit untouched without opening session storage', async () => {
+  const raw = Buffer.from(JSON.stringify({ input: [{ type: 'function_call_output', output: [
+    { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' },
+  ] }] }));
+  const controller = createRequestSizeController(() => state.resolved);
+  const policy = { route: {}, signal: new AbortController().signal, triggerBytes: raw.length };
+  expect(await controller.control(raw, 'responses', policy)).toBeNull();
+  expect(state.getSnapshot).not.toHaveBeenCalled();
+  expect(mkdtemp).not.toHaveBeenCalled();
+});
+
+it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers Responses tool audio through HTTP: %s', async mode => {
+  const getUserDataDir = () => state.root;
+  const store = createBlobStore({ getUserDataDir });
+  const service = createAttachmentRecoveryService({ getUserDataDir, media: { ...store, ...ingest, ...journal } });
+  state.ingest.mockImplementation(async (params: Parameters<typeof store.writeBlob>[0]) => {
+    if (mode === 'save-failed') throw new Error('disk full');
+    if (mode === 'owner-changed') state.snapshot = { ...state.snapshot };
+    return store.writeBlob(params);
+  });
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    res.end('ok');
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const address = upstream.address();
+  if (!address || typeof address === 'string') throw new Error('test server address unavailable');
+  const controller = service.createRequestSizeController(() => state.resolved);
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${address.port}`, transformRequest: [], maxRequestBodyBytes: mode === 'memory' ? 12000 : 7000,
+    requestSizeController: { ...controller, control: (body, wire, policy) => controller.control(body, wire,
+      { ...policy, triggerBytes: 6000, targetBytes: 5200 }) },
+  });
+  const clip = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(2996, 3)]);
+  const audio = (bytes: Buffer) => ({ type: 'input_audio', audio_url: `data:audio/ogg;base64,${bytes.toString('base64')}` });
+  const recent = audio(Buffer.concat([clip, Buffer.from('new')]));
+  const call = { type: 'custom_tool_call', call_id: 'c1', name: 'listen', input: 'takes' };
+  const note = { type: 'input_text', text: 'Two takes' };
+  const output = { type: 'custom_tool_call_output', call_id: 'c1', output: [note, audio(clip), recent] };
+  const tail = [{ role: 'assistant', content: 'Take two is clearer.' }, { role: 'user', content: 'Continue.' }];
+  try {
+    const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: [call, output, ...tail] }) });
+    await response.text();
+    expect(state.ingest).toHaveBeenCalledOnce();
+    if (mode === 'owner-changed' || mode === 'save-failed') {
+      expect(response.status).toBe(413);
+      expect(received).toHaveLength(0);
+      expect(state.addRef).not.toHaveBeenCalled();
+      return;
+    }
+    expect(response.status).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0].length).toBeLessThanOrEqual(5200);
+    const { input } = JSON.parse(received[0].toString());
+    expect(input).toEqual([call, { ...output, output: [note, { type: 'input_text', text: expect.stringContaining('Audio omitted') }, recent] }, ...tail]);
+    const file = preservedLocalPath(input[1].output[1].text);
+    expect(path.extname(file)).toBe('.ogg');
+    expect((await readFile(file)).equals(clip)).toBe(true);
+    expect(state.addRef).toHaveBeenCalledWith(expect.objectContaining({ refKind: 'session-attachment', refId: state.resolved }), expect.anything());
+  } finally {
+    await proxy.dispose();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
 });
 
 it.each(['responses', 'anthropic', 'chat'] as const)('enforces the text-only trigger without media side effects for %s', async format => {

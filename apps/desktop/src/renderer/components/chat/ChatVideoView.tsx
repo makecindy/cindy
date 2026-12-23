@@ -14,7 +14,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
-import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import { isRemoteMediaUrl, toRemoteMediaManualRetryUrl } from '../../../shared/remoteMediaUrl';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { VideoLightbox } from './VideoLightbox';
@@ -123,6 +123,10 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
   }
 
   const { style, className } = VARIANT_STYLES[variant];
+  const videoSrc =
+    isRemote && remoteRetry.manualRetryToken
+      ? toRemoteMediaManualRetryUrl(displaySrc, remoteRetry.manualRetryToken)
+      : displaySrc;
 
   async function handleCopyVideo(): Promise<void> {
     const res = await window.electronAPI.copyMediaToClipboard({ url: displaySrc });
@@ -150,7 +154,7 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
         <video
           key={displaySrc}
           ref={videoRef}
-          src={displaySrc}
+          src={videoSrc}
           aria-label={filename}
           tabIndex={0}
           preload="metadata"

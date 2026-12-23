@@ -60,8 +60,8 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const previewEnabled = cachePreview && !!runtime && !fill && !zoomable;
   const [width, setWidth] = useState(0);
   const canvas = bare ? colors.surface : colors.surfaceChip;
-  const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.textPrimary,
-    colors.textSecondary, colors.textTertiary, width, height]);
+  const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.surfaceElevated,
+    colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary]);
   const [snapshot, setSnapshot] = useState<{ runtime: typeof runtime; key: string; uri: string;
   } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
@@ -71,11 +71,11 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     ? snapshot?.runtime === runtime && snapshot?.key === cacheKey ? snapshot.uri : cachedPreview
       : undefined;
   const mountWebView = useDeferredRichContent(active && !preview && (!previewEnabled || width > 0), cacheKey, previewEnabled);
-  const cachedMermaid = getCachedMermaidRuntime();
-  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(null);
+  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(() => (mountWebView ? getCachedMermaidRuntime() : null));
+  const cachedMermaid = mountWebView && loadedMermaid === null ? getCachedMermaidRuntime() : null;
   const [runtimeFailed, setRuntimeFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-  const mermaidJs = cachedMermaid ?? loadedMermaid;
+  const mermaidJs = loadedMermaid ?? cachedMermaid;
   const currentKeyRef = useRef(cacheKey);
   currentKeyRef.current = active ? cacheKey : '';
   const webViewRef = useRef<WebView | null>(null);
@@ -84,6 +84,10 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
 
   useEffect(() => {
     if (!mountWebView) return;
+    if (loadedMermaid !== null) {
+      setRuntimeFailed(false);
+      return;
+    }
     const cached = getCachedMermaidRuntime();
     if (cached !== null) {
       setRuntimeFailed(false);
@@ -108,7 +112,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     return () => {
       cancelled = true;
     };
-  }, [mountWebView, active, source, retryCount, onSnapshot]);
+  }, [mountWebView, loadedMermaid, active, source, retryCount, onSnapshot]);
 
   const webViewReady = mountWebView && mermaidJs !== null && !runtimeFailed;
 
@@ -200,6 +204,9 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       if (!webViewReady || mermaidJs === null) return '';
       return buildMermaidWebViewHtml(source, {
         surfaceChip: canvas,
+        surfaceElevated: colors.surfaceElevated,
+        border: colors.border,
+        infoAccent: colors.permAutoAccent,
         textPrimary: colors.textPrimary,
         textSecondary: colors.textSecondary,
         textTertiary: colors.textTertiary,
@@ -210,7 +217,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         mermaidJs,
       });
     },
-    [webViewReady, mermaidJs, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey, onSnapshot],
+    [webViewReady, mermaidJs, source, canvas, colors.surfaceElevated, colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey, onSnapshot],
   );
   return (
     <View

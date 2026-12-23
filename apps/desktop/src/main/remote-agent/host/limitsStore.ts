@@ -35,6 +35,8 @@ const store = createOverrideSettingsFile<RemoteAgentLimits>({
     return {
       perDevice: raw.perDevice,
       total: raw.total,
+      ...(raw.ownerPerDevice !== undefined ? { ownerPerDevice: raw.ownerPerDevice } : {}),
+      ...(raw.ownerTotal !== undefined ? { ownerTotal: raw.ownerTotal } : {}),
       idleMinutes: raw.idleMinutes ?? DEFAULT_REMOTE_AGENT_LIMITS.idleMinutes,
       guestHomeRetentionEnabled,
       guestHomeRetentionDays: effectiveDays ?? (raw.guestHomeRetentionDays ?? DEFAULT_REMOTE_AGENT_LIMITS.guestHomeRetentionDays),
@@ -50,15 +52,18 @@ export function readRemoteAgentLimitsState() {
   return store.readState();
 }
 
-export async function saveRemoteAgentLimits(value: Partial<RemoteAgentLimits> | null): Promise<void> {
+export async function saveRemoteAgentLimits(
+  value: Partial<RemoteAgentLimits> | null,
+  assertWritable?: () => void,
+): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
-  if (value === null) await store.resetAtomic();
+  if (value === null) await store.resetAtomic({ assertWritable });
   else {
     if (!isRemoteAgentLimitsPatch(value)) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
     await store.updateAtomic(current => {
       if (!isRemoteAgentLimits({ ...current.value, ...value })) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
       return value;
-    }, { preserveDefaults: true });
+    }, { preserveDefaults: true, assertWritable });
   }
   assertCurrent();
   notifyRemoteAgentLimitsChanged();

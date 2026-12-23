@@ -629,6 +629,48 @@ describe('TodaySpendChip remote Agent account', () => {
     })]);
   });
 
+  it('首次读取途中关闭设备控制:额度入口与读取失败时一致,不停在转圈', async () => {
+    let onControl: (event: unknown) => void = () => {};
+    let finish: (value: unknown) => void = () => {};
+    const invoke = vi.fn().mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] timeout'));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        openExternal: mocks.openExternal,
+        deviceLink: {
+          invoke, onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+          getState: async () => ({ disabledControlDeviceIds: [] }),
+          onControlTargetChanged: (listener: typeof onControl) => { onControl = listener; return () => {}; },
+        },
+      },
+    });
+    const chip = (task: string) => (
+      <SessionSubscriptionAccountProvider providerId="anthropic" routeProviderId="anthropic"
+        deviceId="device-agent" sessionId={task} nativeSessionId={task}>
+        <TodaySpendChip vendorKey="cc" providerId="anthropic" modelId="claude-fable-5[1m]"
+          sessionId={task} usageAccount={{ kind: 'device', deviceId: 'device-agent' }} />
+      </SessionSubscriptionAccountProvider>
+    );
+    const failed = render(chip('session-read-failed'));
+    await act(async () => {});
+    const expected = failed.container.innerHTML;
+    expect(expected).not.toBe('');
+    failed.unmount();
+
+    invoke.mockReset().mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const { container } = render(chip('session-read-interrupted'));
+    await act(async () => {});
+    act(() => onControl({ deviceId: 'device-agent', enabled: false, disabledControlDeviceIds: ['device-agent'] }));
+    await act(async () => { finish({ providerId: 'anthropic', state: 'bound',
+      account: { isDefault: false, number: 1, identity: 'late@example.test', paused: false, status: 'ready',
+        usage: { claude: { source: 'oauth-endpoint', fiveHour: { utilization: 30 } } } } }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(container.innerHTML).toBe(expected);
+    expect(container.querySelector('.animate-spin, [aria-busy="true"], [role="progressbar"]')).toBeNull();
+  });
+
   it('远程控制的任务把 Agent 放在第三台电脑:读第三台,不读被控电脑', () => {
     mocks.remoteClaudeSnapshot = agentSnapshot;
 

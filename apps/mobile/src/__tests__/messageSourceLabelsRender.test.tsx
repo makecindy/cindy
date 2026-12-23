@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
 import { WallpaperContext, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { palettes, type ThemeMode } from '@/theme/tokens';
-import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
+import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
+import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { MessageListKeepKeyboardContext } from '@/session/messageListReveal';
+import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
 }));
 
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
+import { usePreviewChromeFrame } from '@/session/usePreviewChromeFrame';
+vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: vi.fn(() => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
-}) }));
+})) }));
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -31,6 +35,7 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/taskTags'),
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
   ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
+  ...await import('../../../../packages/maker-shared/src/botDmThread'),
 }));
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
@@ -52,6 +57,7 @@ import { MessageListVisibilityContext, type MessageListVisibility } from '@/sess
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
+  scrollToOffset: vi.fn(),
   contentLength: undefined as number | undefined,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
@@ -63,6 +69,7 @@ const viewportHarness = vi.hoisted(() => ({
   window: { width: 402, height: 874, scale: 3, fontScale: 1 },
   windowListeners: new Set<() => void>(),
   opacityTargets: new Set<HTMLElement>(),
+  onAmount: undefined as ((row: { key: string; size: number; scrollSize: number; sizeVisible: number }) => void) | undefined,
 }));
 
 vi.mock("react-native", async () => {
@@ -81,6 +88,7 @@ vi.mock("react-native", async () => {
         "data-reading-fill": wall.mode ? layoutStyle.backgroundColor : undefined,
         "data-reading-ink": wall.mode ? layoutStyle.color : undefined,
         "data-min-height": layoutStyle.minHeight,
+        "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
           "data-set-width": layoutStyle.width,
@@ -115,7 +123,14 @@ vi.mock("react-native", async () => {
     return view({ ...props, nativeRef });
   }
   return {
-    View: view,
+    View: (props: any) => {
+      React.useLayoutEffect(() => {
+        if (props.testID === 'message.mathFormula' || props.testID === 'message.mermaidDiagram') {
+          props.onLayout?.({ nativeEvent: { layout: { width: 360 } } });
+        }
+      }, [props.testID, props.onLayout]);
+      return view({ ...props, nativeRef: props.ref });
+    },
     Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
     ScrollView: view,
@@ -178,7 +193,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     useImperativeHandle(ref, () => ({
       getNativeScrollRef: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: viewportHarness.bottom }) }),
       scrollToEnd() {},
-      scrollToOffset() {},
+      scrollToOffset: viewportHarness.scrollToOffset,
       scrollToIndex() {},
       getState() {
         const { contentLength, bottom } = viewportHarness;
@@ -194,6 +209,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     ), [data, props.extraData, viewportHarness.memoizedCells ? null : renderItem]);
   },
   useRecyclingState: (initial: any) => useState(initial),
+  useViewabilityAmount: (callback: typeof viewportHarness.onAmount) => { viewportHarness.onAmount = callback; },
   useViewability: () => {},
 }));
 vi.mock("lucide-react-native", () => ({
@@ -270,7 +286,16 @@ vi.mock("react-native-uitextview", async () => {
     } } : {}),
   }, createElement(Text, props)) };
 });
-vi.mock("expo-image", () => ({ Image: () => null }));
+const previewEvents = vi.hoisted(() => new Map<string, {
+  onLoad: (event: { source: { width: number; height: number } }) => void;
+  onDisplay: () => void;
+  onError: () => void;
+  contentFit: string;
+}>());
+vi.mock("expo-image", () => ({ Image: (props: any) => {
+  if (props.source?.uri) previewEvents.set(props.source.uri, props);
+  return null;
+} }));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -308,10 +333,22 @@ vi.mock("@/components/AppText", async () => ({
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({ accountGeneration: 1 }),
 }));
-vi.mock("@/session/usePluginResultCard", () => ({
-  usePluginResultCard: () => ({}),
-  useSessionPluginResource: () => ({ title: "Art" }),
-}));
+const pluginCardHarness = vi.hoisted(() => {
+  let value: Record<string, unknown> = {};
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    set: (next: Record<string, unknown>) => { value = next; for (const listener of [...listeners]) listener(); },
+  };
+});
+vi.mock("@/session/usePluginResultCard", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    usePluginResultCard: () => useSyncExternalStore(pluginCardHarness.subscribe, pluginCardHarness.get, pluginCardHarness.get),
+    useSessionPluginResource: () => ({ title: "Art" }),
+  };
+});
 vi.mock("@/session/remoteMediaDiskCacheExpo", () => ({
   downloadRemoteMediaShareTemp: vi.fn(),
 }));
@@ -334,16 +371,24 @@ vi.mock("@/session/ImageLightbox", () => ({
     <div data-testid="imageLightbox" data-url={initialUrl} />
   ),
 }));
-vi.mock("@/session/McpAppCard", () => ({ McpAppCard: () => null }));
-vi.mock("@/session/mermaidWebView", () => ({ MermaidDiagram: () => null }));
-vi.mock("@/session/mathWebView", () => ({ MathFormulaWebView: () => null }));
+vi.mock('@/session/McpAppCard', () => ({
+  McpAppCard: ({ clientId }: { clientId: string }) => {
+    const keepKeyboard = useContext(MessageListKeepKeyboardContext);
+    const release = useRef<(() => void) | undefined>(undefined);
+    if (clientId !== 'detached-form') return null;
+    return <input data-testid="mock.inlineEditor" onFocus={() => { release.current = keepKeyboard?.(); }}
+      onBlur={() => { release.current?.(); release.current = undefined; }} />;
+  },
+}));
+vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
 }));
 vi.mock("@/session/MessageActionSheet", () => ({
-  MessageActionSheet: ({ items }: any) =>
+  MessageActionSheet: ({ items, onAction }: any) =>
     createElement("div", {
       "data-menu-items": items.map((item: any) => item.id).join(","),
+      onClick: items.some((item: any) => item.id === "delete") ? () => onAction("delete") : undefined,
     }),
 }));
 vi.mock("@/session/AuthorizationMessageCard", () => ({
@@ -385,10 +430,16 @@ vi.mock("@/session/messageActions", async (original) => ({
 
 import { i18n } from "@/i18n";
 import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
-import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
+import { expandGhostCommand, splitGhostDirective } from "@cindy/maker-shared/ghost-command";
+import { createMobileMakerTransport, type RemoteInvoke } from "@/device-link/mobileMakerTransport";
+import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer, type MobileMessageEditDraft } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
+import { composerDocumentProjectedText, serializeComposerDocument } from "@/session/composerDocument";
+import { buildQueuedMessageForEngine } from "@/session/inputProjection";
+import { buildMessageEditAttachments } from "@/session/messageEdit";
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
+import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { createRemoteMediaResolveQueue } from '@/session/remoteMediaResolveQueue';
@@ -402,9 +453,11 @@ import {
 import { shareSelectionStore } from "@/session/shareSelectionStore";
 import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
 import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
-import { remoteSessionStore } from "@/session/remoteSessionStore";
+import { remoteSessionStore, useRemoteSessionMessages } from "@/session/remoteSessionStore";
+import { messageReadingPosition } from "@/session/messageReadingPosition";
+import { currentMyQuestion, deriveMyQuestions } from "@/session/myQuestions";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
-import type { RemoteMessage } from "@/session/types";
+import type { RemoteMessage, RemoteSession } from "@/session/types";
 
 const msg = (
   id: string,
@@ -422,6 +475,7 @@ const msg = (
 });
 
 afterEach(() => {
+  previewEvents.clear();
   pendingBubbleHarness.longMessage = false;
   pendingBubbleHarness.sentInlineText = null;
 });
@@ -451,6 +505,136 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+it("keeps the plugin card retry button visible but inert while the host is offline and re-enables it in place", () => {
+  const tool = { ...msg("card-call", { toolName: "mcp__cindy__ghost_call", toolUseId: "card-call" }, null), role: "tool_use" as const };
+  const result = { ...msg("card-result", { xdt_card_id: "card-root" }, null), role: "tool_result" as const, toolUseId: "card-call" };
+  const retry = vi.fn();
+  const cardState = (offline: boolean) => ({ blocks: [{ id: "text", primitive: "markdown", fallbackMarkdown: "Parent card" }], error: true, offline, retry });
+  let mounted: ReturnType<typeof mount> | undefined;
+  try {
+    pluginCardHarness.set(cardState(true));
+    mounted = mount([], { items: buildMobileMessageRenderItems([tool, result]) });
+    const card = () => mounted!.host.querySelector<HTMLElement>('[data-testid="message.pluginResultCard"]')!;
+    const button = () => card().querySelector<HTMLElement>(`[aria-label="${i18n.t("message.renderer.retryPreview")}"]`)!;
+    expect(card().textContent).toContain("Parent card");
+    expect(button().textContent).toBe(i18n.t("message.renderer.retryPreview"));
+    expect(button().getAttribute("aria-disabled")).toBe("true");
+    act(() => button().click());
+    expect(retry).not.toHaveBeenCalled();
+    const offlineCard = card();
+    const offlineButton = button();
+    act(() => pluginCardHarness.set(cardState(false)));
+    expect(card()).toBe(offlineCard);
+    expect(button()).toBe(offlineButton);
+    expect(button().hasAttribute("aria-disabled")).toBe(false);
+    act(() => button().click());
+    expect(retry).toHaveBeenCalledTimes(1);
+  } finally {
+    mounted?.unmount();
+    pluginCardHarness.set({});
+  }
+});
+
+it.each([
+  ['android', false], ['android', true], ['ios', false], ['ios', true],
+] as const)('admits only onscreen Markdown blocks beyond twenty viewports on %s (companion=%s)', (platform, companion) => {
+  const originalPlatform = Platform.OS;
+  Platform.OS = platform;
+  vi.useFakeTimers();
+  resetMobileMessageWebViewMetrics();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const text = [
+    '$$x^2$$', '', '```cindy-ui',
+    JSON.stringify({ version: 1, seq: 1, op: 'create', kind: 'details', id: 'more', props: { label: 'More' } }),
+    JSON.stringify({ seq: 2, op: 'create', kind: 'markdown', id: 'extra', parent: 'more', props: { text: '$$x^3$$' } }),
+    '```', '', '```mermaid', 'graph TD; A-->B', '```',
+  ].join('\n');
+  const items = buildMobileMessageRenderItems([{ ...msg('long', text, { turnCompleted: true }), role: 'assistant' }]);
+  const render = (foreground = true, active = true) => act(() => root.render(
+    <LongReplyHistoryPositioning.Provider value={foreground}>
+      <MessageHistoryActive.Provider value={active}>
+        <MessageRenderer items={items} companion={companion} />
+      </MessageHistoryActive.Provider>
+    </LongReplyHistoryPositioning.Provider>,
+  ));
+  let offset = 0;
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const math = this.querySelector('[data-testid="message.mathFormula"]');
+    return new DOMRect(0, (math ? 40 : 23700) - offset, 360, math ? 60 : 220);
+  });
+  const tick = (ms = 400) => act(() => { vi.advanceTimersByTime(ms); });
+  const expectMounted = (math: number, mermaid: number, mounts: number) => {
+    expect(getMobileMessageWebViewMetrics()).toMatchObject({ mountedByKind: { math, mermaid }, mounts });
+  };
+  try {
+    render();
+    const list = viewportHarness.list;
+    expect(list.data).toHaveLength(1);
+    expect(host.querySelectorAll('[data-testid="message.mathFormula"]')).toHaveLength(2);
+    expect(list.viewabilityConfig.itemVisiblePercentThreshold).toBe(5);
+    const report = (size: number, sizeVisible: number, key = items[0]!.key) => act(() => {
+      viewportHarness.onAmount!({ key, size, sizeVisible, scrollSize: 800 });
+    });
+    const scroll = (y: number) => {
+      offset = y;
+      act(() => list.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 24000 }, layoutMeasurement: { height: 800 } } }));
+    };
+    report(550, 5);
+    report(16000, 799);
+    report(24000, 0);
+    report(24000, 800, 'recycled');
+    tick();
+    expectMounted(0, 0, 0);
+    expect(rect).not.toHaveBeenCalled();
+    report(16001, 800);
+    tick();
+    expectMounted(1, 0, 1);
+    report(24000, 800);
+    rect.mockClear();
+    for (let step = 1; step <= 10; step++) {
+      scroll(step);
+      tick(5);
+    }
+    expect(rect).not.toHaveBeenCalled();
+    tick(80);
+    expect(rect).toHaveBeenCalledTimes(2);
+    tick();
+    expectMounted(1, 0, 1);
+    scroll(12000);
+    tick(80);
+    expectMounted(0, 0, 1);
+    scroll(23200);
+    tick(79);
+    expectMounted(0, 0, 1);
+    tick(1);
+    if (platform === 'android') expectMounted(0, 0, 1);
+    tick();
+    expectMounted(0, 1, 2);
+    render(false);
+    tick();
+    expectMounted(0, 0, 2);
+    render();
+    tick();
+    expectMounted(0, 1, 3);
+    render(false, false);
+    tick();
+    expectMounted(0, 0, 3);
+    report(24000, 0);
+    render();
+    tick();
+    expectMounted(0, 0, 3);
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.onAmount = undefined;
+    rect.mockRestore();
+    resetMobileMessageWebViewMetrics();
+    vi.useRealTimers();
+    Platform.OS = originalPlatform;
+  }
 });
 
 it.each(['light', 'dark'] as const)('keeps message and live work rows transparent over wallpaper while tinting user bubbles in %s mode', mode => {
@@ -591,8 +775,8 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
-function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
-  const h = mount([msg('question', 'line\n'.repeat(20), null),
+function mountCollapsibleQuestion(answer = 'Received', streaming = false, question = 'line\n'.repeat(20)) {
+  const h = mount([msg('question', question, null),
     { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
   { isSessionStreaming: streaming });
   const list = () => viewportHarness.list;
@@ -600,19 +784,59 @@ function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
   const event = (height: number, y: number) => ({ nativeEvent: {
     contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 800 },
   } });
-  const layout = (height: number, index = 0) => {
+  const resize = (height: number, index = 0) => {
     viewportHarness.contentLength = height;
     act(() => list().onItemSizeChanged({ itemKey: list().data[index].key }));
     act(() => list().onContentSizeChange(400, height));
+  };
+  const layout = (height: number, index = 0) => {
+    resize(height, index);
     act(() => list().onScroll(event(height, 0)));
   };
   const toggle = () => act(() => h.host.querySelector<HTMLElement>('[data-testid="message.collapseToggle"]')!.click());
   act(() => list().onLayout({ nativeEvent: { layout: { height: 800 } } }));
-  return { host: h.host, list, jump, layout, toggle, event, unmount() {
+  return { host: h.host, list, jump, layout, resize, toggle, event, unmount() {
     viewportHarness.contentLength = undefined;
     h.unmount();
   } };
 }
+
+it.each(['plugin', 'long message', 'ordinary growth'] as const)(
+  'handles a disclosure resize from a short conversation: %s', kind => {
+    const plugin = kind === 'plugin';
+    const question = plugin ? expandGhostCommand('$art cat', [
+      { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+    ]) : undefined;
+    const h = mountCollapsibleQuestion('Received', false, question);
+    const toggle = (expanded: boolean) => {
+      if (!plugin) return h.toggle();
+      const label = i18n.t(expanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', { label: 'Art' });
+      const button = [...h.host.querySelectorAll('div')].find(node => node.textContent === label)!;
+      act(() => button.click());
+      expect(h.host.textContent?.includes('ghost_call')).toBe(!expanded);
+    };
+    const scroll = viewportHarness.scrollToOffset;
+    try {
+      h.layout(800);
+      scroll.mockClear();
+      if (kind !== 'ordinary growth') {
+        toggle(false);
+        h.resize(2000);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(h.jump()).not.toBeNull();
+        toggle(true);
+        h.resize(800);
+        expect(h.jump()).toBeNull();
+        expect(h.list().alignItemsAtEnd).toBe(true);
+      }
+      h.resize(2000, 1);
+      expect(scroll).toHaveBeenCalledWith({ animated: false, offset: 1200 });
+    } finally {
+      h.unmount();
+      scroll.mockClear();
+    }
+  },
+);
 
 it.each([800, 801, 1100])('keeps the reply reachable after repeated question toggles at measured height %i', async expandedHeight => {
   vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
@@ -731,6 +955,25 @@ it('updates retained companion cells when topic replies change without new messa
   } finally {
     h.unmount();
     viewportHarness.memoizedCells = false;
+  }
+});
+
+it('opens an agent-created private topic before its first reply', () => {
+  const rootClientId = 'bot-topic-anchor:fixture';
+  const open = vi.fn();
+  const h = mount([{ ...msg(rootClientId, 'Review the build', { turnCompleted: true }), role: 'assistant' }], {
+    companion: true, companionThreads: {
+      avatar: null, busy: false, open,
+      threads: new Map([[rootClientId, { rootClientId, replyCount: 0 }]]),
+    },
+  });
+  try {
+    const summary = h.host.querySelector<HTMLElement>(`[data-testid="companion.thread.${rootClientId}"]`);
+    expect(summary).not.toBeNull();
+    act(() => summary!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) }));
+  } finally {
+    h.unmount();
   }
 });
 
@@ -898,6 +1141,82 @@ describe("message delete entry", () => {
   const menus = (html: string) =>
     [...html.matchAll(/data-menu-items="([^"]*)"/g)].map((m) => m[1]);
 
+  it.each(["menu", "push", "window reset"])("keeps saving the current question after deletion in a mounted task (%s)", (source) => {
+    const device = "reader";
+    const session = "s";
+    const bookmark = () => messageReadingPosition(device, session).read();
+    const remove = (id: string) => remoteSessionStore.removeMessages(session, [id], device);
+    const list = () => viewportHarness.list;
+    const current = () => currentMyQuestion(deriveMyQuestions(list().data), list().data, bookmark());
+    const event = (y: number) => ({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: list().data.length * 300 }, layoutMeasurement: { height: 240 },
+    } });
+    const drag = (y: number) => act(() => {
+      list().onScrollBeginDrag(event(y + 90));
+      list().onScroll(event(y));
+      list().onScrollEndDrag(event(y));
+    });
+    function History() {
+      const messages = useRemoteSessionMessages(session);
+      return <MessageRenderer items={buildMobileMessageRenderItems(messages)} remoteDeviceId={device}
+        scrollResetKey={session} onDeleteMessage={remove} />;
+    }
+    const rows: RemoteMessage[] = [
+      msg("q1", "First?", null), { ...msg("m1", "First answer", { turnCompleted: true }), role: "assistant" },
+      msg("q2", "Second?", null), { ...msg("m2", "Second answer", { turnCompleted: true }), role: "assistant" },
+    ];
+    remoteSessionStore.setMessages(session, rows);
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const show = (active: boolean) => act(() => root.render(
+      <MessageHistoryActive.Provider value={active}>
+        <MessageHistoryPositioning.Provider value={active}><History /></MessageHistoryPositioning.Provider>
+      </MessageHistoryActive.Provider>,
+    ));
+    viewportHarness.contentLength = 1200;
+    try {
+      show(true);
+      const first = host.querySelector("section");
+      expect(first).not.toBeNull();
+      drag(30);
+      expect(current()).toBe("q1");
+      const oldScroll = list().onScroll;
+      act(() => {
+        if (source === "menu") host.querySelectorAll<HTMLElement>('[data-menu-items*="delete"]')[3].click();
+        else if (source === "push") {
+          remoteSessionStore.applyRemotePush(device, "local-db:messages:deleted", { sessionId: session, clientIds: ["m2"] });
+        } else {
+          remoteSessionStore.invalidateSessionMessageWindow(session, device);
+          remoteSessionStore.setMessages(session, rows.slice(0, 3));
+        }
+      });
+      expect(remoteSessionStore.getMessages(session).map(m => m.clientId)).toEqual(["q1", "m1", "q2"]);
+      expect(host.querySelector("section")).toBe(first);
+      expect(bookmark()).toBeUndefined();
+      viewportHarness.contentLength = 900;
+      drag(330);
+      expect(current()).toBe("q1");
+      const saved = bookmark();
+      expect(saved?.anchor?.key).toBe(list().data[1].key);
+      act(() => oldScroll(event(30)));
+      expect(bookmark()).toBe(saved);
+      show(false);
+      act(() => list().onScroll(event(30)));
+      show(true);
+      expect(bookmark()).toBe(saved);
+      drag(350);
+      expect(bookmark()?.anchor?.viewportOffset).toBe(-50);
+      expect(current()).toBe("q1");
+      act(() => remove("m1"));
+      expect(bookmark()).toBeUndefined();
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.contentLength = undefined;
+      remoteSessionStore.setMessages(session, []);
+    }
+  });
+
   it("stays in the More menu while the session still looks running locally", () => {
     const messages = [msg("u1", "first", null), msg("u2", "second", null)];
     for (const isSessionStreaming of [true, false]) {
@@ -982,6 +1301,75 @@ describe("message delete entry", () => {
 });
 
 describe('completed message actions', () => {
+  it('folds the legacy directive and resends it once with the original file on an older host', async () => {
+    const text = '$art cat';
+    const history = expandGhostCommand(text, [
+      { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+    ]);
+    const file = { name: 'sketch.txt', path: '/project/sketch.txt' };
+    const content = JSON.stringify({ text: history, files: [file] });
+    const historicalMessage = msg('legacy', content, null);
+    const session: RemoteSession = {
+      id: 's', userId: 'owner', title: 'Task', workingDir: '/project', workspaceKind: 'project',
+      model: 'test-model', effort: '', permissionMode: 'ask', fastMode: false,
+      status: 'active', agentKind: 'codex', userSendAt: null,
+      createdAt: historicalMessage.createdAt, updatedAt: historicalMessage.createdAt,
+    };
+    const onEditMessage = vi.fn<(clientId: string, draft: MobileMessageEditDraft) => void>();
+    vi.mocked(copyMessageText).mockResolvedValue('copied');
+    const h = mount([historicalMessage], { onEditMessage });
+    try {
+      const bubble = h.host.querySelector('[data-testid="message.userBubble"]')!;
+      expect(bubble.textContent).toContain(text);
+      expect(bubble.textContent).not.toContain('ghost_call');
+      const expandLabel = i18n.t('message.renderer.expandRow', { label: 'Art' });
+      const expand = [...bubble.querySelectorAll('div')].find((node) => node.textContent === expandLabel)!;
+      act(() => expand.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(bubble.textContent).toContain(splitGhostDirective(history)!.directive.raw);
+      act(() => expand.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(bubble.textContent).not.toContain('ghost_call');
+      expect(bubble.textContent).toContain(expandLabel);
+
+      const copy = h.host.querySelector('[data-testid="message.copyButton"]')!;
+      await act(async () => copy.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(copyMessageText).toHaveBeenCalledExactlyOnceWith(
+        text + '\n\n' + i18n.t('message.actions.attachmentsPrefix', { names: file.name }),
+      );
+
+      const edit = h.host.querySelector('[data-testid="message.editButton"]')!;
+      act(() => edit.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(onEditMessage).toHaveBeenCalledTimes(1);
+      const [, draft] = onEditMessage.mock.calls[0];
+      expect(composerDocumentProjectedText(draft.document)).toBe(history);
+
+      const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+        if (channel === 'ghosts:composer-list') {
+          throw Object.assign(new Error('unsupported channel'), { code: 'CHANNEL_NOT_ALLOWED' });
+        }
+        return { accepted: true };
+      });
+      const maker = createMobileMakerTransport({ deviceId: 'old-host', invoke: invoke as RemoteInvoke });
+      const serialized = serializeComposerDocument(draft.document);
+      const queued = await buildQueuedMessageForEngine(maker, session, serialized.text,
+        new Date(historicalMessage.createdAt), 'resend', {
+          attachments: buildMessageEditAttachments(draft.attachments, 'message-edit:legacy'),
+        });
+      await maker.input.enqueue(session.id, queued);
+
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:input:enqueue']);
+      expect(invoke.mock.calls[0][2][1]).toMatchObject({
+        text: history,
+        files: [expect.objectContaining(file)],
+      });
+      expect(JSON.parse(queued.persistedContent)).toMatchObject({ text: history, files: [file] });
+      expect(splitGhostDirective(queued.text)?.body).toBe(text);
+      expect(historicalMessage.content).toBe(content);
+    } finally {
+      vi.mocked(copyMessageText).mockReset();
+      h.unmount();
+    }
+  });
+
   it('omits user controls on user-kind system cards and incomplete assistant rows', () => {
     const props = { onForkMessage: vi.fn(), onPreviewRewind: vi.fn(),
       onDeleteMessage: vi.fn(), onCopyMessageLink: vi.fn(), onAddMessageToComposer: vi.fn() };
@@ -1178,21 +1566,23 @@ describe("IM source card", () => {
     expect(html).toContain("#general");
   });
 
-  it("keeps the plugin label on a relayed WeChat card and hides the plugin reference material", () => {
+  it("shows the plugin label, sender and chat on a generic relay card while hiding reference material", () => {
     const text = "发布时间定了吗？";
     const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
-      + "[渠道说明] 回复会发回微信群。\n[/Plugin-provided reference material]";
+      + "[渠道说明] 回复会发回原群。\n[/Plugin-provided reference material]";
     const html = render([
       msg("relay", { text: stored, images: [], files: [], pastedTextRanges: [{ start: text.length + 2, end: stored.length, display: "附带资料" }] }, {
-        sourcePlugin: { pluginId: "cindy-wechat-groups", name: "微信群里的 Cindy",
-          relay: { platform: "wechat", chatType: "group", chatName: "产品群", sender: { id: "wxid_a", name: "Chris", isOwner: false } } },
+        sourcePlugin: { pluginId: "acme-chat", name: "Acme Chat",
+          relay: { platform: "relay-provided-label", chatType: "group", chatName: "产品群", sender: { id: "sender-a", name: "Chris", isOwner: false } } },
       }),
     ]);
-    expect(html).toContain("Cindy · 来自 微信");
-    expect(html).toContain("由插件「微信群里的 Cindy」发送");
+    expect(html).toContain("Chris · Acme Chat");
+    expect(html).toContain("产品群");
+    expect(html).toContain("由插件「Acme Chat」发送");
     expect(html).toContain(text);
     expect(html).not.toContain("渠道说明");
     expect(html).not.toContain("附带资料");
+    expect(html).not.toContain("relay-provided-label");
     expect(html).toContain("message.agentBubble");
   });
 });
@@ -1412,6 +1802,22 @@ describe("message body selection actions", () => {
   });
 });
 
+it.each([
+  ['styled quote', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n尾文', '词0', '词10'],
+  ['short paragraphs', ['> 引用', ...Array.from({ length: 12 }, (_, i) => '段落' + (i + 1))].join('\n\n'), '段落11', '段落12'],
+])('renders the selected endpoints of the Android %s in one selectable text view', (_name, source, start, end) => {
+  const originalPlatform = Platform.OS;
+  Platform.OS = 'android';
+  const h = mount([{ ...msg('compact-quote', source, { turnCompleted: true }), role: 'assistant' }]);
+  try {
+    const spans = h.host.querySelectorAll('[data-testid="message.markdownTextRun"][data-selectable="true"]');
+    expect(Array.from(spans).some(node => node.textContent?.includes(start) && node.textContent.includes(end))).toBe(true);
+  } finally {
+    h.unmount();
+    Platform.OS = originalPlatform;
+  }
+});
+
 describe("table-heavy assistant replies", () => {
   const table = (rows: number) => ["| a | b | c |", "| --- | --- | --- |",
     ...Array.from({ length: rows }, (_, i) => `| ${i === 0 ? '甲春风乙' : `r${i}`} | x | y |`)].join("\n");
@@ -1524,7 +1930,7 @@ describe("queued message text while an ask card blocks the composer", () => {
   const longQueuedText = '排队长正文'.repeat(700);
   function mountQueuedBody(
     text: string,
-    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean } = {},
+    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean; onOpenSessionLink?: (url: string) => void } = {},
   ) {
     pendingBubbleHarness.longMessage = options.longMessage === true;
     pendingBubbleHarness.sentInlineText = options.atoms ? text : null;
@@ -1544,9 +1950,22 @@ describe("queued message text while an ask card blocks the composer", () => {
     const host = document.createElement('div');
     const root = createRoot(host);
     act(() => root.render(<MessageRenderer items={[pendingItem as any]}
-      pendingSend={pendingSend} companion={options.companion === true} />));
+      pendingSend={pendingSend} companion={options.companion === true} onOpenSessionLink={options.onOpenSessionLink} />));
     return { host, unmount: () => act(() => root.unmount()) };
   }
+
+  it('opens the original task link from expanded queued text', () => {
+    const onOpenSessionLink = vi.fn();
+    const url = 'cindy://session/example?device=remote';
+    const h = mountQueuedBody(`查看[排查任务](${url})后继续`, { onOpenSessionLink });
+    try {
+      const link = [...h.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
+        !span.childElementCount && span.textContent?.includes('排查任务'));
+      expect(link).toBeDefined();
+      act(() => link!.click());
+      expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(url);
+    } finally { h.unmount(); }
+  });
 
   it.each(['plain', 'atoms'])('keeps expanded long %s queued text readable without a giant native view', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, atoms: kind === 'atoms' });
@@ -1606,6 +2025,63 @@ it('opens cross-device source labels while redacted sources remain inert', () =>
   act(() => labels.forEach(label => label.dispatchEvent(new MouseEvent('click', { bubbles: true }))));
   expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::task-1');
   act(() => root.unmount());
+});
+
+it.each([false, true])('holds generated image frames through delayed decode and reentry on Android (companion=%s)', async companion => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const urls = ['b', 'c'].map(char => `cindy-media://blobs/${char.repeat(64)}.png`);
+  const images = [{ width: 1400, height: 700 }, { width: 1400, height: 350 }];
+  const items = buildMobileMessageRenderItems([
+    { ...msg('step', { toolName: 'generate_image', toolUseId: 'step', input: {} }, null), role: 'tool_use', toolUseId: 'step' },
+    { ...msg('result', { xdt_image_urls: urls }, null), role: 'tool_result', toolUseId: 'step' },
+    { ...msg('reading', 'Reading here', { turnCompleted: true }), role: 'assistant' },
+  ]);
+  const finish: Array<() => void> = [];
+  const resolve = vi.fn(({ url }: { url: string }) => new Promise(done => {
+    finish.push(() => done({ url: `file:///${urls.indexOf(url)}.png`, previewable: true }));
+  }));
+  const complete = () => act(async () => { for (const done of finish.splice(0)) done(); });
+  const mounted = mount([], { items, companion, scrollResetKey: 'original', onResolveRemoteMedia: resolve });
+  const frames = () => Array.from(mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]'),
+    button => Number(button.firstElementChild?.getAttribute('data-frame-height')));
+  try {
+    expect(mounted.host.textContent).toContain('Reading here');
+    expect(frames()).toEqual([180, 180]);
+    await complete();
+    expect(frames()).toEqual([180, 180]);
+    for (const [index, source] of images.entries()) {
+      const image = previewEvents.get(`file:///${index}.png`)!;
+      act(() => image.onLoad({ source }));
+      act(() => image.onDisplay());
+      expect(frames()).toEqual([180, 180]);
+      expect(image.contentFit).toBe('scale-down');
+    }
+    expect(resolve).toHaveBeenCalledTimes(2);
+    mounted.rerender({ items: items.filter(item => item.type !== 'tool_media') });
+    expect(frames()).toEqual([]);
+    mounted.rerender({ items });
+    expect(frames()).toEqual([180, 180]);
+    await complete();
+    expect(frames()).toEqual([180, 180]);
+    mounted.rerender({ items, scrollResetKey: 'reopened' });
+    expect(frames()).toEqual([140, 70]);
+    await complete();
+    act(() => previewEvents.get('file:///0.png')!.onLoad({ source: { width: 732, height: 364 } }));
+    expect(frames()).toEqual([140, 70]);
+    await act(async () => previewEvents.get('file:///1.png')!.onError());
+    expect(resolve).toHaveBeenLastCalledWith(expect.objectContaining({ url: urls[1], thumbnail: true }),
+      expect.objectContaining({ forceRefresh: true }));
+    expect(frames()).toEqual([140, 70]);
+    await complete();
+    await act(async () => previewEvents.get('file:///1.png')!.onError());
+    expect(mounted.host.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
+    expect(frames()).toEqual([140, 70]);
+  } finally {
+    mounted.unmount();
+    clearAttachmentIntrinsicSizes();
+    Platform.OS = previous;
+  }
 });
 
 it('frees queued Android thumbnails when buffered rows leave and loads a tall row below the item threshold', async () => {
@@ -1863,6 +2339,9 @@ it('opens public audio in the attachment player without a computer resolver', as
   mockAudioViewer.mockClear();
   const url = 'https://fixture.invalid/tone.wav';
   try {
+    vi.mocked(usePreviewChromeFrame).mockClear();
+    act(() => root.render(<MessagePayloadModal payload={null} onClose={() => {}} />));
+    expect(usePreviewChromeFrame).not.toHaveBeenCalled();
     const payload = buildMediaPayload({ kind: 'audio', url, mimeType: 'audio/wav', previewable: true }, 'Tone');
     act(() => root.render(<MessagePayloadModal payload={payload} onClose={() => {}} />));
     const preview = mockAudioViewer.mock.lastCall?.[0];
@@ -2592,5 +3071,59 @@ it('stops active read-aloud for a message when its action bar hides during strea
   } finally {
     act(() => root.unmount());
     host.remove();
+  }
+});
+
+it('hides the return to live history while an inline editor holds the keyboard', () => {
+  const h = mount([{
+    ...msg('detached-form', '', { mcpApp: true }), role: 'assistant',
+    content: { mcpApp: {
+      version: 1, serverId: 'example', serverRevision: 'revision', resourceUri: 'ui://example/app',
+      tool: { name: 'draft', title: 'Form', inputSchema: { type: 'object' } }, arguments: {}, result: { content: [] },
+    } },
+  }], { detachedReading: true });
+  const latest = () => h.host.querySelector('[data-testid="message.jumpToLatestButton"]');
+  try {
+    const editor = h.host.querySelector('[data-testid="mock.inlineEditor"]');
+    expect(editor).not.toBeNull();
+    expect(latest()).not.toBeNull();
+    act(() => editor?.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+    expect(latest()).toBeNull();
+    act(() => editor?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(latest()).not.toBeNull();
+  } finally { h.unmount(); }
+});
+
+it('offers a return to live history in the detached window and preserves the live bookmark', () => {
+  const bookmark = messageReadingPosition('detached-test', 'detached-session');
+  const saved = { atEnd: false, anchor: { key: 'live-question', viewportOffset: -20 } };
+  bookmark.write(saved);
+  const onExitDetachedReading = vi.fn();
+  const detachedReadingPosition = { read: () => undefined, write: vi.fn(), isHydrating: () => false };
+  viewportHarness.contentLength = 900;
+  const rows = ['first', 'middle', 'last'].map(id => msg(id, id, null));
+  const h = mount(rows, {
+    detachedReading: true, detachedReadingPosition, onExitDetachedReading,
+    remoteDeviceId: 'detached-test', scrollResetKey: 'detached-session',
+  });
+  const event = (y: number) => ({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: 900 }, layoutMeasurement: { height: 240 },
+  } });
+  try {
+    const button = h.host.querySelector<HTMLElement>('[data-testid="message.jumpToLatestButton"]');
+    expect(button).not.toBeNull();
+    act(() => {
+      const list = viewportHarness.list;
+      list.onScrollBeginDrag(event(410));
+      list.onScroll(event(320));
+      list.onScrollEndDrag(event(320));
+    });
+    expect(detachedReadingPosition.write).toHaveBeenCalled();
+    act(() => button?.click());
+    expect(onExitDetachedReading).toHaveBeenCalledOnce();
+    expect(bookmark.read()).toBe(saved);
+  } finally {
+    h.unmount();
+    viewportHarness.contentLength = undefined;
   }
 });

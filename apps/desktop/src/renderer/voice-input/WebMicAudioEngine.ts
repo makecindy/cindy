@@ -2,6 +2,8 @@ import type { AudioTrace } from '@cindy/voice-input-core';
 
 import {
   PCM16K_WORKLET_NAME,
+  getSharedVoiceInputAudio,
+  invalidateSharedVoiceInputAudio,
   prewarmVoiceInputAudio,
 } from './audioContextPool';
 import {
@@ -122,10 +124,10 @@ const DO_NOT_REBUILD_REASONS: ReadonlySet<string> = new Set([
 
 let powerReleaseGeneration = 0;
 
-const liveDirectCaptureEngines = new Set<WebMicAudioEngine>();
+const liveDirectCaptureEngines = new Map<WebMicAudioEngine, AudioContext | undefined>();
 
 function releaseDirectCaptureEngines(reason: string): void {
-  for (const engine of [...liveDirectCaptureEngines]) {
+  for (const engine of [...liveDirectCaptureEngines.keys()]) {
     engine.releaseForPowerEvent(reason);
   }
 }
@@ -195,6 +197,50 @@ let keepAlivePowerReleaseUnsubscribe: (() => void) | undefined;
 let keepAliveIdleDisposeTimer: number | undefined;
 let keepAliveIdleDeadlineAt: number | undefined;
 let lastVoiceInputUseAt: number | undefined;
+const pendingSharedAudioContextSuspends = new Map<AudioContext, Promise<void>>();
+const retiredSharedAudioContexts = new Set<AudioContext>();
+const invalidatedSharedAudioContexts = new WeakSet<AudioContext>();
+
+function isAudioContextInUse(context: AudioContext): boolean {
+  if ([...liveDirectCaptureEngines.values()].includes(context)) return true;
+  return Boolean(keepAliveSession?.isBusy() && (
+    !keepAliveSession.context || keepAliveSession.context === context
+  ));
+}
+
+function suspendIdleSharedAudioContext(context: AudioContext | undefined): Promise<void> {
+  const wasRetired = context !== undefined && invalidatedSharedAudioContexts.has(context);
+  for (const failed of retiredSharedAudioContexts) {
+    if (isAudioContextInUse(failed)) continue;
+    retiredSharedAudioContexts.delete(failed);
+    if (failed.state === 'closed') continue;
+    void Promise.resolve().then(() => failed.close()).catch(() => undefined);
+  }
+  if (
+    !context || wasRetired || isAudioContextInUse(context) ||
+    context.state !== 'running' || typeof context.suspend !== 'function'
+  ) {
+    return Promise.resolve();
+  }
+  const task = Promise.resolve()
+    .then(() => context.suspend())
+    .catch(() => undefined)
+    .finally(() => {
+      if (pendingSharedAudioContextSuspends.get(context) === task) {
+        pendingSharedAudioContextSuspends.delete(context);
+      }
+    });
+  pendingSharedAudioContextSuspends.set(context, task);
+  return task;
+}
+
+async function ensureAudioContextRunning(context: AudioContext): Promise<void> {
+  const pendingSuspend = pendingSharedAudioContextSuspends.get(context);
+  if (pendingSuspend) await pendingSuspend;
+  if (context.state !== 'running') {
+    await resumeAudioContextWithTimeout(context);
+  }
+}
 
 function isSpecificMicrophoneDeviceId(deviceId?: string): deviceId is string {
   return Boolean(deviceId && deviceId !== 'default');
@@ -418,7 +464,16 @@ class KeepAliveMicSession {
 
   start(): Promise<void> {
     if (this.disposed) return Promise.reject(new KeepAliveSessionDisposedError(this.disposedReason));
-    if (this.context && this.stream && this.worklet) return Promise.resolve();
+    if (this.context && this.stream && this.worklet) {
+      if (this.context.state === 'running' && !pendingSharedAudioContextSuspends.has(this.context)) {
+        return Promise.resolve();
+      }
+      const context = this.context;
+      this.startPromise ??= this.awaitStartupStep(ensureAudioContextRunning(context)).finally(() => {
+        this.startPromise = undefined;
+      });
+      return this.startPromise;
+    }
     this.startPromise ??= this.startInternal().finally(() => {
       this.startPromise = undefined;
     });
@@ -443,6 +498,7 @@ class KeepAliveMicSession {
     ensureKeepAlivePowerReleaseListener();
     const sharedState = await this.awaitStartupStep(prewarmVoiceInputAudio(this.options.workletUrl));
     this.context = sharedState.context;
+    void suspendIdleSharedAudioContext(undefined);
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -483,9 +539,7 @@ class KeepAliveMicSession {
     this.worklet.port.postMessage({ type: 'setActive', active: false, reset: true });
     this.source.connect(this.worklet);
     this.worklet.connect(this.sink);
-    if (this.context.state !== 'running') {
-      await this.awaitStartupStep(resumeAudioContextWithTimeout(this.context));
-    }
+    await this.awaitStartupStep(ensureAudioContextRunning(this.context));
   }
 
   private attachOutputPath(): void {
@@ -585,12 +639,15 @@ class KeepAliveMicSession {
     this.sink?.disconnect();
     this.source?.disconnect();
     this.stream?.getTracks().forEach((track) => track.stop());
+    const context = this.context;
     this.sinkConnected = false;
     this.recordingReservations = 0;
     this.worklet = undefined;
     this.sink = undefined;
     this.source = undefined;
     this.stream = undefined;
+    this.context = undefined;
+    await suspendIdleSharedAudioContext(context);
   }
 
   private watchTrack(track: MediaStreamTrack): void {
@@ -633,6 +690,9 @@ async function getOrCreateKeepAliveSession(
   clearKeepAliveIdleDisposeTimer();
   const key = keepAliveKey(options);
   const existing = keepAliveSession;
+  if (existing?.isActive()) {
+    throw new Error('Keep-alive microphone session is already recording.');
+  }
   if (existing?.key === key && (keepAliveSessionPromise || !existing.isStaleAfterDeviceChange())) {
     if (reserveForRecording) existing.reserveForRecording();
     try {
@@ -724,9 +784,10 @@ export async function prewarmVoiceInputMicrophone(options: WebMicAudioEngineOpti
     if (isKeepAliveSessionDisposedError(error)) return;
     throw error;
   }
-  if (session.isActive()) return;
+  if (session.isActive() || session.isBusy()) return;
   session.deactivate();
   scheduleKeepAliveIdleDispose(session, 'idle_timeout_after_prewarm', { refresh: false });
+  await suspendIdleSharedAudioContext(session.context);
 }
 
 export async function prewarmVoiceInputMicrophoneWithAutomaticFallback(
@@ -912,7 +973,7 @@ export class WebMicAudioEngine {
       this.assertStartupActive(this.powerGenerationAtStart);
       ensureKeepAlivePowerReleaseListener();
       const powerGenerationAtStart = currentPowerReleaseGeneration();
-      liveDirectCaptureEngines.add(this);
+      liveDirectCaptureEngines.set(this, undefined);
 
       const audio = buildMediaConstraints({
         deviceId: this.deviceId,
@@ -932,6 +993,9 @@ export class WebMicAudioEngine {
             }
             return null;
           });
+      if (!skipWorkletPrewarm) {
+        liveDirectCaptureEngines.set(this, getSharedVoiceInputAudio()?.context);
+      }
       const benchmarkFixturePromise = BENCHMARK_FIXTURE_ENABLED
         ? prewarmVoiceInputBenchmarkFixture().catch(() => null)
         : Promise.resolve(null);
@@ -980,6 +1044,8 @@ export class WebMicAudioEngine {
           this.context = new AudioContext();
           this.usingSharedContext = false;
         }
+        liveDirectCaptureEngines.set(this, this.context);
+        void suspendIdleSharedAudioContext(undefined);
         this.context.onstatechange = () => {
           this.onStateChange?.('context_state_changed', {
             state: this.context?.state,
@@ -1004,12 +1070,10 @@ export class WebMicAudioEngine {
             sourceSampleRate: benchmarkFixture.sampleRate,
             durationMs: Math.round(benchmarkFixture.durationMs),
           });
-          if (this.context.state !== 'running') {
-            await this.awaitDirectStartupStep(
-              resumeAudioContextWithTimeout(this.context),
-              powerGenerationAtStart,
-            );
-          }
+          await this.awaitDirectStartupStep(
+            ensureAudioContextRunning(this.context),
+            powerGenerationAtStart,
+          );
           this.onStateChange?.('context_ready', {
             state: this.context.state,
             sampleRate: this.context.sampleRate,
@@ -1025,12 +1089,10 @@ export class WebMicAudioEngine {
         this.sink.gain.value = 0;
         this.source = this.context.createMediaStreamSource(this.stream);
         await this.connectProcessor(powerGenerationAtStart, prewarmWorkletTimedOut);
-        if (this.context.state !== 'running') {
-          await this.awaitDirectStartupStep(
-            resumeAudioContextWithTimeout(this.context),
-            powerGenerationAtStart,
-          );
-        }
+        await this.awaitDirectStartupStep(
+          ensureAudioContextRunning(this.context),
+          powerGenerationAtStart,
+        );
         this.onStateChange?.('context_ready', {
           state: this.context.state,
           sampleRate: this.context.sampleRate,
@@ -1178,6 +1240,7 @@ export class WebMicAudioEngine {
     }
     if (this.usingKeepAliveSession) {
       const session = this.keepAliveSession;
+      const sessionContext = session?.context;
       if (this.releaseAfterUse) session?.markStaleForReplacement();
       session?.releaseRecordingReservation();
       if (session && !session.hasRecordingReservations()) {
@@ -1186,6 +1249,7 @@ export class WebMicAudioEngine {
           await disposeKeepAliveVoiceInputMicrophone('devicechange_after_recording');
         } else {
           scheduleKeepAliveIdleDispose(session, 'idle_timeout_after_recording', { refresh: true });
+          await suspendIdleSharedAudioContext(sessionContext);
         }
       }
       this.keepAliveSession = undefined;
@@ -1206,9 +1270,8 @@ export class WebMicAudioEngine {
     this.source?.disconnect();
     this.stream?.getTracks().forEach((track) => track.stop());
 
-    if (this.context && !this.usingSharedContext && this.context.state !== 'closed') {
-      await this.context.close();
-    }
+    const context = this.context;
+    const usingSharedContext = this.usingSharedContext;
     this.usingSharedContext = false;
 
     this.processor = undefined;
@@ -1220,6 +1283,11 @@ export class WebMicAudioEngine {
     this.pending = [];
     this.carry = 0;
     this.previousSample = 0;
+
+    if (context && !usingSharedContext && context.state !== 'closed') {
+      await context.close();
+    }
+    await suspendIdleSharedAudioContext(usingSharedContext ? context : undefined);
   }
 
   async drainBufferedAudio(): Promise<void> {
@@ -1256,6 +1324,7 @@ export class WebMicAudioEngine {
           if (prepared.isStaleAfterDeviceChange()) {
             void disposeKeepAliveVoiceInputMicrophone('devicechange_after_cancelled_start');
           } else {
+            void suspendIdleSharedAudioContext(prepared.context);
             scheduleKeepAliveIdleDispose(prepared, 'idle_timeout_after_cancelled_start', { refresh: false });
           }
         }
@@ -1508,6 +1577,14 @@ export class WebMicAudioEngine {
   private interrupt(message: string): void {
     if (this.stopped || this.interrupted) return;
     this.interrupted = true;
+    if (this.context && (this.usingSharedContext || this.usingKeepAliveSession)) {
+      invalidateSharedVoiceInputAudio(this.context);
+      retiredSharedAudioContexts.add(this.context);
+      invalidatedSharedAudioContexts.add(this.context);
+      if (keepAliveSession?.context === this.context) {
+        keepAliveSession.markStaleForReplacement();
+      }
+    }
     this.onInterrupted?.(message);
   }
 

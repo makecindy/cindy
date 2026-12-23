@@ -3,19 +3,16 @@ import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
+import { createReservedMediaResolver, RESERVED_VIDEO_MIME_BY_EXT, reservedVideoHosts } from './reservedMediaUrlCore.js';
 
 const SCHEME = 'xdt-video';
 
-const RESERVED_HOSTS: Record<string, () => string> = {
-  'lizi-art-media-videos': () =>
-    path.join(app.getPath('userData'), 'cc-agent', 'lizi-art-media', 'videos'),
-};
+const RESERVED_HOSTS = reservedVideoHosts(() => resolveBusinessUserDataDir(app.getPath('userData')));
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.mov': 'video/quicktime',
-};
+const MIME_BY_EXT = RESERVED_VIDEO_MIME_BY_EXT;
+
+const resolveReserved = createReservedMediaResolver(SCHEME, RESERVED_HOSTS, MIME_BY_EXT);
 
 const EXT_BY_MIME: Record<string, string> = {
   'video/mp4': '.mp4',
@@ -29,52 +26,7 @@ function inferExt(mimeType?: string): string {
 }
 
 export function resolveSafe(url: string): { absPath: string; mimeType: string } {
-  if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) {
-    throw new Error('xdt-video: invalid url');
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error('xdt-video: malformed url');
-  }
-  let host: string;
-  let filename: string;
-  try {
-    host = decodeURIComponent(parsed.hostname);
-    const pathnameRaw = parsed.pathname.startsWith('/')
-      ? parsed.pathname.slice(1)
-      : parsed.pathname;
-    filename = decodeURIComponent(pathnameRaw);
-  } catch {
-    throw new Error('xdt-video: malformed url');
-  }
-
-  if (
-    !host ||
-    !filename ||
-    host.includes('..') ||
-    host.includes('\0') ||
-    filename.includes('..') ||
-    filename.includes('\0') ||
-    filename.includes('/') ||
-    filename.includes('\\')
-  ) {
-    throw new Error('xdt-video: path out of bounds');
-  }
-
-  const reservedDirFn = RESERVED_HOSTS[host];
-  if (!reservedDirFn) {
-    throw new Error('xdt-video: unknown host');
-  }
-  const baseDir = path.resolve(reservedDirFn());
-  const absPath = path.resolve(baseDir, filename);
-  if (!absPath.startsWith(baseDir + path.sep)) {
-    throw new Error('xdt-video: path out of bounds');
-  }
-  const ext = path.extname(filename).toLowerCase();
-  const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
-  return { absPath, mimeType };
+  return resolveReserved(url);
 }
 
 export async function readFile(url: string): Promise<{

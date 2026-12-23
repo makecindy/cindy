@@ -92,6 +92,14 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     return super.insertRun(...args);
   }
 
+  override async pruneExpiredSchedules(...args: Parameters<SharedScheduleStorage['pruneExpiredSchedules']>) {
+    const owner = getCurrentDbClientSnapshot();
+    const ids = await super.pruneExpiredSchedules(...args);
+    if (ids.length) markSweepPending(this);
+    if (owner && owner === getCurrentDbClientSnapshot()) await sweepOrphanGrants(this);
+    return ids;
+  }
+
   override async delete(id: string) {
     await sweepOrphanGrants(this);
     const owner = getCurrentDbClientSnapshot();
