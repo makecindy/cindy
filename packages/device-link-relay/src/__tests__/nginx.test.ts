@@ -982,12 +982,33 @@ it.each([
   ['through a map', 'map $host $split_source { default $1; } split_clients $split_source $unused_split { 50% /var/www/acme/one; * /var/www/acme/two; }'],
 ] as const)('allows unreferenced split_clients to read numbered captures %s', (_name, rules) => {
   const source = mappedAcmeSite('root /var/www/acme;');
-  h.files.set(main, originalMain.replace('http {', `http { ${rules}`));
+  h.files.set(main, originalMain.replace('http {', `http { ${rules} log_format other $unused_split;`));
   h.files.set(site, source);
   prepare();
   expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
   manageNginx('rollback');
   expect(h.files.get(site)).toBe(source);
+});
+
+it.each(['http', 'server', 'location'] as const)('checks a capture-dependent log format used at %s scope', (scope) => {
+  const log = 'access_log /var/log/nginx/site.log captures;';
+  const format = 'split_clients "$1" $lane { 50% a; * b; } log_format captures $lane;';
+  h.files.set(main, originalMain.replace('http {', `http { ${format} ${scope === 'http' ? log : ''}`));
+  const serverLog = scope === 'location' ? `location /logged { ${log} }` : scope === 'server' ? log : '';
+  const source = mappedAcmeSite('root /var/www/acme;')
+    .replace(conditionalRedirect, `${conditionalRedirect} ${serverLog}`);
+  h.files.set(site, source);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files.get(site)).toBe(source);
+});
+
+it('ignores an inherited log format when logging is disabled for the target server', () => {
+  const logging = 'log_format captures $1; access_log /var/log/nginx/site.log captures;';
+  h.files.set(main, originalMain.replace('http {', `http { ${logging}`));
+  const source = mappedAcmeSite('root /var/www/acme;').replace(conditionalRedirect, `${conditionalRedirect} access_log off;`);
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
 });
 
 it('keeps a referenced split_clients fed by non-numeric input', () => {

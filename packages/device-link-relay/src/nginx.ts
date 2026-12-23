@@ -294,8 +294,12 @@ function readsPriorCaptures(
     return false;
   };
   const limitKeys = new Map<string, string>();
+  const logFormats = new Map<string, string[]>();
   const producers = new Map<string, Directive>();
   for (const node of http) {
+    if (node.name === 'log_format' && node.args.length > 1) {
+      logFormats.set(node.args[0].toLowerCase(), node.args.slice(1));
+    }
     if (node.name === 'limit_req_zone' || node.name === 'limit_conn_zone') {
       const zone = node.args.slice(1).find((arg) => arg.startsWith('zone='))?.match(/^zone=(.+):[^:]+$/)?.[1];
       if (zone) limitKeys.set(zone, node.args[0]);
@@ -311,6 +315,10 @@ function readsPriorCaptures(
       const zone = node.name === 'limit_conn' ? node.args[0] : node.args.find((arg) => arg.startsWith('zone='))?.slice(5);
       if (zone && reads(limitKeys.get(zone) ?? '')) return true;
     }
+    if (node.name === 'access_log' && node.args[0] !== 'off') {
+      const format = node.args[1]?.toLowerCase();
+      if (format && logFormats.get(format)?.some(reads)) return true;
+    }
     if (node.args.some(reads)) return true;
     if (scoped || !node.children) return false;
     const ancestors = [...seen, node.file];
@@ -325,9 +333,9 @@ function readsPriorCaptures(
   const inheritHeaders = headerMode === 'merge' || (headerMode !== 'off' && !directives.some((node) => node.name === 'add_header'));
   const local = new Set(directives.map((node) => node.name));
   for (const node of http) {
-    if (node.children || node.name === 'limit_req_zone' || node.name === 'limit_conn_zone') continue;
+    if (node.children || ['log_format', 'limit_req_zone', 'limit_conn_zone'].includes(node.name)) continue;
     if (node.name === 'add_header' && !inheritHeaders) continue;
-    if (['root', 'limit_req', 'limit_conn'].includes(node.name) && local.has(node.name)) continue;
+    if (['root', 'limit_req', 'limit_conn', 'access_log'].includes(node.name) && local.has(node.name)) continue;
     if (scan(node)) return true;
   }
   for (const name of references) {
