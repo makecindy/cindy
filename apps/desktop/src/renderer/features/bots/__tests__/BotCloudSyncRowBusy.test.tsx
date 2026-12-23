@@ -129,4 +129,45 @@ describe('a busy answer from the cloud sync switch', () => {
     expect(await alertText()).toBe(failed);
     expect(setCompanionCloudSync).toHaveBeenCalledWith('mia-b', true, undefined);
   });
+
+  it.each([
+    ['finished', { botId: 'mia', cleared: true }],
+    ['stopped', { botId: 'mia' }],
+    ['synced again', undefined],
+  ] as const)('drops the deletion notice once the deletion has %s', async (_outcome, after) => {
+    let answer: (result: CompanionCloudActionResult) => void = () => undefined;
+    setCompanionCloudSync.mockImplementationOnce(() => new Promise<CompanionCloudActionResult>((resolve) => { answer = resolve; }));
+    const view = render(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia' }} />);
+    toggle();
+    view.rerender(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia', clearing: true }} />);
+    await press('bots.cloud.sync.onConfirm');
+    answer(busy);
+    expect(await alertText()).toBe(stillClearing);
+    view.rerender(<BotCloudSyncRow bot={bot} localOnly={after} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    view.rerender(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia', clearing: true }} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not show the deletion notice when the deletion finished before the answer', async () => {
+    let answer: (result: CompanionCloudActionResult) => void = () => undefined;
+    setCompanionCloudSync.mockImplementationOnce(() => new Promise<CompanionCloudActionResult>((resolve) => { answer = resolve; }));
+    const view = render(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia' }} />);
+    toggle();
+    view.rerender(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia', clearing: true }} />);
+    await press('bots.cloud.sync.onConfirm');
+    view.rerender(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia', cleared: true }} />);
+    answer(busy);
+    expect(await alertText()).toBe(failed);
+  });
+
+  it('keeps an unrelated failure when the deletion finishes', async () => {
+    const view = render(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia', clearing: true }} />);
+    view.rerender(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia' }} />);
+    toggle();
+    await press('bots.cloud.sync.onConfirm');
+    expect(await alertText()).toBe(failed);
+    view.rerender(<BotCloudSyncRow bot={bot} localOnly={{ botId: 'mia', cleared: true }} />);
+    expect(await alertText()).toBe(failed);
+  });
 });
