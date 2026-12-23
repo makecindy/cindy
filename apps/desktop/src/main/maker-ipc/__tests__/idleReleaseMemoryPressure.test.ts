@@ -1,6 +1,18 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import os from 'node:os';
+import v8 from 'node:v8';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHostMemorySampler, type HostMemoryReader, type HostMemorySnapshot } from '../../remote-agent/host/idleReclaimPolicy';
 import { createClaudeIdleReleaseWatcher, createIdleReleaseMemoryPressure, type IdleClaudeSession } from '../claudeIdleReleaseWatcher';
+
+const probe = vi.hoisted(() => ({ execFile: vi.fn(), codeSpace: vi.fn() }));
+vi.mock('node:child_process', async original => {
+  const actual = await original<typeof import('node:child_process')>();
+  return { ...actual, execFile: probe.execFile, default: { ...actual, execFile: probe.execFile } };
+});
+vi.mock('../../process-monitor/v8-code-space.js', () => ({
+  V8_CODE_RANGE_LIMIT_BYTES: 256 * 2 ** 20,
+  readV8CodeSpace: probe.codeSpace,
+}));
 
 const low = { totalBytes: 8 * 2 ** 30, availableBytes: 512 * 2 ** 20 };
 const recovered = { ...low, availableBytes: 4 * 2 ** 30 };
@@ -208,4 +220,215 @@ it('keeps v8HeapOnly pressure inactive when only OS compressed memory is elevate
   await f.watcher.scanNow();
   expect(f.closes).toEqual([]);
   f.watcher.stop();
+});
+
+describe('default macOS sampling failure', () => {
+  const heapLimit = 4 * 2 ** 30;
+  const codeLimit = 256 * 2 ** 20;
+  const originalPlatform = process.platform;
+  let vmStat: 'fail' | 'hang' | 'unparsable' | 'low' | 'ample';
+  let heap: number;
+  let code: number;
+
+  const setPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { value, configurable: true });
+  const vmStatOutput = (availableBytes: number) =>
+    `Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: ${availableBytes / 4096}.\nPages inactive: 0.\n`;
+
+  beforeEach(() => {
+    setPlatform('darwin');
+    vmStat = 'fail';
+    heap = 0.6;
+    code = 0.1;
+    vi.spyOn(os, 'totalmem').mockReturnValue(low.totalBytes);
+    vi.spyOn(v8, 'getHeapStatistics').mockImplementation(() => ({
+      used_heap_size: heap * heapLimit, heap_size_limit: heapLimit,
+    }) as ReturnType<typeof v8.getHeapStatistics>);
+    probe.codeSpace.mockImplementation(() => ({ usedBytes: 0, committedBytes: code * codeLimit }));
+    probe.execFile.mockImplementation((file: string, ...rest: unknown[]) => {
+      const done = rest.at(-1) as (error: Error | null, value?: { stdout: string }) => void;
+      if (file.endsWith('sysctl')) return done(null, { stdout: '1' });
+      if (vmStat === 'hang') return;
+      if (vmStat === 'fail') return done(Error('unavailable'));
+      done(null, { stdout: vmStat === 'unparsable' ? 'unexpected'
+        : vmStatOutput(vmStat === 'low' ? low.availableBytes : recovered.availableBytes) });
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setPlatform(originalPlatform);
+  });
+
+  const unusedReader: HostMemoryReader = () => null;
+  function idle(kind: 'codex' | 'acp' = 'codex', pressure = createIdleReleaseMemoryPressure(), count = 3) {
+    const f = fixture(unusedReader, kind, pressure);
+    for (let i = 1; i < count; i++) f.live.push({ ...f.session, id: `${kind}-${i}` });
+    return f;
+  }
+
+  it.each([
+    ['codex', 'fail', 0.6, 0.1], ['acp', 'fail', 0.6, 0.1],
+    ['codex', 'fail', 0.1, 0.6], ['acp', 'fail', 0.1, 0.6],
+    ['codex', 'unparsable', 0.6, 0.1],
+  ] as const)('reclaims one %s batch after five minutes when vm_stat is %s (heap %d, code %d)', async (kind, mode, heapRatio, codeRatio) => {
+    vmStat = mode;
+    heap = heapRatio;
+    code = codeRatio;
+    const f = idle(kind);
+    await f.watcher.scanNow();
+    vi.setSystemTime(299_999);
+    await f.watcher.scanNow();
+    expect(f.closes).toEqual([]);
+    vi.setSystemTime(300_000);
+    await Promise.all([f.watcher.scanNow(), f.watcher.scanNow()]);
+    expect(f.closes).toEqual([300_000, 300_000]);
+    expect(f.live).toHaveLength(1);
+  });
+
+  it('falls back only after a stalled vm_stat reaches the existing read timeout', async () => {
+    const f = idle();
+    await f.watcher.scanNow();
+    vi.setSystemTime(300_000);
+    vmStat = 'hang';
+    const scan = f.watcher.scanNow();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(f.closes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await scan;
+    expect(f.closes).toEqual([302_000, 302_000]);
+  });
+
+  it.each(['normal', 'heap-invalid', 'code-invalid', 'throws'] as const)(
+    'keeps idle runtimes until the ordinary deadline when the V8 reading is %s', async reading => {
+      if (reading === 'normal') heap = 0.35;
+      if (reading === 'heap-invalid') heap = Number.NaN;
+      if (reading === 'code-invalid') { heap = 0.35; code = Number.NaN; }
+      if (reading === 'throws') vi.mocked(v8.getHeapStatistics).mockImplementation(() => { throw Error('unavailable'); });
+      const f = idle();
+      await f.watcher.scanNow();
+      vi.setSystemTime(300_000);
+      await f.watcher.scanNow();
+      expect(f.closes).toEqual([]);
+      vi.setSystemTime(1_800_000);
+      await f.watcher.scanNow();
+      expect(f.closes).toHaveLength(3);
+    },
+  );
+
+  it.each(['recovered', 'invalid', 'throws', 'turn', 'stop'] as const)('rechecks inside the lock and keeps the runtime on %s', async change => {
+    const f = idle('codex', undefined, 1);
+    await f.watcher.scanNow();
+    vi.setSystemTime(300_000);
+    f.ordinary.mockImplementationOnce(async () => {
+      if (change === 'recovered') heap = 0.35;
+      if (change === 'invalid') code = Number.NaN;
+      if (change === 'throws') vi.mocked(v8.getHeapStatistics).mockImplementation(() => { throw Error('unavailable'); });
+      if (change === 'turn') f.turn();
+      if (change === 'stop') f.watcher.stop();
+      return true;
+    });
+    if (change === 'invalid') { heap = 0.5; code = 0.6; }
+    await f.watcher.scanNow();
+    expect(f.ordinary).toHaveBeenCalled();
+    expect(f.closes).toEqual([]);
+  });
+
+  it('does not carry pressure from an earlier system sample into the V8 hysteresis band', async () => {
+    vmStat = 'low';
+    heap = 0.48;
+    const f = idle();
+    await f.watcher.scanNow();
+    vi.setSystemTime(300_000);
+    vmStat = 'fail';
+    await f.watcher.scanNow();
+    expect(f.closes).toEqual([]);
+  });
+
+  it('keeps the V8 hysteresis between failed samples and clears it once a system sample shows recovery', async () => {
+    const pressure = createIdleReleaseMemoryPressure();
+    const active = async () => {
+      const signal = await pressure();
+      return typeof signal === 'boolean' ? signal : signal();
+    };
+    const at = async (time: number, mode: typeof vmStat, ratio: number) => {
+      vi.setSystemTime(time);
+      vmStat = mode;
+      heap = ratio;
+      return active();
+    };
+    expect(await at(0, 'fail', 0.48)).toBe(false);
+    expect(await at(60_000, 'fail', 0.6)).toBe(true);
+    expect(await at(120_000, 'fail', 0.48)).toBe(true);
+    expect(await at(180_000, 'ample', 0.35)).toBe(false);
+    expect(await at(240_000, 'fail', 0.48)).toBe(false);
+  });
+
+  describe('interleaved system samples', () => {
+    type Step = readonly [mode: 'fail' | 'low' | 'ample', heapRatio: number, active: boolean];
+    it.each<{ name: string; steps: readonly Step[] }>([
+      { name: 'an inactive system sample inside the V8 band clears fallback pressure',
+        steps: [['fail', 0.6, true], ['ample', 0.48, false], ['fail', 0.48, false], ['fail', 0.6, true], ['fail', 0.48, true]] },
+      { name: 'V8 pressure seen by system samples keeps its own hysteresis',
+        steps: [['ample', 0.6, true], ['ample', 0.48, true], ['fail', 0.48, true], ['fail', 0.35, false], ['fail', 0.48, false]] },
+      { name: 'low system memory does not create V8 pressure',
+        steps: [['fail', 0.48, false], ['low', 0.48, true], ['fail', 0.48, false]] },
+      { name: 'low system memory does not revive recovered V8 pressure',
+        steps: [['fail', 0.6, true], ['low', 0.35, true], ['fail', 0.48, false]] },
+    ])('$name', async ({ steps }) => {
+      const pressure = createIdleReleaseMemoryPressure();
+      const read = async () => {
+        const signal = await pressure();
+        return typeof signal === 'boolean' ? signal : signal();
+      };
+      const seen: boolean[][] = [];
+      for (const [index, [mode, heapRatio]] of steps.entries()) {
+        vi.setSystemTime(index * 60_000);
+        vmStat = mode;
+        heap = heapRatio;
+        seen.push(await Promise.all([read(), read()]));
+      }
+      expect(seen).toEqual(steps.map(([, , active]) => [active, active]));
+    });
+
+    it('stops a fallback release when the other engine reads an inactive system sample during the lookup', async () => {
+      const pressure = createIdleReleaseMemoryPressure();
+      const f = idle('codex', pressure, 1);
+      const other = idle('acp', pressure, 1);
+      await f.watcher.scanNow();
+      vi.setSystemTime(300_000);
+      f.ordinary.mockImplementationOnce(async () => {
+        vi.setSystemTime(315_000);
+        vmStat = 'ample';
+        heap = 0.48;
+        await other.watcher.scanNow();
+        return true;
+      });
+      await f.watcher.scanNow();
+      expect(f.ordinary).toHaveBeenCalled();
+      expect(f.closes).toEqual([]);
+      expect(other.closes).toEqual([]);
+    });
+  });
+
+  it('gives each engine its own batch from one shared failed probe', async () => {
+    const pressure = createIdleReleaseMemoryPressure();
+    const engines = [idle('codex', pressure), idle('acp', pressure)];
+    const scan = () => Promise.all(engines.map(f => f.watcher.scanNow()));
+    await scan();
+    vi.setSystemTime(300_000);
+    await scan();
+    for (const f of engines) expect(f.closes).toEqual([300_000, 300_000]);
+    expect(probe.execFile.mock.calls.filter(([file]) => String(file).endsWith('vm_stat'))).toHaveLength(2);
+  });
+
+  it.each(['linux', 'win32', 'injected'] as const)('does not fall back to V8 for %s sampling failures', async source => {
+    if (source !== 'injected') {
+      setPlatform(source);
+      vi.mocked(os.totalmem).mockReturnValue(0);
+    }
+    const f = idle('codex', source === 'injected' ? createIdleReleaseMemoryPressure(async () => null) : undefined);
+    await f.watcher.scanNow();
+    vi.setSystemTime(300_000);
+    await f.watcher.scanNow();
+    expect(f.closes).toEqual([]);
+  });
 });
