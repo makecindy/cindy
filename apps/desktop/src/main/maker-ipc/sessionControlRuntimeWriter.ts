@@ -205,7 +205,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         const previous = !changesRoute ? agentSwitchPending.get(id) : undefined;
         const pickedKey = modelGroupPickedKey && targetMatchesPickedKey(modelGroupPickedKey, profile)
           ? modelGroupPickedKey : previous?.modelGroupPickedKey;
-        const preserveBinding = Boolean(pickedKey) || (!changesRoute && source === 'user'
+        const preserveBinding = Boolean(pickedKey) || (!changesRoute && (source === 'user' || previous)
           ? previous?.preserveModelGroupBinding === true
           : keepModelGroupBinding);
         const switchResult = await performSessionAgentSwitch(agentSwitchDeps, {

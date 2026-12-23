@@ -176,6 +176,23 @@ describe('model switches requested by a tool before restarting', () => {
     expect(isModelGroupSessionDetached(task)).toBe(true);
   });
 
+  it('keeps a specific model switch saved when its effort is revised before restarting', async () => {
+    const before = launch();
+    await before.write({
+      targetSessionId: task, expectedGeneration: 0,
+      patch: { harness: 'claude-code', model: target.model, providerId: target.providerId, effort: 'high' },
+    });
+    expect(await before.write({ targetSessionId: task, expectedGeneration: 0, patch: { effort: 'low' } }))
+      .toMatchObject({ ok: true, status: 'deferred' });
+    expect((await before.store.read(task))?.choice).toMatchObject({ kind: 'manual' });
+
+    const after = launch();
+    await after.pending.restore!(task);
+    expect(after.pending.get(task)).toMatchObject({ model: target.model, providerId: target.providerId, effort: 'low' });
+    await after.send();
+    expect(after.readRow()).toMatchObject({ agentKind: 'cc', model: target.model, providerId: target.providerId });
+  });
+
   it('does not bring back a switch that was canceled before restarting', async () => {
     const before = launch();
     await before.pickGroup();

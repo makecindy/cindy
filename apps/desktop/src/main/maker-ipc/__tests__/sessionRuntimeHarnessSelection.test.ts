@@ -631,7 +631,8 @@ describe('runtime harness selection', () => {
       expectedGeneration: 0,
       patch: { effort: 'low' },
     })).toMatchObject({ ok: true, status: 'deferred' });
-    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBe(true);
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBeUndefined();
+    expect(pending.get('writer-s1')).toMatchObject({ effort: 'low', model: 'gpt-6-astra' });
 
     const staged = pending.get('writer-s1')!;
     await pending.set('writer-s1', { ...staged, runtimeSource: undefined, preserveModelGroupBinding: undefined });
