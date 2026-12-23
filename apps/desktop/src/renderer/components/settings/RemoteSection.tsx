@@ -168,6 +168,10 @@ function HostRow({
     : undefined;
   const subtitleTitle = authFailureCause ? `${subtitle}\n${authFailureCause}` : subtitle;
 
+  const clientModeAutoConnectTip = canManageHosts
+    ? undefined
+    : t('settings.remote.button.autoConnectClientModeTip');
+
   return (
     <div className="flex flex-wrap items-center gap-3 px-5 py-4">
       <button
@@ -272,7 +276,7 @@ function HostRow({
       </div>
 
       <div className="ml-auto flex items-center gap-2">
-        <Tip text={t('settings.remote.button.autoConnectTip')}>
+        <Tip text={clientModeAutoConnectTip ?? t('settings.remote.button.autoConnectTip')}>
           <div
             className="flex h-8 select-none items-center gap-2 px-2"
             style={{ color: 'var(--settings-integration-subtitle)' }}
@@ -280,13 +284,14 @@ function HostRow({
             <span className="text-12">{t('settings.remote.button.autoConnect')}</span>
             <Switch data-settings-search-action="Toggle auto-connect for this SSH host"
               checked={snap.autoConnect}
-              disabled={busy}
+              disabled={busy || !canManageHosts}
               onCheckedChange={onToggleAutoConnect}
               aria-label={t('settings.remote.button.autoConnect')}
+              aria-description={clientModeAutoConnectTip}
             />
           </div>
         </Tip>
-        {keyMismatch && (
+        {canManageHosts && keyMismatch && (
           <Button variant="secondary" size="md" compact type="button" onClick={onReviewHostKey} disabled={busy}>
             {t('settings.remote.hostKey.review')}
           </Button>
