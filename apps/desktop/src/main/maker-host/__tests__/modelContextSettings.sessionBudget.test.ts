@@ -13,6 +13,7 @@ vi.mock('../model-context-limit-store.js', () => ({
   readModelContextLimits: () => ({}),
   writeModelContextLimit: vi.fn(),
   isModelContextLimitCustomized: () => mockModelLimit !== null,
+  readModelCompactionPct: () => null,
 }));
 const budgetState = vi.hoisted(() => ({ dir: '' }));
 vi.mock('../../appSessionState.js', async () => {

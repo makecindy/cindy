@@ -119,12 +119,13 @@ export function ReadOnlyProviderModelSection({
                 )}
               </span>
               {onConfigure && (
-                <Tip text={configureLabel ?? t('settings.providers.models.manage.configureModel')}>
+                <Tip text={configureLabel ?? t('providerShare.received.modelSettings.configureAction')}>
                   <button
                     type="button"
                     data-testid="provider-share-model-configure"
+                    data-settings-search-action="Open local context window and auto-compaction settings for this shared model"
                     onClick={() => onConfigure(model)}
-                    aria-label={`${model.name} · ${configureLabel ?? t('settings.providers.models.manage.configureModel')}`}
+                    aria-label={`${model.name} · ${configureLabel ?? t('providerShare.received.modelSettings.configureAction')}`}
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
                   >
                     <SlidersHorizontal size={14} aria-hidden />

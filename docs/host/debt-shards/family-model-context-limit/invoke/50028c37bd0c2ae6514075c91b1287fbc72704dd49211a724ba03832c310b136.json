@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:model-context-limit:set:v2",
+  "row": "| `maker:model-context-limit:set:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}
