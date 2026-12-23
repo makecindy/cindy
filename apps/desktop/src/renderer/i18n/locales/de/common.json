@@ -3045,7 +3045,7 @@
       "macRestartNote": "Starte unter macOS die App neu, damit die Änderungen wirksam werden.",
       "awayGuard": {
         "label": "Sichtschutz statt Sperren verwenden",
-        "hint": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
+        "hint": "Cindy verhindert den Ruhezustand bei Inaktivität. Während Aufgaben auf diesem Computer laufen oder bald beginnen, bleibt der Bildschirm an. Ohne Aufgaben kann er sich trotzdem ausschalten oder gesperrt werden. In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, und die KI kann weiterarbeiten, solange er nicht gesperrt ist; ein Tastendruck oder Klick sperrt ihn.",
         "permission": "Erlaube Cindy unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen, damit der Bildschirm sofort gesperrt wird, wenn jemand diesen Mac berührt. Bis dahin geht der Bildschirm wie gewohnt in den Ruhezustand und wird gesperrt.",
         "preview": "Jetzt ausprobieren",
         "previewStarting": "Der Sichtschutz wird geöffnet. Sobald der Bildschirm verdeckt ist, drücke eine beliebige Taste, um die Sperre zu testen.",
@@ -3059,7 +3059,7 @@
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
           "system": "Zeit bis Bildschirm aus"
         },
-        "hintWindows": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
+        "hintWindows": "Cindy verhindert den Ruhezustand bei Inaktivität. Während Aufgaben auf diesem Computer laufen oder bald beginnen, bleibt der Bildschirm an. Ohne Aufgaben kann er sich trotzdem ausschalten oder gesperrt werden. In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, und die KI kann weiterarbeiten, solange er nicht gesperrt ist; ein Tastendruck oder Klick sperrt ihn.",
         "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
@@ -13805,6 +13805,7 @@
     "backgroundTasks": {
       "running": "Wird ausgeführt",
       "completed": "Abgeschlossen",
+      "unconfirmed": "Status unbestätigt",
       "empty": "Noch keine Hintergrundaufgaben in dieser Aufgabe",
       "stop": "Stoppen",
       "stopping": "Wird gestoppt…",
@@ -17021,7 +17022,7 @@
           "autoReviewQuotaExhausted": "Das Kontingent eines Modells für die automatische Prüfung ist aufgebraucht. Prüfe Nutzung oder Abrechnung oder passe die Hilfsmodelle in den Einstellungen des Computers an, auf dem der Agent läuft. Prüfpflichtige Aktionen erfordern weiterhin deine Bestätigung.",
           "autoReviewNoAvailableModel": "Kein Modell für die automatische Prüfung verfügbar. Aktiviere und verbinde auf dem Computer, auf dem der Agent läuft, einen Prüfanbieter unter Modellanbieter oder konfiguriere Hilfsmodelle in den Einstellungen. Prüfpflichtige Aktionen benötigen weiterhin deine Bestätigung.",
           "autoReviewUnavailable": "Die automatische Prüfung konnte keine Entscheidung treffen. Aktionen, die eine Prüfung erfordern, brauchen jetzt deine Bestätigung. Stelle diese Aufgabe auf Vollzugriff um, wenn du nicht unterbrochen werden möchtest. Dieser Modus birgt höhere Risiken.",
-          "autoReviewUnavailableWechat": "Die automatische Prüfung konnte keine Entscheidung treffen. Aktionen, die eine Prüfung erfordern, brauchen jetzt deine Bestätigung. Persönliches WeChat kann keinen Vollzugriff nutzen. Bestätige diese Aktion direkt.",
+          "autoReviewUnavailableWechat": "Die automatische Prüfung ist derzeit nicht verfügbar. Aktionen, die eine Prüfung erfordern, brauchen jetzt deine Bestätigung. Aufgaben in persönlichem WeChat unterstützen möglicherweise keinen Vollzugriff. Falls noch eine Anfrage offen ist, entscheide direkt, ob du diese Aktion erlaubst.",
           "autoReviewConfirmUndelivered": "Die automatische Prüfung wurde nicht abgeschlossen, und die Bestätigung wurde nicht zugestellt oder nicht beantwortet. Diese Ablehnung kam nicht von dir.",
           "rateLimitRetrying": "Anfrage wurde gedrosselt. Automatischer neuer Versuch ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "Der Modelldienst ist ausgelastet. Automatischer neuer Versuch ({{attempt}}/{{maxAttempts}})…",
@@ -20486,7 +20487,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "Das Kontingent eines Modells für die automatische Prüfung ist aufgebraucht. Prüfe Nutzung oder Abrechnung oder passe die Hilfsmodelle in den Einstellungen des Computers an, auf dem der Agent läuft. Prüfpflichtige Aktionen erfordern weiterhin deine Bestätigung.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "Kein Modell für die automatische Prüfung verfügbar. Aktiviere und verbinde auf dem Computer, auf dem der Agent läuft, einen Prüfanbieter unter Modellanbieter oder konfiguriere Hilfsmodelle in den Einstellungen. Prüfpflichtige Aktionen benötigen weiterhin deine Bestätigung.",
       "AUTO_REVIEW_UNAVAILABLE": "Die automatische Prüfung konnte keine Entscheidung treffen. Aktionen, die eine Prüfung erfordern, brauchen jetzt deine Bestätigung. Stelle diese Aufgabe auf Vollzugriff um, wenn du nicht unterbrochen werden möchtest. Dieser Modus birgt höhere Risiken.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Die automatische Prüfung konnte keine Entscheidung treffen. Aktionen, die eine Prüfung erfordern, brauchen jetzt deine Bestätigung. Persönliches WeChat kann keinen Vollzugriff nutzen. Bestätige diese Aktion direkt.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Die automatische Prüfung ist derzeit nicht verfügbar. Aktionen, die eine Prüfung erfordern, brauchen jetzt deine Bestätigung. Aufgaben in persönlichem WeChat unterstützen möglicherweise keinen Vollzugriff. Falls noch eine Anfrage offen ist, entscheide direkt, ob du diese Aktion erlaubst.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "Die automatische Prüfung war nicht verfügbar und die Bestätigungsanfrage wurde nicht abgeschlossen. Dies ist keine Ablehnung durch den Benutzer.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Remote-Aufgaben können den Kompatibilitätsweg dieses Computers nicht nutzen. Wechsle zu Cindy AI oder fahre in einer lokalen Aufgabe fort.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Die Zugangsdaten für Cindy AI sind noch nicht bereit (sie werden nach der Anmeldung automatisch ausgestellt). Versuch es in Kürze erneut. Falls das Problem weiterhin besteht, prüfe den Status von Cindy AI unter Einstellungen → Modellanbieter.",

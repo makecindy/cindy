@@ -17,9 +17,12 @@ export const MODEL_CATALOG_SOURCE_UNAVAILABLE =
 
 const MAX_TRACKED_ENTRIES = 512;
 
-const DETERMINISTIC_PRECONDITION_MESSAGES = new Set([
+const ABSENCE_PRECONDITION_MESSAGES = new Set([
   'Model source is unavailable on the task computer',
   'Model source is no longer available',
+]);
+
+const ACCESS_PRECONDITION_MESSAGES = new Set([
   'Same-account remote control required',
   'Model catalog account changed',
 ]);
@@ -30,23 +33,29 @@ export interface RoutedCatalogReadTicket {
   readonly seq: number;
 }
 
+type NegativeRefusalKind = 'absence' | 'access';
+
 interface NegativeRefusal {
   untilWall: number;
   untilMono: number;
+  kind: NegativeRefusalKind;
 }
 
 interface RouteEntry {
   minEpoch: number;
+  minAbsenceEpoch: number;
   refusal?: NegativeRefusal;
 }
 
 interface OwnerRouteAvailability {
   seq: number;
   floor: number;
+  absenceFloor: number;
   routes: Map<string, RouteEntry>;
   taskFloors: Map<string, number>;
   agentFloors: Map<string, number>;
   completeLocations: Map<string, ReadonlySet<string>>;
+  knownLocations: Map<string, ReadonlySet<string>>;
   consumers: Map<string, number>;
 }
 
@@ -58,15 +67,31 @@ function getOwnerState(owner: DataOwnerGeneration): OwnerRouteAvailability {
     state = {
       seq: 1,
       floor: 0,
+      absenceFloor: 0,
       routes: new Map(),
       taskFloors: new Map(),
       agentFloors: new Map(),
       completeLocations: new Map(),
+      knownLocations: new Map(),
       consumers: new Map(),
     };
     owners.set(owner, state);
   }
   return state;
+}
+
+function setBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key);
+  while (map.size >= MAX_TRACKED_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function isRefusalLive(refusal: NegativeRefusal): boolean {
+  return Date.now() < refusal.untilWall && performance.now() < refusal.untilMono;
 }
 
 function ensureRouteEntry(state: OwnerRouteAvailability, routeKey: string): RouteEntry {
@@ -81,9 +106,10 @@ function ensureRouteEntry(state: OwnerRouteAvailability, routeKey: string): Rout
     if (!oldest) break;
     const [oldKey, oldEntry] = oldest;
     state.floor = Math.max(state.floor, oldEntry.minEpoch);
+    state.absenceFloor = Math.max(state.absenceFloor, oldEntry.minAbsenceEpoch);
     state.routes.delete(oldKey);
   }
-  const created: RouteEntry = { minEpoch: state.floor };
+  const created: RouteEntry = { minEpoch: state.floor, minAbsenceEpoch: state.absenceFloor };
   state.routes.set(routeKey, created);
   return created;
 }
@@ -124,17 +150,23 @@ function errorCodeOf(error: unknown): string | undefined {
   return undefined;
 }
 
-export function isDeterministicRoutedCatalogRefusal(error: unknown): boolean {
-  if (isProviderAccessDeniedError(error)) return true;
+function refusalKindOf(error: unknown): NegativeRefusalKind | null {
+  if (isProviderAccessDeniedError(error)) return 'access';
   const ipc = extractIpcError(error);
   if (ipc?.code === 'PRECONDITION_FAILED') {
-    return DETERMINISTIC_PRECONDITION_MESSAGES.has(ipc.message.trim());
+    const message = ipc.message.trim();
+    if (ABSENCE_PRECONDITION_MESSAGES.has(message)) return 'absence';
+    if (ACCESS_PRECONDITION_MESSAGES.has(message)) return 'access';
   }
   const code = errorCodeOf(error);
   if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || code === 'CHANNEL_NOT_ALLOWED') {
-    return errorMessageOf(error).includes(CONTROLLED_MODEL_CATALOG_CHANNEL);
+    return errorMessageOf(error).includes(CONTROLLED_MODEL_CATALOG_CHANNEL) ? 'access' : null;
   }
-  return false;
+  return null;
+}
+
+export function isDeterministicRoutedCatalogRefusal(error: unknown): boolean {
+  return refusalKindOf(error) !== null;
 }
 
 export function captureRoutedCatalogReadTicket(routeKey: string): RoutedCatalogReadTicket | null {
@@ -154,21 +186,25 @@ export function noteRoutedCatalogSuccess(ticket: RoutedCatalogReadTicket | null)
 
 export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null, error: unknown): void {
   if (!ticket || !isDataOwnerGenerationCurrent(ticket.owner)) return;
-  if (!isDeterministicRoutedCatalogRefusal(error)) return;
+  const kind = refusalKindOf(error);
+  if (!kind) return;
   const route = parseModelCatalogKey(ticket.routeKey);
   if (!route) return;
   const state = getOwnerState(ticket.owner);
+  const routeEntry = state.routes.get(ticket.routeKey);
   const effectiveFloor = Math.max(
     state.floor,
     state.taskFloors.get(route.taskDeviceId) ?? 0,
     state.agentFloors.get(route.agentDeviceId) ?? 0,
-    state.routes.get(ticket.routeKey)?.minEpoch ?? 0,
+    routeEntry?.minEpoch ?? 0,
+    kind === 'absence' ? Math.max(state.absenceFloor, routeEntry?.minAbsenceEpoch ?? 0) : 0,
   );
   if (ticket.seq <= effectiveFloor) return;
   const entry = ensureRouteEntry(state, ticket.routeKey);
   entry.refusal = {
     untilWall: Date.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
     untilMono: performance.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
+    kind,
   };
 }
 
@@ -188,6 +224,7 @@ export function clearRoutedCatalogNegativeCacheForTaskDevice(taskDeviceId: strin
   const state = getOwnerState(getDataOwnerGeneration());
   const nextFloor = ++state.seq;
   bumpDimensionFloor(state, state.taskFloors, taskDeviceId, nextFloor);
+  state.knownLocations.delete(taskDeviceId);
   for (const [key, entry] of state.routes) {
     if (parseModelCatalogKey(key)?.taskDeviceId !== taskDeviceId) continue;
     entry.minEpoch = Math.max(entry.minEpoch, nextFloor);
@@ -206,6 +243,39 @@ export function clearRoutedCatalogNegativeCacheForAgentDevice(agentDeviceId: str
   }
 }
 
+function clearAbsenceInState(state: OwnerRouteAvailability, routeKey: string): void {
+  const entry = ensureRouteEntry(state, routeKey);
+  entry.minAbsenceEpoch = Math.max(entry.minAbsenceEpoch, ++state.seq);
+  const refusal = entry.refusal;
+  if (!refusal) return;
+  if (!isRefusalLive(refusal) || refusal.kind === 'absence') {
+    delete entry.refusal;
+  }
+}
+
+function recordObservedLocations(
+  state: OwnerRouteAvailability,
+  taskDeviceId: string,
+  snapshot: ReadonlySet<string>,
+  complete: boolean,
+): void {
+  const previous = state.knownLocations.get(taskDeviceId);
+  setBoundedMapEntry(
+    state.knownLocations,
+    taskDeviceId,
+    complete || previous === undefined ? snapshot : new Set([...previous, ...snapshot]),
+  );
+  for (const agentDeviceId of snapshot) {
+    const routeKey = modelCatalogKey(agentDeviceId, taskDeviceId);
+    if (!routeKey || !parseModelCatalogKey(routeKey)) continue;
+    if (previous !== undefined && !previous.has(agentDeviceId)) {
+      clearRouteInState(state, routeKey);
+    } else {
+      clearAbsenceInState(state, routeKey);
+    }
+  }
+}
+
 export function setControlledLocationsAuthority(
   owner: DataOwnerGeneration,
   taskDeviceId: string,
@@ -213,13 +283,9 @@ export function setControlledLocationsAuthority(
 ): void {
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const state = getOwnerState(owner);
-  state.completeLocations.set(taskDeviceId, new Set(sourceIds));
-  for (const agentDeviceId of sourceIds) {
-    const routeKey = modelCatalogKey(agentDeviceId, taskDeviceId);
-    if (routeKey && parseModelCatalogKey(routeKey)) {
-      clearRouteInState(state, routeKey);
-    }
-  }
+  const snapshot: ReadonlySet<string> = new Set(sourceIds);
+  setBoundedMapEntry(state.completeLocations, taskDeviceId, snapshot);
+  recordObservedLocations(state, taskDeviceId, snapshot, true);
 }
 
 export function noteControlledLocationsDiscovered(
@@ -230,12 +296,7 @@ export function noteControlledLocationsDiscovered(
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const state = getOwnerState(owner);
   state.completeLocations.delete(taskDeviceId);
-  for (const agentDeviceId of sourceIds) {
-    const routeKey = modelCatalogKey(agentDeviceId, taskDeviceId);
-    if (routeKey && parseModelCatalogKey(routeKey)) {
-      clearRouteInState(state, routeKey);
-    }
-  }
+  recordObservedLocations(state, taskDeviceId, new Set(sourceIds), false);
 }
 
 export function clearControlledLocationsAuthority(
@@ -278,7 +339,7 @@ export function isRoutedCatalogNegativelyCached(routeKey: string): boolean {
   const entry = owners.get(getDataOwnerGeneration())?.routes.get(routeKey);
   const refusal = entry?.refusal;
   if (!refusal) return false;
-  if (Date.now() < refusal.untilWall && performance.now() < refusal.untilMono) return true;
+  if (isRefusalLive(refusal)) return true;
   delete entry.refusal;
   return false;
 }
@@ -291,8 +352,10 @@ export function resetRoutedCatalogAvailability(): void {
   const state = owners.get(getDataOwnerGeneration());
   if (!state) return;
   state.floor = ++state.seq;
+  state.absenceFloor = state.floor;
   state.routes.clear();
   state.taskFloors.clear();
   state.agentFloors.clear();
   state.completeLocations.clear();
+  state.knownLocations.clear();
 }
