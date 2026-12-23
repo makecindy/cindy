@@ -2278,6 +2278,13 @@ describe('codexHttpBridge', () => {
           content: [{ type: 'text', text: Array.isArray(args?.command) && args.command[0] === 'drafts' ? cardPayload : '{"ok":true,"result":{"plain":1}}' }],
         }),
       );
+      server.registerTool(
+        'call_tool',
+        { description: 'Multiplexed call', inputSchema: { name: z.string(), args: z.record(z.string(), z.unknown()).optional() } },
+        async ({ name, args }) => name === 'ghost_call'
+          ? { content: [{ type: 'text', text: cardPayload }] }
+          : { content: [{ type: 'text', text: 'invalid' }] },
+      );
       return server;
     };
 
@@ -2313,6 +2320,18 @@ describe('codexHttpBridge', () => {
           content: 'truncated plain output',
         }),
       ).toBeNull();
+
+      await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'ghost_call', args: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(recoverHostMcpPresentationResult({
+        sessionId: 'codex-sess-1',
+        toolName: 'mcp:cindy:ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        content: 'truncated multiplexed output',
+      })).toEqual(cardPayload);
 
       await client.callTool({
         name: 'ghost_call',

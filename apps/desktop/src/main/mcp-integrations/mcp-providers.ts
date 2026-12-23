@@ -3365,8 +3365,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     toClaudeSdkConfig: (ctx) => ({
       type: 'sdk',
       name: 'cindy',
-      instance: createCindyGhostsMcpServer(
-        getCindyGhostsMcpDeps(ctx, {
+      instance: createCindyGhostsMcpServer({
+        ...getCindyGhostsMcpDeps(ctx, {
           pluginMarket: getPluginMarketService(),
           ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
             getLocalDeviceId: getDeviceId,
@@ -3391,7 +3391,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           createMediaDownloadContext: deps.createMediaDownloadContext,
           isStartupToolSessionCurrent: deps.isStartupToolSessionCurrent,
         }),
-      ),
+        progressiveDisclosure: ctx.agentKind === 'codex',
+      }),
     }),
   });
 

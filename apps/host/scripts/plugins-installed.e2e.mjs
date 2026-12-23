@@ -166,8 +166,11 @@ try {
     const client = new Client({ name: `${engine}-transport-fixture`, version: '1' });
     try {
       await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
-      const wire = await client.callTool({ name: 'ghost_call', arguments: { ghost_id: id, tool: 'test',
-        args: { kind: 'node', value: engine } }, ...(meta ? { _meta: meta } : {}) });
+      const wire = await client.callTool(engine === 'codex'
+        ? { name: 'call_tool', arguments: { name: 'ghost_call', args: { ghost_id: id, tool: 'test',
+          args: { kind: 'node', value: engine } } }, ...(meta ? { _meta: meta } : {}) }
+        : { name: 'ghost_call', arguments: { ghost_id: id, tool: 'test',
+          args: { kind: 'node', value: engine } }, ...(meta ? { _meta: meta } : {}) });
       const answer = JSON.parse(wire.content.find(item => item.type === 'text').text);
       assert.equal(answer.ok, true, JSON.stringify(answer));
       assert.equal(answer.result.result.value, engine);

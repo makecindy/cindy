@@ -460,6 +460,21 @@ describe('translateItemNotification ghost_manual boundary', () => {
   });
 });
 
+describe('Cindy call_tool translation', () => {
+  it.each([
+    [{ name: 'ghost_call', args: { ghost_id: 'cindy-github' } }, 'mcp:cindy:ghost_call'],
+    [{ name: ' ghost_call', args: {} }, 'mcp:cindy:call_tool'],
+    [{ name: 'ghost_call', args: {}, extra: true }, 'mcp:cindy:call_tool'],
+  ] as const)('unwraps only strict envelopes', async (arguments_, expectedName) => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateItemNotification('started', { threadId: 't', turnId: 'u', item: {
+      type: 'mcpToolCall', id: 'm', server: 'cindy', tool: 'call_tool', arguments: arguments_,
+    } }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName } });
+  });
+});
+
 describe('translateAccountRateLimitsUpdated', () => {
   it('normalizes Codex 0.144 windowDurationMins before emitting account usage', async () => {
     const q = createAsyncQueue<AgentEvent>();

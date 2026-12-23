@@ -358,7 +358,12 @@ export async function runProjectQuery(input: unknown, options: {
     if (!current()) return;
     const config = record(provider.toClaudeSdkConfig(scope));
     if (config?.type !== 'sdk' || config.name !== serverName || !config.instance) return;
-    const text = await query.invoke(config, toolName, toolParams, current);
+    const text = await query.invoke(
+      config,
+      serverName === 'cindy' && scope.agentKind === 'codex' ? 'call_tool' : toolName,
+      serverName === 'cindy' && scope.agentKind === 'codex' ? { name: toolName, args: toolParams } : toolParams,
+      current,
+    );
     if (current()) return text;
   } catch {
     return;

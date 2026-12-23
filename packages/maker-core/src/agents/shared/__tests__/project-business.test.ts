@@ -56,6 +56,29 @@ describe('project business queries', () => {
   });
 });
 
+describe('Codex Cindy project query routing', () => {
+  it('uses call_tool for Codex Cindy and direct tool for Claude', async () => {
+    const innerParams = { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: {} };
+    for (const [agentKind, expectedTool, expectedParams] of [
+      ['codex', 'call_tool', { name: 'ghost_call', args: innerParams }],
+      ['claude-code', 'ghost_call', innerParams],
+    ] as const) {
+      const invoke = vi.fn(async () => 'ok');
+      await runProjectQuery({ operation: 'github_list_tools', arguments_json: '{}' }, {
+        context: { sessionId: 's', agentKind, workingDir: '/repo' },
+        query: { requested: false, invoke },
+        deps: {
+          getMcpToolApprovalPolicy: () => 'auto-approve',
+          mcpProviders: [{ name: 'cindy', capability: { source: 'builtin' }, toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: {} }) }],
+        },
+        memoryEnabled: false,
+        isCurrent: () => true,
+      });
+      expect(invoke).toHaveBeenCalledWith(expect.anything(), expectedTool, expectedParams, expect.anything());
+    }
+  });
+});
+
 describe('ordinary project attachment approval', () => {
   it.each(['allow', 'deny', 'modified', 'stopped', 'unsupported'])('respects %s before writing an attachment', async answer => {
     const input = { operation: 'snapshot_document', arguments_json: JSON.stringify({ format: 'md', content: 'notes' }) };

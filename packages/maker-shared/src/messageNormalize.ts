@@ -1,3 +1,4 @@
+import { unwrapCindyCallToolEnvelope } from './cindyCallTool.js';
 import {
   isAgentTaskToolName,
   isClaudeSubagentToolName,
@@ -144,6 +145,13 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
     if (server && tool && (args === undefined || readRecord(args))) {
       toolName = `mcp:${server}:${tool}`;
       input = args ?? {};
+    }
+  }
+  if (toolName === 'mcp:cindy:call_tool' || toolName === 'mcp__cindy__call_tool') {
+    const unwrapped = unwrapCindyCallToolEnvelope(input);
+    if (unwrapped) {
+      toolName = `mcp:cindy:${unwrapped.name}`;
+      input = unwrapped.args;
     }
   }
   const acp = readAcpToolPresentation(content);

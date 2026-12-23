@@ -76,6 +76,7 @@
     "./image-annotation": "./src/imageAnnotation.ts",
     "./upload-image-resize": "./src/uploadImageResize.ts",
     "./interaction": "./src/interaction.ts",
+    "./cindy-call-tool": "./src/cindyCallTool.ts",
     "./internal-citation": "./src/internalCitation.ts",
     "./task-snooze-options": "./src/taskSnoozeOptions.ts",
     "./offline-inbox-intent": "./src/offlineInboxIntent.ts",

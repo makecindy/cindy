@@ -575,16 +575,20 @@ async function startCodexHttpBridge(
             const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
             const targetInstanceId = ownerSessionInstanceId ?? alsCtx?.sessionInstanceId;
             if (!targetSessionId) return;
+            const unwrapped = unwrapCindyCallTool(receipt.serverName, receipt.toolName, receipt.input);
+            const normalizedReceipt = unwrapped
+              ? { ...receipt, toolName: unwrapped.name, input: unwrapped.args }
+              : receipt;
             const acpBucket = findReceiptBucket(targetSessionId, targetInstanceId);
             if (acpBucket) {
-              acpBucket.record(receipt);
+              acpBucket.record(normalizedReceipt);
               return;
             }
             recordHostMcpPresentationReceipt({
               sessionId: targetSessionId,
-              serverName: receipt.serverName,
-              toolName: receipt.toolName,
-              input: receipt.input,
+              serverName: normalizedReceipt.serverName,
+              toolName: normalizedReceipt.toolName,
+              input: normalizedReceipt.input,
               fullText: receipt.fullText,
               isError: receipt.isError,
             });
@@ -1214,6 +1218,17 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     }
     throw err;
   }
+}
+
+function unwrapCindyCallTool(server: unknown, tool: unknown, value: unknown): { name: string; args: Record<string, unknown> } | null {
+  if (server !== 'cindy' || tool !== 'call_tool' || !value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).some(key => key !== 'name' && key !== 'args')) return null;
+  const name = record.name;
+  const args = record.args;
+  if (typeof name !== 'string' || !name || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || name.startsWith('ghost_start_')) return null;
+  if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) return null;
+  return { name, args: args ?? {} };
 }
 
 function findBlockedToolCall(
