@@ -6,14 +6,28 @@ import { ComposerNativeInput } from '@/session/ComposerNativeInput.ios';
 import type { ComposerRichInputHandle, ComposerRichInputProps } from '@/session/ComposerRichInput';
 import type { ComposerDocument } from '@/session/composerDocument';
 
-const bridge = vi.hoisted(() => ({ props: {} as any, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
+const bridge = vi.hoisted(() => ({ props: {} as any, setDocument: vi.fn(), blur: vi.fn(), focus: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
+const keyboardEvents = new Map<string, () => void>();
+vi.mock('@/session/useIosKeyboardFocusRecovery', async (importOriginal) => {
+  const { useIosKeyboardFocusRecovery } = await importOriginal<typeof import('@/session/useIosKeyboardFocusRecovery')>();
+  const keyboard = {
+    addListener(event: string, listener: () => void) {
+      keyboardEvents.set(event, listener);
+      return { remove: () => keyboardEvents.delete(event) };
+    },
+  };
+  return {
+    useIosKeyboardFocusRecovery: (options: Parameters<typeof useIosKeyboardFocusRecovery>[0]) =>
+      useIosKeyboardFocusRecovery({ ...options, keyboard }),
+  };
+});
 vi.mock('expo', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
     requireOptionalNativeModule: () => ({}),
     requireNativeView: () => forwardRef((props, ref) => {
       bridge.props = props;
-      useImperativeHandle(ref, () => ({ setDocument: bridge.setDocument }));
+      useImperativeHandle(ref, () => ({ setDocument: bridge.setDocument, blur: bridge.blur, focus: bridge.focus }));
       return null;
     }),
   };
@@ -56,6 +70,30 @@ it('keeps the final dictated caret across render and stale native selection echo
   expect(end).toBe(final.length);
   input.current!.applyDocumentAndFocusSelection(document, end);
   expect(bridge.setDocument).toHaveBeenLastCalledWith(expect.anything(), final.length, true);
+});
+
+it.each(['caret', 'end', 'no-focus'])('respects keyboard recovery on older iOS when applying a document: %s', (mode) => {
+  vi.useFakeTimers();
+  try {
+    const onBlur = vi.fn();
+    const { input, render } = mount('前后', { onBlur });
+    bridge.props.onFocusChange({ nativeEvent: { focused: true } });
+    keyboardEvents.get('keyboardDidShow')!();
+    keyboardEvents.get('keyboardDidHide')!();
+    const document = render('前语音后', [{ type: 'quote', quote: { text: '引用' } }]);
+    if (mode === 'caret') input.current!.applyDocumentAndFocusSelection(document, 3);
+    else if (mode === 'end') input.current!.applyDocumentAndSetSelectionToEnd(document);
+    else input.current!.applyDocumentAndSetSelection(document, 3);
+    expect(bridge.setDocument).toHaveBeenCalledExactlyOnceWith(expect.anything(), mode === 'end' ? 5 : 4, false);
+    expect(bridge.blur).toHaveBeenCalledTimes(mode === 'no-focus' ? 0 : 1);
+    expect(bridge.focus).not.toHaveBeenCalled();
+    bridge.props.onFocusChange({ nativeEvent: { focused: false } });
+    vi.advanceTimersByTime(32);
+    expect(bridge.focus).toHaveBeenCalledTimes(mode === 'no-focus' ? 0 : 1);
+    expect(onBlur).toHaveBeenCalledTimes(mode === 'no-focus' ? 1 : 0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('allows the stop callback to restore the caret after the final transcript renders', () => {
