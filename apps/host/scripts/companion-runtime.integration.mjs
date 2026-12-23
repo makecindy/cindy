@@ -1201,6 +1201,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       await retireAtDesktop();
       changed(actorChanged);
       await assertClean(id, fixture);
+      assert.equal(await disposeBotSkillRuntimeCache(), 0,
+        'deleting the companion already closed its startup directory watchers');
       assert.deepEqual(taskHistory(fixture.taskId), [], 'default purge clears companion chat history');
       assert.deepEqual((await loadAgentInputQueueSnapshotState(fixture.taskId)).items, [],
         'default purge clears queued and unsent messages');
@@ -1311,6 +1313,11 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   await t.test('a merged Cindy source on Host keeps its profile, task and project files', async () => {
     const id = 'merge-source';
     const fixture = await installDeletionFixture(id);
+    await enqueue(fixture.taskId, { clientId: 'merge-source-startup', text: 'Warm startup directory watchers' });
+    await until(() => maker.getSession(fixture.taskId)?.isTurnRunning(), 'merged source did not start a turn');
+    const mergeLive = maker.getSession(fixture.taskId);
+    mergeLive.emit({ type: 'done', data: {}, sessionInstanceId: mergeLive.instanceId, sessionTurnGeneration: mergeLive.generation });
+    await until(() => !input.isTurnRunning(fixture.taskId), 'merged source turn did not settle');
     const key = `companion.deleted.v1:${actor.id}`;
     accountPreferences.set(key, { key, value: actor.id, revision: 1 });
     const markerReads = accountPreferenceReads.length;
