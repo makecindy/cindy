@@ -2,25 +2,14 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
-import type { XdtHelperHistoryDeps, HistoryRole } from './_history_types.js';
+import type { XdtHelperHistoryDeps } from './_history_types.js';
+import { companionHistoryRoles, DEFAULT_HISTORY_ROLES, SEARCH_HISTORY_ROLES } from './_history_roles.js';
 import { okPayload, errorPayload } from './_payload.js';
 import { parseIsoMs } from './_history_time.js';
 import { stringArrayParam } from './_array-param.js';
 import { resolveHistoryScope } from './_history_scope.js';
 import { containsManagedImageReference, HISTORY_IMAGE_VIEW_HINT } from './historyImageHint.js';
 import { historyDeviceShape, HISTORY_DEVICE_DESCRIPTION, queryHistoryDevices } from './_history_devices.js';
-
-const ROLE_VALUES = [
-  'user',
-  'assistant',
-  'tool_use',
-  'tool_result',
-  'ask_user',
-  'plan_review',
-  'thinking',
-] as const satisfies readonly HistoryRole[];
-
-const DEFAULT_QA_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const satisfies readonly HistoryRole[];
 
 const DESCRIPTION = [
   'sessions 元数据中的 sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
@@ -46,8 +35,8 @@ const DESCRIPTION = [
   '  - sessions: { [sessionId]: { workingDir, agentKind, title } } 命中涉及的 session 元数据。',
   '  - vector_used / vector_skip_reason / pool_size / pool_capped 诊断字段。',
   '',
-  '【云端伙伴】主力电脑在别的电脑上的伙伴，这台电脑没有完整记录：首页另带 cloud_hits（直接查伙伴的云端对话，那台电脑离线也能查）、cloud_failed（没查到的伙伴）和 cloud_incomplete（还可能有更多，用 teammate_id、from、to 或更具体的关键词缩小范围，不要当成已经全部列出）。有 cloud_continue_to 时，把它作为 to 再查一次可读后面的云端结果。',
-  '云端只做关键词子串匹配，自然语言整句通常搜不到，没结果时换短关键词再试。只支持 teammate_id、from、to、roles 过滤，用了其它过滤条件时不查云端。device=all 且那台电脑在线时，可能与该电脑的结果重复。',
+  '【云端伙伴】伙伴查自己的历史时，首页自动补充自己云端房间里本机尚未收录的记录（自动与本机去重，换机后不丢）；具备全局历史权限的调用方还会附带主力电脑在别处的伙伴的云端对话（那台电脑离线也能查）。首页另带 cloud_hits、cloud_failed（没查到的伙伴）和 cloud_incomplete（还可能有更多，用 teammate_id、from、to 或更具体的关键词缩小范围，不要当成已经全部列出）。有 cloud_continue_to 时，把它作为 to 再查一次可读后面的云端结果。',
+  '云端只做关键词子串匹配，自然语言整句通常搜不到，没结果时换短关键词再试。支持 teammate_id、from、to、roles 过滤（以及伙伴自己主对话 session_ids）；用了 workdir / agent_kind / source 时不查云端。device=all 且那台电脑在线时，可能与该电脑的结果重复。',
   '',
   '【分页】游标分页, 默认 limit=10(最大 50)。hasMore=true 时用 nextCursor 再调拿下一页。',
   '源设备可按完整命中及其上下文的 64 KiB 软预算提前分页；不截断单个命中，单条超大命中仍完整返回。limit 是上限，结束以 hasMore 为准。',
@@ -82,10 +71,10 @@ export function registerSearchChatHistoryTool(
         .enum(['cc', 'codex', 'pi', 'acp'])
         .optional()
         .describe('按 session.agentKind 过滤; 不传 = 全部搜。'),
-      roles: stringArrayParam(z.array(z.enum(ROLE_VALUES)))
+      roles: stringArrayParam(z.array(z.enum(SEARCH_HISTORY_ROLES)))
         .optional()
         .describe(
-          '只命中这些 role 的消息(也用于上下文窗口过滤)。不传 = 问答类' +
+          '只命中这些 role 的消息(也用于上下文窗口过滤)。传 [] 表示不限角色。不传 = 问答类' +
             '(user/assistant/ask_user/plan_review)。',
         ),
       context_radius: z
@@ -142,7 +131,7 @@ export function registerSearchChatHistoryTool(
 
       const offset = decodeOffsetCursor(cursor);
       const cursorWasBad = cursor !== undefined && cursor !== '' && offset === null;
-      const effectiveRoles: HistoryRole[] = roles ?? [...DEFAULT_QA_ROLES];
+      const effectiveRoles = roles ?? [...DEFAULT_HISTORY_ROLES];
 
       const searchArgs = {
         query: query.trim(),
@@ -171,13 +160,25 @@ export function registerSearchChatHistoryTool(
       }
 
       const { result } = res;
-      const callerSessionId = deps.getSessionContext?.()?.sessionId;
+      const sessionContext = deps.getSessionContext?.();
+      const callerSessionId = sessionContext?.sessionId;
+      const canQueryCloud = scope.sessionIds === null ? scope.unrestricted : scope.sessionIds.length > 0;
+      const cloudRoles = companionHistoryRoles(effectiveRoles);
       const cloud = callerSessionId && deps.history.searchCompanionRooms && (offset ?? 0) === 0
-        && scope.sessionIds === null && !workdir && !agent_kind && !args.source
-        && effectiveRoles.some((role) => role === 'user' || role === 'assistant')
-        ? await deps.history.searchCompanionRooms({ query: query.trim(), callerSessionId, fromMs, toMs,
-          roles: effectiveRoles.filter((role): role is 'user' | 'assistant' => role === 'user' || role === 'assistant'),
-          ...(args.teammate_id ? { teammateId: args.teammate_id } : {}) }).catch(() => null)
+        && canQueryCloud && !workdir && !agent_kind && !args.source && cloudRoles.length > 0
+        ? await deps.history.searchCompanionRooms({
+          query: query.trim(),
+          localCandidateIds: result.candidateMessageIds ?? result.hits.map((hit) => hit.messageId),
+          callerSessionId,
+          ...(sessionContext?.memoryScopeKey ? { callerMemoryScopeKey: sessionContext.memoryScopeKey } : {}),
+          requestedSessionIds: session_ids ?? null,
+          scopedSessionIds: scope.sessionIds,
+          scopeUnrestricted: scope.unrestricted,
+          fromMs,
+          toMs,
+          roles: cloudRoles,
+          ...(args.teammate_id ? { teammateId: args.teammate_id } : {}),
+        }).catch(() => null)
         : null;
       const cloudPage = cloud ? cloudHitsPage(cloud.hits, limit) : null;
       const outputHits = result.hits.map((h) => {

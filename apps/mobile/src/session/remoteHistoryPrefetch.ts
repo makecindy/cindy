@@ -87,7 +87,11 @@ export async function prefetchRemoteHistories(
           },
         },
       );
-      for (const session of candidates) {
+      for (let index = 0; index < candidates.length; index += 1) {
+        if (index > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+        const session = candidates[index]!;
         if (!isCurrent()) return;
         if (!needsPrefetch(deviceId, session.id)) continue;
         const authority = historyDiskAuthority(deviceId, session.id);

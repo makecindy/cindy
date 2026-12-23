@@ -1,6 +1,9 @@
 import '../boot-settings.ts';
+import { createQuotaProxy } from '../../../desktop/src/main/host-window-adapters/providerQuotaProxyCore.ts';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { hostOutbound } from '../outbound.mjs';
+import { generateKeyPairSync, sign, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
@@ -8,7 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.ts';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { providerShareReceivedNotes } from '../../../desktop/src/main/device-link/providerShareMemberNotes.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -32,9 +35,15 @@ import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 import { hostAssemblySources } from './wiring/index.ts';
 import { createHostModelAccess } from '../agent/model-access.ts';
 import { createProviderCatalog } from '../agent/providers.mjs';
-import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.ts';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.ts';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
-import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { CodexAgent } from '../../../../packages/maker-core/src/agents/codex/index.ts';
+import { parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
+import { createCodexLocalModelSink } from '../../../desktop/src/main/maker-host/codexLocalModelSink.ts';
+import { createCustomProvider, getCustomProvider, updateCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
+import { accountOwnerPrefix } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { getActiveCatalog, getBaseOfficialCatalog, setActiveCatalog, setCustomProviderConfigs, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.ts';
 import { createHandleSetModel } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts';
 import { createSessionRuntimeFallback } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.ts';
@@ -62,6 +71,12 @@ const sessionId = 'session';
 const providerId = 'acp-plugin:test:harness';
 const offer = { agentKind: 'acp', model: 'new', providerId, groupName: 'g', crossEngine: false,
   modelName: 'New', sourceName: 'Plugin', fromLabel: 'Old · Plugin', selection: { type: 'route', id: 'g' } };
+const usage = 'maker:provider:account-usage';
+const bailian = 'maker:provider:bailian-quota-connection';
+const qianfan = 'maker:provider:qianfan-quota-connection';
+const quotaCommands = [[usage, [{ providerId: 'q' }, { sender: 1 }]],
+  [bailian, [{ providerId: 'c', action: 'connect' }, { sender: 1 }]],
+  [qianfan, [{ providerId: 'q', action: 'disconnect' }, { sender: 1 }]]];
 const commands = [[rotate, []], [refresh, ['xd']], [rediscover, ['xd']], [auto, ['providers-open']],
   [apply, [{ sessionId, offer }]]];
 
@@ -97,7 +112,7 @@ async function listen(t, server) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-async function fixture(context) {
+async function fixture(context, codex) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'model-provider-route-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -110,7 +125,8 @@ async function fixture(context) {
   }
   process.env.XDT_DISABLE_MODELS_FETCH = '1';
   process.env.XDT_MODELS_PATH = path.join(root, 'catalog.json');
-  fs.writeFileSync(process.env.XDT_MODELS_PATH, JSON.stringify(getActiveCatalog()));
+  fs.writeFileSync(process.env.XDT_MODELS_PATH, JSON.stringify(codex ? BUNDLED_CATALOG : getActiveCatalog()));
+  if (codex) fs.writeFileSync(path.join(root, 'endpoint.global.json'), JSON.stringify({ authApiBaseUrl: 'https://fixture.invalid' }));
   const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
   const retired = path.join(root, 'retired');
   fs.mkdirSync(profile, { recursive: true });
@@ -147,7 +163,7 @@ async function fixture(context) {
   const taskWriteAdmission = { assertWritable, profileHoldGeneration,
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending };
   const services = { profileDir: profile, runtime: { state: 'ready', owner: 'fixture' }, account: { authenticated: true, realm: 'global' },
-    providerConfig, taskWriteAdmission, sessionControlAdmission, admission: gate.admission, eventHub: events,
+    providerConfig, hostWriteRefusal: () => held ? "hold" : null, taskWriteAdmission, sessionControlAdmission, admission: gate.admission, eventHub: events,
     assertHostIpcWritable: assertWritable, inputQueue: { profileHoldGeneration }, hostSessionStop: { ipc: {} },
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
     hostAuxiliaryModels: { ipc: {} }, hostLog: console };
@@ -187,11 +203,12 @@ async function fixture(context) {
     heldReason: () => held ? 'held' : null, maker: () => null, orca: () => null,
     captureDocument: (req, lease) => controllers.captureDocument(req, getActiveDataOwnerPushStamp, lease),
   });
-  const controllers = owners.bindConfirmations(createHostConfirmations({ current }));
+  const controllers = owners.bindConfirmations(createHostConfirmations({ current, onRegistered: createWave4WindowRegistrar(owners.registerSessionWindow) }));
   Object.assign(services, { captureWave4: owners.capture, listProviders, layout: { ...layout, configDir: root },
-    agentGraph: { maker: { refreshAgentLocalModels: () => assert.fail('unexpected external model request') } } });
+    agentGraph: { maker: { refreshAgentLocalModels: codex?.refresh ?? (() => assert.fail('unexpected external model request')) } } });
   const batch = batchOneSources(services, {
     current, config: providerConfig, modelAccess: model, fallback: sessionSwitch(opened.db, control),
+    ...(codex && { discovery: { openaiMedia: async () => () => false } }),
     observeControl: id => control.observed.push(id),
     modelGroups: { projectBinding: () => null, handlers: { async switchOffer(input, check) {
       assert.equal(input.sessionId, sessionId);
@@ -205,9 +222,15 @@ async function fixture(context) {
   t.after(owners.retire);
   const ctx = createHostAssemblyContext(hostAssemblySources(services));
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === family), ctx)[family];
+  const mismatches = [];
+  t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
-    log: record => control.onReply?.(record) });
-  const base = await listen(t, createHostServer({ instanceId, token, ipcRoute: route, events,
+    log: record => {
+      if (record.outcome === 'result_mismatch') mismatches.push(record);
+      control.onReply?.(record);
+    } });
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const base = await listen(t, createHostServer({ instanceId, token, ipcRoute: route, events, nativeWindowPublicKey: publicKey,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(caller, send) {
       const disconnect = controllers.connect(caller, send);
@@ -219,7 +242,12 @@ async function fixture(context) {
   const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': randomUUID(),
     'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
   const ready = Promise.withResolvers();
-  const stream = startHostEventStream({ confirmations: true,
+  const connection = { id: headers['x-cindy-model-connection'], instance: instanceId, owner, signal: new AbortController().signal };
+  let challenge;
+  const stream = startHostEventStream({ confirmations: true, wallpaperProgress: {
+    owner: getActiveDataOwnerPushStamp, connection: () => connection,
+    onReady: port => { challenge = port.windowChallenge; },
+  },
     open: (query, signal) => fetch(base + '/events' + query, { headers, signal }),
     onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {} });
   t.after(() => stream.stop());
@@ -231,8 +259,20 @@ async function fixture(context) {
         ...(entry && { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) }) }, body: JSON.stringify({ owner, ...body }) });
     return { status: res.status, ...await res.json() };
   }
-  async function open(document) {
-    const response = await post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+  async function open(document, windowRole) {
+    const born = Date.now();
+    let windowBinding;
+    if (windowRole) {
+      assert.ok(challenge);
+      const ts = born.toString(16).padStart(12, '0');
+      document = ts.slice(0, 8) + '-' + ts.slice(8) + '-7' + randomUUID().slice(15);
+      const streamId = headers['x-cindy-model-connection'];
+      const message = ['cindy-window-open', 1, 2, instanceId, streamId, challenge, 1, document, born,
+        owner.dataOwnerId, owner.ownerGeneration, windowRole];
+      windowBinding = { version: 1, streamId, connectionGeneration: 1, documentId: document, ownerStamp: owner,
+        windowRole, proof: sign(null, Buffer.from(JSON.stringify(message)), privateKey).toString('base64url') };
+    }
+    const response = await post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born, windowBinding });
     assert.equal(response.status, 200, JSON.stringify(response));
     const call = (channel, args, name = document, options) => post(name, channel, { args, documentTicket: response.result }, options);
     return { call, async run(channel, args) {
@@ -241,11 +281,63 @@ async function fixture(context) {
       return reply.result;
     }, retire: () => post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket: response.result }) };
   }
-  return { t, owner, control, release: gate.release, owners, key: () => providerConfig.builtinStore.get('xd'),
+  const proxyOptions = { baseUrl: base, token, instanceId, readOwner: () => ({ ...owner, canEnterApp: true }),
+    applyAuthState() {}, modelConnection: () => connection };
+  return { t, proxyOptions, owner, control, providerConfig, release: gate.release, owners, key: () => providerConfig.builtinStore.get('xd'),
     model: () => opened.db.prepare('SELECT model FROM sessions WHERE id=?').pluck().get(sessionId),
     source, login, open, pushes, bindings, hold(value) { held = value; generation++; },
     observe(fn) { onPush = fn; } };
 }
+
+test('provider catalog contracts preserve legacy results and negotiate image discovery across a connected Host document', async t => {
+  const f = await fixture(t);
+  const legacyWindow = await f.open('legacy-catalog');
+  const document = new AbortController();
+  t.after(() => document.abort());
+  const paths = [];
+  const client = createHostIpcProxy({ ...f.proxyOptions, fetch: async (url, init) => {
+    paths.push(decodeURIComponent(new URL(url).pathname));
+    return fetch(url, init);
+  } });
+  const requests = [];
+  t.mock.method(hostOutbound, 'outboundFetch', async (address, options, check) => {
+    check();
+    const url = new URL(address);
+    assert.ok(['ordinary.test', 'openrouter.ai'].includes(url.hostname));
+    assert.equal(options.method ?? 'GET', 'GET');
+    requests.push(url.href);
+    if (url.pathname !== (url.hostname === 'ordinary.test' ? '/v1/models' : '/api/v1/models'))
+      return Response.json({}, { status: 404 });
+    const modality = url.searchParams.get('output_modalities');
+    const row = (id, output) => ({ id, architecture: { input_modalities: ['text'], output_modalities: output } });
+    if (modality === 'image') return Response.json({ data: [row('mixed', ['text', 'image']), row('art', ['image'])] });
+    if (modality === 'speech') return Response.json({ data: [row('voice', ['speech'])] });
+    return Response.json({ data: [row('chat', ['text']), row('mixed', ['text'])] });
+  });
+  for (const extended of [false, true]) {
+    for (const baseUrl of ['https://ordinary.test/v1', 'https://openrouter.ai/api/v1']) {
+      const official = new URL(baseUrl).hostname === 'openrouter.ai';
+      for (const channel of [detect, list]) {
+        requests.length = paths.length = 0;
+        const spec = { baseUrl, agent: 'pi', authMethod: 'apiKey', ...(channel === detect && { requestId: 'probe' }) };
+        const args = [spec];
+        const result = extended
+          ? await client.invoke(entries.find(entry => entry.channel === channel), args, { id: 'current-catalog', signal: document.signal })
+          : await legacyWindow.run(channel, args);
+        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v2'), paths.join(', '));
+        const catalog = channel === detect ? result.catalog : result;
+        assert.equal(catalog.ok, true);
+        const expectedComplete = extended ? true : channel === list ? !official : undefined;
+        assert.equal(catalog.complete, expectedComplete);
+        assert.deepEqual(catalog.models.map(model => model.id), official
+          ? extended ? ['chat', 'mixed', 'voice', 'art'] : ['chat', 'mixed', 'voice'] : ['chat', 'mixed']);
+        assert.equal(catalog.models[0].openRouterTextOnly, official && extended ? true : undefined);
+        assert.equal(catalog.models[1].discoveredMetadata?.mode, official && extended ? 'image_generation' : undefined);
+        assert.equal(requests.filter(url => url.endsWith('output_modalities=image')).length, official && extended ? 1 : 0);
+      }
+    }
+  }
+});
 
 test('native provider documents isolate draft tickets, outbound probes and committed note delivery', { timeout: 60000 }, async context => {
   const f = await fixture(context);
@@ -295,7 +387,8 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.equal(f.pushes.length, 1);
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
-    [list, [spec]], [detect, [detection]], [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands];
+    [list, [spec]], [list + ':v2', [spec]], [detect, [detection]], [detect + ':v2', [detection]],
+    [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
@@ -448,4 +541,413 @@ test('switching account during a model request leaves the original projection un
   assert.notEqual((await a.call(refresh, ['xd'])).status, 200);
   assert.equal(f.control.fetches, 1);
   assert.deepEqual(f.control.catalogs, []);
+});
+
+async function quotaFixture(context) {
+  const f = await fixture(context);
+  const catalog = getActiveCatalog().providers;
+  function provider(id, upstream, catalogPresetId) {
+    const row = { id, source: 'user', auth: { method: 'apiKey' },
+      routing: { codex: { upstream, catalogPresetId, authStrategy: 'api-key-header' } } };
+    catalog.push(row);
+    f.t.after(() => catalog.splice(catalog.indexOf(row), 1));
+    return row;
+  }
+  provider('q', 'https://qianfan.baidubce.com/v2/tokenplan/personal');
+  provider('c', 'https://coding.dashscope.aliyuncs.com/v1', 'aliyun-bailian-coding');
+  provider('b', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'aliyun-bailian-token-plan-cn');
+  const mixed = provider('mixed', 'https://qianfan.baidubce.com/v2/tokenplan/personal');
+  mixed.routing['claude-code'] = {
+    upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    catalogPresetId: 'aliyun-bailian-token-plan-cn', authStrategy: 'api-key-header',
+  };
+  provider('ds', 'https://api.deepseek.com');
+  let key = 'synthetic';
+  f.providerConfig.mutationSecrets.writeKey('c', 'codex', key);
+  const rotateKey = () => f.providerConfig.mutationSecrets.writeKey('c', 'codex', key += '-next');
+  const calls = [];
+  const proxy = createQuotaProxy({
+    open(plan, id, binding, live) {
+      assert.ok(live());
+      const read = async () => {
+        calls.push('read-' + id);
+        return { status: 'ready', snapshot: { kind: plan === 'qianfan' ? 'qianfan-personal-quota' : 'bailian-coding-quota',
+          fetchedAt: 1, windows: [], used: 1 }, stale: false };
+      };
+      return {
+        async connect() {
+          calls.push('connect-' + id);
+          await f.control.before('connect');
+          return read();
+        },
+        read,
+        async clear() { calls.push('clear-' + id); return true; },
+      };
+    },
+    changed(plan, id) { calls.push('changed-' + id); },
+  });
+  async function open(id, sender) {
+    const w = await f.open(id, sender === 1 ? 'main' : 'secondary');
+    const controller = new AbortController();
+    f.t.after(() => controller.abort());
+    const origin = { sender, owner: f.owner, signal: controller.signal, check: () => controller.signal.throwIfAborted() };
+    return { ...w, abort: () => controller.abort(), quota: (channel, input) => proxy(origin, channel, [input],
+      async target => {
+        const answer = await w.run(channel, [input, target]);
+        await f.control.grant?.(input, target);
+        return answer;
+      }) };
+  }
+  return { ...f, calls, change: rotateKey, a: await open('quota-a', 1), b: await open('quota-b', 2) };
+}
+
+test('quota document binds real Host grants, local sessions and one-time confirmations to the original window', async t => {
+  const { a, b, calls } = await quotaFixture(t);
+  const connect = { providerId: 'c', action: 'connect' };
+  const pending = await a.quota(bailian, connect);
+  const confirmationId = pending.bailianCodingBinding.confirmationId;
+  const confirm = { providerId: 'c', action: 'confirm', confirmationId };
+  assert.equal((await a.quota(usage, { providerId: 'c' })).bailianCodingBinding.confirmationId, confirmationId);
+  await assert.rejects(b.quota(bailian, confirm));
+  await assert.rejects(a.quota(bailian, { ...confirm, confirmationId: randomUUID() }));
+  assert.equal((await a.quota(bailian, confirm)).bailianCodingBinding.state, 'confirmed');
+  await assert.rejects(a.quota(bailian, confirm));
+  assert.equal((await b.quota(usage, { providerId: 'c' })).error, 'no-credentials');
+  assert.equal((await a.quota(qianfan, { providerId: 'q', action: 'connect' })).status, 'ready');
+  assert.equal((await a.quota(usage, { providerId: 'q' })).status, 'ready');
+  assert.equal((await a.quota(qianfan, { providerId: 'q', action: 'disconnect' })).error, 'no-credentials');
+  assert.equal((await a.quota(bailian, { providerId: 'b', action: 'connect' })).status, 'ready');
+  assert.equal(calls.filter(c => c === 'connect-c').length, 1);
+  assert.equal(calls.filter(c => c === 'changed-c').length, 2);
+  await a.retire();
+  await assert.rejects(a.quota(usage, { providerId: 'c' }));
+});
+
+test('quota document rejects another registration, sender, action, route or receipt replay', async t => {
+  const { a, b, hold, change } = await quotaFixture(t);
+  const input = { providerId: 'c', action: 'connect' };
+  const target = { sender: 1 };
+  const grant = () => a.run(bailian, [input, target]);
+  const value = await grant();
+  const claim = { ...target, receipt: value.ticket };
+  assert.equal(JSON.stringify(value).includes('synthetic'), false);
+  assert.equal((await b.call(bailian, [input, claim])).ok, false);
+  assert.equal((await a.call(bailian, [input, { ...claim, sender: 2 }])).ok, false);
+  assert.equal((await a.call(bailian, [{ ...input, action: 'disconnect' }, claim])).ok, false);
+  assert.equal((await a.run(bailian, [input, claim])).kind, 'accepted');
+  assert.equal((await a.call(bailian, [input, claim])).ok, false);
+  assert.equal((await a.call(qianfan, [input, target])).ok, false);
+  assert.equal((await a.call(usage, [input, target])).ok, false);
+  const next = await grant();
+  change();
+  assert.equal((await a.call(bailian, [input, { ...target, receipt: next.ticket }])).ok, false);
+  hold(true);
+  assert.equal((await a.call(bailian, [input, target])).ok, false);
+});
+
+for (const mode of ['hold', 'credentials', 'retire', 'abort', 'release', 'owner', 'disconnect']) {
+  test('quota document invalidates late native completion on ' + mode, async t => {
+    const f = await quotaFixture(t);
+    const started = Promise.withResolvers(), finish = Promise.withResolvers();
+    f.control.before = () => { started.resolve(); return finish.promise; };
+    const input = { providerId: 'c', action: 'connect' };
+    const pending = f.a.quota(bailian, input);
+    await Promise.race([pending, started.promise]);
+    if (mode === 'hold') { f.hold(true); f.hold(false); }
+    if (mode === 'credentials') f.change();
+    if (mode === 'retire') await f.a.retire();
+    if (mode === 'abort') f.a.abort();
+    if (mode === 'release') await f.release();
+    if (mode === 'owner') { f.login('other'); f.login('fixture'); }
+    if (mode === 'disconnect') await f.a.quota(bailian, { ...input, action: 'disconnect' });
+    finish.resolve();
+    await assert.rejects(pending);
+    assert.equal(f.calls.filter(c => c === 'changed-c').length, mode === 'disconnect' ? 1 : 0);
+    assert.equal(f.calls.filter(c => c === 'clear-c').length, 1);
+  });
+}
+
+test('quota document rejects an unsigned document even with the original sender number', async t => {
+  const f = await quotaFixture(t);
+  const other = await f.open('unsigned');
+  assert.equal((await other.call(usage, [{ providerId: 'q' }, { sender: 1 }])).ok, false);
+});
+
+test('quota document does not open a late connection after a newer disconnect', async t => {
+  const f = await quotaFixture(t);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  f.control.grant = input => {
+    if (input.action === 'connect') { started.resolve(); return finish.promise; }
+  };
+  const pending = f.a.quota(qianfan, { providerId: 'q', action: 'connect' });
+  await Promise.race([pending, started.promise]);
+  await f.a.quota(qianfan, { providerId: 'q', action: 'disconnect' });
+  finish.resolve();
+  await assert.rejects(pending);
+  assert.deepEqual(f.calls, ['changed-q']);
+});
+
+test('quota document reads scoped credentials only through the host transport and fences credential replacement', async t => {
+  const f = await quotaFixture(t);
+  const change = () => f.providerConfig.mutationSecrets.writeKey('ds', 'codex', randomUUID());
+  change();
+  let requests = 0;
+  t.mock.method(hostOutbound, 'outboundFetch', async (url, options, check) => {
+    assert.equal(url, 'https://api.deepseek.com/user/balance');
+    assert.equal(options.redirect, 'error');
+    check();
+    if (++requests === 2) change();
+    return Response.json({ is_available: true, balance_infos: [] });
+  });
+  const input = { providerId: 'ds', agent: 'codex', forceRefresh: true };
+  const result = await f.a.quota(usage, input);
+  assert.equal(result.snapshot.kind, 'deepseek-balance');
+  assert.equal(result.dashboardUrl, 'https://platform.deepseek.com/usage');
+  await assert.rejects(f.b.quota(usage, input));
+  assert.equal(requests, 2);
+  assert.deepEqual(f.calls, []);
+});
+
+test('quota document disallows reads while native login is not yet acknowledged and retires an old confirmation', async t => {
+  const f = await quotaFixture(t);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  f.control.grant = (input, target) => {
+    if (target.receipt && input.action === 'connect') {
+      started.resolve();
+      return finish.promise;
+    }
+  };
+  const input = { providerId: 'c', action: 'connect' };
+  const pending = f.a.quota(bailian, input);
+  await Promise.race([pending, started.promise]);
+  await assert.rejects(f.a.quota(usage, { providerId: 'c' }));
+  finish.resolve();
+  const previous = (await pending).bailianCodingBinding.confirmationId;
+  const replacement = (await f.a.quota(bailian, input)).bailianCodingBinding.confirmationId;
+  await assert.rejects(f.a.quota(bailian, { ...input, action: 'confirm', confirmationId: previous }));
+  const confirmed = await f.a.quota(bailian, { ...input, action: 'confirm', confirmationId: replacement });
+  assert.equal(confirmed.bailianCodingBinding.state, 'confirmed');
+});
+
+for (const cause of ['hold', 'credential', 'owner']) {
+  test('quota document checks the original authority at final acceptance on ' + cause, async t => {
+    const f = await quotaFixture(t);
+    let replies = 0;
+    f.control.onReply = event => {
+      if (event.channel !== bailian || event.outcome !== 'ok' || ++replies !== 2) return;
+      if (cause === 'hold') f.hold(true);
+      if (cause === 'credential') f.change();
+      if (cause === 'owner') f.login('other');
+    };
+    const pending = f.a.quota(bailian, { providerId: 'c', action: 'connect' });
+    if (cause === 'hold') assert.equal((await pending).bailianCodingBinding.state, 'pending');
+    else await assert.rejects(pending);
+    assert.equal(replies, 2);
+    assert.equal(f.calls.filter(c => c === 'connect-c').length, 1);
+    assert.equal(f.calls.filter(c => c === 'changed-c').length, cause === 'hold' ? 1 : 0);
+  });
+}
+
+test('quota document isolates Qianfan and Bailian for different agents of one provider', async t => {
+  const f = await quotaFixture(t);
+  const target = { sender: 1 };
+  const connect = { providerId: 'mixed', action: 'connect' };
+  const q = { providerId: 'mixed', agent: 'codex', forceRefresh: true };
+  const b = { ...q, agent: 'claude-code' };
+  const first = await f.a.run(usage, [q, target]);
+  const other = await f.a.run(usage, [b, target]);
+  assert.equal(first.plan, 'qianfan');
+  assert.equal(other.plan, 'bailian');
+  assert.equal(first.binding, other.binding);
+  assert.equal(first.generation, other.generation);
+  assert.equal((await f.a.call(usage, [b, { ...target, receipt: first.ticket }])).ok, false);
+  await assert.rejects(f.a.quota(bailian, connect));
+  assert.equal((await f.a.quota(qianfan, connect)).snapshot.kind, 'qianfan-personal-quota');
+  const before = [...f.calls];
+  const bailianRead = await f.a.quota(usage, b);
+  assert.deepEqual(bailianRead, { status: 'unavailable', error: 'no-credentials' });
+  assert.deepEqual(f.calls, before);
+  assert.equal((await f.a.quota(usage, q)).snapshot.kind, 'qianfan-personal-quota');
+  assert.equal((await f.b.quota(usage, q)).error, 'no-credentials');
+  f.hold(true);
+  f.hold(false);
+  assert.equal((await f.a.call(usage, [q, { ...target, receipt: first.ticket }])).ok, false);
+  assert.equal((await f.a.quota(usage, q)).error, 'no-credentials');
+  await f.a.retire();
+  await assert.rejects(f.a.quota(usage, b));
+  assert.equal(f.calls.filter(c => c === 'read-mixed').length, 2);
+});
+
+async function codexFixture(t, authenticated = true) {
+  const id = 'openai-12345678';
+  const initial = getBaseOfficialCatalog();
+  const calls = [];
+  const item = model => ({ id: model, model, displayName: model, inputModalities: ['text'], additionalSpeedTiers: ['ultrafast'] });
+  const rpc = { list: async () => ({ data: [item('fresh')], nextCursor: null }) };
+  const host = {
+    ensureStarted: async () => ({}),
+    request(method, params) {
+      assert.equal(method, 'model/list');
+      assert.equal(params.includeHidden, false);
+      return rpc.list(params);
+    },
+  };
+  const agent = Object.assign(Object.create(CodexAgent.prototype), {
+    hosts: new Map(), getHost: async () => host,
+    deps: { onCodexLocalModelsListed: createCodexLocalModelSink(() => assert.fail('unguarded write')) },
+    async acquireHostOperation(get) {
+      const target = await get();
+      this.hosts.set(target.key, host);
+      return { ...target, release() {} };
+    },
+  });
+  const f = await fixture(t, {
+    refresh(kind, options) {
+      assert.equal(kind, 'codex');
+      assert.equal(options.credentialMode, 'oauth-bearer');
+      calls.push(options.providerId);
+      return agent.refreshLocalModels(options);
+    },
+  });
+  f.t.after(() => {
+    setCustomProviderConfigs([]);
+    setDiscoveredCodexModels([], { source: 'list' });
+    setActiveCatalog(initial);
+  });
+  await createCustomProvider({
+    id, name: 'Fixture', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: 'old-model', name: 'Old Model' }] } },
+  });
+  const login = workspace => {
+    const home = f.providerConfig.codexAccounts.codexAccountHome(id);
+    fs.mkdirSync(home, { recursive: true });
+    const claims = Buffer.from(JSON.stringify({ sub: 'subject', email: 'test@example.invalid' })).toString('base64url');
+    const auth = JSON.stringify({ tokens: { access_token: 'fixture', id_token: 'e30.' + claims + '.sig', account_id: workspace } });
+    const identity = parseCodexAccountIdentity(auth);
+    assert.ok(identity);
+    fs.writeFileSync(path.join(home, 'auth.json'), auth, { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'account.json'), JSON.stringify(identity), { mode: 0o600 });
+  };
+  if (authenticated) login('first');
+  await f.providerConfig.list({ migrate: false });
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  const pool = () => {
+    const account = 'cindy-' + accountOwnerPrefix() + '-' + randomUUID();
+    fs.writeFileSync(poolFile, JSON.stringify({ pools: { openai: { accounts: [{ id: account }], legacyCodexAccounts: { [id]: account } } } }));
+  };
+  const win = await f.open('model-picker');
+  const read = async () => (await getCustomProvider(id)).runtimes.codex.models.map(m => m.id);
+  const run = () => win.call(rediscover, [id]);
+  return { id, f, win, rpc, item, login, calls, poolFile, pool, read, run };
+}
+
+test('standalone Codex rediscovery commits all pages to the selected account and the active catalog', async t => {
+  const { id, rpc, item, calls, read, run } = await codexFixture(t);
+  const pages = [];
+  rpc.list = async ({ cursor }) => {
+    pages.push(cursor);
+    return cursor ? { data: [item('second'), item('first')] }
+      : { data: [item('first'), { ...item('hidden'), hidden: true }], nextCursor: 'two' };
+  };
+  assert.deepEqual((await run()).result, { ok: true });
+  assert.deepEqual(calls, [id]);
+  assert.deepEqual(pages, [null, 'two']);
+  assert.deepEqual(await read(), ['first', 'second']);
+  const provider = getActiveCatalog().providers.find(p => p.id === id);
+  assert.deepEqual(provider.models.codex.map(m => m.id), ['first', 'second']);
+  assert.equal((await getCustomProvider(id)).runtimes.codex.models[0].supportsUltrafastMode, true);
+});
+
+test('default Codex uses the builtin sink and preserves the independent list', async t => {
+  const { win, calls, read } = await codexFixture(t);
+  assert.deepEqual(await win.run(rediscover, ['openai']), { ok: true });
+  assert.deepEqual(calls, [undefined]);
+  assert.deepEqual(await read(), ['old-model']);
+  assert.ok(getActiveCatalog().providers.find(p => p.id === 'openai').models.codex.some(m => m.id === 'fresh'));
+});
+
+test('missing Codex login reports unauthorized without listing, a later login can retry', async t => {
+  const { run, calls, login, read } = await codexFixture(t, false);
+  const response = await run();
+  assert.equal(response.status, 200);
+  assert.equal(response.result.ok, false);
+  assert.equal(response.result.failure.kind, 'unauthorized');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await read(), ['old-model']);
+  login('first');
+  assert.deepEqual((await run()).result, { ok: true });
+  assert.deepEqual(await read(), ['fresh']);
+});
+
+for (const state of ['pooled', 'unreadable']) {
+  test('standalone Codex checks pool membership before listing when ' + state, async t => {
+    const { pool, poolFile, run, calls, read } = await codexFixture(t);
+    if (state === 'pooled') pool();
+    else fs.writeFileSync(poolFile, '{');
+    assert.notEqual((await run()).status, 200);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(await read(), ['old-model']);
+  });
+}
+
+for (const state of ['pooled', 'replaced login', 'renamed', 'held', 'hold cycle', 'owner', 'retired window']) {
+  test('standalone Codex rejects an in-flight change to ' + state, async t => {
+    const { id, f, win, login, pool, rpc, item, run, read, calls } = await codexFixture(t);
+    let changed = false;
+    rpc.list = async () => {
+      if (state === 'pooled') pool();
+      if (state === 'replaced login') login('second');
+      if (state === 'renamed') await updateCustomProvider(id, { ...await getCustomProvider(id), name: 'Changed' });
+      if (state === 'held' || state === 'hold cycle') f.hold(true);
+      if (state === 'hold cycle') f.hold(false);
+      if (state === 'owner') f.login('other');
+      if (state === 'retired window') assert.equal((await win.retire()).status, 200);
+      changed = true;
+      return { data: [item('stale')] };
+    };
+    const response = await run();
+    assert.equal(changed, true);
+    assert.notEqual(response.status, 200);
+    assert.deepEqual(calls, [id]);
+    if (state === 'owner') f.login('fixture');
+    if (state === 'renamed') assert.equal((await getCustomProvider(id)).name, 'Changed');
+    assert.deepEqual(await read(), ['old-model']);
+  });
+}
+
+test('standalone Codex drops partial pages on failure and a later retry succeeds', async t => {
+  const { rpc, item, run, read } = await codexFixture(t);
+  rpc.list = async ({ cursor }) => {
+    if (cursor) throw new Error('second page failed');
+    return { data: [item('partial')], nextCursor: 'page' };
+  };
+  assert.notEqual((await run()).status, 200);
+  assert.deepEqual(await read(), ['old-model']);
+  rpc.list = async () => ({ data: [item('fresh')] });
+  assert.deepEqual((await run()).result, { ok: true });
+  assert.deepEqual(await read(), ['fresh']);
+});
+
+test('newer independent Codex refresh wins even when the first reply arrives last', { timeout: 10000 }, async t => {
+  const { rpc, item, read, run } = await codexFixture(t);
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  let count = 0;
+  rpc.list = async () => {
+    if (++count === 1) {
+      started.resolve();
+      await release.promise;
+      return { data: [item('stale')] };
+    }
+    return { data: [item('latest')] };
+  };
+  const first = run();
+  try {
+    await Promise.race([started.promise, first.then(reply => assert.fail('early reply ' + reply.status))]);
+    assert.deepEqual((await run()).result, { ok: true });
+  } finally {
+    release.resolve();
+  }
+  assert.notEqual((await first).status, 200);
+  assert.deepEqual(await read(), ['latest']);
 });

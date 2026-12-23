@@ -8,6 +8,7 @@ import { remoteSessionStore } from '../session/remoteSessionStore';
 import { clearComposerDraft, saveComposerDraft } from '../session/composerDraftStore';
 import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '../session/companionReplyQuote';
 import { buildMobileHistoryRenderItems } from '../session/mobileHistoryRender';
+import { setMobileDebugSink } from '../debug/mobileDebugLog';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 
 const page = (content = 'unchanged answer'): HistoryViewPage<RemoteMessage> => ({ version: 1,
@@ -90,6 +91,26 @@ describe('history reentry', () => {
     expect(JSON.stringify(entry.view.getSnapshot().items)).toContain('unchanged answer');
   });
 
+  it.each([
+    { read: 'latest', source: 'fallback' },
+    { read: 'older', source: 'failed' },
+  ] as const)('logs why a $read page could not be read', async ({ read, source }) => {
+    const history = reader();
+    if (read === 'older') history.readHistoryView.mockResolvedValueOnce({ ...page(), hasMore: true, nextCursor: 'a' });
+    history.readHistoryView.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded'));
+    const entry = getRemoteHistoryView('log-device-id', 'log-session-id', history);
+    mount(entry, history);
+    const warnings: unknown[] = [];
+    setMobileDebugSink((level, scope, args) => { if (level === 'warn') warnings.push([scope, ...args]); });
+    try {
+      await entry.view.refresh();
+      if (read === 'older') await entry.view.loadOlder();
+    } finally { setMobileDebugSink(undefined); }
+    expect(warnings).toEqual([['recovery', 'history view changed', expect.objectContaining({ hostRef: 'log-devi', sessionRef: 'log-sess',
+      source, previousItemCount: read === 'older' ? 1 : 0, itemCount: read === 'older' ? 1 : 0,
+      failure: { read, code: 'UNSUPPORTED_CAPABILITY', reason: 'scan-budget' } })]]);
+  });
+
   it('does not register abandoned renders', () => {
     getRemoteHistoryView('d', 's', reader());
     expect(findRemoteHistoryView('d', 's')).toBeUndefined();
@@ -116,6 +137,26 @@ describe('history reentry', () => {
     expect(reopened.view.getSnapshot().items).toBe(items);
     expect(first.readHistoryView).toHaveBeenCalledTimes(1);
     expect(next.readHistoryView).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['blur', 'offline'])('withdraws a waiting read on %s without delaying the next visit', async transition => {
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    mount(entry, source);
+    let signal: AbortSignal | undefined;
+    source.readHistoryView.mockImplementationOnce((...args: [string?, string?, AbortSignal?]) => {
+      signal = args[2];
+      return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal?.reason)));
+    });
+    const waiting = entry.view.refresh();
+    if (transition === 'blur') entry.view.setActive(false);
+    else entry.view.setNetworkAvailable(false);
+    expect(signal?.aborted).toBe(true);
+    entry.view.setActive(true);
+    entry.view.setNetworkAvailable(true);
+    await Promise.all([waiting, entry.view.refresh()]);
+    expect(source.readHistoryView).toHaveBeenCalledTimes(2);
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
   });
 
   it('does not let a pre-blur response overwrite cached content or the reactivated generation', async () => {
@@ -204,6 +245,26 @@ describe('history reentry', () => {
     expect(findRemoteHistoryView('d', '0')).toBeUndefined();
     expect(findRemoteHistoryView('d', String(MAX_RECENT_TASKS))).toBeDefined();
     expect(findRemoteHistoryView('other', 's')).toBe(active.view);
+  });
+
+  it('budgets detached views newest first, leaving mounted tasks and recent navigation intact', async () => {
+    const open = async (id: string, chars: number) => {
+      const source = reader();
+      source.readHistoryView.mockResolvedValue(page(id.repeat(chars)));
+      const entry = getRemoteHistoryView('d', id, source);
+      const release = mount(entry, source);
+      await entry.view.refresh();
+      return release;
+    };
+    const keepMounted = await open('a', 17 * 1024 * 1024);
+    (await open('b', 9 * 1024 * 1024))();
+    (await open('c', 9 * 1024 * 1024))();
+    expect(findRemoteHistoryView('d', 'a')?.isActive()).toBe(true);
+    expect(findRemoteHistoryView('d', 'b')).toBeUndefined();
+    expect(findRemoteHistoryView('d', 'c')).toBeDefined();
+    keepMounted();
+    expect(findRemoteHistoryView('d', 'a')).toBeUndefined();
+    expect(findRemoteHistoryView('d', 'c')).toBeDefined();
   });
 
   it('keeps large histories with the five resident lists and drops them on shared eviction', async () => {

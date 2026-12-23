@@ -46,7 +46,8 @@ const { writeImChatSettings, __testing: storeTesting } = await import('../chatSe
 const { setImProjectPorts } = await import('../imProjectPorts');
 const { registerImChatSource } = await import('../chatSources');
 const { feishuBotGroups, cachedFeishuGroupAvatar, __testing } = await import('../../feishu/groupList');
-const { __testing: gateTesting } = await import('../guestGate');
+const { createPersonalGuestGate, __testing: gateTesting } = await import('../guestGate');
+const { writePersonalChannelChoice } = await import('../personalChannelStore');
 
 function createTableSql(): string {
   const config = getTableConfig(sessions);
@@ -97,6 +98,39 @@ afterEach(async () => {
 });
 
 describe('im chat settings service', () => {
+  it('keeps companion approval and guest access scoped to the selected companion and chat', async () => {
+    fakeIm(async () => ({ items: [] }));
+    await saveImChatSettings('feishu', 'oc_a', { permissionMode: 'bypassPermissions', members: true }, '群 A');
+    const gate = createPersonalGuestGate('feishu', () => 'paused');
+    const notify = vi.fn(async () => {});
+    const event = {
+      contextId: 'cli_bot',
+      senderId: encodeFeishuLaneUserId('oc_a', ''),
+    } as Parameters<typeof gate.admit>[0];
+
+    writePersonalChannelChoice('feishu', { companionBotId: 'companion-a' });
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))).toMatchObject([
+      { chatId: 'oc_a', permissionMode: null, members: false },
+    ]);
+    expect(await gate.admit(event, notify)).toBe(false);
+    await expect(saveImChatSettings('feishu', 'oc_a', { permissionMode: 'bypassPermissions' }, '群 A'))
+      .rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
+    expect(await saveImChatSettings('feishu', 'oc_a', { permissionMode: 'ask', members: true }, '群 A'))
+      .toMatchObject({ permissionMode: 'ask', members: true });
+    expect(await gate.admit(event, notify)).toBe(true);
+    expect(await gate.admit({ ...event, senderId: encodeFeishuLaneUserId('oc_b', '') }, notify)).toBe(false);
+
+    writePersonalChannelChoice('feishu', { companionBotId: 'companion-b' });
+    expect(await gate.admit(event, notify)).toBe(false);
+    writePersonalChannelChoice('feishu', { companionBotId: null });
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))).toMatchObject([
+      { chatId: 'oc_a', permissionMode: 'bypassPermissions', members: true },
+    ]);
+    writePersonalChannelChoice('feishu', { companionBotId: 'companion-a' });
+    await saveImChatSettings('feishu', 'oc_a', { members: false }, '群 A');
+    expect(await gate.admit(event, notify)).toBe(false);
+  });
+
   it('群名单读不到时退回机器人用过的群, 已保存设置的群也列出, 移出侧栏的项目标为不可用', async () => {
     await db.insert(sessions).values({
       id: 'feishu_cli_bot_g-oc_used',
@@ -300,6 +334,22 @@ describe('im chat settings service', () => {
 
     writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { membersPaused: true }, null);
     expect(await saveImChatSettings('feishu', 'oc_g1', { members: false }, '项目群')).toMatchObject({ members: false, membersPaused: false });
+  });
+
+  it('按群保存连续提问上限: 默认 10, 改上限同时解除暂停, 开关成员提问不丢上限', async () => {
+    fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
+    expect(await saveImChatSettings('feishu', 'oc_g1', { members: true }, '项目群')).toMatchObject({ memberLimit: 10 });
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { membersPaused: true }, null);
+    expect(await saveImChatSettings('feishu', 'oc_g1', { memberLimit: 50 }, '项目群'))
+      .toMatchObject({ members: true, membersPaused: false, memberLimit: 50 });
+    await saveImChatSettings('feishu', 'oc_g1', { members: false }, '项目群');
+    await saveImChatSettings('feishu', 'oc_g1', { members: true }, '项目群');
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))[0]).toMatchObject({ members: true, memberLimit: 50 });
+    await expect(saveImChatSettings('feishu', '@dm', { memberLimit: 50 }, null)).rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
+  });
+
+  it.each([-1, 11, 1.5, '50', null])('拒绝不在可选范围内的连续提问上限 %s', (memberLimit) => {
+    expect(() => parseImChatSettingsPatch({ memberLimit })).toThrow('IM_CHAT_SETTINGS_INVALID');
   });
 
   it('按群模型支持保存和回读插件引擎(acp)路由并拒绝非法 providerId', async () => {

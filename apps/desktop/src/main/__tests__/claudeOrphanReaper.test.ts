@@ -693,9 +693,10 @@ describe('Windows native koffi scanner', () => {
   });
 
   it('falls back to powershell.exe if native scanner throws', async () => {
+    const orphanPid = process.pid + 10;
     const execFileSync = vi.fn((file: string) => {
       if (file === 'taskkill') return '';
-      return `8100|4|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`;
+      return `${orphanPid}|4|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`;
     });
     const { reapClaudeOrphansSync } = await importReaper({
       platform: 'win32',

@@ -2,6 +2,7 @@ import { marketOperation, marketRequestOptions, refreshMarketCredential } from '
 import {
   assertPluginListOrganizationNamespace,
   CINDY_CLIENT_VERSION_HEADER,
+  GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   parseGetPluginResponse,
   parseListPluginsResponse,
   parsePluginDownloadResponse,
@@ -554,9 +555,14 @@ export class PluginMarketApi {
       this.requestOptions(),
     );
     const { plugin } = parseGetPluginResponse(response, this.objectUrlOptions());
-    if (!options?.includeUpdates) return plugin;
+    const manifestWhenToUse = plugin.currentRelease.manifest.whenToUse
+      ?.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+      .trim();
+    const whenToUse = plugin.whenToUse ?? manifestWhenToUse;
+    const detail = whenToUse && whenToUse.length <= GHOST_MANIFEST_SUMMARY_MAX_CHARS ? { ...plugin, whenToUse } : plugin;
+    if (!options?.includeUpdates) return detail;
     const { updates } = response as { updates?: unknown };
-    return { ...plugin, updates: parsePluginUpdates(updates) };
+    return { ...detail, updates: parsePluginUpdates(updates) };
   }
 
   async download(
@@ -697,10 +703,14 @@ export class PluginMarketApi {
   }
 
   async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
-    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource }) => {
+    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource, installAttribution }) => {
       const identity = { eventId, pluginId, releaseId, day };
       if (kind !== 'install') return { ...identity, kind };
-      if (!PLUGIN_INSTALL_SOURCES.includes(installSource))
+      if (installAttribution) {
+        const { channel, behavior, initiator, agentSource } = installAttribution;
+        return { ...identity, kind, installAttribution: { channel, behavior, initiator, ...(agentSource ? { agentSource } : {}) } };
+      }
+      if (!installSource || !PLUGIN_INSTALL_SOURCES.includes(installSource))
         throw new Error('Invalid plugin install source');
       return { ...identity, kind, installSource };
     });

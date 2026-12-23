@@ -1,4 +1,4 @@
-import type { PermissionMode, Session } from '@cindy/maker-core';
+import type { EngineKind, PermissionMode, Session } from '@cindy/maker-core';
 
 function permissionMode(mode: unknown): PermissionMode | null {
   if (
@@ -27,6 +27,22 @@ export function routinePermissionSnapshot(
     if (!plan || plan.enabled !== stored.planModeEnabled) return null;
   }
   return { permissionMode: mode, planMode: stored.planModeEnabled };
+}
+
+export function beforeQueuedSwitchPermissions(
+  live: Session | undefined,
+  stored: Parameters<typeof routinePermissionSnapshot>[1],
+  target: EngineKind,
+): ReturnType<typeof routinePermissionSnapshot> {
+  if (live?.agentKind !== 'pi' || target !== 'acp') return routinePermissionSnapshot(live, stored);
+  const selected = live.getPlanMode();
+  if (selected !== stored?.planModeEnabled || live.isTurnRunning()) return null;
+  const execution = live.stablePlanModeState;
+  if (execution?.enabled === true && selected === false && live.hasCompletedPiPlanTurn) {
+    const saved = routinePermissionSnapshot(undefined, stored);
+    return saved && live.stablePermissionModeState?.mode === saved.permissionMode ? saved : null;
+  }
+  return routinePermissionSnapshot(live, stored);
 }
 
 export interface SettledRoutinePermissionMismatch {

@@ -27,9 +27,11 @@ import {
   originBranchRef,
   parseManagedWorktreePath,
   type ParsedManagedPath,
+  type WorktreeRestoreFailureReason,
 } from './restorePlanCore';
 import * as store from './worktreeStore';
-import { createLogger } from '../logger';
+import { createLogger, maskPath } from '../logger';
+import { describeErrorChain } from '../utils/errorChain';
 
 import type { RecordedWorktreeRestoreResult } from './restoreRecoveryCore';
 import type { WorktreeMeta } from './types';
@@ -52,7 +54,7 @@ function pendingExtrasKey(sessionId: string, worktreePath: string, owner: string
 export interface WorktreeRestoreResult {
   ok: boolean;
   snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified';
+  reason?: 'gone' | 'no-worktree' | WorktreeRestoreFailureReason;
   detail?: string;
 }
 
@@ -236,17 +238,19 @@ export async function restoreWorktreeFromPlan(
   if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
-      if (restored === 'references-unverified') {
+      if (restored === 'references-unverified' || restored === 'in-use') {
+        log.warn(`[restore] recorded worktree restore paused for ${maskPath(status.worktreePath)}: ${restored}`);
         return { ok: false, snapshotApplied: false, reason: restored };
       }
-      if (restored !== null) {
-        return {
-          ok: restored,
-          snapshotApplied: restored,
-          ...(restored ? (status.state === 'restorable' ? { rebuilt: true } : {}) : { reason: 'git-error' as const }),
-        };
+      if (restored === false) {
+        log.warn(`[restore] recorded worktree restore refused for ${maskPath(status.worktreePath)}: saved state no longer matches`);
+        return { ok: false, snapshotApplied: false, reason: 'state-changed' };
+      }
+      if (restored === true) {
+        return { ok: true, snapshotApplied: true, ...(status.state === 'restorable' ? { rebuilt: true } : {}) };
       }
     } catch (error) {
+      log.warn(`[restore] recorded worktree restore failed for ${maskPath(status.worktreePath)}:`, describeErrorChain(error));
       return { ok: false, reason: 'git-error', detail: error instanceof Error ? error.message : String(error) };
     }
   }

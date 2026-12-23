@@ -19,6 +19,10 @@ import {
 } from '@/auth/authOwnerGeneration';
 import type { DeviceLinkInvokeOptions } from './DeviceLinkContext';
 import { isDesktopDevicePlatform } from './machineStatusPresentation';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from './selfHostedRelayRouting';
 
 export type PeerUpdateEntry =
   | { kind: 'checking' }
@@ -167,6 +171,10 @@ function clearAllState(): void {
 }
 
 subscribeMobileAuthOwner(() => {
+  clearAllState();
+});
+
+subscribeSelfHostedRelayRoute(() => {
   clearAllState();
 });
 
@@ -356,6 +364,7 @@ export async function probeMobilePeerUpdate(
   }
 
   const owner = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
   const probePolicyRev = currentPolicyRevision(deviceId);
   if (options.force) watchAbort.get(deviceId)?.();
   if (!existing || (options.force && !options.silent && existing.kind !== 'updating')) {
@@ -368,7 +377,7 @@ export async function probeMobilePeerUpdate(
   }).then((reply) => {
     const stillCurrent = probing.get(deviceId) === req;
     if (stillCurrent) dropInflightProbe(deviceId);
-    if (!isMobileAuthOwnerCurrent(owner)) {
+    if (!isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== relayGeneration) {
       return { kind: 'unavailable' } as PeerUpdateEntry;
     }
     if (!stillCurrent) {
@@ -408,7 +417,7 @@ export async function probeMobilePeerUpdate(
     probedAt.set(deviceId, now());
     setEntry(deviceId, next);
     if (next.kind === 'updating' && !watchAbort.has(deviceId)) {
-      watchUpdatingPeer(invoke, deviceId, next.targetVersion, next.phase, owner);
+      watchUpdatingPeer(invoke, deviceId, next.targetVersion, next.phase, owner, relayGeneration);
     }
     return next;
   });
@@ -428,7 +437,11 @@ export async function probeMobilePeerUpdates(
 ): Promise<void> {
   if (targets.length === 0) return;
   const owner = getMobileAuthOwner();
-  const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const canContinue = () =>
+    isMobileAuthOwnerCurrent(owner)
+    && getSelfHostedRelayRouteGeneration() === relayGeneration
+    && (options.shouldContinue?.() ?? true);
   let cursor = 0;
   const workerCount = Math.min(MAX_CONCURRENT_PROBES, targets.length);
   const workers = Array.from({ length: workerCount }, async () => {
@@ -452,6 +465,7 @@ function watchUpdatingPeer(
   expectedVersion: string,
   initialPhase: 'downloading' | 'relaunching',
   owner: MobileAuthOwnerGeneration,
+  relayGeneration: number,
   onBackgroundError?: (errorCode: string) => void,
 ): void {
   watchAbort.get(deviceId)?.();
@@ -459,6 +473,9 @@ function watchUpdatingPeer(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let phase: 'downloading' | 'relaunching' = initialPhase;
   let ticks = 0;
+
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
 
   const stop = () => {
     stopped = true;
@@ -469,7 +486,7 @@ function watchUpdatingPeer(
   watchAbort.set(deviceId, stop);
 
   const schedule = () => {
-    if (stopped || !isMobileAuthOwnerCurrent(owner)) {
+    if (stopped || !isScopeCurrent()) {
       stop();
       return;
     }
@@ -484,14 +501,14 @@ function watchUpdatingPeer(
     const delay = phase === 'downloading' ? WATCH_DOWNLOAD_INTERVAL_MS : WATCH_RELAUNCH_INTERVAL_MS;
     timer = setTimeout(async () => {
       timer = null;
-      if (stopped || !isMobileAuthOwnerCurrent(owner)) {
+      if (stopped || !isScopeCurrent()) {
         stop();
         return;
       }
       ticks += 1;
       const watchPolicyRev = currentPolicyRevision(deviceId);
       const reply = await askPeerUpdate(invoke, deviceId, { action: 'status' });
-      if (stopped || !isMobileAuthOwnerCurrent(owner)) {
+      if (stopped || !isScopeCurrent()) {
         stop();
         return;
       }
@@ -554,8 +571,9 @@ export async function startMobilePeerUpdate(
   onBackgroundError?: (errorCode: string) => void,
 ): Promise<StartPeerUpdateResult> {
   const owner = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
   const reply = await askPeerUpdate(invoke, deviceId, { action: 'install', expectedVersion });
-  if (!isMobileAuthOwnerCurrent(owner)) {
+  if (!isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== relayGeneration) {
     return { ok: false, code: 'UNREACHABLE' };
   }
   if (!reply.ok) {
@@ -576,7 +594,7 @@ export async function startMobilePeerUpdate(
     currentVersion,
     targetVersion: accepted.targetVersion,
   });
-  watchUpdatingPeer(invoke, deviceId, accepted.targetVersion, accepted.state, owner, onBackgroundError);
+  watchUpdatingPeer(invoke, deviceId, accepted.targetVersion, accepted.state, owner, relayGeneration, onBackgroundError);
   return { ok: true, state: accepted.state, targetVersion: accepted.targetVersion };
 }
 

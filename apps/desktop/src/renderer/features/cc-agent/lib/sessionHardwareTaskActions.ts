@@ -87,7 +87,7 @@ export function useSessionHardwareTaskActions({
         if (!isCurrent()) return false;
         return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
-          : confirmTaskArchive(preflight, boundSchedules);
+          : confirmTaskArchive(preflight, boundSchedules, { session });
       },
     });
   }, [

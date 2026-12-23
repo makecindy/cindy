@@ -454,3 +454,24 @@ it('exposes follow-default fallbackOption and catalogDeviceLabel in CompanionMod
   await h.picker.unified.fallbackOption.onSelect();
   expect(onFollowDefault).toHaveBeenCalledOnce();
 });
+
+it('keeps CompanionModelPicker enabled when host catalog is unready but follow-default or remote catalogs exist', async () => {
+  const prevCatalog = h.catalog;
+  h.catalog = { providers: [], ready: false, modelVisibilityOverrides: {} };
+  try {
+    await act(async () => root.render(createElement(CompanionModelPicker, {
+      visible: true,
+      deviceId: 'remote-mac',
+      deviceName: 'Studio Mac',
+      route,
+      followsDefault: false,
+      onFollowDefault: () => true,
+      onClose() {},
+      onClosed() {},
+      onSelect: () => true,
+    })));
+    expect(h.picker.disabled).toBe(false);
+  } finally {
+    h.catalog = prevCatalog;
+  }
+});

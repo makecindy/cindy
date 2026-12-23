@@ -112,12 +112,12 @@ function checkBase(base: string, transport: AgentNetClientTransport = {}): strin
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && (transport.ownerPinnedHttp || ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))))) throw new Error('SECURE_AGENT_NET_URL_REQUIRED');
   return stripTrailingSlashes(base);
 }
-export function authorization(identity: Identity, certificate: DeviceCertificate, method: string, path: string, body: string | Uint8Array = ''): string {
-  return 'AgentNet ' + Buffer.from(JSON.stringify({ certificate, proof: createRequestProof(identity, method, path, body) })).toString('base64url');
+export function authorization(identity: Identity, certificate: DeviceCertificate, method: string, path: string, body: string | Uint8Array = '', now = Date.now()): string {
+  return 'AgentNet ' + Buffer.from(JSON.stringify({ certificate, proof: createRequestProof(identity, method, path, body, now) })).toString('base64url');
 }
-export function guestAuthorization(identity: Identity, delegation: Delegation, method: string, path: string, body: string | Uint8Array = ''): string {
+export function guestAuthorization(identity: Identity, delegation: Delegation, method: string, path: string, body: string | Uint8Array = '', now = Date.now()): string {
   return 'AgentNetGuest ' + Buffer.from(JSON.stringify({ networkId: delegation.networkId, delegationId: delegation.id,
-    proof: createRequestProof(identity, method, guestRequestPath(path, delegation.networkId, delegation.id), body) })).toString('base64url');
+    proof: createRequestProof(identity, method, guestRequestPath(path, delegation.networkId, delegation.id), body, now) })).toString('base64url');
 }
 async function responseBody(response: Response): Promise<unknown> {
   const result = await response.json() as { error?: { code?: string } };
@@ -194,6 +194,7 @@ export class AgentNetClient {
   private readonly mediaRoute: DirectMediaRouteState;
   private seenRouteGeneration: number;
   private directUnreachableUntil = 0;
+  private clockOffsetMs = 0;
   constructor(base: string, readonly identity: Identity, readonly certificate: DeviceCertificate, readonly rootPublicKey: string, readonly delegation?: Delegation, readonly transport: AgentNetClientTransport = {}) {
     this.base = checkBase(base, transport);
     this.mediaRoute = transport.mediaRoute ?? new DirectMediaRouteState(transport.now ?? Date.now);
@@ -203,11 +204,26 @@ export class AgentNetClient {
       || delegation.guestSigningKey !== identity.signingKey || delegation.guestTransportKey !== identity.transportKey
       || delegation.issuerCertificate.signature !== certificate.signature)) throw new Error('IDENTITY_DELEGATION_MISMATCH');
   }
+  private syncClockOffset(response: Response): boolean {
+    const rawDate = response.headers?.get?.('date');
+    if (!rawDate) return false;
+    const serverMs = Date.parse(rawDate);
+    if (!Number.isFinite(serverMs)) return false;
+    const delta = serverMs - Date.now();
+    const nextOffset = Math.abs(delta) > 30_000 ? delta : Math.abs(delta) <= 15_000 ? 0 : this.clockOffsetMs;
+    const changed = Math.abs(nextOffset - this.clockOffsetMs) > 15_000;
+    this.clockOffsetMs = nextOffset;
+    return changed;
+  }
   path(resource: string): string { return API + (this.delegation ? '/guest' : '') + resource; }
   header(method: string, path: string, body: string | Uint8Array = ''): string {
-    return this.delegation ? guestAuthorization(this.identity, this.delegation, method, path, body) : authorization(this.identity, this.certificate, method, path, body);
+    const now = Date.now() + this.clockOffsetMs;
+    return this.delegation ? guestAuthorization(this.identity, this.delegation, method, path, body, now) : authorization(this.identity, this.certificate, method, path, body, now);
   }
   async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
+    return this.requestWithClockRetry<T>(method, resource, input, options, false);
+  }
+  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal } | undefined, retriedClockSkew: boolean): Promise<T> {
     const path = this.path(resource);
     const body = input === undefined ? '' : JSON.stringify(input);
     const authorization = this.header(method, path, body);
@@ -228,16 +244,30 @@ export class AgentNetClient {
         throw error;
       }
     };
+    let shouldRetryClockSkew = false;
     try {
       const response = await readTransport(() => (this.transport.fetch ?? fetch)(this.base + path, {
         method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal,
       }));
+      const clockAdjusted = this.syncClockOffset(response);
       const retryAt = response.status === 429 || response.status === 503 ? retryDeadline(response.headers) : undefined;
       const result = await readTransport(() => response.json(), response.status, retryAt) as { error?: { code?: string } };
-      if (!response.ok) throw new AgentNetClientError(response.status, result.error?.code ?? 'AGENT_NET_REQUEST_FAILED', retryAt);
-      return result as T;
+      if (!response.ok) {
+        const code = result.error?.code ?? 'AGENT_NET_REQUEST_FAILED';
+        if (!retriedClockSkew && response.status === 401 && code === 'PROOF_INVALID' && clockAdjusted) {
+          shouldRetryClockSkew = true;
+        } else {
+          throw new AgentNetClientError(response.status, code, retryAt);
+        }
+      } else {
+        return result as T;
+      }
     } finally { clearTimeout(timer); options?.signal?.removeEventListener('abort', abort); }
+    if (shouldRetryClockSkew) {
+      return this.requestWithClockRetry<T>(method, resource, input, options, true);
+    }
+    throw new AgentNetClientError(401, 'PROOF_INVALID');
   }
   async directory(signal?: AbortSignal): Promise<DeviceView[]> {
     const result = await this.request<{ rootPublicKey: string; devices: DeviceView[] }>('GET', '/directory', undefined, signal ? { signal } : undefined);

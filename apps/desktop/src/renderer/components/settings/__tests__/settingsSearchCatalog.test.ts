@@ -43,6 +43,37 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('only indexes the official WeCom card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialWecomVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialWecomVisible,
+        });
+        const results = searchSettings(documents, '企业微信组织');
+        if (mode === 'cloud' && officialWecomVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-wecom']);
+        } else {
+          expect(results).toEqual([]);
+        }
+        expect(searchSettings(documents, '企业微信').map(({ entry }) => entry.id)).toContain('imBot.wecom');
+      }
+    }
+  });
+  it('only indexes the official DingTalk card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialDingtalkVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialDingtalkVisible,
+        });
+        const results = searchSettings(documents, '钉钉组织');
+        if (mode === 'cloud' && officialDingtalkVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-dingtalk']);
+        } else {
+          expect(results).toEqual([]);
+        }
+      }
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -648,6 +679,20 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  it('indexes the SSH host restriction only in client mode', () => {
+    const client = buildSettingsSearchDocuments(searchI18n.t, ['remote-control'], {
+      ...searchContext, hostClientMode: true,
+    });
+    const standalone = buildSettingsSearchDocuments(searchI18n.t, ['remote-control'], {
+      ...searchContext, hostClientMode: false,
+    });
+    for (const lng of ['zh-CN', 'en']) {
+      const hint = searchI18n.t('settings.remote.clientModeHint', { lng });
+      expect(searchSettings(client, hint)[0]?.entry.id).toBe('remoteControl.ssh');
+      expect(searchSettings(standalone, hint)).toEqual([]);
+    }
+  });
+
   it('finds the Windows tray hover card switch by the wording users search for', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
@@ -711,6 +756,8 @@ describe('settings search catalog', () => {
         mode: 'cloud',
         membershipKind: 'personal',
         canAccessCloudInstances: true,
+        officialWecomVisible: true,
+        officialDingtalkVisible: true,
       });
       for (const query of ['领取', 'claim']) {
         expect(searchSettings(documents, query).some(

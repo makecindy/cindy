@@ -257,6 +257,58 @@ it('leaves relay UDP after two session request timeouts within a minute even whi
   expect(path.suspension?.cooldownMs).toBe(RELAY_UDP_DATA_COOLDOWNS_MS[0]);
 });
 
+it('requests relay fallback for two silent control handshakes while registrations are healthy', async () => {
+  const { path, registrations, step, reply } = await upWithAckingRelay(48, { peers: () => ['member', 'other'] });
+  const held: Array<() => void> = [];
+  const offers: string[] = [];
+  const servers: SessionPeer[] = [];
+  function createSession(dst: string) {
+    let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void;
+    let toHost!: (lane: SessionLane, bytes: Uint8Array) => void;
+    const caller = new SessionPeer({ role: 'call', laneFor: () => 'control', wire: {
+      bufferedAmount: 0, onData: cb => { toCaller = cb; }, write: (lane, bytes) => toHost(lane, bytes),
+    } });
+    const host: SessionPeer = new SessionPeer({ role: 'serve', laneFor: () => 'control', wire: {
+      bufferedAmount: 0, onData: cb => { toHost = cb; },
+      write: (lane, bytes) => { held.push(() => toCaller(lane, bytes)); },
+    }, onOpen(id) { offers.push(dst); host.accept(id, { ok: true }); } });
+    servers.push(host);
+    return caller;
+  }
+  const sessions = new Map(['member', 'other'].map(dst => [dst, createSession(dst)]));
+  const stalled = vi.fn((dst: string) => path.noteStall(dst));
+  const links = new AgentNetSessionLinks({
+    session: dst => sessions.get(dst) ?? null, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 220, onRelayStall: stalled,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  try {
+    const first = links.openLink('member', {}, 15_000);
+    const joined = links.openLink('member', {}, 15_000);
+    step(250);
+    const second = links.openLink('other', {}, 15_000);
+    const pending = Promise.all([first, joined, second]);
+    expect(offers).toEqual(['member', 'other']);
+    step(3_750);
+    expect(stalled.mock.calls).toEqual([['member']]);
+    expect(path.suspension).toBeNull();
+    reply();
+    step(250);
+    expect(stalled.mock.calls).toEqual([['member'], ['other']]);
+    expect(path.suspension?.reason).toBe('request-timeouts');
+    expect(registrations().at(-1)!.receiving).toBe(false);
+    expect(path.send('member', new Uint8Array(100))).toBe(false);
+    for (const deliver of held) deliver();
+    await expect(pending).resolves.toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    expect(offers).toEqual(['member', 'other']);
+    expect(links.isLinkReady('member')).toBe(true);
+    expect(links.isLinkReady('other')).toBe(true);
+  } finally {
+    links.stop();
+    for (const peer of [...sessions.values(), ...servers]) peer.dispose('test-end');
+  }
+});
+
 it('recovers two unanswered reads through relay fallback while UDP registrations and other traffic still arrive', async () => {
   const { path, step, reply } = await upWithAckingRelay(47);
   let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void;
@@ -1615,4 +1667,28 @@ it('scales relay UDP unacked tolerance under high RTT to avoid transient 4s drop
   expect(path.up).toBe(true);
   vi.advanceTimersByTime(2_000);
   expect(path.up).toBe(false);
+});
+
+it.each([false, true])('does not choose a now slower relay using an earlier 625 ms sample (network changed: %s)', changed => {
+  let now = 0;
+  let latency = 625;
+  const direct = { address: '192.0.2.1', port: 41000 };
+  const router = new PathRouter<string>({
+    closed: () => false, path: () => 'relay', directAddress: () => null, relayAddress: () => 'relay',
+    activeRttMs: () => latency, probe() {}, measure() {}, setPreferRelay() {}, writeControl() {},
+  }, 10_000, () => now, () => 0.5);
+  try {
+    router.pathMetrics();
+    now += 2000;
+    if (changed) router.onLocalNetworkChanged();
+    latency = 1849;
+    router.onProbeRtt(direct, false, 967000);
+    expect(router.effectivePreferRelay()).toBe(false);
+    latency = 300;
+    now += 6000;
+    router.onProbeRtt(direct, false, 967000);
+    now += 6000;
+    router.onProbeRtt(direct, false, 967000);
+    expect(router.effectivePreferRelay()).toBe(true);
+  } finally { router.stop(); }
 });
