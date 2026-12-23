@@ -143,6 +143,122 @@ describe('usage limit recovery detection', () => {
         NOW,
       )?.resetAtMs,
     ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（CST）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（EST）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（PST）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（Etc/GMT+8）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+  });
+
+  it('respects explicit Chinese dates and rejects unparsed date qualifiers', () => {
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，明天北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，北京时间明天 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，今天北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，今天北京时间 17:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: null });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，后天北京时间 09:00 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-26T01:00:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，明天 18:58 后可重试（Asia/Shanghai）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，2026-01-25 北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，北京时间 2026-01-25 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，2026年1月25日北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，2026-01-25 18:58 后可重试（UTC+8）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，1月25日北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（Etc/UTC）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T18:58:00.000Z') });
+
+    for (const message of [
+      '请求过于频繁，2026-01-24 北京时间 17:58 后可重试',
+      '请求过于频繁，2026-01-23 北京时间 18:58 后可重试',
+      '请求过于频繁，2026-02-30 北京时间 18:58 后可重试',
+      '请求过于频繁，1月24日北京时间 17:58 后可重试',
+      '请求过于频繁，昨天北京时间 18:58 后可重试',
+      '请求过于频繁，大后天北京时间 18:58 后可重试',
+      '请求过于频繁，下周一北京时间 18:58 后可重试',
+      '请求过于频繁，1/25 北京时间 18:58 后可重试',
+      '请求过于频繁，25日北京时间 18:58 后可重试',
+      '请求过于频繁，明年1月25日北京时间 18:58 后可重试',
+      '请求过于频繁，明天下午 6:58 后可重试（Asia/Shanghai）',
+      '请求过于频繁，今晚 18:58 后可重试（Asia/Shanghai）',
+    ]) {
+      expect(extractUsageLimitRecoveryHint({ errorStatus: 429, message }, NOW)?.resetAtMs).toBeNull();
+    }
   });
 
   it("parses Pi's approximate ChatGPT relative reset", () => {

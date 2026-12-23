@@ -4193,6 +4193,10 @@ describe('Pi request dispatch timestamps', () => {
         type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
         errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
       }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，明天北京时间 18:58 后可重试',
+      }), queue, ctx);
       const retries = events.filter(event => event.type === 'error').map(event => event.data);
       expect(retries).toEqual([
         expect.objectContaining({
@@ -4205,6 +4209,9 @@ describe('Pi request dispatch timestamps', () => {
         expect.objectContaining({
           usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
         }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-25T10:58:00.000Z'),
+        }),
       ]);
     } finally {
       disposePiTranslateContext(ctx);
@@ -4214,6 +4221,8 @@ describe('Pi request dispatch timestamps', () => {
 
   it.each([
     ['HTTP 429: 请求过于频繁，18:58 前不再请求', {}],
+    ['HTTP 429: 请求过于频繁，18:58 后可重试（CST）', {}],
+    ['HTTP 429: 请求过于频繁，今天北京时间 17:58 后可重试', {}],
     ['HTTP 429 Too Many Requests', { resetAt: '2026-01-24T18:58:00' }],
     ['HTTP 529 overloaded_error', { retryAfter: 90 }],
     ['HTTP 503 service unavailable', { retryAfter: 90 }],
