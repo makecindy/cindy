@@ -14,7 +14,7 @@ import { createTaskSourceInspection, estimateTaskSource, type SourceSession } fr
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { Wave4Scope } from './runtimeOwners.js';
 import { taskPeerRefusal } from './taskCopyWindowCore.js';
-import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
+import { interruptedUploadRefs, settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
 import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
@@ -299,7 +299,7 @@ export function createTaskCopySource(input: {
 
       let transferJob: Promise<TaskMigrationView>;
       const transfer = async (record: OutgoingCopy, authority: TaskSettlement, original: string | undefined,
-        expected: OutgoingCopy | undefined, member: SourceSession) => {
+        expected: OutgoingCopy | undefined, member: SourceSession, priorRefs?: readonly string[]) => {
         const move = !!record.move;
         const version = source.version ?? unsupported();
         const exact = () => {
@@ -365,6 +365,7 @@ export function createTaskCopySource(input: {
             owner, member, root, profile: source.profile, version, db: db.client, bindings,
             signal: AbortSignal.any([grant.signal, controller.signal]), settlement: authority, check: exact, recheck: idle,
             record, publish, settle: pending => settle(pending, false),
+            ...(priorRefs && { priorRefs }),
             beginUpload: () => uploads.set(id, upload), beforeReceive: stopTracking,
           });
         } catch (error) {
@@ -648,6 +649,12 @@ export function createTaskCopySource(input: {
             expected = next;
             guard();
           };
+          const current = pending();
+          const resumeRefs = action.action === 'retry' ? interruptedUploadRefs(current, owner) : undefined;
+          if (resumeRefs) {
+            const { error: _error, errorPath: _path, errorSize: _size, peerCleanup: _cleanup, peerCopyDigest: _digest, ...rest } = current;
+            return transfer({ ...rest, stage: 'transferring' }, peer, prior.revision, current, members[0], resumeRefs);
+          }
           let result: OutgoingCopy;
           try {
             result = await settleTaskCopy({
@@ -685,6 +692,7 @@ export function createTaskCopySource(input: {
           delivery();
           return snapshot(source.device, settled);
         }, grant.signal));
+      transferJob = job;
       input.background.track(job);
       return job;
     }

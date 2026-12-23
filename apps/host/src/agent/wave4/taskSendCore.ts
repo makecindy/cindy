@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
   isSharedTaskPeer, parsePeerAttachmentRef, parseTaskMigrationRequest, TASK_MIGRATION_CHANNEL,
-  type MigrationFile, type MigrationFileRef, type MigrationResources, type TaskMigrationRequest, type TaskMigrationView,
+  type ChunkProbePart, type MigrationFile, type MigrationFileRef, type MigrationResources, type TaskMigrationRequest,
+  type TaskMigrationView,
 } from '@cindy/device-link';
 import { copyDigest } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
@@ -26,6 +27,8 @@ export interface TaskCopySourceLink {
   invokeTaskMigration(device: string, channel: string, args: unknown[], options?: { preSend?(): void }): Promise<Reply>;
   uploadTaskMigrationFile(device: string, body: Buffer,
     options: { preSend(): void; signal: AbortSignal; handoffId?: string; beforeFinish?(ref: string): void }): Promise<string>;
+  probeTaskMigrationParts?(device: string, parts: ChunkProbePart[],
+    options: { preSend(): void; signal: AbortSignal; handoffId?: string }): Promise<Set<string>>;
   discardTaskMigrationFile(device: string, ref: string, options: { preSend(): void; signal?: AbortSignal; handoffId?: string }): Promise<unknown>;
   trackTaskMigrationActivity?(admit: boolean): () => void;
 }
@@ -163,6 +166,7 @@ export function acceptsMove(plan: Plan, autoContinue: boolean) {
 
 export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnapshot>[0], 'handoffId' | 'move'> & {
   owner: string; record: OutgoingCopy; settlement: TaskSettlement; publish(record: OutgoingCopy): void;
+  priorRefs?: readonly string[];
   bindings?: TaskMoveBindingsBundle;
   beginUpload(): void;
   beforeReceive(): void;
@@ -188,9 +192,31 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
   const sending = () => { preSend(); snapshot.checkAssets(); };
   const issued = new Map<string, string>();
   let recorded = false;
-  async function uploadPart(part: Buffer): Promise<MigrationFileRef> {
-    const size = part.length;
-    const sha256 = createHash('sha256').update(part).digest('hex');
+  type PartPlan = { part: Buffer; sha256: string; size: number; reusable?: { ref: string; ticket: string } };
+  const prior = new Map<string, Array<{ ref: string; ticket: string }>>();
+  const priorTickets = new Set<string>();
+  for (const ref of input.priorRefs ?? []) {
+    const parsed = parsePeerAttachmentRef(ref);
+    if (!parsed || typeof parsed.ticket !== 'string' || priorTickets.has(parsed.ticket)) continue;
+    priorTickets.add(parsed.ticket);
+    const key = `${parsed.sha256}:${parsed.size}`;
+    const queue = prior.get(key);
+    if (queue) queue.push({ ref, ticket: parsed.ticket });
+    else prior.set(key, [{ ref, ticket: parsed.ticket }]);
+  }
+  function planFile(bytes: Buffer): PartPlan[] {
+    const plans: PartPlan[] = [];
+    const step = 4 * 1024 ** 2;
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      const part = bytes.subarray(offset, offset + step);
+      const sha256 = createHash('sha256').update(part).digest('hex');
+      const candidate = prior.get(`${sha256}:${part.length}`)?.shift();
+      plans.push({ part, sha256, size: part.length, ...(candidate ? { reusable: candidate } : {}) });
+    }
+    return plans;
+  }
+  async function uploadPart(plan: PartPlan): Promise<MigrationFileRef> {
+    const { part, size, sha256 } = plan;
     let open = true;
     let attempted = false;
     let prepared: string | undefined;
@@ -207,6 +233,10 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
       recorded = true;
       issued.set(ticket, ref);
       preSend();
+    }
+    if (plan.reusable) {
+      stage(plan.reusable.ref);
+      return { ref: plan.reusable.ref, sha256, size };
     }
     const beforeFinish = (ref: string) => {
       if (!open || attempted) failed();
@@ -234,24 +264,50 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     else issued.set(validate(ref), ref);
     return { ref, sha256, size };
   }
-  async function send(bytes: Buffer): Promise<MigrationFile> {
+  async function send(plans: PartPlan[]): Promise<MigrationFile> {
     const parts: MigrationFileRef[] = [];
-    const step = 4 * 1024 ** 2;
-    for (let offset = 0; offset < bytes.length; offset += step) {
+    for (const plan of plans) {
       preSend();
-      parts.push(await uploadPart(bytes.subarray(offset, offset + step)));
+      parts.push(await uploadPart(plan));
     }
-    return parts.length === 1 ? parts[0] : { size: bytes.length, parts };
+    return parts.length === 1 ? parts[0] : { size: plans.reduce((total, plan) => total + plan.size, 0), parts };
   }
   try {
     await snapshot.confirm();
     preSend();
     input.beginUpload();
+    const plans = {
+      session: planFile(snapshot.session),
+      workspace: planFile(snapshot.workspace),
+      manifest: planFile(snapshot.manifest),
+      ...(snapshot.repository && { repository: planFile(snapshot.repository) }),
+    };
+    const grouped = [plans.session, plans.workspace, plans.manifest, ...(plans.repository ? [plans.repository] : [])];
+    const probeParts: ChunkProbePart[] = [];
+    for (const group of grouped) {
+      for (const plan of group) {
+        if (plan.reusable) probeParts.push({ ticket: plan.reusable.ticket, sha256: plan.sha256, size: plan.size });
+      }
+    }
+    let present = new Set<string>();
+    if (probeParts.length && typeof link.probeTaskMigrationParts === 'function') {
+      preSend();
+      const probed = await link.probeTaskMigrationParts(
+        peer, probeParts, Object.freeze({ preSend: sending, signal, handoffId: id }),
+      ).catch(() => null);
+      signal.throwIfAborted();
+      present = probed instanceof Set ? probed : new Set<string>();
+    }
+    for (const group of grouped) {
+      for (const plan of group) {
+        if (plan.reusable && !present.has(plan.reusable.ticket)) plan.reusable = undefined;
+      }
+    }
     const files = {
-      session: await send(snapshot.session),
-      workspace: await send(snapshot.workspace),
-      manifest: await send(snapshot.manifest),
-      ...(snapshot.repository && { repository: await send(snapshot.repository) }),
+      session: await send(plans.session),
+      workspace: await send(plans.workspace),
+      manifest: await send(plans.manifest),
+      ...(plans.repository && { repository: await send(plans.repository) }),
     };
     await snapshot.confirm();
     const receive = parseTaskMigrationRequest({ action: 'receive', id, sourceSessionId, targetProject: record.targetProject, files });
