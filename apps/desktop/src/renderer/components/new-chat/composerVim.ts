@@ -972,7 +972,17 @@ export function handleComposerVimKeyDown(
     return false;
   }
 
-  if (key === 'Enter' || key === 'Tab') return false;
+  if (key === 'Enter' || key === 'Tab') {
+    if (
+      key === 'Enter' &&
+      pluginState.mode === 'visual' &&
+      (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+    ) {
+      const range = getComposerVimVisualRange(view.state);
+      if (range) applyVisualRangeAsSelection(view, range);
+    }
+    return false;
+  }
 
   if (
     event.ctrlKey &&

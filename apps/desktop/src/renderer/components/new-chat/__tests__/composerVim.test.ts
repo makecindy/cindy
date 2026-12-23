@@ -735,6 +735,27 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
   });
 
+  it('applies the Visual range before forwarding modified Enter shortcuts', () => {
+    const editor = track(createTestEditor('<p>alpha beta</p>', true));
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    pressKey(editor, 'e');
+    expect(getComposerVimVisualRange(editor.state)).toEqual({ from: 1, to: 6 });
+
+    const plain = pressKey(editor, 'Enter');
+    expect(plain.consumed).toBe(false);
+    expect(editor.state.selection.empty).toBe(true);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
+
+    const modified = pressKey(editor, 'Enter', { altKey: true });
+    expect(modified.consumed).toBe(false);
+    expect(editor.state.selection.from).toBe(1);
+    expect(editor.state.selection.to).toBe(6);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+    expect(docPlainText(editor)).toBe('alpha beta');
+  });
+
   it('applies the Visual range before native modified delete shortcuts', () => {
     const editor = track(createTestEditor('<p>alpha beta</p>', true));
     setCursor(editor, 8);
