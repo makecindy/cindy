@@ -8667,7 +8667,7 @@
       "title": "诸器互联",
       "description": "以同一飞书名籍登录之设备可互相发现；开「许控此机」后，君之他设备可远程连接此机之 {{appName}}。",
       "allowControl": "许同名籍设备控此机",
-      "allowControlHint": "打开之后，以同一名籍登录之他设备无须逐次确认即可控此机；此机将显远程操控之示，可随时断开。慎之。",
+      "allowControlHint": "此设存于本机，易名籍亦不改。启之，则当前名籍之他设备无须逐次确认即可控此机；此机将显远程操控之示，可随时断开。慎之。",
       "keepAwake": "令机常醒",
       "linkStatus": {
         "stopped": "未连",
@@ -19935,6 +19935,7 @@
         "ghApiCall": "呼 GitHub API"
       },
       "status": {
+        "resultUnknown": "结果未明",
         "running": "方行",
         "done": "已毕",
         "failed": "未成"
@@ -24801,6 +24802,7 @@
       "qrExpired": "二维码已逾时，请重新起始",
       "registrationFailed": "立之未成，请稍后再试",
       "silentStopExhausted": "察得空答，自动续行已暂止。",
+      "piToolResultUnknown": "工具未报其果而 Pi 已退，成否未明。",
       "executionResultUnavailable": "未得行之结果，自动接续已止。可请助手察既有之结果。",
       "malformedToolMarkup": "模型所返工具之召，格式有误，本轮诸器未行。请复发此讯以重试",
       "worktreeReservationConflict": "另有文件或目录，故未能检出，内容皆已保全。惟此任务之预留工作区尚未检出，方可于执行之电脑察看隐藏项，保留 .git，仅移出确属多余者，再试之。",
