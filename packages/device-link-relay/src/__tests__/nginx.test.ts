@@ -707,3 +707,316 @@ it('journals the staged service unit and restores the previous unit when deploym
   expect(h.files.get(unit)).toBe('[Service]\nExecStart=previous-relay\n');
   expect(h.files.get(site)).toBe(originalSite);
 });
+
+it('exempts HTTP-01 from the exact conditional redirect of the default HTTP site and restores it (#21020)', () => {
+  const source = `server { listen 80 default_server; ${conditionalRedirect} }`;
+  h.files.set(site, source);
+  prepare();
+  const staged = h.files.get(site)!;
+  expect(staged).toContain(`set $cindy_relay_forwarded_proto $http_x_forwarded_proto;
+if ($uri ~ "^/[.]well-known/acme-challenge/") { set $cindy_relay_forwarded_proto https; }
+if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }`);
+  expect(staged).not.toContain(conditionalRedirect);
+  expect(staged).toContain('proxy_pass http://127.0.0.1:47822;');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+  expect(h.files.get(main)).toBe(originalMain);
+});
+
+it('refuses to clear numbered captures used by the preserved HTTP-01 fallback', () => {
+  const source = originalSite
+    .replace('return 301 https://$host$request_uri;', `if ($host ~ ^([^.]+)) { set $tenant $1; } ${conditionalRedirect}`)
+    .replace('root /var/www/acme;', 'root /var/www/acme/$1;');
+  h.files.set(site, source);
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+const siteTenantCapture = 'if ($host ~ ^([^.]+)) { set $tenant $1; }';
+
+it.each([
+  ['an inherited root before the condition', `root /var/www/acme/$1; ${siteTenantCapture} ${conditionalRedirect}`, '', ''],
+  ['a quoted braced root after the condition', `${siteTenantCapture} ${conditionalRedirect} root "/var/www/acme/\${1}";`, '', ''],
+  ['an included location rule', `${siteTenantCapture} ${conditionalRedirect} location /tenant/ { include snippets/tenant.conf; }`, "alias '/srv/$1/';", ''],
+  ['an HTTP-level root', `${siteTenantCapture} ${conditionalRedirect}`, '', "root '/var/www/acme/$1';"],
+])('refuses to clear numbered captures read by %s', (_name, rules, snippet, httpRule) => {
+  h.files.set(
+    site,
+    originalSite.replace('return 301 https://$host$request_uri;', rules).replace('root /var/www/acme; try_files', 'try_files'),
+  );
+  if (snippet) h.files.set('/etc/nginx/snippets/tenant.conf', snippet);
+  if (httpRule) h.files.set(main, originalMain.replace('http {', `http { ${httpRule}`));
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('keeps the conditional redirect exemption when captures are read before it or by their own regex', () => {
+  const rules = `${siteTenantCapture} root /var/www/acme/$tenant; ${conditionalRedirect}
+  rewrite ^/old/(.*)$ /new/$1 permanent;
+  if ($request_uri ~ ^/p/([0-9]+)) { return 301 /post/$1; }
+  location ~ ^/u/([^/]+)/ { alias /srv/users/$1/; }`;
+  const source = originalSite.replace('return 301 https://$host$request_uri;', rules);
+  h.files.set(site, source);
+  prepare();
+  const staged = h.files.get(site)!;
+  expect(staged).toContain('if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }');
+  expect(staged).toContain(`${siteTenantCapture} root /var/www/acme/$tenant;`);
+  expect(staged).toContain('location ~ ^/u/([^/]+)/ { alias /srv/users/$1/; }');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+});
+
+it('preserves matches that clear a prior capture even without creating new groups', () => {
+  const rules = `${siteTenantCapture} ${conditionalRedirect}
+  rewrite ^/old/ /new/$1 permanent;
+  if ($uri ~ ^/p/) { return 301 /post/$1; }
+  location ~ ^/u/ { alias /srv/users/$1/; }`;
+  const source = originalSite.replace('return 301 https://$host$request_uri;', rules);
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+});
+
+function mappedAcmeSite(acmeRoot: string) {
+  return originalSite
+    .replace('return 301 https://$host$request_uri;', `${siteTenantCapture} ${conditionalRedirect}`)
+    .replace('root /var/www/acme;', acmeRoot);
+}
+
+it.each([
+  ['a lazy map value', 'map $scheme $acme_root { default /var/www/acme/$1; }', 'root $acme_root;', {}],
+  [
+    'a braced map chain in an included file',
+    '',
+    'root ${acme_root};',
+    { '/etc/nginx/conf.d/acme-map.conf': 'map $scheme $acme_base { default /var/www/acme/$1; }\nmap $host $acme_root { default ${acme_base}/challenge; }' },
+  ],
+  ['a map input', 'map "$1" $acme_root { default /var/www/acme; }', 'root $acme_root;', {}],
+  ['an included map entry', 'map $scheme $acme_root { include snippets/acme-map.conf; }', 'root $acme_root;', { '/etc/nginx/snippets/acme-map.conf': 'default /var/www/acme/$1;' }],
+  ['a cyclic map', 'map $acme_b $acme_a { default $acme_b; } map $acme_a $acme_b { default /var/www/acme/$1; }', 'root $acme_a;', {}],
+  ['an escaped literal map key', 'map $host $acme_root { \\~literal /var/www/acme/$1; default /var/www/acme; }', 'root $acme_root;', {}],
+  ['a quoted escaped literal map key', 'map $host $acme_root { "\\~literal" /var/www/acme/$1; default /var/www/acme; }', 'root $acme_root;', {}],
+] as const)('refuses to clear numbered captures read through %s', (_name, httpRules, acmeRoot, extra) => {
+  h.files.set(main, originalMain.replace('http {', `http { ${httpRules}`));
+  h.files.set(site, mappedAcmeSite(acmeRoot));
+  for (const [file, text] of Object.entries(extra)) h.files.set(file, text);
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('ignores unused maps, maps read only by other servers and map captures of their own regex', () => {
+  const maps = `map $scheme $unused_root { default /var/www/$1; }
+    map $scheme $other_root { default /var/www/$1; }
+    map $host $acme_root { ~^([^.]+)[.] /var/www/acme/$1; default /var/www/acme; }`;
+  const mainSource = originalMain.replace('http {', `http { ${maps}`);
+  const source = `${mappedAcmeSite('root $acme_root;')}\nserver { listen 80; server_name other.example.test; root $other_root; }`;
+  h.files.set(main, mainSource);
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+  expect(h.files.get(main)).toBe(mainSource);
+});
+
+it('checks an inherited header when the server merges its own headers', () => {
+  h.files.set(main, originalMain.replace('http {', 'http { add_header X-Observed "tenant-[$1]" always;'));
+  h.files.set(site, mappedAcmeSite('root /var/www/acme;').replace(
+    'server_name website.example.test;',
+    'server_name website.example.test; add_header_inherit merge; add_header X-Site relay;',
+  ));
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('only scans HTTP-level captures that the rewritten server still inherits', () => {
+  const capturedMain = originalMain.replace('http {', 'http { root /var/www/$1;');
+  const https = (root: string) => `server { listen 443 ssl; server_name 203.0.113.10; ${root} ${siteTenantCapture} ${conditionalRedirect} }`;
+  const reused = plan(new Map([[main, capturedMain], [site, https('root /srv/relay;')]]));
+  expect(reused.existingCertificate).toBe(true);
+  expect(reused.patches.find((patch) => patch.file === site)?.after).toContain('if ($uri ~ "^/api/(?:device-link|agent-net)/")');
+  expect(() => plan(new Map([[main, capturedMain], [site, https('')]]))).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  h.files.set(main, capturedMain);
+  h.files.set(site, mappedAcmeSite('root /var/www/acme;').replace('server_name website.example.test;', 'server_name website.example.test; root /srv/site;'));
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
+});
+
+it.each([
+  ['default replacement', '', 'add_header X-Site relay;'],
+  ['explicit replacement', 'add_header_inherit merge;', 'add_header_inherit on; add_header X-Site relay;'],
+  ['disabled inheritance', '', 'add_header_inherit off;'],
+])('disregards inactive HTTP headers with %s', (_name, httpMode, serverRules) => {
+  const config = originalMain.replace('http {', `http { ${httpMode} add_header X-Observed "tenant-[$1]" always;`);
+  const source = mappedAcmeSite('root /var/www/acme;').replace('server_name website.example.test;', `server_name website.example.test; ${serverRules}`);
+  h.files.set(main, config);
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+  expect(h.files.get(main)).toBe(config);
+});
+
+it.each([
+  ['a braced capture', '', 'root "/var/www/acme/${1}";'],
+  ['a header merged by HTTP settings', 'add_header_inherit merge; add_header X-Observed "$1";', 'add_header X-Site relay;'],
+  ['a map used as a regex input', 'map $scheme $lookup { default $1; }', 'if ($lookup ~ ^(.+)) { return 301 /post/$1; }'],
+  ['a negated match', '', 'if ($request_uri !~ ^/old/) { return 301 /post/$1; }'],
+])('leaves configuration intact for %s', (_name, httpRules, rules) => {
+  h.files.set(main, originalMain.replace('http {', `http { ${httpRules}`));
+  h.files.set(site, mappedAcmeSite('root /var/www/acme;').replace(conditionalRedirect, `${conditionalRedirect} ${rules}`));
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow('Cannot safely preserve the Nginx conditional redirect');
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+const limitZones = 'limit_req_zone $1 zone=tenant_req:1m rate=1r/s; limit_conn_zone $1 zone=tenant_conn:1m; '
+  + 'limit_req_zone $binary_remote_addr zone=plain_req:1m rate=5r/s; ';
+const otherServer = (directive: string) => `\nserver { listen 80; server_name other.example.test; ${directive} }`;
+const limitedSite = (serverDirective: string, locationRule = '') => mappedAcmeSite('root /var/www/acme;')
+  .replace('server_name website.example.test;', `server_name website.example.test; ${serverDirective} location /assets/ { ${locationRule} }`);
+
+it.each([
+  ['zones that no server references', '', ''],
+  ['zones read only by another server', '', otherServer('limit_req zone=tenant_req; limit_conn tenant_conn 2;')],
+  ['an unrelated zone of the same limit type', 'limit_req zone=plain_req burst=5;', ''],
+] as const)('keeps numbered-capture limit zones that the selected site does not use: %s', (_name, serverDirective, extra) => {
+  const mainSource = originalMain.replace('http {', `http { ${limitZones}`);
+  const source = limitedSite(serverDirective) + extra;
+  h.files.set(main, mainSource);
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+  expect(h.files.get(main)).toBe(mainSource);
+});
+
+it.each([
+  ['a server limit_req', '', 'limit_req zone=tenant_req burst=5;', ''],
+  ['a server limit_conn', '', 'limit_conn tenant_conn 2;', ''],
+  ['an inherited http limit_req', 'limit_req zone=tenant_req;', '', ''],
+  ['an inherited http limit_conn', 'limit_conn tenant_conn 2;', '', ''],
+  ['its own location limit_req', '', '', 'limit_req zone=tenant_req;'],
+  ['its own location limit_conn', '', '', 'limit_conn tenant_conn 2;'],
+] as const)('refuses to clear numbered captures read by %s', (_name, httpDirective, serverDirective, locationRule) => {
+  h.files.set(main, originalMain.replace('http {', `http { ${limitZones}${httpDirective}`));
+  h.files.set(site, limitedSite(serverDirective, locationRule));
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it.each([
+  ['an unused declaration', 'limit_req_zone "$1" zone=unrelated:1m rate=1r/s;', ''],
+  ['a request override', 'limit_req zone=tenant_req;', 'limit_req zone=plain_req;'],
+  ['a connection override', 'limit_conn tenant_conn 2;', 'limit_conn plain_conn 3;'],
+] as const)('allows existing TLS reuse with %s outside the effective limits', (_, inherited, local) => {
+  const http = originalMain.replace('http {', 'http { ' + limitZones
+    + 'limit_conn_zone $binary_remote_addr zone=plain_conn:1m; ' + inherited);
+  const https = `server { listen 443 ssl; server_name 203.0.113.10; ${local} ${siteTenantCapture} ${conditionalRedirect} }`;
+  const reused = plan(new Map([[main, http], [site, https]]));
+  expect(reused.existingCertificate).toBe(true);
+  expect(reused.patches.find((patch) => patch.file === site)?.after).toContain('if ($cindy_relay_forwarded_proto != https)');
+});
+
+it('follows numbered captures through a limit zone key in an included location', () => {
+  const http = originalMain.replace('http {', 'http { map $host $zone_id { default $1; } limit_req_zone $zone_id zone=selected:1m rate=1r/s;');
+  const https = `server { listen 443 ssl; server_name 203.0.113.10; ${siteTenantCapture} ${conditionalRedirect}
+    location / { include snippets/limits.conf; } }`;
+  expect(() => plan(new Map([[main, http], [site, https], ['/etc/nginx/snippets/limits.conf', 'limit_req burst=2 zone=selected;']]))).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+});
+
+it('rejects a request limit whose key reads a split variable through a map', () => {
+  const rules = 'split_clients "$1" $lane { 50% a; * b; } map $host $pool_key { default $lane; } '
+    + 'limit_req_zone $pool_key zone=keyed:1m rate=1r/s;';
+  const http = originalMain.replace('http {', 'http { ' + rules);
+  const https = `server { listen 443 ssl; server_name 203.0.113.10; ${siteTenantCapture} ${conditionalRedirect}
+    limit_req zone=keyed; }`;
+  expect(() => plan(new Map([[main, http], [site, https]]))).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+});
+
+it('refuses to clear numbered captures read directly by split_clients', () => {
+  h.files.set(main, originalMain.replace('http {', 'http { split_clients "$1" $acme_root { 50% /var/www/acme/one; * /var/www/acme/two; }'));
+  h.files.set(site, mappedAcmeSite('root $acme_root;'));
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('refuses to clear numbered captures read by split_clients through a map', () => {
+  const maps = `map $host $split_source { default $1; }
+    split_clients $split_source $acme_root { 50% /var/www/acme/one; * /var/www/acme/two; }`;
+  h.files.set(main, originalMain.replace('http {', `http { ${maps}`));
+  h.files.set(site, mappedAcmeSite('root $acme_root;'));
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it.each([
+  ['directly', 'split_clients "$1" $unused_split { 50% /var/www/acme/one; * /var/www/acme/two; }'],
+  ['through a map', 'map $host $split_source { default $1; } split_clients $split_source $unused_split { 50% /var/www/acme/one; * /var/www/acme/two; }'],
+] as const)('allows unreferenced split_clients to read numbered captures %s', (_name, rules) => {
+  const source = mappedAcmeSite('root /var/www/acme;');
+  h.files.set(main, originalMain.replace('http {', `http { ${rules}`));
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+});
+
+it('keeps a referenced split_clients fed by non-numeric input', () => {
+  const mainSource = originalMain.replace('http {', 'http { split_clients "client-$host" $acme_root { 50% /var/www/acme/one; * /var/www/acme/two; }');
+  const source = `server { listen 443 ssl; server_name 203.0.113.10; root $acme_root; ${siteTenantCapture} ${conditionalRedirect} }`;
+  const result = plan(new Map([[main, mainSource], [site, source]]));
+  expect(result.patches.find((patch) => patch.file === site)?.after).toContain('if ($cindy_relay_forwarded_proto != https)');
+});
+
+it('refuses to clear numbered captures read by a zone-prefixed limit key', () => {
+  for (const [declaration, use] of [
+    ['limit_req_zone zone=$1 zone=tenant_req:1m rate=1r/s;', 'limit_req zone=tenant_req;'],
+    ['limit_conn_zone zone=$1 zone=tenant_conn:1m;', 'limit_conn tenant_conn 2;'],
+  ] as const) {
+    const http = originalMain.replace('http {', `http { ${declaration}`);
+    const https = `server { listen 443 ssl; server_name 203.0.113.10; ${siteTenantCapture} ${conditionalRedirect} ${use} }`;
+    expect(() => plan(new Map([[main, http], [site, https]]))).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  }
+});
+
+it('allows unused zone-prefixed limit keys that read numbered captures', () => {
+  for (const declaration of [
+    'limit_req_zone zone=$1 zone=tenant_req:1m rate=1r/s;',
+    'limit_conn_zone zone=$1 zone=tenant_conn:1m;',
+  ] as const) {
+    const http = originalMain.replace('http {', `http { ${declaration}`);
+    const https = `server { listen 443 ssl; server_name 203.0.113.10; ${siteTenantCapture} ${conditionalRedirect} }`;
+    const reused = plan(new Map([[main, http], [site, https]]));
+    expect(reused.existingCertificate).toBe(true);
+    expect(reused.patches.find((patch) => patch.file === site)?.after).toContain('if ($cindy_relay_forwarded_proto != https)');
+  }
+});
