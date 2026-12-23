@@ -4,6 +4,7 @@ import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity } f
 import { EventEmitter } from 'node:events';
 import { StartupInterruptedAutoResumeRunner } from '../startupInterruptedAutoResume.js';
 import { StartupAutoContinuePending } from '../startupAutoContinuePending.js';
+import { captureOrcaDeliveryBaselines, evaluateOrcaDeliveryScope } from '../orcaTeamService.js';
 import { classifyStartupWorkerProviderProbeFailure, createStartupWorkerProviderReachability } from '../startupWorkerProviderReachability.js';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1951,6 +1952,15 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'offline start with remote provider and permanent provider rejection',
     'offline start with remote provider disabled before enqueue',
     'offline start with remote provider and update marker only',
+    'authority local network permission',
+    'authority local network Plan',
+    'authority remote provider permission',
+    'authority remote provider Plan',
+    'authority online stagger permission',
+    'authority online stagger Plan',
+    'authority online stagger unchanged',
+    'authority online stagger cold to warm',
+    'authority capture failure',
     'local shared-provider reachable',
     'local shared-provider unreachable',
     'held after enqueue',
@@ -1998,13 +2008,17 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const sharePaused = placement === 'offline start with remote provider and share directory confirmed paused';
     const shareActive = placement === 'offline start with remote provider and share directory confirmed active';
     const shareDirectoryRecovers = sharePaused || shareActive;
+    const authorityScenario = placement.startsWith('authority ');
+    const providerWait = placement.startsWith('authority remote provider');
+    const localNetworkWait = placement.startsWith('authority local network');
+    const captureFails = placement === 'authority capture failure';
     const worker = {
       sessionId,
       executionDevice: placement === 'other computer' ? { deviceId: 'mac-mini' } : null,
       session: {
         agentDeviceId: shareDirectoryRecovers ? 'share:shared-openai'
           : placement === 'local remote-provider online' || placement === 'local remote-provider offline'
-          || placement.startsWith('offline start with remote provider')
+          || placement.startsWith('offline start with remote provider') || providerWait
           ? 'provider-mac'
           : placement === 'local shared-provider reachable' || placement === 'local shared-provider unreachable'
             ? 'share:shared-openai'
@@ -2050,21 +2064,28 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       return { dispatched: false, queued, queueHeld: placement === 'held after enqueue' };
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
-    let online = false;
+    let online = authorityScenario && !localNetworkWait;
     const delayedProvider = leadChangesInOrca || shareDirectoryRecovers
       || placement === 'offline start with remote provider recovering after 16 seconds';
     const lostLeadPermission = placement === 'offline start with remote provider and revoked Lead permissions';
     const leadUnavailable = placement === 'offline start with remote provider and unavailable Lead authority';
     const providerStaysDown = placement === 'offline start with remote provider still unreachable';
     const providerRejected = placement === 'offline start with remote provider and permanent provider rejection';
-    let peerRestored = !delayedProvider && !lostLeadPermission && !leadUnavailable && !providerStaysDown && !providerRejected;
+    let peerRestored = !providerWait && !delayedProvider && !lostLeadPermission && !leadUnavailable && !providerStaysDown && !providerRejected;
     let allowLead = !leadUnavailable;
     let testNow = Date.now();
+    let leadIsLive = false;
+    const leadRow = () => ({ status: 'active', clearedAt: null, permissionMode: leadPermission, planModeEnabled: leadPlan });
+    const liveLead = () => leadIsLive ? {
+      stablePermissionModeState: { mode: leadPermission }, stablePlanModeState: { enabled: leadPlan },
+    } : null;
     const readLeadAuthority = vi.fn(async () => {
-      const permissionAtCapture = leadPermission;
-      const planAtCapture = leadPlan;
+      if (captureFails) throw new Error('Task storage unavailable');
+      const baselines = captureOrcaDeliveryBaselines({ row: leadRow(), live: liveLead() });
       return async () => {
-        if (!allowLead || permissionAtCapture !== leadPermission || planAtCapture !== leadPlan) {
+        if (!allowLead || evaluateOrcaDeliveryScope({
+          ...baselines, row: leadRow(), live: liveLead(), allowColdStartupLead: true,
+        }) !== 'ok') {
           throw new Error('Task permissions changed before delivery');
         }
       };
@@ -2085,7 +2106,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       readBootInterruption: async () => row.activeTurnStartedAt, broadcastPatch,
       setTimer: () => undefined, clearTimer: () => {}, log: () => {},
     });
-    if (leadChangesInOrca || sharePaused) expect(pending.isPending(sessionId, row.activeTurnStartedAt)).toBe(true);
+    if (authorityScenario || leadChangesInOrca || sharePaused) {
+      expect(pending.isPending(sessionId, row.activeTurnStartedAt)).toBe(true);
+    }
     const entry = loadStartupInterruptedEntry({
       agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => owner, networkRecoverySuspended: false,
       isAppSessionBoundaryPending: () => false,
@@ -2139,10 +2162,61 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       || placement === 'local shared-provider reachable'
       || placement === 'held after enqueue'
       || placement === 'crash-restored Lead input';
-    const isWorkerProviderReachable = async (agentDeviceId: string) =>
-      (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
+    const isWorkerProviderReachable = async (agentDeviceId: string | null) =>
+      agentDeviceId === null || (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
       || (agentDeviceId === 'share:shared-openai' && placement === 'local shared-provider reachable');
+    const tick = () => {
+      const next = timers.entries().next();
+      if (next.done) throw new Error('No startup timer was scheduled');
+      const [timer, callback] = next.value;
+      timers.delete(timer);
+      callback();
+    };
+    if (authorityScenario) {
+      const summary = await entry.start();
+      const runner = entry.getRunner();
+      if (captureFails) {
+        expect(summary).toEqual({ mode: 'none', count: 0 });
+        expect(runner.isCovering(sessionId)).toBe(false);
+        expect(dispatched).not.toHaveBeenCalled();
+      } else {
+        expect(summary).toEqual({ mode: providerWait || localNetworkWait ? 'waiting-network' : 'resumed', count: 1 });
+        const permissionChanges = placement.endsWith(' permission');
+        const planChanges = placement.endsWith(' Plan');
+        if (permissionChanges) leadPermission = 'bypassPermissions';
+        if (planChanges) leadPlan = true;
+        leadIsLive = placement.endsWith('cold to warm');
+        if (providerWait || localNetworkWait) {
+          online = true;
+          peerRestored = true;
+          runner.notifyNetworkChanged();
+          tick();
+          await vi.waitFor(() => expect(runner.isWaitingForNetwork(sessionId)).toBe(false));
+        }
+        if (timers.size > 0) tick();
+        const continued = !permissionChanges && !planChanges;
+        expect(await settled.promise).toBe(continued);
+        expect(runner.isCovering(sessionId)).toBe(continued);
+        if (continued) await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+        else expect(dispatched).not.toHaveBeenCalled();
+      }
+      if (!runner.isCovering(sessionId)) {
+        expect(broadcastPatch).toHaveBeenLastCalledWith(sessionId, {
+          interruptedTurnStartedAt: row.activeTurnStartedAt, autoContinuePending: false,
+        });
+      }
+      expect(readLeadAuthority).toHaveBeenCalledExactlyOnceWith('lead');
+      runner.cancel();
+      return;
+    }
     if (placement.startsWith('offline start with remote provider')) {
+      if (leadUnavailable) {
+        expect(await entry.start()).toEqual({ mode: 'none', count: 0 });
+        expect(entry.getRunner().isCovering(sessionId)).toBe(false);
+        expect(probeProvider).not.toHaveBeenCalled();
+        expect(dispatched).not.toHaveBeenCalled();
+        return;
+      }
       expect(await entry.start()).toEqual({ mode: 'waiting-network', count: 1 });
       const runner = entry.getRunner();
       expect(runner.isCovering(sessionId)).toBe(true);
@@ -2150,13 +2224,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       expect(saved.size).toBe(0);
       online = true;
       runner.notifyNetworkChanged();
-      const tick = () => {
-        const next = timers.entries().next();
-        if (next.done) throw new Error('No startup timer was scheduled');
-        const [timer, callback] = next.value;
-        timers.delete(timer);
-        callback();
-      };
       tick();
       await vi.waitFor(() => expect(timers.size).toBe(1));
       tick();
@@ -2185,7 +2252,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       const continued = peerRestored && !disabledBeforeEnqueue && !lostLeadPermission && !leadChangesInOrca && !sharePaused;
       expect(await settled.promise).toBe(continued);
       expect(runner.isCovering(sessionId)).toBe(continued);
-      if (providerRejected) expect(readLeadAuthority).not.toHaveBeenCalled();
+      if (providerRejected) expect(readLeadAuthority).toHaveBeenCalledExactlyOnceWith('lead');
       if (continued) {
         await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
         expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);

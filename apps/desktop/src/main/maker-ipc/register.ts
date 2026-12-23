@@ -3259,7 +3259,7 @@ let startupOrcaWorkerContinuationHolder:
   | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
   | null = null;
 let captureStartupOrcaLeadAuthority: ((leadSessionId: string) => Promise<() => Promise<void>>) | null = null;
-type StartupWorkerRouteReachability = (agentDeviceId: string, leadSessionId: string) => Promise<boolean>;
+type StartupWorkerRouteReachability = (agentDeviceId: string | null, leadSessionId: string) => Promise<boolean>;
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
@@ -3350,9 +3350,8 @@ async function isStartupContinuableOrcaWorker(
   const link = await getWorkerLink({ workerSessionId: sessionId });
   if (!link) return false;
   const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
-  return !!worker && !worker.executionDevice && (
-    !worker.session.agentDeviceId || await isProviderReachable(worker.session.agentDeviceId, link.leadSessionId)
-  );
+  return !!worker && !worker.executionDevice
+    && await isProviderReachable(worker.session.agentDeviceId ?? null, link.leadSessionId);
 }
 
 async function readEligibleStartupInterruptedCandidate(
@@ -3384,8 +3383,11 @@ async function isStartupInterruptedCandidateEligible(
   return (await readEligibleStartupInterruptedCandidate(sessionId, isWorkerProviderReachable)) !== null;
 }
 
-async function classifyStartupInterruptedCandidate(sessionId: string): Promise<boolean | 'worker'> {
-  const row = await readEligibleStartupInterruptedCandidate(sessionId, async () => true);
+async function classifyStartupInterruptedCandidate(
+  sessionId: string,
+  checkWorker: StartupWorkerRouteReachability,
+): Promise<boolean | 'worker'> {
+  const row = await readEligibleStartupInterruptedCandidate(sessionId, checkWorker);
   return row?.orcaRole === 'worker' ? 'worker' : row !== null;
 }
 
@@ -3593,27 +3595,20 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
   }
   const settingsEnabledAtStartup = readInterruptedTurnAutoResumeSettings().enabled;
   let isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
-  const waitingLeadAuthorities = new Map<string, { leadSessionId: string; assertCurrent: () => Promise<void> }>();
+  const leadAuthorities = new Map<string, { leadSessionId: string; assertCurrent: () => Promise<void> }>();
   const checkWithWorkerProvider = async (
     sessionId: string,
     check: (isReachable: StartupWorkerRouteReachability) => Promise<boolean>,
   ): Promise<StartupInterruptedEligibility> => {
     let providerUnavailable = false;
     const eligible = await check(async (agentDeviceId, leadSessionId) => {
-      const saved = waitingLeadAuthorities.get(sessionId);
-      if (saved && saved.leadSessionId !== leadSessionId) return false;
-      if (saved && await hasStartupAutoResumeStopped(sessionId)) return false;
-      await saved?.assertCurrent();
+      const saved = leadAuthorities.get(sessionId);
+      if (!saved || saved.leadSessionId !== leadSessionId || await hasStartupAutoResumeStopped(sessionId)) return false;
+      await saved.assertCurrent();
+      if (!agentDeviceId) return true;
       const reachable = await isWorkerProviderReachable(agentDeviceId);
       if (reachable === 'ineligible') return false;
-      if (!reachable && !saved) {
-        const assertCurrent = await captureStartupOrcaLeadAuthority?.(leadSessionId);
-        if (!assertCurrent) return false;
-        await assertCurrent();
-        waitingLeadAuthorities.set(sessionId, { leadSessionId, assertCurrent });
-      } else {
-        await saved?.assertCurrent();
-      }
+      await saved.assertCurrent();
       providerUnavailable = !reachable;
       return reachable;
     });
@@ -3634,7 +3629,14 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       if (scope !== activeOwnerScopeKey()) return false;
       await agentInputCoordinatorHolder?.ensureQueueRestored(sessionId);
       if (scope !== activeOwnerScopeKey()) return false;
-      return classifyStartupInterruptedCandidate(sessionId);
+      return classifyStartupInterruptedCandidate(sessionId, async (_agentDeviceId, leadSessionId) => {
+        const assertCurrent = await captureStartupOrcaLeadAuthority?.(leadSessionId);
+        if (!assertCurrent) return false;
+        await assertCurrent();
+        if (scope !== activeOwnerScopeKey()) return false;
+        leadAuthorities.set(sessionId, { leadSessionId, assertCurrent });
+        return true;
+      });
     },
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
@@ -3643,7 +3645,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     resumeSessionNow: (sessionId, isAttemptCurrent) => checkWithWorkerProvider(sessionId, isReachable =>
       resumeStartupInterruptedSessionNow(
         sessionId, isReachable, () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
-        waitingLeadAuthorities.get(sessionId)?.assertCurrent,
+        leadAuthorities.get(sessionId)?.assertCurrent,
       )),
     onNetworkWaiting: (sessionId) => {
       void listInterruptedPendingRows({ sessionId }).then(([row]) => {
@@ -3657,7 +3659,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
     onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
     onDispatchSettled: (sessionId, continued) => {
-      waitingLeadAuthorities.delete(sessionId);
+      leadAuthorities.delete(sessionId);
       if (continued) startupAutoContinuePending.noteDispatched(sessionId);
       else startupAutoContinuePending.release(sessionId);
     },
@@ -3677,6 +3679,9 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       return { mode: 'none', count: 0 };
     })
     .then((summary) => {
+      for (const sessionId of leadAuthorities.keys()) {
+        if (!runner.isCovering(sessionId)) leadAuthorities.delete(sessionId);
+      }
       startupAutoContinuePending.decide(scope, []);
       return summary;
     })

@@ -3,7 +3,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import type { StartupInterruptedAutoResumeRunner, StartupInterruptedAutoResumeSummary } from '../startupInterruptedAutoResume.js';
 
 interface StartupInterruptedEntry {
-  online(id: string, isWorkerProviderReachable?: (agentDeviceId: string) => Promise<boolean>): Promise<boolean>;
+  online(id: string, isWorkerProviderReachable?: (agentDeviceId: string | null) => Promise<boolean>): Promise<boolean>;
   offline(id: string): Promise<boolean>;
   start(): Promise<StartupInterruptedAutoResumeSummary>;
   getRunner(): StartupInterruptedAutoResumeRunner;
