@@ -339,6 +339,19 @@ export function parseModelsListResponse(
           mandatory?: unknown;
         }
       | undefined;
+    const preferredEfforts = goEfforts ??
+      reasoning?.supportedEfforts ??
+      (Array.isArray(reasoning?.supported_efforts)
+        ? reasoning.supported_efforts.filter((value) => value !== "none")
+        : undefined) ??
+      record.supported_efforts;
+    const reasoningLevels = record.supported_reasoning_levels;
+    const levelEfforts = declaredReasoningEfforts(reasoningLevels, "effort");
+    const hasOnlyOffEffort = preferredEfforts === undefined &&
+      record.reasoning !== false && info.supports_reasoning !== false &&
+      record.supportsReasoningEffort !== false && levelEfforts?.length === 0 &&
+      Array.isArray(reasoningLevels) && reasoningLevels.some(level =>
+        level === "none" || level?.effort === "none");
     const rawDefault =
       reasoning?.defaultEffort !== undefined
         ? reasoning.defaultEffort
@@ -409,16 +422,12 @@ export function parseModelsListResponse(
         (record.top_provider as Record<string, unknown> | undefined)
           ?.max_completion_tokens,
       supportsReasoning: goReasoning?.supported,
-      reasoningOffEffort: goReasoning?.supported === true && goEfforts !== undefined &&
-        Array.isArray(goReasoning.effort) && goReasoning.effort.includes("none") ? "none" : undefined,
+      reasoningOffEffort: hasOnlyOffEffort || (goReasoning?.supported === true &&
+        goEfforts !== undefined && Array.isArray(goReasoning.effort) &&
+        goReasoning.effort.includes("none")) ? "none" : undefined,
       efforts:
-        goEfforts ??
-        reasoning?.supportedEfforts ??
-        (Array.isArray(reasoning?.supported_efforts)
-          ? reasoning.supported_efforts.filter((value) => value !== "none")
-          : undefined) ??
-        record.supported_efforts ??
-        declaredReasoningEfforts(record.supported_reasoning_levels, "effort") ??
+        preferredEfforts ??
+        levelEfforts ??
         (record.supportsReasoningEffort === false
           ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value")) ??
         (isVercel && Array.isArray(record.reasoning_options)
