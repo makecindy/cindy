@@ -250,7 +250,7 @@ export function AutomationFormSheet({
   }, [draft.timezone]);
 
   const handleSave = async () => {
-    if (saving) return;
+    if (saving || !visible) return;
     if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;

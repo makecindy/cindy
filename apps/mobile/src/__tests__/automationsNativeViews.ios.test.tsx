@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
   stackOptions: null as any,
   toolbarButtons: [] as any[],
+  sheetStaysWhileClosing: false,
   searchBarCommands: {
     clearText: vi.fn(),
     blur: vi.fn(),
@@ -169,7 +170,9 @@ vi.mock('@expo/ui/swift-ui', async () => {
     Host: capture('Host'),
     BottomSheet: (p: any) => {
       h.props.set('bottomSheet', p);
-      return p.isPresented ? createElement('div', { 'data-native': 'BottomSheet' }, p.children) : null;
+      return p.isPresented || h.sheetStaysWhileClosing
+        ? createElement('div', { 'data-native': 'BottomSheet' }, p.children)
+        : null;
     },
     Button: (p: any) => {
       if (p.testID) h.props.set(p.testID, p);
@@ -290,6 +293,7 @@ describe('iOS native automations views', () => {
     h.props.clear();
     h.stackOptions = null;
     h.toolbarButtons = [];
+    h.sheetStaysWhileClosing = false;
     vi.clearAllMocks();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -716,6 +720,14 @@ describe('iOS native automations views', () => {
       await renderForm(false, 'pc-2', [mac, pc]);
       await renderForm(true, 'pc-2', [mac, pc]);
       expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it.each(['create', 'edit'] as const)('ignores a save tap while the %s form is closing', async (mode) => {
+      h.sheetStaysWhileClosing = true;
+      await renderForm(true, 'mac-1', [mac, pc], mode);
+      expect(await submitTargets()).toEqual(['mac-1']);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      expect(await submitTargets(false)).toEqual([]);
     });
 
     it('keeps an edit on its own computer while that computer is offline', async () => {
