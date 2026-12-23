@@ -1,13 +1,12 @@
-import { useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { useSyncExternalStore } from 'react';
 import { Route, Routes } from 'react-router-dom';
-import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { AppFrame, mountPage, subscription } from '../../ui-page/harness';
-import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
-import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
-import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
-import { BotSessionContentHeader, type BotChatIdentity } from '../../../src/renderer/features/bots/BotSessionContentHeader';
-import { useBotDmThreads } from '../../../src/renderer/features/bots/botDmThreadsContext';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { PrRefsProvider } from '../../../src/renderer/contexts/PrRefsContext';
+import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { RemoteBotSessionView } from '../../../src/renderer/features/bots/RemoteBotSessionView';
+import { remoteProjectsStore } from '../../../src/renderer/features/device-link/remoteProjectsStore';
+import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 
 if (!crypto.randomUUID) {
@@ -15,16 +14,24 @@ if (!crypto.randomUUID) {
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
 }
 
-interface Row { id: string; role: 'user' | 'assistant'; content: string }
+const DAY = 24 * 60 * 60_000;
+const yesterday = (minutesEarlier: number) => new Date(Date.now() - DAY - minutesEarlier * 60_000).toISOString();
+interface Row { id: string; role: 'user' | 'assistant'; content: string; createdAt: string }
 const chat: Row[] = [
-  { id: 'ask', role: 'user', content: '把发布清单整理一下，周五前要用。' },
-  { id: 'plan', role: 'assistant', content: '清单已整理好：安装包、更新说明和回滚步骤各一项，负责人都写在后面。' },
-  { id: 'notes', role: 'assistant', content: '更新说明的初稿也写完了，需要的话可以单独讨论措辞。' },
+  { id: 'ask', role: 'user', content: '把发布清单整理一下，周五前要用。', createdAt: yesterday(9) },
+  { id: 'plan', role: 'assistant', content: '清单已整理好：安装包、更新说明和回滚步骤各一项，负责人都写在后面。', createdAt: yesterday(8) },
+  { id: 'ask-notes', role: 'user', content: '更新说明也写一版。', createdAt: yesterday(7) },
+  { id: 'notes', role: 'assistant', content: '初稿写完了，需要的话可以单独讨论措辞。', createdAt: yesterday(6) },
 ];
 const topics = [
-  { id: 'topic-notes', client: 'notes', title: '更新说明的初稿', updatedAt: '2026-12-22T08:00:00.000Z', status: 'active',
-    rows: [{ id: 'r1', role: 'user', content: '第二段再短一点。' }, { id: 'r2', role: 'assistant', content: '已改短，只保留改了什么和怎么升级。' }] as Row[] },
+  { id: 'topic-notes', client: 'notes', title: '更新说明的初稿', updatedAt: yesterday(1), rows: [
+    { id: 'r1', role: 'user', content: '第二段再短一点。', createdAt: yesterday(2) },
+    { id: 'r2', role: 'assistant', content: '已改短，只保留改了什么和怎么升级。', createdAt: yesterday(1) },
+  ] as Row[] },
 ];
+const rowsOf = (id: string) => id === 'chat' ? chat : topics.find(topic => topic.id === id)?.rows ?? [];
+const answers = ['好的，已补上：升级失败时先退回上一个安装包，再核对版本号。', '每一步后面都写上当天值班的人。'];
+
 const state = { online: true, snapshot: [] as unknown[] };
 const listeners = new Set<() => void>();
 const publish = () => {
@@ -33,77 +40,76 @@ const publish = () => {
   for (const listener of listeners) listener();
 };
 publish();
-const noop = () => {};
-const files: ComponentProps<typeof ChatInput>['attachmentState'] = {
-  attachments: [], hasAttachments: false, addFiles: async () => {}, addClipboardImage: async () => {}, rejections: [], dismissRejection: noop,
-  clearRejections: noop, addFolderPath: noop, pendingFoldersVersion: 0, consumePendingFolders: () => [], addFileMention: noop,
-  pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [], removeFile: noop, updateFile: noop, discardFiles: noop, clearFiles: noop,
-  restoreFiles: value => [...value],
-};
+const directDevices = () => state.online ? ['office'] : [];
+const emit = (name: string, payload: unknown) => (window as unknown as { __uiPage: { emit(name: string, payload: unknown): void } }).__uiPage.emit(name, payload);
 
-function Task({ sessionIdProp, readOnly, botIdentity, messageStreamHeader }: {
-  sessionIdProp: string; readOnly?: boolean; botIdentity: BotChatIdentity; messageStreamHeader?: ReactNode;
-}) {
-  const threads = useBotDmThreads();
-  const main = sessionIdProp === 'chat';
-  const rows = main ? chat : topics.find(topic => topic.id === sessionIdProp)?.rows ?? [];
-  return (
-    <div data-task={sessionIdProp} className="flex h-full min-w-0 flex-col bg-[var(--surface)] text-[var(--text-primary)]">
-      {main && <div className="h-12 shrink-0 border-b border-[var(--border-default)] px-2">
-        <BotSessionContentHeader bot={botIdentity} toggleIndex={threads?.toggleIndex} />
-      </div>}
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
-        {messageStreamHeader}
-        {rows.map(row => row.role === 'user'
-          ? <UserMessage key={row.id} pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/fixture" content={row.content} images={[]} files={[]}
-              sessionId={sessionIdProp} messageClientId={row.id} simplifiedBotConversation />
-          : <AssistantMessage key={row.id} pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/fixture" content={row.content} isStreaming={false}
-              currentSessionId={sessionIdProp} messageClientId={row.id} showActionBar simplifiedBotConversation />)}
-      </div>
-      <div className="shrink-0 px-4 pb-4" data-task-composer>
-        <ChatInput sessionId={sessionIdProp} disabled={readOnly} settingsLocked={readOnly} initialWorkingDir="/fixture" runtimeAgentKind="codex"
-          vendorKey="codex" deviceLinkDeviceId="office" initialModel="fixture-chat" initialProviderId="openai" attachmentState={files}
-          hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={async () => true} />
-      </div>
-    </div>
-  );
+const session = (id: string) => {
+  const topic = topics.find(row => row.id === id);
+  return { id, title: topic?.title ?? 'Aster', updatedAt: topic?.updatedAt ?? yesterday(6), createdAt: yesterday(10), userId: 'fixture-user', source: 'bot', status: 'active',
+    agentKind: 'codex', model: 'fixture-chat', effort: 'medium', permissionMode: 'auto', workingDir: '/fixture', workspaceKind: 'project', sdkSessionId: null,
+    totalTokenUsage: 0, totalCostUsd: 0, contextTokens: 0, contextWindow: 200000, fastMode: false, clearedAt: null, pinnedAt: null, userSendAt: null, extraDirs: [] };
+};
+const message = (sessionId: string, row: Row) => ({ ...row, clientId: row.id, sessionId });
+const projection = (sessionId: string) => ({ sessionId, turnInProgress: false, pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
+  queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null, errorRetryText: null, credentialSwitchWait: null });
+const capabilities = { availableModels: [], permissionModes: [], effortLevels: [], hasFastMode: false };
+
+function receive(sessionId: string, row: Row) {
+  rowsOf(sessionId).push(row);
+  const topic = topics.find(item => item.id === sessionId);
+  if (topic) topic.updatedAt = row.createdAt;
+  emit('remote-push', { deviceId: 'office', channel: 'local-db:messages:created', payload: { sessionId, message: message(sessionId, row) } });
 }
 
 async function invoke(_deviceId: string, channel: string, args: any[]): Promise<unknown> {
+  if (!state.online) throw new Error('[DEVICE_OFFLINE] The other computer is offline');
   if (channel === 'maker:remote-resources:get') return {
     ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' }, display: { title: 'Aster' },
     links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'chat' } }],
   };
-  const active = topics.filter(topic => topic.status === 'active');
   if (channel === 'local-db:bots:get') return { id: 'writer', dmThreadsSupported: true, canonicalSessionId: 'chat',
-    sessions: active.map(topic => ({ id: topic.id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'chat', rootClientId: topic.client } })) };
-  if (channel === 'local-db:bots:dm-thread:list') return active.filter(topic => topic.rows.length).map(topic => ({ sessionId: topic.id,
+    sessions: topics.map(topic => ({ id: topic.id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'chat', rootClientId: topic.client } })) };
+  if (channel === 'local-db:bots:dm-thread:list') return topics.filter(topic => topic.rows.length).map(topic => ({ sessionId: topic.id,
     rootSessionId: 'chat', rootClientId: topic.client, replyCount: topic.rows.length, lastReplyAt: Date.parse(topic.updatedAt),
     lastAssistantAt: Date.parse(topic.updatedAt), createdAt: 1 }));
   if (channel === 'local-db:bots:dm-thread:ensure') {
     const client = args[0].rootClientId as string;
-    topics.push({ id: `topic-${client}`, client, title: '发布清单', updatedAt: '2026-12-23T08:00:00.000Z', status: 'active', rows: [] });
+    topics.push({ id: `topic-${client}`, client, title: '发布清单', updatedAt: new Date().toISOString(), rows: [] });
     return { ok: true, sessionId: `topic-${client}`, created: true };
   }
-  const session = (id: string) => {
-    const topic = topics.find(row => row.id === id);
-    return { id, source: 'bot', status: 'active', title: topic?.title ?? 'Aster', updatedAt: topic?.updatedAt ?? '2026-12-23T08:00:00.000Z' };
-  };
   if (channel === 'local-db:sessions:get') return session(args[0]);
   if (channel === 'local-db:sessions:get-many') return args[0].map(session);
-  if (channel === 'local-db:messages:around-client-id') {
-    const row = chat.find(message => message.id === args[1])!;
-    return [{ id: row.id, clientId: row.id, sessionId: 'chat', role: row.role, content: row.content, createdAt: '2026-12-21T08:00:00.000Z' }];
+  if (channel === 'local-db:messages:around-client-id') return chat.filter(row => row.id === args[1]).map(row => message('chat', row));
+  if (channel === 'local-db:messages:list') return rowsOf(args[0]).map(row => message(args[0], row));
+  if (channel === 'maker:input:get-projection') return projection(args[0]);
+  if (channel === 'maker:input:enqueue') {
+    const [sessionId, queued] = args as [string, { clientId: string; text: string }];
+    receive(sessionId, { id: queued.clientId, role: 'user', content: queued.text, createdAt: new Date().toISOString() });
+    setTimeout(() => receive(sessionId, { id: `answer-${queued.clientId}`, role: 'assistant', content: answers.shift() ?? '好的。', createdAt: new Date().toISOString() }), 1500);
+    return projection(sessionId);
   }
-  throw new Error(`Unexpected ${channel}`);
+  if (channel === 'maker:get-capabilities') return capabilities;
+  if (channel === 'maker:list-agent-skills' || channel === 'maker:list-agent-commands') return { success: true, skills: [], commands: [] };
+  if (channel === 'maker:provider:list') return { providers: [] };
+  if (channel === 'local-db:subagent-runs:list') return { runs: [] };
+  if (channel === 'local-db:sessions:list') return [];
+  return null;
 }
 
 Object.assign(window, {
-  __RemoteTask: Task,
   __useRemoteBots: () => useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => state.snapshot),
-  __setCompanionOnline: (online: boolean) => { state.online = online; publish(); },
+  __setCompanionOnline: (online: boolean) => {
+    state.online = online;
+    emit('device-status', { status: 'online', directDataDeviceIds: directDevices() });
+    if (online) remoteProjectsStore.setDeviceSessions('office', 'Office PC', remoteProjectsStore.getDeviceSessions('office'));
+    else remoteProjectsStore.markDeviceDisconnected('office');
+    publish();
+  },
 });
 
+const nothing = async () => null;
+const none = async () => [];
+setDataOwnerGeneration('fixture-user');
 void mountPage({
   route: '/bots/remote/office/writer',
   host: {
@@ -112,32 +118,80 @@ void mountPage({
       onSessionCredentialSwitchApplied: subscription('credential-applied'),
       onSessionCredentialSwitchFailed: subscription('credential-failed'),
       onPiPackagesChanged: subscription('pi-packages'),
+      onGoalStatusChanged: subscription('goal'),
+      onInteractionRequest: subscription('interaction-request'),
+      onInteractionDismissed: subscription('interaction-dismissed'),
+      onTurnChangeSetUpdated: subscription('turn-changes'),
+      onCodexRuntimeRouteChanged: subscription('codex-route'),
       listAgentSkills: async () => ({ success: true, skills: [] }),
-      getSessionAgentSwitchIntent: async () => null,
+      listAgentCommands: async () => ({ success: true, commands: [] }),
+      listDesktopCommands: async () => ({ success: true, commands: [] }),
+      listAvailableAgents: async () => ['codex'],
+      listSideChats: none, listTurnChangeSets: none, getPendingInteractions: none,
+      getSessionAgentSwitchIntent: nothing, getGoalStatus: nothing,
+      getCapabilities: async () => capabilities,
+      getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
+      codexRuntimeRouteGet: async () => ({ authInjection: 'provider-oauth' }),
+      silentEncryptedRetryGet: async () => ({ enabled: false }),
+      plugins: { getState: async () => ({ effectiveEnabled: false }) },
+      auth: { onStateChanged: subscription('agent-auth') },
+      crossAgent: { onStep: subscription('cross-agent'), detect: async () => ({ items: [] }) },
+      input: { getProjection: async (id: string) => projection(id), enqueue: async (id: string) => projection(id), onProjectionChanged: subscription('projection') },
     },
+    localDb: {
+      sessions: { list: none, get: nothing, errorTailPending: none },
+      sessionsPush: { onCreated: subscription('session-created'), onPatched: subscription('session-patched') },
+      messages: { list: none },
+      subagentRuns: { list: async () => ({ runs: [] }), onChanged: subscription('subagent-runs') },
+      recentWorkdirs: { list: none, onChanged: subscription('workdirs') },
+      projectAliases: { list: none, onChanged: subscription('aliases') },
+      orcaWorkflows: { listWorkersByLead: none, getByLeadSession: nothing },
+    },
+    remoteOutbox: { list: none, upsert: nothing, remove: nothing, removeSession: nothing },
+    remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: subscription('ssh') },
+    worktreeListAll: none,
+    worktreeDetectCwd: async () => ({ isGitRepo: false, isInsideWorktree: false }),
+    modelGroups: { get: async () => ({ routes: [] }) },
+    binding: { resolveSession: async () => ({ attached: false }), onChanged: subscription('binding') },
+    learn: { onEvent: subscription('learn') },
+    gitContext: { getForSession: async () => ({ source: 'none' }), listAllPrRefs: none, listPrRefs: none,
+      onChanged: subscription('git-context'), onPrRefsChanged: subscription('pr-refs') },
+    onNewMakerWorktreeBranchChanged: subscription('worktree-branch'),
+    onSelectionContextMenuAddToChat: subscription('selection-menu'),
+    onUsageSessionSpendChanged: subscription('session-spend'),
     voiceInput: {
       getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('darwin'), playInteractionSound: false } }),
       onDataChanged: subscription('voice-data'),
       onGlobalShortcutTrigger: subscription('voice-shortcut'),
     },
-    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts'), noteSessionFocused: noop },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts'), noteSessionFocused: () => {} },
     deviceLink: {
       invoke,
-      getState: async () => ({ linkStatus: 'online' }),
+      getState: async () => ({ linkStatus: 'online', directDataDeviceIds: directDevices(), connectionIssue: null }),
       listDevices: async () => ({ devices: [] }),
+      subscribe: nothing,
+      unsubscribe: nothing,
       onStatusChanged: subscription('device-status'),
+      onConnectionIssue: subscription('device-issue'),
+      onResponsivenessChanged: subscription('device-responsiveness'),
       onPresenceChanged: subscription('device-presence'),
       onControlTargetChanged: subscription('device-control'),
       onDeviceDirectoryInvalidated: subscription('device-directory'),
       onRemotePush: subscription('remote-push'),
+      onPeerLinkReset: subscription('peer-reset'),
       onPeerLinkReopened: subscription('peer-reopened'),
     },
   },
-  render: () => (
-    <AppFrame>
-      <Routes>
-        <Route path="/bots/remote/:deviceId/:botId" element={<RemoteBotSessionView />} />
-      </Routes>
-    </AppFrame>
-  ),
+  render: () => {
+    makerChatStore.initGlobalListeners();
+    return (
+      <WorktreeProvider><PrRefsProvider>
+        <AppFrame>
+          <Routes>
+            <Route path="/bots/remote/:deviceId/:botId" element={<RemoteBotSessionView />} />
+          </Routes>
+        </AppFrame>
+      </PrRefsProvider></WorktreeProvider>
+    );
+  },
 });
