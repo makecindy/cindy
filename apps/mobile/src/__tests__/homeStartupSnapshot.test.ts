@@ -11,6 +11,7 @@ import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingle
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import * as sync from '@/session/homeDeviceSync';
 import { HomeDeviceRosterPublisher } from '@/session/homeDeviceRosterPublisher';
+import { applyHomeContentFilters } from '@/session/homeContentFilters';
 import { buildHomeSections, buildInboxHomeSections } from '@/session/homeSections';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
@@ -156,8 +157,12 @@ async function boot(preferencesReady = true, savedList?: string) {
       refreshDeviceScheduleIndex(device, scheduleIndexes.scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), device));
       await advance(200);
     },
-    inbox: () => Object.fromEntries(buildInboxHomeSections(
-      buildMobileHomePresentation({ sessions: remoteSessionStore.getHomeSessions(), scheduleIndex }),
+    inbox: (hideTaskCreated = false) => Object.fromEntries(buildInboxHomeSections(
+      applyHomeContentFilters(
+        buildMobileHomePresentation({ sessions: remoteSessionStore.getHomeSessions(), scheduleIndex }),
+        { projects: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false, hideIm: false, hideTaskCreated },
+        Date.parse('2026-10-02T00:00:00Z'),
+      ),
       new Set(),
       { runningSessionIds: new Set(), waitingSessionIds: new Set(), unreadSessionIds: new Set() },
       Date.parse('2026-10-02T00:00:00Z'),
@@ -338,4 +343,21 @@ it('does not bring back a follow-up that ended before a slow list restore finish
   app.deliver();
   await advance();
   expect(app.inbox()).toMatchObject({ 'inbox-inbox': ['old-a', 'old-b'], 'inbox-working': [] });
+});
+
+it('keeps tasks created by other tasks hidden from launch until each computer reports', async () => {
+  const before = await boot();
+  before.deliver();
+  await advance();
+  remoteSessionStore.setDeviceSessions('a', 'a', [row('own', 'a'), {
+    ...row('created', 'a'),
+    createdBySession: { kind: 'session', sessionId: 'own', deviceId: 'a', title: 'Own task' },
+  }]);
+  expect(before.inbox(true)['inbox-inbox']).toEqual(['old-b', 'own']);
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  before.cancel();
+
+  const after = await relaunch(disk.get(key)!);
+  expect(after.inbox()['inbox-inbox']).toEqual(['created', 'old-b', 'own']);
+  expect(after.inbox(true)['inbox-inbox']).toEqual(['old-b', 'own']);
 });

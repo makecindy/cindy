@@ -520,6 +520,8 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   if (item.sideChatPromoted === true) session.sideChatPromoted = true;
   session.companion = parseTaskCompanion(item.companion);
   session.taskTeammate = parseTaskTeammate(item.taskTeammate);
+  const createdBySession = cachedTaskCreator(item.createdBySession);
+  if (createdBySession) session.createdBySession = createdBySession;
   if (orcaRole) session.orcaRole = orcaRole;
   const remote = item.orcaRemoteLead;
   if (remote != null) {
@@ -559,6 +561,13 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     if (item[key] === true) extras[key] = true;
   }
   return Object.keys(extras).length > 0 ? ({ ...session, ...extras } as RemoteSession) : session;
+}
+
+function cachedTaskCreator(value: unknown): RemoteSession['createdBySession'] {
+  if (!isRecord(value) || value.kind !== 'session' || typeof value.sessionId !== 'string' || !value.sessionId) return undefined;
+  const ids = Object.fromEntries((['deviceId', 'botId', 'groupId'] as const)
+    .flatMap(field => typeof value[field] === 'string' && value[field] ? [[field, value[field]]] : []));
+  return { kind: 'session', sessionId: value.sessionId, ...ids };
 }
 
 function lastActivityTime(session: RemoteSession): string {
