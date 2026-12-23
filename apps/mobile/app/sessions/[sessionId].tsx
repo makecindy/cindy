@@ -197,7 +197,7 @@ import { usePromptRecommendation } from '@/session/usePromptRecommendation';
 import { PromptRecommendation } from '@/session/PromptRecommendation';
 import { usePromptRecommendationVisibility } from '@/session/usePromptRecommendationVisibility';
 import { useGuardedBack } from '@/utils/useGuardedBack';
-import { useSessionSendNavigation } from '@/session/useSessionSendNavigation';
+import { useSessionSendNavigation, useVoiceSendHandoff } from '@/session/useSessionSendNavigation';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
 import { sameArrayIdentity } from '@/utils/valueEquality';
@@ -515,7 +515,7 @@ import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerAct
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
-import { cacheConfirmedHomeSessionStatus } from '@/session/mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import {
   dismissNewSessionCreation,
   getNewSessionCreationTask,
@@ -551,6 +551,7 @@ import { getLocales } from 'expo-localization';
 import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
+import { trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import {
   createMobileOnDeviceAsrProvider,
   warmOnDeviceSpeechAssets,
@@ -2321,6 +2322,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     | ((options?: {
     draftOverride?: string;
     documentOverride?: ComposerDocument;
+    lateRefinement?: LateVoiceRefinement;
   }) => Promise<boolean | void>) | null>(null);
   const sendButtonRef = useRef<ViewInstance>(null);
   const composerSendTargetEnabledRef = useRef(false);
@@ -3861,7 +3863,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (merged.shouldSend) {
-      void sendLatestRef.current?.({ documentOverride: mergedDocument });
+      void sendLatestRef.current?.({
+        documentOverride: mergedDocument,
+        ...(action.type === 'send' && action.lateRefinement ? { lateRefinement: action.lateRefinement } : {}),
+      });
       return;
     }
     if (action.type !== 'edit') return;
@@ -7534,6 +7539,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     independentText?: string;
     messageEditResend?: boolean;
     voiceDictation?: boolean;
+    lateRefinement?: LateVoiceRefinement;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -8019,6 +8025,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ]),
             claimedUploads: pendingSources.map(({ localId, source }) => ({ localId, failed: false, kind: source.kind, previewUri: source.uri })),
           });
+          trackLateVoiceRefinement(item, options.lateRefinement);
           const clearedAt = currentSession.clearedAt ? Date.parse(currentSession.clearedAt) : null;
           const sendProjection = remoteSessionStore.getInputProjection(sessionId);
           const currentTaskOutbox = getCurrentMobileOutboxRecords().filter(
@@ -12582,6 +12589,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
     const cacheOwner = getMobileAuthOwner();
+    const cacheScopeKey = cacheOwner.accountKey
+      ? getHomeDeviceDirectoryScopeKey(cacheOwner.accountKey)
+      : cacheOwner.accountId;
     const fields = Object.keys(patch);
     const write = sessionMetaWriteGuard.begin(sessionId, writeGuardFields(patch));
     remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);
@@ -12600,7 +12610,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ).then(confirmed => {
           if (confirmed && patch.status === 'active') {
             void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, confirmed,
-              () => isMobileAuthOwnerCurrent(cacheOwner));
+              () => isMobileAuthOwnerCurrent(cacheOwner), cacheScopeKey);
           }
           return confirmed;
         })), write.isLatest);
@@ -15528,6 +15538,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onHoldToTalkAction={handleHoldToTalkAction}
                 voiceDraftSnapshotRef={holdToTalkDraftSnapshotRef}
                 onHoldToTalkActiveChange={handleHoldToTalkActiveChange}
+                beginSendHandoff={beginSendHandoff}
                 openVoiceOverlayRef={openVoiceOverlayRef}
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
                 holdToTalkHybridDriver={holdToTalkHybridDriver}
@@ -16328,6 +16339,7 @@ interface SessionComposerInputProps {
   voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
   onHoldToTalkAction: SessionVoiceActionHandler;
   onHoldToTalkActiveChange: (active: boolean) => void;
+  beginSendHandoff: ReturnType<typeof useSessionSendNavigation>['beginSendHandoff'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
@@ -16342,7 +16354,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -16456,6 +16468,7 @@ function SessionComposerInput({
   });
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
+  useVoiceSendHandoff(holdToTalk.pendingSend !== null, beginSendHandoff);
   const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
