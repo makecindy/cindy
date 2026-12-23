@@ -584,7 +584,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   useFocusEffect(useCallback(() => cancelExport, [cancelExport]));
 
   const downloadAndShare = useCallback(async (item: FileBrowserGridItem, preview?: ExportedRemoteFile) => {
-    if (busyLabel) return;
+    if (exportRunRef.current) return;
     const run = { cancelled: false, abort: new AbortController() };
     exportRunRef.current = run;
     setBusyLabel(t('files.preview.exporting'));
@@ -611,7 +611,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
         setBusyLabel(null);
       }
     }
-  }, [busyLabel, exportToUrl, showNotice, t]);
+  }, [exportToUrl, showNotice, t]);
 
   const copyPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));

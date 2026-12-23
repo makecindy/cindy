@@ -115,11 +115,12 @@ vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () 
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));
 vi.mock('@/session/HtmlBrowserChrome', () => ({
-  HtmlBrowserChrome: ({ onShare, onClose, title }: { onShare(): void; onClose(): void; title: string }) => (
+  HtmlBrowserChrome: ({ onShare, onClose, onCancelNotice, title }: { onShare(): void; onClose(): void; onCancelNotice?(): void; title: string }) => (
     <div data-testid="preview.header">
       {title}
       <button data-testid="preview.close" onClick={onClose} />
       <button data-testid="preview.share" onClick={onShare} />
+      {onCancelNotice && <button data-testid="preview.cancelShare" onClick={onCancelNotice} />}
     </div>
   ),
 }));
@@ -290,6 +291,25 @@ describe('Android PDF preview', () => {
     await renderFocused(false);
     await renderFocused(true);
     expect(state.exportFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels all pending sharing after two rapid taps and allows one fresh export', async () => {
+    await renderFocused(true);
+    let release!: (uri: string) => void;
+    const pending = new Promise<string>(resolve => { release = resolve; });
+    state.shareTemp.mockImplementation(() => pending);
+    const share = host.querySelector<HTMLButtonElement>('[data-testid="preview.share"]')!;
+    await act(async () => { share.click(); share.click(); });
+    const cancel = host.querySelector<HTMLButtonElement>('[data-testid="preview.cancelShare"]')!;
+    expect(cancel).not.toBeNull();
+    await act(async () => { cancel.click(); release('file:///cache/share/old/report.pdf'); });
+    expect(state.shareAsync).not.toHaveBeenCalled();
+    expect(state.shareTemp).toHaveBeenCalledTimes(1);
+    state.shareTemp.mockResolvedValue('file:///cache/share/new/report.pdf');
+    await act(async () => { share.click(); });
+    expect(state.shareAsync).toHaveBeenCalledExactlyOnceWith(
+      'file:///cache/share/new/report.pdf', { mimeType: 'application/pdf' },
+    );
   });
 
   it("previews the authorized PDF on Android and shares the original on tap", async () => {
