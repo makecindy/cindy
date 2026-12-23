@@ -3,6 +3,7 @@ import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.t
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
+import { TurnDispatchUnconfirmedError } from '@cindy/maker-core';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { modelGroupCandidateAccountId } from '../../../desktop/src/shared/modelGroups.ts';
 import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
@@ -1247,11 +1248,17 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       turn.check();
       await turn.sendOpts.beforeProviderStart?.();
-      await readExecutionSession(id);
+      const stored = await readExecutionSession(id);
       assertLocalProvider(id, turn.createOpts);
       turn.check();
       historyFor(id).noteTurnStarted(id);
+      const reopensInterruptedTurn = typeof stored?.activeTurnStartedAt === 'number'
+        && stored.activeTurnStartedAt > (stored.lastTurnEndedAt ?? 0);
       await deps.markStarted?.(id);
+      if (deps.markStarted && !turn.markerWritten) {
+        turn.markerWritten = true;
+        turn.reopensInterruptedTurn = reopensInterruptedTurn;
+      }
       turn.check();
     },
     assertBeforeVendorDispatch: id => {
@@ -1259,6 +1266,7 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       turn.check();
       assertLocalProvider(id, turn.createOpts);
+      turn.vendorDispatchStarted = true;
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
     peekPendingHandoff: deps.pendingHandoff
@@ -1423,8 +1431,20 @@ export function createTurnExecutor(deps) {
       });
     } catch (error) {
       turn.running = false;
+      await settleUndispatchedMarker(sessionId, turn, error);
       throw error;
     }
+  }
+
+  async function settleUndispatchedMarker(sessionId, turn, error) {
+    if (turns.get(sessionId) !== turn || turn.terminal || !turn.markerWritten || turn.vendorDispatchStarted
+      || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
+    turn.undispatchedMarkerCleanup = true;
+    turn.endedAt = Date.now();
+    turn.settlement = markOrdinaryTurnEnded(sessionId, turn).catch(failure => {
+      log.warn('undispatched turn marker end failed', { sessionId, error: errorText(failure) });
+    });
+    await turn.settlement;
   }
 
   function send(sessionId, message, createOpts, sendOpts, lockSignal, checkNew) {

@@ -132,7 +132,7 @@ import { createHostMessageStore, createHostMessageRecovery } from '../message-st
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
-import { AgentStartupStoppedError, Maker } from '@cindy/maker-core';
+import { AgentStartupStoppedError, Maker, TurnDispatchUnconfirmedError } from '@cindy/maker-core';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostService } from '../service.mjs';
@@ -9071,6 +9071,266 @@ test('auto-resume exit 6: a Host shutdown during the wait gives the resume up fi
   t.mock.timers.tick(30_000); await settle();
   assert.equal(r.session.sent.length, 1);
   t.mock.timers.reset();
+});
+
+const MARKER_COLUMNS = 'SELECT active_turn_started_at AS activeTurnStartedAt, last_turn_ended_at AS lastTurnEndedAt FROM sessions WHERE id = ?';
+const isMarkerOpen = marker => typeof marker.activeTurnStartedAt === 'number' && marker.activeTurnStartedAt > (marker.lastTurnEndedAt ?? 0);
+
+async function undispatchedMarkerTask(id, { previousStart = null, markEnded } = {}) {
+  await unitDatabase.exec('DELETE FROM sessions WHERE id = ?', [id]);
+  await unitDatabase.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at,active_turn_started_at)
+    VALUES (?,'desktop','active',1,1,?)`, [id, previousStart]);
+  const marker = async () => { await drainSessionActiveTurnWrites(id); return unitDatabase.queryOne(MARKER_COLUMNS, [id]); };
+  const state = { markerWritten: 0 };
+  return {
+    marker,
+    restartContinuations: async () => countStartupMarkerContinuations(id, await marker(), '/tmp', () => false),
+    state,
+    deps: {
+      readSession: async sessionId => ({ id: sessionId, status: 'active', agentKind: 'claude-code', model: 'stored-model',
+        workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask', planModeEnabled: false,
+        ...(await unitDatabase.queryOne(MARKER_COLUMNS, [sessionId])) }),
+      markStarted: async (...args) => { await markSessionTurnStartedDurable(...args); state.markerWritten += 1; },
+      markEnded: markEnded ?? ((sessionId, at, _admission, assertUndispatched) => markSessionTurnEndedDurable(sessionId, at, assertUndispatched)),
+    },
+  };
+}
+
+function failSessionSends(h, wrap) {
+  const create = h.maker.createSession;
+  h.maker.createSession = async options => {
+    const session = await create(options);
+    const send = session.send;
+    session.send = (text, opts = {}) => wrap(send, text, opts);
+    return session;
+  };
+}
+
+test('a user row that fails to save leaves no turn for a restart to resume, and the next message still runs', async t => {
+  const id = 'undispatched-user-row';
+  const task = await undispatchedMarkerTask(id);
+  let failUser = true;
+  const h = createHarness({ ...task.deps, persistMessage: async (sessionId, input) => {
+    if (input.role === 'user' && failUser) throw new Error('disk full');
+    h.persisted.push({ sessionId, ...input });
+  } });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await waitFor(() => h.queue.projection(id).error === 'disk full');
+  assert.equal(task.state.markerWritten, 1, 'the send opened the marker before the row failed');
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+  assert.equal(h.maker.sessions.get(id)?.sent.length ?? 0, 0, 'the engine never got the message');
+  failUser = false;
+  await h.queue.retryLastError(id);
+  await waitFor(() => h.maker.sessions.get(id)?.sent.length === 1);
+  assert.equal(isMarkerOpen(await task.marker()), true, 'the retried turn opens its own marker');
+  h.maker.sessions.get(id).emit({ type: 'done', data: {} });
+  await settle();
+  assert.equal(isMarkerOpen(await task.marker()), false);
+  assert.equal(await task.restartContinuations(), 0);
+});
+
+test('an auto-resume whose user row fails to save leaves no turn for a restart to resume', async t => {
+  const task = await undispatchedMarkerTask('r');
+  const rows = [];
+  let failResumeRow = false;
+  let resumeRowAttempts = 0;
+  const r = await resumeHarness(t, { ...task.deps, persistMessage: async (_sessionId, input) => {
+    if (input.role === 'user' && input.agentMeta?.autoResume === true) {
+      resumeRowAttempts += 1;
+      if (failResumeRow) throw new Error('disk full');
+    }
+    rows.push({ sessionId: _sessionId, ...input });
+  } });
+  t.after(async () => { t.mock.timers.reset(); await r.h.queue.dispose(); });
+  failResumeRow = true;
+  await r.interrupt();
+  for (let i = 0; i < 100 && resumeRowAttempts === 0; i += 1) { t.mock.timers.tick(500); await settle(); }
+  await settleUntil(() => resumeRowAttempts > 0, 'the resume reached its user row');
+  await settle();
+  assert.equal(task.state.markerWritten, 2, 'the resume opened the marker again');
+  assert.equal(r.session.sent.length, 1, 'the resume was not sent');
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+  assert.equal(r.response.writableEnded, true, 'the stream ends on the interruption');
+  assert.deepEqual(rows.filter(row => row.role === 'error').map(row => row.content.message), ['Upstream overloaded'], 'and its error row is written once');
+});
+
+test('a resume of an interrupted turn whose own send fails keeps the interrupted turn for exactly one restart resume', async t => {
+  const id = 'undispatched-startup-resume';
+  const task = await undispatchedMarkerTask(id, { previousStart: Date.now() - 60_000 });
+  let failUser = true;
+  const h = createHarness({ ...task.deps, persistMessage: async (sessionId, input) => {
+    if (input.role === 'user' && failUser) throw new Error('disk full');
+    h.persisted.push({ sessionId, ...input });
+  } });
+  t.after(() => h.queue.dispose());
+  assert.equal(await task.restartContinuations(), 1, 'the interrupted turn is waiting for a resume');
+  await h.queue.enqueue(id, { clientId: 'continue', text: 'continue' });
+  await waitFor(() => h.queue.projection(id).error === 'disk full');
+  assert.equal(task.state.markerWritten, 1);
+  assert.equal(isMarkerOpen(await task.marker()), true, 'the failed resume does not drop the interrupted turn');
+  assert.equal(await task.restartContinuations(), 1, 'a restart resumes it once');
+  failUser = false;
+  await h.queue.retryLastError(id);
+  await waitFor(() => h.maker.sessions.get(id)?.sent.length === 1);
+  h.maker.sessions.get(id).emit({ type: 'done', data: {} });
+  await settle();
+  assert.equal(isMarkerOpen(await task.marker()), false);
+  assert.equal(await task.restartContinuations(), 0, 'and once it ran it is not resumed again');
+});
+
+for (const resumed of [false, true]) {
+  test(`stopping ${resumed ? 'a resume of an interrupted turn' : 'a send'} before it is dispatched reports it interrupted and leaves nothing for a restart to resume`, async t => {
+    const id = `undispatched-stopped-${resumed}`;
+    const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
+    const h = createHarness(task.deps);
+    t.after(() => h.queue.dispose());
+    const reached = Promise.withResolvers();
+    const refused = Promise.withResolvers();
+    const engineAborted = Promise.withResolvers();
+    const create = h.maker.createSession;
+    h.maker.createSession = async options => {
+      const session = await create(options);
+      const { send, abort } = session;
+      session.abort = async (...args) => { await engineAborted.promise; return abort.apply(session, args); };
+      session.send = (text, opts = {}) => send(text, { ...opts,
+        resolveAutoReviewUserIntent: () => new Promise((_resolve, reject) => {
+          reached.resolve();
+          opts.signal.addEventListener('abort', () => { reject(opts.signal.reason); refused.resolve(); }, { once: true });
+        }) });
+      return session;
+    };
+    await h.queue.enqueue(id, { clientId: 'a', text: 'continue' });
+    await reached.promise;
+    assert.equal(task.state.markerWritten, 1);
+    const stopping = h.queue.stop(id);
+    await refused.promise;
+    await settle();
+    engineAborted.resolve();
+    await stopping;
+    await settle();
+    assert.equal(h.maker.sessions.get(id)?.sent.length ?? 0, 0);
+    assert.ok(h.events.some(e => e.type === 'input_receipt' && e.sessionId === id && e.status === 'interrupted'),
+      JSON.stringify(h.events.filter(e => e.sessionId === id).map(e => [e.type, e.status])));
+    assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+    assert.equal(await task.restartContinuations(), 0, 'a stopped task is not resumed on restart');
+  });
+}
+
+const UNDISPATCHED_FAILURES = {
+  'the provider check before vendor dispatch': task => {
+    let armed = false;
+    return { deps: {
+      markStarted: async (...args) => { await task.deps.markStarted(...args); armed = true; },
+      assertProviderExecutionSupported: () => { if (armed) { armed = false; throw new Error('provider removed'); } },
+    } };
+  },
+  'a dispatch precondition': () => ({ arrange: h => failSessionSends(h, (send, text, opts) => send(text, { ...opts,
+    onDispatching: () => { throw new Error('REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded'); } })) }),
+  'the continuation check before dispatch': () => ({ arrange: h => failSessionSends(h, (send, text, opts) => send(text, { ...opts,
+    resolveAutoReviewUserIntent: async () => { throw new Error('quota continuation refused'); } })) }),
+};
+
+for (const [failure, setup] of Object.entries(UNDISPATCHED_FAILURES)) {
+  test(`a send refused by ${failure} after the marker was written leaves no turn for a restart to resume`, async t => {
+    const id = `undispatched-${failure.replaceAll(' ', '-')}`;
+    const task = await undispatchedMarkerTask(id);
+    const { deps = {}, arrange } = setup(task);
+    const h = createHarness({ ...task.deps, ...deps });
+    arrange?.(h);
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await waitFor(() => h.queue.projection(id).error);
+    assert.equal(task.state.markerWritten, 1, 'the marker was written before the refusal');
+    assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+    assert.equal(await task.restartContinuations(), 0);
+    assert.equal(h.maker.sessions.get(id)?.sent.length ?? 0, 0, 'the engine never got the message');
+  });
+}
+
+test('a send refused after its task was deleted writes nothing to that task', async t => {
+  const id = 'undispatched-after-delete';
+  let ends = 0;
+  const task = await undispatchedMarkerTask(id, { markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+    ends += 1;
+    return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+  } });
+  const h = createHarness(task.deps);
+  t.after(() => h.queue.dispose());
+  const reached = Promise.withResolvers();
+  const refuse = Promise.withResolvers();
+  failSessionSends(h, (send, text, opts) => send(text, { ...opts,
+    resolveAutoReviewUserIntent: async () => { reached.resolve(); await refuse.promise; throw new Error('quota continuation refused'); } }));
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await reached.promise;
+  const deleted = h.queue.disposeSession(id, { deleted: true });
+  await settle();
+  refuse.resolve();
+  await deleted;
+  await settle();
+  assert.equal(task.state.markerWritten, 1);
+  assert.equal(ends, 0, 'the deleted task gets no end write from the old send');
+  assert.equal(h.maker.sessions.get(id)?.sent.length ?? 0, 0);
+});
+
+const MAYBE_RECEIVED_FAILURES = {
+  'reached the engine': { sent: 1, send: async (send, text, opts) => { await send(text, opts); throw new Error('stream lost after the request was written'); } },
+  'may have reached the engine': { sent: 0, send: (send, text, opts) => send(text, { ...opts,
+    onDispatching: () => { throw new TurnDispatchUnconfirmedError('The remote computer may have received this message.'); } }) },
+};
+
+for (const [outcome, failure] of Object.entries(MAYBE_RECEIVED_FAILURES)) {
+  test(`a send that failed after it ${outcome} keeps its marker for the restart`, async t => {
+    const id = `maybe-received-${failure.sent}`;
+    const task = await undispatchedMarkerTask(id);
+    const h = createHarness(task.deps);
+    t.after(() => h.queue.dispose());
+    failSessionSends(h, failure.send);
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await waitFor(() => h.queue.projection(id).error);
+    assert.equal(task.state.markerWritten, 1);
+    assert.equal(h.maker.sessions.get(id).sent.length, failure.sent);
+    assert.equal(isMarkerOpen(await task.marker()), true, 'kept for the restart to decide');
+    assert.equal(await task.restartContinuations(), 1);
+  });
+}
+
+test('an undispatched marker whose end write fails is closed when the Host shuts down, without closing the next turn', async t => {
+  for (const nextTurn of [false, true]) {
+    const id = `undispatched-end-retry-${nextTurn}`;
+    let failEnd = true;
+    const task = await undispatchedMarkerTask(id, { markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      if (failEnd) { failEnd = false; throw new Error('disk full'); }
+      return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+    } });
+    let failUser = true;
+    const h = createHarness({ ...task.deps, persistMessage: async (sessionId, input) => {
+      if (input.role === 'user' && failUser) throw new Error('disk full');
+      h.persisted.push({ sessionId, ...input });
+    } });
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await waitFor(() => h.queue.projection(id).error === 'disk full');
+    await settle();
+    assert.equal(failEnd, false, 'the end write was attempted and failed');
+    assert.equal(isMarkerOpen(await task.marker()), true, 'still open after the failed end write');
+    if (nextTurn) {
+      failUser = false;
+      await h.queue.enqueue(id, { clientId: 'b', text: 'second' });
+      await waitFor(() => h.maker.sessions.get(id)?.sent.length === 1);
+      const running = await task.marker();
+      assert.equal(isMarkerOpen(running), true, 'the next turn is open');
+      await settle();
+      assert.equal(isMarkerOpen(await task.marker()), true, 'and stays open while it runs');
+      h.maker.sessions.get(id).emit({ type: 'done', data: {} });
+      await settle();
+      assert.equal((await task.marker()).activeTurnStartedAt, running.activeTurnStartedAt);
+    }
+    await h.queue.dispose();
+    assert.equal(isMarkerOpen(await task.marker()), false, `nextTurn=${nextTurn} ${JSON.stringify(await task.marker())}`);
+    assert.equal(await task.restartContinuations(), 0);
+  }
 });
 
 function providePiWindows(r) {
