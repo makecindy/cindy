@@ -302,3 +302,29 @@ test('a save still running from before a suspend cannot reach the same token on 
   assert.equal(h.coordinator.hasUsageLimitRecovery(SESSION), true);
   h.wait.dispose();
 });
+
+test('a scheduler wait that outlives a hold ends its own run without touching the rebuilt coordinator', async (t) => {
+  const h = build({ file: tmp(t), gateFirstRead: true, registry: true });
+  const failures: string[] = [];
+  h.registry!.onAutoResumeFailed(SESSION, 'run', () => { failures.push('run'); });
+  await h.coordinator.enqueue(SESSION, queued());
+  await h.dispatched;
+  h.coordinator.onTurnEvent(SESSION, 'error', LIMIT_MESSAGE, { sdkError: 'rate_limit' });
+  h.coordinator.onTurnEvent(SESSION, 'done');
+  await until(() => h.reads() > 0, 'old save started');
+  h.wait.suspend();
+  h.rebuild();
+  await h.wait.restoreAll();
+  let released = 0;
+  const original = h.coordinator.releaseScheduledUsageLimitRecovery.bind(h.coordinator);
+  h.coordinator.releaseScheduledUsageLimitRecovery = (...args) => { released++; return original(...args); };
+  h.openGate();
+  await until(() => failures.length > 0, 'old run ended');
+  await h.wait.flush();
+  await flush();
+  assert.deepEqual(failures, ['run']);
+  assert.equal(h.registry!.get(SESSION), undefined);
+  assert.equal(released, 0);
+  assert.equal(h.store.readAll().length, 0);
+  h.wait.dispose();
+});

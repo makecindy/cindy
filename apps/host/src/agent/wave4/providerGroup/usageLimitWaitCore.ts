@@ -43,7 +43,7 @@ export interface HostUsageWaitPorts {
   store: Pick<ReturnType<typeof createUsageLimitRecoveryStore>, 'save' | 'take' | 'readAll' | 'flush'>;
   settleTerminalChildTaskFailure(sessionId: string): void;
   scheduler: Pick<HostSchedulerRecoveryRegistry, 'get' | 'startQuotaWait' | 'resumeQuotaWait' | 'finishUsageLimitWait'
-    | 'finishNetworkRecoveryWait'> | null;
+    | 'finishNetworkRecoveryWait' | 'notifyFailed'> | null;
   network: {
     isLocallyOffline(): boolean;
     noteHardOffline(): void;
@@ -151,6 +151,10 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
   const waitForReset: HostUsageWait['waitForReset'] = async (sessionId, signals, token, recovery, pending) => {
     const { scheduler, network } = ports;
     const mine = () => pending !== undefined && scheduler?.get(sessionId) === pending;
+    const own = epoch;
+    const scope = ports.ownerKey();
+    const stale = () => own !== epoch || suspended || scope !== ports.ownerKey();
+    const endStale = () => { if (pending && mine()) scheduler?.notifyFailed(sessionId, pending.runId, pending.attemptToken); };
     if (scheduler && scheduler.get(sessionId) !== pending) return false;
     if (pending && pending.usageLimitToken !== undefined) {
       pending.usageLimitToken = token;
@@ -158,6 +162,10 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
       scheduler?.startQuotaWait(sessionId, pending);
     }
     if (await usage.onTurnError(sessionId, signals, token, recovery)) return true;
+    if (stale()) {
+      if (pending?.usageLimitToken === token) endStale();
+      return false;
+    }
     if (network) {
       if (isHardOfflineFailure(signals)) network.noteHardOffline();
       if (classifyNetworkRecoveryReason({ ...signals, isOffline: network.isLocallyOffline() }) !== null) {
@@ -169,7 +177,8 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
           }
           const armed = await network.onRecoverableError(sessionId, signals, networkToken);
           if (!armed && pending && mine() && pending.networkRecoveryToken === networkToken) {
-            scheduler?.finishNetworkRecoveryWait(sessionId, networkToken);
+            if (stale()) endStale();
+            else scheduler?.finishNetworkRecoveryWait(sessionId, networkToken);
           }
           return armed;
         }
