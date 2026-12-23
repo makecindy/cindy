@@ -735,7 +735,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     } finally {
       device.polling = false;
       if (device.reachable) device.reconnected = false;
-      if (currentDevice(device)) schedule(device.deviceId);
+      if (devices.get(device.deviceId) === device) {
+        if (device.workers.size) schedule(device.deviceId);
+        else devices.delete(device.deviceId);
+      }
     }
   }
 
@@ -748,7 +751,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     device.workers.delete(state);
     if (!device.workers.size) {
       clearTimer(device);
-      devices.delete(device.deviceId);
+      if (!device.polling) devices.delete(device.deviceId);
     } else if (state.awaiting && !device.offline && ![...device.workers].some(worker => worker.awaiting)) {
       clearTimer(device);
       schedule(device.deviceId);

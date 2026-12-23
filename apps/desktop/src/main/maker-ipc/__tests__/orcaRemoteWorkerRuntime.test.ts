@@ -449,6 +449,56 @@ describe('remote Worker device polling', () => {
     }
   });
 
+  it('keeps one poll in flight when the last Worker is replaced on the same device', async () => {
+    const { runtime, invoke, polls } = setupPolling();
+    const pending = Promise.withResolvers<unknown>();
+    const replacement = { ...other, deviceId: ref.deviceId, pendingReport };
+    try {
+      invoke.mockImplementationOnce(() => pending.promise);
+      runtime.track(ref);
+      const first = runtime.pollNow();
+      runtime.untrack(ref.proxySessionId);
+      runtime.track(replacement);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await runtime.pollNow();
+      expect(polls(ref.deviceId)).toHaveLength(1);
+      pending.reject(new Error('[DEVICE_OFFLINE] previous Worker'));
+      await first;
+      expect(runtime.isReachable(replacement.proxySessionId)).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(polls(ref.deviceId)).toHaveLength(2);
+      expect(runtime.isTurnRunning(replacement.proxySessionId)).toBe(true);
+    } finally {
+      runtime.stop();
+      pending.resolve({ sessions: [] });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  it.each([false, true])('retires only the empty device that started the poll (reset=%s)', async reset => {
+    const { runtime, invoke, polls } = setupPolling();
+    const pending = Promise.withResolvers<unknown>();
+    try {
+      invoke.mockImplementationOnce(() => pending.promise);
+      runtime.track(ref);
+      const first = runtime.pollNow();
+      runtime.untrack(ref.proxySessionId);
+      if (reset) {
+        runtime.reset();
+        runtime.track(ref);
+      }
+      pending.resolve({ sessions: [] });
+      await first;
+      expect(vi.getTimerCount()).toBe(reset ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(polls(ref.deviceId)).toHaveLength(reset ? 2 : 1);
+    } finally {
+      runtime.stop();
+      pending.resolve({ sessions: [] });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
   it('drops old timers and in-flight results across owner changes, reset and stop', async () => {
     let current = true;
     const { runtime, invoke, polls, deps } = setupPolling(() => current);
