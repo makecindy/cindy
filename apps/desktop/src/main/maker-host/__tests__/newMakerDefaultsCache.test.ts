@@ -571,6 +571,18 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8')).toBe(true);
   });
 
+  it('providerModelMemory 中该模型记住的 effort 优先于旧草稿 effort', () => {
+    seed({
+      lastByVendor: { cc: { model: 'claude-opus-4-8', effort: 'medium', providerId: 'anthropic' } },
+      fastModeByModel: {},
+      effortByModel: { 'claude-opus-4-8': 'medium' },
+    });
+    setProviderModelMemoryCache({
+      'claude-code:anthropic': { effortByModel: { 'claude-opus-4-8': 'high' }, fastByModel: {} },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').effort).toBe('high');
+  });
+
   it('providerModelMemory 镜像就绪时随返回(device-link 草稿列表行的真实读源)', () => {
     setProviderModelMemoryCache({
       'claude-code:anthropic': { effortByModel: { 'claude-opus-4-8': 'low' }, fastByModel: { 'claude-opus-4-8': true } },
