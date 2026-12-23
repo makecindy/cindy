@@ -1310,6 +1310,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             className={cn(
               'mt-1.5 flex items-center gap-1.5',
               'text-11 font-medium leading-none tabular-nums',
+              inPinnedSection && 'h-4',
               isActive ? 'text-sidebar-item-active-foreground' : 'text-[var(--text-tertiary)]',
             )}
           >

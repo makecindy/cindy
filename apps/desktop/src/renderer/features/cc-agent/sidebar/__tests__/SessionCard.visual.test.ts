@@ -2423,4 +2423,73 @@ describe('pinned card bottom-bar status indicator', () => {
       },
     );
   });
+
+  it('keeps the bottom bar on one fixed height budget for idle and every status so mixed rows align', () => {
+    withTaskInfoFields([], () => {
+      const kinds = ['idle', ...statuses] as const;
+      const budgets = kinds.map((kind) => {
+        mocks.attentionKindBySession.clear();
+        mocks.queuedInputSessionIds.clear();
+        const session: Session = {
+          ...base,
+          id: `pinned-height-${kind}`,
+          title: '同一长度标题',
+          pinnedAt: '2026-01-01T00:00:00.000Z',
+        };
+        let hasAttentionNotification = false;
+        let isRunning = false;
+        if (kind === 'done' || kind === 'awaiting' || kind === 'error') {
+          mocks.attentionKindBySession.set(session.id, kind);
+          hasAttentionNotification = true;
+        } else if (kind === 'running') {
+          isRunning = true;
+        } else if (kind === 'queued') {
+          mocks.queuedInputSessionIds.add(session.id);
+        } else if (kind === 'auto-continue') {
+          Object.assign(session, {
+            status: 'active' as const,
+            autoContinuePending: true,
+            activeTurnStartedAt: 1000,
+            lastTurnEndedAt: 500,
+            interruptedTurnStartedAt: null,
+          });
+        }
+        const view = render(
+          createElement(SessionCard, {
+            variant: 'card',
+            session,
+            pinnedRow: true,
+            isActive: false,
+            isSelected: false,
+            isRunning,
+            isAttached: false,
+            hasAttentionNotification,
+            onClick: vi.fn(),
+            onAction: vi.fn(),
+            onRename: vi.fn(),
+            onTogglePin: vi.fn(),
+            projectOptions: [],
+          }),
+        );
+        const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const preview = card.querySelector('p')!;
+        const bottomBar = preview.nextElementSibling as HTMLElement;
+        const indicator = bottomBar.querySelector<HTMLElement>('[data-sidebar-right-status]');
+        expect(indicator === null).toBe(kind === 'idle');
+        const budget = {
+          preview: `${preview.className}|${preview.getAttribute('style') ?? ''}`,
+          bottomBar: bottomBar.className,
+          fixedHeight: /(?:^|\s)h-4(?:\s|$)/.test(bottomBar.className),
+        };
+        view.unmount();
+        return { kind, budget };
+      });
+
+      for (const { kind, budget } of budgets) {
+        expect(budget.preview, kind).toBe(budgets[0].budget.preview);
+        expect(budget.bottomBar, kind).toBe(budgets[0].budget.bottomBar);
+        expect(budget.fixedHeight, kind).toBe(true);
+      }
+    });
+  });
 });
