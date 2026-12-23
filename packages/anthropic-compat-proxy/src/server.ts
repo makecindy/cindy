@@ -769,6 +769,21 @@ function flattenResponseHeaders(raw: IncomingMessage['headers']): Record<string,
   return out;
 }
 
+function mergeHeadersCaseInsensitive(
+  base: Readonly<Record<string, string>>,
+  overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...base };
+  for (const [key, value] of Object.entries(overrides)) {
+    const lower = key.toLowerCase();
+    for (const existingKey of Object.keys(merged)) {
+      if (existingKey.toLowerCase() === lower) delete merged[existingKey];
+    }
+    merged[key] = value;
+  }
+  return merged;
+}
+
 function extractBodyModel(body: Buffer): string {
   try {
     const parsed: unknown = JSON.parse(body.toString('utf8'));
@@ -869,7 +884,9 @@ function forward(
     return;
   }
   const actualTarget = overrideTarget ?? target;
-  let actualHeaders = headerOverride ? { ...headers, ...headerOverride } : headers;
+  let actualHeaders = headerOverride
+    ? mergeHeadersCaseInsensitive(headers, headerOverride)
+    : headers;
   if (headerDelete && headerDelete.length > 0) {
     if (actualHeaders === headers) actualHeaders = { ...headers };
     const toDelete = new Set(headerDelete.map((h) => h.toLowerCase()));
@@ -911,11 +928,10 @@ function forward(
     port: actualTarget.port,
     method,
     path: upstreamPath,
-    headers: {
-      ...actualHeaders,
+    headers: mergeHeadersCaseInsensitive(actualHeaders, {
       host: formatHostHeader(actualTarget.hostname, actualTarget.port, actualTarget.protocol),
       'content-length': String(bodyBytes),
-    },
+    }),
     timeout: UPSTREAM_SOCKET_TIMEOUT_MS,
     autoSelectFamilyAttemptTimeout: UPSTREAM_CONNECT_ATTEMPT_TIMEOUT_MS,
   };
@@ -2848,7 +2864,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         );
         transformed = rewritten.body;
         if (rewritten.contentType) {
-          route.headerOverride = { ...route.headerOverride, 'content-type': rewritten.contentType };
+          route.headerOverride = mergeHeadersCaseInsensitive(
+            route.headerOverride ?? {},
+            { 'content-type': rewritten.contentType },
+          );
         }
       }
     } catch (err) {
