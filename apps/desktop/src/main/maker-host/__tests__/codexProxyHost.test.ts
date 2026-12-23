@@ -4450,6 +4450,221 @@ describe('codex proxy host', () => {
     }
   });
 
+  it('recovers HTTP-only 200 SSE reasoning content errors once per route, resets on model or upstream switch, and isolates other threads', async () => {
+    const host = await freshCodexProxyHost(true);
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const errorMessage = "Krill: [ArrayParam] [input[464].content] [array_above_max_length] Invalid 'input[464].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead. (HTTP 400, invalid_request_error)";
+    const textReasoning = { type: 'reasoning', summary: [], content: [{ type: 'text', text: 'Provider text reasoning' }], encrypted_content: 'blob' };
+    const kept = [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Continue' }] },
+      { type: 'reasoning', id: 'rs_empty', summary: [], content: [], encrypted_content: 'native' },
+      { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'inspect', arguments: '{}' },
+      { type: 'function_call_output', id: 'fco_1', call_id: 'call_1', output: 'ok' },
+    ];
+    let alwaysFailSse = false;
+    const makeUpstream = () => {
+      const seen: Array<{ model: string; input: unknown[] }> = [];
+      const server = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model: string; input: unknown[] };
+        seen.push(body);
+        const hasNonEmptyReasoning = body.input.some(
+          (item) => typeof item === 'object' && item !== null && (item as { type?: string }).type === 'reasoning'
+            && Array.isArray((item as { content?: unknown }).content)
+            && ((item as { content: unknown[] }).content.length > 0),
+        );
+        if (alwaysFailSse || hasNonEmptyReasoning) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.end(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', code: 'array_above_max_length', message: errorMessage } })}\n\n`);
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_ok', output: [] } })}\n\n`);
+      });
+      return { server, seen };
+    };
+    const upstreamA = makeUpstream();
+    const upstreamB = makeUpstream();
+    await new Promise<void>(resolve => upstreamA.server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>(resolve => upstreamB.server.listen(0, '127.0.0.1', resolve));
+    const urlA = `http://127.0.0.1:${(upstreamA.server.address() as AddressInfo).port}`;
+    const urlB = `http://127.0.0.1:${(upstreamB.server.address() as AddressInfo).port}`;
+    let activeUpstream = urlA;
+    mockState.createAnthropicCompatProxy.mockImplementation((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        ...opts, upstream: urlA, resolveOutboundProxy: () => null,
+        routingTransform: async (body, ctx) => ({ ...(await opts.routingTransform?.(body, ctx)), upstreamOverride: activeUpstream }),
+      }),
+    );
+    try {
+      host.setCodexProxyAuthInjection('env-key');
+      await host.ensureCodexProxyReady();
+      const proxyUrl = host.getCodexProxyEndpoint()!;
+      host.registerComposed('session-sse', 'thread-sse', 'PRODUCT_PROMPT');
+      host.registerComposed('session-sse-sibling', 'thread-sse-sibling', 'PRODUCT_PROMPT');
+
+      const postSse = (threadId: string, model: string) => new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
+        const req = httpRequest(proxyUrl + '/v1/responses', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+        }, res => {
+          const chunks: Buffer[] = [];
+          res.on('data', c => chunks.push(Buffer.from(c)));
+          res.once('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.once('error', reject);
+        req.end(JSON.stringify({ model, stream: true, input: [textReasoning, ...kept] }));
+      });
+
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-unregistered', threadId: 'thread-unregistered', message: errorMessage })).toBeNull();
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-sse', threadId: 'thread-sse', message: 'invalid_encrypted_content' })).toBeNull();
+
+      const first = await postSse('thread-sse', 'krill/gpt-6.3-astra');
+      expect(first.status).toBe(200);
+      expect(first.text).toContain('array_above_max_length');
+      expect(upstreamA.seen).toHaveLength(1);
+      expect(upstreamA.seen[0]!.input).toHaveLength(kept.length + 1);
+
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-sse', threadId: 'thread-sse', message: errorMessage })).toBe('responses_reasoning_content');
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-sse', threadId: 'thread-sse', message: errorMessage })).toBeNull();
+
+      const retry = await postSse('thread-sse', 'krill/gpt-6.3-astra');
+      expect(retry.status).toBe(200);
+      expect(retry.text).toContain('response.completed');
+      expect(upstreamA.seen).toHaveLength(2);
+      expect(upstreamA.seen[1]!.input).toEqual(kept);
+
+      const sibling = await postSse('thread-sse-sibling', 'krill/gpt-6.3-astra');
+      expect(sibling.text).toContain('array_above_max_length');
+      expect(upstreamA.seen[2]!.input).toHaveLength(kept.length + 1);
+
+      alwaysFailSse = true;
+      const persistent = await postSse('thread-sse', 'krill/gpt-6.3-astra');
+      expect(persistent.text).toContain('array_above_max_length');
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-sse', threadId: 'thread-sse', message: errorMessage })).toBeNull();
+      alwaysFailSse = false;
+
+      const switchedModelFail = await postSse('thread-sse', 'gpt-6.2-sol');
+      expect(switchedModelFail.text).toContain('array_above_max_length');
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-sse', threadId: 'thread-sse', message: errorMessage })).toBe('responses_reasoning_content');
+      const switchedModelRetry = await postSse('thread-sse', 'gpt-6.2-sol');
+      expect(switchedModelRetry.text).toContain('response.completed');
+      expect(upstreamA.seen.at(-1)!.input).toEqual(kept);
+
+      activeUpstream = urlB;
+      const switchedUpstreamFail = await postSse('thread-sse', 'gpt-6.2-sol');
+      expect(switchedUpstreamFail.text).toContain('array_above_max_length');
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-sse', threadId: 'thread-sse', message: errorMessage })).toBe('responses_reasoning_content');
+      const switchedUpstreamRetry = await postSse('thread-sse', 'gpt-6.2-sol');
+      expect(switchedUpstreamRetry.text).toContain('response.completed');
+      expect(upstreamB.seen.at(-1)!.input).toEqual(kept);
+
+      host.unregister('session-sse');
+      host.registerComposed('session-sse', 'thread-sse', 'PRODUCT_PROMPT');
+      const afterUnregisterFail = await postSse('thread-sse', 'gpt-6.2-sol');
+      expect(afterUnregisterFail.text).toContain('array_above_max_length');
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-sse', threadId: 'thread-sse', message: errorMessage })).toBe('responses_reasoning_content');
+    } finally {
+      host.unregister('session-sse');
+      host.unregister('session-sse-sibling');
+      await host.disposeCodexProxy();
+      upstreamA.server.closeAllConnections();
+      upstreamB.server.closeAllConnections();
+      await new Promise<void>(resolve => upstreamA.server.close(() => resolve()));
+      await new Promise<void>(resolve => upstreamB.server.close(() => resolve()));
+      mockState.realStripTransforms = false;
+    }
+  });
+
+  it('applies reasoning content recovery and pre-stripping on namespaced custom provider /responses routes', async () => {
+    const host = await freshCodexProxyHost(true);
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const errorMessage = "Invalid 'input[464].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead.";
+    const routeId = '0123456789abcdef0123';
+    const customPath = `/_cindy/custom-provider/${routeId}/responses`;
+    const reasoning = { type: 'reasoning', summary: [], content: [{ type: 'text', text: 'Custom reasoning' }], encrypted_content: 'blob' };
+    const kept = [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Continue custom' }] },
+      { type: 'function_call_output', call_id: 'call_custom', output: 'done' },
+    ];
+    const seen: Array<{ input: unknown[] }> = [];
+    let respondSse = false;
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { input: unknown[] };
+      seen.push(body);
+      const hasBad = body.input.some(
+        (item) => typeof item === 'object' && item !== null && (item as { type?: string }).type === 'reasoning'
+          && Array.isArray((item as { content?: unknown }).content)
+          && ((item as { content: unknown[] }).content.length > 0),
+      );
+      if (respondSse) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end(hasBad
+          ? `event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: errorMessage } })}\n\n`
+          : `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_custom', output: [] } })}\n\n`);
+        return;
+      }
+      res.writeHead(hasBad ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(hasBad ? { error: { message: errorMessage } } : { output: [] }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    mockState.createAnthropicCompatProxy.mockImplementation((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        ...opts, upstream: upstreamUrl, resolveOutboundProxy: () => null,
+        routingTransform: async () => ({ upstreamOverride: upstreamUrl, pathOverride: '/responses' }),
+      }),
+    );
+    try {
+      host.setCodexProxyAuthInjection('env-key');
+      await host.ensureCodexProxyReady();
+      const proxyUrl = host.getCodexProxyEndpoint()!;
+      host.registerComposed('session-custom-400', 'thread-custom-400', 'PRODUCT_PROMPT');
+      host.registerComposed('session-custom-sse', 'thread-custom-sse', 'PRODUCT_PROMPT');
+
+      const postCustom = (threadId: string, stream = false) => new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
+        const req = httpRequest(proxyUrl + customPath, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+        }, res => {
+          const chunks: Buffer[] = [];
+          res.on('data', c => chunks.push(Buffer.from(c)));
+          res.once('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.once('error', reject);
+        req.end(JSON.stringify({ model: 'gpt-6.3-astra', ...(stream ? { stream: true } : {}), input: [reasoning, ...kept] }));
+      });
+
+      const first400 = await postCustom('thread-custom-400');
+      expect(first400.status).toBe(200);
+      expect(seen).toHaveLength(2);
+      expect(seen[1]!.input).toEqual(kept);
+
+      const second400 = await postCustom('thread-custom-400');
+      expect(second400.status).toBe(200);
+      expect(seen).toHaveLength(3);
+      expect(seen[2]!.input).toEqual(kept);
+
+      respondSse = true;
+      const sseFail = await postCustom('thread-custom-sse', true);
+      expect(sseFail.text).toContain('array too long');
+      expect(host.armCodexHttpRecovery({ sessionId: 'session-custom-sse', threadId: 'thread-custom-sse', message: errorMessage })).toBe('responses_reasoning_content');
+      const sseRetry = await postCustom('thread-custom-sse', true);
+      expect(sseRetry.text).toContain('response.completed');
+      expect(seen.at(-1)!.input).toEqual(kept);
+    } finally {
+      host.unregister('session-custom-400');
+      host.unregister('session-custom-sse');
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+      mockState.realStripTransforms = false;
+    }
+  });
+
   it.each(['collaboration', 'multi_agent_v1', 'multi_agent_v2'])('marks restored %s collaboration calls after namespace lowering (#9183)', async namespace => {
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');

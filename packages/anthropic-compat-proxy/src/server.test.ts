@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { EventEmitter } from 'node:events';
 import { Transform } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +22,7 @@ import {
   createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
   createImageGenerationIdRecoveryRule,
+  createResponsesReasoningContentRecoveryRule,
   createToolExchangeAdjacencyRecoveryRule,
   createToolUseProviderSpecificFieldsRecoveryRule,
   createToolReferenceRecoveryRule,
@@ -2738,6 +2739,104 @@ describe('anthropic-compat-proxy routingTransform', () => {
     expect(upstream.bodies).toHaveLength(2);
     expect(upstream.bodies[1]).not.toContain('encrypted_content');
   });
+
+  it.each(['/v1/responses', '/v1/responses/compact'] as const)(
+    'recovers non-reasoning_text reasoning content and zstd-encoded 400s on %s without looping',
+    async (endpoint) => {
+      const errBody = JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'array_above_max_length',
+          message: "Krill: [ArrayParam] [input[464].content] [array_above_max_length] Invalid 'input[464].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead. (HTTP 400, invalid_request_error)",
+        },
+      });
+      const kept = [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Continue' }] },
+        { type: 'reasoning', id: 'rs_empty', summary: [], content: [], encrypted_content: 'native' },
+        { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+      ];
+      let mode: 'plain' | 'zstd' | 'always-fail' | 'bad-zstd' | 'other-400' = 'plain';
+      const upstream = await startFakeUpstream((_idx, raw, res) => {
+        const parsed = JSON.parse(raw) as { input: Array<{ type?: string; content?: unknown }> };
+        const hasNonEmptyReasoning = parsed.input.some(
+          (item) => item.type === 'reasoning' && Array.isArray(item.content) && item.content.length > 0,
+        );
+        if (mode === 'other-400') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'unrelated bad request' } }));
+          return;
+        }
+        if (mode === 'bad-zstd') {
+          res.writeHead(400, { 'content-type': 'application/json', 'content-encoding': 'zstd' });
+          res.end(Buffer.from('not-valid-zstd-bytes'));
+          return;
+        }
+        if (mode === 'always-fail' || hasNonEmptyReasoning) {
+          if (mode === 'zstd') {
+            res.writeHead(400, { 'content-type': 'application/json', 'content-encoding': 'zstd' });
+            res.end(zstdCompressSync(Buffer.from(errBody, 'utf8')));
+          } else {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(errBody);
+          }
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ output: [] }));
+      });
+      upstreamClose = upstream.close;
+      const onRetry = vi.fn();
+      proxy = await createAnthropicCompatProxy({
+        upstream: upstream.url,
+        transformRequest: [],
+        recoveryRules: [createResponsesReasoningContentRecoveryRule({ onRetry })],
+      });
+
+      const send = (payload: unknown, threadId: string) => fetch(`${proxy!.url}${endpoint}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'thread-id': threadId },
+        body: JSON.stringify(payload),
+      });
+
+      const textPartHistory = {
+        model: 'krill/gpt-6.3-astra',
+        input: [{ type: 'reasoning', summary: [], content: [{ type: 'text', text: 'Non-standard reasoning' }], encrypted_content: 'blob' }, ...kept],
+      };
+      mode = 'plain';
+      const r1 = await send(textPartHistory, 'thread-text');
+      expect(r1.status).toBe(200);
+      expect(upstream.bodies).toHaveLength(2);
+      expect(JSON.parse(upstream.bodies[1]!).input).toEqual(kept);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+
+      const zstdHistory = {
+        model: 'krill/gpt-6.3-astra',
+        input: [{ type: 'reasoning', summary: [], content: [{ type: 'reasoning_text', text: 'Private reasoning' }], encrypted_content: 'blob' }, ...kept],
+      };
+      mode = 'zstd';
+      const r2 = await send(zstdHistory, 'thread-zstd');
+      expect(r2.status).toBe(200);
+      expect(upstream.bodies).toHaveLength(4);
+      expect(JSON.parse(upstream.bodies[3]!).input).toEqual(kept);
+      expect(onRetry).toHaveBeenCalledTimes(2);
+
+      mode = 'always-fail';
+      const r3 = await send(textPartHistory, 'thread-always-fail');
+      expect(r3.status).toBe(400);
+      expect(upstream.bodies).toHaveLength(6);
+
+      mode = 'bad-zstd';
+      const r4 = await send(zstdHistory, 'thread-bad-zstd');
+      expect(r4.status).toBe(400);
+      expect(upstream.bodies).toHaveLength(7);
+
+      mode = 'other-400';
+      const r5 = await send(textPartHistory, 'thread-other');
+      expect(r5.status).toBe(400);
+      expect(upstream.bodies).toHaveLength(8);
+    },
+  );
 
   it('encrypted retry after override still hits the override upstream', async () => {
     const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
