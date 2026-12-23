@@ -13,7 +13,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig,
   type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { createHostSubscriptionAccountFacts, type SubscriptionAccountChange,
+import { createHostSubscriptionAccountFacts, subscriptionCredentialFingerprint, type SubscriptionAccountChange,
   type SubscriptionAccountFactsReaders } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
@@ -340,7 +340,7 @@ test('sign-out, login, account switch and quota reset discard the account read i
   f.source.invalidate('anthropic', null, 'login');
   assert.equal((await f.source.facts('anthropic', id, ok))?.authenticated, true);
   f.source.invalidate('anthropic', id, 'quota-reset');
-  f.source.rejectCredential('anthropic', id);
+  f.source.rejectCredential('anthropic', id, { owner: f.state.owner });
   assert.equal(f.source.known('anthropic', id), null);
   const other = f.ids.anthropic1!;
   const otherDir = path.join(os.homedir(), `.claude-${other}`);
@@ -376,7 +376,7 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
   const changes: SubscriptionAccountChange[] = [];
   f.source.onAccountChange(change => changes.push(change));
   assert.equal((await f.source.facts('openai', id, ok))?.authenticated, true);
-  f.source.rejectCredential('openai', id);
+  f.source.rejectCredential('openai', id, { owner: f.state.owner });
   assert.deepEqual(f.source.known('openai', id), { authenticated: false, identity: 'f@example.invalid' });
   assert.deepEqual(await f.source.facts('openai', id, ok), { authenticated: false, identity: 'f@example.invalid' });
   f.state.now = START + 30_000;
@@ -387,10 +387,10 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
   f.state.now = START + 90_000;
   const pending = f.source.facts('openai', id, ok);
   const second = writeCodexLogin(dir, 'f@example.invalid', 'workspace-f');
-  f.source.rejectCredential('openai', id, second);
+  f.source.rejectCredential('openai', id, { owner: f.state.owner, token: second });
   assert.deepEqual(await pending, { authenticated: false, identity: 'f@example.invalid' });
   f.state.now = START + 120_000;
-  f.source.rejectCredential('openai', id, first);
+  f.source.rejectCredential('openai', id, { owner: f.state.owner, token: first });
   f.state.now = START + 150_000;
   assert.deepEqual(await f.source.facts('openai', id, ok), { authenticated: false, identity: 'f@example.invalid' });
   writeCodexLogin(dir, 'f@example.invalid', 'workspace-f');
@@ -401,7 +401,7 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
   f.state.claudeUsage.set(claudeDir, quota.promise as unknown as ClaudeUsage);
   const reading = f.source.facts('anthropic', claudeId, ok);
   while (f.state.usageCalls.length === 0) await new Promise(resolve => setImmediate(resolve));
-  f.source.rejectCredential('anthropic', claudeId);
+  f.source.rejectCredential('anthropic', claudeId, { owner: f.state.owner });
   quota.resolve(null);
   assert.deepEqual(await reading, { authenticated: false, identity: 'g@example.invalid' });
   assert.equal(f.state.usageCalls.length, 1);
@@ -411,7 +411,7 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
   f.state.now = START + 210_000;
   f.source.invalidate('anthropic', claudeId, 'quota-reset');
   assert.equal((await f.source.facts('anthropic', claudeId, ok))?.authenticated, true);
-  f.source.rejectCredential('anthropic', claudeId);
+  f.source.rejectCredential('anthropic', claudeId, { owner: f.state.owner });
   f.source.invalidate('anthropic', claudeId, 'login');
   assert.equal((await f.source.facts('anthropic', claudeId, ok))?.authenticated, true);
   assert.deepEqual(changes.map(change => change.reason), ['token-invalidated', 'token-invalidated', 'token-invalidated', 'token-invalidated',
@@ -420,7 +420,7 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
 
 function switchingSlots() {
   const s = { now: START, owner: 'owner-a', hold: 0, held: false, fail: false, unmarked: false,
-    who: new Map<string, string | null>(), workspace: 'workspace-1' };
+    who: new Map<string, string | null>(), workspace: 'workspace-1', token: undefined as string | undefined };
   const changes: string[] = [];
   const source = createHostSubscriptionAccountFacts({
     pool: () => ({ ...defaultPool(), accounts: ['slot', 'other'].map(id => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id,
@@ -431,7 +431,8 @@ function switchingSlots() {
       const who = s.who.get(accountId);
       if (!who) return { authenticated: false };
       if (s.unmarked) return { authenticated: true };
-      return provider === 'openai' ? { authenticated: true, identity: who, accountKey: `${who.trim().toLowerCase()}|${s.workspace}` }
+      return provider === 'openai' ? { authenticated: true, identity: who, accountKey: `${who.trim().toLowerCase()}|${s.workspace}`,
+        ...(s.token ? { credential: subscriptionCredentialFingerprint(s.token) } : {}) }
         : { authenticated: true, identity: who };
     },
     async readUsage() { return undefined; },
@@ -463,7 +464,7 @@ test('a different account in a slot is announced once even after a sign-out, a f
     f.s.held = false;
     f.s.hold++;
     assert.equal((await f.read(provider))?.identity, 'e@example.invalid');
-    f.source.rejectCredential(provider, 'slot');
+    f.source.rejectCredential(provider, 'slot', { owner: f.s.owner });
     f.source.invalidate(provider, 'slot', 'logout');
     f.source.invalidate(provider, null, 'login');
     assert.equal(await login('f@example.invalid'), 'f@example.invalid');
@@ -493,7 +494,7 @@ test('the same account coming back, a login without an account mark, another slo
     await f.read(provider);
     f.s.who.set('slot', ' A@Example.invalid ');
     assert.equal((await f.read(provider))?.authenticated, true);
-    f.source.rejectCredential(provider, 'slot');
+    f.source.rejectCredential(provider, 'slot', { owner: f.s.owner });
     f.source.invalidate(provider, 'slot', 'login');
     f.s.who.set('slot', 'a@example.invalid');
     await f.read(provider);
@@ -518,6 +519,96 @@ test('the same account coming back, a login without an account mark, another slo
     assert.deepEqual(f.changes.slice(2), ['slot:account-switch'], provider);
     f.source.close();
   }
+});
+
+test('a rejection reported for the current owner right after a switch or during a hold is kept, and a late one from the previous owner is ignored', async () => {
+  for (const provider of ['openai', 'anthropic'] as const) {
+    const switched = switchingSlots();
+    switched.s.who.set('slot', 'a@example.invalid');
+    switched.s.token = 'fake-token-a';
+    assert.equal((await switched.read(provider))?.authenticated, true);
+    switched.s.owner = 'owner-b';
+    switched.s.who.set('slot', 'b@example.invalid');
+    switched.s.token = 'fake-token-b';
+    switched.source.rejectCredential(provider, 'slot', { owner: 'owner-b', token: 'fake-token-b' });
+    assert.deepEqual(await switched.source.facts(provider, 'slot', ok), { authenticated: false, identity: 'b@example.invalid' }, provider);
+    assert.deepEqual(switched.changes, ['slot:token-invalidated'], provider);
+    switched.source.close();
+
+    const held = switchingSlots();
+    held.s.who.set('slot', 'a@example.invalid');
+    held.s.token = 'fake-token-a';
+    assert.equal((await held.read(provider))?.authenticated, true);
+    held.s.held = true;
+    held.s.hold++;
+    assert.doesNotThrow(() => held.source.rejectCredential(provider, 'slot', { owner: 'owner-a', token: 'fake-token-a' }));
+    held.s.held = false;
+    assert.deepEqual(await held.source.facts(provider, 'slot', ok), { authenticated: false, identity: 'a@example.invalid' }, provider);
+    assert.deepEqual(held.changes, ['slot:token-invalidated'], provider);
+    held.source.close();
+
+    const late = switchingSlots();
+    late.s.who.set('slot', 'a@example.invalid');
+    late.s.token = 'fake-token-a';
+    assert.equal((await late.read(provider))?.authenticated, true);
+    late.s.owner = 'owner-b';
+    late.s.who.set('slot', 'b@example.invalid');
+    late.s.token = 'fake-token-b';
+    assert.equal((await late.read(provider))?.authenticated, true);
+    late.source.rejectCredential(provider, 'slot', { owner: 'owner-a' });
+    late.source.rejectCredential(provider, 'slot', { owner: 'owner-a', token: 'fake-token-a' });
+    assert.equal(late.source.known(provider, 'slot')?.authenticated, true, provider);
+    assert.deepEqual(await late.source.facts(provider, 'slot', ok), { authenticated: true, identity: 'b@example.invalid',
+      ...(provider === 'openai' ? { accountKey: 'b@example.invalid|workspace-1' } : {}) }, provider);
+    assert.deepEqual(late.changes, [], provider);
+    late.source.close();
+  }
+});
+
+test('a rejected OpenAI token keeps the account out while its token cannot be read, and only a different token clears the rejection', async () => {
+  const f = switchingSlots();
+  f.s.who.set('slot', 'a@example.invalid');
+  f.s.token = 'fake-token-1';
+  assert.equal((await f.read('openai'))?.authenticated, true);
+  f.source.rejectCredential('openai', 'slot', { owner: 'owner-a', token: 'fake-token-1' });
+  f.s.token = undefined;
+  assert.deepEqual(await f.read('openai'), { authenticated: false, unavailable: true });
+  f.s.token = 'fake-token-1';
+  assert.deepEqual(await f.read('openai'), { authenticated: false, identity: 'a@example.invalid' });
+  f.s.token = 'fake-token-2';
+  assert.equal((await f.read('openai'))?.authenticated, true);
+  f.s.token = undefined;
+  assert.equal((await f.read('openai'))?.authenticated, true);
+  f.source.close();
+});
+
+test('an empty Claude quota read keeps the last quota only for the same plan with a window still live, and a failed quota read keeps it', async t => {
+  const f = await fixture(t, { anthropic: [{ lastConfirmedIdentity: 'p@example.invalid' }] });
+  const id = f.ids.anthropic0!;
+  const dir = path.join(os.homedir(), `.claude-${id}`);
+  const resetsAt = Math.floor((START + 3_600_000) / 1000);
+  const quota = (utilization: number) => ({ rateLimits: { five_hour: { utilization, resets_at: resetsAt } } });
+  const fiveHour = async () => (await f.source.facts('anthropic', id, ok))?.usage?.claudeUsage?.fiveHour?.utilization;
+  f.state.claude.set(dir, { loggedIn: true, email: 'p@example.invalid', subscriptionType: 'max' });
+  f.state.claudeUsage.set(dir, quota(40));
+  assert.equal(await fiveHour(), 40);
+  f.state.now = START + 180_000;
+  f.state.claudeUsage.set(dir, null);
+  assert.equal(await fiveHour(), 40);
+  f.state.now = START + 360_000;
+  f.state.claudeUsage.set(dir, new Error('quota read failed'));
+  assert.equal(await fiveHour(), 40);
+  f.state.now = START + 540_000;
+  f.state.claude.set(dir, { loggedIn: true, email: 'p@example.invalid', subscriptionType: 'pro' });
+  f.state.claudeUsage.set(dir, null);
+  assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: true, identity: 'p@example.invalid' });
+  f.state.now = START + 720_000;
+  f.state.claudeUsage.set(dir, quota(70));
+  assert.equal(await fiveHour(), 70);
+  f.state.now = START + 3_700_000;
+  f.state.claudeUsage.set(dir, null);
+  assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: true, identity: 'p@example.invalid' });
+  assert.equal(f.state.usageCalls.length, 6);
 });
 
 test('a bound default account stops reading as signed in once its binding is removed, including from the cache', async t => {

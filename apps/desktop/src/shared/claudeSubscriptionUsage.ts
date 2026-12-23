@@ -278,6 +278,16 @@ function mergeHeaderWindow(
   };
 }
 
+export function hasLiveClaudeQuotaWindow(snapshot: ClaudeSubscriptionUsageSnapshot | null | undefined, nowMs: number): boolean {
+  if (!snapshot) return false;
+  const live = (w: { utilization?: unknown; resetsAt?: number | null } | null | undefined) =>
+    typeof w?.utilization === 'number'
+    && Number.isFinite(w.utilization)
+    && (w.resetsAt == null || !Number.isFinite(w.resetsAt) || w.resetsAt <= 0 || w.resetsAt * 1000 > nowMs);
+  return live(snapshot.fiveHour) || live(snapshot.sevenDay)
+    || (snapshot.scoped ?? []).some((w) => live(w));
+}
+
 export function mergeClaudeSubscriptionUsageSnapshot(
   prev: ClaudeSubscriptionUsageSnapshot | null,
   incoming: ClaudeSubscriptionUsageSnapshot,

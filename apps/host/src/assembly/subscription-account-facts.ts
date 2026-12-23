@@ -59,7 +59,8 @@ export function createHostSubscriptionAccountFactsSource(deps: HostSubscriptionA
         const status = await deps.claude.refreshClaudeCliLoginStatus({
           ...(configDir ? { configDir } : {}), ...(force ? { force: true, requireFresh: true } : {}),
         });
-        return { authenticated: status.loggedIn, identity: status.email, longLivedToken: status.loggedIn && !!status.longLivedToken };
+        return { authenticated: status.loggedIn, identity: status.email, longLivedToken: status.loggedIn && !!status.longLivedToken,
+          ...(status.subscriptionType ? { plan: status.subscriptionType } : {}) };
       }
       const legacy = readLegacyCodexProviderId(accountId);
       if (legacy) {

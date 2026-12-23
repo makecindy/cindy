@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/usageView.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
+import { hasLiveClaudeQuotaWindow } from '../../../../../desktop/src/shared/claudeSubscriptionUsage.js';
 import type { SubscriptionAccountConfig, SubscriptionPoolConfig,
   SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
 
@@ -29,6 +30,7 @@ export interface SubscriptionAccountAuthRead {
   accountKey?: string;
   longLivedToken?: boolean;
   credential?: string;
+  plan?: string;
 }
 
 export type SubscriptionAccountChangeReason = 'login' | 'logout' | 'account-switch' | 'quota-reset' | 'token-invalidated';
@@ -60,7 +62,7 @@ export interface HostSubscriptionAccountFactsSource {
   facts(provider: SubscriptionProvider, accountId: string, check: Check): Promise<HostSubscriptionAccountFacts | null>;
   known(provider: SubscriptionProvider, accountId: string): HostSubscriptionAccountFacts | null;
   invalidate(provider: SubscriptionProvider, accountId: string | null, reason: Exclude<SubscriptionAccountChangeReason, 'token-invalidated'>): void;
-  rejectCredential(provider: SubscriptionProvider, accountId: string, token?: string): void;
+  rejectCredential(provider: SubscriptionProvider, accountId: string, failure: { owner: string; token?: string }): void;
   onAccountChange(listener: (change: SubscriptionAccountChange) => void): () => void;
   close(): void;
 }
@@ -77,6 +79,7 @@ interface Entry {
   usageAt?: number;
   usageRetryAt?: number;
   credential?: string;
+  plan?: string;
   stamp: Stamp;
 }
 
@@ -127,12 +130,16 @@ export function createHostSubscriptionAccountFacts(
   const keyOf = (provider: SubscriptionProvider, accountId: string) => `${provider}:${accountId}`;
 
   const reset = () => { epoch++; cache.clear(); flights.clear(); };
-  const live = () => {
-    if (closed) unavailableReader();
+  const sync = () => {
     const owner = scope.owner();
     const hold = scope.holdGeneration();
     if (owner !== seen.owner) { rejected.clear(); rejectedUntil.clear(); confirmed.clear(); }
     if (owner !== seen.owner || hold !== seen.hold) { reset(); seen = { owner, hold }; }
+    return owner;
+  };
+  const live = () => {
+    if (closed) unavailableReader();
+    sync();
     if (scope.held()) { reset(); unavailableReader(); }
   };
   const stampOf = (key: string): Stamp => ({ owner: seen.owner, hold: seen.hold, epoch, account: accounts.get(key) ?? 0 });
@@ -159,7 +166,8 @@ export function createHostSubscriptionAccountFacts(
       const signedOut = { authenticated: false, ...(auth.identity ? { identity: auth.identity } : {}) };
       if (auth.authenticated && (rejectedUntil.get(key) ?? 0) > now()) auth = signedOut;
       else if (provider === 'openai' && auth.authenticated && refused) {
-        if (raw.credential !== undefined && refused.has(raw.credential)) auth = signedOut;
+        if (raw.credential === undefined) throw new Error('The rejected credential could not be read');
+        if (refused.has(raw.credential)) auth = signedOut;
         else rejected.delete(key);
       }
       const same = !!prev && prev.facts.identity === auth.identity
@@ -177,7 +185,13 @@ export function createHostSubscriptionAccountFacts(
           usage = value;
           usageAt = now();
           usageRetryAt = undefined;
-        } else if (provider === 'anthropic') usageRetryAt = now() + SUBSCRIPTION_USAGE_TTL_MS;
+        } else if (provider === 'anthropic') {
+          usageRetryAt = now() + SUBSCRIPTION_USAGE_TTL_MS;
+          if (value && !(raw.plan === known?.plan && hasLiveClaudeQuotaWindow(usage?.claudeUsage, now()))) {
+            usage = undefined;
+            usageAt = undefined;
+          }
+        }
       }
       let models = known?.facts.models;
       if (provider === 'openai' && auth.authenticated && auth.accountKey) {
@@ -191,6 +205,7 @@ export function createHostSubscriptionAccountFacts(
       };
       return { facts, at: now(), ttl: SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp,
         ...(auth.authenticated && raw.credential ? { credential: raw.credential } : {}),
+        ...(auth.authenticated && raw.plan ? { plan: raw.plan } : {}),
         ...(auth.authenticated && usageAt !== undefined ? { usageAt } : {}),
         ...(auth.authenticated && usageRetryAt !== undefined ? { usageRetryAt } : {}) };
     } catch (error) {
@@ -279,8 +294,8 @@ export function createHostSubscriptionAccountFacts(
       if (accountId === null) epoch++;
       emit({ provider, accountId, reason });
     },
-    rejectCredential(provider, accountId, token) {
-      if (closed) return;
+    rejectCredential(provider, accountId, { owner, token }) {
+      if (closed || sync() !== owner) return;
       const key = keyOf(provider, accountId);
       const cached = cache.get(key);
       const live = cached && current(key, cached.stamp) ? cached : undefined;
