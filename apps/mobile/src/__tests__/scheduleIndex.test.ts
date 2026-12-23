@@ -1135,6 +1135,17 @@ describe('reusing the schedule list while only runs change', () => {
     expect(host.count('maker:schedule:list-sidebar-index-runs')).toBe(3);
   });
 
+  it('keeps the list and the session list when a script-only run without a session completes', async () => {
+    const host = setup();
+    await host.load();
+    const { sessionListVersion } = remoteScheduleEventStore.getSnapshot(device);
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    await event({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: '' });
+    await host.load();
+    expect(host.reads()).toEqual({ lists: 1, single: [] });
+    expect(remoteScheduleEventStore.getSnapshot(device).sessionListVersion).toBe(sessionListVersion);
+  });
+
   it('uses the time carried by a skipped run when no run row describes the schedule', async () => {
     const host = setup();
     await host.load();
