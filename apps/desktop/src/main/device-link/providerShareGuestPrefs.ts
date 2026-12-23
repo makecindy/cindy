@@ -102,7 +102,12 @@ function load(file = currentFile(), quiet = false): Map<string, GuestPrefRecord>
   return shares;
 }
 
-function persist(file: string | null, update: (shares: Map<string, GuestPrefRecord>) => boolean, guard?: () => void): Promise<void> {
+function persist(
+  file: string | null,
+  update: (shares: Map<string, GuestPrefRecord>) => boolean,
+  guard?: () => void,
+  afterCommit?: () => void,
+): Promise<void> {
   const expectedGeneration = generation;
   const assertCurrent = () => {
     if (generation !== expectedGeneration) throw new Error('Provider share preferences changed during save');
@@ -121,6 +126,7 @@ function persist(file: string | null, update: (shares: Map<string, GuestPrefReco
         await writeFile(file, { version: 1, shares: Object.fromEntries(shares) }, assertWritable);
       }
       assertCurrent();
+      afterCommit?.();
       if (currentFile() === file) cache = { file, shares };
     };
     if (!file) return commit();
@@ -192,7 +198,18 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>, guard?: () => 
     const previousSize = shares.size;
     for (const shareId of shareIds) shares.delete(shareId);
     return shares.size !== previousSize;
-  }, guard).then(() => {
+  }, guard, () => {
+    for (const shareId of shareIds) {
+      try {
+        clearRemoteModelContextPrefs(`${PROVIDER_SHARE_AGENT_DEVICE_PREFIX}${shareId}`);
+      } catch (error) {
+        log.warn('remote model context prefs clear failed', {
+          shareId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }).then(() => {
     for (const [shareId, token] of revoked) {
       if (token === removal) revoked.delete(shareId);
     }
@@ -201,14 +218,6 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>, guard?: () => 
 }
 
 export function forgetProviderShareGuestPrefs(shareId: string, guard?: () => void): Promise<void> {
-  try {
-    clearRemoteModelContextPrefs(`${PROVIDER_SHARE_AGENT_DEVICE_PREFIX}${shareId}`);
-  } catch (error) {
-    log.warn('remote model context prefs clear failed', {
-      shareId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
   const file = currentFile();
   if (!file) return Promise.reject(new Error('Provider share preferences path is unavailable'));
   return removePrefs(file, new Set([shareId]), guard);

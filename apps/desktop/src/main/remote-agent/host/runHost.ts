@@ -745,8 +745,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   function settleRunWindow(run: Run, model: string, providerId: string | null, requested: number | null) {
     const resolve = deps.settleContextWindowBudget;
-    return resolve ? hostedContextWindowBudget({ model, contextWindowBudget: requested ?? undefined }, builtinKindOf(run.kind),
-      providerId, resolve).contextWindowBudget ?? null : null;
+    return resolve ? hostedContextWindowBudget(
+      { model, contextWindowBudget: requested ?? undefined },
+      builtinKindOf(run.kind),
+      providerId,
+      resolve,
+      run.trust === 'guest' ? { guest: true } : undefined,
+    ).contextWindowBudget ?? null : null;
   }
   function snapshotAppliedSelection(handle: AgentSessionHandle): AppliedRemoteRuntimeSelection {
     return { model: handle.model, effort: handle.getEffort?.() || null, fastMode: handle.getFastMode?.() ?? false };

@@ -8,6 +8,7 @@ export type HostedContextWindowBudgetResolver = (
   providerId: string | null,
   model: string,
   budget: number,
+  options?: { guest?: boolean },
 ) => number | null;
 
 export function hostedContextWindowBudget(
@@ -15,10 +16,13 @@ export function hostedContextWindowBudget(
   kind: RemoteAgentKind,
   providerId: string | null,
   resolve: HostedContextWindowBudgetResolver,
+  settleOptions?: { guest?: boolean },
 ): { contextWindowBudget?: number } {
   const requested = normalizeContextWindowBudget(options.contextWindowBudget);
   if (requested === null) return {};
-  const settled = normalizeContextWindowBudget(resolve(kind, providerId, options.model, requested));
+  const settled = normalizeContextWindowBudget(
+    settleOptions ? resolve(kind, providerId, options.model, requested, settleOptions) : resolve(kind, providerId, options.model, requested),
+  );
   return settled === null ? {} : { contextWindowBudget: settled };
 }
 

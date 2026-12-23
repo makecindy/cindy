@@ -2664,9 +2664,10 @@ export function getMaker(): Maker {
     installRemoteAgentHost({
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
-      settleContextWindowBudget: (kind, providerId, model, budget) =>
+      settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
         resolveConfiguredContextWindow(
-          getActiveCatalog(), kind, providerId, model, budget, undefined, { ignoreHostModelLimit: true },
+          getActiveCatalog(), kind, providerId, model, budget, undefined,
+          settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
         ),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
