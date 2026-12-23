@@ -132,7 +132,7 @@ export type SessionRowWithCount = SessionRow & {
 
 const PREVIEW_MAX_CHARS = 140;
 const PREVIEW_CONTENT_BOUND_CHARS = 4096;
-const PREVIEW_CACHE_ENTRIES = 1024;
+const PREVIEW_CACHE_ENTRIES = 4096;
 const plainPreviewCache = new Map<string, string | null>();
 
 export function finalizePlainPreview(

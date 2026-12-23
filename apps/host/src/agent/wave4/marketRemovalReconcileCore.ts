@@ -404,7 +404,7 @@ export function createHostMarketRemovalEffects(ports: {
         { assertBeforeWrite: checkWrite, onPublished() {} },
       );
     },
-    capturePluginUsageOperationReporter: () => undefined,
+    capturePluginInstallationReporter: () => undefined,
   };
 }
 

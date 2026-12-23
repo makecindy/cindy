@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -396,15 +396,13 @@ async function readReplyBlob(input: CompanionCloudHostPorts, url: string, sessio
 
 export async function readMirrorRowsAfter(sessionId: string, cursor: CompanionMirrorCursor, limit: number): Promise<CompanionMirrorRow[]> {
   return getDbClient().drizzle.select(mirrorColumns).from(messages)
-    .where(and(visibleRows(sessionId), or(gt(messages.createdAt, cursor.createdAt),
-      and(eq(messages.createdAt, cursor.createdAt), gt(messages.id, cursor.id)))))
+    .where(and(visibleRows(sessionId), sql`(${messages.createdAt}, ${messages.id}) > (${cursor.createdAt}, ${cursor.id})`))
     .orderBy(asc(messages.createdAt), asc(messages.id)).limit(limit);
 }
 
 export async function readMirrorRowsBefore(sessionId: string, cursor: CompanionMirrorCursor, limit: number): Promise<CompanionMirrorRow[]> {
   return getDbClient().drizzle.select(mirrorColumns).from(messages)
-    .where(and(visibleRows(sessionId), or(lt(messages.createdAt, cursor.createdAt),
-      and(eq(messages.createdAt, cursor.createdAt), lt(messages.id, cursor.id)))))
+    .where(and(visibleRows(sessionId), sql`(${messages.createdAt}, ${messages.id}) < (${cursor.createdAt}, ${cursor.id})`))
     .orderBy(desc(messages.createdAt), desc(messages.id)).limit(limit);
 }
 
