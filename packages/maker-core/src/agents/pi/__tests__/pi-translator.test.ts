@@ -860,6 +860,42 @@ describe('pi translator', () => {
     ]);
   });
 
+  describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi 400 summary on %s', terminal => {
+    const verification = 'The encrypted content could not be verified.';
+    const invalidEncrypted = { type: 'invalid_request_error', code: 'invalid_encrypted_content', message: verification };
+    it.each([
+      [{ error: invalidEncrypted }, undefined],
+      [{ message: JSON.stringify({ error: invalidEncrypted }) }, undefined],
+      [{ type: 'invalid_request_error', message: 'Request failed', detail: 'thread not found' }, undefined],
+      [{ error: { type: 'invalid_request_error', code: 'new_provider_error', message: 'Request failed' } }, undefined],
+      [{ type: 'invalid_request_error', error: { type: 'new_provider_error', message: 'Request failed' } }, undefined],
+      [{ type: 'invalid_request_error', message: 'Request failed', error: { detail: JSON.stringify({ error: invalidEncrypted }) } }, undefined],
+      [{ error: { type: 'invalid_request_error', message: verification, error_code: 'invalid_encrypted_content' } }, undefined],
+      [{ error: { type: 'invalid_request_error', code: null, param: 'input', message: 'Invalid input' }, request_id: 'req_fixture' }, '400: Invalid input'],
+      [{ type: 'invalid_request_error', message: 'Invalid input', detail: 'Invalid input' }, '400: Invalid input'],
+      [{ error: { type: 'invalid_request_error', message: JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid input' } }) } }, '400: Invalid input'],
+    ] as const)('only shortens envelopes without additional diagnostic signals: %j', (body, summary) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const rawError = '400 ' + JSON.stringify(body);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      if (terminal === 'agent_settled') {
+        translatePiEvent(ev({ type: 'message_end', message: {
+          role: 'assistant', content: [], stopReason: 'error', errorMessage: rawError,
+        } }), queue, ctx);
+        translatePiEvent(ev({ type: terminal }), queue, ctx);
+      } else {
+        translatePiEvent(ev({ type: terminal, success: false, finalError: rawError }), queue, ctx);
+      }
+      expect(events.filter(event => event.type === 'error')).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({
+          errorStatus: 400, isTerminal: true, message: summary ?? rawError, sdkError: rawError,
+        }) }),
+      ]);
+      disposePiTranslateContext(ctx);
+    });
+  });
+
   it.each([131064, 1000, undefined])('preserves normalized Pi reasoning usage (%s) without double counting', (reasoning) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

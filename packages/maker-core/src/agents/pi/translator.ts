@@ -838,6 +838,25 @@ function piErrorFields(body: Record<string, unknown>) {
   return { error, details };
 }
 
+function canShortenPiError(body: Record<string, unknown>, detail: string, modelUnavailable: boolean, depth = 0): boolean {
+  const { error } = piErrorFields(body);
+  return (error ? [body, error] : [body]).every(record => Object.entries(record).every(([field, value]) => {
+    if (value == null || value === '') return true;
+    if (record === body && field === 'error' && error) return true;
+    if (field === 'type' || field === 'code') {
+      return value === 'invalid_request_error' || (field === 'type' && value === 'error')
+        || (modelUnavailable && value === 'model_not_found');
+    }
+    if (field === 'object') return value === 'error';
+    if (field === 'param' || field === 'request_id') return typeof value === 'string';
+    if (field !== 'message' && field !== 'detail' && field !== 'error') return false;
+    if (typeof value === 'string' && value.trim() === detail) return true;
+    if (depth === PI_ERROR_MAX_DEPTH) return false;
+    const nested = typeof value === 'string' ? parsePiErrorObject(value.trim()) : piErrorObject(value);
+    return !!nested && canShortenPiError(nested, detail, modelUnavailable, depth + 1);
+  }));
+}
+
 function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean {
   const { error, details } = piErrorFields(body);
   const fields = [body.code, body.type, error?.code, error?.type, (error ?? body).error, ...details];
@@ -889,7 +908,8 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   return {
     errorStatus: 400,
     modelUnavailable,
-    message: whitespaceDelimited && detail ? '400: ' + detail : undefined,
+    message: whitespaceDelimited && detail && !detail.startsWith('{') && canShortenPiError(root, detail, modelUnavailable)
+      ? '400: ' + detail : undefined,
   };
 }
 
