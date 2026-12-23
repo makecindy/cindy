@@ -13,6 +13,7 @@ import {
 } from '@/session/scheduleIndex';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
+import { firstRemoteTaskPage } from '@/session/remoteTaskPages';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 
@@ -95,7 +96,8 @@ it.each([
       withTransientRemoteRetry: (operation: () => unknown) => operation(),
       subscribe: async () => {},
       getSubscriptionIdentity: () => subscription,
-      invoke, readHomeSessionList,
+      invoke, readHomeSessionList, firstRemoteTaskPage,
+      initialTaskPagesRef: { current: undefined },
       LIST_LIMIT: 200,
       requestedListFilter: status,
       readTeammateTasks,
