@@ -262,7 +262,15 @@ export function translateRequest(
   const instructions = systemToInstructions(req.system);
   if (instructions) out.instructions = instructions;
   if (tools.length > 0) out.tools = tools;
-  if (functionTools.length > 0) out.parallel_tool_calls = true;
+  if (functionTools.length > 0) {
+    const choice = req.tool_choice;
+    const supportsSerial = choice?.type === 'auto' || choice?.type === 'any'
+      || (choice?.type === 'tool'
+        && typeof choice.name === 'string'
+        && /^[a-zA-Z0-9_-]{1,128}$/.test(choice.name)
+        && functionTools.some((tool) => tool.name === choice.name));
+    out.parallel_tool_calls = !(supportsSerial && choice.disable_parallel_tool_use === true);
+  }
   if (toolChoice && (functionTools.length > 0 || toolChoice === 'none')) {
     out.tool_choice = toolChoice;
   }
