@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { setTraceOperationObserver } from '../../../performance-trace/measure';
 import { updateVideoSettlementTurn } from '../../worker/opHandlers/videoSettlementTx';
+import { buildMakerUserMessage } from '../../../../shared/agentInputQueue';
 import { stampTrustedDesktopQueuedOrigin } from '../../../maker-ipc/queuedInputOrigin';
 import { mergeManualQueueContent } from '../../../maker-ipc/manualQueueMergeCore';
 import { messageCreateToRow } from '../../mapper';
@@ -4865,6 +4866,41 @@ describe('attachment-only replay receipt', () => {
     } finally { sqlite.close(); }
   });
 
+  it.each([1999, 2000])('keeps two manually merged quote-only inputs as context before %i tool rows', async toolCount => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const items = ['first', 'second'].map(clientId => {
+        const text = formatQuotesForSend([{ text: 'Quoted ' + clientId }], '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n');
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['first']);
+      expect(handoff).toContain('[User]\n> Quoted first\n\n> Quoted second');
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
   it.each([1998, 2100].flatMap(toolCount => [
     { kind: 'image then text', toolCount, refs: ['pic'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest)] },
     { kind: 'text then image', toolCount, refs: ['pic'], words: [newest], items: () => [queuedQuote('note', newest), quotedPicture('pic')] },
@@ -4992,17 +5028,26 @@ describe('attachment-only replay receipt', () => {
     expect(handoff.length).toBeLessThanOrEqual(16_000);
   });
 
+  const quotePair = { text: formatQuotesForSend([{ text: 'First' }, { text: 'Second' }], ''), images: [], files: [], quotesEncoded: true };
   it.each([
     { label: 'no attachment', content: { text: '\n\n', images: [], files: [] }, receipt: '\n\n' },
     { label: 'a literal Markdown line', content: { text: '> Quoted latest' }, receipt: '' },
     { label: 'a literal composer marker', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], '') }, receipt: '' },
     { label: 'an empty quote', content: { text: formatQuotesForSend([{ text: '' }], ''), quotesEncoded: true }, receipt: '' },
     { label: 'a quote with unreceipted words', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], newest), quotesEncoded: true }, receipt: '' },
+    { label: 'one quote with a merge separator', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }], '') }, receipt: '\n\n' },
+    { label: 'an empty second quote', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }, { text: '' }], '') }, receipt: '\n\n' },
+    { label: 'two Markdown lines', content: { ...quotePair, text: '> First\n\n> Second' }, receipt: '\n\n' },
+    { label: 'unmarked quotes', content: { ...quotePair, quotesEncoded: false }, receipt: '\n\n' },
+    { label: 'unreceipted text after two quotes', content: { ...quotePair, text: quotePair.text + '\n\n' + newest }, receipt: '\n\n' },
+    { label: 'two quotes with extra references', content: { ...quotePair, agentReferences: [{}] }, receipt: '\n\n' },
+    { label: 'two quotes with whitespace instead of the separator', content: quotePair, receipt: '  ' },
+    { label: 'a question reply without an answer', content: quotePair, receipt: '\n\n', clientId: 'question-reply:choice:copy' },
     { label: 'an unusable attachment', content: { text: '\n\n', images: [{ url: '' }], files: [] }, receipt: '\n\n' },
     { label: 'a mismatched blank receipt', content: { ...image, text: '\n\n' }, receipt: ' ' },
     { label: 'unreadable references', content: { ...image, text: 'Unverified words.', agentReferences: [{}] }, receipt: '' },
     { label: 'an Orca source', content: { ...image, text: '\n\n', orcaSource: 'worker' }, receipt: '\n\n' },
-  ])('keeps skipping blank receipts with $label', async ({ content, receipt }) => {
+  ])('keeps skipping blank receipts with $label', async ({ content, receipt, clientId = 'candidate' }) => {
     const sqlite = createDb();
     try {
       sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
@@ -5010,7 +5055,7 @@ describe('attachment-only replay receipt', () => {
       const valid = 'Keep the valid instruction.';
       sqlite.transaction(() => {
         add.run('valid', 'valid', 1, 'user', valid, JSON.stringify({ delivery: 'turn', autoReviewUserText: valid }));
-        add.run('candidate', 'candidate', 2, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        add.run('candidate', clientId, 2, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
         for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
       })();
       const page = await readReplayHistoryPage('s1');

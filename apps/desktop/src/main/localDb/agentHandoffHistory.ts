@@ -1,7 +1,8 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
-import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { formatQuoteForSend, parseChatQuoteSegments } from '@cindy/maker-shared/chat-quotes';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { currentAutoReviewResourceIntent, extractAutoReviewComposerQuotes } from '../maker-ipc/autoReviewUserIntent.js';
@@ -51,6 +52,14 @@ function sameTextAcrossMergedQuotes(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
+function isManuallyMergedQuotePair({ text, images, files, quotesEncoded, ...extra }: Record<string, unknown>): boolean {
+  if (typeof text !== 'string' || quotesEncoded !== true || Object.keys(extra).length
+    || !Array.isArray(images) || images.length || !Array.isArray(files) || files.length) return false;
+  const parts = parseChatQuoteSegments(text);
+  if (parts.length !== 2 || !parts.every(part => part.kind === 'quote')) return false;
+  return parts.every(part => part.quote.text.trim()) && parts.map(part => formatQuoteForSend(part.quote)).join('\n\n') === text;
+}
+
 function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMeta: string | null; content: string }): boolean {
   if (!row.agentMeta) return false;
   try {
@@ -73,6 +82,9 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
         && sameTextAcrossMergedQuotes(intent, receipt));
     }
     if (!userAttachmentMarker(envelope)) {
+      if (receipt === '\n\n') {
+        return intent === '' && !isAsyncQuestionReplyClientId(row.clientId) && isManuallyMergedQuotePair(envelope);
+      }
       return receipt === '' && intent === ''
         && [envelope.images, envelope.files, references].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
         && extractAutoReviewComposerQuotes(envelope).length > 0;
