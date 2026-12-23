@@ -143,6 +143,60 @@ describe('agentSkillListCacheCore', () => {
     expect(await Promise.all([p1, p2])).toEqual([payload, payload]);
   });
 
+  it('starts a fresh load after invalidation even while the old load is in flight', async () => {
+    const root = await makeTempDir('cindy-skill-invalidate-flight-');
+    const homeDir = path.join(root, 'home');
+    const userDataDir = path.join(root, 'userData');
+    const project = path.join(root, 'project');
+    await Promise.all([homeDir, userDataDir, project].map((dir) => fsp.mkdir(dir, { recursive: true })));
+
+    const h = createHarness({ homeDir, userDataDir });
+    let releaseOld!: (value: AgentSkillListCacheEntryResult) => void;
+    let notifyOldStarted!: () => void;
+    let notifyFreshStarted!: () => void;
+    const oldStarted = new Promise<void>((resolve) => { notifyOldStarted = resolve; });
+    const freshStarted = new Promise<void>((resolve) => { notifyFreshStarted = resolve; });
+    const load = vi.fn()
+      .mockImplementationOnce(() => {
+        notifyOldStarted();
+        return new Promise<AgentSkillListCacheEntryResult>((resolve) => { releaseOld = resolve; });
+      })
+      .mockImplementationOnce(async () => {
+        notifyFreshStarted();
+        return { success: true as const, skills: [{ name: 'fresh-after-invalidate' }] };
+      });
+
+    const old = h.cache.getOrLoad(
+      h.request({ workingDir: project, sessionId: 'cold-old' }),
+      h.ports,
+      load,
+    );
+    await oldStarted;
+
+    h.cache.invalidate();
+    const fresh = h.cache.getOrLoad(
+      h.request({ workingDir: project, sessionId: 'cold-fresh' }),
+      h.ports,
+      load,
+    );
+    await freshStarted;
+    expect(load).toHaveBeenCalledTimes(2);
+
+    const freshResult = await fresh;
+    releaseOld({ success: true, skills: [{ name: 'stale-before-invalidate' }] });
+    const oldResult = await old;
+    expect(freshResult.skills).toEqual([{ name: 'fresh-after-invalidate' }]);
+    expect(oldResult.skills).toEqual([{ name: 'stale-before-invalidate' }]);
+
+    const cached = await h.cache.getOrLoad(
+      h.request({ workingDir: project, sessionId: 'cold-cached' }),
+      h.ports,
+      load,
+    );
+    expect(cached).toBe(freshResult);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it('isolates live activeSessions (including idle keepalive sessions) and Pi reviewMode sessions from cold cache', async () => {
     const root = await makeTempDir('cindy-skill-active-');
     const homeDir = path.join(root, 'home');

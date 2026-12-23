@@ -167,6 +167,7 @@ export function createAgentSkillListCache<T extends AgentSkillListCacheEntryResu
   function invalidate(): void {
     invalidationVersion += 1;
     entries.clear();
+    inFlight.clear();
   }
 
   function size(): number {
