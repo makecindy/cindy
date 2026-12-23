@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { MessageSquarePlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import type { ChatQuote } from '@/lib/chatQuotes';
 import { appendQuoteToDraft } from '@/lib/composerDraftStore';
 import { CHAT_SELECTION_EXCLUDE_SELECTOR, hasChatSelectionGap, isChatSelectionRow } from './chatSelectionClipboard';
@@ -255,7 +256,7 @@ export function SelectionQuoteButton({
     const metadata = getQuoteMetadata?.() ?? null;
     if (onAddToChat) onAddToChat();
     else appendQuoteToDraft(
-      draftKey,
+      composerDraftKeyForRightSidebarSession(draftKey),
       sourcePath ? { text, sourcePath, ...(metadata ?? {}) } : { text },
     );
     window.getSelection()?.removeAllRanges();
