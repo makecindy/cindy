@@ -26,8 +26,6 @@ function getErrno(cause: unknown): NodeErrno | null {
   return c;
 }
 
-// Keep path redaction local: importing maker-ipc/coldPiRehydrationFailure pulls
-// @cindy/maker-core (and its ?raw markdown imports) into Host CJS loaders.
 function redactLocalPathText(text: string): string {
   const singleLine = text.replace(/\s+/g, ' ').trim();
   return singleLine
