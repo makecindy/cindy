@@ -210,9 +210,7 @@ export class HostTerminalService {
     if (!path.isAbsolute(requested) || requested.includes('\0')) throw new Error('INVALID_TERMINAL_CWD');
     this.deps.assertNewWork?.();
     const entry = this.resolve(scope, true)!;
-    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length
-      + [...entry.owner.jobs.values()].filter(job => job.stop).length;
-    if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
+    this.assertJobCapacity(entry);
     const pending = { id, startedAt: Date.now(), cancelled: false };
     entry.pendingStarts.add(pending);
     this.activePendingStarts.add(pending);
@@ -289,6 +287,12 @@ export class HostTerminalService {
     return entry ? [...this.manager.list(entry.owner), ...Array.from(entry.owner.jobs.values(), jobSnapshot)] : [];
   }
 
+  private assertJobCapacity(entry: ScopeEntry): void {
+    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length
+      + [...entry.owner.jobs.values()].filter(job => job.stop).length;
+    if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
+  }
+
   private require(scope: HostTerminalScope, id: string): ScopeEntry {
     const entry = this.resolve(scope);
     if (!entry || !this.manager.isOwned(id, entry.owner)) throw new TerminalNotFoundError();
@@ -327,6 +331,7 @@ export class HostTerminalService {
   restart(scope: HostTerminalScope, id: string): PtySnapshot {
     const entry = this.require(scope, id);
     this.deps.assertNewWork?.();
+    if (this.manager.list(entry.owner).find(item => item.id === id)?.status === 'exited') this.assertJobCapacity(entry);
     this.manager.restart(id, entry.owner);
     entry.owner.settled.delete(id);
     return this.manager.list(entry.owner).find(item => item.id === id)!;

@@ -715,7 +715,7 @@
         "usageHint": "If you agree, {{name}}’s sessions can run on this computer, and usage counts under {{owner}}",
         "approve": "Agree",
         "reject": "Decline",
-        "summaryUsing_one": "{{count}} person uses it through {{owner}}’s provider group",
+        "summaryUsing_one": "{{count}} person uses it through {{owner}}’s computer group",
         "summaryUsing_other": "{{count}} people use it through {{owner}}’s computer group",
         "summaryOwner": "Through {{owner}}’s computer group",
         "summaryDeclined_one": "{{count}} declined",
@@ -1189,9 +1189,9 @@
       "pasteLink": "Paste Share Link"
     },
     "toast": {
-      "added_one": "Added {{count}} computer to the {{provider}} provider group",
+      "added_one": "Added {{count}} computer to the {{provider}} computer group",
       "added_other": "Added {{count}} computers to the {{provider}} computer group",
-      "addedAccounts_one": "Added {{count}} account to the {{provider}} provider group",
+      "addedAccounts_one": "Added {{count}} account to the {{provider}} account group",
       "addedAccounts_other": "Added {{count}} accounts to the {{provider}} account group",
       "removed": "Removed {{name}} from the computer group",
       "deleted": "Deleted the {{provider}} computer group"
@@ -5258,7 +5258,7 @@
         "modelsTitle": "Available Models",
         "modelsEmpty": "This provider has no models available on that computer yet.",
         "rowLabelGroup": "{{provider}} · {{device}} · Computer Group",
-        "groupBadge_one": "Provider Group · {{count}} computer",
+        "groupBadge_one": "Computer Group · {{count}} computer",
         "groupBadge_other": "Computer Group · {{count}} computers",
         "groupNote": "{{device}} made this provider a computer group. When you start a session with it, {{device}} assigns the session to one of the computers below by its group strategy, and moves it to another one if that computer runs into a problem. While {{device}} is online, use Remote & Sharing here to manage the group and its shares.",
         "groupMembersTitle": "Computers in the Group",
@@ -8479,7 +8479,7 @@
           "clearFilter": "Clear filter",
           "expand": "Expand",
           "collapse": "Collapse",
-          "groupTitle": "{{provider}} provider group",
+          "groupTitle": "{{provider}} computer group",
           "groupCount": "{{count}} total",
           "groupIdleSummary": "{{count}} other members: {{online}} online · {{offline}} offline",
           "filter": {
@@ -14822,7 +14822,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New session, then try a new topic.",
-          "buddy": "Choose a connected, available model in the buddy settings, then send your message again.",
+          "buddy": "Ask the buddy’s owner to check its model settings. If a model was chosen for this group in Group runtime settings, change it there. Otherwise, choose an available model in Providers → Smart routing → Buddy models, then send your message again.",
           "unknown": "Identify which member was replying and check that its model is available before resending."
         },
         "runtimeFailure": {
@@ -15682,6 +15682,7 @@
       },
       "learned": {
         "group": "Learned skills",
+        "loadFailed": "Couldn’t load learned skills.",
         "empty": "No learned skills yet. Nightly learning saves approaches that keep coming up as skills, or you can ask it to remember one in chat.",
         "meta": "Learned · Updated {{date}}",
         "metaUndated": "Learned",
