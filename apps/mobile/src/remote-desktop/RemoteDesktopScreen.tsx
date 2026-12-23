@@ -5409,6 +5409,15 @@ export function RemoteDesktopSession({
               : status === "live" && liveLatencyMs !== null
                 ? `${t(`remoteDesktop.${status}`)} · ${liveLatencyMs} ms`
                 : t(`remoteDesktop.${status}`),
+            accessibilityLabel:
+              !showConnectionStatus && status === "live" && liveLatencyMs !== null
+                ? `${t("remoteDesktop.live")} · ${t(
+                    getNetworkStats()?.transport === "screenshots"
+                      ? "remoteDesktop.frameFetchTime"
+                      : "remoteDesktop.networkRoundTrip",
+                    { ms: liveLatencyMs },
+                  )}`
+                : undefined,
             tone:
               status === "live"
                 ? "live"

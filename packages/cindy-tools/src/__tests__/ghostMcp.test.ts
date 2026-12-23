@@ -3207,3 +3207,33 @@ it('routes model_decisions and model_rerank through MCP and returns their struct
     expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'decisions', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
 });
+
+it('ghost_list reports remote_partial and sync-in-progress hint when online peers are still handshaking', async () => {
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts: async () => ({ plugins: [], partial: true }),
+    }),
+  );
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_partial).toBe(true);
+  expect(body.hint).toContain('仍在同步中');
+});
+
+it('ghost_list with explicit device="local" skips remote listing', async () => {
+  const listRemoteGhosts = vi.fn(async () => ({
+    plugins: [{ device: 'dev-b', ghost_id: 'feishu', namespace: null, name: '飞书', execution_note: 'remote' }],
+  }));
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts,
+    }),
+    { device: 'local' },
+  );
+  expect(listRemoteGhosts).not.toHaveBeenCalled();
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_ghosts).toBeUndefined();
+});
