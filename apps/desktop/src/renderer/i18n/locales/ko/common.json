@@ -8417,7 +8417,7 @@
           "clearFilter": "필터 지우기",
           "expand": "펼치기",
           "collapse": "접기",
-          "groupTitle": "{{provider}} 제공자 그룹",
+          "groupTitle": "{{provider}} 컴퓨터 그룹",
           "groupCount": "총 {{count}}대",
           "groupIdleSummary": "나머지 {{count}}대: 온라인 {{online}} · 오프라인 {{offline}}",
           "filter": {
@@ -15610,6 +15610,7 @@
       },
       "learned": {
         "group": "배운 스킬",
+        "loadFailed": "배운 스킬을 불러올 수 없습니다.",
         "empty": "아직 배운 스킬이 없습니다. 야간 학습이 자주 쓰는 방법을 스킬로 정리하며, 채팅에서 기억해 달라고 할 수도 있습니다.",
         "meta": "직접 배움 · {{date}} 업데이트",
         "metaUndated": "직접 배움",
