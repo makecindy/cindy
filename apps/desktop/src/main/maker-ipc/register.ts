@@ -954,7 +954,6 @@ import {
 } from './cindyAutoRouteFollow.js';
 import {
   fillBotModelGroupRoutes,
-  listBotModelGroupsForRemote,
   readEffectiveBotModelChain,
   readEffectiveBotModelSelection,
   readEffectiveBotPrimaryRoute,
@@ -18389,7 +18388,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const primary = await readEffectiveBotPrimaryRoute(parsed).catch(() => null);
       return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
     },
-    readModelGroups: listBotModelGroupsForRemote,
     fillModelGroupRoute: async (route) => {
       const [filled] = await fillBotModelGroupRoutes([groupBotModelRoute(route)]);
       return filled ? groupBotModelRouteOverrideOf(filled) : route;

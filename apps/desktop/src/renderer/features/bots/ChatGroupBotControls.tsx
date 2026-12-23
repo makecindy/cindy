@@ -123,7 +123,21 @@ export function ChatGroupBotControls({
   const [memberQuery, setMemberQuery] = useState('');
   const [optimisticAccess, setOptimisticAccess] = useState<'none' | 'chat' | 'tools' | null>(null);
 
-  const effectiveBotProfile = view?.botProfile ?? botProfile;
+  const effectiveBotProfile: ChatGroupBotProfileFallback | undefined = view?.botProfile
+    ? {
+        ...view.botProfile,
+        ...(view.botProfile.fastMode !== undefined
+          ? { fastMode: view.botProfile.fastMode }
+          : botProfile?.fastMode !== undefined
+            ? { fastMode: botProfile.fastMode }
+            : {}),
+        ...(view.botProfile.modelGroup !== undefined
+          ? { modelGroup: view.botProfile.modelGroup }
+          : botProfile?.modelGroup !== undefined
+            ? { modelGroup: botProfile.modelGroup }
+            : {}),
+      }
+    : botProfile;
   const fallbackRoute: GroupBotModelRouteOverride = effectiveBotProfile ?? {
     agentKind: 'codex',
     model: '',
