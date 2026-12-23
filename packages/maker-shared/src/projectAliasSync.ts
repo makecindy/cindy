@@ -70,6 +70,7 @@ export interface HostProjectAliasesSnapshot {
   settingsSupported?: boolean;
   settingsVersion?: number;
   creationRoot?: string;
+  creationRootSource?: 'setting' | 'inferred' | 'default';
   folderAvailability?: import("./projectCreation.js").ProjectFolderAvailability;
   createdProjectKey?: string;
   importJob?: import("./projectCreation.js").ProjectImportJob;
@@ -268,6 +269,7 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
   }
   return {
     aliases,
+    ...((value.creationRootSource === 'setting' || value.creationRootSource === 'inferred' || value.creationRootSource === 'default') && { creationRootSource: value.creationRootSource }),
     ...(typeof value.creationRoot === 'string' ? { creationRoot: value.creationRoot } : {}),
     ...(typeof value.createdProjectKey === 'string' && projectAliasComparisonKey(value.createdProjectKey, value.platform) ? { createdProjectKey: value.createdProjectKey } : {}),
     ...(value.directories !== undefined ? { directories } : {}),
@@ -433,6 +435,7 @@ function snapshotsEqual(
     a.settingsSupported === b.settingsSupported &&
     a.settingsVersion === b.settingsVersion &&
     a.creationRoot === b.creationRoot &&
+    a.creationRootSource === b.creationRootSource &&
     JSON.stringify(a.directories ?? {}) ===
       JSON.stringify(b.directories ?? {}) &&
     JSON.stringify(a.mutedProjects ?? []) ===

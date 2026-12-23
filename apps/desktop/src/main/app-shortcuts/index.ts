@@ -1,4 +1,6 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { BrowserWindow, ipcMain } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
 import path from 'node:path';
 import { release } from 'node:os';
 
@@ -64,7 +66,7 @@ function setRecordingActive(active: boolean): void {
 export function getAppShortcutStore(): AppShortcutStore {
   if (!storeSingleton) {
     storeSingleton = new AppShortcutStore({
-      getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
+      getFilePath: () => path.join(getUserDataDir(), APP_SHORTCUTS_FILE_NAME),
       platform: process.platform,
       linuxX11,
       osRelease: release(),
@@ -76,7 +78,7 @@ export function getAppShortcutStore(): AppShortcutStore {
 
 export const appShortcutsPortableSettings: PortableOverrideSettings = {
   readCustomized: () => getAppShortcutStore().portableSettings().readCustomized(),
-  applyPatch: (select) => getAppShortcutStore().portableSettings().applyPatch(select),
+  applyPatch: (...args) => getAppShortcutStore().portableSettings().applyPatch(...args),
 };
 
 export function registerAppShortcutIpc(): void {
@@ -136,8 +138,8 @@ export function registerAppShortcutIpc(): void {
     if (active === true && !recordingResetHooked.has(event.sender)) {
       recordingResetHooked.add(event.sender);
       const reset = () => setRecordingActive(false);
-      event.sender.once('destroyed', reset);
-      event.sender.once('render-process-gone', reset);
+      onceWebContentsEvent(event.sender, 'destroyed', reset);
+      onceWebContentsEvent(event.sender, 'render-process-gone', reset);
     }
   });
 }

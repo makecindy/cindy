@@ -14,6 +14,8 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
   }
   const classified = {
     'startsWith:/api/': 'service',
+    '/api/ghosts/confirm/resolve': 'service: the original document may answer a pending prompt during desktop hold, never during owner drain',
+    '/api/ghosts/install-consent/resolve': 'service: desktop hold allows only decline or cancellation, owner drain refuses both',
     'startsWith:/api/auth/': 'service',
     'startsWith:/api/relaunch/': 'service',
     '/api/auth/enter-local': 'refused: the local transition holds a profile write admission lease and re-checks it before every profile read and write',
@@ -23,7 +25,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/api/input/enqueue': 'refused: the queue checks write admission before accepting input, including SSH input',
     '/api/im/regional-handover': 'refused: handover mutations and preflight check profile write admission and hold generation (imRegionalHandover); query returns committed receipts while delivery remains current',
     '/logout': 'exception: same sign-out as /api/auth/logout',
-    'startsWith:HOST_IPC_PATH_PREFIX': 'none: the bound IPC channels read only (ipc-bindings)',
+    'startsWith:HOST_IPC_PATH_PREFIX': 'delegated: IPC write admission refuses remote-viewer:host-relay and ghosts:live-screen-view:resolve during hold',
     NATIVE_SKILL_UNINSTALL_PATH: 'exception: only an already-executing native uninstall may settle through an owner drain or hold handoff (other phases 409; skillhub-ipc-route settlement exception)',
     MODEL_DOCUMENT_CONTROL: 'none: updates only the connected model picker document registry in memory and cancels retired reads',
     '/chat': 'refused: a new task at the entry check before it is created; input to an existing task by the queue',

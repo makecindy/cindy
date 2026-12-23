@@ -97,6 +97,23 @@ describe('Discord MCP host bridge', () => {
     } finally { await h.close(); await fs.rm(root, { recursive: true, force: true }); }
   });
 
+  it('tries files above 8 MiB and reports a lower Discord target limit without retrying', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-discord-size-'));
+    const file = path.join(root, 'attachment.bin');
+    const h = await setup('group', root);
+    try {
+      await fs.writeFile(file, '');
+      await fs.truncate(file, 8 * 1024 * 1024 + 1);
+      h.channel.send.mockRejectedValueOnce({ status: 400, code: 40005 });
+      const send = () => h.call('call_tool', { name: 'send_file', args: { path: file } });
+      expect((await send()).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+      expect(h.channel.send).toHaveBeenCalledOnce();
+      await fs.truncate(file, 25 * 1024 * 1024);
+      expect((await send()).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+      expect(h.channel.send).toHaveBeenCalledOnce();
+    } finally { await h.close(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it('uploads checked bytes when the path becomes an outside symlink during channel fetch', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-discord-swap-'));
     const work = path.join(root, 'work'); await fs.mkdir(work);

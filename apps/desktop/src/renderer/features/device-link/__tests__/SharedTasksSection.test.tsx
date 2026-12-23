@@ -3,10 +3,16 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SharedTasksSection } from '../SharedTasksSection';
+import { recordOwnedShareClosures } from '../sharedTaskVisibility';
+import { SharedTasksSection as TaskSection } from '../SharedTasksSection';
+import { OwnedSharedTasksProvider } from '../OwnedSharedTasksProvider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { useSidebarScrollAnchor } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
+function SharedTasksSection(props: React.ComponentProps<typeof TaskSection>) {
+  return <OwnedSharedTasksProvider><TaskSection {...props} /></OwnedSharedTasksProvider>;
+}
+
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
   devices: null as DeviceLinkDeviceView[] | null,
@@ -299,6 +305,21 @@ it('mixes roles by the sidebar activity clock, then removes an owner row when sh
   rerender(<SharedTasksSection onSelect={vi.fn()} />);
   expect(screen.queryByRole('region')).toBeNull();
 });
+it('removes only the confirmed share even while the directory still returns it', async () => {
+  const share = { sharedTaskId: 'old', sessionId: 'chat', hostDeviceId: 'pc', ownerAccountId: 'guest', local: true, title: 'Original', revision: 1 };
+  state.sessions = [];
+  state.account.mockResolvedValue([share]);
+  render(<SharedTasksSection onSelect={vi.fn()} />);
+  await screen.findByText('Original');
+  await act(async () => recordOwnedShareClosures([share]));
+  expect(screen.queryByText('Original')).toBeNull();
+  expect(state.account).toHaveBeenCalledWith({ action: 'owned', fresh: true });
+  state.account.mockResolvedValue([share, { ...share, sharedTaskId: 'new', title: 'Reopened' }]);
+  fireEvent(window, new Event('cindy:shared-task-owned-changed'));
+  await screen.findByText('Reopened');
+  expect(screen.queryByText('Original')).toBeNull();
+});
+
 it('keeps the sidebar empty until sharing starts and hides it when the last owned share closes', async () => {
   state.sessions = [];
   render(<SharedTasksSection onSelect={vi.fn()} />);

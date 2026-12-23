@@ -4,6 +4,22 @@ export interface CreatePluginPageTask {
   viewId: string;
 }
 
+export const PLUGIN_IM_BINDINGS_CHANGED = 'im-bindings-changed';
+
+export interface PluginImBindingView {
+  id: string;
+  botId: string;
+  botName: string;
+  ownerPaired: boolean;
+  allowGroupPluginTools: boolean;
+}
+
+export interface BotImPluginPairingCandidate {
+  label: string;
+  senderId: string;
+  routeKey: string;
+}
+
 export const PLUGIN_PAGE_ACTIVITY_PHASES = ['idle', 'running', 'needs-interaction', 'completed', 'error'] as const;
 export type PluginPageActivityPhase = typeof PLUGIN_PAGE_ACTIVITY_PHASES[number];
 export const PLUGIN_PAGE_LIST_TEXT_MAX_CHARS = 500;

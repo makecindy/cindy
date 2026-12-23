@@ -76,6 +76,8 @@ export async function writeViewerPreferences(
       delete next.idleTimeoutMinutes;
     if (next.connectionRoute === DEFAULT_VIEWER_PREFERENCES.connectionRoute)
       delete next.connectionRoute;
+    if (next.localIme === DEFAULT_VIEWER_PREFERENCES.localIme)
+      delete next.localIme;
     return { [key]: next };
   });
   return { ...DEFAULT_VIEWER_PREFERENCES, ...result[key], clipboardSync: true };

@@ -30,6 +30,8 @@ export const BOT_RESOURCES_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'local-db:bots:skills:core', access: 'read', params: [], result: object({ name: text, description: text, body: text }) },
   { ...local, channel: 'local-db:bots:skills:delete', access: 'write', params: [id, id], result: voidResult },
   { ...local, channel: 'local-db:bots:skills:list', access: 'read', params: [id], result: list(object(skill)) },
+  { ...local, channel: 'local-db:bots:skills:list-for-sync', access: 'read', params: [id],
+    result: list(object({ ...skill, unreadable: { ...flag, literal: true, optional: true } })) },
   { ...local, channel: 'local-db:bots:skills:read', access: 'read', params: [id, id], result: { ...object({ ...skill, body: text }), nullable: true } },
   { ...local, channel: 'local-db:bots:skills:save', access: 'write', params: [id, object({
       slug: id, name: { ...id, maxLength: 64 }, description: { ...id, maxLength: 280 },

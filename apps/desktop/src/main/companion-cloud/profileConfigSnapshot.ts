@@ -26,7 +26,17 @@ export interface CloudProfileSnapshotActor {
   avatar?: string | null;
 }
 
-function parseSkillMarkdown(slug: string, content: string, enabled: boolean): CompanionProfileConfigSkill | null {
+function makeUnreadableSkill(slug: string, name: string, enabled = false): CompanionProfileConfigSkill {
+  return {
+    slug,
+    name: name.slice(0, 64),
+    description: '',
+    body: '',
+    enabled,
+  };
+}
+
+function parseSkillMarkdown(slug: string, content: string, enabled: boolean): CompanionProfileConfigSkill {
   const normalized = content.replace(/\r\n/g, '\n');
   let name = slug;
   let description = '';
@@ -46,21 +56,28 @@ function parseSkillMarkdown(slug: string, content: string, enabled: boolean): Co
         reader.line(lines[index] ?? '');
       }
       const fields = reader.finish();
-      const parsedName = (fields.get('name') ?? fields.get('displayName') ?? '').trim();
+      const parsedName = fields.get('displayName')?.trim() || fields.get('name')?.trim() || '';
       const parsedDescription = (fields.get('description') ?? '').trim();
       if (parsedName) name = parsedName;
       if (parsedDescription) description = parsedDescription;
       body = lines.slice(closing + 1).join('\n').trim();
     }
   }
-  if (!body) return null;
+  const normalizedName = name.slice(0, 64) || slug.slice(0, 64);
+  if (!body) return makeUnreadableSkill(slug, normalizedName, enabled);
   return {
     slug,
-    name: name.slice(0, 64),
+    name: normalizedName,
     description: description.slice(0, 280),
     body: body.slice(0, 64 * 1024),
     enabled,
   };
+}
+
+function fallbackSkillLabel(entry: Record<string, unknown>, slug: string): string {
+  const rawDisplayName = typeof entry.displayName === 'string' ? entry.displayName.trim() : '';
+  const rawName = typeof entry.name === 'string' ? entry.name.trim() : '';
+  return (rawDisplayName || rawName || slug).slice(0, 64);
 }
 
 function stripModelPreferences(
@@ -76,8 +93,8 @@ export async function buildCompanionProfileConfigSnapshot(input: {
   rows: readonly CloudProfileSnapshotRow[];
   restoreAvatar?: (avatar: string | null) => Promise<RestoredCloudAvatar>;
 }): Promise<CompanionProfileConfigResult> {
-  const byKey = new Map(input.rows.map((row) => [row.key, row.value]));
-  const rawProfile = byKey.get(COMPANION_PROFILE_KEY);
+  const byKey = new Map(input.rows.map((row) => [row.key, row]));
+  const rawProfile = byKey.get(COMPANION_PROFILE_KEY)?.value;
   const profile = isCompanionProfileSnapshot(rawProfile) ? rawProfile : null;
   if (!profile) {
     return { ok: false, code: 'PROFILE_SNAPSHOT_MISSING' };
@@ -85,16 +102,31 @@ export async function buildCompanionProfileConfigSnapshot(input: {
   if (isCindyCompanion(input.actor.externalId, profile)) {
     return { ok: false, code: 'CINDY_IDENTITY_BLOCKED' };
   }
-  const capabilities = stripModelPreferences(parseCompanionCapabilities(byKey.get(COMPANION_CAPABILITIES_KEY)));
+  const capabilities = stripModelPreferences(parseCompanionCapabilities(byKey.get(COMPANION_CAPABILITIES_KEY)?.value));
   const skills: CompanionProfileConfigSkill[] = [];
-  for (const row of input.rows) {
-    if (!row.key.startsWith(COMPANION_SKILL_PREFIX)) continue;
-    const slug = row.key.slice(COMPANION_SKILL_PREFIX.length);
-    if (!slug || !row.value || typeof row.value !== 'object' || Array.isArray(row.value)) continue;
+  let hasSluglessUnreadable = false;
+  for (const [key, row] of byKey) {
+    if (!key.startsWith(COMPANION_SKILL_PREFIX)) continue;
+    if (row.value === null) continue;
+    const slug = key.slice(COMPANION_SKILL_PREFIX.length);
+    const trimmedSlug = slug.trim();
+    if (!trimmedSlug) {
+      hasSluglessUnreadable = true;
+      continue;
+    }
+    if (!row.value || typeof row.value !== 'object' || Array.isArray(row.value)) {
+      skills.push(makeUnreadableSkill(slug, trimmedSlug));
+      continue;
+    }
     const entry = row.value as Record<string, unknown>;
-    if (typeof entry.content !== 'string' || !entry.content.trim()) continue;
-    const parsed = parseSkillMarkdown(slug, entry.content, entry.enabled !== false);
-    if (parsed) skills.push(parsed);
+    if (typeof entry.content !== 'string' || !entry.content.trim()) {
+      skills.push(makeUnreadableSkill(slug, fallbackSkillLabel(entry, trimmedSlug), entry.enabled !== false));
+      continue;
+    }
+    skills.push(parseSkillMarkdown(slug, entry.content, entry.enabled !== false));
+  }
+  if (hasSluglessUnreadable) {
+    skills.push(makeUnreadableSkill('', ''));
   }
   skills.sort((left, right) => left.slug.localeCompare(right.slug));
   const restore = input.restoreAvatar

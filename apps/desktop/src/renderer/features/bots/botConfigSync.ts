@@ -1,6 +1,7 @@
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue';
 import { normalizeBotName } from '../../../shared/botCreation';
+import { isMissingBotModelError } from '../../../shared/ipc-errors';
 import type {
   CompanionProfileConfigCapabilities,
   CompanionProfileConfigSkill,
@@ -8,6 +9,7 @@ import type {
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
+import { createBotCanonicalSessionWithRetry } from './botNavigation';
 import { galleryPortrait } from './BotPortraitPicker';
 import type { BotCapabilityEntry, BotCapabilityKind } from './botSettingsTarget';
 import {
@@ -15,6 +17,7 @@ import {
   BotModelSelectionRequiredError,
   chooseBotAvatar,
   getEffectiveBotModelChain,
+  setCanonicalBotSession,
   updateBotProfile,
   type BotCapabilities,
   type BotProfile,
@@ -33,6 +36,7 @@ export type BotConfigSyncErrorCode =
   | 'REMOTE_OFFLINE'
   | 'REMOTE_CONTROL_OFF'
   | 'REMOTE_MODEL_UNAVAILABLE'
+  | 'REMOTE_MAIN_TASK_UNAVAILABLE'
   | 'DUPLICATE_NAME'
   | 'MODEL_REQUIRED'
   | 'OWNER_CHANGED'
@@ -78,6 +82,11 @@ export type BotConfigSyncTarget =
   | { kind: 'remote'; deviceId: string; deviceName: string; mode: 'create'; name: string }
   | { kind: 'remote'; deviceId: string; deviceName: string; mode: 'update'; botId: string; botName: string };
 
+export interface UnreadablePersonalSkill {
+  slug: string;
+  label: string;
+}
+
 export interface PortableBotConfig {
   name: string;
   description: string;
@@ -88,6 +97,8 @@ export interface PortableBotConfig {
   avatarImageBase64?: string;
   avatarColor?: string;
   skills: CompanionProfileConfigSkill[];
+  skillsComplete?: boolean;
+  unreadablePersonalSkills?: UnreadablePersonalSkill[];
   capabilities: CompanionProfileConfigCapabilities;
 }
 
@@ -102,6 +113,15 @@ export interface BotConfigSyncResult {
 }
 
 const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
+const REMOTE_READY_POLL_MS = 250;
+const REMOTE_READY_TIMEOUT_MS = 20_000;
+const REMOTE_MAIN_TASK_RECHECKS = 2;
+
+function normalizePortableAvatarColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 32 ? trimmed : undefined;
+}
 
 function uniqueStrings(values: unknown): string[] | undefined {
   if (!Array.isArray(values)) return undefined;
@@ -123,8 +143,6 @@ export function sanitizePortableCapabilities(
   if (skills) result.skills = skills;
   const skillMode = validMode(input.skillMode);
   if (skillMode) result.skillMode = skillMode;
-  const skillsExcluded = uniqueStrings(input.skillsExcluded);
-  if (skillsExcluded) result.skillsExcluded = skillsExcluded;
   const toolsets = uniqueStrings(input.toolsets);
   if (toolsets) result.toolsets = toolsets;
   const toolsetMode = validMode(input.toolsetMode);
@@ -175,6 +193,7 @@ export function partitionCapabilitiesForTarget(
   catalog: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> | null,
   options: {
     filterUnavailableForUpdate: boolean;
+    allowSystemSkillsOff?: boolean;
     existing?: { skills?: readonly string[]; mcpServers?: readonly string[]; toolsets?: readonly string[] };
   },
 ): PartitionedCapabilitiesResult {
@@ -219,7 +238,6 @@ export function partitionCapabilitiesForTarget(
 
   const applicableCapabilities: Partial<BotCapabilities> & { systemSkillsOff?: string[] } = {};
   if (desired.skillMode !== undefined) applicableCapabilities.skillMode = desired.skillMode;
-  if (desired.skillsExcluded !== undefined) applicableCapabilities.skillsExcluded = [...desired.skillsExcluded];
   if (applicableToolsets !== undefined) applicableCapabilities.toolsets = applicableToolsets;
   if (desired.toolsetMode !== undefined) applicableCapabilities.toolsetMode = desired.toolsetMode;
   if (applicableMcps !== undefined) applicableCapabilities.mcpServers = applicableMcps;
@@ -227,7 +245,9 @@ export function partitionCapabilitiesForTarget(
   if (desired.memory !== undefined) applicableCapabilities.memory = desired.memory;
   if (desired.inputHandoff !== undefined) applicableCapabilities.inputHandoff = desired.inputHandoff;
   if (desired.allowSchedulerFollow !== undefined) applicableCapabilities.allowSchedulerFollow = desired.allowSchedulerFollow;
-  if (desired.systemSkillsOff !== undefined) applicableCapabilities.systemSkillsOff = [...desired.systemSkillsOff];
+  if (options.allowSystemSkillsOff !== false && desired.systemSkillsOff !== undefined) {
+    applicableCapabilities.systemSkillsOff = [...desired.systemSkillsOff];
+  }
 
   return {
     applicableSkills,
@@ -240,9 +260,14 @@ export function partitionCapabilitiesForTarget(
 
 function classifyRemoteError(error: unknown): BotConfigSyncError {
   if (error instanceof BotConfigSyncError) return error;
-  if (error instanceof BotModelSelectionRequiredError) return new BotConfigSyncError('MODEL_REQUIRED');
+  if (error instanceof BotModelSelectionRequiredError || isMissingBotModelError(error)) {
+    return new BotConfigSyncError('MODEL_REQUIRED');
+  }
   const ipc = extractIpcError(error);
   const code = ipc?.code;
+  if (code === 'PRECONDITION_FAILED' && ipc?.message.includes('请先连接模型供应商或选择伙伴模型')) {
+    return new BotConfigSyncError('MODEL_REQUIRED');
+  }
   if (code === 'ALREADY_EXISTS') return new BotConfigSyncError('DUPLICATE_NAME');
   if (code === 'BOT_CREATION_MODEL_UNAVAILABLE' || (code === 'INVALID_PARAMS' && ipc?.message.endsWith('Model route unavailable'))) {
     return new BotConfigSyncError('REMOTE_MODEL_UNAVAILABLE');
@@ -259,23 +284,46 @@ function classifyRemoteError(error: unknown): BotConfigSyncError {
   return new BotConfigSyncError('FAILED', error instanceof Error ? error.message : undefined);
 }
 
-async function readLocalPersonalSkills(botId: string): Promise<CompanionProfileConfigSkill[]> {
+interface PersonalSkillsReadResult {
+  skills: CompanionProfileConfigSkill[];
+  skillsComplete: boolean;
+  unreadablePersonalSkills: UnreadablePersonalSkill[];
+}
+
+async function readLocalPersonalSkills(
+  botId: string,
+  assertCurrent: () => void,
+): Promise<PersonalSkillsReadResult> {
   const botsApi = window.electronAPI?.localDb?.bots;
-  if (!botsApi?.listSkills || !botsApi?.skills?.read) return [];
-  const summaries = await botsApi.listSkills(botId).catch(() => []);
-  const skills: CompanionProfileConfigSkill[] = [];
-  for (const summary of summaries) {
-    const detail = await botsApi.skills.read(botId, summary.slug).catch(() => null);
-    if (!detail || !detail.body.trim()) continue;
-    skills.push({
-      slug: detail.slug,
-      name: detail.name,
-      description: detail.description,
-      body: detail.body,
-      enabled: detail.enabled !== false && summary.enabled !== false,
-    });
+  if (typeof botsApi?.listSkills !== 'function' || typeof botsApi?.skills?.read !== 'function') {
+    return { skills: [], skillsComplete: false, unreadablePersonalSkills: [] };
   }
-  return skills;
+  const summaries = await botsApi.listSkills(botId, 'config-sync');
+  assertCurrent();
+  const skills: CompanionProfileConfigSkill[] = [];
+  const unreadablePersonalSkills: UnreadablePersonalSkill[] = [];
+  for (const summary of summaries) {
+    try {
+      const detail = summary.unreadable ? null : await botsApi.skills.read(botId, summary.slug);
+      assertCurrent();
+      if (!detail || !detail.body.trim()) {
+        unreadablePersonalSkills.push({ slug: summary.slug, label: summary.name || summary.slug });
+        continue;
+      }
+      skills.push({
+        slug: detail.slug,
+        name: detail.name,
+        description: detail.description,
+        body: detail.body,
+        enabled: detail.enabled !== false && summary.enabled !== false,
+      });
+    } catch (error) {
+      if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
+      assertCurrent();
+      unreadablePersonalSkills.push({ slug: summary.slug, label: summary.name || summary.slug });
+    }
+  }
+  return { skills, skillsComplete: unreadablePersonalSkills.length === 0, unreadablePersonalSkills };
 }
 
 async function readRemoteAvatarBase64(avatar: string | null | undefined, deviceId: string): Promise<string | undefined> {
@@ -302,6 +350,29 @@ async function readCloudProfileSnapshot(botId: string): Promise<PortableBotConfi
   const gender = snap.capabilities.gender && VALID_GENDERS.has(snap.capabilities.gender)
     ? (snap.capabilities.gender as BotProfile['gender'])
     : undefined;
+  const skills: CompanionProfileConfigSkill[] = [];
+  const unreadableBySlug = new Map<string, UnreadablePersonalSkill>();
+  let hasIncompleteSkills = false;
+  const recordUnreadable = (slug: string, rawLabel?: string) => {
+    const trimmedSlug = slug.trim();
+    if (!trimmedSlug) {
+      hasIncompleteSkills = true;
+      return;
+    }
+    const label = rawLabel?.trim() || trimmedSlug;
+    const existing = unreadableBySlug.get(slug);
+    if (!existing || (existing.label === trimmedSlug && label !== trimmedSlug)) {
+      unreadableBySlug.set(slug, { slug, label });
+    }
+  };
+  for (const skill of snap.skills) {
+    if (!skill.body.trim() || !skill.slug.trim()) {
+      recordUnreadable(skill.slug, skill.name);
+      continue;
+    }
+    skills.push(skill);
+  }
+  const unreadablePersonalSkills = [...unreadableBySlug.values()];
   return {
     name: snap.name,
     description: snap.description,
@@ -310,7 +381,9 @@ async function readCloudProfileSnapshot(botId: string): Promise<PortableBotConfi
     ...(gender ? { gender } : {}),
     ...(snap.avatar ? { avatar: snap.avatar } : {}),
     ...(snap.avatarImageBase64 ? { avatarImageBase64: snap.avatarImageBase64 } : {}),
-    skills: snap.skills,
+    skills,
+    skillsComplete: !hasIncompleteSkills && unreadablePersonalSkills.length === 0,
+    unreadablePersonalSkills,
     capabilities: sanitizePortableCapabilities(snap.capabilities as Record<string, unknown>),
   };
 }
@@ -324,13 +397,14 @@ export async function readPortableBotConfig(
   }
   if (source.kind === 'local') {
     const bot = source.bot;
-    const [avatarLoaded, personalSkills] = await Promise.all([
+    const [avatarLoaded, personalSkillsResult] = await Promise.all([
       isManagedBotAvatarUrl(bot.avatar) && typeof window.electronAPI?.readCachedImageAsBase64 === 'function'
         ? window.electronAPI.readCachedImageAsBase64({ url: bot.avatar }).catch(() => null)
         : Promise.resolve(null),
-      readLocalPersonalSkills(bot.id),
+      readLocalPersonalSkills(bot.id, assertCurrent),
     ]);
     assertCurrent();
+    const avatarColor = normalizePortableAvatarColor(bot.avatarColor);
     return {
       name: bot.name,
       description: bot.description,
@@ -340,8 +414,10 @@ export async function readPortableBotConfig(
       ...(avatarLoaded?.base64
         ? { avatarImageBase64: avatarLoaded.base64 }
         : bot.avatar ? { avatar: bot.avatar } : {}),
-      ...(bot.avatarColor ? { avatarColor: bot.avatarColor } : {}),
-      skills: personalSkills,
+      ...(avatarColor ? { avatarColor } : {}),
+      skills: personalSkillsResult.skills,
+      skillsComplete: personalSkillsResult.skillsComplete,
+      unreadablePersonalSkills: personalSkillsResult.unreadablePersonalSkills,
       capabilities: sanitizePortableCapabilities(bot.capabilities as unknown as Record<string, unknown>, bot.skills),
     };
   }
@@ -351,9 +427,10 @@ export async function readPortableBotConfig(
     if (!cloudSynced) throw new BotConfigSyncError('REMOTE_OFFLINE');
     const cloudConfig = await readCloudProfileSnapshot(bot.id);
     assertCurrent();
+    const avatarColor = normalizePortableAvatarColor(bot.avatarColor);
     return {
       ...cloudConfig,
-      ...(bot.avatarColor && !cloudConfig.avatarColor ? { avatarColor: bot.avatarColor } : {}),
+      ...(avatarColor && !cloudConfig.avatarColor ? { avatarColor } : {}),
     };
   }
 
@@ -377,32 +454,62 @@ export async function readPortableBotConfig(
       throw new BotConfigSyncError('CINDY_IDENTITY_BLOCKED');
     }
     const personalSkills: CompanionProfileConfigSkill[] = [];
+    const unreadablePersonalSkills: UnreadablePersonalSkill[] = [];
+    let skillsComplete = false;
     if (ops.has('capabilities.catalog') && ops.has('skills.read')) {
       const catalog = await invokeBotSettings<{
-        personal?: Array<{ slug: string; enabled?: boolean }>;
-      }>(bot.deviceId, 'capabilities.catalog', bot.id);
+        personal?: Array<{ slug: string; name?: string; enabled?: boolean; unreadable?: boolean }>;
+        personalComplete?: boolean;
+      }>(bot.deviceId, 'capabilities.catalog', bot.id, { forConfigSync: true });
       assertCurrent();
-      for (const summary of catalog?.personal ?? []) {
-        const detail = await invokeBotSettings<{
-          slug: string;
-          name: string;
-          description: string;
-          body: string;
-          enabled?: boolean;
-        } | null>(bot.deviceId, 'skills.read', bot.id, { slug: summary.slug });
-        assertCurrent();
-        if (!detail || !detail.body.trim()) continue;
-        personalSkills.push({
-          slug: detail.slug,
-          name: detail.name,
-          description: detail.description,
-          body: detail.body,
-          enabled: detail.enabled !== false && summary.enabled !== false,
-        });
+      if (Array.isArray(catalog?.personal)) {
+        skillsComplete = catalog.personalComplete === true;
+        for (const summary of catalog.personal) {
+          try {
+            const detail = summary.unreadable ? null : await invokeBotSettings<{
+              slug: string;
+              name: string;
+              description: string;
+              body: string;
+              enabled?: boolean;
+            } | null>(bot.deviceId, 'skills.read', bot.id, { slug: summary.slug });
+            assertCurrent();
+            if (!detail || !detail.body.trim()) {
+              unreadablePersonalSkills.push({ slug: summary.slug, label: summary.name || summary.slug });
+              continue;
+            }
+            personalSkills.push({
+              slug: detail.slug,
+              name: detail.name,
+              description: detail.description,
+              body: detail.body,
+              enabled: detail.enabled !== false && summary.enabled !== false,
+            });
+          } catch (error) {
+            if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
+            const rawCode = extractIpcError(error)?.code;
+            const classified = classifyRemoteError(error);
+            if (
+              classified.code === 'REMOTE_OFFLINE'
+              || classified.code === 'REMOTE_CONTROL_OFF'
+              || rawCode?.startsWith('DEVICE_LINK_')
+            ) {
+              if (cloudSynced) return readCloudProfileSnapshot(bot.id);
+              throw classified;
+            }
+            assertCurrent();
+            unreadablePersonalSkills.push({ slug: summary.slug, label: summary.name || summary.slug });
+          }
+        }
+      } else if (cloudSynced) {
+        return readCloudProfileSnapshot(bot.id);
       }
+    } else if (cloudSynced) {
+      return readCloudProfileSnapshot(bot.id);
     }
     const avatarBase64 = await readRemoteAvatarBase64(profile.avatar, bot.deviceId);
     assertCurrent();
+    const avatarColor = normalizePortableAvatarColor(profile.avatarColor);
     return {
       name: profile.name || bot.name,
       description: profile.description ?? '',
@@ -414,8 +521,10 @@ export async function readPortableBotConfig(
         : profile.avatar && !isManagedBotAvatarUrl(profile.avatar)
           ? { avatar: profile.avatar }
           : {}),
-      ...(profile.avatarColor ? { avatarColor: profile.avatarColor } : {}),
+      ...(avatarColor ? { avatarColor } : {}),
       skills: personalSkills,
+      skillsComplete,
+      unreadablePersonalSkills,
       capabilities: sanitizePortableCapabilities(profile.capabilities as unknown as Record<string, unknown>, profile.skills),
     };
   } catch (error) {
@@ -459,6 +568,99 @@ async function fetchRemoteCatalog(
   };
 }
 
+function isRemoteBuddyReadyForSync(profile: BotProfile, allowPortraitRetry = false): boolean {
+  const stageReady = !profile.invitation
+    || profile.invitation.stage === 'ready'
+    || (allowPortraitRetry && profile.invitation.stage === 'avatar');
+  return stageReady && Boolean(profile.canonicalSessionId);
+}
+
+async function sleepBounded(delayMs: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, delayMs);
+  });
+}
+
+async function waitForRemoteBuddyReady(
+  deviceId: string,
+  botId: string,
+  targetOps: ReadonlySet<string>,
+  assertCurrent: () => void,
+  existingProfile?: BotProfile,
+): Promise<BotProfile | null> {
+  if (!targetOps.has('profile.get')) return existingProfile ?? null;
+  const updating = existingProfile !== undefined;
+  let profile = existingProfile ?? null;
+  let readyWithoutMainTask = 0;
+  let retriedInvitation = false;
+  let sawNonFailedAfterRetry = false;
+  let legacyMissingSessionChecks = 0;
+  const deadline = Date.now() + REMOTE_READY_TIMEOUT_MS;
+  for (;;) {
+    assertCurrent();
+    if (!profile) {
+      const loaded = await invokeBotSettings<{ profile?: BotProfile }>(deviceId, 'profile.get', botId);
+      assertCurrent();
+      profile = loaded?.profile ?? null;
+    }
+    if (!profile) {
+      if (readyWithoutMainTask > 0) throw new BotConfigSyncError('REMOTE_MAIN_TASK_UNAVAILABLE');
+      return null;
+    }
+    if (isRemoteBuddyReadyForSync(profile, updating)) return profile;
+    readyWithoutMainTask = updating && profile.invitation?.stage === 'ready' ? readyWithoutMainTask + 1 : 0;
+    if (readyWithoutMainTask > REMOTE_MAIN_TASK_RECHECKS) {
+      throw new BotConfigSyncError('REMOTE_MAIN_TASK_UNAVAILABLE');
+    }
+    if (!profile.invitation) {
+      legacyMissingSessionChecks += 1;
+      if (legacyMissingSessionChecks >= 2) return profile;
+    } else if (profile.invitation.stage === 'failed') {
+      if (!retriedInvitation && targetOps.has('profile.retryInvitation')) {
+        retriedInvitation = true;
+        sawNonFailedAfterRetry = false;
+        await invokeBotSettings(deviceId, 'profile.retryInvitation', botId);
+        assertCurrent();
+      } else if (!retriedInvitation || sawNonFailedAfterRetry) {
+        throw new BotConfigSyncError('FAILED', 'Remote buddy preparation failed');
+      }
+    } else if (retriedInvitation) {
+      sawNonFailedAfterRetry = true;
+    }
+    if (Date.now() >= deadline) {
+      throw new BotConfigSyncError('FAILED', 'Timed out waiting for remote buddy preparation');
+    }
+    await sleepBounded(Math.min(REMOTE_READY_POLL_MS, Math.max(1, deadline - Date.now())));
+    assertCurrent();
+    profile = null;
+  }
+}
+
+async function ensureLocalCanonicalSession(
+  bot: BotProfile,
+  assertCurrent: () => void,
+): Promise<BotProfile> {
+  if (bot.canonicalSessionId) return bot;
+  const createCanonicalSession = window.electronAPI?.localDb?.bots?.createCanonicalSession;
+  if (typeof createCanonicalSession !== 'function') return bot;
+  const ensured = await createBotCanonicalSessionWithRetry(() => {
+    assertCurrent();
+    return createCanonicalSession({
+      botId: bot.id,
+      expectedCanonicalSessionId: null,
+      expectedProfileVersion: bot.currentVersion ?? 1,
+      recoverMissingOnly: false,
+    });
+  });
+  assertCurrent();
+  setCanonicalBotSession(bot.id, {
+    id: ensured.session.id,
+    title: ensured.session.title,
+    updatedAt: Date.now(),
+  });
+  return { ...bot, canonicalSessionId: ensured.canonicalSessionId };
+}
+
 export async function syncBotConfigAcrossDevices(input: {
   source: BotConfigSyncSource;
   target: BotConfigSyncTarget;
@@ -489,7 +691,9 @@ export async function syncBotConfigAcrossDevices(input: {
       throw classifyRemoteError(error);
     }
 
-    const config = await readPortableBotConfig(input.source, assertCurrent);
+    const config = await readPortableBotConfig(input.source, assertCurrent).catch((error) => {
+      throw classifyRemoteError(error);
+    });
     assertCurrent();
 
     let targetBotId: string;
@@ -528,39 +732,56 @@ export async function syncBotConfigAcrossDevices(input: {
       }
     }
 
-    const remoteCatalog = await fetchRemoteCatalog(input.target.deviceId, targetBotId, targetOps);
-    assertCurrent();
-    const partitioned = partitionCapabilitiesForTarget(config.capabilities, remoteCatalog.entries, {
-      filterUnavailableForUpdate: true,
-      existing: existingOnTarget
-        ? {
-            skills: existingOnTarget.skills,
-            mcpServers: existingOnTarget.capabilities.mcpServers,
-            toolsets: existingOnTarget.capabilities.toolsets,
-          }
-        : undefined,
-    });
-
-    const patch: Record<string, unknown> = {
-      description: config.description,
-      identitySource: config.identitySource,
-      userContextSource: config.userContextSource,
-      ...(config.avatarColor ? { avatarColor: config.avatarColor } : {}),
-      ...(partitioned.applicableSkills !== undefined ? { skills: partitioned.applicableSkills } : {}),
-      ...(Object.keys(partitioned.applicableCapabilities).length > 0
-        ? { capabilities: partitioned.applicableCapabilities }
-        : {}),
-    };
-    if (
-      !config.avatarImageBase64
-      && config.avatar
-      && !isLiveBlackCatAvatar(config.avatar)
-      && !isManagedBotAvatarUrl(config.avatar)
-    ) {
-      patch.avatar = config.avatar;
-    }
-
+    let remoteCatalog: RemoteCatalogResponse;
+    let partitioned: PartitionedCapabilitiesResult;
     try {
+      if (input.target.mode === 'create') {
+        await waitForRemoteBuddyReady(input.target.deviceId, targetBotId, targetOps, assertCurrent);
+      } else if (existingOnTarget?.invitation && !isRemoteBuddyReadyForSync(existingOnTarget, true)) {
+        existingOnTarget =
+          (await waitForRemoteBuddyReady(
+            input.target.deviceId,
+            targetBotId,
+            targetOps,
+            assertCurrent,
+            existingOnTarget,
+          )) ?? existingOnTarget;
+      }
+
+      remoteCatalog = await fetchRemoteCatalog(input.target.deviceId, targetBotId, targetOps);
+      assertCurrent();
+      partitioned = partitionCapabilitiesForTarget(config.capabilities, remoteCatalog.entries, {
+        filterUnavailableForUpdate: true,
+        allowSystemSkillsOff: targetOps.has('skills.core'),
+        existing: existingOnTarget
+          ? {
+              skills: existingOnTarget.skills,
+              mcpServers: existingOnTarget.capabilities.mcpServers,
+              toolsets: existingOnTarget.capabilities.toolsets,
+            }
+          : undefined,
+      });
+
+      const avatarColor = normalizePortableAvatarColor(config.avatarColor);
+      const patch: Record<string, unknown> = {
+        description: config.description,
+        identitySource: config.identitySource,
+        userContextSource: config.userContextSource,
+        ...(avatarColor ? { avatarColor } : {}),
+        ...(partitioned.applicableSkills !== undefined ? { skills: partitioned.applicableSkills } : {}),
+        ...(Object.keys(partitioned.applicableCapabilities).length > 0
+          ? { capabilities: partitioned.applicableCapabilities }
+          : {}),
+      };
+      if (
+        !config.avatarImageBase64
+        && config.avatar
+        && !isLiveBlackCatAvatar(config.avatar)
+        && !isManagedBotAvatarUrl(config.avatar)
+      ) {
+        patch.avatar = config.avatar;
+      }
+
       for (const piece of splitProfilePatch(patch)) {
         await invokeBotSettings(input.target.deviceId, 'profile.update', targetBotId, { patch: piece });
         assertCurrent();
@@ -582,6 +803,19 @@ export async function syncBotConfigAcrossDevices(input: {
     }
 
     const failedPersonalSkills: string[] = [];
+    const failedPersonalSkillSlugs = new Set<string>();
+    const recordFailedSkill = (slug: string, rawLabel?: string) => {
+      const trimmedSlug = slug.trim();
+      const label = rawLabel?.trim() || trimmedSlug;
+      if (!label || (trimmedSlug && failedPersonalSkillSlugs.has(slug))) return;
+      if (trimmedSlug) failedPersonalSkillSlugs.add(slug);
+      failedPersonalSkills.push(label);
+    };
+    for (const item of config.unreadablePersonalSkills ?? []) {
+      recordFailedSkill(item.slug, item.label);
+    }
+    const canPruneTargetSkills =
+      config.skillsComplete === true && (config.unreadablePersonalSkills?.length ?? 0) === 0;
     if (config.skills.length > 0 && targetOps.has('skills.save')) {
       for (const skill of config.skills) {
         try {
@@ -600,24 +834,24 @@ export async function syncBotConfigAcrossDevices(input: {
               });
               assertCurrent();
             } else {
-              failedPersonalSkills.push(skill.name || skill.slug);
+              recordFailedSkill(skill.slug, skill.name);
             }
           }
         } catch (error) {
           if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-          failedPersonalSkills.push(skill.name || skill.slug);
+          recordFailedSkill(skill.slug, skill.name);
         }
       }
     } else if (config.skills.length > 0) {
-      for (const skill of config.skills) failedPersonalSkills.push(skill.name || skill.slug);
+      for (const skill of config.skills) recordFailedSkill(skill.slug, skill.name);
     }
 
-    if (input.target.mode === 'update') {
+    if (input.target.mode === 'update' && canPruneTargetSkills && remoteCatalog.personal !== null) {
       const sourceSlugs = new Set(config.skills.map((skill) => skill.slug));
-      for (const existingSkill of remoteCatalog.personal ?? []) {
+      for (const existingSkill of remoteCatalog.personal) {
         if (sourceSlugs.has(existingSkill.slug)) continue;
         if (!targetOps.has('skills.delete')) {
-          failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
           continue;
         }
         try {
@@ -627,7 +861,7 @@ export async function syncBotConfigAcrossDevices(input: {
           assertCurrent();
         } catch (error) {
           if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-          failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
         }
       }
     }
@@ -643,7 +877,9 @@ export async function syncBotConfigAcrossDevices(input: {
     };
   }
 
-  const config = await readPortableBotConfig(input.source, assertCurrent);
+  const config = await readPortableBotConfig(input.source, assertCurrent).catch((error) => {
+    throw classifyRemoteError(error);
+  });
   assertCurrent();
 
   let targetBot: BotProfile;
@@ -657,7 +893,6 @@ export async function syncBotConfigAcrossDevices(input: {
   if (localTarget.mode === 'create') {
     const createCapabilities: Partial<BotCapabilities> & Record<string, unknown> = {
       ...(config.capabilities.skillMode ? { skillMode: config.capabilities.skillMode } : {}),
-      ...(config.capabilities.skillsExcluded ? { skillsExcluded: [...config.capabilities.skillsExcluded] } : {}),
       ...(config.capabilities.toolsets ? { toolsets: [...config.capabilities.toolsets] } : {}),
       ...(config.capabilities.toolsetMode ? { toolsetMode: config.capabilities.toolsetMode } : {}),
       ...(config.capabilities.mcpServers ? { mcpServers: [...config.capabilities.mcpServers] } : {}),
@@ -668,6 +903,7 @@ export async function syncBotConfigAcrossDevices(input: {
       ...(typeof config.capabilities.allowSchedulerFollow === 'boolean' ? { allowSchedulerFollow: config.capabilities.allowSchedulerFollow } : {}),
       ...(config.capabilities.systemSkillsOff ? { systemSkillsOff: [...config.capabilities.systemSkillsOff] } : {}),
     };
+    const avatarColor = normalizePortableAvatarColor(config.avatarColor);
     try {
       targetBot = await addBotProfileAndWait({
         name: localTarget.name.trim(),
@@ -680,11 +916,12 @@ export async function syncBotConfigAcrossDevices(input: {
           : config.avatar
             ? { avatar: isLiveBlackCatAvatar(config.avatar) ? LIVE_BLACK_CAT_AVATAR : config.avatar }
             : {}),
-        ...(config.avatarColor ? { avatarColor: config.avatarColor } : {}),
+        ...(avatarColor ? { avatarColor } : {}),
         ...(config.capabilities.skills ? { skills: [...config.capabilities.skills] } : {}),
         ...(Object.keys(createCapabilities).length > 0 ? { capabilities: createCapabilities } : {}),
       });
       assertCurrent();
+      targetBot = await ensureLocalCanonicalSession(targetBot, assertCurrent);
     } catch (error) {
       throw classifyRemoteError(error);
     }
@@ -702,9 +939,21 @@ export async function syncBotConfigAcrossDevices(input: {
       missingToolsets = report.missingToolsets;
     }
   } else {
-    const existing = input.localProfiles.find((candidate) => candidate.id === localTarget.botId);
+    let existing = input.localProfiles.find((candidate) => candidate.id === localTarget.botId);
     if (!existing) throw new BotConfigSyncError('FAILED', 'Target buddy not found');
     if (existing.templateId === 'cindy') throw new BotConfigSyncError('CINDY_IDENTITY_BLOCKED');
+
+    if (
+      !existing.canonicalSessionId
+      && existing.status === 'active'
+      && (!existing.invitation || existing.invitation.stage === 'ready' || existing.invitation.stage === 'welcome')
+    ) {
+      try {
+        existing = await ensureLocalCanonicalSession(existing, assertCurrent);
+      } catch (error) {
+        throw classifyRemoteError(error);
+      }
+    }
 
     if (existing.canonicalSessionId) {
       catalog = await localBotSettingsTarget.capabilities
@@ -724,12 +973,13 @@ export async function syncBotConfigAcrossDevices(input: {
     missingMcpServers = partitioned.missingMcpServers;
     missingToolsets = partitioned.missingToolsets;
 
+    const avatarColor = normalizePortableAvatarColor(config.avatarColor);
     const patch: BotProfileUpdatePatch = {
       description: config.description,
       identitySource: config.identitySource,
       userContextSource: config.userContextSource,
       ...(config.gender ? { gender: config.gender } : {}),
-      ...(config.avatarColor ? { avatarColor: config.avatarColor } : {}),
+      ...(avatarColor ? { avatarColor } : {}),
       ...(!config.avatarImageBase64 && config.avatar && !isManagedBotAvatarUrl(config.avatar)
         ? { avatar: config.avatar }
         : {}),
@@ -751,6 +1001,19 @@ export async function syncBotConfigAcrossDevices(input: {
   }
 
   const failedPersonalSkills: string[] = [];
+  const failedPersonalSkillSlugs = new Set<string>();
+  const recordFailedSkill = (slug: string, rawLabel?: string) => {
+    const trimmedSlug = slug.trim();
+    const label = rawLabel?.trim() || trimmedSlug;
+    if (!label || (trimmedSlug && failedPersonalSkillSlugs.has(slug))) return;
+    if (trimmedSlug) failedPersonalSkillSlugs.add(slug);
+    failedPersonalSkills.push(label);
+  };
+  for (const item of config.unreadablePersonalSkills ?? []) {
+    recordFailedSkill(item.slug, item.label);
+  }
+  const canPruneTargetSkills =
+    config.skillsComplete === true && (config.unreadablePersonalSkills?.length ?? 0) === 0;
   const localSkillsApi = window.electronAPI?.localDb?.bots?.skills;
   if (config.skills.length > 0 && localSkillsApi?.save) {
     for (const skill of config.skills) {
@@ -767,37 +1030,39 @@ export async function syncBotConfigAcrossDevices(input: {
             await localSkillsApi.setEnabled(targetBot.id, skill.slug, skill.enabled);
             assertCurrent();
           } else {
-            failedPersonalSkills.push(skill.name || skill.slug);
+            recordFailedSkill(skill.slug, skill.name);
           }
         }
       } catch (error) {
         if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-        failedPersonalSkills.push(skill.name || skill.slug);
+        recordFailedSkill(skill.slug, skill.name);
       }
     }
   } else if (config.skills.length > 0) {
-    for (const skill of config.skills) failedPersonalSkills.push(skill.name || skill.slug);
+    for (const skill of config.skills) recordFailedSkill(skill.slug, skill.name);
   }
 
-  if (localTarget.mode === 'update') {
+  if (localTarget.mode === 'update' && canPruneTargetSkills) {
     const listSkills = window.electronAPI?.localDb?.bots?.listSkills;
     const existingLocalSkills = typeof listSkills === 'function'
       ? await listSkills(targetBot.id).catch(() => null)
       : null;
     assertCurrent();
-    const sourceSlugs = new Set(config.skills.map((skill) => skill.slug));
-    for (const existingSkill of existingLocalSkills ?? []) {
-      if (sourceSlugs.has(existingSkill.slug)) continue;
-      if (typeof localSkillsApi?.delete !== 'function') {
-        failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
-        continue;
-      }
-      try {
-        await localSkillsApi.delete(targetBot.id, existingSkill.slug);
-        assertCurrent();
-      } catch (error) {
-        if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-        failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
+    if (existingLocalSkills !== null) {
+      const sourceSlugs = new Set(config.skills.map((skill) => skill.slug));
+      for (const existingSkill of existingLocalSkills) {
+        if (sourceSlugs.has(existingSkill.slug)) continue;
+        if (typeof localSkillsApi?.delete !== 'function') {
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
+          continue;
+        }
+        try {
+          await localSkillsApi.delete(targetBot.id, existingSkill.slug);
+          assertCurrent();
+        } catch (error) {
+          if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
+        }
       }
     }
   }

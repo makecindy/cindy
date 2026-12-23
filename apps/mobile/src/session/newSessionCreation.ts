@@ -111,8 +111,10 @@ export interface NewSessionCreationParams {
     confirmUnauthenticated?: NewSessionCreationParams['confirmUnauthenticated'];
     revalidateDraftAfterAuth?: NewSessionCreationParams['revalidateDraftAfterAuth'];
     authGateHint?: string;
+    beforeSessionCreate?: NewSessionCreationParams['beforeSessionCreate'];
     onSessionCreated?: NewSessionCreationParams['onSessionCreated'];
   } | null | 'cancelled'>;
+  beforeSessionCreate?: (sessionId: string) => void | Promise<void>;
   onSessionCreated?: (sessionId: string) => void | Promise<void>;
 }
 
@@ -1327,6 +1329,9 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
         if (routed.authGateHint !== undefined) {
           params.authGateHint = routed.authGateHint;
         }
+        if (routed.beforeSessionCreate) {
+          params.beforeSessionCreate = routed.beforeSessionCreate;
+        }
         if (routed.onSessionCreated) {
           params.onSessionCreated = routed.onSessionCreated;
         }
@@ -1365,6 +1370,14 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       : await resolveNewSessionSkillDraft(finalDraft, params.deviceId, maker);
     timer.lap('skill');
     assertTaskOwnerCurrent(task);
+    if (params.beforeSessionCreate) {
+      try {
+        await params.beforeSessionCreate(sessionId);
+      } catch {
+      }
+      assertTaskOwnerCurrent(task);
+      if (tasks.get(sessionId) !== task) return;
+    }
     const epochBeforeCreate = params.transport.getConnectionEpoch?.(params.deviceId);
     const createOutcome = await createSessionIdempotent(task, creationDraft);
     const epochAfterCreate = params.transport.getConnectionEpoch?.(params.deviceId);

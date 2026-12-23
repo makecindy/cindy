@@ -16,12 +16,13 @@ const CACHE_FILE = path.join(__dirname, 'latest.json');
 const UPDATES_DIR = path.join(__dirname, 'updates');
 const BIN_DIR = path.join(PROJECT_ROOT, 'apps', 'claude-code-bin');
 
-const PLATFORMS = [
+export const PLATFORMS = [
   { key: 'darwin-arm64', file: 'claude' },
   { key: 'darwin-x64', file: 'claude' },
   { key: 'linux-x64', file: 'claude' },
   { key: 'linux-arm64', file: 'claude' },
   { key: 'win32-x64', file: 'claude.exe' },
+  { key: 'win32-arm64', file: 'claude.exe' },
 ];
 
 async function fetchLatestMeta() {

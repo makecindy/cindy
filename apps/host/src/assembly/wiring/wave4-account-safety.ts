@@ -1,4 +1,4 @@
-import { CindyAuthClient } from '@cindy/auth-client';
+import { AuthApiError, CindyAuthClient } from '@cindy/auth-client';
 import { lifecycleFailureCode } from '../../../../desktop/src/main/accountLifecycleMutationCore.js';
 import { contactChangeTypeForRealm, readLifecycleContactSession } from '../../../../desktop/src/main/accountLifecycleReadCore.js';
 import { AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, AUTH_ACCOUNT_VAULT_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
@@ -6,15 +6,16 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
+import type { AccountSafetyOperation } from '../wave4-account-safety.js';
 import type { CoreServices } from './core.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4AccountSafetyServices = Pick<SharedWiringServices,
-  'captureDocument' | 'account' | 'accountUser' | 'runtime' | 'sessionControlAdmission' | 'captureOwnerCredentials' | 'hostWriteRefusal' | 'inputQueue'
+  'captureWave4' | 'captureDocument' | 'account' | 'accountUser' | 'runtime' | 'sessionControlAdmission' | 'captureOwnerCredentials' | 'hostWriteRefusal' | 'inputQueue'
 > & Pick<CoreServices, 'currentDeviceId' | 'currentSessionToken'>;
 
 function retired(): never {
-  throwIpcError('PRECONDITION_FAILED', 'Account availability request retired');
+  throwIpcError('PRECONDITION_FAILED', 'Account safety request retired');
 }
 
 export function wireWave4AccountSafety(ports: Wave4AccountSafetyServices) {
@@ -42,7 +43,19 @@ export function wireWave4AccountSafety(ports: Wave4AccountSafetyServices) {
     return { check, membershipId, epoch, passportId, realm, token, signal: doc.signal } as const;
   }
 
-  return { accountSafetyReads: {
+  function accountSafetyOperation(request: HostIpcHandlerContext, name: AccountSafetyOperation) {
+    const invoke = ports.captureWave4(request)?.operation('accountMarket', name) ?? retired();
+    if (name !== 'auth:account-deletion:request-challenge' && name !== 'auth:account-deletion:confirm') return invoke;
+    return async (args: readonly unknown[]) => {
+      try { return await invoke(args); }
+      catch (error) {
+        if (error instanceof AuthApiError && error.code === 'ACCOUNT_DELETION_BUSY') return { success: false, code: error.code };
+        throw error;
+      }
+    };
+  }
+
+  return { accountSafetyOperation, accountSafetyReads: {
     async deletion(request: HostIpcHandlerContext) {
       const { check, realm, token, signal } = capture(request);
       if (!token) return { success: false, code: 'UNAUTHENTICATED' };

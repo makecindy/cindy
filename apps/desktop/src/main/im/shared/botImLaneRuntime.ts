@@ -165,6 +165,25 @@ const dbLaneStore: BotImLaneStore = {
 
 let store: BotImLaneStore = dbLaneStore;
 
+export function readBotImLaneActivity(sessionId: string) {
+  return store.readActivity(sessionId);
+}
+
+export function readBotImLaneArchiveActivity(sessionId: string, messageId?: string | null) {
+  return store.readArchiveActivity(sessionId, messageId === undefined ? undefined : { messageId, generation: '' });
+}
+
+export function isBotImLaneRunning(sessionId: string): boolean {
+  return deps?.isTurnRunning(sessionId) === true;
+}
+
+export async function restartBotImLaneSession(sessionId: string, assertCurrent?: () => void): Promise<void> {
+  if (!deps) throwIpcError('PRECONDITION_FAILED', 'LANE_RESET_UNAVAILABLE');
+  assertCurrent?.();
+  await deps.restartSession(sessionId);
+  assertCurrent?.();
+}
+
 type ScopedLink = { sessionId: string; kind: BotImLaneKind; chatId: string | null; threadId: string | null };
 
 async function listScopedLinks(record: BotImConnectionRecord): Promise<ScopedLink[]> {
@@ -219,7 +238,7 @@ export async function listBotImConnectionLanes(
         if (!activity.hasNewActivity) return null;
       }
       const activity = await store.readActivity(link.sessionId);
-      const running = deps?.isTurnRunning(link.sessionId) === true;
+      const running = isBotImLaneRunning(link.sessionId);
       const name =
         link.kind === 'owner-dm'
           ? null
@@ -257,7 +276,7 @@ export async function resetBotImConnectionLane(
   if (!link) throwIpcError('NOT_FOUND', 'LANE_NOT_FOUND');
   if (!deps) throwIpcError('PRECONDITION_FAILED', 'LANE_RESET_UNAVAILABLE');
   try {
-    await deps.restartSession(sessionId);
+    await restartBotImLaneSession(sessionId);
   } catch (err) {
     log.warn(`bot im connection ${id}: reset lane ...${sessionId.slice(-8)} (${link.kind}) failed: ${String(err)}`);
     throwIpcError('PRECONDITION_FAILED', 'LANE_RESET_FAILED');

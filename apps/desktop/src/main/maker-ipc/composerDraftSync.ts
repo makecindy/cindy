@@ -200,6 +200,10 @@ function assertDraftCallerAuthorized(event: Electron.IpcMainInvokeEvent | null) 
   return { caller: 'local' as const, sourceDeviceId: undefined };
 }
 
+export function getDesktopComposerDraft(sessionKey: string) {
+  return getComposerDraftStore().get(sessionKey, true);
+}
+
 export function registerComposerDraftIpc(deps: {
   broadcastToAllWindows: (
     channel: string,

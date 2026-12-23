@@ -5,7 +5,7 @@ import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4MarketServices = Pick<SharedWiringServices,
-  'profileDir' | 'admission' | 'sessionControlAdmission' | 'readSessionOwnerStamp' | 'taskWriteAdmission'
+  'profileDir' | 'admission' | 'sessionControlAdmission' | 'readSessionOwnerStamp' | 'taskWriteAdmission' | 'captureWave4'
 >;
 
 function unavailable(): never {
@@ -14,6 +14,10 @@ function unavailable(): never {
 
 export function wireWave4Market(ports: Wave4MarketServices) {
   return {
+    captureMarketOperation(request, channel) {
+      const operation = ports.captureWave4(request)?.operation('accountMarket', channel);
+      return operation ?? unavailable();
+    },
     captureMarketRead() {
       const lease = ports.admission;
       const admission = ports.sessionControlAdmission;
@@ -43,5 +47,5 @@ export function wireWave4Market(ports: Wave4MarketServices) {
         marketDirectory: () => ownerScopedPath(profile, owner, 'plugin-market'),
       };
     },
-  } satisfies Pick<HostAssemblySources, 'captureMarketRead'>;
+  } satisfies Pick<HostAssemblySources, 'captureMarketRead' | 'captureMarketOperation'>;
 }

@@ -587,3 +587,22 @@ describe('GhostPanelGuestRegistry', () => {
     registry.dispose();
   });
 });
+
+it('releases a closing window’s scopes and preserves the other window’s task permit', async () => {
+  const registry = new GhostPanelGuestRegistry();
+  const panel = await registry.acquire('plugin', { ownerId: 1, scope: 'task:panel' });
+  const other = await registry.acquire('plugin', { ownerId: 2, scope: 'task:other' });
+  const formerWindow = registry.acquire('plugin', { ownerId: 1, scope: 'task:other' });
+  const mergedWindow = registry.acquire('plugin', { ownerId: 2, scope: 'task:panel' });
+  expect(registry.activeToken('plugin', 'task:panel')).toBe(panel.token);
+  registry.releaseOwner(1);
+  await expect(formerWindow).resolves.toEqual({ acquired: false, token: null });
+  const merged = await mergedWindow;
+  expect(merged.acquired).toBe(true);
+  expect(registry.activeToken('plugin', 'task:panel')).toBe(merged.token);
+  expect(registry.activeToken('plugin', 'task:other')).toBe(other.token);
+  expect(registry.release('plugin', panel.token!, 1, 'task:panel')).toBe(false);
+  registry.releaseOwner(2);
+  expect(registry.hasActiveHolderForInstance('plugin')).toBe(false);
+  registry.dispose();
+});

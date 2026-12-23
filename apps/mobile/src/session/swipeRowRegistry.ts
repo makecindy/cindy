@@ -6,7 +6,7 @@ import {
   type MobileSessionBulkPatch,
 } from '@/session/sessionSelection';
 
-export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'markUnread' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
 
 export interface SessionOptionsContext {
   pinnedSection?: true;
@@ -157,6 +157,15 @@ export interface PendingWriteTracker {
   noteMaskedValue(key: string, field: string, incoming: unknown, local: unknown): void;
 }
 
+function sameTrackedValue(incoming: unknown, local: unknown): boolean {
+  if (Object.is(incoming, local)) return true;
+  if (Array.isArray(incoming) && Array.isArray(local)) {
+    return incoming.length === local.length
+      && incoming.every((item, index) => Object.is(item, local[index]));
+  }
+  return false;
+}
+
 export function createPendingWriteTracker(): PendingWriteTracker {
   const counts = new Map<string, number>();
   const masked = new Set<string>();
@@ -188,7 +197,7 @@ export function createPendingWriteTracker(): PendingWriteTracker {
       for (const [field, value] of Object.entries(patch)) {
         const slot = `${key} ${field}`;
         if (counts.has(slot)) {
-          if (!localRow || value !== localRow[field]) masked.add(slot);
+          if (!localRow || !sameTrackedValue(value, localRow[field])) masked.add(slot);
         } else {
           out[field] = value;
         }
@@ -212,7 +221,7 @@ export function createPendingWriteTracker(): PendingWriteTracker {
       return fields;
     },
     noteMaskedValue(key, field, incoming, local) {
-      if (incoming !== local) masked.add(`${key} ${field}`);
+      if (!sameTrackedValue(incoming, local)) masked.add(`${key} ${field}`);
     },
   };
 }
@@ -272,6 +281,7 @@ export function buildSessionActionMenu(
   snooze?: { snoozedUntil?: string | null; snoozedAt?: string | null; userSendAt?: string | null },
   allowAiRename = false,
   allowFork = false,
+  allowMarkUnread = false,
 ): SessionActionMenuItem[] {
   const pinToggle = pinToggleAction(pinnedAt);
   const statusToggle = statusToggleAction(status);
@@ -279,6 +289,9 @@ export function buildSessionActionMenu(
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
     ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
     { action: pinToggle.action, label: pinToggle.label },
+    ...(allowMarkUnread && status === 'active'
+      ? [{ action: 'markUnread' as const, label: i18n.t('session.menu.markAsUnread') }]
+      : []),
     ...(allowFork && status === 'active' ? [{ action: 'fork' as const, label: i18n.t('session.menu.fork') }] : []),
     ...(status !== 'archived' && snooze ? [
       { action: 'snooze' as const, label: i18n.t('devices.list.menu.inbox.snooze') },
@@ -290,7 +303,7 @@ export function buildSessionActionMenu(
 }
 
 export function swipeActionPatch(
-  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
+  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake' | 'markUnread'>,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);

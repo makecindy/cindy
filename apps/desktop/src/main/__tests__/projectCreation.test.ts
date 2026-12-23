@@ -66,6 +66,28 @@ it.each([
 ])('rejects non-repository or credential-bearing input %s', (input) => {
   expect(parseProjectRepository(input)).toBeNull();
 });
+it('reserves the previewed child under the selected parent for this import only', async () => {
+  const parent = path.join(root, 'selected');
+  await mkdir(parent);
+  await mkdir(path.join(parent, 'Demo'));
+  const preview = await inspectProjectFolder('Demo', parent);
+  const confirmImport = vi.fn(async () => {});
+  const input = { name: 'Demo', repositoryUrl: 'https://example.com/team/demo.git', importParent: parent,
+    previewPath: preview.availablePath, confirmImport };
+  const reserved = await reserveNewProject(input, () => {}, deps());
+  expect(reserved.directory).toBe(path.join(parent, 'Demo-2'));
+  expect(confirmImport).toHaveBeenCalledWith(input.repositoryUrl, reserved.directory);
+  await expect(reserveNewProject(input, () => {}, deps())).rejects.toThrow();
+  expect(await readdir(parent)).toEqual(['Demo', 'Demo-2']);
+  await reserved.cleanup();
+  await expect(reserveNewProject({ ...input, confirmImport: async () => { throw new Error('cancelled'); } },
+    () => {}, deps())).rejects.toThrow('cancelled');
+  expect(await readdir(parent)).toEqual(['Demo']);
+  const next = await reserveNewProject({ name: 'Demo' }, () => {}, deps());
+  expect(next.directory).toBe(path.join(root, 'Demo'));
+  await next.cleanup();
+});
+
 it('only tries to create the repository folder under a filesystem root', async () => {
   const volume = path.parse(root).root;
   const d = { ...deps(), root: async () => volume };

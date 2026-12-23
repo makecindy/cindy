@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ScheduleRun, SchedulerEvent } from '@cindy/maker-scheduler';
 
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { subscribeDeviceScheduleRunReadSync } from '../lib/scheduleRunReadSync';
 import { listScheduleRunsOnDevice, scheduleItemKey } from '../lib/schedulerTransport';
@@ -17,25 +22,31 @@ export interface UseRunsResult {
   refresh: () => Promise<void>;
 }
 
+const scheduleRunsCache = createOwnerScopedLruCache<string, ScheduleRun[]>(64);
+
 export function useRuns(
   scheduleId: string | null,
   limit = 50,
   deviceId: string | null = null,
 ): UseRunsResult {
-  const [runs, setRuns] = useState<ScheduleRun[]>([]);
-  const [runsScheduleId, setRunsScheduleId] = useState<string | null>(null);
-  const [runsDeviceId, setRunsDeviceId] = useState<string | null>(null);
-  const [runsItemKey, setRunsItemKey] = useState<string | null>(null);
+  const targetKey = scheduleId ? scheduleItemKey(deviceId, scheduleId) : null;
+  const cacheKey = targetKey ? `${targetKey}:${limit}` : null;
+  const cachedRuns = cacheKey ? scheduleRunsCache.get(cacheKey) : undefined;
+  const [runs, setRuns] = useState<ScheduleRun[]>(() => cachedRuns ?? []);
+  const [runsScheduleId, setRunsScheduleId] = useState<string | null>(() => (cachedRuns ? scheduleId : null));
+  const [runsDeviceId, setRunsDeviceId] = useState<string | null>(() => (cachedRuns ? deviceId : null));
+  const [runsItemKey, setRunsItemKey] = useState<string | null>(() => (cachedRuns ? targetKey : null));
   const [loading, setLoading] = useState(false);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(() => cachedRuns !== undefined);
   const [error, setError] = useState<string | null>(null);
 
   const latestFetchIdRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const fetchId = latestFetchIdRef.current + 1;
     latestFetchIdRef.current = fetchId;
-    if (!scheduleId) {
+    if (!scheduleId || !targetKey || !cacheKey) {
       setRuns([]);
       setRunsScheduleId(null);
       setRunsDeviceId(null);
@@ -45,29 +56,39 @@ export function useRuns(
       setHasLoaded(false);
       return;
     }
-    const targetKey = scheduleItemKey(deviceId, scheduleId);
-    setLoading(true);
+    const warm = scheduleRunsCache.get(cacheKey, owner);
+    if (warm !== undefined) {
+      setRuns(warm);
+      setRunsScheduleId(scheduleId);
+      setRunsDeviceId(deviceId);
+      setRunsItemKey(targetKey);
+      setHasLoaded(true);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
       const list = await listScheduleRunsOnDevice(deviceId, scheduleId, limit);
-      if (latestFetchIdRef.current !== fetchId) return;
+      if (latestFetchIdRef.current !== fetchId || !isDataOwnerGenerationCurrent(owner)) return;
+      scheduleRunsCache.set(cacheKey, list, owner);
       setRuns(list);
       setRunsScheduleId(scheduleId);
       setRunsDeviceId(deviceId);
       setRunsItemKey(targetKey);
       setError(null);
     } catch (e) {
-      if (latestFetchIdRef.current !== fetchId) return;
+      if (latestFetchIdRef.current !== fetchId || !isDataOwnerGenerationCurrent(owner)) return;
       setError(e instanceof Error ? e.message : String(e));
       setRunsScheduleId(scheduleId);
       setRunsDeviceId(deviceId);
       setRunsItemKey(targetKey);
     } finally {
-      if (latestFetchIdRef.current === fetchId) {
+      if (latestFetchIdRef.current === fetchId && isDataOwnerGenerationCurrent(owner)) {
         setLoading(false);
         setHasLoaded(true);
       }
     }
-  }, [deviceId, scheduleId, limit]);
+  }, [deviceId, scheduleId, limit, targetKey, cacheKey]);
 
   useEffect(() => {
     if (!scheduleId) {

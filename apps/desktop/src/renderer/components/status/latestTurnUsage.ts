@@ -6,9 +6,9 @@ import {
   getTurnUsageSuggestion,
 } from '@/lib/turnUsageTooltip';
 import { aggregateAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
+import { turnUsageModels } from '@/lib/turnUsageModels';
 import {
   formatCompactTokens,
-  formatItemizedUsageModelLabel,
   formatTurnCostMoney,
   formatTurnCostUsd,
 } from '@/lib/usageFormat';
@@ -48,15 +48,6 @@ function formatQuotaCacheLine(details: TurnUsageDetails, t: TFunction): string {
     .replace(' · 命中率 ', ' · 命中 ');
 }
 
-function quotaTurnModel(details: TurnUsageDetails, t: TFunction): string | null {
-  if (details.model) return details.model;
-  if (details.models?.length === 1) return details.models[0];
-  if (details.models && details.models.length > 1) {
-    return t('usageDetails.multipleModels', { count: details.models.length });
-  }
-  return null;
-}
-
 export function findLatestTurnUsageSummary(
   messages: readonly ChatMessage[],
 ): LatestTurnUsageSummary | null {
@@ -86,7 +77,7 @@ export function findLatestTurnUsageSummary(
         : {}),
       isUserTurnTotal: Boolean(userTurnMoney || userTurnCostUsd != null),
       details:
-        aggregateAssistantTurnUsageDetails(messages as ChatMessage[], message.clientId) ??
+        aggregateAssistantTurnUsageDetails(messages, message.clientId) ??
         message.turnUsageDetails,
     };
   }
@@ -120,15 +111,7 @@ export function toQuotaHoverCardTurnUsage(
         ? formatTurnDuration(details.turnDurationMs, t)
         : null,
     cacheLineText: formatQuotaCacheLine(details, t),
-    model: quotaTurnModel(details, t),
-    ...(details.perModelCost
-      ? {
-          perModelCost: details.perModelCost.map((entry) => ({
-            model: formatItemizedUsageModelLabel(entry.model),
-            costText: formatTurnCostMoney(entry.money),
-          })),
-        }
-      : {}),
+    ...turnUsageModels(details, t),
     suggestionText: getTurnUsageSuggestion(details, t),
   };
 }

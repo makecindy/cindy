@@ -118,6 +118,16 @@ describe('provider group computer switch', () => {
     })).toEqual({ usageLimitReset: true, agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'auth' } });
   });
 
+  it('reads the source-unavailable switch cause', () => {
+    expect(readMobileAutoResumeInfo({
+      reason: 'usage-limit-reset',
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'source-unavailable' },
+    })).toEqual({
+      usageLimitReset: true,
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'source-unavailable' },
+    });
+  });
+
   it('ignores malformed switch data', () => {
     expect(readMobileAutoResumeInfo({ reason: 'usage-limit-reset', agentSwitch: { from: 'A', cause: 'auth' } }))
       .toEqual({ usageLimitReset: true });

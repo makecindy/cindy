@@ -155,6 +155,7 @@ test('usage-recording: a Claude turn records its spend and tokens once, on its r
   assert.equal(t.task.amount, 2);
   assert.deepEqual(t.model, { input: 100, output: 20 });
   assert.equal(t.sessionTokens, 120);
+  assert.equal(t.task.tokens, 120);
   assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)), [2]);
 });
 
@@ -210,6 +211,7 @@ test('usage-recording: a resumed turn adds only its own delta of the cumulative 
   await h.settled();
   const t = h.added();
   assert.equal(t.task.amount, 5);
+  assert.equal(t.task.tokens, 300);
   assert.deepEqual(t.model, { input: 250, output: 50 });
   assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)).sort(), [2, 3]);
 });
@@ -501,6 +503,7 @@ test('usage-recording: ACP turn and background manual compact receipts persist t
   const t = h.added();
   assert.deepEqual(t.model, { input: 1_500, output: 300 });
   assert.equal(t.sessionTokens, 2_100);
+  assert.equal(t.task.tokens, 2_100);
 });
 
 test('usage-recording: Codex incremental receipts (subagent + terminal error) commit once and deduplicate with done', async () => {
@@ -593,5 +596,45 @@ test('usage-recording: bindQuotaRefreshers delegates turn-end quota refresh port
     ]);
   } finally {
     usage.bindQuotaRefreshers({});
+  }
+});
+
+test('usage-recording: successful foreground done clears matching source failure cooldown in Host', async () => {
+  const { activeOwnerScopeKey } = await import('../../../desktop/src/main/appSessionState.js');
+  const {
+    clearRouteScopeFailures,
+    recordRouteSourceFailure,
+    routeSourceCooldownUntil,
+  } = await import('../../../desktop/src/main/model-groups/sourceCooldown.ts');
+  const { registerSessionSubscriptionAccount } = await import('../../../desktop/src/main/subscription-accounts/session.ts');
+
+  const h = harness({ agentKind: 'codex', provider: 'openai' });
+  h.session.model = 'gpt-6.2-sol';
+  const scope = activeOwnerScopeKey();
+  const acct1 = { agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6.2-sol' };
+  const acct2 = { agentKind: 'codex', providerId: 'openai', accountId: 'a2', model: 'gpt-6.2-sol' };
+  const now = Date.now();
+  clearRouteScopeFailures(scope);
+  const unregister = registerSessionSubscriptionAccount(
+    h.id,
+    { id: 'a1', provider: 'openai', assertCurrent() {} },
+    'a1',
+  );
+  try {
+    recordRouteSourceFailure(scope, acct1, 'connection', { now });
+    recordRouteSourceFailure(scope, acct2, 'connection', { now });
+    assert.notEqual(routeSourceCooldownUntil(scope, acct1, now + 100), null);
+    assert.notEqual(routeSourceCooldownUntil(scope, acct2, now + 100), null);
+
+    await h.begin();
+    h.reply('codex-ok-1', 'ok');
+    h.emit({ type: 'done', source: 'codex', data: { raw: { status: 'completed' } } });
+    await h.settled();
+
+    assert.equal(routeSourceCooldownUntil(scope, acct1, now + 100), null);
+    assert.notEqual(routeSourceCooldownUntil(scope, acct2, now + 100), null);
+  } finally {
+    unregister();
+    clearRouteScopeFailures(scope);
   }
 });

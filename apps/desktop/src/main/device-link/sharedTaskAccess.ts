@@ -36,7 +36,7 @@ export class SharedTaskAccess {
         if (this.retiredMemberIds.has(guest.memberId)) throw new Error('Revoked sharedTask member cannot return');
         const previous = this.snapshot.guests.find((item) => item.memberId === guest.memberId);
         if (previous && (guest.accountId !== previous.accountId || guest.version < previous.version ||
-          (guest.version === previous.version && JSON.stringify(guest.deviceIds) !== JSON.stringify(previous.deviceIds)))) {
+          (guest.version === previous.version && previous.deviceIds.some((id) => !guest.deviceIds.includes(id))))) {
           throw new Error('Invalid sharedTask member revision');
         }
       }

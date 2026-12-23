@@ -1,5 +1,6 @@
 import type { IpcMainInvokeEvent } from 'electron';
 import type { InstalledGhost } from '../../shared/ghost';
+import type { GhostComposerOrderHints } from '../../shared/ghostComposer';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import {
@@ -27,6 +28,7 @@ export function withGhostComposerHostRead(
 export function createGhostComposerListHandler(deps: {
   list: () => InstalledGhost[];
   disabledIds: (workingDir: string) => string[];
+  order?: (ghosts: readonly InstalledGhost[]) => GhostComposerOrderHints;
 }) {
   const handler = createGhostComposerListHandlerCore({
     ...deps,
