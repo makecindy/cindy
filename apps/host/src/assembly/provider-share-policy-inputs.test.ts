@@ -522,6 +522,7 @@ test('the dormant assembly reuses the command lifecycle and its lease for all te
   command = createHostProviderShareCommand({
     policy: bundle.policy, quota: bundle.quota,
     authority: { lease: () => lease, leaseProfile: () => 'test' },
+    relay: { online: () => true, onChanged: () => () => {} },
     lifecycle: {
       userDataDir: f.root, connected: () => true,
       effects: {
