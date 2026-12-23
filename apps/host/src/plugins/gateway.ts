@@ -6,7 +6,17 @@ import type { Session, McpProvider } from '@cindy/maker-core';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import type { LiziMcpProvider } from '@cindy/mcps';
 import { createCindyGhostsMcpServer } from 'cindy-tools';
-import { createGhostGateway, type CindyGhostsHostDeps } from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import {
+  createGhostGateway,
+  type CindyGhostsHostDeps,
+  type RemoteGhostCallRequest,
+  type RemoteGhostManualRequest,
+} from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import type { RemoteGhostCallTracker } from '../../../desktop/src/main/cindy-brain/remoteGhostCallBase.js';
+import type {
+  RemotePluginCallerGuard,
+  RemotePluginCallService,
+} from '../../../desktop/src/main/device-link/remotePluginCallService.js';
 import { createRemotePluginAgent } from '../../../desktop/src/main/mcp-integrations/remotePluginAgent.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
@@ -60,6 +70,11 @@ interface GatewayOptions {
   profileHoldGeneration?(): number;
   assertWritable?(): void;
   contribution?(): ContributionSessionPublication | null;
+  remotePlugins?: {
+    getService(): RemotePluginCallService | null;
+    captureCaller: RemotePluginCallerGuard;
+    tracker?: RemoteGhostCallTracker;
+  };
 }
 
 type AnswerSession = { remoteHostId?: string | null; workingDir?: string | null; clearedAt?: unknown };
@@ -220,6 +235,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       options.assertWritable?.();
     },
   });
+  const remoteGhostCallTracker = options.remotePlugins?.tracker;
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
@@ -230,6 +246,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
     listInstalledGhostsAsync: runtime.list,
     getGhostPipeDispatcher: () => guardAnswerDispatcher(runtime.dispatcher, answerScope.getStore()),
     getGhostSetupAssessment: runtime.authorization.assess,
+    ...(remoteGhostCallTracker ? { getRemoteGhostCallTracker: () => remoteGhostCallTracker } : {}),
+    getRemotePluginCallService: () => options.remotePlugins?.getService() ?? null,
+    captureRemotePluginCaller: options.remotePlugins?.captureCaller,
     captureGhostMutationOwnerForMcp: runtime.captureMutationOwner,
     acquireGhostMutationLeaseForMcp: runtime.acquireMutationLease,
     createTaskInstallConsentPrompt: (...args) => runtime.forgeInstall.createTaskInstallConsentPrompt(...args),
@@ -325,6 +344,10 @@ export function createHostPluginGateway(options: GatewayOptions) {
     () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
+    remoteGhostCallTracker,
+    listLocalReadyPluginSnapshots: () => gateway.listLocalReadyPluginSnapshots(),
+    readRemoteGhostManual: (request: RemoteGhostManualRequest) => gateway.readRemoteGhostManual(request),
+    executeRemoteGhostCall: (request: RemoteGhostCallRequest) => gateway.executeRemoteGhostCall(request),
     maintenanceActiveCount: () => (closed ? (closeSettled && inFlight === 0 ? 0 : null) : inFlight),
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
     managedSkills: () => runtime.listManagedSkills(),

@@ -44,6 +44,17 @@ const SHARE_UNAVAILABLE_ERROR_CODES = new Set([
   'DEVICE_LINK_DEVICE_UNRESPONSIVE',
 ]);
 
+const LOCAL_SHARE_DIRECTORY_FAILURES = new Set([
+  'provider sharing is not ready',
+  'shared provider service is unavailable',
+  'shared providers are not loaded yet',
+]);
+
+function isLocalShareDirectoryFailure(err: unknown): boolean {
+  const error = extractIpcError(err);
+  return error?.code === 'DEVICE_LINK_NOT_CONNECTED' && LOCAL_SHARE_DIRECTORY_FAILURES.has(error.message);
+}
+
 function definitiveShareErrorKey(err: unknown): string | null {
   const code = extractIpcError(err)?.code;
   return code && DEFINITIVE_SHARE_ERROR_CODES.has(code) ? `chat.remoteError.${code}` : null;
@@ -327,7 +338,10 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           ? firstRejectedErrorKey([providersRes, statusRes], definitiveShareErrorKey)
           : null;
         const shareUnavailableKey = selectedShare
-          ? firstRejectedErrorKey([providersRes, statusRes], shareUnavailableErrorKey) ??
+          ? firstRejectedErrorKey([providersRes, statusRes], error =>
+              !catalogRoute && localShareState !== 'paused' && isLocalShareDirectoryFailure(error)
+                ? null
+                : shareUnavailableErrorKey(error)) ??
             (statusStale || providersStale || (shareLocallyOffline && !hostProvenOnline)
               ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
               : null)
