@@ -1569,7 +1569,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   sessionStorage = new OwnerSessionStorage({ db: () => client });
   setCurrentDbClient(client, ownerId);
   setHistoryWorkPageReader((sid, onShape) => hostHistoryReader.page(sid, undefined, true, { workLines: true, onShape }));
-  void ensureSessionFlagRegistryLoaded().catch(() => {});
+  await ensureSessionFlagRegistryLoaded();
   activeOwner = ownerId;
   await reconcileDeletedTaskViewState(client, () => activeOwner === ownerId);
   closeStorage = async () => {
