@@ -726,6 +726,11 @@ describe('HybridAsrProvider', () => {
     cloud.emit({ type: 'disconnected', at: Date.now() });
     expect(cloud.recover).toHaveBeenCalledTimes(5);
     expect(hybrid.getStatus()).toMatchObject({ cloudFailed: true, activeSource: 'local' });
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    cloud.emit({ type: 'disconnected', at: Date.now() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cloud.recover).toHaveBeenCalledTimes(5);
+    expect(hybrid.getStatus()).toMatchObject({ cloudFailed: true, activeSource: 'local' });
     await hybrid.stop();
   });
 

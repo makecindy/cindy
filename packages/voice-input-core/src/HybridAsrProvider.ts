@@ -424,7 +424,11 @@ export class HybridAsrProvider implements AsrProvider {
     }
 
     const now = performance.now();
-    if (now - this.lastCloudRecoverAt >= CLOUD_RECOVER_WINDOW_MS && typeof this.cloud.recover === 'function') {
+    if (
+      !this.fallbackActivated
+      && now - this.lastCloudRecoverAt >= CLOUD_RECOVER_WINDOW_MS
+      && typeof this.cloud.recover === 'function'
+    ) {
       this.lastCloudRecoverAt = now;
       const recoverPromise = raceTimeout(
         this.cloud.recover().then(() => true, () => false),
