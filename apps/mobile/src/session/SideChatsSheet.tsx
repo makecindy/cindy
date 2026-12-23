@@ -289,7 +289,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
   return Platform.OS === 'ios'
     ? <SessionDetailsNative visible={visible} title={t('session.sideChat.title')} backLabel={t('shared.back')}
         onClose={onClose} onClosed={closed}>{content}</SessionDetailsNative>
-    : <SheetModal nativePresentation visible={visible} onBackdropPress={onClose} onRequestClose={onClose} onClosed={closed}>
+    : <SheetModal nativePresentation retainAndroidHostOnClose visible={visible} onBackdropPress={onClose} onRequestClose={onClose} onClosed={closed}>
         <SheetSurface title={t('session.sideChat.title')} onClose={onClose} heights={heights} snap={snap}
           onSnapChange={setSnap} bottomInset={insets.bottom} testID="session.sideChat.sheet">{content}</SheetSurface>
       </SheetModal>;
