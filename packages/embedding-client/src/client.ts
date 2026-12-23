@@ -235,7 +235,7 @@ export class EmbeddingClient {
     return listEmbeddingModels();
   }
 
-  async embed(req: EmbedRequest): Promise<EmbedResponse> {
+  async embed(req: EmbedRequest, canSend?: () => boolean): Promise<EmbedResponse> {
     if (!isKnownEmbeddingModel(req.model)) {
       throw new EmbeddingError(
         `unknown embedding model '${req.model}'`,
@@ -268,13 +268,14 @@ export class EmbeddingClient {
 
     if (missTexts.length === 0) {
       if (mixedLengthAt(result) !== null) {
-        return this.refetchAfterCacheReset(req, startedAt, 'all-cache-hit batch mixes dimensions');
+        return this.refetchAfterCacheReset(req, startedAt, 'all-cache-hit batch mixes dimensions', canSend);
       }
       if (hitModels.size > 1) {
         return this.refetchAfterCacheReset(
           req,
           startedAt,
           `all-cache-hit batch spans models ${[...hitModels].join(' / ')}`,
+          canSend,
         );
       }
       return {
@@ -293,7 +294,7 @@ export class EmbeddingClient {
       );
     }
 
-    const apiResponse = await this.callWithRetry(apiKey, req.model, missTexts, req);
+    const apiResponse = await this.callWithRetry(apiKey, req.model, missTexts, req, canSend);
 
     const grouped = parseGroupedEmbeddings(
       apiResponse as unknown as ContextualizedResponse,
@@ -317,7 +318,7 @@ export class EmbeddingClient {
     }
 
     if (cacheHits > 0 && mixedLengthAt(result) !== null) {
-      return this.refetchAfterCacheReset(req, startedAt, 'cache hits mixed with fresh results');
+      return this.refetchAfterCacheReset(req, startedAt, 'cache hits mixed with fresh results', canSend);
     }
 
     if (cacheHits > 0 && [...hitModels].some((m) => m !== freshModel)) {
@@ -325,6 +326,7 @@ export class EmbeddingClient {
         req,
         startedAt,
         `cached model ${[...hitModels].join(' / ')} != upstream model ${freshModel}`,
+        canSend,
       );
     }
 
@@ -340,6 +342,7 @@ export class EmbeddingClient {
     req: EmbedRequest,
     startedAt: number,
     why: string,
+    canSend?: () => boolean,
   ): Promise<EmbedResponse> {
     this.log.warn?.(
       `[embedding-client] inconsistent batch (${why}) for '${req.model}'; upstream default dimension or backend model likely changed — clearing cache and refetching`,
@@ -358,7 +361,7 @@ export class EmbeddingClient {
     return this.embed({
       ...req,
       ...(remaining !== undefined ? { timeoutMs: remaining } : {}),
-    });
+    }, canSend);
   }
 
   async embedDocuments(req: EmbedDocumentsRequest): Promise<EmbedDocumentsResponse> {
@@ -397,6 +400,7 @@ export class EmbeddingClient {
     model: string,
     inputs: string[] | string[][],
     opts: Pick<EmbedRequest, 'inputType' | 'dimensions' | 'timeoutMs'>,
+    canSend: () => boolean = () => true,
   ): Promise<OpenAiEmbeddingsResponse> {
     let attempt = 0;
     const maxAttempts = RETRY_DELAYS_MS.length + 1;
@@ -410,6 +414,7 @@ export class EmbeddingClient {
     };
     try {
     while (attempt < maxAttempts) {
+      if (!canSend()) throw lastErr ?? new Error('embed: sending is no longer allowed');
       try {
         let remaining: number | undefined;
         if (deadline !== null) {
@@ -435,7 +440,7 @@ export class EmbeddingClient {
           lastErr.code === 'NETWORK_ERROR' ||
           lastErr.code === 'RATE_LIMITED' ||
           lastErr.code === 'SERVER_ERROR';
-        if (!retriable || attempt >= maxAttempts - 1) {
+        if (!retriable || attempt >= maxAttempts - 1 || !canSend()) {
           throw lastErr;
         }
         const delay = RETRY_DELAYS_MS[attempt];
