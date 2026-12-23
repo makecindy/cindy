@@ -27,7 +27,7 @@ export interface CompactionStormDecision {
 
 export class CompactionStormTracker {
   private lastUsageTokens: number | null = null;
-  private lastReportedWindow: number | null = null;
+  private lastUsageWindow: number | null = null;
   private pendingPre: number | null = null;
   private pendingPreWindow: number | null = null;
   private awaitingPost = false;
@@ -35,7 +35,7 @@ export class CompactionStormTracker {
   private ineffectiveCount = 0;
   private firstIneffectiveAt = 0;
   private segmentToolSignatures = new Set<string>();
-  private previousSegmentToolSignatures = new Set<string>();
+  private seenToolSignatures = new Set<string>();
   private segmentOutputTokens = 0;
   private pendingHasNewToolWork = false;
   private pendingOutputTokens = 0;
@@ -48,13 +48,15 @@ export class CompactionStormTracker {
 
   noteCompaction(): void {
     this.pendingPre = this.lastUsageTokens;
-    this.pendingPreWindow = this.lastReportedWindow;
+    this.pendingPreWindow = this.lastUsageWindow;
     this.awaitingPost = true;
     this.skippedSinceCompaction = 0;
     this.pendingHasNewToolWork = [...this.segmentToolSignatures]
-      .some((signature) => !this.previousSegmentToolSignatures.has(signature));
+      .some((signature) => !this.seenToolSignatures.has(signature));
     this.pendingOutputTokens = this.segmentOutputTokens;
-    this.previousSegmentToolSignatures = this.segmentToolSignatures;
+    for (const signature of this.segmentToolSignatures) {
+      this.seenToolSignatures.add(signature);
+    }
     this.segmentToolSignatures = new Set<string>();
     this.segmentOutputTokens = 0;
   }
@@ -80,7 +82,6 @@ export class CompactionStormTracker {
     }
 
     const reportedWindow = validReportedWindow(evidence?.reportedContextWindow);
-    if (reportedWindow !== null) this.lastReportedWindow = reportedWindow;
     const outputTokens = typeof evidence?.outputTokens === 'number'
       && Number.isFinite(evidence.outputTokens) && evidence.outputTokens > 0
       ? evidence.outputTokens
@@ -88,6 +89,7 @@ export class CompactionStormTracker {
 
     if (!this.awaitingPost) {
       this.lastUsageTokens = contextTokens;
+      this.lastUsageWindow = reportedWindow;
       this.segmentOutputTokens += outputTokens;
       return null;
     }
@@ -102,6 +104,7 @@ export class CompactionStormTracker {
     this.pendingHasNewToolWork = false;
     this.pendingOutputTokens = 0;
     this.lastUsageTokens = contextTokens;
+    this.lastUsageWindow = reportedWindow;
     this.segmentOutputTokens += outputTokens;
     if (pre === null || pre <= 0) return null;
 
@@ -112,7 +115,7 @@ export class CompactionStormTracker {
       return null;
     }
 
-    const postWindow = reportedWindow ?? preWindow;
+    const postWindow = reportedWindow;
     const clearlyBelowWindow = preWindow !== null && postWindow !== null
       && pre <= preWindow * COMPACTION_STORM_CLEARLY_BELOW_WINDOW_RATIO
       && contextTokens <= postWindow * COMPACTION_STORM_CLEARLY_BELOW_WINDOW_RATIO;
@@ -136,7 +139,7 @@ export class CompactionStormTracker {
 
   reset(): void {
     this.lastUsageTokens = null;
-    this.lastReportedWindow = null;
+    this.lastUsageWindow = null;
     this.pendingPre = null;
     this.pendingPreWindow = null;
     this.awaitingPost = false;
@@ -144,7 +147,7 @@ export class CompactionStormTracker {
     this.ineffectiveCount = 0;
     this.firstIneffectiveAt = 0;
     this.segmentToolSignatures = new Set<string>();
-    this.previousSegmentToolSignatures = new Set<string>();
+    this.seenToolSignatures = new Set<string>();
     this.segmentOutputTokens = 0;
     this.pendingHasNewToolWork = false;
     this.pendingOutputTokens = 0;

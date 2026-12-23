@@ -295,6 +295,93 @@ describe('CompactionStormTracker 产品化长轮次局部压缩', () => {
     expect(decisions.some((d) => d?.escalate)).toBe(true);
   });
 
+  it('交替重复两个固定签名不能轮流冒充新工作: 无新增签名后仍熔断', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      steps.push(
+        tool(i % 2 === 0 ? 'commandExecution:cat 0.log' : 'commandExecution:cat 1.log'),
+        u(170_000 + 100 * i, { window: WINDOW, output: 40 }),
+        compact(),
+        u(0, { window: WINDOW, output: 0 }),
+        u(170_100 + 100 * i, { window: WINDOW, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.slice(0, 3).map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('窗口只在首段上报、后续段压缩前后读数均无窗口时不豁免', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const window = i === 0 ? WINDOW : undefined;
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(170_000 + 100 * i, { window, output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { window, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('只有压缩前读数上报窗口、压缩后读数无窗口时不豁免', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(170_000 + 100 * i, { window: WINDOW, output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('只有压缩后读数上报窗口、压缩前读数无窗口时不豁免', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(170_000 + 100 * i, { output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { window: WINDOW, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
+  it('同一段里更早读数的窗口不替无窗口的压缩前读数作证据', () => {
+    const steps: Step[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      steps.push(
+        tool(SEGMENT_TOOLS[i]!),
+        u(169_000 + 100 * i, { window: WINDOW, output: 10 }),
+        u(170_000 + 100 * i, { output: 40 }),
+        compact(),
+        u(0),
+        u(170_100 + 100 * i, { window: WINDOW, output: 20 }),
+      );
+    }
+    const decisions = run(new CompactionStormTracker(), steps, 0, 1_000);
+    const judged = decisions.filter((d) => d !== null);
+    expect(judged.map((d) => d?.ineffectiveCount)).toEqual([1, 2, 3]);
+    expect(decisions.some((d) => d?.escalate)).toBe(true);
+  });
+
   it('切模型沿用旧小窗口时不豁免: 读数贴近上游小窗口仍熔断', () => {
     const decisions = run(new CompactionStormTracker(), replay({ window: 190_000 }));
     expect(decisions.some((d) => d?.escalate)).toBe(true);
