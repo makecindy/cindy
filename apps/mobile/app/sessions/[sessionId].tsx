@@ -43,6 +43,7 @@ import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
 import { useSessionHistorySearch } from '@/session/useSessionHistorySearch';
 import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnostics';
+import { displayedHistory, useHistoryClearedDiagnostics } from '@/debug/useHistoryClearedDiagnostics';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
@@ -87,6 +88,7 @@ import { companionEntryUsesReadMark, useCompanionEntry } from '@/session/compani
 import { peekRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
+import { usePartnerConversationVisit } from '@/session/partnerConversationVisits';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -199,7 +201,7 @@ import { usePromptRecommendation } from '@/session/usePromptRecommendation';
 import { PromptRecommendation } from '@/session/PromptRecommendation';
 import { usePromptRecommendationVisibility } from '@/session/usePromptRecommendationVisibility';
 import { useGuardedBack } from '@/utils/useGuardedBack';
-import { useSessionSendNavigation } from '@/session/useSessionSendNavigation';
+import { useSessionSendNavigation, useVoiceSendHandoff } from '@/session/useSessionSendNavigation';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
 import { sameArrayIdentity } from '@/utils/valueEquality';
@@ -269,7 +271,7 @@ import { createTransientTopicSubscriptionCoordinator } from '@/device-link/trans
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
-import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
+import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
 import { HistoryViewHandoff, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
@@ -517,7 +519,7 @@ import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerAct
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
-import { cacheConfirmedHomeSessionStatus } from '@/session/mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import {
   dismissNewSessionCreation,
   getNewSessionCreationTask,
@@ -553,6 +555,7 @@ import { getLocales } from 'expo-localization';
 import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
+import { trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import {
   createMobileOnDeviceAsrProvider,
   warmOnDeviceSpeechAssets,
@@ -2323,6 +2326,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     | ((options?: {
     draftOverride?: string;
     documentOverride?: ComposerDocument;
+    lateRefinement?: LateVoiceRefinement;
   }) => Promise<boolean | void>) | null>(null);
   const sendButtonRef = useRef<ViewInstance>(null);
   const composerSendTargetEnabledRef = useRef(false);
@@ -2585,7 +2589,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && readAckSyncedKey === `${sessionId}:${connectionEpoch}`
     && !outboxRecoverySyncHeld
     ? 'recovered' : 'syncing';
-  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`);
+  const contentRecoveryStage = status !== 'online' || targetAvailableForDispatch === false ? 'connect'
+    : contentRecoveryKey === null ? 'subscribe'
+      : canValidateReadingTail ? 'settle' : 'content';
+  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`, contentRecoveryStage);
   const showConnectionBanner = useShowConnectionBanner(
     status,
     bannerError,
@@ -3875,7 +3882,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (merged.shouldSend) {
-      void sendLatestRef.current?.({ documentOverride: mergedDocument });
+      void sendLatestRef.current?.({
+        documentOverride: mergedDocument,
+        ...(action.type === 'send' && action.lateRefinement ? { lateRefinement: action.lateRefinement } : {}),
+      });
       return;
     }
     if (action.type !== 'edit') return;
@@ -4678,7 +4688,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const activityEpochAtFetchStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();
       const activeSessions = await maker.listActiveSessions().catch((error) => {
         if (isTransientRemoteError(error)) throw error;
-        return [];
+        return null;
       });
       return { activeSessions, activityEpochAtFetchStart };
     };
@@ -4701,6 +4711,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       sessionOpenFor(deviceId, sessionId)?.linkReady();
       reportSyncPhase('link-ready');
       if (syncRun.isStale() || !messageAuthorityCurrent()) return;
+      const ownerAtReadStart = getMobileAuthOwner();
       const ackAtReadStart = getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null;
       snapshotScope.subscriptionIdentity = ackAtReadStart;
       const contentKeyAtStart = ackAtReadStart === null ? null
@@ -4708,6 +4719,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const isCurrent = () => !syncRun.isStale() && messageAuthorityCurrent();
       const pushRefresh = notificationResponse !== null
         && syncedNotificationResponseRef.current !== notificationResponse;
+      const forceHistoryRefresh = options.replaceMessages
+        || pushRefresh
+        || syncRun.reasons.includes('manual')
+        || syncRun.reasons.includes('rewind-commit');
+      const historyFreshness = forceHistoryRefresh
+        ? true
+        : buildRemoteHistoryFreshnessKey({
+          ownerAccountKey: ownerAtReadStart.accountKey,
+          ownerGeneration: ownerAtReadStart.generation,
+          ownerSwitching: ownerAtReadStart.switching === true,
+          deviceId,
+          sessionId,
+          connectionEpoch: readAckEpochAtStart,
+          subscriptionIdentity: ackAtReadStart,
+        });
       let usedHistoryView = false;
       if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
@@ -4730,9 +4756,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         isWindowSynced: (sessionMeta) => remoteSessionStore.isSessionMessageWindowSynced(sessionId, sessionMeta),
         readLatest: async () => {
           if (options.replaceMessages && historyView.view.getSnapshot().ready) historyView.view.reset();
-          const latestCommit = earlyPage && ackAtReadStart === null
+          const latestCommit = earlyPage && ackAtReadStart === null && !forceHistoryRefresh
             ? await earlyPage
-            : await historyView.view.refreshLatest(ackAtReadStart !== null);
+            : await historyView.view.refreshLatest(historyFreshness);
           const viewState = historyView.view.getSnapshot();
           if (latestCommit && latestCommit === viewState.readReceipt && viewState.ready && !viewState.stale && !viewState.error) {
             usedHistoryView = true;
@@ -5093,6 +5119,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setReadAckSyncedKey,
     setSessionMetadataSyncedKey,
     setMessageHistoryRead,
+    noteRemoteHistoryChange: () => historyView.view.noteRemoteChange(),
     load,
   });
 
@@ -5259,11 +5286,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     remoteSessionStore.subscribe,
     () => remoteSessionStore.hasPendingRefresh(sessionId ?? ''),
   );
-  useEffect(() => {
+  useEffect(function refreshPendingHistory() {
     if (!hasPendingRefresh || loading || !deviceId || !sessionId) return;
-    remoteSessionStore.consumePendingRefresh(sessionId);
+    if (!remoteSessionStore.consumePendingRefresh(sessionId)) return;
+    historyView.view.invalidate();
     void load();
-  }, [hasPendingRefresh, load, loading, deviceId, sessionId]);
+  }, [hasPendingRefresh, historyView.view, load, loading, deviceId, sessionId]);
 
   const isSessionStreaming = useMemo(
     () => sending || canStopQueue || remoteSessionRunning || currentTurnStreaming,
@@ -5590,6 +5618,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [companionChat, renderWindow.items, optimisticClientIds]);
   renderItemsForHoldToTalkRef.current = renderItems;
+  useHistoryClearedDiagnostics(displayedHistory({
+    identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
+    renderedCount: renderItems.length,
+    clearedAtMs, resets: historyView.resets, tail: historyView.snapshot,
+    section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
+  }));
   const timelineItems = useMemo(
     () => companionChat
       ? companionProcessItems(renderWindow.items, isMessageListStreaming)
@@ -7165,6 +7199,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     cursor: historyView.snapshot.ready ? historyView.snapshot.nextCursor : oldestLoadedMessageCursor,
   }, () => { void loadEarlierMessages(); });
   const companionDisplay = useCompanionDisplayResource(deviceId, sessionId, companionResource, companionChat);
+  usePartnerConversationVisit({
+    enabled: liveScreensFocused && appStateActive && companionChat && !isCompanionSubpage && companionResource?.ref.kind === 'bot' && hasRenderedMessages,
+    userId: auth.user?.id ?? '',
+    deviceId,
+    botId: companionResource?.ref.id ?? '',
+  });
   const companionWallpaperTargetKey =
     companionChat && companionDisplay?.ref.id
       ? companionWallpaperKey(
@@ -7548,6 +7588,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     independentText?: string;
     messageEditResend?: boolean;
     voiceDictation?: boolean;
+    lateRefinement?: LateVoiceRefinement;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -8033,6 +8074,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ]),
             claimedUploads: pendingSources.map(({ localId, source }) => ({ localId, failed: false, kind: source.kind, previewUri: source.uri })),
           });
+          trackLateVoiceRefinement(item, options.lateRefinement);
           const clearedAt = currentSession.clearedAt ? Date.parse(currentSession.clearedAt) : null;
           const sendProjection = remoteSessionStore.getInputProjection(sessionId);
           const currentTaskOutbox = getCurrentMobileOutboxRecords().filter(
@@ -12596,6 +12638,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
     const cacheOwner = getMobileAuthOwner();
+    const cacheScopeKey = cacheOwner.accountKey
+      ? getHomeDeviceDirectoryScopeKey(cacheOwner.accountKey)
+      : cacheOwner.accountId;
     const fields = Object.keys(patch);
     const write = sessionMetaWriteGuard.begin(sessionId, writeGuardFields(patch));
     remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);
@@ -12614,7 +12659,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ).then(confirmed => {
           if (confirmed && patch.status === 'active') {
             void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, confirmed,
-              () => isMobileAuthOwnerCurrent(cacheOwner));
+              () => isMobileAuthOwnerCurrent(cacheOwner), cacheScopeKey);
           }
           return confirmed;
         })), write.isLatest);
@@ -15543,6 +15588,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onHoldToTalkAction={handleHoldToTalkAction}
                 voiceDraftSnapshotRef={holdToTalkDraftSnapshotRef}
                 onHoldToTalkActiveChange={handleHoldToTalkActiveChange}
+                beginSendHandoff={beginSendHandoff}
                 openVoiceOverlayRef={openVoiceOverlayRef}
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
                 holdToTalkHybridDriver={holdToTalkHybridDriver}
@@ -16343,6 +16389,7 @@ interface SessionComposerInputProps {
   voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
   onHoldToTalkAction: SessionVoiceActionHandler;
   onHoldToTalkActiveChange: (active: boolean) => void;
+  beginSendHandoff: ReturnType<typeof useSessionSendNavigation>['beginSendHandoff'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
@@ -16357,7 +16404,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -16471,6 +16518,7 @@ function SessionComposerInput({
   });
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
+  useVoiceSendHandoff(holdToTalk.pendingSend !== null, beginSendHandoff);
   const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
