@@ -288,6 +288,7 @@ describe('agent-facing Composer projection', () => {
         availability: 'ready',
         activity: 'working',
         activeDelegations: 2,
+        contactRoute: 'main-session',
         mainSessionId: 'dash-main',
       },
     };
