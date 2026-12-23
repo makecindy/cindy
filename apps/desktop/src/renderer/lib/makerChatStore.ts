@@ -9922,6 +9922,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
@@ -11992,6 +11993,33 @@ async function confirmRemoteQueueDelivery(
   return 'missing';
 }
 
+let remoteQueueHistoryReconnects = 0;
+const remoteQueueHistoryReads = new WeakMap<RemoteOptimisticSendRecord, string>();
+
+async function settleRemoteQueueHeadFromHistory(
+  sessionId: string,
+  historyRows: readonly { role: string; clientId: string }[],
+): Promise<void> {
+  const record = firstUnacceptedRemoteOptimisticSend(sessionId);
+  const clientId = record?.queued.clientId;
+  if (!record || !clientId || record.deliveryMode !== 'queue' || record.localDelivery?.state !== 'unconfirmed'
+      || record.localDelivery.checking || record.dispatching) return;
+  const confirmation = beginRemoteQueueConfirmation(sessionId, record);
+  if (!confirmation.isCurrent()) return;
+  const attempt = [remoteQueueHistoryReconnects, record.receiptEpoch, confirmation.operation.epoch, record.deviceId].join(':');
+  if (remoteQueueHistoryReads.get(record) === attempt
+      || !historyRows.some((row) => row.role === 'user' && row.clientId === clientId)) return;
+  remoteQueueHistoryReads.set(record, attempt);
+  try {
+    const rows = await aroundMessagesByClientIdForDevice(record.deviceId, sessionId, clientId, { radius: 0 }, true);
+    const persisted = rows.find((row) => row.id && row.role === 'user'
+      && row.sessionId === sessionId && row.clientId === clientId);
+    if (persisted && confirmation.isCurrent()) settleRemoteOptimisticHistory(sessionId, clientId, persisted);
+  } catch {
+    log.warn('remote queue history confirmation failed');
+  }
+}
+
 async function retryRemotePendingMessage(sessionId: string, clientId: string, automatic = false): Promise<void> {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   const delivery = record?.localDelivery;
@@ -12878,6 +12906,9 @@ function createRemoteHistoryView(sessionId: string) {
             hasMoreMessages: snapshot.hasMore, isLoadingMore,
             oldestMessageId: snapshot.nextCursor };
     });
+    if (!snapshot.stale && !snapshot.error) {
+      void settleRemoteQueueHeadFromHistory(sessionId, available);
+    }
   };
   view.subscribe(() => {
     if (persistTimer) clearTimeout(persistTimer);
