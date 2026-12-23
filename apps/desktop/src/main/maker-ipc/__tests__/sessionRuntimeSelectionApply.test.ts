@@ -102,7 +102,7 @@ async function selectPoolModel(
     setModel, setEffort: vi.fn(), setFastMode: vi.fn(),
   };
   let active = options.cold ? undefined : live;
-  const rehydrate = vi.fn(async () => { active = live; });
+  const rehydrate = vi.fn(async () => { live.model = row.model; active = live; });
   const prepareModelWindowSwitch = vi.fn(async () => 'not-needed' as const);
   const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
   const budget = createSessionContextBudget({
@@ -502,6 +502,31 @@ describe('Pi account-pool model window selection', () => {
     rememberSessionZeroUsageFailure(oversized.row.id, oversized.row.sdkSessionId, { contextTokens: 0 });
     Object.assign(oversized.live, { getContextUsage: vi.fn(async () => ({ totalTokens: 110_000 })) });
     await expect(oversized.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    Object.assign(oversized.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    await expect(oversized.select(oversized.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
+      source: 'fallback',
+    })).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+
+    const oversizedBeforeApply = await selectPoolModel('hot', 'local', { finalWindow: 100_000 });
+    limits.target = 100_000;
+    Object.assign(oversizedBeforeApply.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    rememberSessionZeroUsageFailure(
+      oversizedBeforeApply.row.id,
+      oversizedBeforeApply.row.sdkSessionId,
+      { contextTokens: 0 },
+    );
+    Object.assign(oversizedBeforeApply.live, { getContextUsage: vi.fn(async () => ({ totalTokens: 110_000 })) });
+    await expect(oversizedBeforeApply.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    Object.assign(oversizedBeforeApply.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    await expect(oversizedBeforeApply.select(
+      oversizedBeforeApply.row.id,
+      target,
+      'openai',
+      undefined,
+      { effort: null, fastMode: false },
+      { source: 'fallback' },
+    )).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    limits.target = 240_000;
 
     const timedOut = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     Object.assign(timedOut.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });

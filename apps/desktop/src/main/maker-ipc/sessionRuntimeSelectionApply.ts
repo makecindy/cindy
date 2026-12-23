@@ -30,6 +30,7 @@ import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js'
 import { assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import { closeRejectedRuntimeAndRestoreControlStores, applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import {
+  forgetSessionZeroUsageFailure,
   getSessionLastLiveUsage,
   hasSessionZeroUsageFailure,
 } from './sessionLastLiveUsage.js';
@@ -1331,10 +1332,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
-                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
-              verifiedPiContextTokens = usage.totalTokens;
-            } else if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens === 0) {
+            const isSameLiveSession = maker.getSession(sessionId) === liveSessionBeforeRouteChange;
+            if (isSameLiveSession && usage && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) {
+              forgetSessionZeroUsageFailure(sessionId);
+              if (shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
+                verifiedPiContextTokens = usage.totalTokens;
+              }
+            } else if (isSameLiveSession && usage && usage.totalTokens === 0) {
               piUsageProbeConfirmedZero = true;
             }
           }
