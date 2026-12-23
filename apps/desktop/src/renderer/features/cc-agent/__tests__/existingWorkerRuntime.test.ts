@@ -6,7 +6,7 @@ import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { modelGroupCandidateKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pendingWorkerSourceRoute, pickWorkerMergedRoute, readWorkerRuntime,
+  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pendingWorkerRoute, pickWorkerMergedRoute, readWorkerRuntime,
   resolveWorkerRuntimeTarget, saveWorkerRuntime, selectWorkerModelGroup, workerRuntimeFeatures, workerRuntimeSelection,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, type WorkerRuntimeTarget, type WorkerRuntimeRead,
 } from '../existingWorkerRuntime';
@@ -206,15 +206,33 @@ describe('runtime writes', () => {
     const binding = { selection, routeName: route.name, pendingSwitch: true, isSourceRoute: true, autoSwitch: true };
     api.getSessionBinding.mockResolvedValue(binding);
     const read = await readWorkerRuntime(localTarget, team, current);
-    expect(pendingWorkerSourceRoute(read, { routes: [route] })).toEqual({ binding, model: 'new-model' });
+    expect(pendingWorkerRoute(read, { routes: [route] })).toEqual({ binding, model: 'new-model' });
     expect(read.pending?.model).toBe(settings.model);
     expect(read.effective.model).toBe(settings.model);
-    expect(pendingWorkerSourceRoute(read, { routes: [] })).toEqual({ binding, model: undefined });
+    expect(pendingWorkerRoute(read, { routes: [] })).toEqual({ binding, model: undefined });
     const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
-    expect(pendingWorkerSourceRoute(read, { routes: [disabled] })?.model).toBeUndefined();
-    expect(pendingWorkerSourceRoute({ ...read, binding: { ...binding, pendingSwitch: false } }, { routes: [route] })).toBeUndefined();
-    expect(pendingWorkerSourceRoute({ ...read, binding: { ...binding, isSourceRoute: false } }, { routes: [route] })).toBeUndefined();
-    expect(pendingWorkerSourceRoute({ ...read, pending: read.effective }, { routes: [route] })).toBeUndefined();
+    expect(pendingWorkerRoute(read, { routes: [disabled] })?.model).toBeUndefined();
+    expect(pendingWorkerRoute({ ...read, binding: { ...binding, pendingSwitch: false } }, { routes: [route] })).toBeUndefined();
+    expect(pendingWorkerRoute({ ...read, binding: { ...binding, isSourceRoute: false } }, { routes: [route] }))
+      .toEqual({ binding: { ...binding, isSourceRoute: false }, model: 'new-model' });
+    expect(pendingWorkerRoute({ ...read, pending: read.effective }, { routes: [route] })).toBeUndefined();
+  });
+
+  it('resolves a pending custom route model only when every enabled candidate shares it', async () => {
+    const selection = { type: 'route' as const, id: 'custom' };
+    const candidate = { agentKind: 'pi' as const, providerId: 'cindy-ui-gateway', model: 'gpt-6-luna' };
+    const route = { id: selection.id, name: 'QA Luna 低档路由', strategy: 'order' as const, candidates: [candidate] };
+    const binding = { selection, routeName: route.name, pendingSwitch: true, autoSwitch: true };
+    api.getSessionBinding.mockResolvedValue(binding);
+    const read = await readWorkerRuntime(localTarget, team, current);
+    expect(pendingWorkerRoute(read, { routes: [route] })).toEqual({ binding, model: 'gpt-6-luna' });
+    expect(pendingWorkerRoute(read, { routes: [] })).toEqual({ binding, model: undefined });
+    const mixed = { ...route, candidates: [candidate, { ...candidate, model: 'gpt-6.2-sol' }] };
+    expect(pendingWorkerRoute(read, { routes: [mixed] })).toEqual({ binding, model: undefined });
+    const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
+    expect(pendingWorkerRoute(read, { routes: [disabled] })).toEqual({ binding, model: undefined });
+    const acpOnly = { ...route, candidates: [{ ...candidate, agentKind: 'acp' as const }] };
+    expect(pendingWorkerRoute(read, { routes: [acpOnly] })).toEqual({ binding, model: undefined });
   });
 
   it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {

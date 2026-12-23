@@ -8,6 +8,7 @@ export default {
   notCovered: 'Uses isolated example data without an account, network calls or real Host writes',
   cases: {
     'pending-route': { about: 'Existing member pending route names its next model in both the status and picker', viewport: { width: 480, height: 340 } },
+    'pending-custom-route': { about: 'Existing member pending custom route names its route and target model', viewport: { width: 480, height: 340 } },
     'pending-source-toggle': { about: 'Disable and restore the only source of an existing member’s pending route', viewport: { width: 480, height: 340 } },
     'pending-effort': { about: 'Pending route shows the edited task effort before saving', viewport: { width: 480, height: 340 } },
     'pending-reset': { about: 'Clearing the task effort removes the previous pending override', viewport: { width: 480, height: 340 } },
@@ -17,6 +18,21 @@ export default {
     pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
   },
   async check(page, ui) {
+    if (ui.case === 'pending-custom-route') {
+      const runtime = page.locator('[data-existing-runtime]');
+      const status = runtime.getByRole('status');
+      const trigger = runtime.getByRole('button').first();
+      await trigger.waitFor();
+      await ui.capture('runtime');
+      if (ui.role === 'after') {
+        assert.match(await status.innerText(), /GPT-5\.4/i);
+        assert.match(await trigger.innerText(), /QA Luna 低档路由/);
+        const label = await trigger.getAttribute('aria-label');
+        assert.ok(label.search(/gpt-4o/i) >= 0);
+        assert.ok(label.search(/gpt-4o/i) < label.search('QA Luna 低档路由'));
+      }
+      return;
+    }
     if (ui.case === 'pending-source-toggle') {
       const source = page.getByRole('checkbox', { name: 'Writing · Demo' });
       const runtime = page.locator('[data-existing-runtime]');

@@ -207,6 +207,15 @@ export function useWorkerTeamFavorites({
     }));
   };
 
+  const parkUnsaved = (settledMembers: Members) => {
+    if (!canRestoreDraft) return;
+    updateMemory((memory) => {
+      if (!settledMembers.length
+        || draftSignature(settledMembers) === (memory.selection?.signature ?? baselineSignature)) return memory;
+      return { ...memory, unsavedDraft: settledMembers };
+    });
+  };
+
   const canRetryOnSave = ({ source }: WorkerFavoriteProjectIssue) => activeId === null || source === 'save';
   const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeRetryable = true): FavoriteMemberField[] =>
     (favoriteProjectIssues ?? []).filter((issue) => (includeRetryable || !canRetryOnSave(issue))
@@ -431,6 +440,7 @@ export function useWorkerTeamFavorites({
     rename: (id: string, revision: number, name: string) => change(id, revision, name),
     remove: (id: string, revision: number) => change(id, revision),
     markTemplate,
+    parkUnsaved,
     clearSelection,
     restoreUnsaved,
   };

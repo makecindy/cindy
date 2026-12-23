@@ -909,11 +909,13 @@ export function WorkerTeamView({
     const isDraftCurrent = () => latestView.current.open
       && latestView.current.draftMemoryScope?.key === draftMemoryScope?.key
       && isDataOwnerGenerationCurrent(owner);
-    void afterVoiceSettles(() => {
-      if (replaceTeam([])) {
-        latestView.current.favorites.clearSelection();
-        setTemplateSelection('blank');
-      }
+    void afterVoiceSettles((stopped) => {
+      const latest = latestView.current;
+      const cleared = updateStoppedTask(latest.draft.members, stopped);
+      if (!replaceTeam([])) return;
+      latest.favorites.parkUnsaved(cleared);
+      latestView.current.favorites.clearSelection();
+      setTemplateSelection('blank');
     }, { isCurrent: isDraftCurrent, isDraftCurrent });
   };
 
