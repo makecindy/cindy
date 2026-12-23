@@ -39,6 +39,8 @@ struct ComputerQuery: EntityQuery {
 struct AccountEntity: AppEntity {
   let key: AccountKey
   var sourceLogo: String? = nil
+  var subtitle: String? = nil
+  var title: String? = nil
 
   var id: String { key.encoded }
 
@@ -48,7 +50,7 @@ struct AccountEntity: AppEntity {
   var displayRepresentation: DisplayRepresentation {
     let logo = sourceLogo ?? widgetDisplayLogo(id: key.id, name: key.name, logo: key.logo)
     let image = logo.map { DisplayRepresentation.Image(named: "logo-\($0)") }
-    return DisplayRepresentation(title: "\(key.name)", image: image)
+    return DisplayRepresentation(title: "\(title ?? key.name)", subtitle: subtitle.map { "\($0)" }, image: image)
   }
 }
 
@@ -60,24 +62,61 @@ struct AccountQuery: EntityQuery {
 
   func entities(for identifiers: [String]) async throws -> [AccountEntity] {
     guard !identifiers.isEmpty else { return [] }
-    let sources = currentSources()
+    let snapshot = currentSnapshot()
+    let sources = snapshot.map { $0.groupedSources ?? $0.sources } ?? []
     return identifiers.map {
       let key = AccountKey(encoded: $0)
-      return AccountEntity(key: key, sourceLogo: key.match(in: sources)?.displayLogo)
+      let found = key.locate(in: sources, accounts: snapshot?.sources ?? [])
+      let entry = found.flatMap { $0.node.id == $0.top.id ? $0.top : nil }
+      return AccountEntity(key: key, sourceLogo: found?.top.displayLogo, subtitle: entry?.pickerSubtitle, title: entry?.name)
     }
   }
 
   func suggestedEntities() async throws -> [AccountEntity] {
-    currentSources().map { AccountEntity(key: AccountKey(source: $0), sourceLogo: $0.displayLogo) }
+    let snapshot = currentSnapshot()
+    guard let snapshot else { return [] }
+    return (snapshot.groupedSources ?? snapshot.sources).map {
+      AccountEntity(key: snapshot.key(for: $0), sourceLogo: $0.displayLogo, subtitle: $0.pickerSubtitle, title: $0.name)
+    }
   }
 
-  private func currentSources() -> [WidgetSource] {
+  private func currentSnapshot() -> WidgetSnapshot? {
     #if os(iOS)
     let computer = config?.computer.id
     #else
     let computer: String? = nil
     #endif
-    return WidgetState.load(computer: computer).snapshot?.sources ?? []
+    return WidgetState.load(computer: computer).snapshot
+  }
+}
+
+struct ToggleQuotaGroupIntent: AppIntent {
+  static var title: LocalizedStringResource = "Accounts"
+  static var isDiscoverable = false
+
+  @Parameter(title: "Widget")
+  var scope: String
+
+  @Parameter(title: "Accounts")
+  var path: [String]
+
+  @Parameter(title: "Page", default: 0)
+  var page: Int
+
+  init() {
+    scope = ""
+    path = []
+  }
+
+  init(scope: String, path: [String], page: Int = 0) {
+    self.scope = scope
+    self.path = path
+    self.page = page
+  }
+
+  func perform() async throws -> some IntentResult {
+    WidgetExpansion.set(path, page: page, scope: scope)
+    return .result()
   }
 }
 

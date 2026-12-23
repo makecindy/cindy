@@ -161,7 +161,7 @@ const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
-  if (key === 'getFilePath') return (file: File) => file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
+  if (key === 'getFilePath') return (file: File) => file.name === 'shot.png' ? '' : file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
   if (key === 'listAgentSkills') return h.listAgentSkills;
   if (key === 'listDesktopCommands') return async () => ({ success: true, commands: h.desktopCommands });
   if (key === 'listAgentCommands') return async () => ({ success: true, commands: [] });
@@ -260,6 +260,22 @@ it('reports a leading slash when pasted over selected draft text', async () => {
   } });
   expect(onComposerTyping).toHaveBeenCalledWith(true);
   expect(h.editor!.getText()).toBe('/help');
+});
+
+it('preserves text with a null image item and routes only actual clipboard files to attachments', async () => {
+  supplyRangeGeometry();
+  const { props } = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const paste = (file: File | null, text: string) => fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }],
+    getData: (format: string) => format === 'text/plain' ? text : '',
+  } });
+  paste(null, 'keep me');
+  expect(h.editor!.getText()).toBe('keep me');
+  expect(props.attachmentState.addClipboardImage).not.toHaveBeenCalled();
+  const shot = new File([], 'shot.png', { type: 'image/png' });
+  paste(shot, '');
+  expect(props.attachmentState.addClipboardImage).toHaveBeenCalledWith(shot);
 });
 
 it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
@@ -637,6 +653,49 @@ it('focuses the editor for each new focus request, not on mount or a repeated va
   expect(h.editor!.isFocused).toBe(false);
   view.rerender(<ChatInput {...view.props} focusRequest={{ clientId: 'm1' }} />);
   await waitFor(() => expect(h.editor!.isFocused).toBe(true));
+  outside.remove();
+});
+
+it('focuses at the end once when focusOnOpen becomes active without stealing focus later', async () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  const view = renderComposer({ disableAutofocus: true, focusOnOpen: false });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  await waitFor(() => expect(h.editor!.isFocused).toBe(true));
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
+
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+  expect(h.editor!.isFocused).toBe(false);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen={false} />);
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
+});
+
+it('moves focus synchronously on initial mount when focusOnOpen is enabled', () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  renderComposer({ disableAutofocus: false, focusOnOpen: true });
+  expect(h.editor).not.toBeNull();
+  expect(h.editor!.isFocused).toBe(true);
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
   outside.remove();
 });
 

@@ -24,6 +24,7 @@ import {
 } from '@/session/mobileHomeListCache';
 import {
   getMobileOfflineInboxIntent,
+  isInboxActivityConflict,
   isOfflineInboxTransientError,
   queueMobileOfflineInboxComplete,
   queueMobileOfflineInboxSnooze,
@@ -111,6 +112,7 @@ export function useSessionListActions(options?: {
   animateListChange?: (apply: () => void) => void;
   preferredRpcDeviceId?: string;
   forkNavigation?: { scope: string; open(session: RemoteSession): void };
+  onInboxActivityChanged?: (session: RemoteSession) => void;
   hasActiveAutomation?: (session: RemoteSession) => boolean;
   inboxMode?: boolean;
   isInboxMode?: () => boolean;
@@ -124,10 +126,13 @@ export function useSessionListActions(options?: {
   getCachedUnreadRunIds?: (sessionId: string) => readonly string[];
 }) {
   const animateListChange = options?.animateListChange;
+  const onInboxActivityChangedRef = useRef(options?.onInboxActivityChanged);
+  onInboxActivityChangedRef.current = options?.onInboxActivityChanged;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
   hasActiveAutomationRef.current = options?.hasActiveAutomation;
+  const inboxMode = options?.inboxMode === true;
   const isInboxModeRef = useRef<() => boolean>(() => false);
-  isInboxModeRef.current = options?.isInboxMode ?? (() => options?.inboxMode === true);
+  isInboxModeRef.current = options?.isInboxMode ?? (() => inboxMode);
   const userIdRef = useRef(options?.userId ?? '');
   userIdRef.current = options?.userId ?? '';
   const isDeviceOfflineRef = useRef(options?.isDeviceOffline);
@@ -705,7 +710,7 @@ export function useSessionListActions(options?: {
       void markSessionUnreadRef.current(session);
       return;
     }
-    runSwipeAction(session, action);
+    runSwipeAction(session, action, action === 'pin' || action === 'unpin' ? { hapticOnSuccess: 'selection' } : undefined);
   }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, runSwipeAction, t]);
 
   const handleSessionSheetAction = useCallback((action: SessionSwipeAction) => {
@@ -750,16 +755,22 @@ export function useSessionListActions(options?: {
   }, [closeRenameSession, patchSession, renameSessionDraft, renameSessionTarget, t]);
 
   const toggleSessionPinned = useCallback((session: RemoteSession) => {
-    runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin');
+    runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin', { hapticOnSuccess: 'selection' });
   }, [runSwipeAction]);
 
-  const recordInboxHandled = useCallback(async (session: RemoteSession, reopen = false): Promise<boolean> => {
+  const recordInboxHandled = useCallback(async (
+    session: RemoteSession,
+    reopen = false,
+    onRequestWritten?: () => void,
+  ): Promise<boolean> => {
     if (session.inboxHandledAt === undefined) return true;
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) {
       Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
       return false;
     }
+    const current = captureMobileRemoteControlScope(devices.rpcDeviceId);
+    if (!current()) return false;
     const inboxHandled = reopen && session.inboxHandledAt
       ? { reopen: session.inboxHandledAt }
       : session.lastActivityAt ?? session.userSendAt ?? null;
@@ -768,7 +779,14 @@ export function useSessionListActions(options?: {
         devices.rpcDeviceId,
         'local-db:sessions:patch-meta',
         [session.id, { inboxHandled }],
+        {
+          preSend: () => {
+            if (!current()) throw new Error('RECEIPT_SUPERSEDED');
+          },
+          onRequestWritten,
+        },
       ));
+      if (!current()) return false;
       if (reopen ? updated?.inboxHandledAt !== null : typeof updated?.inboxHandledAt !== 'string') {
         Alert.alert(t('devices.list.alert.actionFailed'));
         return false;
@@ -776,6 +794,12 @@ export function useSessionListActions(options?: {
       remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
       return true;
     } catch (err) {
+      if (!current()) return false;
+      if (isInboxActivityConflict(err)) {
+        remoteSessionStore.requestReseed(devices.shardId);
+        if (!reopen) onInboxActivityChangedRef.current?.(session);
+        return false;
+      }
       Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
       return false;
     }
@@ -1118,15 +1142,28 @@ export function useSessionListActions(options?: {
       }
       return;
     }
+    const swipeEpoch = remoteSessionStore.getSessionActivityIncomingEpoch(session.id);
+    const completeInPlace = async (endPreview: (succeeded: boolean) => void) => {
+      const stillSameTurn = () => remoteSessionStore.getSessionActivityIncomingEpoch(session.id) === swipeEpoch;
+      let succeeded = false;
+      try {
+        if (!stillSameTurn()) return;
+        if (session.inboxHandledAt !== undefined) {
+          if (!await recordInboxHandled(session, false, haptic.fireOnce) || !stillSameTurn()) return;
+          const latest = remoteSessionStore.getSessions().find(row => row.id === session.id);
+          if (!latest || latest.status !== 'active'
+            || (latest.lastActivityAt ?? latest.userSendAt) !== (session.lastActivityAt ?? session.userSendAt)) return;
+        }
+        succeeded = await executeMarkSessionRead(session, haptic.fireOnce, { clearAttentionLocally: true })
+          && stillSameTurn();
+      } finally {
+        endPreview(succeeded);
+        if (!succeeded || staysInCurrentListOnRead) closeRow?.();
+        finishComplete(succeeded);
+      }
+    };
     if (session.imInboxBound || session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
-      const endPreview = beginInboxPreview();
-      void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
-        .then(async (read) => read && recordInboxHandled(session))
-        .then((succeeded) => {
-          endPreview(succeeded);
-          if (!succeeded || staysInCurrentListOnRead) closeRow?.();
-          finishComplete(succeeded);
-        });
+      void completeInPlace(beginInboxPreview());
       return;
     }
     if (session.orcaRole === 'lead') {
@@ -1142,13 +1179,7 @@ export function useSessionListActions(options?: {
         })
           .then((names) => {
             if (names.length > 0) {
-              void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
-                .then(async (read) => read && recordInboxHandled(session))
-                .then((succeeded) => {
-                  endPreview(succeeded);
-                  if (!succeeded || staysInCurrentListOnRead) closeRow?.();
-                  finishComplete(succeeded);
-                });
+              void completeInPlace(endPreview);
               return;
             }
             runSwipeAction(session, 'archive', {

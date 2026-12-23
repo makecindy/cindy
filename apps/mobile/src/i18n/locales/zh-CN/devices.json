@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "年度回顾",
+    "poster": "年度海报",
+    "share": "分享视频",
+    "templates": "模板",
+    "done": "完成",
+    "saved": "已保存到相册",
+    "connect": "连接电脑后即可同步用量记录",
+    "partial": "部分电脑未同步",
+    "retry": "重试",
+    "failed": "保存失败，请检查权限或关闭配乐后重试",
+    "hint": "上滑换模板，左右滑动切换章节，长按暂停",
+    "single": "所选电脑",
+    "invite": "你的 {{year}} 年度回顾",
+    "daysTogether": "和 Cindy 一起的 {{days}} 天",
+    "oneDay": "和 Cindy 的这一天",
+    "save": "保存视频",
+    "empty": "暂无用量",
+    "watch": "{{year}} 年度回顾"
+  },
   "widgetGuideAction": "添加小组件",
   "widgetGuideIntro": "小组件是放在手机主屏幕上的小卡片。不用打开 Cindy，就能看到套餐余量和今天的 Token 用量。",
   "widgetGuideExample": "主屏幕上，Cindy 小组件与 App 图标排在一起。",
@@ -11,6 +31,7 @@
   "widgetGuideDismiss": "知道了",
   "usageOther": "其他",
   "usageTitle": "用量概览",
+  "usageAutomatic": "自动",
   "usageAllComputers": "全部电脑",
   "usageAllWaitingNotice": "暂未同步：{{names}}",
   "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
@@ -30,6 +51,7 @@
     "title": "设备管理",
     "openDevice": "查看 {{name}} 的设备详情",
     "details": "设备详情",
+    "savedDetails": "上次获取的信息",
     "retry": "重试",
     "unknown": "暂无信息",
     "notFound": "该设备已不在你的账号中。",
@@ -759,7 +781,9 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
-        "im": "IM 任务"
+        "im": "IM 任务",
+        "taskSuggestions": "任务推荐",
+        "inboxClearedHint": "收件箱清空提示"
       },
       "taskInfoSection": {
         "identity": "任务标识",
@@ -832,6 +856,7 @@
     },
     "viewAllConversations": "查看全部 {{count}} 个任务",
     "viewAllRuns": "查看全部 {{count}} 次运行",
+    "viewAllRunsEntry": "查看全部运行",
     "preview": {
       "needAttention": "{{count}} 个需关注",
       "waiting": "等待处理 {{count}} 个",
@@ -1126,6 +1151,7 @@
     "artifacts": "成果",
     "direct": "伙伴往来",
     "settings": "模型与权限",
+    "confirmToggleOff": "关闭",
     "search": "搜索消息",
     "models": "模型候选链",
     "permissions": "操作权限",

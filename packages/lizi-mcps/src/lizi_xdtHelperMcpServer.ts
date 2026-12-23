@@ -38,6 +38,7 @@ import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-
 import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
 import { parseQualifiedSessionId, sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import type { SendToSessionCreateDeduplicator } from './xdt-helper/sendToSessionCreateIdempotency.js';
+import type { SendToSessionCreateBreaker } from './xdt-helper/sendToSessionCreateBreaker.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -128,6 +129,7 @@ import {
   registerTeammateProjectTools,
   type TeammateProjectsCallback,
 } from './xdt-helper/teammate_projects.js';
+import { BOT_DM_THREAD_TOOLS, registerBotDmThreadTools, type BotDmThreadCallbacks } from './xdt-helper/bot_dm_threads.js';
 import { registerRemoteControlRequestTool, registerListMachinesTool, registerWakeMachineTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
 import { registerTeammateHomeTools, type TeammateHomeCallbacks } from './xdt-helper/teammate_home.js';
 import { registerWorkspaceMigrationTool, type WorkspaceMigrationCallbacks } from './xdt-helper/workspace_migration.js';
@@ -250,7 +252,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   terminal: '启动、列举、输入、续读和停止当前调用方的宿主终端与后台作业。仅执行电脑本机，作业独立于读取连接；SSH 工作区不在本机代跑远程命令。',
   files: '通过同一宿主文件服务访问真实任务工作目录或用户亲选的插件目录；读、写、列举、删除与有界监听。',
   storage: '插件自身 KV、私有文件、作品库、媒体与交接文件的统一调用接口；跨插件快照分享每次经宿主确认，仅同账号本机和同一组织范围。',
-  discovery: '只读发现执行宿主实际提供的服务与本插件的批准事实；仅本机，不安装、启停或撤销其他插件。',
+  discovery: '只读发现执行宿主实际提供的服务、本插件的批准事实与当前账号下的 Cindy 电脑列表（host_services、host_devices）；不开启远程控制，不安装、启停或撤销其他插件。',
   usage: '只读查询订阅额度、任务额度、已记录供应商用量与供应组状态。get_subscription_usage、供应商历史与组状态均可用 device 指定同账号已授权电脑，缺省本机；get_session_quota 按任务读取实际执行来源的额度，包含已授权的同账号电脑和供应商分享。插件需声明 usage 组。',
   feedback: `向 ${BRAND_NAME} 官方提交反馈。`,
   handoff: [
@@ -555,6 +557,7 @@ export interface XdtHelperMcpDeps {
   sessionToolCatalog?: SessionToolCatalogCallbacks;
   sendToSession?: SendToSessionCallback;
   sendToSessionCreateDeduplicator?: SendToSessionCreateDeduplicator;
+  sendToSessionCreateBreaker?: SendToSessionCreateBreaker;
   supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
   isLocalTaskDevice?: (device: string) => boolean;
@@ -573,6 +576,7 @@ export interface XdtHelperMcpDeps {
   sessionTags?: SessionTagsCallback;
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
+  botDmThreads?: BotDmThreadCallbacks;
   botProfiles?: CreateTeammateCallbacks;
   teammateManagement?: TeammateManagementCallbacks;
   botSkills?: BotSkillCallbacks;
@@ -665,7 +669,10 @@ function createXdtHelperCore(
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
       const categories = remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories;
-      return allow(new Set([...categories, 'bots']));
+      const botAllow = allow(new Set([...categories, 'bots']));
+      const topicsAllowed = surface === 'bot-main' && !context.hostCaller && !context.remoteHostId &&
+        await deps.botDmThreads?.canUse(context).catch(() => false);
+      return topicsAllowed ? botAllow : { ...botAllow, excludedTools: BOT_DM_THREAD_TOOLS };
     }
     if (surface === 'restricted') return NONE_ALLOW;
     return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
@@ -674,7 +681,7 @@ function createXdtHelperCore(
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
     const allowed = await allowedSurface();
     return resolveLiziMcpSessionContext(sessionCtx).remoteHostId
-      ? { ...allowed, excludedTools: OWNER_INTERACTION_TOOL_NAMES }
+      ? { ...allowed, excludedTools: new Set([...OWNER_INTERACTION_TOOL_NAMES, ...allowed.excludedTools ?? []]) }
       : allowed;
   };
 
@@ -931,6 +938,8 @@ function createXdtHelperCore(
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
       ...(deps.sendToSessionCreateDeduplicator ? { createDeduplicator: deps.sendToSessionCreateDeduplicator } : {}),
+      ...(deps.sendToSessionCreateBreaker ? { createBreaker: deps.sendToSessionCreateBreaker } : {}),
+      ...(deps.isLocalTaskDevice ? { isLocalDevice: deps.isLocalTaskDevice } : {}),
       supportsFileHandoff: deps.supportsFileHandoff,
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
@@ -978,6 +987,9 @@ function createXdtHelperCore(
       projects: deps.teammateProjects,
     });
   }
+  if (deps.botDmThreads) registerBotDmThreadTools(registry, deps.botDmThreads,
+    () => resolveLiziMcpSessionContext(sessionCtx),
+    deps.botDmThreads.sessionUrl ?? deps.sessionUrl ?? (id => `cindy://session/${encodeURIComponent(id)}`));
 
   if (deps.teammateHome) {
     registerTeammateHomeTools(registry, {

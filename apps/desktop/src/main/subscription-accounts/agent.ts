@@ -19,6 +19,8 @@ import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
 import type { ProviderGroupBinding } from '../provider-group/bindings.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
+import { codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged } from './accountServiceError.js';
+import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import {
@@ -256,6 +258,7 @@ function wrapHandle(
   const modelForEngine = (id: string) => lease.apiConnectionId && agent ? apiKeyEngineModel(id, agent) : id;
   return new Proxy(handle, {
     get(target, property) {
+      if (property === 'revalidateCodexAccountReadRetry') return lease.revalidateCodexAccountReadRetry;
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (cleanupPending) throw new Error('Subscription account runtime is closing');
@@ -538,7 +541,9 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
         };
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
+          const retryIdentity = codexAccountReadRetryAttempt.getStore()?.identity;
           const startLegacy = async () => {
+            if (retryIdentity) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
             const owner = activeOwnerScopeKey();
             const provider = await providerFor(target, options, auth, true);
             assertOwnerCurrent(owner);
@@ -558,14 +563,25 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             options.sessionId ? `task:${options.sessionId}` : '',
             options.resumeSessionId ? `native:${options.resumeSessionId}` : '',
           ].filter(Boolean);
+          const reselectionTask = target.kind === 'codex' && !options.deviceHosted && !options.remoteHostId
+            && options.providerId?.trim() === 'openai' ? options.sessionId : undefined;
+          const reselection = reselectionTask ? readCodexSourceReselection(reselectionTask) : undefined;
+          const assertReselection = reselection && reselectionTask ? () => {
+            if (readCodexSourceReselection(reselectionTask) !== reselection
+              || !reselection.prepared || reselection.model !== options.model || options.resumeSessionId) {
+              throw new Error('The task subscription account changed');
+            }
+          } : undefined;
           let provider: string | null = null;
           let imported: string | undefined;
           let selectingFirstPiAccount = false;
           try {
+            assertReselection?.();
             if (!options.remoteHostId && options.providerId) await auth?.preparePool?.(options.providerId);
             imported = await historicalCodexAccount(target, options, options.resumeSessionId, keys, auth,
               !options.deviceHosted && options.providerId?.trim() === 'openai' ? options.sessionId : undefined);
             provider = imported ? 'openai' : await resolveSubscriptionPoolProvider(target, options, auth);
+            if (reselection && provider !== 'openai') throw new Error('No subscription account is available');
             if (!provider) return startLegacy();
             const kind = kindOf(provider);
             const ref = resolveSubscriptionPoolProviderRef(provider);
@@ -588,7 +604,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               }
             }
             imported ??= legacyConnectionAccount(options.providerId?.trim(), keys, target.kind, !!options.resumeSessionId);
-            if (!imported && options.sessionId && !options.deviceHosted && auth?.routedAccount) {
+            if (!reselection && !imported && options.sessionId && !options.deviceHosted && auth?.routedAccount) {
               const owner = activeOwnerScopeKey();
               const routed = await auth.routedAccount(options.sessionId, options.providerId?.trim() || provider);
               assertOwnerCurrent(owner);
@@ -632,9 +648,11 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             let mixedOpenAiPool = false;
             const poolTurn: { current?: { delivered: boolean; rejection?: OpenAiGroupProbeResult } } = {};
             try {
-              lease = await acquireSubscriptionAccount(poolProvider, options.model, keys, false, {
+              assertReselection?.();
+              lease = await acquireSubscriptionAccount(poolProvider, options.model, reselection ? [] : keys, false, {
                 remote: !!options.deviceHosted, ownComputer: !!options.deviceHosted && !options.deviceHosted.guest,
-                accountId: imported, resuming: !!options.resumeSessionId && !selectingFirstPiAccount, includeApiKeys: true,
+                accountId: reselection ? undefined : imported, resuming: !!options.resumeSessionId && !selectingFirstPiAccount,
+                ...(reselection ? { planQuotaOnly: true } : { includeApiKeys: true as const }),
                 ...(reservePercent ? { reservePercent } : {}),
                 ...(target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? { agent: target.kind } : {}),
                 ...(tried.size ? { exclude: tried } : {}),
@@ -644,7 +662,12 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               });
               if (!lease) {
                 if (lastFailure !== undefined) throw lastFailure;
+                if (reselection) throw new Error('No subscription account is available');
                 return startLegacy();
+              }
+              assertReselection?.();
+              if (reselection && accountProviderId('openai', lease.accountId) !== 'openai') {
+                throw new Error('The task subscription account changed');
               }
               const routed = engineOptions(options, lease, target.kind, target.kind === 'codex' && !options.deviceHosted);
               mixedOpenAiPool = kindOf(poolProvider) === 'openai'
@@ -694,8 +717,29 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               const engineId = startOptions.providerId ?? engineProviderId(
                 sessionProvider, current.accountId, target.kind === 'codex' && !options.deviceHosted,
               );
+              if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
+              assertReselection?.();
+              if (retryIdentity) {
+                try {
+                  if (!current.assertCodexAccountReadRetryStartup) throw codexAccountReadRetryIdentityChanged();
+                  current.assertCodexAccountReadRetryStartup();
+                } catch (error) {
+                  throw new AgentStartupStoppedError(error);
+                }
+              }
               handle = await target.startSession(startOptions);
-              await current.bind([...keys, `native:${handle.id}`]);
+              if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
+              const nativeKey = `native:${handle.id}`;
+              await current.bind([...keys, nativeKey], reselection ? () => {
+                assertReselection?.();
+                if (accountProviderId('openai', current.accountId) !== 'openai') {
+                  throw new Error('The task subscription account changed');
+                }
+                if (nativeKey === `native:${reselection.nativeSessionId}` || readAccountBinding(nativeKey, 'openai')) {
+                  throw new Error('The Codex thread is already bound');
+                }
+              } : undefined);
+              if (reselection && reselectionTask) await finishCodexSourceReselection(reselectionTask, reselection);
               return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model,
                 target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? target.kind : undefined,
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {

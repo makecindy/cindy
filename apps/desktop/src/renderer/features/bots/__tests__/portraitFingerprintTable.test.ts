@@ -21,6 +21,7 @@ const GALLERY_PATH = resolve(__dirname, '../../../../../resources/teammate-portr
 const CINDY_PATH = resolve(__dirname, '../../../assets/bot-presets/cindy.png');
 const LEGACY_GALLERY_26 = 'gallery-26';
 const LEGACY_GALLERY_17 = 'gallery-17';
+const LEGACY_ANIMATED_V1 = 'animated-v1';
 const PORTRAIT_INDICES = Array.from({ length: BOT_PORTRAIT_COUNT }, (_, index) => index);
 const animatedEntries = fingerprints.entries.filter((entry) => entry.source === ANIMATED_PORTRAIT_SOURCE);
 const animatedByIndex = new Map(animatedEntries.map((entry) => [entry.index, entry]));
@@ -100,13 +101,18 @@ describe('portrait fingerprint table', () => {
     expect(new Set(entries.map((entry) => entry.fingerprint)).size).toBe(entries.length);
   });
 
-  it('pins the table to the animated, gallery-26 and gallery-17 art sets only', () => {
+  it('pins the table to the animated, gallery-26, gallery-17 and animated-v1 art sets only', () => {
     const totals = fingerprints.entries.reduce<Record<string, number>>((counts, entry) => {
       counts[entry.source] = (counts[entry.source] ?? 0) + 1;
       return counts;
     }, {});
-    expect(totals).toEqual({ animated: BOT_PORTRAIT_COUNT, [LEGACY_GALLERY_26]: BOT_PORTRAIT_COUNT, [LEGACY_GALLERY_17]: 17 });
-    expect(fingerprints.entries).toHaveLength(BOT_PORTRAIT_COUNT * 2 + 17);
+    expect(totals).toEqual({
+      animated: BOT_PORTRAIT_COUNT,
+      [LEGACY_GALLERY_26]: BOT_PORTRAIT_COUNT,
+      [LEGACY_GALLERY_17]: 17,
+      [LEGACY_ANIMATED_V1]: 2,
+    });
+    expect(fingerprints.entries).toHaveLength(BOT_PORTRAIT_COUNT * 2 + 17 + 2);
   });
 
   it('signs every legacy entry from the historical picker export', () => {
@@ -120,6 +126,8 @@ describe('portrait fingerprint table', () => {
     expect(signatures.filter((signed) => signed.entry.source === LEGACY_GALLERY_26 && signed.origin === 'host-default')).toHaveLength(25);
     expect(signatures.filter((signed) => signed.entry.source === LEGACY_GALLERY_17 && signed.origin === 'picker')).toHaveLength(17);
     expect(signatures.filter((signed) => signed.entry.source === LEGACY_GALLERY_17 && signed.origin === 'host-default')).toHaveLength(16);
+    expect(signatures.filter((signed) => signed.entry.source === LEGACY_ANIMATED_V1 && signed.origin === 'picker')).toHaveLength(2);
+    expect(signatures.filter((signed) => signed.entry.source === LEGACY_ANIMATED_V1 && signed.origin === 'host-default')).toHaveLength(1);
     for (const signed of signatures) expect(signed.signature).toMatch(new RegExp(`^[0-9a-f]{${PORTRAIT_SIGNATURE_CHARS}}$`));
   });
 
@@ -127,7 +135,7 @@ describe('portrait fingerprint table', () => {
     const signatures = fingerprints.entries.flatMap((entry) =>
       (entry.signatures ?? []).map((signed) => ({ index: entry.index, source: entry.source, signature: signed.signature })),
     );
-    expect(signatures).toHaveLength(84);
+    expect(signatures).toHaveLength(87);
     const cindy = signatures.filter((signed) => signed.signature === '0add7fce5ad9850b5795194f1735cb1a');
     expect(cindy.map((signed) => `${signed.source}#${signed.index}`).sort()).toEqual(['gallery-17#0', 'gallery-26#0']);
     const rest = signatures.filter((signed) => signed.signature !== '0add7fce5ad9850b5795194f1735cb1a');
@@ -154,6 +162,13 @@ describe('portrait fingerprint table', () => {
     expect(gallery17[16].signatures).toEqual([
       { signature: '895470fe0c45429a636412572852aba0', origin: 'picker' },
       { signature: '5b742754dc767fd981fa9ffb20d18c5e', origin: 'host-default' },
+    ]);
+    const animatedV1 = legacyEntries(LEGACY_ANIMATED_V1);
+    expect(animatedV1.map((entry) => entry.index)).toEqual([0, 3]);
+    expect(animatedV1[0].signatures).toEqual([{ signature: 'adc6a51e1b26df261f2f8036026f5850', origin: 'picker' }]);
+    expect(animatedV1[1].signatures).toEqual([
+      { signature: '3efcd884f5297639930e5ac614a943e9', origin: 'picker' },
+      { signature: '3b2b4fdd2b5c9bff664c285ed0bf41ad', origin: 'host-default' },
     ]);
   });
 

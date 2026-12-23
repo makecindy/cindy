@@ -37,6 +37,8 @@ export const EMPTY_WORKER_PROJECT_DRAFT: WorkerProjectDraft = {
   sourceBranch: '',
 };
 
+export type TeamRoleEdit = 'model' | 'effort' | 'fast' | 'permission';
+
 export interface WorkerDraftValues {
   selectedRole: string | null;
   customRole: string;
@@ -64,6 +66,7 @@ export interface WorkerDraftValues {
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
   modelSettingsEdited?: true;
+  teamRoleSources?: readonly TeamRoleEdit[];
   pendingModelMemoryEdits?: readonly WorkerModelMemoryEdit[];
   modelSelectionChosen: boolean;
   restoredModelSelection: boolean;

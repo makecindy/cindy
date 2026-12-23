@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, ChevronUp } from 'lucide-react-native';
@@ -10,32 +10,68 @@ import { CompanionSheet } from './CompanionSheet';
 import { SessionPrDetailsBody } from './SessionPrDetailsSheet';
 import { formatHeadlineParts, openPrLink, PrCapsuleBead, PrCapsuleBeads } from './SessionPrStrip';
 import type { HomeSessionPrInfo } from './homeSessionPrStore';
+import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from './nativeModalPresentation';
 import { okStatus, orderPrCapsuleUrgency, prCapsuleKind, type PrCapsuleSummary } from './sessionPrStripModel';
 
-export function ComposerPrButton({ deviceId, summary, rows }: {
+export function ComposerPrButton({
+  deviceId,
+  summary,
+  rows,
+  triggerHidden = false,
+  onSheetActiveChange,
+}: {
   deviceId: string;
-  summary: PrCapsuleSummary;
+  summary: PrCapsuleSummary | null;
   rows: HomeSessionPrInfo[];
+  triggerHidden?: boolean;
+  onSheetActiveChange?: (active: boolean) => void;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [sheetActive, setSheetActive] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const active = selected ? rows.find(row => prStatusKey(row.ref) === selected) : null;
-  const headline = formatHeadlineParts(summary.headline, t);
-  const description = [headline.number, headline.text].filter(Boolean).join(' ');
+  const lastActiveRef = useRef<HomeSessionPrInfo | null>(null);
+  const onSheetActiveChangeRef = useRef(onSheetActiveChange);
+  onSheetActiveChangeRef.current = onSheetActiveChange;
+  const matchedActive = selected ? rows.find(row => prStatusKey(row.ref) === selected) ?? null : null;
+  if (matchedActive) lastActiveRef.current = matchedActive;
+  else if (selected === null) lastActiveRef.current = null;
+  const active = matchedActive ?? (selected ? lastActiveRef.current : null);
+  const finishSheet = useCallback(() => {
+    setSelected(null);
+    lastActiveRef.current = null;
+    setSheetActive(false);
+    onSheetActiveChangeRef.current?.(false);
+  }, []);
+  useEffect(() => {
+    if (open || !sheetActive) return;
+    const timer = setTimeout(() => {
+      finishSheet();
+    }, NATIVE_SHEET_DISMISS_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [finishSheet, open, sheetActive]);
+  const headline = summary ? formatHeadlineParts(summary.headline, t) : null;
+  const description = headline ? [headline.number, headline.text].filter(Boolean).join(' ') : '';
   return <>
-    <Pressable accessibilityRole="button" testID="session.composerPr"
-      accessibilityLabel={t('session.githubPrs.capsule.accessibilityLabel', { count: summary.total, summary: description })}
-      accessibilityHint={t('session.githubPrs.capsule.expandHint')}
-      accessibilityState={{ expanded: open }}
-      onPress={() => { setSelected(null); setOpen(true); }}
-      style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
-      <PrCapsuleBeads summary={summary} animateLoop={!open} markFailures />
-      <ChevronUp color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-    </Pressable>
-    <CompanionSheet visible={open} onClose={() => setOpen(false)} onClosed={() => setSelected(null)}
+    {!triggerHidden && summary ? (
+      <Pressable accessibilityRole="button" testID="session.composerPr"
+        accessibilityLabel={t('session.githubPrs.capsule.accessibilityLabel', { count: summary.total, summary: description })}
+        accessibilityHint={t('session.githubPrs.capsule.expandHint')}
+        accessibilityState={{ expanded: open }}
+        onPress={() => {
+          setSelected(null);
+          setSheetActive(true);
+          onSheetActiveChangeRef.current?.(true);
+          setOpen(true);
+        }}
+        style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
+        <PrCapsuleBeads summary={summary} animateLoop={!open} markFailures />
+        <ChevronUp color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+      </Pressable>
+    ) : null}
+    <CompanionSheet visible={open} onClose={() => setOpen(false)} onClosed={finishSheet}
       onBack={active ? () => setSelected(null) : undefined} contentScrolls
       title={active ? active.ref.owner + '/' + active.ref.repo + ' ' + prNumberLabel(active.ref) : t('session.githubPrs.strip')}>
       {active ? <SessionPrDetailsBody key={prStatusKey(active.ref)} row={active} deviceId={deviceId} visible={open} onOpen={openPrLink} />

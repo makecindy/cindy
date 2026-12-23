@@ -156,3 +156,28 @@ describe('severe JS stall monitor lifecycle', () => {
     stop();
   });
 });
+
+it('detects repeated foreground stalls below five seconds, isolating suspends and limiting reports', () => {
+  let now = 0;
+  const report = vi.fn();
+  const reportHealth = vi.fn();
+  const monitor = createSevereJsStallMonitor({ now: () => now, report, reportHealth, isActive: () => true });
+  const tick = (stall: number) => { now += 1_000 + stall; monitor.tick(); };
+  tick(1100);
+  tick(1300);
+  monitor.resetBaseline();
+  tick(1250);
+  tick(50_000);
+  tick(1100);
+  tick(1200);
+  expect(reportHealth).not.toHaveBeenCalled();
+  tick(2900);
+  expect(reportHealth).toHaveBeenCalledExactlyOnceWith({ code: 'JS_STALL_BURST', durationMs: 2900,
+    stallCount: 3, foregroundElapsedMs: 8200 });
+  tick(5000);
+  tick(2000);
+  tick(2000);
+  tick(2000);
+  expect(report).toHaveBeenCalledExactlyOnceWith(5000);
+  expect(reportHealth).toHaveBeenCalledTimes(1);
+});

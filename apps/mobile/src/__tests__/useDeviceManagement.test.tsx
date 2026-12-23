@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { DeviceView } from '@cindy/device-link';
 import { i18n } from '@/i18n';
-import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
+import { ApiError, apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
@@ -65,9 +65,6 @@ vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
   MOBILE_VISUAL_MOCK_ENABLED: false,
   setDeviceLinkApiBaseOverride: vi.fn(),
-}));
-vi.mock('@/device-link/remoteStatus', () => ({
-  formatRemoteError: (error: Error) => error.message,
 }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: mocks }));
 vi.mock('@/device-link/agentNetPreferences', () => ({
@@ -178,6 +175,16 @@ it('samples current readings on focus and foreground, and stops while hidden', a
     act(() => meter.unmount());
     lifecycle.currentState = 'active';
   }
+});
+
+it('localizes a device directory timeout and clears its temporary failure on recovery', async () => {
+  apiFetch.mockRejectedValueOnce(new ApiError('AGENT_NET_REQUEST_TIMEOUT', 0, 'AGENT_NET_REQUEST_TIMEOUT'));
+  await render();
+  expect(state.error).toBe(i18n.t('apiErrors.requestTimeout'));
+  expect(state.transientError).toBe(true);
+  await act(async () => state.refresh());
+  expect(state.transientError).toBe(false);
+  expect(state.error).toBeNull();
 });
 
 it('keeps the last device list on refresh failure and can retry', async () => {

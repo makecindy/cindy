@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
+import { withProjectCheckout } from '../../../../../../packages/maker-core/src/agents/shared/project-checkout';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSessionState';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
@@ -158,6 +159,94 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
 }, 30_000);
 
+it.each(['.DS_Store', '._.git', 'keep.txt', 'during-unlink', 'during-rmdir'])(
+  'reports a safe checkout conflict for %s and retries at the pinned commit',
+  async entry => {
+    const { id, repo, meta, head, snapshot } = await reserve();
+    const added = path.join(meta.path, entry);
+    const writeExtra = () => fs.writeFile(added, 'private bytes');
+    const unlink = fs.unlink.bind(fs);
+    const rmdir = fs.rmdir.bind(fs);
+    const inject = entry === 'during-unlink' ? vi.spyOn(fs, 'unlink').mockImplementation(async file => {
+      await unlink(file);
+      if (file === path.join(meta.path, '.git')) await writeExtra();
+    }) : entry === 'during-rmdir' ? vi.spyOn(fs, 'rmdir').mockImplementation(async dir => {
+      if (dir === meta.path) await writeExtra();
+      await rmdir(dir);
+    }) : undefined;
+    if (!inject) await writeExtra();
+    const query = { requested: false, snapshot };
+    const handle = withProjectCheckout({
+      id, agentKind: 'codex', model: 'test', async send() { query.requested = true; },
+      async steer() {}, async abort() {}, async close() {}, setInteractionResolver() {},
+      async *events() { yield { type: 'done' as const, data: {} }; },
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    }, query, async () => { throw new Error('Unexpected resume'); });
+    try {
+      await handle.send({ type: 'user', content: 'Edit project' });
+      const events = [];
+      for await (const event of handle.events()) events.push(event);
+      expect(events.at(-1)).toMatchObject({
+        type: 'error', data: { reason: 'worktree-reservation-conflict', message: expect.stringContaining('contains files') },
+      });
+      const failure = JSON.stringify(events.at(-1));
+      for (const value of [repo, entry, 'private bytes']) expect(failure).not.toContain(value);
+    } finally {
+      inject?.mockRestore();
+      await handle.close();
+    }
+    expect(await fs.readFile(added, 'utf8')).toBe('private bytes');
+    await checkReservation(meta);
+    expect(getForRead(id)?.generation).toBe(meta.generation);
+    await fs.rename(added, path.join(repo, 'saved'));
+    await snapshot.activate(new AbortController().signal);
+    expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    expect(getForRead(id)?.pendingCommit).toBeUndefined();
+  }, 30_000,
+);
+
+it.skipIf(process.platform !== 'darwin')('withholds recovery guidance when a sidecar prevents restoring the marker', async () => {
+  const { meta, snapshot } = await reserve();
+  const file = path.join(meta.path, '.git');
+  const sidecar = path.join(meta.path, '._.git');
+  const unlink = fs.unlink.bind(fs);
+  const remove = vi.spyOn(fs, 'unlink').mockImplementation(async target => {
+    await unlink(target);
+    if (target === file) await fs.writeFile(sidecar, 'keep', { flag: 'wx' });
+  });
+  try {
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('reservation changed');
+    await expect(fs.lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(sidecar, 'utf8')).toBe('keep');
+  } finally {
+    remove.mockRestore();
+  }
+}, 30_000);
+
+it('withholds recovery guidance when the marker changes as the extra file is discovered', async () => {
+  const { meta, snapshot } = await reserve();
+  const file = path.join(meta.path, '.git');
+  const extra = path.join(meta.path, 'keep.txt');
+  await fs.writeFile(extra, 'keep');
+  const readdir = fs.readdir.bind(fs);
+  let replaced = false;
+  const read = vi.spyOn(fs, 'readdir').mockImplementation(async (...args) => {
+    if (!replaced && args[0] === meta.path) {
+      replaced = true;
+      await fs.writeFile(file, 'replacement');
+    }
+    return readdir(...args);
+  });
+  try {
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('reservation changed');
+    expect(replaced).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toBe('replacement');
+    expect(await fs.readFile(extra, 'utf8')).toBe('keep');
+  } finally {
+    read.mockRestore();
+  }
+}, 30_000);
+
 it.each(['abort', 'failure'])('allows retry after %s while provisioning the checkout', async mode => {
   const { id, repo, meta, head, snapshot } = await reserve();
   const controller = new AbortController();
@@ -186,6 +275,8 @@ it('discards a reserved project without creating or deleting a real branch', asy
   await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
   expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+  const { readRecycleRecord } = await import('../recycleJournal');
+  expect(await readRecycleRecord(meta.path)).toBeNull();
 }, 30_000);
 
 it('refuses to resume or activate a modified reservation and leaves the replacement in place', async () => {
@@ -545,6 +636,7 @@ async function withOwnedWorkerReceiver<T>(
   run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean,
     setRuntime: (id: string, running: boolean) => void) => Promise<T>,
   beforeStart?: () => void,
+  archive?: { publishArchive: Parameters<typeof createOwnedWorkerReceiverHandler>[0]['publishArchive']; deferRecycle: boolean },
 ): Promise<T> {
   const sqlite = new Database(':memory:');
   for (const table of [schema.sessions, schema.orcaTeams, schema.orcaWorkers]) {
@@ -563,7 +655,10 @@ async function withOwnedWorkerReceiver<T>(
       caller: () => ({ controllerDeviceId: controllerId, assertAccess: guard, assertProject: async () => {} }),
       admitWrite: () => guard,
       readPreference: async () => null,
-      recycle: (meta, options, check) => createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options),
+      recycle: async (meta, options, check) => {
+        if (archive?.deferRecycle) return false;
+        return createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options);
+      },
       async start(request, checkout, check, insert) {
         check();
         beforeStart?.();
@@ -580,7 +675,7 @@ async function withOwnedWorkerReceiver<T>(
       async stop(id, check) { check(); running.delete(id); },
       runtimeIdentity: id => running.get(id),
       isRuntimeAlive: id => running.has(id),
-      publishArchive: () => {},
+      publishArchive: archive?.publishArchive ?? (() => {}),
     });
     return await run(receiver, sqlite, () => running.size > 0, (id, alive) => {
       if (alive) running.set(id, {});
@@ -751,6 +846,11 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
       const borrowed = await measure(borrower, 'borrowed');
       expect(borrowed?.bytes).toBeGreaterThan(0);
       expect(await measure(id, 'registered')).toEqual(borrowed);
+      const projectDir = path.join(repo, 'apps', 'first');
+      await fs.mkdir(projectDir, { recursive: true });
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, id);
+      expect(await measure(id, 'subproject')).toEqual(borrowed);
+      expect(await measure(borrower, 'borrowed-subproject')).toEqual(borrowed);
       const finishBoundary = beginAppSessionBoundary();
       try {
         expect(await measure(borrower, 'owner-boundary')).toBeNull();
@@ -1167,10 +1267,12 @@ it('protects a prepared Worker checkout when its ledger cannot be read', async (
   });
 }, 30_000);
 
-it('archives the real execution task, restores dirty data, and detaches it from its Lead', async () => {
+it.each(['direct', 'retry'])('archives the real execution task, restores dirty data, and detaches it from its Lead (%s)', async mode => {
   const source = await reserve();
+  const publishArchive = vi.fn();
+  const archive = { publishArchive, deferRecycle: mode === 'retry' };
   await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning, setRuntime) => {
-    const identity = { sessionId: 'end-to-end-owned', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const identity = { sessionId: `end-to-end-owned-${mode}`, workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
     const reply = await receiver({
       ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
       title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
@@ -1184,7 +1286,18 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     setRuntime(identity.sessionId, false);
     expect(isRunning()).toBe(false);
 
+    if (archive.deferRecycle) {
+      expect(await receiver({ ...identity, action: 'archive' })).toMatchObject({ ...identity, state: 'pending' });
+      expect(publishArchive.mock.calls).toEqual([[identity.sessionId, { status: 'archived' }]]);
+      expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
+        .toEqual({ status: 'archived', lead: expect.any(String) });
+      archive.deferRecycle = false;
+    }
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(publishArchive.mock.calls).toEqual([
+      [identity.sessionId, { status: 'archived' }],
+      [identity.sessionId, { status: 'archived', orcaRemoteLead: null }],
+    ]);
     expect(isRunning()).toBe(false);
     expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
       .toEqual({ status: 'archived', lead: null });
@@ -1203,5 +1316,5 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
-  });
+  }, undefined, archive);
 }, 30_000);

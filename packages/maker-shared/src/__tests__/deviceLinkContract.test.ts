@@ -7,6 +7,7 @@ import {
   DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
+  PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE,
   connectionIssueHint,
   connectionIssueTitle,
@@ -77,6 +78,7 @@ describe('device-link shared contract', () => {
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain(DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL);
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('text-file:read-preview');
     expect(isMobileRemoteInvokeChannel('maker:send')).toBe(true);
+    expect(isMobileRemoteInvokeChannel('local-db:messages:nav-index')).toBe(true);
     expect(isMobileRemoteInvokeChannel('auth:logout')).toBe(false);
   });
 
@@ -250,6 +252,41 @@ describe('device-link shared contract', () => {
       }),
     ).rejects.toThrow('NOT_CONNECTED');
     expect(gatedNotConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS)(
+    'treats the keepalive service refusal %s like an offline peer on desktop and mobile',
+    (marker) => {
+      const rendererForm = new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`);
+      const mobileForm = new Error(marker);
+      const envelopeForm = Object.assign(new Error(marker), { code: 'IPC_ERROR' });
+      for (const error of [rendererForm, mobileForm, envelopeForm]) {
+        expect(isTransientRemoteError(error)).toBe(true);
+        expect(humanizeRemoteError(error)).toBe('网络或被控端暂时不可用，可以稍后重新同步。');
+      }
+      expect(isTransientRemoteError(`[REMOTE_DISABLED] ${marker}`)).toBe(false);
+    },
+  );
+
+  it.each([
+    { windowMs: 3_000, attempts: 5, outcome: 'ok' },
+    { windowMs: 6_000, attempts: 6, outcome: 'ok' },
+    { windowMs: 25_000, attempts: 6, outcome: 'CINDY_APP_UPGRADING' },
+  ])('bounds retries against a peer upgrading for $windowMs ms', async ({ windowMs, attempts, outcome }) => {
+    let nowMs = 0;
+    const sleeps: number[] = [];
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+      nowMs += ms;
+    };
+    const op = vi.fn(async () => {
+      if (nowMs < windowMs) throw new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING");
+      return 'ok';
+    });
+    const settled = await withTransientRemoteRetry(op, { sleep }).catch((error: Error) => error.message);
+    expect(settled === 'ok' ? 'ok' : settled.replace(/^.*Error: /, '')).toBe(outcome);
+    expect(op).toHaveBeenCalledTimes(attempts);
+    expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(6_750);
   });
 
   it('recognizes device-unresponsive breaker fast-fails and maps them to readable copy', () => {

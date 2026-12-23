@@ -253,12 +253,12 @@ function nextPreviewWindow() {
 
 describe('session and sidebar drag preview windows', () => {
   const platform = process.platform;
-  const owner = {
+  const owner = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     isVisible: () => true,
     isMinimized: () => false,
     getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
-  } as BrowserWindow;
+  }) as BrowserWindow;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -273,7 +273,47 @@ describe('session and sidebar drag preview windows', () => {
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
     Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    desktop.create.mockReset();
     vi.clearAllMocks();
+  });
+
+  it.each(['session', 'sidebar'])('allows immediate handoff when the %s source closes', async (kind) => {
+    const first = nextPreviewWindow();
+    const next = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as BrowserWindow;
+    desktop.cursor.x = 900;
+    if (kind === 'session') {
+      beginSessionDragPreview(owner, '任务 A', 'a', null, PALETTE);
+      first.webContents.emit('did-finish-load');
+      await Promise.resolve();
+      expect(first.showInactive).toHaveBeenCalledOnce();
+    } else {
+      beginSidebarTabDragPreview(owner, '标签 A', PALETTE);
+    }
+    owner.emit('closed');
+    expect(first.hide).toHaveBeenCalledOnce();
+    const second = nextPreviewWindow();
+    beginSessionDragPreview(next, '任务 B', 'b', null, PALETTE);
+    endSessionDragPreview(owner);
+    first.webContents.emit('did-finish-load');
+    second.webContents.emit('did-finish-load');
+    await Promise.resolve();
+    vi.advanceTimersByTime(0);
+    expect(first.showInactive).toHaveBeenCalledTimes(kind === 'session' ? 1 : 0);
+    expect(first.destroy).toHaveBeenCalledOnce();
+    expect(second.showInactive).toHaveBeenCalledOnce();
+    expect(second.hide).not.toHaveBeenCalled();
+    endSessionDragPreview(next);
+    expect(next.listenerCount('closed')).toBe(0);
+    vi.runOnlyPendingTimers();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores a destroyed source before creating a preview', () => {
+    const closed = Object.assign(new EventEmitter(), { isDestroyed: () => true }) as BrowserWindow;
+    nextPreviewWindow();
+    beginSidebarTabDragPreview(closed, '标签 A', PALETTE);
+    endSidebarTabDragPreview(closed);
+    expect(desktop.create).not.toHaveBeenCalled();
   });
 
   it('keeps a static preview click-through without forwarding mouse moves across hide and reshow', async () => {

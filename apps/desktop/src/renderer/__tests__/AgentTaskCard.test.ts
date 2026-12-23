@@ -542,6 +542,7 @@ describe('AgentTaskCard', () => {
   it.each([
     ['claude-code', 'Agent'],
     ['codex', 'collab:spawnAgent'],
+    ['acp', 'acp:subagent'],
   ] as const)('keeps inline details and opens the supported %s run', (provider, toolName) => {
     openSubagentsTabMock.mockClear();
     const { container } = render(

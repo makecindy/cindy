@@ -86,7 +86,7 @@ import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
 import { installSleepAware, type SleepAwareDeps } from '../../sleepAware.js';
-import { findReceivedShareForExecution, getReceivedShares, getReceivedSharesSnapshot, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
+import { findReceivedShareForExecution, getReceivedShares, getReceivedSharesSnapshot, receivedShareRemoved, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -1078,15 +1078,21 @@ it.each([
     expect((await providerShareApi.listReceived()).shareBudgets).toEqual([{ shareId: share.shareId, remainingMs: 0 }]);
     expect(getReceivedShares()).toEqual([]);
 
-    state.card.mockResolvedValue({ shares: [share] });
-    if (('code' in error && error.code === 'RATE_LIMITED') || ('status' in error && error.status === 429)) {
+    const rateLimited = ('code' in error && error.code === 'RATE_LIMITED') || ('status' in error && error.status === 429);
+    if (rateLimited) {
+      state.card.mockResolvedValue({ shares: [share] });
       const reads = state.card.mock.calls.length;
       await refreshReceivedShares('still-rate-limited');
       expect(state.card).toHaveBeenCalledTimes(reads);
       expect(getReceivedShares()).toEqual([]);
-      await vi.advanceTimersByTimeAsync(60_000);
     }
-    await refreshReceivedShares('network-recovered');
+
+    const recoveryResponse = Promise.withResolvers<{ shares: typeof share[] }>();
+    state.card.mockReturnValue(recoveryResponse.promise);
+    if (rateLimited) await vi.advanceTimersByTimeAsync(60_000);
+    const refresh = refreshReceivedShares('network-recovered');
+    recoveryResponse.resolve({ shares: [share] });
+    await refresh;
     expect(getReceivedShares()).toEqual([share]);
     expect(resolveRemoteAgentTarget('share:wake-share')).toBe(providerShareHostPeer('wake-share', 'remote-host'));
     expect(changed).toHaveBeenLastCalledWith([share], true);
@@ -1358,6 +1364,7 @@ it.each(['paused', 'removed', 'removed-after-outage'])('publishes received %s ev
     });
     await refreshReceivedShares('directory-offline');
     expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+    expect(receivedShareRemoved(row.shareId)).toBe(false);
   }
   const slow = Promise.withResolvers<void>();
   state.http.mockImplementation(async (url: string) => {
@@ -1372,6 +1379,8 @@ it.each(['paused', 'removed', 'removed-after-outage'])('publishes received %s ev
   try {
     await vi.waitFor(() => expect(observed).toBe(true));
     expect(finished).toBe(false);
+    expect(getReceivedShares({ retainUnavailable: true }).map(share => share.shareId)).toContain(row.shareId);
+    expect(receivedShareRemoved(row.shareId)).toBe(status !== 'paused');
     if (status !== 'paused') {
       expect(() => resolveRemoteAgentTarget(target)).toThrow('REMOTE_AGENT_SHARE_REMOVED');
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
@@ -2171,6 +2180,57 @@ it('keeps a provider application, approval, transport identity and leave on its 
   expect(state.card.mock.calls.every(([, opts]) => opts.body.audience === 'cindy-agent-net-sharing')).toBe(true);
 });
 
+it('registers the guest route immediately when direct-join sendRequest returns approved without getRequest', async () => {
+  const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId: 'direct-private-provider', invitation: 'R'.repeat(43),
+    networkId: state.api.certificate.networkId, rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  const link = buildAgentNetSharingInvitation(receipt, 'https://friend.example.test');
+  const resolved = resolveAgentNetProviderShareLink(link)!;
+  state.http.mockResolvedValueOnce(Response.json({ shareId: receipt.resourceId, providerId: 'claude', providerLabel: 'Remote', deviceName: 'Owner',
+    owner: { displayName: 'Owner', avatarUrl: null, region: 'global' }, state: 'unused', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }));
+  await resolved.api.preview(resolved.invitation);
+  state.http.mockResolvedValueOnce(Response.json({
+    requestId: 'direct-request', status: 'approved', pairingCode: '0000',
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shareId: receipt.resourceId, memberId: 'direct-member',
+  }));
+  const joined = await providerShareApi.sendRequest(receipt.invitation, 'unit-display-card');
+  expect(joined.status).toBe('approved');
+  const admitted = agentNetSharingRoute('provider-share', receipt.resourceId)!;
+  expect(admitted.memberId).toBe('direct-member');
+  expect(admitted.seed).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  state.http.mockResolvedValueOnce(Response.json({}));
+  await providerShareApi.leave('direct-member');
+  expect(agentNetSharingRoute('provider-share', receipt.resourceId)?.retired).toBe(true);
+});
+
+it('indexes unused link ids from listOwned so revokeLink routes to the private relay', async () => {
+  const linkId = 'd'.repeat(64);
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+      return Response.json({
+        shares: [{
+          shareId: 'private-host-share',
+          providerId: 'claude',
+          providerLabel: 'Claude',
+          hostDeviceId: 'self-device',
+          createdAt: '2026-10-01T00:00:00.000Z',
+          requests: [],
+          members: [],
+          links: [{ linkId, createdAt: '2026-10-01T00:00:00.000Z', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }],
+        }],
+      });
+    }
+    if (pathname.endsWith(`/provider-shares/links/${linkId}/revoke`) && init?.method === 'POST') {
+      return Response.json({ linkId, status: 'withdrawn' });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+  const owned = await providerShareApi.listOwned();
+  expect(owned[0]?.links?.map(item => item.linkId)).toEqual([linkId]);
+  await providerShareApi.revokeLink(linkId);
+  expect(state.http.mock.calls.some(([url]) => String(url).endsWith(`/provider-shares/links/${linkId}/revoke`))).toBe(true);
+});
+
 it.each([false, true])('waits for Retry-After in received lists (healthy second origin: %s)', async (partial) => {
   const current = state.api;
   state.api = new AgentNetClient(current.base, current.identity, current.certificate, current.rootPublicKey, undefined, { fetch: state.http });
@@ -2465,6 +2525,23 @@ it('pins an explicit guest invitation and rejects a conflicting root before any 
   await expect(joinAgentNetSharedTask(conflict, 'Guest')).rejects.toThrow('ROUTE_CONFLICT');
   expect(state.http).toHaveBeenCalledOnce();
 });
+const FRIEND_SHARING_ORIGIN = 'https://friend.example.test';
+
+function isFriendSharingOrigin(url: string): boolean {
+  const parsed = URL.parse(url);
+  return parsed?.protocol === 'https:' && parsed.origin === FRIEND_SHARING_ORIGIN;
+}
+
+it('routes fixture requests only to the exact HTTPS sharing origin', () => {
+  expect(isFriendSharingOrigin(`${FRIEND_SHARING_ORIGIN}/api/device-link/shared-tasks`)).toBe(true);
+  expect(isFriendSharingOrigin('https://friend.example.test:443/shared-tasks')).toBe(true);
+  expect(isFriendSharingOrigin('https://friend.example.test:8443/shared-tasks')).toBe(false);
+  expect(isFriendSharingOrigin('https://friend.example.test.local/shared-tasks')).toBe(false);
+  expect(isFriendSharingOrigin('http://friend.example.test/shared-tasks')).toBe(false);
+  expect(isFriendSharingOrigin(`blob:${FRIEND_SHARING_ORIGIN}/fixture`)).toBe(false);
+  expect(isFriendSharingOrigin('/shared-tasks')).toBe(false);
+});
+
 it('does not reuse a previous guest listing after departure and readmission to the same task', async () => {
   const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'readmitted-task', invitation: randomBytes(32).toString('base64url'),
     networkId: 'private:remote', rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
@@ -2474,7 +2551,7 @@ it('does not reuse a previous guest listing after departure and readmission to t
   let page: Record<string, unknown> = { sharedTasks: [guestRow] };
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
-    return Response.json(url.startsWith('https://friend.example.test') ? page : { sharedTasks: [] });
+    return Response.json(isFriendSharingOrigin(url) ? page : { sharedTasks: [] });
   });
   await joinAgentNetSharedTask(invitation, 'Guest');
   await expect(listAgentNetSharedTasks(vi.fn())).resolves.toMatchObject({ sharedTasks: [guestRow] });
@@ -2498,7 +2575,7 @@ it.each([
   const started = Promise.withResolvers<void>();
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
-    if (!url.startsWith('https://friend.example.test')) return Response.json({ sharedTasks: [] });
+    if (!isFriendSharingOrigin(url)) return Response.json({ sharedTasks: [] });
     if (held && url.endsWith('/shared-tasks')) { const pending = held; held = null; started.resolve(); return pending.promise; }
     return Response.json(page);
   });
@@ -2537,7 +2614,7 @@ it('identifies only the current guest host before the origin has ever listed the
   let incomplete = true;
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member', status: 'joined', created: true });
-    if (url.startsWith('https://friend.example.test')) return Response.json({ sharedTasks: [], authorityIncomplete: incomplete });
+    if (isFriendSharingOrigin(url)) return Response.json({ sharedTasks: [], authorityIncomplete: incomplete });
     return Response.json({ sharedTasks: [], authorityIncomplete: true, unavailableSharedTaskIds: [receipt.resourceId] });
   });
   const list = () => listAgentNetSharedTasks(vi.fn());
@@ -2565,7 +2642,7 @@ it('keeps a joined guest task listed as unavailable while its origin returns an 
   let page: Record<string, unknown> = { sharedTasks: [guestRow] };
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
-    if (url.startsWith('https://friend.example.test') && url.endsWith('/shared-tasks')) return Response.json(page);
+    if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) return Response.json(page);
     return Response.json({ sharedTasks: [] });
   });
   await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
@@ -2592,6 +2669,106 @@ it('keeps a joined guest task listed as unavailable while its origin returns an 
   page = { sharedTasks: [], authorityIncomplete: true };
   const afterRetire = await listAgentNetSharedTasks(vi.fn()) as { sharedTasks: unknown[] };
   expect(afterRetire.sharedTasks).toEqual([]);
+});
+it('rebuilds a shared-task guest connection closed with 4410 once listed active and retires without reviving once omitted', async () => {
+  const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'revive-task', invitation: randomBytes(32).toString('base64url'),
+    networkId: 'private:remote', rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  const guestRow = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
+    ownerAccountId: 'remote-owner', title: 'Revive', revision: 1 };
+  let page: Record<string, unknown> = { sharedTasks: [guestRow] };
+  state.http.mockImplementation(async (url: string) => {
+    if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
+    if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) return Response.json(page);
+    return Response.json({ sharedTasks: [] });
+  });
+  await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+  const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindAgentNetSharing(primary, options);
+  const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+  try {
+    const dead = primary.connectionFor(peer);
+    expect(dead).not.toBe(primary);
+    (dead as unknown as { setConnectionIssue(issue: unknown): void }).setConnectionIssue({ kind: 'device-removed', closeCode: 4410, at: Date.now() });
+
+    page = { sharedTasks: [], authorityIncomplete: true };
+    await listAgentNetSharedTasks(vi.fn());
+    expect(primary.connectionFor(peer)).toBe(dead);
+    expect(agentNetSharingRoute('shared-task', receipt.resourceId)?.retired).toBe(false);
+
+    page = { sharedTasks: [guestRow] };
+    await listAgentNetSharedTasks(vi.fn());
+    const rebuilt = primary.connectionFor(peer);
+    expect(rebuilt).not.toBe(dead);
+    expect(rebuilt).not.toBe(primary);
+    expect(rebuilt.getConnectionIssue()).toBeNull();
+
+    (rebuilt as unknown as { setConnectionIssue(issue: unknown): void }).setConnectionIssue({ kind: 'device-removed', closeCode: 4410, at: Date.now() });
+    page = { sharedTasks: [] };
+    await listAgentNetSharedTasks(vi.fn());
+    expect(agentNetSharingRoute('shared-task', receipt.resourceId)?.retired).toBe(true);
+    const blocked = primary.connectionFor(peer);
+    expect(blocked).not.toBe(rebuilt);
+    expect(blocked).not.toBe(primary);
+    expect(blocked.getStatus()).toBe('stopped');
+  } finally {
+    stop();
+  }
+});
+it('defers reviving a 4410 shared-task guest connection until an active server Retry-After expires', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'revive-429-task', invitation: randomBytes(32).toString('base64url'),
+      networkId: 'private:remote', rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+    const guestRow = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
+      ownerAccountId: 'remote-owner', title: 'Revive 429', revision: 1 };
+    state.http.mockImplementation(async (url: string) => {
+      if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
+      if (url.endsWith('/sharing/transport')) return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': '180' } });
+      if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) return Response.json({ sharedTasks: [guestRow] });
+      return Response.json({ sharedTasks: [] });
+    });
+    await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+    const transportCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/sharing/transport')).length;
+
+    state.http.mockClear();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(1);
+
+    const dead = primary.connectionFor(peer);
+    expect(dead).not.toBe(primary);
+    dead.stop();
+    (dead as unknown as { setConnectionIssue(issue: unknown): void }).setConnectionIssue({ kind: 'device-removed', closeCode: 4410, at: Date.now() });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await listAgentNetSharedTasks(vi.fn());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(primary.connectionFor(peer)).toBe(dead);
+    expect(transportCalls()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(160_000);
+    await listAgentNetSharedTasks(vi.fn());
+    await vi.advanceTimersByTimeAsync(10);
+    const rebuilt = primary.connectionFor(peer);
+    expect(rebuilt).not.toBe(dead);
+    expect(rebuilt).not.toBe(primary);
+    expect(rebuilt.getConnectionIssue()).toBeNull();
+    expect(transportCalls()).toBe(2);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
 });
 it('lets a cross-account session through only where the routed client accepts that resource', async () => {
   const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'left-task', invitation: randomBytes(32).toString('base64url'),

@@ -32,6 +32,7 @@ export interface ConfirmOptions {
     placeholder?: string;
   };
   contentSelectable?: boolean;
+  layer?: 'modal' | 'modal-nested';
   blocking?: boolean;
 }
 
@@ -383,7 +384,7 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
       <BlockingPromptActiveContext.Provider value={blocking.currentItem !== null}>
         {children}
       </BlockingPromptActiveContext.Provider>
-      {renderSlot(regular, Z_INDEX_LAYERS.modal, false)}
+      {renderSlot(regular, Z_INDEX_LAYERS[regular.currentItem?.options.layer ?? 'modal'], false)}
       {renderSlot(blocking, Z_INDEX_LAYERS['modal-blocking'], true)}
     </ConfirmDialogContext.Provider>
   );

@@ -1,3 +1,4 @@
+import { botDmThreadAnchorVisibleSql, botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../botDmThreadAuthorityCore.js';
 import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
 import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
@@ -15,12 +16,14 @@ import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { compactToolCardResult } from '../../../../shared/toolResultPersistCap.js';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
 import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
 import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction, type GoalEditArgs } from './goalEditTx.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
+import { insertTaskImageRefs } from './taskImageRefsCore.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
 import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSettlementRecord.js';
@@ -47,6 +50,11 @@ import type {
   SessionsSetTerminalStatusResult,
 } from '../../client/tx/types.js';
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
+import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
+import {
+  isBotGroupIdleArchiveEligible,
+  runCompactSessionToolResultsExtended,
+} from './toolResultCompactionTx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../../../shared/workingDir.js';
 import {
@@ -211,6 +219,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     }
     case 'message.delete':
       return messageDelete(db, txArgs);
+    case 'messages.pruneCompanionHotWindow':
+      return runPruneCompanionHotWindow(db, txArgs);
     case 'im.deleteBindings':
       return imDeleteBindings(db, txArgs);
     case 'im.replaceBinding':
@@ -245,7 +255,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return { changed: result.changes > 0 };
     }
     case 'bots.deleteProfile':
-      return botsDeleteProfile(db, txArgs);
+      return botsDeleteProfile(db, txArgs, assertCommit);
     case 'bots.prepareProfileDeletion':
       expectString(asRecord(txArgs, 'args').botId, 'botId');
       return undefined;
@@ -258,7 +268,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     case 'bots.createChannelLane':
       return botsCreateChannelLane(db, txArgs as BotsCreateChannelLaneArgs);
     case 'bots.createThreadLane':
-      return botsCreateThreadLane(db, txArgs as BotsCreateThreadLaneArgs);
+      return botsCreateThreadLane(db, txArgs as BotsCreateThreadLaneArgs, assertCommit);
     case 'bots.archiveChannelLanes':
       return botsArchiveChannelLanes(db, txArgs as BotsArchiveChannelLanesArgs);
     case 'bots.pruneEmptyLegacyRoutineHistory':
@@ -1690,7 +1700,7 @@ function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLan
   })();
 }
 
-function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneArgs): BotGroupsCreateLaneResult {
+function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneArgs, assertCommit?: () => void): BotGroupsCreateLaneResult & { anchorCreated?: boolean } {
   const p = asRecord(args, 'bots.createThreadLane args');
   const botId = expectString(p.botId, 'botId');
   const routeKey = expectString(p.routeKey, 'routeKey');
@@ -1702,24 +1712,55 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
   const createdAt = expectNumber(s.createdAt, 'session.createdAt');
   if (expectString(s.source, 'session.source') !== 'bot') throw new Error('Thread lane must be a Bot session');
   return db.transaction(() => {
+    if (args.caller && !assertCommit) {
+      throw Object.assign(new Error('Private conversation writer is unavailable'), { code: 'PERMISSION_DENIED' });
+    }
+    if (args.caller) assertCommit?.();
+    const authority = args.caller
+      ? db.prepare(botDmThreadAuthoritySql).get(args.caller.sessionId) as BotDmThreadAuthority | undefined
+      : undefined;
+    if (args.caller && (!authority || authority.botId !== botId || authority.rootSessionId !== rootSessionId ||
+        authority.clearedAt !== args.caller.clearedAt)) {
+      throw Object.assign(new Error('Private conversation authority changed'), { code: 'PERMISSION_DENIED' });
+    }
     const profile = db.prepare('SELECT status, current_version AS version FROM bot_profiles WHERE id = ?')
       .get(botId) as { status: string; version: number } | undefined;
     if (!profile || profile.status !== 'active') {
       throw Object.assign(new Error('伙伴当前不可用'), { code: 'BOT_UNAVAILABLE' });
     }
+    let anchorCreated = false;
+    if (args.anchor) {
+      if (!authority) throw new Error('Private topic anchor requires caller authority');
+      const content = JSON.stringify(args.anchor.summary);
+      const saved = db.prepare('SELECT role, content FROM messages WHERE session_id = ? AND client_id = ?')
+        .get(rootSessionId, rootClientId) as { role: string; content: string } | undefined;
+      if (saved && (saved.role !== 'assistant' || saved.content !== content)) {
+        throw Object.assign(new Error('Idempotency key already used for a different summary'), { code: 'IDEMPOTENCY_CONFLICT' });
+      }
+      if (!saved) {
+        const knownTopic = db.prepare(`SELECT 1 FROM bot_session_links WHERE bot_id = ? AND route_key = ?
+          AND role = 'thread' LIMIT 1`).get(botId, routeKey);
+        if (knownTopic) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
+        const anchor = messageInsert(db, { sessionId: rootSessionId, id: args.anchor.id, clientId: rootClientId,
+          role: 'assistant', content, createdAt, agentMeta: JSON.stringify({ turnCompleted: true }) });
+        anchorCreated = anchor.changes === 1;
+      }
+    }
     const root = db.prepare(`SELECT 1 FROM messages m
       INNER JOIN bot_session_links l ON l.session_id = m.session_id
       INNER JOIN sessions s ON s.id = m.session_id
-      WHERE m.session_id = ? AND m.client_id = ? AND m.role IN ('user', 'assistant') AND m.rewind_at IS NULL
+      WHERE m.session_id = ? AND m.client_id = ? AND ${botDmThreadAnchorVisibleSql('m')}
         AND l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
         AND s.source = 'bot' AND s.status = 'active'
-      LIMIT 1`).get(rootSessionId, rootClientId, botId);
+        AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+        AND (? = 0 OR s.remote_host_id IS NULL)
+      LIMIT 1`).get(rootSessionId, rootClientId, botId, Number(!!authority));
     if (!root) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
     const existing = db.prepare(`SELECT l.session_id AS sessionId FROM bot_session_links l
       INNER JOIN sessions s ON s.id = l.session_id
       WHERE l.bot_id = ? AND l.role = 'thread' AND l.route_key = ? AND l.archived_at IS NULL
-        AND s.source = 'bot' AND s.status = 'active'
-      LIMIT 1`).get(botId, routeKey) as { sessionId: string } | undefined;
+        AND s.source = 'bot' AND s.status = 'active' AND (? = 0 OR s.remote_host_id IS NULL)
+      LIMIT 1`).get(botId, routeKey, Number(!!authority)) as { sessionId: string } | undefined;
     if (existing) return { sessionId: existing.sessionId, created: false };
     insertBotSession(db, s);
     db.prepare(`INSERT INTO bot_session_links
@@ -1727,9 +1768,10 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
       VALUES (?, ?, ?, ?, 'thread', ?, ?, NULL)`)
       .run(`${botId}:${sessionId}`, botId, sessionId, profile.version, routeKey, createdAt);
     const permission = botsReconcileLanePermission(db, { sessionId });
-    return { sessionId, created: true,
+    if (args.caller) assertCommit?.();
+    return { sessionId, created: true, ...(anchorCreated ? { anchorCreated } : {}),
       ...(permission.canonicalSessionId ? { permissionRepairCanonicalSessionId: permission.canonicalSessionId } : {}) };
-  })();
+  }).immediate();
 }
 
 function botsArchiveChannelLanes(
@@ -1855,6 +1897,7 @@ function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: str
 function botsDeleteProfile(
   db: Database.Database,
   args: unknown,
+  assertCommit?: () => void,
 ): {
   sessionIds: string[];
   status: 'archived' | 'deleted';
@@ -1877,7 +1920,8 @@ function botsDeleteProfile(
   const oldProjectDir = typeof p.oldProjectDir === 'string' && p.oldProjectDir.trim() ? p.oldProjectDir : undefined;
   const retainedProjectDir = typeof p.retainedProjectDir === 'string' && p.retainedProjectDir.trim() ? p.retainedProjectDir : undefined;
   const status: 'archived' | 'deleted' = keepTaskHistory ? 'archived' : 'deleted';
-  return db.transaction(() => {
+  const transaction = db.transaction(() => {
+    assertCommit?.();
     const profile = db.prepare('SELECT status FROM bot_profiles WHERE id = ?').get(botId) as
       { status: string }
       | undefined;
@@ -2005,8 +2049,9 @@ function botsDeleteProfile(
       db.prepare("DELETE FROM media_refs WHERE ref_kind = 'bot-avatar' AND ref_id = ?")
         .run(botId);
     }
-    const deleted = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'")
-      .run(botId);
+    const removeProfile = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'");
+    assertCommit?.();
+    const deleted = removeProfile.run(botId);
     if (deleted.changes !== 1) throw Object.assign(
       new Error('Bot 生命周期已被另一处操作更新'),
       { code: 'PRECONDITION_FAILED' },
@@ -2024,7 +2069,8 @@ function botsDeleteProfile(
       .map((id) => stateById.get(id))
       .filter((row): row is { id: string; status: 'archived' | 'deleted'; source: string } => Boolean(row));
     return { sessionIds: changed, status, sessionStates };
-  })();
+  });
+  return assertCommit ? transaction.immediate() : transaction();
 }
 
 function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
@@ -2399,12 +2445,17 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
         .changes;
     }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
+      const rollback = payload.publication === 'rollback';
       if (role === 'user' || role === 'assistant') {
-        db.prepare(
-          'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+        db.prepare(rollback
+          ? 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = list_message_count + 1 WHERE id = ?',
         ).run(sessionId);
       } else {
-        db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+        db.prepare(rollback
+          ? 'UPDATE sessions SET list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?',
+        ).run(sessionId);
       }
     }
     return { changes };
@@ -2476,7 +2527,13 @@ function messageLeaseMutate(db: Database.Database, args: unknown): { changes: nu
       });
     }
     if (changes > 0) {
-      db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+      if (op === 'insert') {
+        db.prepare('UPDATE sessions SET list_message_count = list_message_count + ? WHERE id = ?').run(changes, sessionId);
+      } else {
+        db.prepare(
+          'UPDATE sessions SET list_message_count = CASE WHEN list_message_count >= ? THEN list_message_count - ? END WHERE id = ?',
+        ).run(changes, changes, sessionId);
+      }
     }
     return { changes };
   });
@@ -2747,7 +2804,7 @@ function messageDelete(
       }
     }
     const sessionResult = db.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+      "UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?",
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -2974,6 +3031,11 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
       || !db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
+    if (payload.botGroupIdleCutoff !== undefined && (status !== 'archived'
+      || typeof payload.botGroupIdleCutoff !== 'number' || !Number.isFinite(payload.botGroupIdleCutoff)
+      || !isBotGroupIdleArchiveEligible(db, sessionId, payload.botGroupIdleCutoff))) {
+      throw Object.assign(new Error('Group lane is no longer idle'), { code: 'PRECONDITION_FAILED' });
+    }
     if (payload.unusedOnly !== undefined && (payload.unusedOnly !== true || status !== 'deleted'
       || !db.prepare("SELECT id FROM sessions WHERE id = ? AND status = 'active' AND user_send_at IS NULL AND active_turn_started_at IS NULL AND pinned_at IS NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = sessions.id)").get(sessionId))) {
       throw Object.assign(new Error('Task is no longer unused'), { code: 'PRECONDITION_FAILED' });
@@ -3011,9 +3073,10 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
           : existing.status === 'archived'
             ? (existing.archivedAt ?? null)
             : now;
+    const preserveUpdatedAt = payload.idleArchiveCutoff ?? payload.botGroupIdleCutoff ?? null;
     const updated = db.prepare(
       'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
-    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId) as {
+    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, preserveUpdatedAt, now, sessionId) as {
       id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null;
     } | undefined;
     if (!updated) throw Object.assign(new Error('Session not found: ' + sessionId), { code: 'NOT_FOUND' });
@@ -3041,10 +3104,46 @@ function compactSessionToolResults(
 ): {
   compactedRows: number;
   originalBytes: number;
+  deletedSubagentTranscriptRows?: number;
+  hasMore?: boolean;
+  nextAfterCreatedAt?: number;
+  nextAfterRowid?: number;
 } {
   const payload = asRecord(args, 'toolResults.compactSession args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const now = expectNumber(payload.now, 'now');
+  const extended =
+    payload.allowActive === true
+    || payload.beforeCreatedAt !== undefined
+    || payload.afterCreatedAt !== undefined
+    || payload.afterRowid !== undefined
+    || payload.maxScanRows !== undefined
+    || payload.maxCompactRows !== undefined
+    || payload.minBytes !== undefined
+    || payload.skipMessageScan === true
+    || payload.pruneSubagentTranscripts === true
+    || payload.maxDeleteTranscriptRows !== undefined;
+  if (extended) {
+    return runCompactSessionToolResultsExtended(
+      db,
+      {
+        sessionId,
+        now,
+        allowActive: payload.allowActive === true,
+        beforeCreatedAt: payload.beforeCreatedAt === undefined ? undefined : expectNumber(payload.beforeCreatedAt, 'beforeCreatedAt'),
+        afterCreatedAt: payload.afterCreatedAt === undefined ? -1 : expectNumber(payload.afterCreatedAt, 'afterCreatedAt'),
+        afterRowid: payload.afterRowid === undefined ? 0 : expectNumber(payload.afterRowid, 'afterRowid'),
+        maxScanRows: Math.max(1, Math.min(2_000, Math.floor(payload.maxScanRows === undefined ? 500 : expectNumber(payload.maxScanRows, 'maxScanRows')))),
+        maxCompactRows: Math.max(1, Math.min(500, Math.floor(payload.maxCompactRows === undefined ? 100 : expectNumber(payload.maxCompactRows, 'maxCompactRows')))),
+        minBytes: payload.minBytes === undefined ? undefined : Math.max(0, Math.floor(expectNumber(payload.minBytes, 'minBytes'))),
+        skipMessageScan: payload.skipMessageScan === true,
+        pruneSubagentTranscripts: payload.pruneSubagentTranscripts === true,
+        maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
+      },
+      extractToolResultDiagnostics,
+      compactToolCardResult,
+    );
+  }
 
   db.function('tool_result_diagnostics', { deterministic: true }, (content: unknown) => {
     const diagnostics = extractToolResultDiagnostics(content);
@@ -3533,7 +3632,8 @@ function sessionTreeRehydrate(
     db.prepare(
       `UPDATE sessions
           SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?,
-              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL
+              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL,
+              im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END
         WHERE id = ?`,
     ).run(contextTokens, contextWindow, now, sessionId);
     return hiddenClientIds;
@@ -3944,6 +4044,11 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
       expectNumber(rawSession.createdAt, 'session.createdAt'),
       expectNumber(rawSession.updatedAt, 'session.updatedAt'),
     );
+    if (rawSession.shareOriginId != null) {
+      runSessionImportTransaction(db, {
+        action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,
+      });
+    }
     for (const rawMessage of rawMessages) {
       const m = asRecord(rawMessage, 'message');
       insertMessage.run(
@@ -3972,6 +4077,7 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
     }
     deleteDeletedSessionViewStates(db, replaceSessions.map(session => session.id));
     let messageCount = insertSessionWithMessages(session, messages);
+    if (payload.taskImages !== undefined) insertTaskImageRefs(db, expectString(session.id, 'session.id'), payload.taskImages as Parameters<typeof insertTaskImageRefs>[2]);
     if (orca) {
       const team = asRecord(orca.team, 'orca.team');
       db.prepare(

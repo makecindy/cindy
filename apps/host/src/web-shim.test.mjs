@@ -161,6 +161,17 @@ test('browser local entry is unavailable without querying Host auth', async () =
   assert.equal(b.calls.length, 0);
 });
 
+test('browser splash skips the optional Host migration observer and can clean up startup progress', async () => {
+  const { api, calls, window } = browser();
+  const migration = api.localDb.migration;
+  assert.equal(migration.observeHost, undefined);
+  const unsubscribe = migration.onStartupProgress(() => {});
+  assert.equal(await migration.getStartupProgress(), null);
+  unsubscribe();
+  assert.equal(calls.length, 0);
+  assert.equal(window.__cindyRpcFailures?.length ?? 0, 0);
+});
+
 test('initializing auth preserves the actual Host auth verdict', async () => {
   for (const state of [
     { user: { id: 'test-user' }, mode: 'cloud', canEnterApp: true },
@@ -208,6 +219,71 @@ test('history events reach the browser preload subscribers exactly once', async 
   b.close();
 });
 
+async function receiveSessionPushes(frames) {
+  const b = browser(route => route === '/api/auth/state' ? { dataOwnerId: 'owner', ownerGeneration: 1 } : {}, source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map((frame, index) => `data: ${JSON.stringify({ seq: index + 1, type: 'session_changed', ...frame })}\n\n`).join('')));
+  } })));
+  const received = [];
+  const agentEvents = [];
+  b.api.maker.onEvent(event => agentEvents.push(event));
+  b.api.localDb.sessionsPush.onCreated((...args) => received.push(['created', ...args]));
+  b.api.localDb.sessionsPush.onPatched((...args) => received.push(['patched', ...args]));
+  for (let n = 0; n < 40; n++) await Promise.resolve();
+  b.close();
+  assert.deepEqual(agentEvents, []);
+  return received;
+}
+
+test('created tasks reach the preload subscribers with the desktop payload', async () => {
+  const session = { id: 'with-row', status: 'archived' };
+  const received = await receiveSessionPushes([
+    { action: 'create', sessionId: 'id-only' },
+    { action: 'create', sessionId: 'with-row', session, includeArchived: true },
+    { action: 'create', session },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    ['created', { sessionId: 'id-only' }],
+    ['created', { sessionId: 'with-row', session, includeArchived: true }],
+    ['created', { sessionId: 'with-row', session }],
+  ]);
+  assert.deepEqual(Object.keys(received[0][1]), ['sessionId']);
+});
+
+test('task updates and deletions reach the preload subscribers with a usable patch', async () => {
+  const received = await receiveSessionPushes([
+    { action: 'update', sessionId: 'renamed', patch: { title: 'New title' } },
+    { sessionId: 'patch-only', patch: { status: 'archived' }, status: 'archived' },
+    { action: 'update', sessionId: 'no-patch' },
+    { action: 'update', sessionId: 'status-only', status: 'archived' },
+    { sessionId: 'no-change' },
+    { action: 'delete', sessionId: 'deleted' },
+    { action: 'discard_provisional', sessionId: 'discarded' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    ['patched', { sessionId: 'renamed', patch: { title: 'New title' } }],
+    ['patched', { sessionId: 'patch-only', patch: { status: 'archived' } }],
+    ['patched', { sessionId: 'no-patch', patch: {} }],
+    ['patched', { sessionId: 'status-only', patch: { status: 'archived' } }],
+    ['patched', { sessionId: 'deleted', patch: { status: 'deleted' } }],
+    ['patched', { sessionId: 'discarded', patch: { status: 'deleted' } }],
+  ]);
+});
+
+test('task changes stamped for another account never reach the current task list', async () => {
+  const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const previous = { dataOwnerId: 'previous-owner', ownerGeneration: 1 };
+  const received = await receiveSessionPushes([
+    { action: 'create', sessionId: 'previous-created', ownerStamp: previous },
+    { action: 'update', sessionId: 'previous-updated', patch: { title: 'Old account' }, ownerStamp: previous },
+    { action: 'delete', sessionId: 'previous-deleted', ownerStamp: previous },
+    { action: 'create', sessionId: 'current-created', ownerStamp },
+    { type: 'auth_changed', user: null, dataOwnerId: 'next-owner', ownerGeneration: 2 },
+    { action: 'create', sessionId: 'late-created', ownerStamp },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [['created', { sessionId: 'current-created' }]]);
+  assert.equal(received[0].length, 2);
+});
+
 test('task tags and conversation search reach the Host business service', async () => {
   const requests = [];
   const tags = { tags: [{ id: 'tag', name: 'Review', color: 'blue' }], sessions: [] };
@@ -248,6 +324,17 @@ test('unsupported web actions cannot report a successful save or execution', asy
     await assert.rejects(action(), { code: 'HOST_CHANNEL_UNSUPPORTED' });
   }
   assert.equal(b.calls.length, 0);
+});
+
+test('buddy list and profile reads route through the Host buddy endpoints', async () => {
+  const b = browser((url, body) => (url === '/api/bots/list' ? [{ id: 'bot-1', name: 'Mochi' }] : { id: body.botId, name: 'Mochi' }));
+  const query = { lastReadAtByBotId: { 'bot-1': 5 }, locale: 'zh-CN' };
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.list(query))), [{ id: 'bot-1', name: 'Mochi' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.get('bot-1'))), { id: 'bot-1', name: 'Mochi' });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.calls.map(({ url, body }) => ({ url, body })))), [
+    { url: '/api/bots/list', body: query },
+    { url: '/api/bots/get', body: { botId: 'bot-1' } },
+  ]);
 });
 
 test('the model groups API routes through the Host contract endpoints', async () => {

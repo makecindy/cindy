@@ -4,6 +4,13 @@ import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createTrustedBundledIdMatcher, isTrustedBuiltinSeedSource, readBuiltinSeededIds, recordBuiltinTombstone, clearBuiltinTombstone } from '../../desktop/src/main/cindy-brain/builtinGhostProvisioner.ts';
 
 import { GhostManager, type GhostManagerOptions } from '../../desktop/src/main/cindy-brain/GhostManager.ts';
+import type { PluginInstanceReceiptFact, PluginInstanceRecord } from '../../desktop/src/main/cindy-brain/pluginInstanceRegistry.ts';
+import {
+  projectPluginInstallationSource,
+  projectPluginOrganizationAdopted,
+  projectPluginPublishingSource,
+} from '../../desktop/src/main/cindy-brain/pluginPublishingSource.ts';
+import { PluginMarketLedger, type PluginMarketAuthorizationLookup } from '../../desktop/src/main/plugin-market/ledger.ts';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
 import type { InstalledGhost } from '../../desktop/src/shared/ghost.ts';
 
@@ -49,7 +56,25 @@ export function createHostGhostManager(options: HostGhostManagerOptions): GhostM
   const layout = hostRuntimeLayout();
   const roots = [...(options.trustedSeedRoots ?? ['official', 'xd'].map(tier => path.join(layout.builtinGhostsDir, tier)))];
   const seeds = createTrustedBundledIdMatcher({ getSeedRootDirs: () => roots, isPackaged: () => layout.packaged });
+  const ledger = new PluginMarketLedger(path.join(ownerRoot, 'plugin-market', 'ledger.v1.json'));
+  const sourcesForInstance = (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) => {
+    try {
+      const market = ledger.installationForAuthorizationReadOnly({ ghostId: record.ghostId, namespace: record.namespace });
+      const lookup: PluginMarketAuthorizationLookup = market ? { kind: 'found', record: market } : { kind: 'absent' };
+      return {
+        publishingSource: projectPluginPublishingSource(record, receipt, lookup),
+        installationSource: projectPluginInstallationSource(record, receipt, lookup),
+        organizationAdopted: projectPluginOrganizationAdopted(record, receipt, lookup),
+      };
+    } catch {
+      return {
+        publishingSource: projectPluginPublishingSource(record, receipt, { kind: 'invalid' }),
+        installationSource: projectPluginInstallationSource(record, receipt, { kind: 'invalid' }),
+      };
+    }
+  };
   const manager: GhostManager = new GhostManager({
+    sourcesForInstance,
     readUnconfirmedConfirmationEvidence: record => {
       const scope = evidence.getStore();
       return scope?.manager === manager ? scope.read(record) : null;

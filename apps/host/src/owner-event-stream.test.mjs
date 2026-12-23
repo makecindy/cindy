@@ -5,6 +5,7 @@ import { createHostClient, startHostEventBridge } from '../../desktop/src/main/h
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { createEventHub } from './events.mjs';
 import { createHostServer } from './server.mjs';
+import { createWebAuth } from './web-auth.mjs';
 
 test('owner event stream synchronizes before opening, hides payloads, and reconnects on generation change', { timeout: 5000 }, async t => {
   const events = createEventHub();
@@ -104,6 +105,72 @@ test('the Host shares one native owner filter for GitHub and window terminal eve
   const hidden = [...published.map(({ seq }) => ({ type: 'host_event_hidden', seq })), fence];
   assert.deepEqual(await readEvents({}), hidden);
   assert.deepEqual(await readEvents({ ...nativeHeaders, 'x-cindy-host-owner-generation': '2' }), hidden);
+});
+
+test('new_maker_worktree_branch_changed is hidden from web, non-document, and mismatched-owner SSE clients', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const webAuth = createWebAuth();
+  const ownerStamp = { dataOwnerId: 'fixture-owner', ownerGeneration: 3 };
+  const token = 'fixture-bearer';
+  const instanceId = 'fixture-host';
+  const server = createHostServer({
+    token, instanceId, events, webAuth,
+    readSessionOwnerStamp: () => ownerStamp,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+
+  const branchEvent = events.publish({
+    type: 'new_maker_worktree_branch_changed',
+    snapshot: { baseRepo: '/repo', sourceBranch: 'release/v2', revision: 2 },
+    ownerStamp,
+  });
+  const unstampedEvent = events.publish({
+    type: 'new_maker_worktree_branch_changed',
+    snapshot: { baseRepo: '/repo', sourceBranch: 'unstamped', revision: 3 },
+  });
+  const fence = events.publish({ type: 'plugin_push', channel: 'fixture:branch-fence' });
+  const webHeaders = { cookie: 'cindy_host_web=' + webAuth.exchange(webAuth.pair()) };
+  const nativeHeaders = {
+    authorization: 'Bearer ' + token,
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': ownerStamp.dataOwnerId,
+    'x-cindy-host-owner-generation': String(ownerStamp.ownerGeneration),
+  };
+  async function readEvents(headers) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?since=0', {
+      headers, signal: AbortSignal.timeout(4000),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (!buffer.includes('"channel":"fixture:branch-fence"')) {
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false);
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      return buffer.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+  const hiddenBoth = [
+    { type: 'host_event_hidden', seq: branchEvent.seq },
+    { type: 'host_event_hidden', seq: unstampedEvent.seq },
+    fence,
+  ];
+  assert.deepEqual(await readEvents(nativeHeaders), [
+    branchEvent,
+    { type: 'host_event_hidden', seq: unstampedEvent.seq },
+    fence,
+  ]);
+  assert.deepEqual(await readEvents(webHeaders), hiddenBoth);
+  assert.deepEqual(await readEvents({ authorization: 'Bearer ' + token }), hiddenBoth);
+  assert.deepEqual(await readEvents({ ...nativeHeaders, cookie: webHeaders.cookie }), hiddenBoth);
+  assert.deepEqual(await readEvents({ ...nativeHeaders, 'x-cindy-host-owner-generation': '2' }), hiddenBoth);
+  assert.deepEqual(await readEvents({ ...nativeHeaders, 'x-cindy-host-owner': 'other-owner' }), hiddenBoth);
 });
 
 test('native Skill progress is fenced to the subscribed owner and generation at the Host exit', { timeout: 5000 }, async t => {

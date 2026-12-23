@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
+import { messageReadingPosition } from '@/session/messageReadingPosition';
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, nextHistoryCacheReceipt, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
@@ -381,6 +382,33 @@ describe('persistent history integration', () => {
     }
   });
 
+  it('saves the open task and registered caches while Android holds JS timers in the background', async () => {
+    setMobileAuthOwner('paused-timers');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'paused-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    const extraFlushed = vi.fn();
+    const unregisterExtra = registerBackgroundCacheFlusher('paused-extra', extraFlushed);
+    const end = vi.fn();
+    const stop = startHistoryDiskBackgroundFlush({ beginWork: async () => ({ budgetMs: 10_000, end }) });
+    const page = (state: string) => { if (state !== 'active') findRemoteHistoryView('d', 'paused-task')?.setActive(false); };
+    appState.add(page);
+    vi.useFakeTimers();
+    try {
+      for (const listener of [...appState]) listener('background');
+      for (let turn = 0; turn < 20 && !end.mock.calls.length; turn += 1) await nextEventLoopTurn();
+      expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'paused-task')))).toContain('network');
+      expect(extraFlushed).toHaveBeenCalledTimes(1);
+      expect(end).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      appState.delete(page);
+      unregisterExtra();
+      stop();
+    }
+  });
+
   it('skips background disk flush on resume transition background -> inactive -> active', async () => {
     vi.useFakeTimers();
     setMobileAuthOwner('resume-no-flush');
@@ -444,6 +472,8 @@ describe('persistent history integration', () => {
     const entry = getRemoteHistoryView('d', 'task', source);
     const leave = mount(entry, source);
     await entry.view.refresh();
+    const bookmark = { anchor: { key: entry.view.getSnapshot().items[0]!.key, viewportOffset: -36 }, atEnd: false };
+    messageReadingPosition('d', 'task').write(bookmark);
     leave();
     releaseDetachedRemoteHistoryViews();
     if (mode === 'overflow') {
@@ -456,6 +486,9 @@ describe('persistent history integration', () => {
       releases.push(mountRemoteHistoryView(reopened, source, true, resolve));
     });
     expect(JSON.stringify(reopened.view.getSnapshot().items)).toContain('network');
+    expect(messageReadingPosition('d', 'task').read()).toEqual(bookmark);
+    expect(reopened.view.getSnapshot().items[0]?.key).toBe(bookmark.anchor.key);
+    expect(source.readHistoryView).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(await readHistoryDisk(authority))).toContain('old disk');
     await vi.advanceTimersByTimeAsync(1);
     expect(JSON.stringify(await readHistoryDisk(authority))).toContain('network');

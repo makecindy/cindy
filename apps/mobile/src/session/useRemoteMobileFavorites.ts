@@ -208,7 +208,7 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
   }, [binding, deviceId, invoke, subscribe, unsubscribe, unavailable]);
   const cached = deviceId ? lastFavorites.get(cacheKey) : undefined;
   const diskCached = cached === undefined && deviceId && canUseColdStartFavorites()
-    ? (getColdStartValue("favorites", deviceId) ?? undefined)
+    ? (getColdStartValue("favorites", deviceId, { allowRetainedDisplay: true }) ?? undefined)
     : undefined;
   const loaded = state?.binding === binding || cached !== undefined;
   const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? []);

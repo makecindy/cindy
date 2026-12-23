@@ -8,7 +8,7 @@ import {
   useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from 'lucide-react-native';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
@@ -62,7 +62,8 @@ export function botGroupTextAttachmentPreviewKind(name: string): BotGroupTextAtt
 
 export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, resolve,
   resolveDeviceMedia,
-  deviceSource, onClose }: {
+  deviceSource, onClose, embedded }: {
+  embedded?: boolean;
   attachmentId: string;
   fileName: string;
   kind: BotGroupTextAttachmentPreviewKind;
@@ -193,16 +194,14 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   };
 
   const canvas = state.status === 'ready' && !source && kind === 'diagram';
-  return (
-    <NativePreviewModal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
-      <SafeAreaProvider>
+  const content = (
         <SafeAreaView
           edges={canvas ? [] : ['bottom', 'left', 'right']}
           style={[styles.fill, { backgroundColor: colors.surface,
               paddingTop: canvas ? 0 : previewChrome.documentContentTop,
               paddingBottom: 0,
             }]}>
-          <PreviewHeader
+          <PreviewHeader quickShare
             name={fileName}
             onClose={onClose}
             actions={[
@@ -230,13 +229,13 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
             ]}
           />
           {state.status === 'loading' ? (
-            <View style={styles.messageState} testID="groupChat.server.attachmentPreviewLoading">
+            <View style={[styles.fill, styles.messageState]} testID="groupChat.server.attachmentPreviewLoading">
               <ActivityIndicator color={colors.textSecondary} />
               <Text style={[textStyles.footnote, { color: colors.textSecondary }]}>{t('groupChat.server.attachmentPreviewLoading')}</Text>
             </View>
           ) : null}
           {state.status === 'failed' || state.status === 'too-large' || state.status === 'binary' || state.status === 'empty' ? (
-            <View style={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
+            <ScrollView style={styles.fill} contentContainerStyle={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
               <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{state.status === 'failed' && state.reason ? t(state.reason) : message}</Text>
               {state.status === 'failed' || state.status === 'too-large' ? (
                 <Pressable accessibilityRole="button" onPress={() => { void load(true); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
@@ -250,16 +249,16 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
                   <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t('groupChat.server.attachmentPreviewOpenOutside')}</Text>
                 </Pressable>
               ) : null}
-            </View>
+            </ScrollView>
           ) : null}
           {state.status === 'ready' && !source && kind === "diagram" ? (
             <DiagramDocumentPreview source={state.text} name={fileName} />
           ) : null}
           {state.status === "ready" && !source && kind === 'html' ? (
-            <HtmlFileReader html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
+            <HtmlFileReader onFailure={() => setState({ status: 'failed' })} html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
           ) : null}
           {state.status === 'ready' && !source && kind === 'markdown' ? (
-            <MarkdownFileReader markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
+            <MarkdownFileReader onFailure={() => setState({ status: 'failed' })} markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
           ) : null}
           {state.status === 'ready' &&
           (source || kind === "json" || kind === "text") ? (
@@ -267,7 +266,11 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
               ) : null}
               <PreviewFooter />
         </SafeAreaView>
-      </SafeAreaProvider>
+  );
+  if (embedded) return content;
+  return (
+    <NativePreviewModal visible animationType="slide" presentationStyle="fullScreen" supportedOrientations={['portrait', 'landscape']} onRequestClose={onClose}>
+      <SafeAreaProvider>{content}</SafeAreaProvider>
     </NativePreviewModal>
   );
 }
@@ -287,7 +290,7 @@ function isLikelyBinaryText(value: string): boolean {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  messageState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xl },
+  messageState: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xl },
   stateCopy: { textAlign: 'center' },
   action: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs, paddingHorizontal: spacing.lg, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth },
 });

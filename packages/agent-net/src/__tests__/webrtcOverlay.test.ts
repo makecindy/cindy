@@ -2191,8 +2191,12 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
         expect(afterFirstFail).toBe(3);
 
         setAvailable(false);
+        initiator.detachPeer('p1');
+        initiator.networkChanged({ resetBackoff: false });
+        initiator.attachPeer('p1', { sendControl() {}, deliverDatagram() {}, relayRttMs: () => 200 });
         await advance(500);
         setAvailable(true);
+        initiator.onControl('p1', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
         await advance(100);
         expect(offers).toHaveLength(afterFirstFail);
 
