@@ -65,7 +65,6 @@ describe('labels for turns stored with only a dollar amount', () => {
       userTurnCostIsEstimate: true, turnUsageDetails: subscription }],
   ])('calls a subscription estimate a value everywhere (%s)', (_name, meta) => {
     const before = structuredClone(meta);
-    // Without the start of the round, a recorded total may include charges we cannot see.
     for (const boundary of 'userTurnCostUsd' in meta ? [true] : [true, false]) {
       const view = show([meta], { boundary });
       expect(view.card).toContain('本轮 token 价值：$0.53');
@@ -85,6 +84,75 @@ describe('labels for turns stored with only a dollar amount', () => {
       expect(card).toContain('本轮 token 价值：$3.00');
       expect(card).toContain('本任务价值 $3.00');
     }
+  });
+
+  it.each([
+    ['both subscription', 'subscription', 'subscription', false, true],
+    ['subscription then API', 'subscription', 'provider', false, false],
+    ['API then subscription', 'provider', 'subscription', false, false],
+    ['subscription then no source', 'subscription', undefined, false, false],
+    ['no source then subscription', undefined, 'subscription', false, false],
+    ['API then subscription with per-model cost', 'provider', 'subscription', true, false],
+    ['no source then subscription with per-model cost', undefined, 'subscription', true, false],
+    ['both subscription, one with per-model cost', 'subscription', 'subscription', true, true],
+  ])('labels the round from each segment source (%s)', (_name, first, second, perModel, isValue) => {
+    for (const total of [undefined, 3]) {
+      const { card, storedCard } = show([
+        { turnCostUsd: 1, turnCostIsEstimate: true, turnUsageDetails: { ...tokens, billingSource: first } },
+        { turnCostUsd: 2, turnCostIsEstimate: true, ...(total ? { userTurnCostUsd: total, userTurnCostIsEstimate: true } : {}),
+          turnUsageDetails: { ...tokens, billingSource: second, ...(perModel ? { perModelCost: [row(2)] } : {}) } },
+      ]);
+      expect(card).toContain(isValue ? '本轮 token 价值：$3.00' : '本轮估算费用：$3.00');
+      expect(card).toContain(isValue ? '本任务价值 $3.00' : '本任务估算费用 $3.00');
+      expect(storedCard).toContain(isValue ? '本任务价值 $3.00' : '本任务估算费用 $3.00');
+    }
+  });
+
+  it.each([
+    ['no round start', false, 'provider', 'subscription', true],
+    ['no round start', false, 'subscription', 'provider', false],
+    ['no recorded total', true, 'provider', 'subscription', true],
+    ['no recorded total', true, 'subscription', 'provider', false],
+    ['no recorded total', true, 'subscription', 'subscription', true],
+  ])('judges only the last segment when only its amount is shown (%s, %s, %s then %s)', (_name, boundary, first, second, isValue) => {
+    const messages = [
+      ...(boundary ? [{ clientId: 'u', role: 'user', content: 'go' }] : []),
+      ...[first, second].map((billingSource, index) => ({ clientId: `a${index}`, role: 'assistant', content: 'done',
+        turnMoney: { ...usdMoney(index + 1), kind: 'value-estimate', approximate: true, estimateReasons: ['legacy-usd', ...(billingSource === 'subscription' ? ['subscription-value'] : [])] },
+        turnUsageDetails: { ...tokens, billingSource } })),
+    ] as unknown as Parameters<typeof findLatestTurnUsageSummary>[0];
+    expect(toQuotaHoverCardTurnUsage(findLatestTurnUsageSummary(messages), i18n.t)).toMatchObject({
+      costText: expect.stringContaining('2.00'), costIsEstimate: true, costIsSubscriptionValue: isValue,
+    });
+  });
+
+  it.each([
+    ['one loaded segment', 1, undefined, false],
+    ['two loaded segments', 2, undefined, false],
+    ['one loaded segment and a confirmed total', 1, ['reference-price', 'subscription-value'], true],
+    ['two loaded segments and a confirmed total', 2, ['reference-price', 'subscription-value'], true],
+  ])('relies on the round total when the start of the round is not loaded (%s)', (_name, loaded, estimateReasons, isValue) => {
+    const segment = { turnCostUsd: 1, turnCostIsEstimate: true, turnUsageDetails: subscription };
+    const { card } = show([...Array(loaded - 1).fill(segment), { ...segment, userTurnCostUsd: 3, userTurnCostIsEstimate: true,
+      userTurnCost: { ...usdMoney(3), kind: 'value-estimate', approximate: true, estimateReasons } }], { boundary: false });
+    expect(card).toContain(isValue ? '本轮 token 价值：$3.00' : '本轮估算费用：$3.00');
+  });
+
+  const chat = (role: string, extra: Meta = {}) => ({ clientId: role, role, content: 'x', ...extra });
+  const estimate = (amount: number) => usdMoney(amount, 'value-estimate');
+  const answer = (amount: number, billingSource: string, extra: Meta = {}) =>
+    chat('assistant', { turnMoney: estimate(amount), turnUsageDetails: { ...tokens, billingSource }, ...extra });
+  it.each([
+    ['a charged segment', [chat('user'), answer(1, 'subscription', { turnMoney: usdMoney(1) })], false],
+    ['a segment with only a separate charge', [chat('user'), answer(1, 'subscription', { turnMoney: undefined,
+      turnUsageDetails: { ...subscription, actualAmounts: [usdMoney(1)] } }), answer(1, 'subscription')], false],
+    ['an API segment before a steering message', [chat('user'), answer(1, 'provider'), chat('user', { delivery: 'steer' })], true],
+    ['an API segment before an automatic resume', [chat('user'), answer(1, 'provider'), chat('user', { systemCardType: 'auto-resume' })], false],
+    ['no recorded source or cost in the last segment', [chat('user')], false, { turnMoney: undefined }],
+  ] as const)('checks every segment that the round total covers (%s)', (_name, before, isValue, last: Meta = {}) => {
+    const messages = [...before, answer(2, 'subscription', { userTurnMoney: { ...estimate(3), estimateReasons: ['legacy-usd'] }, ...last })];
+    expect(toQuotaHoverCardTurnUsage(findLatestTurnUsageSummary(messages as never), i18n.t))
+      .toMatchObject({ costText: expect.stringContaining('3.00'), costIsEstimate: true, costIsSubscriptionValue: isValue });
   });
 
   it('does not guess about a recorded round total whose start is not loaded', () => {
