@@ -75,6 +75,7 @@ const rowsBySession = new Map<string, Message[]>();
 let onPatchedCb: Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0] | null = null;
 let onCreatedCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onEventCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
+let onActivityCb: ((data: unknown) => void) | null = null;
 let onStatusCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onProjectionCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 const enqueue = vi.fn(async (sessionId: string, _item: AgentInputQueuedMessage) => emptyProjection(sessionId));
@@ -107,6 +108,10 @@ function installElectronApi(): void {
         onEvent: (cb: NonNullable<typeof onEventCb>) => {
           onEventCb = cb;
           return () => { onEventCb = null; };
+        },
+        onSessionBackgroundActivityChanged: (cb: NonNullable<typeof onActivityCb>) => {
+          onActivityCb = cb;
+          return () => { onActivityCb = null; };
         },
         onStatusChanged: (cb: NonNullable<typeof onStatusCb>) => {
           onStatusCb = cb;
@@ -627,6 +632,80 @@ describe('local history during clear', () => {
         clearAt(s, 0);
         expect(state(s)).toEqual(quiet);
       }));
+    });
+
+    it.each(['completed', 'completed unseen', 'closed'])('does not revive a task that %s while a list requested after the clear is still pending', async end => {
+      const s = sid();
+      await openSession(s);
+      try {
+        if (end !== 'completed unseen') start(s, 'old', -500);
+        clearAt(s, 0);
+        const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+        if (end === 'closed') onStatusCb?.({ sessionId: s, status: 'closed' }, OWNER_STAMP);
+        else report(s, 'old', 'completed', { createdAt: at(-500) });
+        const tasks = [{ taskId: 'old', toolUseId: 'tool-old', taskType: 'local_agent' }];
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
+        expect(state(s).rows).toEqual([]);
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, {
+          staleRunningCandidates: makerChatStore.captureRunningClaudeTaskIds(s),
+        });
+        expect(state(s).rows).toEqual(['old:running']);
+      } finally {
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it.each(['closed', 'activity', 'leave'])('schedules a new list refresh after %s interrupted the previous one', async interruption => {
+      const s = sid();
+      await openSession(s);
+      const tasks = [{ taskId: 'live', toolUseId: 'tool-live', taskType: 'local_agent' }];
+      const list = vi.fn(async () => ({ tasks }));
+      window.electronAPI.maker.listSessionBackgroundTasks = list;
+      const crossClear = (offset: number) => {
+        const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+        clearAt(s, offset);
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
+      };
+      vi.useFakeTimers();
+      try {
+        crossClear(0);
+        if (interruption === 'closed') onStatusCb?.({ sessionId: s, status: 'closed' }, OWNER_STAMP);
+        if (interruption === 'activity') onActivityCb?.({ sessionId: s, active: true });
+        if (interruption === 'leave') makerChatStore.leaveView(s);
+        await vi.advanceTimersByTimeAsync(3000);
+        if (interruption === 'activity') onActivityCb?.({ sessionId: s, active: false });
+        if (interruption === 'leave') makerChatStore.enterView(s);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(list).not.toHaveBeenCalled();
+        crossClear(100);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(list).toHaveBeenCalledTimes(1);
+        expect(state(s).rows).toEqual(['live:running']);
+      } finally {
+        vi.useRealTimers();
+        makerChatStore.purgeSession(s);
+      }
+    });
+
+    it('keeps the queued list refresh when a newer clear arrives before it runs', async () => {
+      const s = sid();
+      await openSession(s);
+      const tasks = [{ taskId: 'unseen', toolUseId: 'tool-unseen', taskType: 'local_agent' }];
+      const list = vi.fn(async () => ({ tasks }));
+      window.electronAPI.maker.listSessionBackgroundTasks = list;
+      try {
+        const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+        clearAt(s, 0);
+        vi.useFakeTimers();
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
+        clearAt(s, 100);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(list).toHaveBeenCalledTimes(1);
+        expect(state(s).rows).toEqual(['unseen:running']);
+      } finally {
+        vi.useRealTimers();
+        makerChatStore.purgeSession(s);
+      }
     });
 
     it.each(['another', 'this'])('shows only live or new Pi runs when old ones are reported after %s window cleared', async window => {

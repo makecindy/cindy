@@ -3104,7 +3104,7 @@ interface LocalHistoryClear {
   boundary: number;
   deferredPatch?: string;
   received: Set<string>;
-  finishedTaskKeys?: Set<string>;
+  finishedTaskKeys?: Map<string, number>;
   taskSnapshot?: 'queued' | 'read';
   owner: DataOwnerGeneration;
 }
@@ -3119,10 +3119,12 @@ function currentLocalHistoryClear(sessionId: string): LocalHistoryClear | undefi
 
 const MAX_CLEARED_TASK_KEYS = 512;
 
-function rememberFinishedTask(keys: Set<string>, key: string): void {
+let clearedTaskFinishSequence = 0;
+
+function rememberFinishedTask(keys: Map<string, number>, key: string): void {
   keys.delete(key);
-  keys.add(key);
-  if (keys.size > MAX_CLEARED_TASK_KEYS) keys.delete(keys.values().next().value!);
+  keys.set(key, ++clearedTaskFinishSequence);
+  if (keys.size > MAX_CLEARED_TASK_KEYS) keys.delete(keys.keys().next().value!);
 }
 
 function appliedClearBoundary(sessionId: string): number | undefined {
@@ -3131,10 +3133,15 @@ function appliedClearBoundary(sessionId: string): number | undefined {
 }
 
 function dropEndedClearedTasks(sessionId: string, state: SessionChatState): SessionChatState {
+  const clear = currentLocalHistoryClear(sessionId);
   const boundary = appliedClearBoundary(sessionId);
-  if (boundary === undefined || !state.taskUpdates) return state;
-  const kept = [...state.taskUpdates].filter(([, task]) =>
-    task.status === 'running' || Date.parse(task.createdAt ?? '') > boundary);
+  if (!clear || boundary === undefined || !state.taskUpdates) return state;
+  const kept = [...state.taskUpdates].filter(([key, task]) => {
+    if (task.status === 'running' || Date.parse(task.createdAt ?? '') > boundary) return true;
+    clear.finishedTaskKeys ??= new Map();
+    rememberFinishedTask(clear.finishedTaskKeys, key);
+    return false;
+  });
   return kept.length === state.taskUpdates.size ? state : { ...state, taskUpdates: new Map(kept) };
 }
 
@@ -3156,11 +3163,12 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
 
   const afterClear = (row: { createdAt?: string }) => Date.parse(row.createdAt ?? '') > boundary;
   const keepsTask = (task: AgentTaskUpdate) => task.status === 'running' || afterClear(task);
-  const finishedTaskKeys = new Set(current?.finishedTaskKeys);
+  const finishedTaskKeys = new Map(current?.finishedTaskKeys);
   for (const [key, task] of sessions.get(sessionId)?.taskUpdates ?? [])
     if (!keepsTask(task) && isFinishedAgentTask(task)) rememberFinishedTask(finishedTaskKeys, key);
   localHistoryClears.set(sessionId, {
     pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(), finishedTaskKeys,
+    taskSnapshot: current?.taskSnapshot === 'queued' && backgroundTaskReconcileTimers.has(sessionId) ? 'queued' : undefined,
   });
   noteRendererClearBoundary(sessionId, clearedAt);
   const cards = windowSystemCards.get(sessionId);
@@ -6498,8 +6506,13 @@ export function handleStreamEvent(
       const clearBoundary = appliedClearBoundary(event.sessionId);
       if (!existing && update.status !== 'running' && (update.createdAt
         ? clearBoundary !== undefined && Date.parse(update.createdAt) <= clearBoundary
-        : [...keys].some((key) => clear?.finishedTaskKeys?.has(key))))
+        : [...keys].some((key) => clear?.finishedTaskKeys?.has(key)))) {
+        if (clear && update.createdAt) {
+          clear.finishedTaskKeys ??= new Map();
+          for (const key of keys) rememberFinishedTask(clear.finishedTaskKeys, key);
+        }
         return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
+      }
       const now = new Date().toISOString();
       const timedUpdate: AgentTaskUpdate = {
         ...update,
@@ -6518,7 +6531,7 @@ export function handleStreamEvent(
       for (const key of keys) nextMap.set(key, merged);
       if (clear && clearBoundary !== undefined && isFinishedAgentTask(merged) &&
           Date.parse(merged.createdAt ?? '') <= clearBoundary) {
-        clear.finishedTaskKeys ??= new Set();
+        clear.finishedTaskKeys ??= new Map();
         for (const key of keys) {
           nextMap.delete(key);
           rememberFinishedTask(clear.finishedTaskKeys, key);
@@ -7758,6 +7771,7 @@ const backgroundTaskReadBoundaries = new WeakMap<ReadonlySet<string>, {
   boundary?: number;
   owner: DataOwnerGeneration;
   epoch: number;
+  finishSequence: number;
 }>();
 
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
@@ -18870,6 +18884,7 @@ export const makerChatStore = {
       boundary: appliedClearBoundary(sessionId),
       owner: getDataOwnerGeneration(),
       epoch: backgroundTaskReconcileEpoch.get(sessionId) ?? 0,
+      finishSequence: clearedTaskFinishSequence,
     });
     if (!tasks) return out;
     for (const task of tasks.values()) {
@@ -18904,7 +18919,7 @@ export const makerChatStore = {
     if (read && clear && !clear.pending && read.boundary !== clear.boundary) {
       if (read.epoch !== (backgroundTaskReconcileEpoch.get(sessionId) ?? 0)) return;
       const known = sessions.get(sessionId)?.taskUpdates;
-      if (!clear.taskSnapshot && _activeViewSessions.has(sessionId) && tasks.some(task =>
+      if (clear.taskSnapshot !== 'read' && _activeViewSessions.has(sessionId) && tasks.some(task =>
         task?.taskId && !known?.has(task.taskId) && !(task.toolUseId && known?.has(task.toolUseId)),
       )) {
         clear.taskSnapshot = 'queued';
@@ -18924,6 +18939,8 @@ export const makerChatStore = {
           next.taskUpdates?.has(t.taskId) ||
           (t.toolUseId ? next.taskUpdates?.has(t.toolUseId) : false);
         if (seen) continue;
+        if (read && [t.taskId, t.toolUseId].some((key) =>
+          key && (clear?.finishedTaskKeys?.get(key) ?? 0) > read.finishSequence)) continue;
         const provider = t.provider === 'pi' ? 'pi' : 'claude-code';
         next = handleStreamEvent(next, {
           sessionId,
