@@ -203,8 +203,7 @@ describe('resumable and windowed part transfer', () => {
     const sentBefore = remote.sentBytes;
     const controller = new AbortController();
     let observedSignal: AbortSignal | undefined;
-    let release!: () => void;
-    const stalled = new Promise<Set<string>>((resolve) => { release = resolve; });
+    const { promise: stalled, resolve: release } = Promise.withResolvers<Set<string>>();
     const second = sendParts(source, 10, remote.send, controller.signal, {
       journal: partJournalPath(source),
       probe: (_parts, signal) => {

@@ -16,7 +16,7 @@ import type { Wave4Scope } from './runtimeOwners.js';
 import { taskPeerRefusal } from './taskCopyWindowCore.js';
 import { interruptedUploadRefs, settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
-import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
+import { createInterruptedSnapshots, captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
 import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
 import { readTaskBindings, settleTaskBindings, type TaskBindingOwners } from './taskBindingsCore.js';
 import { bindingMark, checkMoveSource, finishPeerMove, movableBindings, moveRevision, sameBindingMark } from './taskMoveCore.js';
@@ -108,6 +108,7 @@ export function createTaskCopySource(input: {
   background: TaskCopyBackground;
   bindings?(): TaskBindingOwners | null | undefined;
 }) {
+  const snapshots = createInterruptedSnapshots(input.background.signal);
   const observed = new WeakMap<object, Observation>();
   const offers = new WeakMap<object, Offer>();
   const uploads = new Map<string, { record: OutgoingCopy; check(): void; cancel(): Promise<TaskMigrationView> }>();
@@ -362,7 +363,7 @@ export function createTaskCopySource(input: {
         let result: OutgoingCopy;
         try {
           result = await sendTaskCopy({
-            owner, member, root, profile: source.profile, version, db: db.client, bindings,
+            snapshots, owner, member, root, profile: source.profile, version, db: db.client, bindings,
             signal: AbortSignal.any([grant.signal, controller.signal]), settlement: authority, check: exact, recheck: idle,
             record, publish, settle: pending => settle(pending, false),
             ...(priorRefs && { priorRefs }),
@@ -370,6 +371,7 @@ export function createTaskCopySource(input: {
           });
         } catch (error) {
           if (!controller.signal.aborted) throw error;
+          snapshots.clear(record.id);
           exact();
           result = expected?.id === record.id && expected.stage === 'transferring'
             ? await settle(expected, true)
@@ -640,6 +642,7 @@ export function createTaskCopySource(input: {
             delivery();
             return snapshot(source.device, settled);
           };
+          if (action.action === 'cancel') snapshots.clear(prior.record.id);
           if (!authority) return cancelLocally();
           const peer = authority;
           const guard = () => { pending(); peer.writable(); };

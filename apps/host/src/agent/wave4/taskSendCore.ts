@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
-  isSharedTaskPeer, parsePeerAttachmentRef, parseTaskMigrationRequest, TASK_MIGRATION_CHANNEL,
+  SNAPSHOT_RETENTION_MS, isSharedTaskPeer, parsePeerAttachmentRef, parseTaskMigrationRequest, TASK_MIGRATION_CHANNEL,
   type ChunkProbePart, type MigrationFile, type MigrationFileRef, type MigrationResources, type TaskMigrationRequest,
   type TaskMigrationView,
 } from '@cindy/device-link';
+import { activeOwnerScopeKey, onAppSessionInvalidated } from '../../../../desktop/src/main/appSessionState.js';
+import { memoryBudget } from '../../../../desktop/src/main/task-migration/resources.js';
 import { copyDigest } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
 import type { RepositoryProof } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
@@ -164,8 +166,50 @@ export function acceptsMove(plan: Plan, autoContinue: boolean) {
   return plan.peerCopy === 1 && plan.peerMove === 1 && (!autoContinue || plan.peerArrival === 1);
 }
 
+type Snapshot = Awaited<ReturnType<typeof captureTaskSnapshot>>;
+type SnapshotBytes = Omit<Snapshot, 'confirm' | 'checkAssets'>;
+
+export function createInterruptedSnapshots(lifetime: AbortSignal) {
+  const saved = new Map<string, { bytes: SnapshotBytes; clear(): void }>();
+  let total = 0;
+  const clear = (id: string) => saved.get(id)?.clear();
+  return {
+    clear,
+    get(id: string, fingerprint: string) {
+      const entry = saved.get(id);
+      if (entry?.bytes.fingerprint === fingerprint) return entry.bytes;
+      clear(id);
+      return undefined;
+    },
+    keep(id: string, bytes: SnapshotBytes) {
+      if (lifetime.aborted || saved.has(id)) return;
+      const limit = Math.min(128 * 1024 ** 2, Math.floor(memoryBudget() / 2));
+      const size = bytes.resources.transferBytes;
+      if (size > limit) return;
+      for (const key of saved.keys()) {
+        if (saved.size < 8 && total + size <= limit) break;
+        clear(key);
+      }
+      const drop = () => {
+        if (!saved.delete(id)) return;
+        total -= size;
+        clearTimeout(timer);
+        unsubscribe();
+        lifetime.removeEventListener('abort', drop);
+      };
+      const timer = setTimeout(drop, SNAPSHOT_RETENTION_MS);
+      timer.unref();
+      const unsubscribe = onAppSessionInvalidated(drop);
+      lifetime.addEventListener('abort', drop, { once: true });
+      total += size;
+      saved.set(id, { bytes, clear: drop });
+    },
+  };
+}
+
 export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnapshot>[0], 'handoffId' | 'move'> & {
   owner: string; record: OutgoingCopy; settlement: TaskSettlement; publish(record: OutgoingCopy): void;
+  snapshots: ReturnType<typeof createInterruptedSnapshots>;
   priorRefs?: readonly string[];
   bindings?: TaskMoveBindingsBundle;
   beginUpload(): void;
@@ -183,11 +227,15 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
   preSend();
   if (!!record.move !== (typeof record.autoContinue === 'boolean') || (record.move && !record.peerMove) ||
       !!record.peerBindings !== !!input.bindings) failed();
-  const snapshot = await captureTaskSnapshot({
+  const ownerScope = activeOwnerScopeKey();
+  const { confirm, checkAssets, ...fresh } = await captureTaskSnapshot({
     ...input, handoffId: id, check: preSend, ...(record.move && { move: {
       autoContinue: record.autoContinue === true, ...(input.bindings && { bindings: input.bindings }),
     } }),
   });
+  preSend();
+  const bytes = (input.priorRefs && input.snapshots.get(id, fresh.fingerprint)) ?? fresh;
+  const snapshot = { ...bytes, confirm, checkAssets };
   await preflightTaskCopy(record, settlement, snapshot.resources, preSend, snapshot.images.length);
   const sending = () => { preSend(); snapshot.checkAssets(); };
   const issued = new Map<string, string>();
@@ -235,7 +283,6 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
       preSend();
     }
     if (plan.reusable) {
-      stage(plan.reusable.ref);
       return { ref: plan.reusable.ref, sha256, size };
     }
     const beforeFinish = (ref: string) => {
@@ -301,6 +348,19 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     for (const group of grouped) {
       for (const plan of group) {
         if (plan.reusable && !present.has(plan.reusable.ticket)) plan.reusable = undefined;
+        if (plan.reusable) issued.set(plan.reusable.ticket, plan.reusable.ref);
+      }
+    }
+    recorded = issued.size > 0;
+    for (const ref of input.priorRefs ?? []) {
+      const ticket = parsePeerAttachmentRef(ref)?.ticket;
+      if (ticket && issued.has(ticket)) continue;
+      sending();
+      try {
+        await link.discardTaskMigrationFile(peer, ref, { preSend: sending, signal, handoffId: id });
+      } catch (error) {
+        if (!peerExpiresParts(error)) throw error;
+        break;
       }
     }
     const files = {
@@ -316,10 +376,15 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     const pending = withCopyCleanup({ ...record, peerCopyDigest: copyDigest(receive), peerImages: snapshot.images }, input.owner, { files, next: 0 });
     input.beforeReceive();
     input.publish(pending);
+    input.snapshots.clear(id);
     recorded = true;
+    issued.clear();
     preSend();
     await settlement.receive(receive, sending);
     return await input.settle(pending);
+  } catch (error) {
+    if (recorded && issued.size && !signal.aborted && ownerScope === activeOwnerScopeKey()) input.snapshots.keep(id, bytes);
+    throw error;
   } finally {
     if (!recorded && issued.size) {
       for (const [ticket, ref] of issued) {
