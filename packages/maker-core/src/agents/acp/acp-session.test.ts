@@ -5162,6 +5162,25 @@ describe('AcpAgent (the acp engine)', () => {
     });
   });
 
+  it('clipMcpToolResultText keeps short text unchanged and preserves exact UTF-16 prefixes for ASCII, Chinese, emoji, and lone surrogates', () => {
+    expect(clipMcpToolResultText('short-text', 100)).toBe('short-text');
+    expect(clipMcpToolResultText('中文😀', 4)).toBe('中文😀');
+
+    const ascii = 'a'.repeat(500);
+    expect(clipMcpToolResultText(ascii, 120)).toBe(`${ascii.slice(0, 120)}\n…`);
+
+    const zh = '中文输出日志'.repeat(100);
+    expect(clipMcpToolResultText(zh, 120)).toBe(`${zh.slice(0, 120)}\n…`);
+
+    const mixed = '日志😀\u0000\ud800终'.repeat(100);
+    expect(clipMcpToolResultText(mixed, 121)).toBe(`${mixed.slice(0, 121)}\n…`);
+
+    const splitEmoji = `abc😀${'z'.repeat(200)}`;
+    const clippedSplit = clipMcpToolResultText(splitEmoji, 4);
+    expect(clippedSplit).toBe(`${splitEmoji.slice(0, 4)}\n…`);
+    expect(clippedSplit.charCodeAt(3)).toBe(0xd83d);
+  });
+
   it('settles an image a plugin engine reports as one finished tool call with the image as process media', () => {
     const generated = { kind: 'image' as const, data: 'Z2VuZXJhdGVkLWltYWdl', mimeType: 'image/jpeg' };
     const translator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-generated-image' });

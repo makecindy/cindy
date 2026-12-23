@@ -139,6 +139,7 @@
     "./turn-top-anchor": "./src/turnTopAnchor.ts",
     "./tool-use-descriptor": "./src/toolUseDescriptor.ts",
     "./tool-result-compaction": "./src/toolResultCompaction.ts",
+    "./detached-string": "./src/detachedString.ts",
     "./tool-loop-error": "./src/toolLoopError.ts",
     "./update-channel": "./src/updateChannel.ts",
     "./url-text-boundary": "./src/urlTextBoundary.ts",
