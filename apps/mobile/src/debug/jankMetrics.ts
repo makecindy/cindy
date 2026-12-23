@@ -51,6 +51,30 @@ let loopLag = emptyLoopLag();
 let uiThread = emptyUiThread();
 let presenceUpdates = 0;
 
+export interface GcTotals { count: number; time: number; allocatedMb: number }
+const emptyLoopWork = () => ({ pushCount: 0, pushMs: 0, topPush: '', topPushMs: 0, replies: 0, parseMs: 0 });
+let loopWork = emptyLoopWork();
+let loopTotals: { gc: GcTotals | null; rowRenders: number } | null = null;
+
+export function takeLoopWork(gc: GcTotals | null, rowRenders: number) {
+  const { topPush, topPushMs, pushMs, parseMs, ...counts } = loopWork;
+  const before = loopTotals;
+  loopWork = emptyLoopWork();
+  loopTotals = { gc, rowRenders };
+  return {
+    ...counts,
+    pushMs: Math.round(pushMs),
+    parseMs: Math.round(parseMs),
+    ...(topPush ? { topPush, topPushMs: Math.round(topPushMs) } : {}),
+    ...(before ? { rowRenders: Math.max(0, rowRenders - before.rowRenders) } : {}),
+    ...(gc && before?.gc ? {
+      gcCount: gc.count - before.gc.count,
+      gcTime: Math.round((gc.time - before.gc.time) * 1000) / 1000,
+      allocatedMb: Math.round((gc.allocatedMb - before.gc.allocatedMb) * 10) / 10,
+    } : {}),
+  };
+}
+
 function resetCounters(): void {
   pushes = new Map();
   invokes = new Map();
@@ -60,6 +84,8 @@ function resetCounters(): void {
   loopLag = emptyLoopLag();
   uiThread = emptyUiThread();
   presenceUpdates = 0;
+  loopWork = emptyLoopWork();
+  loopTotals = null;
 }
 
 export function setJankMetricsEnabled(next: boolean): void {
@@ -79,6 +105,12 @@ export function recordPushHandled(channel: string, durationMs: number): void {
   entry.totalMs += durationMs;
   entry.maxMs = Math.max(entry.maxMs, durationMs);
   pushes.set(channel, entry);
+  loopWork.pushCount++;
+  loopWork.pushMs += durationMs;
+  if (durationMs > loopWork.topPushMs) {
+    loopWork.topPush = channel;
+    loopWork.topPushMs = durationMs;
+  }
 }
 
 export function recordInvokeSent(channel: string): void {
@@ -94,6 +126,8 @@ export function recordInvokeTransfer(event: { channel: string; phase: 'sent' | '
     timing.count++;
     timing.inflateMs += event.inflateMs ?? 0;
     timing.parseMs += event.parseMs ?? 0;
+    loopWork.replies++;
+    loopWork.parseMs += event.parseMs ?? 0;
     decodes.set(event.channel, timing);
     return;
   }
