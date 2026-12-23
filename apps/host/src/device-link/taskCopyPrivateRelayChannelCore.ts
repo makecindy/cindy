@@ -86,7 +86,7 @@ export interface TaskCopyPrivateRelayConnection {
   isLinkReady(peer: string): boolean;
   needsLinkRecovery(peer: string): boolean;
   isOutboundExplicitlyClosed(peer: string): boolean;
-  connectionIdentity(peer: string): TaskCopyConnectionIdentity;
+  connectionIdentity(peer: string, direction: 'outbound' | 'inbound'): TaskCopyConnectionIdentity;
   invokeRaw(
     deviceId: string,
     payload: InvokePayload,
@@ -391,6 +391,12 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
     let offFrame: (() => void) | null = null;
     let offRoute: (() => void) | null = null;
     let offInbound: (() => void) | null = null;
+    let offAccepted: (() => void) | null = null;
+    const outboundLinkEpochs = new Map<string, number>();
+    const inboundLinkEpochs = new Map<string, number>();
+    const bumpLinkEpoch = (epochs: Map<string, number>, peer: string): void => {
+      epochs.set(peer, (epochs.get(peer) ?? 0) + 1);
+    };
 
     const emitPeerOffline = (peer: string): void => {
       if (closed) return;
@@ -467,6 +473,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
           capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
         };
         sessionLinks.sendLinkAccept(peer, requestId, accepted);
+        bumpLinkEpoch(inboundLinkEpochs, peer);
       } catch (error) {
         ports.log.warn('private relay inbound link-open accept failed', error);
       }
@@ -479,6 +486,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
         return;
       }
       if (env.kind === 'link-close' && env.src) {
+        bumpLinkEpoch(inboundLinkEpochs, env.src);
         emitPeerOffline(env.src);
         return;
       }
@@ -498,9 +506,11 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       try { offFrame?.(); } catch { }
       try { offRoute?.(); } catch { }
       try { offInbound?.(); } catch { }
+      try { offAccepted?.(); } catch { }
       offFrame = null;
       offRoute = null;
       offInbound = null;
+      offAccepted = null;
       try { client?.stop(); } catch { }
       try { socket?.terminate(); } catch { }
       for (const listener of [...closedListeners]) {
@@ -551,11 +561,15 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       isOutboundExplicitlyClosed(peer: string): boolean {
         return closed || (sessionLinks?.isOutboundExplicitlyClosed(peer) ?? false);
       },
-      connectionIdentity(peer: string): TaskCopyConnectionIdentity {
+      connectionIdentity(peer: string, direction: 'outbound' | 'inbound'): TaskCopyConnectionIdentity {
+        const linkEpoch = direction === 'outbound'
+          ? outboundLinkEpochs.get(peer) ?? 0
+          : inboundLinkEpochs.get(peer) ?? 0;
         return {
           connection: instance,
           connectionEpoch: generation,
-          peerLinkGeneration: sessionLinks?.getPeerLinkGeneration(peer) ?? 0,
+          peerLinkGeneration: linkEpoch,
+          ...(direction === 'inbound' ? { inboundLinkEpoch: linkEpoch } : {}),
           closeEpoch,
         };
       },
@@ -726,7 +740,11 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
         offRoute = links.onPeerRouteStateChanged(change => {
           if (change.state === 'offline') emitPeerOffline(change.deviceId);
         });
-        offInbound = links.onInboundPeerReleased(peer => emitPeerOffline(peer));
+        offInbound = links.onInboundPeerReleased(peer => {
+          bumpLinkEpoch(inboundLinkEpochs, peer);
+          emitPeerOffline(peer);
+        });
+        offAccepted = links.onPeerStreamAccepted(peer => bumpLinkEpoch(outboundLinkEpochs, peer));
         linkClient.start();
         await linkClient.waitUntilOnline(CONNECT_WAIT_MS);
         if (closed) throw new Error('PRIVATE_RELAY_CONNECTION_CLOSED');
