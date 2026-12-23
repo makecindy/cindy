@@ -1,13 +1,13 @@
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { CompanionAvatars, portraitFields, publicAvatar } from './companionAvatar';
-import { BOT_GROUP_CLIENT_PRIMITIVES, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
+import { BOT_GROUP_CLIENT_PRIMITIVES, formatBotMessageGroupTime, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
 import { feedbackText, feedbackError } from './interfaceFeedback';
 import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
 import { RoomActions } from './roomActions';
-import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, lostRoom } from './groupChats';
+import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, compareTopicRoots, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const descriptor = locale => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-link', 'status'], locale });
@@ -73,7 +73,7 @@ export class Companions {
   rows() {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
-    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, ...row } of this.groups.rows.values()) {
+    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, topicReplies, topicRoots, ...row } of this.groups.rows.values()) {
       if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
     }
     const listedGroups = new Set(this.groups.known);
@@ -301,6 +301,7 @@ export class Companions {
     this.app.show({ creationHosts, companions: rows, ...(selected?.group ? { cloudCompanion: selected } : {}),
       cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
+    if (room && this.open === room && room.group && !room.host && !room.thread && room.topicReplies !== this.groups.rows.get(room.id)?.topicReplies) this.present(room);
     if (room?.waitingForHost && selected && !selected.actor && !selected.group && !room.moving && this.app.available(selected.host)) {
       room.waitingForHost = false;
       this.app.openCompanion(selected.key, room).catch(error => { if (this.open === room) this.app.report(error); });
@@ -349,7 +350,17 @@ export class Companions {
     return true;
   }
   present(room) {
-    const rows = [...room.messages.values()];
+    const replies = room.group && !room.host && !room.thread ? this.groups.rows.get(room.id)?.topicReplies : undefined;
+    room.topicReplies = replies;
+    const rows = Array.from(room.messages.values(), row => {
+      if (!replies || !(row.replyCount > 0)) return row;
+      const latest = replies.get(row.id);
+      const topicReplies = latest && row.replyCount >= latest.length ? latest.map(reply => {
+        const at = Date.parse(reply.createdAt);
+        return Number.isFinite(at) ? { ...reply, time: formatBotMessageGroupTime(at, this.app.locale) } : reply;
+      }) : [];
+      return { ...row, topicReplies };
+    });
     if (!room.host || !room.group) rows.sort((a,b) => compareRoomRows(a,b,!room.group));
     this.app.show({ cloudMessages: conversationRows(rows, this.app.locale, room.group && !room.thread, !room.group), cloudOlder: !!room.before });
   }
@@ -514,6 +525,16 @@ export class Companions {
         const row = serverMessage(message, room, this.groups.self, this.groups.rows.get(room.id)?.memberNames);
         if (row) room.messages.set(row.id, row);
         else room.messages.delete(message.id);
+      }
+      const group = room.group ? this.groups.rows.get(room.id) : undefined;
+      if (group?.topicReplies) {
+        if (!room.thread) compareTopicRoots(group, page);
+        else if (!older) {
+          const latest = topicReplies(page, group.memberNames).get(room.thread);
+          if (latest) group.topicReplies.set(room.thread, latest);
+          else group.topicReplies.delete(room.thread);
+          group.topicRoots.delete(room.thread);
+        }
       }
       if (older) room.loadedOlder = true;
       const nextBefore = hitClearBoundary ? null : before;
