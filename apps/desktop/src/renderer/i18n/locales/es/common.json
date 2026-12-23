@@ -14950,7 +14950,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo.",
-          "buddy": "Elige un modelo conectado y disponible en la configuración del amigo y vuelve a enviar tu mensaje.",
+          "buddy": "Pide al propietario del amigo que revise los ajustes del modelo. Si se eligió un modelo para este grupo en «Ajustes de ejecución del grupo», cámbialo ahí. Si no, elige un modelo disponible en «Proveedores → Enrutamiento inteligente → Modelos de los amigos» y vuelve a enviar tu mensaje.",
           "unknown": "Comprueba qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
         },
         "runtimeFailure": {

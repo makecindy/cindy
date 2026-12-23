@@ -14823,7 +14823,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
-          "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
+          "buddy": "Bitte den Besitzer des Freundes, die Modelleinstellungen zu prüfen. Wurde unter „Laufzeiteinstellungen der Gruppe“ ein eigenes Modell gewählt, ändere es dort. Wähle andernfalls unter „Anbieter → Smartes Routing → Freund-Modelle“ ein verfügbares Modell und sende deine Nachricht erneut.",
           "unknown": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
         },
         "runtimeFailure": {

@@ -14822,7 +14822,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New session, then try a new topic.",
-          "buddy": "Choose a connected, available model in the buddy settings, then send your message again.",
+          "buddy": "Ask the buddy’s owner to check its model settings. If a model was chosen for this group in Group runtime settings, change it there. Otherwise, choose an available model in Providers → Smart routing → Buddy models, then send your message again.",
           "unknown": "Identify which member was replying and check that its model is available before resending."
         },
         "runtimeFailure": {

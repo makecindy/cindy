@@ -14950,7 +14950,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico.",
-          "buddy": "Escolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "buddy": "Peça ao proprietário do amigo para verificar as definições do modelo. Se foi escolhido um modelo para este grupo em “Definições de execução do grupo”, altere-o aí. Caso contrário, escolha um modelo disponível em “Fornecedores → Roteamento inteligente → Modelos dos amigos” e volte a enviar a mensagem.",
           "unknown": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
         },
         "runtimeFailure": {

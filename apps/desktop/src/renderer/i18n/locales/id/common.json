@@ -14806,7 +14806,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Jika Anda yang mengirim permintaan, periksa komputer pilihan Anda untuk asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru.",
-          "buddy": "Pilih model tersedia yang sudah terhubung di pengaturan Rekan, lalu kirim ulang pesanmu.",
+          "buddy": "Minta pemilik Rekan memeriksa pengaturan modelnya. Jika model dipilih khusus untuk grup ini di “Pengaturan runtime grup”, ubah di sana. Jika tidak, pilih model yang tersedia di “Penyedia model → Grup model → Model rekan”, lalu kirim ulang pesanmu.",
           "unknown": "Periksa anggota mana yang akan membalas dan pastikan modelnya tersedia, lalu kirim ulang pesan."
         },
         "runtimeFailure": {

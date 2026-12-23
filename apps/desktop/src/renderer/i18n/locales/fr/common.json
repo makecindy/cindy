@@ -14950,7 +14950,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Si vous avez envoyé la demande, vérifiez dans les paramètres du groupe quel ordinateur vous avez choisi pour l’assistant. Sur cet ordinateur, choisissez un modèle disponible ou un routage intelligent dans Nouvelle tâche, puis réessayez dans un nouveau sujet.",
-          "buddy": "Choisissez un modèle connecté et disponible dans les paramètres de l’ami, puis renvoyez votre message.",
+          "buddy": "Demandez au propriétaire de l’ami de vérifier les réglages du modèle. Si un modèle a été choisi pour ce groupe dans « Paramètres d’exécution du groupe », modifiez-le à cet endroit. Sinon, choisissez un modèle disponible dans « Fournisseurs → Routage intelligent → Modèles des amis », puis renvoyez votre message.",
           "unknown": "Vérifiez quel membre devait répondre et si son modèle est disponible, puis renvoyez le message."
         },
         "runtimeFailure": {
