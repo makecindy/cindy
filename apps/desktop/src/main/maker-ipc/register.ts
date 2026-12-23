@@ -2645,6 +2645,10 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     if (hadUsageLimitRecovery) settleTerminalChildTaskFailure(sessionId);
   },
   continueSession: async (sessionId, token, info) => {
+    const coordinator = agentInputCoordinatorHolder;
+    if (coordinator?.isDirectAcpLeadUsageLimitRecovery(sessionId, token)) {
+      return usageLimitRecoverySuspended ? 'superseded' : coordinator.continueAfterUsageLimitReset(sessionId, token, info);
+    }
     const scope = activeOwnerScopeKey();
     const saved = savedUsageLimitWaits.get(sessionId);
     if (saved?.token !== token || !await isSavedUsageLimitWaitValid(saved.record) ||
@@ -25979,6 +25983,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     claimExternalAutomaticRecovery: (sessionId) =>
       interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action === 'allow',
     onUsageLimitedTurnError: (sessionId, signals, item, candidateToken, providerGroupOnly) => {
+      if (inputCoordinator.isDirectAcpLeadUsageLimitRecovery(sessionId, candidateToken)) {
+        const resetAt = readStructuredUsageResetAt(signals);
+        if (resetAt !== null) void usageLimitAutoResume.onTurnError(sessionId, signals, candidateToken, { liveAcpResetAt: resetAt });
+        return;
+      }
       let schedulerPending: SchedulerAutoResumePending | undefined;
       if (item.origin?.kind === 'scheduler' && item.origin.runId) {
         schedulerPending = {
