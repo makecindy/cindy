@@ -148,7 +148,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     releases: 0, accounts: 0, failures: 0, successes: 0, usage: 0, ready: true, running: 0,
     beforeReserve: () => {}, reply: () => false as boolean,
     localWeek: null as number | null, miniWeek: null as number | null, beforeMiniUsage: () => {},
-    relocations: [] as string[], relocateFails: false, relocateFailures: 0, beforeRelocate: () => {}, queued: new Set<string>(),
+    relocations: [] as string[], relocateFails: false, relocateFailures: 0, beforeRelocate: () => {}, afterRelocate: () => {}, queued: new Set<string>(),
     miniOnline: true, miniSeenAgo: 0, miniStale: false, desk: false, boundReserve: undefined as boolean | undefined, paused: false,
     afterBoundReserve: async () => {}, localReserve: undefined as boolean | undefined, localReads: [] as unknown[][],
     relocateError: null as Error | null, source: 'user',
@@ -313,6 +313,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
           throw state.relocateError ?? new Error('history copy failed');
         }
         db.update(sessions).set({ providerId: route.providerId, agentDeviceId: route.agentDeviceId }).where(eq(sessions.id, sessionId)).run();
+        state.afterRelocate();
         check();
       },
     }),
@@ -1494,6 +1495,16 @@ test('a failed turn on a group member moves to another member and arms one conti
   const again = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, again.hooks);
   assert.deepEqual([again.calls, f.state.recovery.armed.length, f.state.relocations.length, again.ends()], [DECLINED, 1, 1, 1]);
+});
+
+test('a failed turn whose task row does not end up where the move put it is handed back without arming a continuation', async t => {
+  const f = await continuing(t);
+  f.state.afterRelocate = () => {
+    host.db.drizzle.update(sessions).set({ providerId: MINI.providerId, agentDeviceId: 'mini' }).where(eq(sessions.id, f.id)).run();
+  };
+  const run = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
+  assert.deepEqual([run.calls, f.sent, continued(f.state.recovery.armed), run.ends()], [['beforeFallback', 'fallback 7'], [], 0, 1]);
 });
 
 test('only a switchable failure on a bound group with another member and a recovery lease is a candidate, and every refusal ends once without moving', async t => {
