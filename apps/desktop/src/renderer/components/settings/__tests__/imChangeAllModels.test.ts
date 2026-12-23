@@ -31,10 +31,11 @@ function fakeApi({ tasks = [], failing }: { tasks?: ImExistingTask[]; failing?: 
       imExistingTasksFollowDefault: follow,
     },
     hookControl: {
-      get: async () => ({ hook: { workspaces: { own: '/p/own', routed: '/p/routed', plain: '/p/plain' } } }),
+      get: async () => ({ hook: { workspaces: { own: '/p/own', routed: '/p/routed', plain: '/p/plain', tuned: '/p/tuned' } } }),
       getSharedProjectPrefs: async () => ({ prefs: { prefs: [
         { workspace: 'own', model: 'old', effort: null, agentKind: 'codex', permissionMode: 'ask' },
         { workspace: 'plain', model: null, effort: null, agentKind: null, permissionMode: 'auto' },
+        { workspace: 'tuned', model: null, effort: 'high', agentKind: null, permissionMode: null },
         { workspace: 'removed-project', model: 'old', effort: null, agentKind: 'codex', permissionMode: null },
       ] } }),
       getWorkspaceProviderSources: async () => ({ entries: [{ channel: 'shared', teamId: null, workspace: 'routed', providerId: 'x' }] }),

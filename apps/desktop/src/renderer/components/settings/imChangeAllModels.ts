@@ -71,7 +71,7 @@ export function projectsWithOwnModel(
 ): string[] {
   return aliases.filter((alias) => {
     const row = prefs.find((item) => item.workspace === alias);
-    return !!(row?.model || row?.agentKind || row?.effort)
+    return !!row?.model
       || sources.some((item) => item.channel === SHARED && item.workspace === alias);
   });
 }

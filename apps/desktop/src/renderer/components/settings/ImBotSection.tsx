@@ -429,7 +429,10 @@ function ImBotPages({
           onBack={appNav.back} backLabel={backLabel} backProps={{ title: backLabel }} />
         <ImChangeAllModelsPanel
           bots={personalBots.map((app) => ({ channel: app.id as PersonalApp, name: appName(app.id) }))}
-          botNames={availableApps.filter((app) => rowFor(app).inUse).map((app) => appName(app.id))}
+          botNames={availableApps
+            .filter((app) => (app.personal && personal[app.id as PersonalApp].configured)
+              || !!(app.official && officialVisible(app) && official[app.official]?.enabled))
+            .map((app) => appName(app.id))}
           onDone={stepBack} />
       </>
     );

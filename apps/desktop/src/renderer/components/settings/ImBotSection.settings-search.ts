@@ -49,7 +49,7 @@ export const imBotSettings = defineSettings({
     titleKey: 'settings.imBot.changeAll.title',
     descriptionKey: 'settings.imBot.changeAll.hint',
     sectionKey: 'settings.sections.imBot',
-    keywordKeys: ['settings.imBot.changeAll.tasks', 'settings.imBot.changeAll.tasksHint', 'settings.imBot.changeAll.unchanged'],
+    keywordKeys: ['settings.imBot.changeAll.tasks', 'settings.imBot.changeAll.tasksHint', 'settings.imBot.changeAll.projectsHint', 'settings.imBot.changeAll.unchanged', 'settings.tina.chat.title'],
   },
   cindy: {
     id: 'imBot.cindy',
