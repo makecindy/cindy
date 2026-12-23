@@ -197,6 +197,24 @@ const FULL_CI_ROOT_FILES = new Set([
 	"tsconfig.json",
 ]);
 
+export const HOST_SHARD_COUNTS = Object.freeze({
+	"ubuntu-latest": 8,
+	"windows-latest": 14,
+	"macos-latest": 12,
+});
+
+export const HOST_MACOS_PATTERNS = Object.freeze([
+	"apps/host/app.cindy.host.plist",
+	"apps/host/native/**",
+	"apps/host/package.json",
+	"apps/desktop/native/posix-*/**",
+	"packages/remote-credentials-native/**",
+	"patches/**",
+	"tools/**",
+]);
+
+const HOST_MACOS_NAME_RE = /(?:darwin|macos|launchd|launchagent|launch-agent|keychain)|\.(?:swift|mm?|plist)$/i;
+
 const FULL_CI_PREFIXES = [
 	"scripts/",
 	"patches/",
@@ -215,10 +233,29 @@ const DEVICE_LINK_SMOKE_PACKAGES = new Set([
 	"packages/maker-shared",
 ]);
 
+export function hostMatrix({ macos }) {
+	const include = Object.entries(HOST_SHARD_COUNTS)
+		.filter(([os]) => macos || os !== "macos-latest")
+		.flatMap(([os, count]) =>
+			Array.from({ length: count }, (_, index) => ({ os, shard: index + 1, count })),
+		);
+	return JSON.stringify({ include });
+}
+
+export function needsMacosHost(file) {
+	return (
+		FULL_CI_ROOT_FILES.has(file) ||
+		/^apps\/[^/]+-bin\//.test(file) ||
+		matchesAny(file, HOST_MACOS_PATTERNS) ||
+		(/^(?:apps\/(?:host|desktop)|packages)\//.test(file) && HOST_MACOS_NAME_RE.test(file))
+	);
+}
+
 export function fullCiChanges() {
 	return {
 		client: true,
 		host: true,
+		host_matrix: hostMatrix({ macos: true }),
 		desktop_unit_mode: "full",
 		desktop_files_json: "[]",
 		desktop_main_typecheck: true,
@@ -247,6 +284,7 @@ export function docsOnlyCiChanges() {
 	return {
 		client: false,
 		host: false,
+		host_matrix: hostMatrix({ macos: false }),
 		desktop_unit_mode: "none",
 		desktop_files_json: "[]",
 		desktop_main_typecheck: false,
@@ -426,10 +464,12 @@ export function classifyCiChanges(files, options = {}) {
 		guardWorkspacesNeeded.add("apps/mobile");
 	};
 
+	const affectedHostMatrix = hostMatrix({ macos: runtimeFiles.some(needsMacosHost) });
+
 	for (const file of runtimeFiles) {
 		if (isChannelInventory(file)) { host = true; continue; }
 		if (isFullCiTriggerPath(file)) {
-			return fullCiChanges();
+			return { ...fullCiChanges(), host_matrix: affectedHostMatrix };
 		}
 		if (matchesAny(file, CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS)) {
 			runnerFull = true;
@@ -675,6 +715,7 @@ export function classifyCiChanges(files, options = {}) {
 	return {
 		client,
 		host,
+		host_matrix: affectedHostMatrix,
 		desktop_unit_mode: desktopUnitMode,
 		desktop_files_json: desktopFilesJson,
 		desktop_main_typecheck: desktopMainTypecheck,
@@ -699,6 +740,33 @@ export function classifyCiChanges(files, options = {}) {
 	};
 }
 
+async function fetchGitHubJson({ path: apiPath, repository, token, apiUrl, fetchImpl }) {
+	const url = `${apiUrl.replace(/\/$/, "")}/repos/${repository}/${apiPath}`;
+	const response = await fetchImpl(url, {
+		headers: {
+			Accept: "application/vnd.github+json",
+			Authorization: `Bearer ${token}`,
+			"X-GitHub-Api-Version": "2022-11-28",
+		},
+	});
+	return response.ok ? response.json() : null;
+}
+
+async function resolvePullRequestBase({ pullRequest, head, ...request }) {
+	const eventBase = pullRequest?.base?.sha;
+	const eventHead = pullRequest?.head?.sha;
+	if (!SHA40.test(eventBase ?? "") || !SHA40.test(eventHead ?? "")) return eventBase;
+	try {
+		const commit = await fetchGitHubJson({ ...request, path: `git/commits/${head}` });
+		const parents = commit?.parents?.map((parent) => parent?.sha) ?? [];
+		if (parents.length === 2 && SHA40.test(parents[0] ?? "") && parents[1] === eventHead) {
+			return parents[0];
+		}
+	} catch {
+	}
+	return eventBase;
+}
+
 async function fetchChangedFilesFromGitHubApi({
 	eventName,
 	event = {},
@@ -708,32 +776,15 @@ async function fetchChangedFilesFromGitHubApi({
 	apiUrl = "https://api.github.com",
 	fetchImpl = globalThis.fetch,
 }) {
+	if (!repository || !token || !SHA40.test(head ?? "")) return null;
+	const request = { repository, token, apiUrl, fetchImpl };
 	const base =
 		eventName === "pull_request"
-			? event.pull_request?.base?.sha
-			: eventName === "merge_group"
-				? event.merge_group?.base_sha
-				: undefined;
-	if (
-		!repository ||
-		!token ||
-		!SHA40.test(base ?? "") ||
-		!SHA40.test(head ?? "")
-	) {
-		return null;
-	}
+			? await resolvePullRequestBase({ ...request, pullRequest: event.pull_request, head })
+			: event.merge_group?.base_sha;
+	if (!SHA40.test(base ?? "")) return null;
 
-	const url = `${apiUrl.replace(/\/$/, "")}/repos/${repository}/compare/${base}...${head}`;
-	const response = await fetchImpl(url, {
-		headers: {
-			Accept: "application/vnd.github+json",
-			Authorization: `Bearer ${token}`,
-			"X-GitHub-Api-Version": "2022-11-28",
-		},
-	});
-	if (!response.ok) return null;
-
-	const data = await response.json();
+	const data = await fetchGitHubJson({ ...request, path: `compare/${base}...${head}` });
 	const files = data?.files;
 	if (
 		data?.status !== "ahead" ||

@@ -39,6 +39,7 @@ jobs:
     outputs:
       client: ${{ steps.changes.outputs.client }}
       host: ${{ steps.changes.outputs.host }}
+      host_matrix: ${{ steps.changes.outputs.host_matrix }}
       desktop_unit_mode: ${{ steps.changes.outputs.desktop_unit_mode }}
       desktop_files_json: ${{ steps.changes.outputs.desktop_files_json }}
       desktop_main_typecheck: ${{ steps.changes.outputs.desktop_main_typecheck }}
@@ -751,7 +752,7 @@ jobs:
         run: pnpm run test:workspaces --tier integration --workspace @cindy/maker-pi-manager
 
   # Host's Node tests are outside the Vitest workspace tiers. Exercise its
-  # actual loaders, HTTP authorization and worker processes on every desktop OS.
+  # actual loaders, HTTP authorization and worker processes on the selected desktop OSes.
   # Credential tests use synthetic records; no login or system keychain access.
   host-regressions:
     needs: changes
@@ -759,30 +760,13 @@ jobs:
     name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    # Each platform has its own shard count, planned from measured CI times with
-    # apps/host/scripts/regression-durations.ts plan. Exclude every shard above a
-    # platform's count; scripts/__tests__/hardcoded-color-audit.test.mjs checks both agree.
+    # Shard counts per platform live in HOST_SHARD_COUNTS (scripts/ci-changes.mjs), planned
+    # from measured CI times with apps/host/scripts/regression-durations.ts plan.
+    # PRs add macOS only for macOS-specific or dependency changes: that pool is capped at 50
+    # concurrent jobs and queued PRs for a median of 44 minutes. Pushes to main always run it.
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-        include:
-          - os: ubuntu-latest
-            count: 8
-          - os: windows-latest
-            count: 14
-          - os: macos-latest
-            count: 12
-        exclude:
-          - { os: ubuntu-latest, shard: 9 }
-          - { os: ubuntu-latest, shard: 10 }
-          - { os: ubuntu-latest, shard: 11 }
-          - { os: ubuntu-latest, shard: 12 }
-          - { os: ubuntu-latest, shard: 13 }
-          - { os: ubuntu-latest, shard: 14 }
-          - { os: macos-latest, shard: 13 }
-          - { os: macos-latest, shard: 14 }
+      matrix: ${{ fromJSON(needs.changes.outputs.host_matrix) }}
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

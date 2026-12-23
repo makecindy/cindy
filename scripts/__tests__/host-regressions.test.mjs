@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
 import { tsImport } from 'tsx/esm/api';
+import { HOST_SHARD_COUNTS } from '../ci-changes.mjs';
 
 const { HOST_PACKAGE_PR_INPUTS } = await tsImport('../../apps/host/scripts/host-package-inputs.ts', import.meta.url);
 
@@ -21,8 +22,8 @@ test('Host release smoke includes each packaged startup, renderer and realm inpu
 
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
-const ciHostShards = Object.fromEntries(load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'))
-  .jobs['host-regressions'].strategy.matrix.include.map(entry => [entry.os.replace('-latest', ''), entry.count]));
+const ciHostShards = Object.fromEntries(Object.entries(HOST_SHARD_COUNTS)
+  .map(([os, count]) => [os.replace('-latest', ''), count]));
 const shardArgs = count => Array.from({ length: count }, (_, index) => `${index + 1}/${count}`);
 const tableColumn = { linux: 1, darwin: 2, win32: 3 };
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
