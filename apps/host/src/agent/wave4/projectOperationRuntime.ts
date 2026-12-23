@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { and, eq, isNotNull } from 'drizzle-orm';
-import { assertProjectRootSync } from '@cindy/maker-core/at-resources';
+import { assertProjectRootSync, resolvePersistedProjectRootSync } from '@cindy/maker-core/at-resources';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -240,9 +240,16 @@ export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
     const token = documents.get(registration) ?? randomUUID();
     documents.set(registration, token);
     if (!target?.lookup) scope.assertCurrent();
-    const root = target && !target.lookup
+    const persistedRoot = target && !target.lookup
       ? readAtResourceRootGrants([target.directory]).find(grant => !grant.attachmentScope)?.root ?? expired()
       : undefined;
+    let root = persistedRoot;
+    if (persistedRoot) {
+      try {
+        root = resolvePersistedProjectRootSync(persistedRoot);
+      } catch {
+      }
+    }
     let pending = false;
     function recipient() {
       if (!pending) return scope.assertDelivery();

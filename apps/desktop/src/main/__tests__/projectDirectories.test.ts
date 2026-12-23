@@ -24,7 +24,17 @@ vi.mock('../localDb/client/current.js', () => ({
 }));
 import { scanAtResourceCatalog } from '../maker-ipc/atResourcesCore.js';
 import { assertProjectRoot, captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { forgetProjectRoot, forgetProjectRootIdentity, readAtResourceRootIdentities, resolveAtResourceRoot, readProjectDirectories, recordProjectRoot, setProjectDirectories } from '../projectDirectoryStore';
+import {
+  forgetProjectRoot,
+  forgetProjectRootIdentity,
+  hasStaleProjectRoot,
+  readAtResourceRootIdentities,
+  refreshProjectRoot,
+  resolveAtResourceRoot,
+  readProjectDirectories,
+  recordProjectRoot,
+  setProjectDirectories,
+} from '../projectDirectoryStore';
 import { configureProjectDirectoryProbe, validateProjectDirectories } from '../projectDirectoryValidation';
 import { applyProjectDirectoriesForTurn, createTaskWritableDirsUpdater } from '../projectDirectoryRuntime';
 import { applyRemoteDirectoryGrantUpdate } from '../maker-ipc/remoteDirectoryGrantUpdate.js';
@@ -363,3 +373,67 @@ it('rolls back only the root identity introduced by a failed registration', asyn
   await forgetProjectRoot(main, () => {});
   expect(readProjectDirectories()[`local:${main}`]).toBeUndefined();
 });
+
+it.skipIf(process.platform !== 'darwin')(
+  'self-heals legacy persisted macOS roots and attachments across reboot device drift while rejecting replaced ancestors',
+  async () => {
+    h.owner = path.basename(await mkdtemp(path.join(h.root, 'darwin-drift-')));
+    const project = path.join(h.root, h.owner, 'project');
+    const attached = path.join(h.root, h.owner, 'attached');
+    await Promise.all([mkdir(project), mkdir(attached)]);
+    const key = 'local:' + project;
+    const shiftAncestors = (ancestors: readonly string[], delta: bigint) =>
+      ancestors.map((entry) => {
+        const [dev, ino] = entry.split(':');
+        return `${BigInt(dev!) + delta}:${ino!}`;
+      });
+    const projectIdentity = await captureProjectRoot(project);
+    const attachedIdentity = await captureProjectRoot(attached);
+    const file = path.join(h.root, h.owner, 'project-directories.json');
+    await writeFile(file, JSON.stringify({
+      directories: { [key]: [{ path: attached, access: 'read' }] },
+      roots: {
+        [project]: { ...projectIdentity, ancestors: shiftAncestors(projectIdentity.ancestors, 29n) },
+      },
+      directoryIdentities: {
+        [key]: [{ ...attachedIdentity, ancestors: shiftAncestors(attachedIdentity.ancestors, 29n) }],
+      },
+    }));
+    await writeFile(path.join(project, 'reboot-main.txt'), 'ok');
+    await writeFile(path.join(attached, 'reboot-ref.txt'), 'ok');
+
+    const scan = (workingDir: string) => scanAtResourceCatalog('pi', { workingDir }, (requested, check) =>
+      resolveAtResourceRoot([project], requested, check), () => {});
+
+    const mainScan = await scan(project);
+    expect(mainScan.success).toBe(true);
+    expect(mainScan.items.map(item => item.name)).toContain('reboot-main.txt');
+
+    const refScan = await scan(attached);
+    expect(refScan.success).toBe(true);
+    expect(refScan.items.map(item => item.name)).toContain('reboot-ref.txt');
+
+    expect(await hasStaleProjectRoot(project)).toBe(false);
+
+    const splitMain = {
+      ...projectIdentity,
+      ancestors: projectIdentity.ancestors.map((entry, index) => {
+        const [dev, ino] = entry.split(':');
+        const delta = index === projectIdentity.ancestors.length - 1 ? 88n : 29n;
+        return `${BigInt(dev!) + delta}:${ino!}`;
+      }),
+    };
+    await writeFile(file, JSON.stringify({
+      directories: { [key]: [{ path: attached, access: 'read' }] },
+      roots: { [project]: splitMain },
+      directoryIdentities: { [key]: [attachedIdentity] },
+    }));
+    expect((await scan(project)).success).toBe(false);
+    expect(await hasStaleProjectRoot(project)).toBe(true);
+
+    const previous = await refreshProjectRoot(projectIdentity, () => {});
+    expect(previous).toEqual(splitMain);
+    expect(await hasStaleProjectRoot(project)).toBe(false);
+    expect((await scan(project)).success).toBe(true);
+  },
+);

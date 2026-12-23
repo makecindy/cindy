@@ -12,7 +12,16 @@ import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
 import { WorkspaceDirectoryCache } from './workspace-directory-cache.js';
 
 import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
-export { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+export {
+  assertProjectRoot,
+  assertProjectRootSync,
+  captureProjectRoot,
+  resolvePersistedProjectRoot,
+  resolvePersistedProjectRootSync,
+  sameProjectRootIdentity,
+  type ProjectRootAssertionOptions,
+  type ProjectRootIdentity,
+} from './project-root-identity.js';
 
 const MAX_SCAN_ITEMS = 2_000;
 const PROJECT_AGENT_DESCRIPTION_MAX_LENGTH = 500;
