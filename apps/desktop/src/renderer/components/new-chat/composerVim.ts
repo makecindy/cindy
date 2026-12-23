@@ -987,7 +987,13 @@ export function handleComposerVimKeyDown(
     return true;
   }
 
-  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey) {
+    if (pluginState.mode === 'visual' && (key === 'Backspace' || key === 'Delete')) {
+      const range = getComposerVimVisualRange(view.state);
+      if (range) applyVisualRangeAsSelection(view, range);
+    }
+    return false;
+  }
 
   if (['Shift', 'Meta', 'Control', 'Alt', 'CapsLock'].includes(key)) return false;
 
@@ -1695,6 +1701,17 @@ function handleVisualClipboard(view: EditorView, event: ClipboardEvent, cut: boo
   return true;
 }
 
+function applyVisualRangeAsSelection(view: EditorView, range: { from: number; to: number }): void {
+  const tr = view.state.tr.setMeta(composerVimPluginKey, {
+    type: 'set-state',
+    next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+  } satisfies ComposerVimMeta);
+  if (view.state.selection.empty) {
+    tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to));
+  }
+  view.dispatch(tr);
+}
+
 function applyVisualRangeForPaste(view: EditorView, event: ClipboardEvent): boolean {
   if (event.defaultPrevented || view.composing || !view.editable) return false;
   const pluginState = composerVimPluginKey.getState(view.state);
@@ -1705,14 +1722,7 @@ function applyVisualRangeForPaste(view: EditorView, event: ClipboardEvent): bool
   const range = getComposerVimVisualRange(view.state);
   if (!range) return false;
 
-  const tr = view.state.tr.setMeta(composerVimPluginKey, {
-    type: 'set-state',
-    next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
-  } satisfies ComposerVimMeta);
-  if (view.state.selection.empty) {
-    tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to));
-  }
-  view.dispatch(tr);
+  applyVisualRangeAsSelection(view, range);
   return false;
 }
 
@@ -1870,7 +1880,10 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
               inputEvent.inputType === 'insertText' ||
               inputEvent.inputType === 'insertCompositionText' ||
               inputEvent.inputType === 'insertFromComposition' ||
-              inputEvent.inputType === 'deleteCompositionText'
+              inputEvent.inputType === 'deleteCompositionText' ||
+              (current.mode === 'visual' &&
+                typeof inputEvent.inputType === 'string' &&
+                inputEvent.inputType.startsWith('delete'))
             ) {
               event.preventDefault();
             }

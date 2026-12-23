@@ -735,6 +735,31 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
   });
 
+  it('applies the Visual range before native modified delete shortcuts', () => {
+    const editor = track(createTestEditor('<p>alpha beta</p>', true));
+    setCursor(editor, 8);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    pressKey(editor, 'e');
+    expect(getComposerVimVisualRange(editor.state)).toEqual({ from: 7, to: 11 });
+
+    const nativeDeletion = new InputEvent('beforeinput', {
+      inputType: 'deleteWordBackward',
+      bubbles: true,
+      cancelable: true,
+    });
+    editor.view.dom.dispatchEvent(nativeDeletion);
+    expect(nativeDeletion.defaultPrevented).toBe(true);
+
+    const result = pressKey(editor, 'Backspace', { metaKey: true });
+    expect(result.consumed).toBe(false);
+    expect(result.defaultPrevented).toBe(false);
+    expect(editor.state.selection.from).toBe(7);
+    expect(editor.state.selection.to).toBe(11);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+    expect(docPlainText(editor)).toBe('alpha beta');
+  });
+
   it('honors a native selection over the stale Visual anchor', () => {
     const editor = track(createTestEditor('<p>alpha beta</p>', true));
     setCursor(editor, 8);
