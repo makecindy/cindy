@@ -524,6 +524,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     const changed = applyAgentIslandEvent(state, hydrateMeta(sessionId), doneEvent, now(), {
       suppressCompletionAttention,
       preserveCompletionAttention,
+      retainQuietCompletion: isWorker && !completionSilenced,
     });
     if (changed) {
       if (!preserveCompletionAttention) forgetPersistedManualUnread(sessionId);
@@ -696,7 +697,14 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         if (standaloneInteractionSessions.has(id) && remaining === 0) {
           standaloneInteractionSessions.delete(id);
           if (state.sessions.has(id)) {
-            closeAgentIslandSessionPreservingUnread(state, id, now());
+            if (isOrcaWorker(id)) {
+              completeAgentIslandSessionWithoutAttention(state, id, now(), {
+                preserveAttention: false,
+                retainQuietCompletion: true,
+              });
+            } else {
+              closeAgentIslandSessionPreservingUnread(state, id, now());
+            }
             publishNow();
             return;
           }

@@ -1185,7 +1185,7 @@ export function completeAgentIslandSessionWithoutAttention(
   state: AgentIslandState,
   sessionId: string,
   now: number,
-  options: { preserveAttention: boolean },
+  options: { preserveAttention: boolean; retainQuietCompletion?: boolean },
 ): boolean {
   const session = state.sessions.get(sessionId);
   if (!session) return false;
@@ -1201,6 +1201,7 @@ export function completeAgentIslandSessionWithoutAttention(
   completeAgentIslandSession(state, session, now, {
     suppressAttention: true,
     preserveAttention: options.preserveAttention,
+    retainQuietCompletion: options.retainQuietCompletion,
   });
 
   if (canDropIdleSession(session, now)) {
