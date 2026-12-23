@@ -19,6 +19,7 @@ import { askPluginModelRoute, usePluginModelsState, writePluginModelRouteNote } 
 import {
   requestPluginEnginesRefresh,
   useDevicesPluginEngines,
+  useRememberedDevicePluginEngines,
   usePluginEngines,
   usePluginEnginesSettled,
   useRemotePluginEngines,
@@ -30,6 +31,7 @@ import {
   pluginEngineSessionCreateFields,
   remotePluginEngineChoices,
   resolveActivePluginEngine,
+  restrictedPluginEngine,
   type ActivePluginEngine,
   type PluginEngineChoice,
   type PluginEngineSelection,
@@ -190,6 +192,7 @@ import {
   resolveDraftWorktreeTarget,
   setFastModeForModel,
   setEffortForModel,
+  resolveLocalWorktreeDefaults,
   setProjectWorktreePreference,
   setWorktreePreference,
   useNewMakerDraft,
@@ -434,7 +437,7 @@ import {
   prefetchDeviceGitSafetySettings,
 } from '@/hooks/useGitSafetySettings';
 import {
-  getProjectPickerDisplayName,
+  useDraftProjectDisplayName,
   useProjectPickerOptions,
 } from '@/hooks/useProjectPickerOptions';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
@@ -470,7 +473,10 @@ import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from './agen
 import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLinkModelMirror';
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
-import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
+import {
+  resolveNewMakerDraftRightSidebar,
+  setDraftRightSidebarComposerKey,
+} from './newMakerDraftRightSidebar';
 import {
   resolveNewMakerDraftEffort,
   savedDraftModelIssue,
@@ -1487,9 +1493,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   ]);
   const rememberedPluginEngineDeviceListed = !!rememberedPluginEngineDeviceId
     && pluginEngineDeviceIds.includes(rememberedPluginEngineDeviceId);
-  useEffect(() => {
-    if (rememberedPluginEngineDeviceListed) readDevicePluginEngines(rememberedPluginEngineDeviceId);
-  }, [rememberedPluginEngineDeviceListed, rememberedPluginEngineDeviceId, readDevicePluginEngines]);
+  useRememberedDevicePluginEngines(rememberedPluginEngineDeviceListed ? rememberedPluginEngineDeviceId : undefined);
   const dlPluginEngineCatalogueKey = dlPluginEngine?.deviceId
     ? pluginEngineDevices.find((device) => device.deviceId === dlPluginEngine.deviceId)?.catalogueKey
     : undefined;
@@ -1879,8 +1883,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const sourcePinnedForRouting = dlPluginEngine ? !activeDraftModelGroupSelection : isDraftSourcePinned(draft);
   const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
     && !sourcePinnedForRouting;
+  const restrictedDraftPluginEngine = restrictedPluginEngine(
+    pluginEngineChoices,
+    controlledPluginEnginesAllowed ? dlPluginEngine : pluginEnginesAllowed ? draft.pluginEngine : null,
+  );
   const unresolvedDraftPluginEngine =
-    !activePluginEngine && !!(dlPluginEngine || (rememberedPluginEngineDeviceId && draft.pluginEngine));
+    !activePluginEngine && !!(dlPluginEngine
+      || (draft.pluginEngine && (rememberedPluginEngineDeviceId || restrictedDraftPluginEngine)));
   const localPluginEnginePending = Boolean(
     pluginEnginesAllowed &&
       draft.pluginEngine &&
@@ -2085,10 +2094,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
   const createAgentModeLabel =
-    getProjectPickerDisplayName(
+    useDraftProjectDisplayName(
       effectiveWorkingDir,
       activeProjectOptions,
-      effectiveDeviceLinkDeviceId,
+      effectiveDeviceLinkDeviceId ?? null,
+      effectiveRemoteHostId ?? null,
     ) ?? t('newChat.folderPicker.dialogue');
   const draftRightSidebar = useMemo(
     () =>
@@ -2104,6 +2114,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     setRightSidebarAvailable?.(draftRightSidebar.available);
     return () => setRightSidebarAvailable?.(false);
   }, [draftRightSidebar.available, setRightSidebarAvailable]);
+
+  useLayoutEffect(() => {
+    setDraftRightSidebarComposerKey(NEW_MAKER_DRAFT_KEY);
+  }, [NEW_MAKER_DRAFT_KEY]);
 
   useLayoutEffect(() => {
     setRightSidebarSessionId?.(draftRightSidebar.sessionId);
@@ -9928,6 +9942,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const workerLeadVendor = normalizeDbAgentKind(draft.vendor);
   const workerLead = leadDefaultFromDraft({
     pluginEngine: activePluginEngine,
+    restrictedPluginEngine: restrictedDraftPluginEngine,
     agent: workerLeadVendor === 'codex' ? 'codex' : workerLeadVendor === 'pi' ? 'pi' : 'claude-code',
     model: draftInitialModel,
     effort: draftInitialEffort,
@@ -10149,6 +10164,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onSelectExistingWorktree={handleWtSelectExistingWorktree}
                   onReturnToMain={handleWtReturnToMain}
                   perProjectScope={Boolean(wtProjectKey)}
+                  worktreeDefaults={!isDeviceLinkDraft && !effectiveRemoteHostId && !wtUseMainOnce
+                    ? resolveLocalWorktreeDefaults(draft, effectiveWorkingDir, wtBaseRepo)
+                    : undefined}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
                   preferenceSaving={wtPreferenceSaving}

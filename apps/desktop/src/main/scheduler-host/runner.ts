@@ -120,6 +120,7 @@ import {
 } from '../maker-ipc/botCandidateRecovery.js';
 import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace';
 import { AcceptedCallbackDispatchCancelled } from '../maker-ipc/acceptedCallbackRunner.js';
+import { DeviceLinkError } from '@cindy/device-link';
 import { schedulerFailureDetail, type QueuedRoutinePermissions } from '../maker-ipc/schedulerQueueBridge.js';
 import { taskMoveBlockFromRejection, type TaskMoveBlock } from '../maker-ipc/schedulerQueuedPreparation.js';
 import { SnapshotDispatchIntentDeadlineError } from '../utils/operationBudget.js';
@@ -139,6 +140,7 @@ import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmi
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import {
   isCwdIndependentPrGateCommand,
+  isInstalledGithubPrGateCommand,
   remapMissingPluginSkillProjection,
   type PluginSkillProjectionRemapTarget,
 } from './hookCommandCore';
@@ -419,6 +421,7 @@ export interface MakerScheduleRunnerDeps {
 }
 
 class QueuedRouteDisabledError extends Error {}
+class RemoteCatalogBeforeDispatchTimeout extends QueuedRouteDisabledError {}
 
 export class ScheduledFireDeferredError extends Error {}
 class ScheduledBillingWaitError extends QueuedRouteDisabledError {
@@ -678,10 +681,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   private readPreRunHook(schedule: Schedule, expectedWorkingDir?: string) {
     const rawPreRunCommand = schedule.preRunHook?.command?.trim() ? schedule.preRunHook.command : undefined;
+    const projection = rawPreRunCommand ? this.deps.resolvePluginSkillProjection?.() : undefined;
     const effectiveHookCommand = rawPreRunCommand
-      ? (this.deps.resolvePluginSkillProjection
-        ? remapMissingPluginSkillProjection(rawPreRunCommand, this.deps.resolvePluginSkillProjection())
-        : rawPreRunCommand)
+      ? remapMissingPluginSkillProjection(rawPreRunCommand, projection)
       : undefined;
     const hookEnv = effectiveHookCommand ? this.deps.hookEnv?.() : undefined;
     const decoupledPrHook = Boolean(
@@ -691,7 +693,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       expectedWorkingDir === undefined &&
       isCwdIndependentPrGateCommand(effectiveHookCommand, hookEnv ?? process.env),
     );
-    return { effectiveHookCommand, hookEnv, decoupledPrHook };
+    return { effectiveHookCommand, hookEnv, decoupledPrHook, projection };
   }
 
   private canPrecheckBusyWorker(schedule: Schedule, decoupledPrHook: boolean, target: SessionRowSnapshot | null): boolean {
@@ -835,7 +837,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return admitted.permissionMode;
     } catch (error) {
       if (!deviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
-      throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      const message = `schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`;
+      if (deviceId && error instanceof DeviceLinkError && error.inFlight !== true && error.code === 'BACKPRESSURE'
+        && (error.message === 'remote invoke expired before dispatch'
+          || /^request expired before socket write within [0-9]+ms$/.test(error.message))) {
+        throw new RemoteCatalogBeforeDispatchTimeout(message, { cause: error });
+      }
+      throw new Error(message);
     }
   }
 
@@ -1394,7 +1402,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throw new Error(errMsg);
     }
 
-    const { effectiveHookCommand, hookEnv, decoupledPrHook } = this.readPreRunHook(schedule, ctx.expectedPreRunWorkingDir);
+    const { effectiveHookCommand, hookEnv, decoupledPrHook, projection } = this.readPreRunHook(schedule, ctx.expectedPreRunWorkingDir);
+    holder.installedPrGate = Boolean(ctx.tryQuietPrGateDispatchFailure && effectiveHookCommand
+      && schedulePrTriggers(schedule).length > 0 && isInstalledGithubPrGateCommand(effectiveHookCommand, hookEnv, projection));
 
     let confirmedBoundSessionId: string | undefined;
     let boundTarget: SessionRowSnapshot | null = null;
@@ -3928,7 +3938,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 effort: applied.effort ?? undefined,
               });
             } catch (error) {
-              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId);
+              if (!(error instanceof RemoteCatalogBeforeDispatchTimeout)) {
+                await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId);
+              }
               throw error;
             }
             if (!switched.post || switched.post.permissionMode !== (admittedMode ?? prePermissions.permissionMode)
@@ -4485,7 +4497,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.deferFire(schedule, sessionId, 'queued-model-changed');
       }
       if (err instanceof QueuedRouteDisabledError) {
-        if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
+        if (err instanceof RemoteCatalogBeforeDispatchTimeout) {
+          await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, sessionId);
+        } else if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
           await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
         }
         throw err;
@@ -4737,6 +4751,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           effort: baseline.effort,
         });
       } catch (error) {
+        if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
         throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
       }
       return;
@@ -5540,6 +5555,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const resolvedSessionId = typeof sessionId === 'function' ? await sessionId() : sessionId;
       if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
       const errMsg = error instanceof Error ? error.message : String(error);
+      if (holder.installedPrGate && error instanceof RemoteCatalogBeforeDispatchTimeout && resolvedSessionId
+        && await ctx.tryQuietPrGateDispatchFailure?.(resolvedSessionId, errMsg)) return;
+      if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
       await this.notifyFailureSilent(
         schedule,
         ctx,
@@ -5725,6 +5743,7 @@ async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal, stage
 }
 
 interface EphemeralSessionHolder {
+  installedPrGate?: boolean;
   feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
   closeGroupOutput?: () => void;
   cindyGroupDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginCindyGroupDelivery']>>>;

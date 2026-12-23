@@ -273,7 +273,7 @@ function capabilitiesForUpdate(
   if (!data || typeof data !== 'object' || Array.isArray(data)) return current;
   if (update.provider === 'acp' && update.reportedActivity) current.reportedActivity = update.reportedActivity;
   const entries = (data as Record<string, unknown>).subagentTranscript;
-  if (update.provider === 'codex' && Array.isArray(entries) && entries.some(entry => children.includes(entry?.childId))) {
+  if ((update.provider === 'codex' || update.provider === 'acp') && Array.isArray(entries) && entries.some(entry => children.includes(entry?.childId))) {
     current.viewFullTranscript = true;
   }
   const context = (data as Record<string, unknown>).subagentParentContext;
@@ -381,7 +381,7 @@ function rowToRun(row: SubagentRunRow, localArtifacts = true): SubagentRun {
       ? parseCapabilities(row.capabilities)
       : {
           ...parseCapabilities(row.capabilities),
-          viewFullTranscript: row.provider === 'codex' && parseCapabilities(row.capabilities).viewFullTranscript,
+          viewFullTranscript: (row.provider === 'codex' || row.provider === 'acp') && parseCapabilities(row.capabilities).viewFullTranscript,
           resume: false,
           steer: false,
           stop: false,
@@ -978,8 +978,10 @@ export async function getSubagentRunDetail(
     }
   } else if (
     run.capabilities.viewReturnedResult &&
-    row.provider === 'codex' &&
-    row.status === 'completed' &&
+    (
+      (row.provider === 'codex' && row.status === 'completed')
+      || (row.provider === 'acp' && terminal(row.status))
+    ) &&
     row.summary
   ) {
     const bounded = truncateUtf8(row.summary, MAX_RETURNED_RESULT_BYTES);
