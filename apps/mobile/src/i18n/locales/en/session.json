@@ -613,6 +613,7 @@
     "worktreeBranchSyncFailed": "Could not confirm the saved source branch — retry the branch selection",
     "worktreeSettingsSyncFailed": "Could not save the worktree default. You can still use this selection.",
     "worktreeBranchesRetry": "Could not load branches. Tap to retry",
+    "worktreeBranchesEmpty": "No branches available. Tap to refresh",
     "worktreeDetecting": "Detecting environment…",
     "worktreeRecovering": "Reconnecting and retrying automatically…",
     "worktreeGitMissing": "git not detected — install it first",

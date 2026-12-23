@@ -107,11 +107,9 @@ export function buildDingTalkAdapter(
     },
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion() && event.speaker.isOwner) return undefined;
+      if (event.speaker.isOwner === true) return undefined;
       return createDingTalkTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode, policy) =>
-      mode === 'bypassPermissions' && policy.autoReviewContext?.requesterAuthority === 'owner',
     channelNoteSourceFor: (event) => imChannelNoteSourceFromEvent(event, { omitSender: true }),
     channelToolScopeFor: (event) => {
       const lane = decodeDingTalkLaneUserId(event.senderId);

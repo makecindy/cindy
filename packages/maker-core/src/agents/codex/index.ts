@@ -2163,6 +2163,7 @@ export class CodexAgent extends BaseAgent {
       discoverySignal.throwIfAborted();
       const host = new AppServerHost({
         createTransport: () => createStdioTransport({
+          exclusiveReader: true,
           binaryPath: this.deps.binaryPath,
           env: useCodexHistoryHome(env, env.CODEX_HOME ?? path.join(os.homedir(), '.codex')),
           extraArgs: [
@@ -3521,6 +3522,7 @@ assertRouteCurrent();
         applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
       }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
+        exclusiveReader: true,
         binaryPath,
         env,
         extraArgs: modelProvider
@@ -9927,7 +9929,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
