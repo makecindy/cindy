@@ -4243,6 +4243,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     for (const quote of quotes) next = appendComposerNode(next, { type: 'quote', quote });
     clearQuotes(sessionId);
     applyComposerDocument(next, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
+    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(next, { focus: false });
   }, [applyComposerDocument, composerDraftHydrated, quotes, sessionId]);
 
   const capabilitiesRefreshNonce = useSessionCapabilitiesRefreshNonce({
