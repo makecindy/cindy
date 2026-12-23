@@ -16,7 +16,7 @@ import type { Wave4Scope } from './runtimeOwners.js';
 import { taskPeerRefusal } from './taskCopyWindowCore.js';
 import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
-import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
+import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type CopyProgress, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
 import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
 import { readTaskBindings, settleTaskBindings, type TaskBindingOwners } from './taskBindingsCore.js';
 import { bindingMark, checkMoveSource, finishPeerMove, movableBindings, moveRevision, sameBindingMark } from './taskMoveCore.js';
@@ -38,6 +38,13 @@ type Observation = { record: PendingCopy; revision?: string; members: SourceSess
 type Offer = { session: string; generation: number; db: Db; turn: Turn };
 type Grant = { registration: object; signal: AbortSignal; assertCurrent(): void; assertBeforeCommit(): void };
 type Job = { prior: Observation; turn: Turn };
+type Live = {
+  record: OutgoingCopy;
+  db: Db;
+  cancelling?: true;
+  progress?: CopyProgress;
+  upload?: { check(): void; cancel(): Promise<TaskMigrationView> };
+};
 export type TaskCopyBackground = { signal: AbortSignal; writable(): void; track(job: Promise<unknown>): void };
 
 function peerUnavailable(error: unknown) {
@@ -110,8 +117,13 @@ export function createTaskCopySource(input: {
 }) {
   const observed = new WeakMap<object, Observation>();
   const offers = new WeakMap<object, Offer>();
-  const uploads = new Map<string, { record: OutgoingCopy; check(): void; cancel(): Promise<TaskMigrationView> }>();
   const watches = new Map<string, { stop(): void }>();
+  const active = new Map<string, Live>();
+  const during = async <T>(live: Live, work: () => Promise<T>) => {
+    const id = live.record.sessionId;
+    active.set(id, live);
+    try { return await work(); } finally { if (active.get(id) === live) active.delete(id); }
+  };
   const link = () => input.taskLink?.();
   const owners = () => input.bindings?.() ?? null;
   return async (args: readonly unknown[], req: HostIpcHandlerContext, grant: Wave4Scope) => {
@@ -298,8 +310,9 @@ export function createTaskCopySource(input: {
       }
 
       let transferJob: Promise<TaskMigrationView>;
-      const transfer = async (record: OutgoingCopy, authority: TaskSettlement, original: string | undefined,
+      const transfer = async (live: Live, authority: TaskSettlement, original: string | undefined,
         expected: OutgoingCopy | undefined, member: SourceSession) => {
+        const { record } = live;
         const move = !!record.move;
         const version = source.version ?? unsupported();
         const exact = () => {
@@ -344,14 +357,16 @@ export function createTaskCopySource(input: {
         };
         const controller = new AbortController();
         const upload = {
-          record, check: exact,
+          check: exact,
           cancel() {
+            live.cancelling = true;
+            delete live.progress;
             controller.abort(new Error('MIGRATION_CANCELLED'));
             return transferJob;
           },
         };
         const stopTracking = () => {
-          if (uploads.get(id) === upload) uploads.delete(id);
+          delete live.upload;
         };
         const settle = (pending: PendingCopy, cancel: boolean) => settleTaskCopy({
           owner, record: pending, settlement: authority, cancel, signal: grant.signal, check: exact, publish, finishMove,
@@ -365,7 +380,8 @@ export function createTaskCopySource(input: {
             owner, member, root, profile: source.profile, version, db: db.client, bindings,
             signal: AbortSignal.any([grant.signal, controller.signal]), settlement: authority, check: exact, recheck: idle,
             record, publish, settle: pending => settle(pending, false),
-            beginUpload: () => uploads.set(id, upload), beforeReceive: stopTracking,
+            report: progress => { if (!live.cancelling) live.progress = progress; },
+            beginUpload: () => { live.upload = upload; }, beforeReceive: stopTracking,
           });
         } catch (error) {
           if (!controller.signal.aborted) throw error;
@@ -486,7 +502,8 @@ export function createTaskCopySource(input: {
           pins[index] = directory(dirs[index]) ?? denied();
         }
         if (!turn) {
-          transferJob = locked(() => transfer(record, authority, prior?.revision, prior?.record, member));
+          const live: Live = { record, db };
+          transferJob = locked(() => during(live, () => transfer(live, authority, prior?.revision, prior?.record, member)));
           input.background.track(transferJob);
           return transferJob;
         }
@@ -522,29 +539,37 @@ export function createTaskCopySource(input: {
         return snapshot(source.device, saved.waiting, true);
       }
 
-      const upload = uploads.get(id);
+      const jobState = active.get(id);
+      const live = jobState?.db === db ? jobState : undefined;
       if (action.action === 'status') {
         const found = read();
-        if (upload && (!found || found.finished)) {
-          upload.check();
-          observed.set(document, { record: upload.record, members, generation, db });
-          return { ...snapshot(source.device, upload.record), cancellable: true };
+        const saved = found?.record;
+        const open = !!found && (found.transferring || found.waiting);
+        if (open) observed.set(document, { record: found.record, revision: found.revision, members, generation, db });
+        if (live && !(found?.finished && saved?.id === live.record.id)) {
+          const record = saved?.id === live.record.id && saved.stage !== 'preparing' ? saved : live.record;
+          if (live.upload && (!found || found.finished)) {
+            live.upload.check();
+            observed.set(document, { record, members, generation, db });
+          }
+          return {
+            ...snapshot(source.device, record),
+            ...((live.upload || !live.cancelling) && { running: true }),
+            ...(live.cancelling && { cancelling: true }),
+            ...(live.upload && !live.cancelling && { cancellable: true }),
+            ...(live.progress && { progress: live.progress }),
+          };
         }
-        if (!found) return local;
-        const view = snapshot(source.device, found.record, watches.has(found.record.id));
-        if (found.transferring || found.waiting) {
-          observed.set(document, { record: found.record, revision: found.revision, members, generation, db });
-          return { ...view, cancellable: true };
-        }
-        return view;
+        if (!saved) return local;
+        return { ...snapshot(source.device, saved, watches.has(saved.id)), ...(open && { cancellable: true }) };
       }
 
-      if (action.action === 'cancel' && upload && observation?.record.id === upload.record.id) {
+      if (action.action === 'cancel' && live?.upload && observation?.record.id === live.record.id) {
         if (observation.db !== db || observation.generation !== generation || observation.record.sessionId !== id ||
             !isDeepStrictEqual(observation.members, members)) denied();
         current();
-        upload.check();
-        return upload.cancel();
+        live.upload.check();
+        return live.upload.cancel();
       }
 
       if (waitJob || observation?.record.peerWait) {
@@ -594,7 +619,8 @@ export function createTaskCopySource(input: {
           assertCopyableSource(member, source.version);
           openTaskProject(member.workingDir, source.profile, true, guard);
           await assertPortableMessages(db.client, id, guard);
-          return transfer({ ...withoutWait(waiting), stage: 'transferring' }, authority, prior.revision, waiting, member);
+          const live: Live = { record: { ...withoutWait(waiting), stage: 'transferring' }, db };
+          return during(live, () => transfer(live, authority, prior.revision, waiting, member));
         });
         input.background.track(transferJob);
         const view = await transferJob;
@@ -624,9 +650,9 @@ export function createTaskCopySource(input: {
         if (!peerGone(error)) throw error;
         authority = settlement = undefined;
       }
-      const job = withSessionRouteLocks([id], () => withCrossProcessLock(path.join(root, 'source-' + id + '.lock'),
-        { label: 'task-copy', waitMs: 0, beforeAttempt: current }, async lock => {
-          if (!lock.held) throw new Error('MIGRATION_TASK_BUSY');
+      const attempt: Live = { record: prior.record, db, ...(action.action === 'cancel' && { cancelling: true }) };
+      const job = locked(() => during(
+        attempt, async () => {
           await source.drain();
           await recheck();
           if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
@@ -684,7 +710,7 @@ export function createTaskCopySource(input: {
           journal.save(settled, guard);
           delivery();
           return snapshot(source.device, settled);
-        }, grant.signal));
+        }));
       input.background.track(job);
       return job;
     }
