@@ -13,6 +13,7 @@ import {
 import { runAsBackgroundDbRpc } from '../rpcAdmission.js';
 import { sampleWorkerMemory } from '../../../process-monitor/worker-memory.js';
 import {
+  isSafeReadOnlySql,
   sanitizeSqlFingerprint,
   summarizeDbRpcTarget,
   WorkerThreadTransport,
@@ -1074,6 +1075,768 @@ describe('WorkerThreadTransport', () => {
       });
     } finally {
       await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['file', 'inline'])('offloads safe concurrent reads to a read-only WAL worker while bulk fork.session blocks primary (%s)', async (workerMode) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-readonly-fork-'));
+    const drizzleDir = path.join(dir, 'drizzle');
+    const dbPath = path.join(dir, 'xdt-readonly-fork.db');
+    const enteredFile = path.join(dir, 'fork-entered.flag');
+    const releaseFile = path.join(dir, 'fork-release.flag');
+    const gatedSqlitePath = path.join(dir, 'gated-sqlite.cjs');
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      fs.mkdirSync(drizzleDir);
+      fs.writeFileSync(
+        path.join(drizzleDir, '0000_init.sql'),
+        'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);',
+        'utf-8',
+      );
+      fs.writeFileSync(
+        gatedSqlitePath,
+        [
+          "const fs = require('node:fs');",
+          `const RealDatabase = require(${JSON.stringify(require.resolve('better-sqlite3'))});`,
+          `const enteredFile = ${JSON.stringify(enteredFile)};`,
+          `const releaseFile = ${JSON.stringify(releaseFile)};`,
+          'module.exports = function GatedDatabase(filename, options) {',
+          '  const db = new RealDatabase(filename, options);',
+          '  if (!options || !options.readonly) {',
+          "    db.function('test_fork_gate', () => {",
+          "      fs.writeFileSync(enteredFile, '1');",
+          '      const deadline = Date.now() + 5000;',
+          '      const sab = new Int32Array(new SharedArrayBuffer(4));',
+          '      while (!fs.existsSync(releaseFile) && Date.now() < deadline) {',
+          '        Atomics.wait(sab, 0, 0, 10);',
+          '      }',
+          '      return 1;',
+          '    });',
+          '  }',
+          '  return db;',
+          '};',
+        ].join('\n'),
+        'utf-8',
+      );
+      createMigratedSmokeDb(dbPath);
+      const Database = (await import('better-sqlite3')).default;
+      const seed = new Database(dbPath);
+      try {
+        seed.pragma('journal_mode = WAL');
+        seed.exec(`
+          CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, working_dir TEXT, project_dir TEXT, model TEXT NOT NULL,
+            provider_id TEXT, effort TEXT NOT NULL, permission_mode TEXT NOT NULL, status TEXT NOT NULL,
+            sdk_session_id TEXT, total_token_usage INTEGER NOT NULL, total_cost_usd REAL NOT NULL,
+            context_tokens INTEGER NOT NULL, context_window INTEGER NOT NULL, context_window_runtime INTEGER,
+            fast_mode INTEGER NOT NULL, cleared_at INTEGER, pinned_at INTEGER, user_send_at INTEGER,
+            agent_kind TEXT NOT NULL, workspace_kind TEXT NOT NULL, codex_history_has_product_prompt INTEGER,
+            parent_session_id TEXT, forked_at_message_id TEXT, agent_device_id TEXT,
+            source TEXT, extra_dirs TEXT, writable_dirs TEXT,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE messages (
+            id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(id),
+            role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT,
+            created_at INTEGER NOT NULL, rewind_at INTEGER
+          );
+          CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
+        `);
+        seed.prepare(
+          `INSERT INTO sessions (
+            id, title, working_dir, model, effort, permission_mode, status,
+            total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
+            agent_kind, workspace_kind, created_at, updated_at
+          ) VALUES ('src-s', 'Origin', '/work', 'm', 'high', 'ask', 'active', 0, 0, 0, 1000, 0, 'cc', 'project', 100, 100)`,
+        ).run();
+        const ins = seed.prepare(
+          'INSERT INTO messages (id, client_id, session_id, role, content, agent_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        );
+        seed.transaction(() => {
+          for (let i = 0; i < 500; i += 1) {
+            ins.run(`src-m-${i}`, `src-c-${i}`, 'src-s', 'assistant', `msg-${i}`, 'cc', 1000 + i);
+          }
+        })();
+      } finally {
+        seed.close();
+      }
+
+      const logs: LogEvent[] = [];
+      transport = new WorkerThreadTransport({
+        ...(workerMode === 'inline'
+          ? { useInlineWorker: true }
+          : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+        userId: 'readonly-test',
+        dbPath,
+        drizzleDir,
+        betterSqliteModulePath: gatedSqlitePath,
+      });
+      transport.on('log', (event) => logs.push(event));
+
+      await transport.send('exec', {
+        sql: `CREATE TEMP TRIGGER hold_fork_probe AFTER INSERT ON messages WHEN NEW.session_id = 'fork-child' AND NEW.client_id = 'fork-c-0'
+          BEGIN
+            SELECT test_fork_gate();
+          END`,
+      });
+      await expect(transport.send('queryOne', { sql: 'SELECT title FROM sessions WHERE id = ?', params: ['src-s'] }))
+        .resolves.toEqual({ title: 'Origin' });
+
+      const newMessageIds = Array.from({ length: 500 }, (_, i) => ({ id: `fork-m-${i}`, clientId: `fork-c-${i}` }));
+      let forkFinished = false;
+      const forkPromise = transport.send('tx', {
+        name: 'fork.session',
+        args: {
+          sourceSessionId: 'src-s',
+          sourceClearedAt: null,
+          targetCreatedAt: 2000,
+          targetRowid: null,
+          newSession: {
+            id: 'fork-child',
+            title: 'Forked',
+            workingDir: '/work',
+            model: 'm',
+            providerId: null,
+            effort: 'high',
+            permissionMode: 'ask',
+            status: 'active',
+            sdkSessionId: null,
+            totalTokenUsage: 0,
+            totalCostUsd: 0,
+            contextTokens: 0,
+            contextWindow: 1000,
+            contextWindowRuntime: null,
+            fastMode: false,
+            clearedAt: null,
+            pinnedAt: null,
+            userSendAt: 3000,
+            agentKind: 'cc',
+            workspaceKind: 'project',
+            codexHistoryHasProductPrompt: null,
+            parentSessionId: 'src-s',
+            forkedAtMessageId: 'src-c-0',
+            agentDeviceId: null,
+            createdAt: 3000,
+            updatedAt: 3000,
+          },
+          uuidMap: [],
+          newMessageIds,
+        },
+      }).then((res) => {
+        forkFinished = true;
+        return res;
+      });
+
+      await vi.waitFor(() => expect(fs.existsSync(enteredFile)).toBe(true), { timeout: 3000 });
+
+      const readCompletedBeforeFork = await transport.send('rawAll', {
+        sql: 'select "id", "title" from "sessions" where "sessions"."id" = ? limit ?',
+        params: ['src-s', 1],
+      }).then((rows) => ({ rows, beforeFork: !forkFinished }));
+
+      expect(readCompletedBeforeFork.rows).toEqual([['src-s', 'Origin']]);
+      expect(readCompletedBeforeFork.beforeFork).toBe(true);
+
+      fs.writeFileSync(releaseFile, '1');
+      await expect(forkPromise).resolves.toEqual({ messageCount: 500 });
+      await expect(
+        transport.send('queryOne', { sql: 'SELECT id, title FROM sessions WHERE id = ?', params: ['fork-child'] }),
+      ).resolves.toEqual({ id: 'fork-child', title: 'Forked' });
+      expect(logs.map((event) => event.payload)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ event: 'dbWorker.init.ok', readonly: true, journalMode: 'wal' }),
+        ]),
+      );
+    } finally {
+      try { fs.writeFileSync(releaseFile, '1'); } catch {}
+      await transport?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies safe read-only SQL conservatively across Drizzle, pragma, temp, UDF, and returning queries', () => {
+    expect(
+      isSafeReadOnlySql('rawAll', {
+        sql: 'select "id", "title", "created_at", "updated_at" from "sessions" where "sessions"."status" != \'deleted\' limit ?',
+      }),
+    ).toBe(true);
+    expect(isSafeReadOnlySql('query', { sql: '\n  SELECT id FROM messages WHERE session_id = ?; ' })).toBe(true);
+    expect(isSafeReadOnlySql('queryOne', { sql: 'SELECT COUNT(*) AS n FROM sessions' })).toBe(true);
+    expect(isSafeReadOnlySql('rawGet', { sql: 'SELECT 1' })).toBe(true);
+
+    const unsafeCases: Array<[string, string]> = [
+      ['run', 'SELECT 1'],
+      ['exec', 'SELECT 1'],
+      ['tx', 'SELECT 1'],
+      ['rawAll', 'INSERT INTO sessions (id) VALUES (?) RETURNING id'],
+      ['rawGet', 'UPDATE sessions SET title = ? WHERE id = ? RETURNING id'],
+      ['rawAll', 'DELETE FROM sessions WHERE id = ? RETURNING id'],
+      ['query', 'WITH cte AS (SELECT 1) SELECT * FROM cte'],
+      ['query', 'SELECT data_version FROM pragma_data_version'],
+      ['query', 'PRAGMA table_info(sessions)'],
+      ['query', 'SELECT writes FROM temp.history_session_writes WHERE session_id = ?'],
+      ['query', 'SELECT * FROM "temp"."custom_table"'],
+      ['query', 'SELECT * FROM `temp`.`custom_table`'],
+      ['query', 'SELECT * FROM [temp].[custom_table]'],
+      ['query', 'SELECT name FROM sqlite_temp_master'],
+      ['query', 'SELECT depth FROM auto_review_projection_batch'],
+      ['query', 'SELECT * FROM cindy_pending_message_publications'],
+      ['query', 'SELECT * FROM db_slimming_targets'],
+      ['query', 'SELECT * FROM db_slimming_bot_boundaries'],
+      ['query', 'SELECT cjk_seg(content) FROM messages'],
+      ['query', 'SELECT tool_result_diagnostics(content) FROM messages'],
+      ['query', 'SELECT * FROM messages_fts WHERE messages_fts MATCH ?'],
+      ['query', 'SELECT * FROM hook_group_messages_fts'],
+      ['query', 'SELECT * FROM chat_messages_vec'],
+      ['query', 'SELECT vec_version()'],
+      ['query', 'SELECT * FROM probe_vec'],
+      ['query', 'SELECT total_changes()'],
+      ['query', 'SELECT changes()'],
+      ['query', 'SELECT last_insert_rowid()'],
+      ['query', 'SELECT 1; SELECT 2'],
+      ['query', 'SELECT 1 -- comment'],
+      ['query', 'SELECT /* block */ 1'],
+    ];
+    for (const [op, sql] of unsafeCases) {
+      expect(isSafeReadOnlySql(op, { sql }), `${op}: ${sql}`).toBe(false);
+    }
+  });
+
+  it('preserves linearizability behind returning writes, keeps unsafe reads on primary, and shuts down reader before closeDb', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-readonly-guard-'));
+    const drizzleDir = path.join(dir, 'drizzle');
+    const dbPath = path.join(dir, 'xdt-readonly-guard.db');
+    const enteredFile = path.join(dir, 'guard-entered.flag');
+    const releaseFile = path.join(dir, 'guard-release.flag');
+    const gatedSqlitePath = path.join(dir, 'gated-sqlite.cjs');
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      fs.mkdirSync(drizzleDir);
+      fs.writeFileSync(
+        path.join(drizzleDir, '0000_init.sql'),
+        'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);',
+        'utf-8',
+      );
+      fs.writeFileSync(
+        gatedSqlitePath,
+        [
+          "const fs = require('node:fs');",
+          `const RealDatabase = require(${JSON.stringify(require.resolve('better-sqlite3'))});`,
+          `const enteredFile = ${JSON.stringify(enteredFile)};`,
+          `const releaseFile = ${JSON.stringify(releaseFile)};`,
+          'module.exports = function GatedDatabase(filename, options) {',
+          '  const db = new RealDatabase(filename, options);',
+          '  if (!options || !options.readonly) {',
+          "    db.function('test_fork_gate', () => {",
+          "      fs.writeFileSync(enteredFile, '1');",
+          '      const deadline = Date.now() + 5000;',
+          '      const sab = new Int32Array(new SharedArrayBuffer(4));',
+          '      while (!fs.existsSync(releaseFile) && Date.now() < deadline) {',
+          '        Atomics.wait(sab, 0, 0, 10);',
+          '      }',
+          '      return 1;',
+          '    });',
+          "    db.function('primary_only_udf', () => 'primary-udf-ok');",
+          '  }',
+          '  return db;',
+          '};',
+        ].join('\n'),
+        'utf-8',
+      );
+      createMigratedSmokeDb(dbPath);
+      const Database = (await import('better-sqlite3')).default;
+      const seed = new Database(dbPath);
+      try {
+        seed.pragma('journal_mode = WAL');
+        seed.exec(`
+          CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, working_dir TEXT, project_dir TEXT, model TEXT NOT NULL,
+            provider_id TEXT, effort TEXT NOT NULL, permission_mode TEXT NOT NULL, status TEXT NOT NULL,
+            sdk_session_id TEXT, total_token_usage INTEGER NOT NULL, total_cost_usd REAL NOT NULL,
+            context_tokens INTEGER NOT NULL, context_window INTEGER NOT NULL, context_window_runtime INTEGER,
+            fast_mode INTEGER NOT NULL, cleared_at INTEGER, pinned_at INTEGER, user_send_at INTEGER,
+            agent_kind TEXT NOT NULL, workspace_kind TEXT NOT NULL, codex_history_has_product_prompt INTEGER,
+            parent_session_id TEXT, forked_at_message_id TEXT, agent_device_id TEXT,
+            source TEXT, extra_dirs TEXT, writable_dirs TEXT,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE messages (
+            id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(id),
+            role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT,
+            created_at INTEGER NOT NULL, rewind_at INTEGER
+          );
+          CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
+        `);
+        seed.prepare(
+          `INSERT INTO sessions (
+            id, title, working_dir, model, effort, permission_mode, status,
+            total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
+            agent_kind, workspace_kind, created_at, updated_at
+          ) VALUES ('src-s', 'Origin', '/work', 'm', 'high', 'ask', 'active', 0, 0, 0, 1000, 0, 'cc', 'project', 100, 100)`,
+        ).run();
+        seed.prepare(
+          'INSERT INTO messages (id, client_id, session_id, role, content, agent_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ).run('src-m-0', 'src-c-0', 'src-s', 'assistant', 'hello', 'cc', 1000);
+      } finally {
+        seed.close();
+      }
+
+      transport = new WorkerThreadTransport({
+        userId: 'guard-test',
+        dbPath,
+        drizzleDir,
+        useInlineWorker: true,
+        betterSqliteModulePath: gatedSqlitePath,
+        readerColdSpawnMinRows: 1,
+        readerIdleCloseMs: 60,
+      });
+
+      await transport.send('exec', {
+        sql: `CREATE TEMP TRIGGER hold_fork_probe AFTER INSERT ON messages WHEN NEW.session_id = 'fork-child' AND NEW.client_id = 'fork-c-0'
+          BEGIN
+            SELECT test_fork_gate();
+          END`,
+      });
+      await expect(transport.send('queryOne', { sql: 'SELECT title FROM sessions WHERE id = ?', params: ['src-s'] }))
+        .resolves.toEqual({ title: 'Origin' });
+
+      let forkFinished = false;
+      const forkPromise = transport.send('tx', {
+        name: 'fork.session',
+        args: {
+          sourceSessionId: 'src-s',
+          sourceClearedAt: null,
+          targetCreatedAt: 2000,
+          targetRowid: null,
+          newSession: {
+            id: 'fork-child',
+            title: 'Forked',
+            workingDir: '/work',
+            model: 'm',
+            providerId: null,
+            effort: 'high',
+            permissionMode: 'ask',
+            status: 'active',
+            sdkSessionId: null,
+            totalTokenUsage: 0,
+            totalCostUsd: 0,
+            contextTokens: 0,
+            contextWindow: 1000,
+            contextWindowRuntime: null,
+            fastMode: false,
+            clearedAt: null,
+            pinnedAt: null,
+            userSendAt: 3000,
+            agentKind: 'cc',
+            workspaceKind: 'project',
+            codexHistoryHasProductPrompt: null,
+            parentSessionId: 'src-s',
+            forkedAtMessageId: 'src-c-0',
+            agentDeviceId: null,
+            createdAt: 3000,
+            updatedAt: 3000,
+          },
+          uuidMap: [],
+          newMessageIds: [{ id: 'fork-m-0', clientId: 'fork-c-0' }],
+        },
+      }).then((res) => {
+        forkFinished = true;
+        return res;
+      });
+
+      await vi.waitFor(() => expect(fs.existsSync(enteredFile)).toBe(true), { timeout: 3000 });
+
+      const offloadedRead = await transport.send('queryOne', {
+        sql: 'SELECT title FROM sessions WHERE id = ?',
+        params: ['src-s'],
+      }).then((row) => ({ row, beforeFork: !forkFinished }));
+      expect(offloadedRead).toEqual({ row: { title: 'Origin' }, beforeFork: true });
+
+      const primaryOnlyUdfRead = transport.send('queryOne', {
+        sql: 'SELECT primary_only_udf() AS value',
+      });
+      const unsafePragmaRead = transport.send('queryOne', {
+        sql: 'SELECT data_version FROM pragma_data_version',
+      }).then((row) => ({ row, afterFork: forkFinished }));
+
+      const returningWrite = transport.send('rawAll', {
+        sql: 'UPDATE sessions SET title = ? WHERE id = ? RETURNING title',
+        params: ['Updated', 'src-s'],
+      });
+      const readBehindReturningWrite = transport.send('queryOne', {
+        sql: 'SELECT title FROM sessions WHERE id = ?',
+        params: ['src-s'],
+      });
+
+      fs.writeFileSync(releaseFile, '1');
+      await expect(forkPromise).resolves.toEqual({ messageCount: 1 });
+      await expect(primaryOnlyUdfRead).resolves.toEqual({ value: 'primary-udf-ok' });
+      await expect(unsafePragmaRead).resolves.toMatchObject({ afterFork: true });
+      await expect(returningWrite).resolves.toEqual([['Updated']]);
+      await expect(readBehindReturningWrite).resolves.toEqual({ title: 'Updated' });
+
+      await vi.waitFor(async () => {
+        const sample = await sampleWorkerMemory();
+        expect(sample.dbWorkers).toBe(1);
+      }, { timeout: 2000 });
+
+      await expect(transport.send('closeDb')).resolves.toBeUndefined();
+    } finally {
+      try { fs.writeFileSync(releaseFile, '1'); } catch {}
+      await transport?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['crash', 'init-failed'] as const)(
+    'retries all concurrent offloaded reads on primary without killing transport when readonly worker fails (%s)',
+    async (failureMode) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-readonly-crash-'));
+      const workerScriptPath = path.join(dir, 'crash-ro-worker.cjs');
+      fs.writeFileSync(
+        workerScriptPath,
+        [
+          "const { parentPort, workerData } = require('node:worker_threads');",
+          'if (workerData && workerData.readonly === true) {',
+          failureMode === 'crash'
+            ? "  parentPort.on('message', () => { process.exit(2); });"
+            : "  parentPort.on('message', (req) => { parentPort.postMessage({ id: req.id, ok: false, error: { code: 'INIT_FAILED', message: 'cannot open readonly db' } }); });",
+          '} else {',
+          "  parentPort.postMessage({ event: 'log', payload: { level: 'info', scope: 'db-worker', payload: { event: 'dbWorker.init.ok', journalMode: 'wal' } } });",
+          "  parentPort.on('message', (req) => {",
+          "    if (req.op === 'closeDb') { parentPort.postMessage({ id: req.id, ok: true, result: undefined }); return; }",
+          "    if (req.op === 'tx') {",
+          '      const timer = setTimeout(() => {',
+          '        parentPort.postMessage({ id: req.id, ok: true, result: { messageCount: 1 } });',
+          '      }, 150);',
+          '      timer.unref?.();',
+          '      return;',
+          '    }',
+          "    parentPort.postMessage({ id: req.id, ok: true, result: [{ source: 'primary' }] });",
+          '  });',
+          '}',
+        ].join('\n'),
+        'utf-8',
+      );
+      const logs: LogEvent[] = [];
+      const terminated: unknown[] = [];
+      const transport = new WorkerThreadTransport({
+        dbPath: path.join(dir, 'fake.db'),
+        workerScriptPath,
+        readerColdSpawnMinRows: 1,
+      });
+      transport.on('log', (event) => logs.push(event));
+      transport.onTerminated((info) => terminated.push(info));
+      try {
+        await expect(transport.send('query', { sql: 'SELECT 1' })).resolves.toEqual([{ source: 'primary' }]);
+        const forkPromise = transport.send('tx', {
+          name: 'fork.session',
+          args: { newMessageIds: [{ id: '1', clientId: '1' }] },
+        });
+        const [firstRead, secondRead] = await Promise.all([
+          transport.send('query', { sql: 'SELECT 1' }),
+          transport.send('query', { sql: 'SELECT 2' }),
+        ]);
+        expect(firstRead).toEqual([{ source: 'primary' }]);
+        expect(secondRead).toEqual([{ source: 'primary' }]);
+        await expect(forkPromise).resolves.toEqual({ messageCount: 1 });
+        expect(terminated).toEqual([]);
+        expect(logs.map((event) => event.payload)).toEqual(
+          expect.arrayContaining([expect.objectContaining({ event: 'dbWorker.readonly.failed' })]),
+        );
+      } finally {
+        await transport.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('rejects non-read ops inside a readonly worker directly via worker-side defense in depth', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-readonly-forbid-'));
+    const drizzleDir = path.join(dir, 'drizzle');
+    const dbPath = path.join(dir, 'xdt-readonly-forbid.db');
+    let readerWorker: import('node:worker_threads').Worker | undefined;
+    try {
+      fs.mkdirSync(drizzleDir);
+      fs.writeFileSync(
+        path.join(drizzleDir, '0000_init.sql'),
+        'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);',
+        'utf-8',
+      );
+      createMigratedSmokeDb(dbPath);
+      const Database = (await import('better-sqlite3')).default;
+      const seed = new Database(dbPath);
+      try {
+        seed.pragma('journal_mode = WAL');
+      } finally {
+        seed.close();
+      }
+      const workerScriptPath = await buildDbWorkerBundle(path.join(dir, 'build'));
+      const { Worker } = await import('node:worker_threads');
+      readerWorker = new Worker(workerScriptPath, {
+        workerData: {
+          dbPath,
+          readonly: true,
+          betterSqliteModulePath: require.resolve('better-sqlite3'),
+        },
+      });
+      const rpc = (req: Record<string, unknown>) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          const onMsg = (msg: Record<string, unknown>) => {
+            if (msg.id !== req.id) return;
+            readerWorker!.off('message', onMsg);
+            resolve(msg);
+          };
+          readerWorker!.on('message', onMsg);
+          readerWorker!.postMessage(req);
+        });
+      await expect(rpc({ id: 1, op: 'query', args: { sql: 'SELECT name FROM worker_smoke' } })).resolves.toMatchObject({
+        ok: true,
+        result: [{ name: 'alice' }],
+      });
+      await expect(rpc({ id: 2, op: 'run', args: { sql: "INSERT INTO worker_smoke (name) VALUES ('bad')" } })).resolves.toMatchObject({
+        ok: false,
+        error: expect.objectContaining({ code: 'READONLY_OP_FORBIDDEN' }),
+      });
+      await expect(rpc({
+        id: 3,
+        op: 'tx',
+        args: { name: 'fork.session', args: {} },
+        memberAdmission: new Int32Array(new SharedArrayBuffer(4)),
+      })).resolves.toMatchObject({
+        ok: false,
+        error: expect.objectContaining({ code: 'READONLY_OP_FORBIDDEN' }),
+      });
+      await expect(rpc({ id: 4, op: 'closeDb' })).resolves.toMatchObject({ ok: true });
+    } finally {
+      await readerWorker?.terminate();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('disables read-only offload when primary mutates journal_mode away from WAL', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-nonwal-'));
+    const drizzleDir = path.join(dir, 'drizzle');
+    const dbPath = path.join(dir, 'xdt-nonwal.db');
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      fs.mkdirSync(drizzleDir);
+      fs.writeFileSync(
+        path.join(drizzleDir, '0000_init.sql'),
+        'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);',
+        'utf-8',
+      );
+      createMigratedSmokeDb(dbPath);
+      const Database = (await import('better-sqlite3')).default;
+      const seed = new Database(dbPath);
+      try {
+        seed.pragma('journal_mode = WAL');
+        seed.exec(`
+          CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, working_dir TEXT, project_dir TEXT, model TEXT NOT NULL,
+            provider_id TEXT, effort TEXT NOT NULL, permission_mode TEXT NOT NULL, status TEXT NOT NULL,
+            sdk_session_id TEXT, total_token_usage INTEGER NOT NULL, total_cost_usd REAL NOT NULL,
+            context_tokens INTEGER NOT NULL, context_window INTEGER NOT NULL, context_window_runtime INTEGER,
+            fast_mode INTEGER NOT NULL, cleared_at INTEGER, pinned_at INTEGER, user_send_at INTEGER,
+            agent_kind TEXT NOT NULL, workspace_kind TEXT NOT NULL, codex_history_has_product_prompt INTEGER,
+            parent_session_id TEXT, forked_at_message_id TEXT, agent_device_id TEXT,
+            source TEXT, extra_dirs TEXT, writable_dirs TEXT,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE messages (
+            id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(id),
+            role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT,
+            created_at INTEGER NOT NULL, rewind_at INTEGER
+          );
+        `);
+        seed.prepare(
+          `INSERT INTO sessions (
+            id, title, working_dir, model, effort, permission_mode, status,
+            total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
+            agent_kind, workspace_kind, created_at, updated_at
+          ) VALUES ('src-s', 'Origin', '/work', 'm', 'high', 'ask', 'active', 0, 0, 0, 1000, 0, 'cc', 'project', 100, 100)`,
+        ).run();
+        seed.prepare(
+          'INSERT INTO messages (id, client_id, session_id, role, content, agent_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ).run('src-m-0', 'src-c-0', 'src-s', 'assistant', 'hello', 'cc', 1000);
+      } finally {
+        seed.close();
+      }
+
+      const logs: LogEvent[] = [];
+      transport = new WorkerThreadTransport({
+        userId: 'nonwal-test',
+        dbPath,
+        drizzleDir,
+        useInlineWorker: true,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+        readerColdSpawnMinRows: 1,
+      });
+      transport.on('log', (event) => logs.push(event));
+      await transport.send('exec', { sql: 'PRAGMA journal_mode = DELETE' });
+      const forkPromise = transport.send('tx', {
+        name: 'fork.session',
+        args: {
+          sourceSessionId: 'src-s',
+          sourceClearedAt: null,
+          targetCreatedAt: 2000,
+          targetRowid: null,
+          newSession: {
+            id: 'fork-child',
+            title: 'Forked',
+            workingDir: '/work',
+            model: 'm',
+            providerId: null,
+            effort: 'high',
+            permissionMode: 'ask',
+            status: 'active',
+            sdkSessionId: null,
+            totalTokenUsage: 0,
+            totalCostUsd: 0,
+            contextTokens: 0,
+            contextWindow: 1000,
+            contextWindowRuntime: null,
+            fastMode: false,
+            clearedAt: null,
+            pinnedAt: null,
+            userSendAt: 3000,
+            agentKind: 'cc',
+            workspaceKind: 'project',
+            codexHistoryHasProductPrompt: null,
+            parentSessionId: 'src-s',
+            forkedAtMessageId: 'src-c-0',
+            agentDeviceId: null,
+            createdAt: 3000,
+            updatedAt: 3000,
+          },
+          uuidMap: [],
+          newMessageIds: [{ id: 'fork-m-0', clientId: 'fork-c-0' }],
+        },
+      });
+      await expect(transport.send('queryOne', { sql: 'SELECT title FROM sessions WHERE id = ?', params: ['src-s'] }))
+        .resolves.toEqual({ title: 'Origin' });
+      await expect(forkPromise).resolves.toEqual({ messageCount: 1 });
+      expect(logs.some((event) => (event.payload as { readonly?: boolean }).readonly === true)).toBe(false);
+    } finally {
+      await transport?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers from readonly SQLITE_CANTOPEN init failure with warn telemetry, timeout teardown, and primary crash cleanup', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-readonly-lifecycle-'));
+    const cantopenScript = path.join(dir, 'cantopen-worker.cjs');
+    fs.writeFileSync(
+      cantopenScript,
+      [
+        "const { parentPort, workerData } = require('node:worker_threads');",
+        'if (workerData && workerData.readonly === true) {',
+        "  parentPort.postMessage({ event: 'log', payload: { level: 'warn', scope: 'db-worker', payload: { event: 'dbWorker.init.failed', readonly: true, code: 'SQLITE_CANTOPEN', error: 'unable to open database file' } } });",
+        "  parentPort.on('message', (req) => {",
+        "    parentPort.postMessage({ id: req.id, ok: false, error: { code: 'SQLITE_CANTOPEN', message: 'unable to open database file' } });",
+        '  });',
+        '} else {',
+        "  parentPort.postMessage({ event: 'log', payload: { level: 'info', scope: 'db-worker', payload: { event: 'dbWorker.init.ok', journalMode: 'wal' } } });",
+        "  parentPort.on('message', (req) => {",
+        "    if (req.op === 'closeDb') { parentPort.postMessage({ id: req.id, ok: true, result: undefined }); return; }",
+        "    if (req.op === 'tx') { const t = setTimeout(() => parentPort.postMessage({ id: req.id, ok: true, result: { messageCount: 1 } }), 120); t.unref?.(); return; }",
+        "    parentPort.postMessage({ id: req.id, ok: true, result: [{ source: 'primary' }] });",
+        '  });',
+        '}',
+      ].join('\n'),
+      'utf-8',
+    );
+    const timeoutRecoveryScript = path.join(dir, 'timeout-ro-worker.cjs');
+    fs.writeFileSync(
+      timeoutRecoveryScript,
+      [
+        "const { parentPort, workerData } = require('node:worker_threads');",
+        'if (workerData && workerData.readonly === true) {',
+        "  parentPort.on('message', (req) => {",
+        "    if (req.op === 'closeDb') { parentPort.postMessage({ id: req.id, ok: true, result: undefined }); return; }",
+        "    if (req.args && req.args.sql === 'SELECT 999') return;",
+        "    parentPort.postMessage({ id: req.id, ok: true, result: [{ source: 'readonly' }] });",
+        '  });',
+        '} else {',
+        "  parentPort.postMessage({ event: 'log', payload: { level: 'info', scope: 'db-worker', payload: { event: 'dbWorker.init.ok', journalMode: 'wal' } } });",
+        "  parentPort.on('message', (req) => {",
+        "    if (req.op === 'closeDb') { parentPort.postMessage({ id: req.id, ok: true, result: undefined }); return; }",
+        "    if (req.op === 'tx') { const t = setTimeout(() => parentPort.postMessage({ id: req.id, ok: true, result: { messageCount: 1 } }), 60); t.unref?.(); return; }",
+        "    parentPort.postMessage({ id: req.id, ok: true, result: [{ source: 'primary' }] });",
+        '  });',
+        '}',
+      ].join('\n'),
+      'utf-8',
+    );
+
+    const cantopenLogs: LogEvent[] = [];
+    const cantopenTransport = new WorkerThreadTransport({
+      dbPath: path.join(dir, 'missing.db'),
+      workerScriptPath: cantopenScript,
+      readerColdSpawnMinRows: 1,
+    });
+    cantopenTransport.on('log', (event) => cantopenLogs.push(event));
+
+    try {
+      await expect(cantopenTransport.send('query', { sql: 'SELECT 1' })).resolves.toEqual([{ source: 'primary' }]);
+      const fork1 = cantopenTransport.send('tx', {
+        name: 'fork.session',
+        args: { newMessageIds: [{ id: '1', clientId: '1' }] },
+      });
+      await expect(cantopenTransport.send('query', { sql: 'SELECT 1' })).resolves.toEqual([{ source: 'primary' }]);
+      await expect(fork1).resolves.toEqual({ messageCount: 1 });
+      expect(cantopenLogs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            level: 'warn',
+            payload: expect.objectContaining({ event: 'dbWorker.init.failed', readonly: true, code: 'SQLITE_CANTOPEN' }),
+          }),
+        ]),
+      );
+    } finally {
+      await cantopenTransport.close();
+    }
+
+    const recoveryTransport = new WorkerThreadTransport({
+      dbPath: path.join(dir, 'recover.db'),
+      workerScriptPath: timeoutRecoveryScript,
+      readerColdSpawnMinRows: 1,
+      readerIdleCloseMs: 40,
+      rpcTimeoutMs: 400,
+    });
+    try {
+      await expect(recoveryTransport.send('query', { sql: 'SELECT 1' })).resolves.toEqual([{ source: 'primary' }]);
+      const fork2 = recoveryTransport.send('tx', {
+        name: 'fork.session',
+        args: { newMessageIds: [{ id: '1', clientId: '1' }] },
+      });
+      const hangingRead = recoveryTransport.send('query', { sql: 'SELECT 999' });
+      await expect(fork2).resolves.toEqual({ messageCount: 1 });
+      await expect(hangingRead).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+
+      await vi.waitFor(async () => {
+        const sample = await sampleWorkerMemory();
+        expect(sample.dbWorkers).toBe(1);
+      }, { timeout: 2000 });
+
+      const fork3 = recoveryTransport.send('tx', {
+        name: 'fork.session',
+        args: { newMessageIds: [{ id: '1', clientId: '1' }] },
+      });
+      await expect(recoveryTransport.send('query', { sql: 'SELECT 1' })).resolves.toEqual([{ source: 'readonly' }]);
+      await expect(fork3).resolves.toEqual({ messageCount: 1 });
+
+      await recoveryTransport.terminateForTest();
+      await vi.waitFor(async () => {
+        const sample = await sampleWorkerMemory();
+        expect(sample.dbWorkers ?? 0).toBe(0);
+      }, { timeout: 2000 });
+      const closeStart = performance.now();
+      await recoveryTransport.close();
+      expect(performance.now() - closeStart).toBeLessThan(1000);
+    } finally {
+      await recoveryTransport.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

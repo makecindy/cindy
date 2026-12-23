@@ -463,4 +463,44 @@ describe('tx session.importShare', () => {
     expect(lead.orca_role).toBeNull();
     expect(db.prepare('SELECT COUNT(*) AS n FROM orca_teams').get()).toEqual({ n: 0 });
   });
+
+  it('imports multi-batch messages atomically and rolls back on tail-batch failure', () => {
+    const args = validArgs();
+    args.args.messages = Array.from({ length: 425 }, (_, i) => ({
+      id: `mb-${i}`,
+      clientId: `mb-c-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: JSON.stringify(`body-${i}`),
+      toolUseId: null,
+      agentMeta: null,
+      agentKind: 'cc',
+      createdAt: 1700000000000 + i,
+      rewindAt: null,
+    }));
+    expect(tx(db, args)).toEqual({ messageCount: 425 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get('new-session-1')).toEqual({
+      n: 425,
+    });
+
+    const failing = validArgs();
+    failing.args.session.id = 'new-session-rollback';
+    failing.args.messages = Array.from({ length: 425 }, (_, i) => ({
+      id: `rb-${i}`,
+      clientId: `rb-c-${i}`,
+      role: 'assistant',
+      content: i === 410 ? (42 as unknown as string) : JSON.stringify(`body-${i}`),
+      toolUseId: null,
+      agentMeta: null,
+      agentKind: 'cc',
+      createdAt: 1700000000000 + i,
+      rewindAt: null,
+    }));
+    expect(() => tx(db, failing)).toThrow();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE id = ?').get('new-session-rollback')).toEqual({
+      n: 0,
+    });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get('new-session-rollback')).toEqual({
+      n: 0,
+    });
+  });
 });

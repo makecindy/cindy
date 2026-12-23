@@ -11,6 +11,7 @@ import { dispatch, serializeWorkerError } from './dispatcher.js';
 import { clearStatementCache } from './statementCache.js';
 import { readLocalWorktreeReferences } from './worktreeReferences.js';
 import {
+  createReadOnlyWorkerDatabase,
   createWorkerDatabase,
   createWorkerOptimizeController,
   createWorkerWalCheckpointController,
@@ -31,6 +32,8 @@ const activeWorkerPort = workerPort;
 
 const moduleRequire = createRequire(import.meta.url);
 const startupOptions = (workerData ?? {}) as DbWorkerStartupOptions;
+const isReadOnlyWorker = startupOptions.readonly === true;
+const READONLY_ALLOWED_OPS = new Set(['query', 'queryOne', 'rawAll', 'rawGet', 'closeDb']);
 const DatabaseCtor = loadDatabaseConstructor(startupOptions.betterSqliteModulePath);
 
 let db: Database.Database | null = null;
@@ -51,6 +54,13 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
       corruptionError ??= new Error('database corruption reported by another connection');
     }
     startDbRequest(req.startState);
+    if (isReadOnlyWorker) {
+      if (req.memberAdmission || req.memberFence || !READONLY_ALLOWED_OPS.has(req.op)) {
+        throw Object.assign(new Error(`readonly db worker rejected op: ${req.op}`), {
+          code: 'READONLY_OP_FORBIDDEN',
+        });
+      }
+    }
     const state = req.memberAdmission;
     const result = state ? requireReadyDb().transaction(() => {
       if (corruptionError) throw createCorruptDbUnavailableError(corruptionError);
@@ -60,13 +70,16 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id, committing: true }));
       return result;
     }).immediate() : await dispatchRequest(req);
-    if (state || isMutatingWorkerOp(req.op)) {
+    if (!isReadOnlyWorker && (state || isMutatingWorkerOp(req.op))) {
       walCheckpointController?.notifyWrite();
     }
     activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
   } catch (err) {
     if (isSqliteCorruption(err)) {
       corruptionError = err;
+      if (startupOptions.corruptionFlag) {
+        Atomics.store(startupOptions.corruptionFlag, 0, 1);
+      }
       optimizeController?.stop();
       walCheckpointController?.stop();
     }
@@ -94,6 +107,13 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
   walCheckpointController?.stop();
   walCheckpointController = null;
   try {
+    if (opts.readonly === true) {
+      db = createReadOnlyWorkerDatabase(DatabaseCtor, opts, {
+        postLog: (payload) => postEvent('log', payload),
+      });
+      initError = null;
+      return;
+    }
     db = createWorkerDatabase(DatabaseCtor, opts, {
       postLog: (payload) => postEvent('log', payload),
       postVecStatus: (payload) => postEvent('vec-status', payload),
@@ -105,6 +125,9 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
       const onBackgroundCorruption = (err: unknown) => {
         if (corruptionError) return;
         corruptionError = err;
+        if (startupOptions.corruptionFlag) {
+          Atomics.store(startupOptions.corruptionFlag, 0, 1);
+        }
         optimizeController?.stop();
         walCheckpointController?.stop();
         postEvent('corruption', serializeWorkerError(err));
@@ -133,10 +156,11 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
     initError = serializeWorkerError(err);
     db = null;
     postEvent('log', {
-      level: 'error',
+      level: opts.readonly === true ? 'warn' : 'error',
       scope: 'db-worker',
       payload: {
         event: 'dbWorker.init.failed',
+        ...(opts.readonly === true ? { readonly: true } : {}),
         userId: opts.userId,
         dbPath: opts.dbPath,
         error: initError.message,
@@ -194,6 +218,12 @@ function isMutatingWorkerOp(op: string): boolean {
 
 function requireReadyDb(): Database.Database {
   if (db) return db;
+  if (isReadOnlyWorker && initError && !isSqliteCorruption(initError) && initError.code !== 'READONLY_NON_WAL') {
+    const err = new Error(`readonly db worker init failed (${initError.code}): ${initError.message}`) as
+      Error & { code?: string };
+    err.code = 'INIT_FAILED';
+    throw err;
+  }
   const err = new Error(initError ? initError.message : 'db worker is not initialized') as
     Error & { code?: string };
   err.code = initError ? initError.code : 'INIT_FAILED';
