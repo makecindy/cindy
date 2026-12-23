@@ -39,6 +39,8 @@ mkdir -p "$CINDY_HOST_DATA_DIR"
 "$HOST_CLI" login --region=global --no-open
 ```
 
+`cindy-host login` 不支持邮箱验证码。通过浏览器登录时，可使用 CLI 列出的社交账号（`--method=<登录方式>`）或企业 SSO（`--org=<组织标识>`）。使用手机验证码的条件和步骤见下文。
+
 按 CLI 提示选择该账号支持的登录方式，在浏览器打开它给出的授权链接并完成确认，等待终端报告登录完成。非交互终端可加 `--method=<登录方式>` 选择账号支持的方式，首次批准仍需完成。请勿把授权链接或 profile 中的令牌写进 CI 日志。
 
 ### 用手机号在 SSH 终端登录

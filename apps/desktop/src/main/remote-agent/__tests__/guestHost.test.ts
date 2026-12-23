@@ -15,7 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { managedSkillDigest } from '../managedSkillDigest';
-import { createRemoteAgentHost, hostSessionIdFor, type HostedStartInput } from '../host/runHost';
+import { createRemoteAgentHost, hostSessionIdFor, REMOTE_AGENT_HOST_IDLE_MS, type HostedStartInput } from '../host/runHost';
 import { TunnelLinkActivity } from '../host/linkActivity';
 import { installExecutionReporting } from '../../usage/companyTokenFacts';
 import * as runTunnel from '../host/tunnel';
@@ -41,6 +41,7 @@ function makeHost(
   started: Started[],
   options: {
     nativeId?: string;
+    onNativeClose?: AgentSessionHandle['close'];
     withPollAuthorizationSnapshot?: Parameters<typeof createRemoteAgentHost>[0]['withPollAuthorizationSnapshot'];
     authorized?: () => boolean;
     directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
@@ -60,6 +61,7 @@ function makeHost(
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
+    readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
   } = {},
 ) {
   const bindGuestProviderRoute = options.bindGuestProviderRoute === false
@@ -69,6 +71,7 @@ function makeHost(
     forkHosted: options.forkHosted,
     directGuestExecution: options.directGuestExecution,
     isAgentAvailable: () => true,
+    ...(options.readLimits ? { readLimits: options.readLimits } : {}),
     startHosted: async (input) => {
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
@@ -81,7 +84,7 @@ function makeHost(
         },
         async steer() {},
         async abort() {},
-        async close() {},
+        async close(teardown) { await options.onNativeClose?.(teardown); },
         async setVendorOptions(patch) {
           record.calls.push({ method: 'setVendorOptions', args: [patch] });
         },
@@ -942,6 +945,25 @@ describe('guest resume', () => {
   });
 });
 
+describe('shared run after its user is gone', () => {
+  it('ends the native session once nobody has read it for the idle limit', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    const nativeClose = vi.fn(async () => {});
+    const host = makeHost([], { onNativeClose: nativeClose });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await vi.advanceTimersByTimeAsync(REMOTE_AGENT_HOST_IDLE_MS - 10_000);
+      expect(nativeClose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(nativeClose).toHaveBeenCalledExactlyOnceWith({ reason: 'navigation' });
+    } finally {
+      vi.useRealTimers();
+      await host.dispose();
+    }
+  });
+});
+
 describe('shared-model native fork', () => {
   it.each([['claude-code', GUEST], ['codex', GUEST], ['pi', GUEST], ['claude-code', OWNER]] as const)('keeps %s children for %s across restart and rejects foreign history', async (agentKind, controller) => {
     const started: Started[] = [];
@@ -1187,6 +1209,18 @@ describe('guest provider access and usage', () => {
       expect(await read()).toEqual([{ ...preceding, ...extra }, preceding, { ...finalData, ...extra }, finalData]);
       expect(estimateTurn).toHaveBeenCalledTimes(controller === GUEST ? 2 : 0);
     } finally { releaseDone(); host.dispose(); tunnel.mockRestore(); }
+  });
+
+  it('uses the owner-specific capacity instead of the shared global capacity', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { readLimits: () => ({ perDevice: 1, total: 1, ownerPerDevice: 2, ownerTotal: 2 }) });
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('owner-1') } });
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('owner-2') } });
+      await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 2_000 });
+    } finally {
+      host.dispose();
+    }
   });
 
   it('meters guest turns into the guest ledger and same-account turns into the owner ledger', async () => {

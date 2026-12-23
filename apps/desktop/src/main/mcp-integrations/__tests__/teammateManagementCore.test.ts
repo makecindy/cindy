@@ -359,6 +359,24 @@ describe('teammateManagementCore', () => {
     expect(spies.resetWallpaper).toHaveBeenCalled();
   });
 
+  it('forwards the avatar precondition and stops before wallpaper changes on conflict', async () => {
+    const { ports, spies } = makePorts();
+    spies.updateProfile.mockRejectedValueOnce(Object.assign(new Error('Avatar changed'), { code: 'PRECONDITION_FAILED' }));
+    const result = await createTeammateManagementCore(ports).manageProfile({
+      callerSessionId: 't1',
+      teammateId: 'bot-grok',
+      operation: {
+        action: 'update', expected_version: 3, avatar: '🦊', expected_avatar: '🐼',
+        name: 'New name', wallpaper: { follow_app: true },
+      },
+    });
+    expect(spies.updateProfile).toHaveBeenCalledWith({
+      id: 'bot-grok', avatar: '🦊', expectedAvatar: '🐼', name: 'New name',
+    }, 3);
+    expect(result).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(spies.resetWallpaper).not.toHaveBeenCalled();
+  });
+
   it('manages capabilities, personal skills (including enable/disable), projects, memory, voice, and channels', async () => {
     const { ports, spies } = makePorts();
     const core = createTeammateManagementCore(ports);

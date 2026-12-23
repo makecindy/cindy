@@ -50,6 +50,7 @@ import { buildTelegramAdapter } from '../../telegram/adapter';
 import { buildWecomAdapter } from '../../wecom/adapter';
 import { encodeWecomGroupLane, type TelegramIM, type WecomIM } from '@cindy/im';
 import { ChannelReplyUnavailableError } from '../../../maker-ipc/channelReplyRequest';
+import { officialCompanionLane } from '../../../hook-control/officialCompanionLane';
 import { feishuLaneFromRoute } from '../imBotBindingRoute';
 import {
   withChannelTurnSource,
@@ -429,6 +430,36 @@ describe('background output route recovery', () => {
       expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, topic,
         { attached: false, companionChannel: true }, source);
     } finally { output.unregister(); }
+  });
+
+  it('does not block official hook companion lanes when self-built IM bots are connected', async () => {
+    const im = { getStatus: mocks.status, getOwnerUserId: () => 'user-1' } as unknown as WecomIM;
+    const wecomOutput = createImOrchestrator(
+      buildWecomAdapter(im, null, {} as ImChannelAdapter['config'], { companionBotId: 'buddy' }),
+      { instanceKey: 'wecom#official-isolation' },
+    );
+    const officialWecomKey = officialCompanionLane('wecom', 'wecom:dm:aib-bot:user-1:g1').routeKey;
+    const officialFeishuKey = officialCompanionLane('feishu', 'feishu:topic:cli_official:oc_1:om_1:ou_1:g1').routeKey;
+    try {
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: officialWecomKey }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting')),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: officialFeishuKey }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), { sessionId: session.id, clientId: 'orig-1' }),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.deliveryFailure).not.toHaveBeenCalled();
+    } finally {
+      wecomOutput.unregister();
+    }
   });
 
   it.each(['ou_owner', 'ou_previous'])('checks native private-topic owner %s before cold output', async owner => {

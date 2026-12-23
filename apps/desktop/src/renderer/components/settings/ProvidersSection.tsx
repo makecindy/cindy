@@ -1,6 +1,7 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
-import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
+import { duplicateSubscriptionProviders, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
@@ -75,9 +76,10 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
 import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
 
 import {
@@ -176,6 +178,7 @@ import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRef
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
+import { remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
 import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { isCustomRoutedProvider, isOrganizationManagedProvider, storedCustomProviderId } from '@cindy/model-providers';
@@ -396,7 +399,7 @@ function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
     provider.source === 'builtin' &&
     provider.id !== 'xd' &&
     !provider.subscriptionPool &&
-    (['openai', 'anthropic', 'xai'].includes(provider.id) ||
+    (['openai', 'anthropic', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(provider.id) ||
       (provider.auth.method === 'oauth' && !!provider.auth.oauth) ||
       (provider.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(provider.id)))
   );
@@ -930,6 +933,7 @@ function DetailHeader({
             defaultUsage={usageCard}
             dashboard={dashboard ?? undefined}
             expectAccounts={provider?.connected === true}
+            localHost={target.kind === 'local'}
             openAiAccounts={openAiGroup.accounts}
           />
         )}
@@ -1565,7 +1569,7 @@ function GenericOAuthHeader({
   const xaiDeviceFlow = provider.auth.native === 'xai';
   const { deviceCode, browserUrl, clearDeviceCode, beginOwnedLogin, cancelOwnedLogin } =
     pageHooks.useProviderOAuthDeviceCode(provider.id, {
-      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex',
+      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex' || provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
     });
 
   const handleLogin = useCallback(async (method: 'browser' | 'device' = 'browser') => {
@@ -3028,16 +3032,23 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       if (!entry) return null;
       open = () => { selectEngine(entry.key); return `${selectedId ?? ''}\n\n\n${entry.key}`; };
     } else {
-      const entry = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
-      if (!entry) return null;
-      open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      const direct = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
+      const owner = direct ? undefined : taskGroups.memberOf.get(remoteProviderEntryKey(source.agentDeviceId, source.providerId));
+      if (owner?.deviceId === null) {
+        if (!byId.has(owner.providerId)) return null;
+        open = () => { selectProvider(owner.providerId); return `${owner.providerId}\n\n\n`; };
+      } else {
+        const entry = direct ?? (owner && ownRemoteProviders.find((item) => item.deviceId === owner.deviceId && item.provider.id === owner.providerId));
+        if (!entry) return null;
+        open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      }
     }
     return () => {
       setFocusedModel(null);
       beginRoutingReturn(open());
       onRoutingChange(false);
     };
-  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId]);
+  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId, taskGroups.memberOf]);
   const receivedShareWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_RECEIVED_PARAM);
@@ -3240,6 +3251,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             savedProviderId: p.id,
             ...((isGlmApiBase(rt.baseUrl) || isGlmPresetRoute(rt.baseUrl, rt.catalogPresetId)) && { refreshBatch }),
           });
+          if (r.detail === MODEL_DISCOVERY_CONTEXT_CHANGED) {
+            toast.error(t('settings.providers.models.refreshFailed'));
+            refetch();
+            return;
+          }
           if (r.glmFlashProbe === 'unavailable' && rt.models.some(hasGlmFlashDiscovery)) {
             rt.models = rt.models.map(clearGlmFlashDiscovery);
             flashAccessRevoked = true;
@@ -3256,9 +3272,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           }
           refreshedAgents.add(agent);
           if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
-          const openRouterCatalog = /^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(rt.baseUrl)
-            ? (rt.modelsUrl ?? 'https://openrouter.ai/api/v1/models')
-            : undefined;
+          const openRouterCatalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, rt.modelsUrl ?? config.auth?.oauth?.modelsDiscoveryUrl);
           const merged = appendDiscoveredCustomProviderModels(
             rt.models,
             r.models,

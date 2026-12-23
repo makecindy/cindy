@@ -22,6 +22,8 @@ export interface DbSlimmingScanResult {
   archivedTaskCount: number;
   messageCount: number;
   estimatedMessageBytes: number;
+  auxReclaimableCount?: number;
+  auxReclaimableBytes?: number;
   databaseBytes: number;
   temporaryBytesRequired: number;
   databaseVolumeFreeBytes: number | null;
@@ -39,7 +41,13 @@ export interface DbSlimmingScheduleInput {
   backupDirectoryGrantId?: string;
 }
 
-export type DbSlimmingScheduleResult = { scheduled: true } | { scheduled: false };
+export type DbSlimmingScheduleResult = { scheduled: true; restartAttempt?: string } | { scheduled: false };
+
+export type DbSlimmingRestartOutcome = 'accepted' | 'refused';
+
+export interface DbSlimmingRestartOutcomeResult {
+  outcome: DbSlimmingRestartOutcome;
+}
 
 export type DbSlimmingStartupPhase =
   | 'preparing'

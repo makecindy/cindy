@@ -9,6 +9,7 @@ const NON_DESKTOP_SETUP_SOURCES = new Set([
   'telegram',
   'wecom',
   'wecom-hook',
+  'dingtalk-hook',
   'imessage',
 ]);
 

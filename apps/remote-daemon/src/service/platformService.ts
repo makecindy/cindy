@@ -53,6 +53,7 @@ export function buildPlatformServiceSpec(options: {
   daemonRoot: string;
   nodeExecutable: string;
   appBundleExecutable?: string;
+  macSupervisorExecutable?: string;
   brandSlug?: string;
 }): PlatformServiceSpec {
   const { platform, homeDir, daemonRoot, nodeExecutable, appBundleExecutable } = options;
@@ -68,7 +69,9 @@ export function buildPlatformServiceSpec(options: {
     const unitPath = path.posix.join(homeDir, 'Library', 'LaunchAgents', `${label}.plist`);
     const stdoutLog = path.posix.join(paths.logsDir, 'remote-daemon.stdout.log');
     const stderrLog = path.posix.join(paths.logsDir, 'remote-daemon.stderr.log');
-    const args = [nodeExecutable, paths.supervisorFile, 'supervise'];
+    const supervisor = options.macSupervisorExecutable;
+    if (supervisor) assertNoControlChars(supervisor, 'macSupervisorExecutable');
+    const args = supervisor ? [supervisor, 'supervise'] : [nodeExecutable, paths.supervisorFile, 'supervise'];
     if (appBundleExecutable) args.push('--app-bundle-exec', appBundleExecutable);
     const programArgs = args.map((arg) => `    <string>${xmlEscape(arg)}</string>`).join('\n');
     const content = `<?xml version="1.0" encoding="UTF-8"?>
@@ -85,8 +88,8 @@ ${programArgs}
   <dict>
     <key>CINDY_REMOTE_DAEMON_ROOT</key>
     <string>${xmlEscape(paths.root)}</string>
-    <key>CINDY_REMOTE_DAEMON_NODE</key>
-    <string>${xmlEscape(nodeExecutable)}</string>
+    ${supervisor ? '<key>CINDY_REMOTE_DAEMON_MAC_SUPERVISOR</key>\n    <string>1</string>' :
+      `<key>CINDY_REMOTE_DAEMON_NODE</key>\n    <string>${xmlEscape(nodeExecutable)}</string>`}
     <key>PATH</key>
     <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>

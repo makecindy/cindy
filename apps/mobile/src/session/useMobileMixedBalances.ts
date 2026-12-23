@@ -1,3 +1,4 @@
+import { collectSharedQuotaAccounts, type SharedQuotaAccounts } from './mobileSharedQuota';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { capacityPlanLabel, sanitizeSubscriptionCapacityEstimates } from '@cindy/maker-shared/subscription-capacity';
@@ -52,7 +53,7 @@ function mergeRouteQuotaSamples(target: RouteQuotaSamples, source: RouteQuotaSam
 
 export function useMixedBalanceSnapshot<T>(
   deviceId: string, routeIds: readonly string[], visible: boolean,
-  calculate: (nowMs: number, readings: ReadonlyMap<string, number>) => { value: T; nextResetAtMs: number | null },
+  calculate: (nowMs: number, readings: ReadonlyMap<string, number>, sharedQuotaAccounts?: SharedQuotaAccounts) => { value: T; nextResetAtMs: number | null },
 ): T | null {
   const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
   const cacheRevision = useSyncExternalStore(
@@ -79,7 +80,7 @@ export function useMixedBalanceSnapshot<T>(
     const sub = AppState.addEventListener('change', (next) => setForeground(next === 'active'));
     return () => sub.remove();
   }, [visible]);
-  const [state, setState] = useState<{ binding: string; samples: RouteQuotaSamples } | null>(null);
+  const [state, setState] = useState<{ binding: string; samples: RouteQuotaSamples; sharedQuotaAccounts: SharedQuotaAccounts } | null>(null);
   useEffect(() => {
     if (!visible || !key || !deviceId || status !== 'online' || !foreground || AppState.currentState !== 'active') return;
     let active = true;
@@ -88,6 +89,7 @@ export function useMixedBalanceSnapshot<T>(
     void (async () => {
       const ids = key.split('\u0001');
       const samples: RouteQuotaSamples = new Map();
+      const sharedQuotaAccounts: ReturnType<typeof collectSharedQuotaAccounts> = new Map();
       for (let offset = 0; offset < ids.length; offset += 4) {
         if (
           !active
@@ -114,6 +116,7 @@ export function useMixedBalanceSnapshot<T>(
             if (stale) mergeRouteQuotaSamples(samples, stale.samples);
             continue;
           }
+          collectSharedQuotaAccounts(result, sharedQuotaAccounts);
           const perRoute = parseRouteQuotaReadings(result, now);
           putCachedRouteQuotaSamples(owner, capturedRelayGeneration, deviceId, routeId, perRoute, now);
           mergeRouteQuotaSamples(samples, perRoute);
@@ -125,7 +128,7 @@ export function useMixedBalanceSnapshot<T>(
         && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
         && AppState.currentState === 'active'
       ) {
-        setState({ binding: displayBinding, samples });
+        setState({ binding: displayBinding, samples, sharedQuotaAccounts });
       }
     })();
     return () => { active = false; };
@@ -144,16 +147,17 @@ export function useMixedBalanceSnapshot<T>(
     }
     return merged.size > 0 ? merged : null;
   }, [visible, key, deviceId, cacheRevision, ownerGeneration, relayGeneration]);
-  const samples = state?.binding === displayBinding ? state.samples : cachedSamples;
+  const currentState = state?.binding === displayBinding ? state : null;
+  const samples = currentState?.samples ?? cachedSamples;
   const current = useMemo(() => {
     if (!visible || !foreground || AppState.currentState !== 'active') return null;
     const nowMs = Date.now();
     const fallback = samples && currentRouteQuotaReadings(samples, nowMs);
-    const { value, nextResetAtMs } = calculate(nowMs, fallback?.readings ?? NO_READINGS);
+    const { value, nextResetAtMs } = calculate(nowMs, fallback?.readings ?? NO_READINGS, currentState?.sharedQuotaAccounts);
     const next = Math.min(nextResetAtMs ?? Infinity, fallback?.nextResetAtMs ?? Infinity);
     return { value, next };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, foreground, samples, calculate, expiryTick]);
+  }, [visible, foreground, samples, currentState, calculate, expiryTick]);
   useEffect(() => {
     if (!current || !Number.isFinite(current.next)) return;
     const timer = setTimeout(() => setExpiryTick((tick) => tick + 1),
@@ -178,11 +182,12 @@ export function useMobileMixedBalances(options: MobileMixedBalanceOptions): Read
     ? routeQuotaProbes(payload, (target, providerId) => !(target && isProviderShareAgentDeviceId(target)) && (poolOf(target, providerId)?.accounts.length ?? 0) > 0)
     : [];
   const localKey = localProviderIds.join('\u0001');
-  const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>) => {
+  const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>, sharedQuotaAccounts?: SharedQuotaAccounts) => {
     const { balances, nextResetAtMs } = buildMobileMixedBalanceSnapshot({
       payload,
       localProviderIds: localKey ? localKey.split('\u0001') : [],
       poolOf,
+      sharedQuotaAccounts,
       routeLeftOf: (target, providerId, accountId, modelId) => readings.get(readingKey(target, providerId, accountId, modelId)) ?? null,
       isShare: isProviderShareAgentDeviceId,
       memberName,

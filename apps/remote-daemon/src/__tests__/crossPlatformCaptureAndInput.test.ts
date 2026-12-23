@@ -88,6 +88,17 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
       primary: false,
     });
 
+    for (const fps of [30, 60] as const) {
+      expect(buildWindowsVideoSource(displays[0], { quality: 'hd', fps, audio: false })).toMatchObject({
+        width: 3840, height: 2160, maxEdge: 3840, fps,
+      });
+      expect(buildWindowsVideoSource(displays[0], { quality: 'auto', fps, audio: false })).toMatchObject({
+        width: 3840, height: 2160, maxEdge: 2560, fps,
+      });
+    }
+    expect(buildWindowsVideoSource(displays[1], { quality: 'hd', fps: 30, audio: false })).toMatchObject({
+      width: 1080, height: 1920, x: -1080, y: 200,
+    });
     const source = buildWindowsVideoSource(
       displays[0],
       { quality: 'saver', fps: 60, audio: false },
@@ -259,7 +270,7 @@ rl.on('line', (line) => {
       height: 1080,
       scaleFactor: 1,
       fps: 30,
-      maxEdge: 2560,
+      maxEdge: 3840,
       cursorOverlay: true,
     });
 
@@ -713,5 +724,63 @@ rl.on('line', (line) => {
       probeDisplaysOverride: async () => [],
     });
     await expect(winAdapter.canCapture?.()).resolves.toBe(false);
+  });
+
+  it('stops Linux preview snapshot capture sessions on pump start, scoped stop, and full stop without disrupting other leases', async () => {
+    const displays = [
+      { id: '1', name: 'DP-1', x: 0, y: 0, width: 1920, height: 1080, sessionKind: 'x11' as const },
+      { id: '2', name: 'DP-2', x: 1920, y: 0, width: 1920, height: 1080, sessionKind: 'x11' as const },
+    ];
+    const readSpy = vi
+      .spyOn(LinuxCaptureSession.prototype, 'readFrame')
+      .mockResolvedValue(FAKE_JPEG_1);
+    const startPumpSpy = vi.spyOn(LinuxCaptureSession.prototype, 'startPump').mockImplementation(
+      function (this: LinuxCaptureSession) {
+        this.stop();
+      },
+    );
+    const stopSpy = vi.spyOn(LinuxCaptureSession.prototype, 'stop');
+    try {
+      const adapter = createDefaultPlatformAdapter({
+        platform: 'linux',
+        env: { DISPLAY: ':0' },
+        probeDisplaysOverride: async () => displays,
+      });
+      await adapter.listDisplays();
+
+      await adapter.readFrame?.('1', false, undefined, 'lease-1');
+      await adapter.readFrame?.('2', false, undefined, 'lease-2');
+      const lease1Session = readSpy.mock.instances[0];
+      const lease2Session = readSpy.mock.instances[1];
+      expect(lease1Session).not.toBe(lease2Session);
+
+      adapter.startVideoPump?.(
+        { lease: 'lease-1', display: displays[0]!, controlling: true },
+        {
+          pushJpegFrame: () => true,
+          pushH264Frame: () => {},
+          updateCursor: () => true,
+        },
+      );
+      expect(startPumpSpy.mock.instances[0]).toBe(lease1Session);
+      expect(stopSpy.mock.instances).toContain(lease1Session);
+      expect(stopSpy.mock.instances).not.toContain(lease2Session);
+
+      stopSpy.mockClear();
+      adapter.stopVideoPump?.('lease-2');
+      expect(stopSpy.mock.instances).toEqual([lease2Session]);
+      expect(stopSpy).toHaveBeenCalledWith('lease-2');
+
+      stopSpy.mockClear();
+      await adapter.readFrame?.('2', false);
+      const orphanSession = readSpy.mock.instances[2];
+      adapter.stopVideoPump?.();
+      expect(stopSpy.mock.instances).toContain(lease1Session);
+      expect(stopSpy.mock.instances).toContain(orphanSession);
+    } finally {
+      readSpy.mockRestore();
+      startPumpSpy.mockRestore();
+      stopSpy.mockRestore();
+    }
   });
 });

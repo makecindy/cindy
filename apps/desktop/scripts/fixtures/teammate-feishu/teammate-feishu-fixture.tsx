@@ -30,7 +30,9 @@ mountPage({
       } : {}),
       onChanged: subscription('connections'),
       add: forbid('botImConnection.add'),
-      remove: forbid('botImConnection.remove'),
+      remove: ctx.data.removeFailure
+        ? async () => { throw new Error('Simulated connection removal failure'); }
+        : forbid('botImConnection.remove'),
     },
     openExternal: async () => undefined,
     maker: {

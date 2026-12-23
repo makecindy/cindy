@@ -4,7 +4,6 @@ import {
   Document,
   HeadingLevel,
   LevelFormat,
-  Packer,
   PageBreak,
   Paragraph,
   ShadingType,
@@ -389,10 +388,10 @@ export interface MarkdownToDocxOptions {
   theme?: DocsThemeName;
 }
 
-export async function markdownToDocxBuffer(
+export function buildMarkdownDocument(
   markdown: string,
-  options: MarkdownToDocxOptions = {},
-): Promise<Buffer> {
+  options: MarkdownToDocxOptions,
+): Document {
   const theme = resolveDocsTheme(options.theme ?? DEFAULT_DOCS_THEME);
   const title = options.title?.trim() ?? '';
   const useCover = Boolean(title) && (options.cover ?? true);
@@ -421,7 +420,7 @@ export async function markdownToDocxBuffer(
     children,
   };
 
-  const doc = new Document({
+  return new Document({
     ...(title.length > 0 ? { title } : {}),
     background: { color: theme.background },
     styles: docxDocumentStyles(theme),
@@ -450,5 +449,4 @@ export async function markdownToDocxBuffer(
         ]
       : [bodySection],
   });
-  return Packer.toBuffer(doc);
 }

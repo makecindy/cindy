@@ -25,6 +25,7 @@ import { useBotProfiles, type BotProfile } from './botStore';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { ThreadPanel } from './ThreadPanel';
 import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 
 const TITLE_LIMIT = 60;
@@ -102,14 +103,14 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         (session) => session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === origin
           && session.threadRoot.rootClientId === rootClientId && (!knownSessionId || session.id === knownSessionId),
       );
-      void openDmThreadTab({
+      void settleUserSidebarOpen(openDmThreadTab({
         botId: bot.id,
         sidebarSessionId: rootSessionId,
         rootSessionId: origin,
         rootClientId,
         threadSessionId: knownSessionId ?? existingProjection?.id ?? null,
         title: formatTopicTabTitle(root?.content || existingProjection?.title),
-      });
+      }));
     },
     [bot.id, profile?.sessions, rootSessionId],
   );

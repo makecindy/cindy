@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import vm from "node:vm";
+import { parseRemoteDesktopRequest } from "@cindy/device-link";
 import { DESKTOP_TRANSFORM_SCRIPT } from "../geometry";
 import { remoteDesktopViewerHtml } from "../viewerHtml";
 
@@ -29,6 +30,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     epoch: string;
     sequence: number;
     fieldTap?: boolean;
+    active?: boolean;
+    text?: string;
     events?: Array<{ kind: string; code?: string; text?: string; down?: boolean }>;
   }> = [];
   const listeners: Record<string, (event: unknown) => void> = {};
@@ -320,6 +323,266 @@ describe("native media overlay", () => {
     return v;
   }
 
+  it.each([
+    ["ASCII", "a".repeat(18000)],
+    ["Chinese", "中".repeat(12288) + "😀"],
+    ["mixed", "文本\t😀\n".repeat(3000)],
+    ["escaped", "\u0001".repeat(4096)],
+  ])("delivers %s input within Windows native and fallback limits", (_, text) => {
+    const v = liveTouchViewer();
+    v.send({ type: "keyboard", enabled: true });
+    v.elements["keyboard-input"].value = "\u200b" + text;
+    v.keyboardInput("input");
+    const batches = () => v.messages.filter((m) => m.type === "input");
+    for (let index = 0; index < batches().length && index < 64; index++) {
+      const { sequence, events } = batches()[index];
+      expect(Buffer.byteLength(JSON.stringify({ sequence, events }))).toBeLessThanOrEqual(32768);
+      parseRemoteDesktopRequest({ op: "input", lease: "native", sequence, events });
+      v.ack();
+    }
+    expect(batches().flatMap((m) => m.events?.map((e) => e.text)).join("")).toBe(text);
+  });
+
+  it("drops the unsent text tail when control is revoked before acknowledgement", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "keyboard", enabled: true });
+    v.elements["keyboard-input"].value = "\u200b" + "中".repeat(12288) + "tail";
+    v.keyboardInput("input");
+    const first = v.messages.find((m) => m.type === "input")!;
+    expect(first.events?.map((event) => event.text).join("")).toBe("中".repeat(8192));
+    v.send({ type: "control", enabled: false, release: true });
+    v.send({ type: "ack", epoch: first.epoch, sequence: first.sequence });
+    v.send({ type: "control", enabled: true });
+    v.flush();
+    expect(v.messages.filter((m) => m.type === "input").slice(1).map((m) => m.events))
+      .toEqual([[{ kind: "release" }]]);
+  });
+
+  it("preserves text-transfer progress across slow split acknowledgements within protocol limits", () => {
+    for (const text of ["a".repeat(32000), "中".repeat(28672)]) {
+      const slow = liveTouchViewer();
+      slow.send({ type: "keyboard", enabled: true });
+      slow.elements["keyboard-input"].value = "\u200b" + text;
+      slow.keyboardInput("input");
+      const batches = () => slow.messages.filter((m) => m.type === "input");
+      for (let index = 0; index < 16; index++) {
+        const current = batches()[index];
+        if (!current) break;
+        expect(
+          Buffer.byteLength(
+            JSON.stringify({ sequence: current.sequence, events: current.events }),
+          ),
+        ).toBeLessThanOrEqual(32768);
+        parseRemoteDesktopRequest({
+          op: "input",
+          lease: "native",
+          sequence: current.sequence,
+          events: current.events,
+        });
+        slow.frame(900);
+        slow.send({ type: "ack", epoch: current.epoch, sequence: current.sequence });
+        slow.flush();
+      }
+      expect(slow.messages.some((m) => m.type === "inputOverflow")).toBe(false);
+      expect(batches().length).toBeGreaterThanOrEqual(3);
+      expect(batches().flatMap((m) => m.events?.map((event) => event.text)).join("")).toBe(text);
+    }
+  });
+
+  it("keeps Chinese candidate navigation and cancellation on the phone", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "keyboard", enabled: true });
+    v.keyboardInput("compositionstart");
+    for (const code of ["ArrowDown", "ArrowRight", "Escape"]) {
+      v.key("keydown", code, code);
+      v.key("keyup", code, code);
+    }
+    v.elements["keyboard-input"].value = "\u200b深圳";
+    v.keyboardInput("compositionend");
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([{ kind: "text", text: "深圳" }]);
+    v.ack();
+    v.key("keydown", "ArrowRight", "ArrowRight");
+    v.flush();
+    expect(v.messages.at(-1)?.events).toEqual([{ kind: "key", code: "ArrowRight", down: true }]);
+  });
+
+  it.each([80, 120])("applies an unambiguous two-finger pinch to %i points in the first frame", (span) => {
+    const v = liveTouchViewer();
+    v.pointer("pointerdown", 1, 150, 300);
+    v.pointer("pointerdown", 2, 250, 300);
+    v.pointer("pointermove", 1, 200 - span / 2, 300);
+    v.pointer("pointermove", 2, 200 + span / 2, 300);
+    v.frame(16);
+    expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(4 * span);
+    v.pointer("pointerup", 1, 200 - span / 2, 300);
+    v.pointer("pointerup", 2, 200 + span / 2, 300);
+    v.flush();
+    expect(v.messages.filter((m) => m.type === "input")).toEqual([]);
+  });
+
+  it("waits for the trailing finger before classifying a large parallel swipe", () => {
+    const v = liveTouchViewer();
+    v.pointer("pointerdown", 1, 150, 300);
+    v.pointer("pointerdown", 2, 250, 300);
+    v.pointer("pointermove", 1, 180, 300);
+    v.frame(16);
+    expect(v.elements.image.style.width).toBe("400px");
+    v.pointer("pointermove", 2, 280, 300);
+    v.frame(16);
+    v.flush();
+    expect(v.elements.image.style.width).toBe("400px");
+    expect(v.messages.flatMap((m) => m.events ?? [])).toMatchObject([
+      { kind: "move" }, { kind: "scroll", dx: -30, dy: 0 },
+    ]);
+  });
+
+  it("zooms a sheet, scrolls, taps, right-drags and types Chinese before switching windows", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "mouseButtons", enabled: true, native: true });
+    const settle = () => { v.flush(); v.ack(); };
+    const events = () => v.messages.flatMap((m) => m.events ?? []);
+    const pair = (left: number, right: number, y: number, type: string) => {
+      v.pointer(type, 1, left, y);
+      v.pointer(type, 2, right, y);
+      v.frame();
+    };
+    pair(150, 250, 300, "pointerdown");
+    pair(100, 300, 300, "pointermove");
+    v.frame(40);
+    pair(100, 300, 300, "pointerup");
+    settle();
+    expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(800);
+    expect(events()).toEqual([]);
+    pair(190, 290, 320, "pointerdown");
+    pair(190, 290, 300, "pointermove");
+    pair(190, 290, 300, "pointerup");
+    settle();
+    v.pointer("pointerdown", 3, 240, 300);
+    v.pointer("pointerup", 3, 240, 300);
+    settle();
+    const right = (event: string) => v.send({ type: "nativeMouse", control: "right", event, id: 0, y: 100 });
+    right("pointerdown");
+    settle();
+    v.pointer("pointerdown", 4, 240, 300);
+    v.pointer("pointermove", 4, 244, 300);
+    right("pointerup");
+    settle();
+    v.pointer("pointerup", 4, 244, 300);
+    settle();
+    v.send({ type: "keyboard", enabled: true });
+    v.keyboardInput("compositionstart");
+    v.key("keydown", "ArrowDown", "ArrowDown");
+    v.elements["keyboard-input"].value = "\u200b统计";
+    v.keyboardInput("compositionend");
+    settle();
+    v.send({ type: "keyboard", enabled: false });
+    for (const code of ["AltLeft", "Tab"]) v.key("keydown", code);
+    for (const code of ["Tab", "AltLeft"]) v.key("keyup", code);
+    settle();
+    const cell = { x: expect.closeTo(0.55), y: expect.closeTo(0.5) };
+    const end = { x: expect.closeTo(0.555), y: expect.closeTo(0.5) };
+    expect(events()).toEqual([
+      { kind: "move", ...cell },
+      { kind: "scroll", dx: 0, dy: 20 },
+      { kind: "button", button: 0, down: true, ...cell },
+      { kind: "button", button: 0, down: false, ...cell },
+      { kind: "button", button: 2, down: true, ...cell },
+      { kind: "move", ...end },
+      { kind: "button", button: 2, down: false, ...end },
+      { kind: "text", text: "统计" },
+      { kind: "key", code: "AltLeft", down: true },
+      { kind: "key", code: "Tab", down: true },
+      { kind: "key", code: "Tab", down: false },
+      { kind: "key", code: "AltLeft", down: false },
+    ]);
+    expect(v.messages.filter((m) => m.fieldTap)).toHaveLength(1);
+
+    v.key("keydown", "ShiftLeft");
+    right("pointerdown");
+    settle();
+    v.send({ type: "releaseInput" });
+    settle();
+    v.send({ type: "control", enabled: false });
+    const paused = events().length;
+    expect(events().at(-1)).toEqual({ kind: "release" });
+    v.pointer("pointerdown", 5, 200, 300);
+    v.pointer("pointerup", 5, 200, 300);
+    settle();
+    v.send({ type: "control", enabled: true });
+    v.key("keyup", "ShiftLeft");
+    right("pointerup");
+    settle();
+    expect(events()).toHaveLength(paused);
+    v.pointer("pointerdown", 6, 240, 300);
+    v.pointer("pointerup", 6, 240, 300);
+    settle();
+    expect(events().slice(paused)).toEqual([
+      { kind: "button", button: 0, down: true, ...cell },
+      { kind: "button", button: 0, down: false, ...cell },
+    ]);
+  });
+
+  it.each(["touch", "pointer"])("suppresses an extra left press when a mouse button overlaps a %s gesture", (mode) => {
+    vi.useFakeTimers();
+    try {
+      const v = liveTouchViewer();
+      v.send({ type: "mode", mode });
+      v.ack();
+      v.send({ type: "mouseButtons", enabled: true, native: true });
+      const right = (event: string) => v.send({ type: "nativeMouse", control: "right", event, id: 0, y: 90 });
+      for (const buttonFirst of [true, false]) {
+        if (buttonFirst) right("pointerdown");
+        v.pointer("pointerdown", 1, 200, 300);
+        if (!buttonFirst) right("pointerdown");
+        v.ack();
+        right("pointerup");
+        v.ack();
+        vi.advanceTimersByTime(401);
+        v.pointer("pointerup", 1, 200, 300);
+        v.flush();
+        v.ack();
+      }
+      const press = { kind: "button", button: 2, x: 0.5, y: 0.5 };
+      expect(v.messages.flatMap((m) => m.events ?? []).filter((e) => e.kind === "button"))
+        .toEqual([true, false, true, false].map((down) => ({ ...press, down })));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("consumes only the native touchpad tap that shared a mouse button", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "mouseButtons", native: true, enabled: true });
+    v.send({ type: "nativeTouchpad", phase: "start" });
+    for (const event of ["pointerdown", "pointerup"]) {
+      v.send({ type: "nativeMouse", control: "right", event, id: 0, y: 100 });
+      v.ack();
+    }
+    v.send({ type: "nativeTouchpad", tap: true });
+    v.send({ type: "nativeTouchpad", phase: "end" });
+    expect(v.messages.filter((m) => m.fieldTap)).toHaveLength(0);
+    v.send({ type: "nativeTouchpad", phase: "start" });
+    v.send({ type: "nativeTouchpad", tap: true });
+    v.send({ type: "nativeTouchpad", phase: "end" });
+    expect(v.messages.filter((m) => m.fieldTap)).toHaveLength(1);
+  });
+
+  it("does not send a late modifier release after returning from view only", () => {
+    const v = liveTouchViewer();
+    v.key("keydown", "ControlLeft");
+    v.flush();
+    v.ack();
+    v.send({ type: "control", enabled: false, release: true });
+    v.ack();
+    v.send({ type: "control", enabled: true });
+    v.key("keyup", "ControlLeft");
+    v.flush();
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ControlLeft", down: true },
+      { kind: "release" },
+    ]);
+  });
+
   it("sends a live tap and its focus hint together before the input timer", async () => {
     const v = liveTouchViewer();
     v.pointer("pointerdown", 1, 100, 300);
@@ -425,6 +688,26 @@ describe("native media overlay", () => {
     await Promise.resolve();
     v.flush();
     expect(batches()).toHaveLength(1);
+  });
+
+  it("moves the cursor without rewriting the native video geometry until it changes", async () => {
+    const v = liveTouchViewer();
+    v.send({ type: "mode", mode: "pointer" });
+    await Promise.resolve();
+    expect(v.messages.filter((m) => m.type === "input").at(-1)?.events).toEqual([{ kind: "release" }]);
+    v.ack();
+    const videoWidth = vi.fn();
+    Object.defineProperty(v.elements.video.style, "width", { set: videoWidth });
+    const before = v.elements.cursor.style.left;
+    v.pointer("pointerdown", 1, 100, 300);
+    for (let x = 110; x <= 180; x += 2) v.pointer("pointermove", 1, x, 300);
+    await Promise.resolve();
+    expect(videoWidth).not.toHaveBeenCalled();
+    expect(v.elements.cursor.style.left).not.toBe(before);
+    expect(v.messages.filter((m) => m.type === "input").at(-1)?.events).toMatchObject([{ kind: "move" }]);
+    v.elements.stage.clientWidth = 320;
+    v.pointer("pointermove", 1, 190, 300);
+    expect(videoWidth).toHaveBeenCalledWith("320px");
   });
 
   it("skips unchanged native viewports during drag and resends geometry on resize and reconnect", () => {
@@ -1411,6 +1694,94 @@ describe("remote desktop viewport", () => {
       { kind: "key", code: "Enter", down: false },
     ]);
   });
+  it("reports mobile IME composition preedit and clears it on end or blur", () => {
+    const v = viewer();
+    v.send({ type: "init", epoch: "ime", width: 1280, height: 800 });
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "keyboard", enabled: true });
+
+    v.keyboardInput("compositionstart", { data: "f" });
+    v.elements["keyboard-input"].value = "\u200bfang dong";
+    v.keyboardInput("compositionupdate", { data: "fang dong" });
+    v.keyboardInput("input", { isComposing: true });
+    v.elements["keyboard-input"].value = "\u200b房东";
+    v.keyboardInput("compositionend");
+
+    const compositions = v.messages
+      .filter((m) => m.type === "composition")
+      .map((m) => ({ active: m.active, text: m.text }));
+    expect(compositions).toEqual([
+      { active: true, text: "f" },
+      { active: true, text: "fang dong" },
+      { active: false, text: "" },
+    ]);
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "text", text: "房东" },
+    ]);
+
+    v.keyboardInput("compositionstart", { data: "ni" });
+    v.keyboardInput("blur");
+    expect(v.messages.filter((m) => m.type === "composition").at(-1)).toMatchObject({
+      active: false,
+      text: "",
+    });
+  });
+  it("forwards extended hardware keys and iPad macKeyboard CapsLock when host supports extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: true,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.flush();
+    v.ack();
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.ack();
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.ack();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftRight", down: true },
+      { kind: "key", code: "ShiftRight", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+    ]);
+  });
+  it("downgrades right modifiers and drops CapsLock on legacy hosts without extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "legacy-hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: false,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.flush();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftLeft", down: true },
+      { kind: "key", code: "ShiftLeft", down: false },
+    ]);
+    expect(remoteDesktopViewerHtml("#fff", "#111")).toContain(
+      "#keyboard-input{position:absolute;left:50%;bottom:8px;transform:translateX(-50%)",
+    );
+  });
   it.each([false, true])(
     "recognizes a small pinch with control=%s",
     (control) => {
@@ -1988,6 +2359,305 @@ it("reports both landscape directions even when viewport dimensions stay identic
   }
 });
 
+describe("mobile keyboard camera", () => {
+  function desktop(mode = "touch", native = true, portrait = false) {
+    const v = viewer(false, true, native);
+    const { stage, image } = v.elements;
+    stage.clientWidth = portrait ? 400 : 800;
+    stage.clientHeight = portrait ? 800 : 400;
+    v.send({ type: "init", epoch: "camera", width: 1920, height: 1080, fillHeight: !portrait });
+    v.send({ type: "mode", mode });
+    v.send({ type: "control", enabled: true });
+    if (native) v.send({ type: "nativeVideo", epoch: "camera", active: true });
+    const tick = () => { for (let i = 0; i < 24; i++) v.frame(20); };
+    const rect = () => ({
+      x: parseFloat(image.style.left), y: parseFloat(image.style.top),
+      width: parseFloat(image.style.width), height: parseFloat(image.style.height),
+    });
+    const tap = (y: number) => {
+      v.pointer("pointerdown", 1, stage.clientWidth / 2, y);
+      v.pointer("pointerup", 1, stage.clientWidth / 2, y);
+      v.flush();
+      const input = v.messages.findLast(m => m.fieldTap);
+      expect(input?.fieldTap).toBe(true);
+      v.ack();
+      return input?.events?.at(-1);
+    };
+    const cursor = (y: number) => v.send({
+      type: "nativeCursor", epoch: "camera",
+      cursor: { x: 0.5, y, width: 18, height: 18, hotX: 9, hotY: 9, visible: true, png: "iVBORw0KGgo=" },
+    });
+    const keyboard = (bottom: number, duration = 0, resized = false) => v.send({
+      type: "mouseButtons",
+      keyboardActive: bottom > 0,
+      keyboardOpen: bottom > 0 && !resized,
+      bottomInset: resized ? 0 : bottom,
+      keyboardMotionMs: duration,
+    });
+    const resize = (height: number) => { stage.clientHeight = height; v.resize(); tick(); };
+    const pinch = (y: number) => {
+      v.pointer("pointerdown", 1, 320, y);
+      v.pointer("pointerdown", 2, 480, y);
+      v.pointer("pointermove", 1, 240, y);
+      v.pointer("pointermove", 2, 560, y);
+      v.frame();
+      v.frame(40);
+      v.pointer("pointerup", 1, 240, y);
+      v.pointer("pointerup", 2, 560, y);
+      tick();
+    };
+    tick();
+    return { v, rect, tap, tick, keyboard, cursor, resize, pinch };
+  }
+  it.each([true, false])("reveals a fitted tap and maps a second tap through the shifted picture (native=%s)", (native) => {
+    const { v, rect, tap, tick, keyboard, cursor } = desktop("touch", native);
+    const original = rect();
+    tap(320);
+    cursor(0.1);
+    keyboard(240, 200);
+    v.frame(80);
+    expect(rect().y).toBeLessThan(0);
+    expect(rect().y).toBeGreaterThan(-240);
+    tick();
+    expect(rect()).toEqual({ ...original, y: -240 });
+    if (native) expect(v.messages.findLast(m => m.type === "nativeViewport")).toMatchObject(rect());
+    expect(tap(80)).toMatchObject({ x: 0.5, y: 0.8 });
+    keyboard(0, 200);
+    tick();
+    expect(rect()).toEqual(original);
+  });
+  it.each(["touch", "pointer"])("tracks the clicked field through changing keyboard heights in %s mode", mode => {
+    const { rect, keyboard, tap, cursor, tick } = desktop(mode);
+    cursor(0.65);
+    tap(260);
+    cursor(0.1);
+    for (const [bottom, expected] of [[80, 0], [200, -160], [240, -180], [200, -160], [0, 0]]) {
+      keyboard(bottom);
+      tick();
+      expect(rect().y).toBeCloseTo(expected);
+    }
+  });
+  it("limits the lift to the bottom of the desktop and leaves an unobscured field alone", () => {
+    const { rect, tap, keyboard, tick } = desktop();
+    tap(380);
+    keyboard(200);
+    tick();
+    expect(rect().y).toBeCloseTo(-200);
+    keyboard(0);
+    tick();
+    tap(90);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBe(0);
+  });
+  it("leaves reading room when the field touches the keyboard or the bottom edge", () => {
+    for (const y of [160, 398]) {
+      const { rect, tap, keyboard } = desktop();
+      tap(y);
+      keyboard(240);
+      expect(rect().y + y).toBeCloseTo(148);
+      keyboard(0);
+      expect(rect().y).toBe(0);
+    }
+  });
+  it("animates a system resize and reverses smoothly when the keyboard is reopened", () => {
+    const { v, rect, tap, tick, keyboard } = desktop();
+    tap(320);
+    keyboard(240, 200, true);
+    v.elements.stage.clientHeight = 160;
+    v.resize();
+    v.frame(50);
+    expect(rect().y).toBeLessThan(0);
+    expect(rect().y).toBeGreaterThan(-240);
+    tick();
+    expect(rect().y).toBe(-240);
+    keyboard(0, 200);
+    v.frame(60);
+    const partial = rect();
+    keyboard(240, 200, true);
+    expect(rect()).toEqual(partial);
+    tick();
+    expect(rect().y).toBe(-240);
+    expect(rect().height).toBe(400);
+  });
+  it("preserves the fitted image through rotation and keeps panning available", () => {
+    const { v, rect, tap, keyboard, resize, tick } = desktop();
+    tap(320);
+    keyboard(240);
+    v.elements.stage.clientWidth = 400;
+    v.send({ type: "viewport", fillHeight: false });
+    resize(800);
+    keyboard(400, 0, true);
+    resize(400);
+    expect(rect().height).toBeCloseTo(225);
+    expect(rect().y).toBeCloseTo(175);
+    v.pointer("pointerdown", 1, 200, 270);
+    v.pointer("pointermove", 1, 200, 240);
+    v.pointer("pointerup", 1, 200, 240);
+    tick();
+    expect(rect().y).toBeCloseTo(145);
+  });
+  it("ignores an old tap and uses the current cursor when opening from the toolbar", () => {
+    const { v, rect, tap, keyboard, cursor } = desktop();
+    tap(320);
+    v.frame(5100);
+    cursor(0.2);
+    keyboard(240);
+    expect(rect().y).toBe(0);
+  });
+  it("does not shrink fitted displays when keyboard insets replace the toolbar", () => {
+    const { v, rect, tap, tick } = desktop();
+    const panel = (keyboardActive: boolean) => v.send({
+      type: "mouseButtons", fitToInsets: true, topInset: 20,
+      bottomInset: keyboardActive ? 240 : 20, keyboardActive,
+    });
+    panel(false);
+    tick();
+    const original = rect();
+    tap(320);
+    panel(true);
+    tick();
+    expect(rect().height).toBe(original.height);
+    expect(rect().y + 320 - original.y).toBeLessThan(160);
+    panel(false);
+    tick();
+    expect(rect()).toEqual(original);
+  });
+  it("freezes the scale across system resize, overlay handoff and delayed restoration", () => {
+    const { v, rect, tap, keyboard, resize, tick } = desktop("touch", false);
+    const original = rect();
+    tap(320);
+    keyboard(240, 0, true);
+    resize(160);
+    expect(rect()).toEqual({ ...original, y: -240 });
+    keyboard(200);
+    expect(rect().y).toBeCloseTo(-240);
+    expect(v.messages.findLast(m => m.type === "viewportChanged")).toMatchObject({ height: 400 });
+    resize(400);
+    expect(rect()).toEqual({ ...original, y: -200 });
+    keyboard(240, 0, true);
+    resize(160);
+    keyboard(0);
+    expect(rect().height).toEqual(original.height);
+    resize(400);
+    tick();
+    expect(rect()).toEqual(original);
+  });
+  it("tracks a partial keyboard slide and cancels it without changing the tap anchor", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240, 150);
+    tick();
+    v.send({ type: "keyboardSlide", fraction: 0.5 });
+    expect(rect().y).toBeCloseTo(-120);
+    v.send({ type: "keyboardSlide", fraction: 0, settle: true });
+    tick();
+    expect(rect().y).toBeCloseTo(-240);
+    v.send({ type: "keyboardSlide", fraction: 1, settle: true });
+    tick();
+    expect(rect().y).toBe(0);
+    keyboard(0);
+    v.send({ type: "keyboardSlide", fraction: 0.5 });
+    expect(rect().y).toBe(0);
+  });
+  it("keeps portrait fit and brings the bottom edge above a tall keyboard", () => {
+    const { rect, tap, keyboard, resize } = desktop("touch", true, true);
+    const original = rect();
+    tap(490);
+    keyboard(400, 0, true);
+    resize(400);
+    expect(rect()).toEqual({ ...original, y: 175 });
+    resize(800);
+    keyboard(0);
+    expect(rect()).toEqual(original);
+  });
+  it("lets a fitted swipe pan without dragging remotely and removes only the automatic lift", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240);
+    tick();
+    v.messages.length = 0;
+    v.pointer("pointerdown", 1, 400, 60);
+    v.pointer("pointermove", 1, 400, 110);
+    v.pointer("pointerup", 1, 400, 110);
+    tick();
+    v.flush();
+    expect(v.messages.flatMap(m => m.events ?? []).some(e => e.kind === "button")).toBe(false);
+    expect(rect().y).toBeCloseTo(-190);
+    keyboard(0);
+    tick();
+    expect(rect().y).toBeCloseTo(50);
+  });
+  it.each([true, false])("keeps the manual offset when refocusing a visible field after dismissal (native=%s)", native => {
+    const { v, rect, tap, keyboard, tick } = desktop("touch", native);
+    tap(320);
+    keyboard(240);
+    tick();
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 424, 79);
+    v.pointer("pointerup", 1, 424, 79);
+    tick();
+    keyboard(0, 180);
+    tick();
+    const manual = rect();
+    expect(manual.y).toBeCloseTo(-31);
+    expect(tap(89)).toMatchObject({ y: 0.3 });
+    v.frame(90);
+    expect(rect()).toEqual(manual);
+    keyboard(240, 180);
+    tick();
+    expect(rect()).toEqual(manual);
+    keyboard(0, 180);
+    tick();
+    expect(rect()).toEqual(manual);
+    tap(289);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBeLessThan(manual.y);
+    keyboard(0);
+    tick();
+    expect(rect()).toEqual(manual);
+    v.send({ type: "fit" });
+    tick();
+    expect(rect().y).toBeCloseTo(0);
+  });
+  it("undoes keyboard movement after zoom and preserves a pinch made while typing", () => {
+    const { rect, tap, pinch, keyboard, tick } = desktop();
+    pinch(200);
+    const original = rect();
+    tap(320);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBeCloseTo(original.y - 240);
+    keyboard(0);
+    tick();
+    expect(rect()).toEqual(original);
+    tap(320);
+    keyboard(240);
+    tick();
+    pinch(80);
+    const changed = rect();
+    expect(changed.height).toBeGreaterThan(original.height);
+    keyboard(0);
+    tick();
+    expect(rect().height).toBe(changed.height);
+    expect(rect().y).toBeCloseTo(changed.y + 240);
+  });
+  it("cancels a partial lift on a quick dismissal and forgets the tap on a display change", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240, 200);
+    v.frame(50);
+    keyboard(0, 120);
+    tick();
+    expect(rect().y).toBe(0);
+    v.send({ type: "displayGeometry", width: 1920, height: 1080, restore: true });
+    keyboard(160);
+    tick();
+    expect(rect().y).toBe(0);
+  });
+});
+
 describe("portrait keyboard positioning", () => {
   it.each([48, 96, 128])(
     "centers below %s points of top controls and restores after closing",
@@ -2381,6 +3051,73 @@ describe("remote desktop three-segment backdrop", () => {
     v.pointer("pointerup", 2, 250, 200);
     v.send({ type: "fit" });
     expect(v.elements.bg.style.display).toBe("none");
+  });
+
+  it("accepts only the current lease's screenshot in a protected viewer and preserves ordinary compatibility", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080 };
+    const image = v.elements.image as unknown as { onload: (() => void) | null; src?: string };
+    v.send({ ...init, epoch: "ordinary" });
+    const legacy = { type: "frame", jpeg: "b2xk" };
+    v.send(legacy);
+    image.onload!();
+    expect(v.messages).toContainEqual({ type: "framePresented", epoch: "ordinary" });
+    v.send({ ...init, epoch: "protected", privacyActive: true });
+    v.send({ type: "frame", epoch: "protected", jpeg: "bmV3" });
+    const loaded = image.onload!;
+    v.send({ ...legacy, epoch: "ordinary" });
+    v.send(legacy);
+    expect(image.onload).toBe(loaded);
+    expect(image.src).toBe("data:image/jpeg;base64,bmV3");
+    loaded();
+    expect(v.messages.filter((m) => m.type === "framePresented" && m.epoch === "protected"))
+      .toEqual([{ type: "framePresented", epoch: "protected" }]);
+  });
+
+  it("clears the protected screenshot when an ordinary session replaces it directly", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080, trickleIce: true };
+    v.send({ ...init, epoch: "protected", privacyActive: true });
+    v.send({ type: "frame", epoch: "protected", jpeg: "QUJD" });
+    const remove = vi.spyOn(v.elements.image, "removeAttribute");
+    v.send({ ...init, epoch: "ordinary" });
+    expect(remove).toHaveBeenCalledWith("src");
+    v.send({ type: "frame", epoch: "protected", jpeg: "QUJD" });
+    expect(v.elements.image).toHaveProperty("onload", null);
+  });
+
+  it("retires pending paints and ignores stale channel and stop events after a protected restart", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080, privacyActive: true, trickleIce: true };
+    const image = v.elements.image as unknown as { onload: (() => void) | null };
+    const channel = v.dataChannel as typeof v.dataChannel & { onclose: () => void };
+    const closed = () => v.messages.filter((m) => m.type === "channelClosed");
+    v.send({ ...init, epoch: "old" });
+    v.playVideo();
+    v.send({ type: "frame", epoch: "old", jpeg: "QUJD", displayRevision: 1 });
+    const stalePaint = image.onload!;
+    stalePaint();
+    v.frame();
+    const staleClose = channel.onclose;
+    staleClose();
+    expect(closed()).toEqual([{ type: "channelClosed", epoch: "old", attemptId: "1" }]);
+    expect(image.onload).toBeNull();
+    v.send({ type: "frame", epoch: "old", jpeg: "QUJD" });
+    expect(image.onload).toBeNull();
+    v.send({ ...init, epoch: "new" });
+    v.playVideo();
+    v.send({ type: "stop", epoch: "old" });
+    stalePaint();
+    staleClose();
+    v.videoFrame();
+    v.frame();
+    v.frame();
+    expect(v.messages.some((m) => m.type === "framePresented")).toBe(false);
+    expect(v.elements.video.style.display).toBe("block");
+    expect(closed()).toHaveLength(1);
+    channel.onclose();
+    expect(closed().at(-1)).toMatchObject({ epoch: "new" });
+    expect(v.elements.video.style.display).toBe("none");
   });
 
   it("confirms only the switched display screenshot that survives until paint", () => {

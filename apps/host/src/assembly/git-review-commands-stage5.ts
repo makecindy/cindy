@@ -1,10 +1,9 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GIT_REVIEW_REMOTE_OP_CHANNEL, isScopedPeer, parseSharedTaskPeer } from '@cindy/device-link';
+import { captureReviewController, type DeviceReviewAuthority } from '../agent/deviceGitReviewCore.js';
+import type { GitReviewSshPool } from '../agent/git-review-ssh.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import type { createInboundDispatch } from '../../../desktop/src/main/device-link/dispatch.js';
-import type { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import {
   createReviewWriteCommands,
@@ -346,52 +345,6 @@ type DeviceReviewContext = HostIpcHandlerContext & {
   registerReplyCheck: NonNullable<HostIpcHandlerContext['registerReplyCheck']>;
 };
 
-type DeviceReviewAuthority = {
-  dispatch: Pick<ReturnType<typeof createInboundDispatch>, 'captureInboundController' | 'remoteInvokeEpoch'>;
-  access: Pick<ReturnType<typeof createRemoteControlAccess>,
-    'isControllerAccessAllowed' | 'deviceAccessGeneration' | 'remoteControlAccessGeneration'>;
-  readDeviceLinkSettings(): { remoteControlEnabled: boolean };
-  controllerAllowed(peer: string): boolean;
-};
-
-function denyDeviceRead(): never {
-  throwIpcError('PERMISSION_DENIED', 'Remote Git review is not authorized');
-}
-
-function captureDevice(ports: DeviceReviewAuthority, ctx: DeviceReviewContext, args: GitReviewRemoteOpArgs) {
-  const origin = getDeviceLinkInvokeContext();
-  const peer = origin?.controllerDeviceId;
-  if (!peer || peer !== ctx.controllerDeviceId || origin.channel !== GIT_REVIEW_REMOTE_OP_CHANNEL) denyDeviceRead();
-  const guest = parseSharedTaskPeer(peer);
-  const share = origin.sharedTask;
-  if (isScopedPeer(peer) || share) {
-    if (!share || guest?.role !== 'guest' || guest.sharedTaskId !== share.author.sharedTaskId
-      || guest.memberId !== share.author.memberId) denyDeviceRead();
-  }
-  const device = guest?.deviceId ?? peer;
-  const { dispatch, access } = ports;
-  const link = dispatch.captureInboundController(peer);
-  const epoch = dispatch.remoteInvokeEpoch(peer);
-  const globalGeneration = access.remoteControlAccessGeneration();
-  const deviceGeneration = access.deviceAccessGeneration(device);
-  const peerGeneration = access.deviceAccessGeneration(peer);
-  const check = () => {
-    ctx.signal.throwIfAborted();
-    if (!link() || dispatch.remoteInvokeEpoch(peer) !== epoch || !ports.readDeviceLinkSettings().remoteControlEnabled
-      || access.remoteControlAccessGeneration() !== globalGeneration
-      || access.deviceAccessGeneration(device) !== deviceGeneration || access.deviceAccessGeneration(peer) !== peerGeneration
-      || !access.isControllerAccessAllowed(device) || !access.isControllerAccessAllowed(peer)) denyDeviceRead();
-    if (share) {
-      if (!share.isCurrent() || !share.authorize('file.read')) denyDeviceRead();
-      const payload = args?.payload as { sessionId?: unknown; source?: unknown } | null;
-      if (payload?.sessionId !== share.author.sessionId) denyDeviceRead();
-      if (args.op !== 'get' && !(args.op === 'file-diff' && (payload.source === 'staged' || payload.source === 'unstaged'))) denyDeviceRead();
-    } else if (!ports.controllerAllowed(peer)) denyDeviceRead();
-  };
-  check();
-  return check;
-}
-
 const visibleSession = `SELECT remote_host_id AS ssh FROM sessions
   WHERE id = ? AND hidden_at IS NULL AND ${remoteVisibleSessionSql('sessions')}`;
 
@@ -400,11 +353,17 @@ function refuseDeviceSshReview(): never {
     { code: 'SSH_UNAVAILABLE' });
 }
 
-export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority: DeviceReviewAuthority) {
-  const bindings = gitReviewIpcBindings(deps, 'local-only');
+export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority: DeviceReviewAuthority,
+  ssh?: { id: string; pool: GitReviewSshPool }) {
+  const bindings = ssh
+    ? gitReviewIpcBindings({ ...deps, getSshPool: () => ssh.pool }, 'local-and-ssh')
+    : gitReviewIpcBindings(deps, 'local-only');
   const admit = createGitReadAdmission(deps);
   return async (args: GitReviewRemoteOpArgs, ctx: DeviceReviewContext) => {
-    const checkDevice = captureDevice(authority, ctx, args);
+    const origin = getDeviceLinkInvokeContext();
+    const captured = captureReviewController(authority, ctx.controllerDeviceId, args, origin?.sharedTask ?? null);
+    captured.assertInvocation();
+    const checkDevice = captured.assertCurrent;
     return admit(ctx, async admission => {
       const assertAuthorized = () => {
         admission.assertCurrent();
@@ -429,7 +388,7 @@ export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority:
         return row;
       };
       const checkDelivery = () => {
-        if (session().ssh) refuseDeviceSshReview();
+        if (session().ssh !== (ssh?.id ?? null)) refuseDeviceSshReview();
       };
       checkDelivery();
       ctx.registerReplyCheck(() => {
