@@ -441,12 +441,15 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
 
     expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
   });
-  it('uses actual provider segments when a bounded reference quote cannot cover the target', () => {
+  it.each([
+    { inputTokens: 1_000_000, source: 'reference', unpriced: true },
+    { inputTokens: 0, source: 'sdk', unpriced: false },
+  ] as const)('uses the settled $source row for Auto coverage with $inputTokens observed input tokens', ({ inputTokens, source, unpriced }) => {
     const providerQuote: ModelPriceQuote = {
       ...quote('gpt-5.5', 2, 0),
       providerId: 'custom-provider',
       source: 'provider-reference',
-      inputTokenPriceBands: [{ minInputTokens: 0, maxInputTokens: 1_000_001 }],
+      ...(inputTokens ? { inputTokenPriceBands: [{ minInputTokens: 0, maxInputTokens: 1_000_001 }] } : {}),
     };
     const result = resolveClaudeTurnCostSinks(
       [
@@ -463,7 +466,8 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       [{
         id: 'claude:1:__main__',
         model: 'gpt-5.5',
-        inputTokens: 1_000_000,
+        inputTokens,
+        ...(inputTokens === 0 ? { costUsd: 3 } : {}),
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheCreateTokens: 0,
@@ -472,7 +476,9 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       true,
     );
 
-    expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
+    expect(result.perModel[0]).toMatchObject({ source, deltas: { inputTokens } });
+    if (source === 'sdk') expect(result.turnMoney).toMatchObject({ amount: 3, currency: 'USD' });
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(unpriced);
   });
   it('marks a positive residual as unpriced after duplicate Auto snapshots are merged', () => {
     const result = resolveClaudeTurnCostSinks(

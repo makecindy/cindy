@@ -729,7 +729,6 @@ export function resolveClaudeTurnCostSinks(
     segments?: TurnUsageSegment[];
     isMainRequest: boolean;
     pricingModel?: string;
-    unpriced?: boolean;
   };
   const autoModelAlias = usageSegments === undefined
     ? undefined
@@ -825,7 +824,6 @@ export function resolveClaudeTurnCostSinks(
             initialCost: number,
             isMainRequest: boolean,
             pricingModel?: string,
-            unpricedResidual = false,
           ) => {
             const priceableTotals = sumTurnUsageSegments(priceableSegments);
             let remainingCost = initialCost;
@@ -868,7 +866,6 @@ export function resolveClaudeTurnCostSinks(
                 ...residual,
                 segments: [],
                 isMainRequest,
-                ...(unpricedResidual ? { unpriced: true } : {}),
                 ...(pricingModel ? { pricingModel } : {}),
               });
             }
@@ -957,22 +954,6 @@ export function resolveClaudeTurnCostSinks(
                         ? model === selectedModel
                         : models.size <= 1;
             const pricingModel = autoModelAlias?.to === model ? autoModelAlias.from : undefined;
-            const sdkResolution = pricingModel && cumulative && cumulative.costUsdDelta > 0
-              ? resolveTurnCost({
-                  rawModel: model,
-                  tokens: target,
-                  sdkCostDelta: cumulative.costUsdDelta,
-                  pricingModel,
-                  pricing,
-                  context: isMainRequest ? context : subagentContext,
-                  ...(priceableSegments.length > 0 ? { segments: priceableSegments } : {}),
-                })
-              : undefined;
-            const sdkCoversTarget = Boolean(
-              cumulative &&
-              sdkResolution?.source === 'sdk' &&
-              usageTokenDeltasAtLeast(usageDeltaTokens(cumulative), target),
-            );
             pushBucket(
               model,
               target,
@@ -980,7 +961,6 @@ export function resolveClaudeTurnCostSinks(
               cumulative?.costUsdDelta ?? 0,
               isMainRequest,
               pricingModel,
-              pricingModel !== undefined && !sdkCoversTarget,
             );
           }
           return values;
@@ -1007,7 +987,6 @@ export function resolveClaudeTurnCostSinks(
     perModel.push({
       model: resolved.model,
       ...(delta.pricingModel ? { pricingModel: delta.pricingModel } : {}),
-      ...(delta.unpriced ? { unpriced: true } : {}),
       money: resolved.money,
       source: resolved.source,
       deltas: tokens,
@@ -1016,6 +995,11 @@ export function resolveClaudeTurnCostSinks(
     if (resolved.money && resolved.money.amount > 0) {
       (resolved.money.kind === 'actual-cost' ? actualMoney : estimatedMoney).push(resolved.money);
     }
+  }
+  if (autoModelAlias) {
+    const aliasRows = perModel.filter(item => item.pricingModel === autoModelAlias.from);
+    const residual = aliasRows.find(item => item.segments?.length === 0);
+    if (residual && !aliasRows.some(item => item.source === 'sdk')) residual.unpriced = true;
   }
   const actualByCurrency = sumMoneyByCurrency(actualMoney);
   return {
