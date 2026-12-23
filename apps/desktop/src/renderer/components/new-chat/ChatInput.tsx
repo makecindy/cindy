@@ -135,7 +135,11 @@ import {
   type DroppedFileItems,
 } from '@/lib/fileDrop';
 import {
+  draftHasContent,
+  flushDraft,
+  hasDraftAfterPendingSaves,
   getDraft as getComposerDraft,
+  hasPendingDraftAttachments,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
   removeRemoteOptimisticDraftFragment,
   type RemoteOptimisticTransitionCheckpoint,
@@ -150,6 +154,7 @@ import {
   restoreRemoteOptimisticDraft,
   setComposerDraftImeComposing,
   subscribeDraft as subscribeComposerDraft,
+  registerDraftEditor,
   registerDraftFlush,
   tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
@@ -338,6 +343,7 @@ import {
   hasAvailableSlashCommand,
   hasUnavailableProjectSkillPreview,
   isSlashCommandUnavailable,
+  isDesktopCommandConfirmed,
   isSlashCommandRosterReady,
   loadAllCommands,
   nextAvailableSlashCommandIndex,
@@ -616,6 +622,7 @@ interface ChatInputProps {
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
+      onLocalClearResolved?: (localClear: boolean) => void;
       captureReviewAction?: (sourceSessionId: string) => string | null;
       annotationBurnFailure?: 'abort';
     },
@@ -1390,7 +1397,11 @@ export function ChatInput({
     clearFiles,
   } = attachmentState;
   const latestAttachmentsRef = useRef(attachments);
-  latestAttachmentsRef.current = attachments;
+  const prevAttachmentsPropRef = useRef(attachments);
+  if (prevAttachmentsPropRef.current !== attachments) {
+    prevAttachmentsPropRef.current = attachments;
+    latestAttachmentsRef.current = attachments;
+  }
   const [browserComments, setBrowserComments] = useState<BrowserCommentDraftItem[]>([]);
   const browserCommentsRef = useRef<BrowserCommentDraftItem[]>(browserComments);
   browserCommentsRef.current = browserComments;
@@ -2003,6 +2014,16 @@ export function ChatInput({
   draftSaveSchedulerRef.current ??= createComposerDraftSaveScheduler();
   useEffect(() => storageKey ? registerDraftFlush(storageKey, () => {
     if (storageKeyForDraftRef.current === storageKey) draftSaveSchedulerRef.current?.flush();
+  }) : undefined, [storageKey]);
+  useEffect(() => storageKey ? registerDraftEditor(storageKey, {
+    flush: () => {
+      if (storageKeyForDraftRef.current === storageKey) draftSaveSchedulerRef.current?.flush();
+    },
+    hasText: () => {
+      const current = editorRef.current;
+      return storageKeyForDraftRef.current === storageKey && !!current && !current.isDestroyed &&
+        tiptapDocHasContent(current.getJSON());
+    },
   }) : undefined, [storageKey]);
   const caretScrollEditorRef = useRef<Editor | null>(null);
   const caretScrollSchedulerRef = useRef<ReturnType<typeof createComposerFrameScheduler> | null>(
@@ -4167,6 +4188,8 @@ export function ChatInput({
     slashCommandLoadState,
     slashCommandContextKey,
   );
+  const localClearConfirmed = slashContextReady &&
+    isDesktopCommandConfirmed(slashCommandLoadState, slashCommandContextKey, 'clear');
   const mergedCommands =
     slashCommandLoadState.contextKey === slashCommandContextKey
       ? slashCommandLoadState.commands
@@ -5538,6 +5561,13 @@ export function ChatInput({
           slashCommandRanges = rebaseInlineRangesAfterSlashCommandRewrite(slashCommandRanges, routedText, rewritten);
           routedText = rewritten;
         }
+        const mayClearLocalHistory =
+          sourceSessionId && !deviceLinkDeviceId && !remoteHostId && !getSessionDeviceId(sourceSessionId) &&
+          !window.electronAPI.hostClientMode && !builtInSkillIntent && /^\/clear(?:\s|$)/i.test(routedText);
+        const paletteClearsLocalHistory = mayClearLocalHistory &&
+          localClearConfirmed && currentModelAgentKind === paletteAgentKind &&
+          (paletteAgentKind !== 'pi' || piRuntimeCommandStatus === 'loaded');
+        let localClearResolution: boolean | undefined = paletteClearsLocalHistory || undefined;
         let recentUsageMarked = false;
         const markRecentPluginUsage = () => {
           if (!usedGhost || recentUsageMarked || sourceRemoteGhosts) return;
@@ -5549,7 +5579,9 @@ export function ChatInput({
             );
           });
         };
+        let sourceComposerCleared = false;
         const clearSentComposer = (options?: { preserveNewerContent?: boolean }) => {
+          if (options?.preserveNewerContent && sourceComposerCleared && !optimisticallyClearRemoteComposer) return;
           const editorOwnsSource = editorOwnsSourceDraft({
             editorDestroyed: editor.isDestroyed,
             editorStorageKey: storageKeyForDraftRef.current,
@@ -5572,19 +5604,22 @@ export function ChatInput({
           }
           if (!isCurrentComposer) {
             if (!optimisticallyClearRemoteComposer) {
-              if (editorOwnsSource) {
-                isRestoringRef.current = true;
-                try {
-                  editor.commands.clearContent(true);
-                } finally {
-                  isRestoringRef.current = false;
+              if (!options?.preserveNewerContent) {
+                if (editorOwnsSource) {
+                  isRestoringRef.current = true;
+                  try {
+                    editor.commands.clearContent(true);
+                  } finally {
+                    isRestoringRef.current = false;
+                  }
+                  historyIndexRef.current = -1;
+                  hydratedHistoryDocumentRef.current = null;
+                  draftRef.current = null;
                 }
-                historyIndexRef.current = -1;
-                hydratedHistoryDocumentRef.current = null;
-                draftRef.current = null;
+                if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+                sourceComposerCleared = true;
+                return;
               }
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
-              return;
             }
             if (!options?.preserveNewerContent || !sourceStorageKey) {
               if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
@@ -5660,7 +5695,9 @@ export function ChatInput({
               isRestoringRef.current = false;
             }
             clearFiles();
-            restoreFiles(next.attachments);
+            latestAttachmentsRef.current = next.attachments.length > 0
+              ? restoreFiles(next.attachments)
+              : [];
             browserCommentsRef.current = [...next.browserComments];
             setBrowserComments([...next.browserComments]);
             if (sourceStorageKey) {
@@ -5685,12 +5722,14 @@ export function ChatInput({
             isRestoringRef.current = false;
           }
           clearFiles();
+          latestAttachmentsRef.current = [];
           browserCommentsRef.current = [];
           setBrowserComments([]);
           historyIndexRef.current = -1;
           hydratedHistoryDocumentRef.current = null;
           draftRef.current = null;
           if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+          sourceComposerCleared = true;
         };
         let optimisticComposerRestored = false;
         const immediateRestoreClientId =
@@ -5718,6 +5757,24 @@ export function ChatInput({
             latestStorageKeyRef.current === sourceStorageKey &&
             storageKeyForDraftRef.current === sourceStorageKey &&
             !editor.isDestroyed;
+          if (localClearResolution && isCurrentComposer) draftSaveSchedulerRef.current?.flush();
+          const liveDraft = isCurrentComposer
+            ? {
+                text: isEditorEmpty(editor) ? null : editor.getJSON(),
+                attachments: latestAttachmentsRef.current,
+                browserComments: browserCommentsRef.current,
+              }
+            : undefined;
+          if (localClearResolution && (
+            draftHasContent(liveDraft) ||
+            (isCurrentComposer
+              ? draftHasContent(getComposerDraft(sourceStorageKey))
+              : hasDraftAfterPendingSaves(sourceStorageKey)) ||
+            hasPendingDraftAttachments(sourceStorageKey)
+          )) return;
+          const restoreAfterCurrent = mayClearLocalHistory && localClearResolution === undefined;
+          if (restoreAfterCurrent && !isCurrentComposer) flushDraft(sourceStorageKey);
+          const recoveryOptions = recoveryBatch ? { recoveryBatch } : undefined;
           const restored = restoreRemoteOptimisticDraft(
             sourceStorageKey,
             {
@@ -5729,15 +5786,10 @@ export function ChatInput({
               attachments: attachmentsBeforeOptimisticClear,
               browserComments: commentsBeforeOptimisticClear,
             },
-            isCurrentComposer
-              ? {
-                  text: isEditorEmpty(editor) ? null : editor.getJSON(),
-                  attachments: latestAttachmentsRef.current,
-                  browserComments: browserCommentsRef.current,
-                }
-              : undefined,
-            recoveryBatch ? { recoveryBatch } : undefined,
+            liveDraft,
+            restoreAfterCurrent ? { ...recoveryOptions, textAfterCurrent: true } : recoveryOptions,
           );
+          sourceComposerCleared = false;
           if (voiceDictation && restored.text && tiptapDocHasContent(restored.text)) {
             markComposerVoiceDictation(sourceStorageKey);
           }
@@ -5754,7 +5806,11 @@ export function ChatInput({
           } finally {
             isRestoringRef.current = false;
           }
-          restoreFiles(restored.attachments);
+          if (restored.attachments.length > 0) {
+            latestAttachmentsRef.current = restoreFiles(restored.attachments);
+          } else {
+            restoreFiles(restored.attachments);
+          }
           const restoredComments = [...(restored.browserComments ?? [])];
           browserCommentsRef.current = restoredComments;
           setBrowserComments(restoredComments);
@@ -5793,6 +5849,7 @@ export function ChatInput({
           } else {
             clearSentComposer({ preserveNewerContent: true });
           }
+          sourceComposerCleared = true;
           markRecentPluginUsage();
         };
         const restoreRemoteComposerAndRelease = () => {
@@ -5871,6 +5928,7 @@ export function ChatInput({
             effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;
           }
           clearComposerTypingActivity();
+          localClearResolution = undefined;
           result = await onSend(
             routedText,
             sendModel,
@@ -5901,6 +5959,7 @@ export function ChatInput({
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
               onDeferredAccepted,
+              onLocalClearResolved: (localClear) => { localClearResolution = localClear; },
               ...(sourceSessionId ? { annotationBurnFailure: 'abort' as const } : {}),
             },
           );
@@ -5969,6 +6028,9 @@ export function ChatInput({
       captureSendFocusForRestore,
       slashCommandsReady,
       mergedCommands,
+      localClearConfirmed,
+      paletteAgentKind,
+      piRuntimeCommandStatus,
     ],
   );
   useEffect(() => {

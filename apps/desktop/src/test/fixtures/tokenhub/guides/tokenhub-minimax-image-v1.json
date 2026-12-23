@@ -1,0 +1,211 @@
+{
+  "schemaVersion": 1,
+  "guideId": "tokenhub-minimax-image-v1",
+  "revision": "2026-12-23.1",
+  "operations": [
+    {
+      "capability": "image.generate",
+      "requires": [
+        "strictInput"
+      ],
+      "strictInput": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/wand/minimax-image/generation",
+        "bodyEncoding": "json",
+        "bodyModelPath": [
+          "model"
+        ],
+        "timeoutMs": 180000,
+        "maxRequestBytes": 33554432,
+        "maxResponseBytes": 33554432
+      },
+      "response": {
+        "mode": "sync",
+        "media": [
+          {
+            "path": [
+              "data",
+              "*",
+              "b64_json"
+            ],
+            "encoding": "base64",
+            "kind": "image"
+          }
+        ],
+        "usageTokensPath": [
+          "tokenhub_usage",
+          "total_tokens"
+        ]
+      },
+      "instructions": "按腾讯云 TokenHub minimax-image 接口组装文生图 JSON。只允许这几个字段：prompt（必填，图片描述）；aspect_ratio（必填，如 1:1、16:9、9:16）；area（必填，1K、2K 或 4K；1K 约 2.4 万 tokens，4K 约 8.5 万 tokens，没有特别要求时用 1K）；response_format（必填，固定 b64_json）；output_format（必填，固定 jpeg）。上游会静默忽略不认识的参数并默认输出 4K，所以不要省略 area，也不要传 images、size、resolution 等其他字段（传了会在提交前被拒；有参考图时改用 image.edit 操作）。返回的 data 里个别项可能只有 error 没有图片，Cindy 会跳过这些项。model 由 Cindy 注入，不要在 body 里写 model，也不要设置 endpoint、headers 或凭证。提交接口不幂等：遇到“结果未知”的错误不要自动重提。计费：按上游返回的 token 数计费，企业连接按企业单价计入企业预算，个人连接记在自己的腾讯账单上。鉴权、欠费、未开通类错误：请检查 Key、后付费与模型开通状态，企业连接请联系管理员；企业连接看到的是 HTTP 424，个人连接看到的是 TokenHub 原始状态码，例如 401（401002）、402（401007）、400（400004）。",
+      "exampleBody": {
+        "prompt": "一只红苹果放在白色桌面上，棚拍，简洁背景",
+        "aspect_ratio": "1:1",
+        "area": "1K",
+        "response_format": "b64_json",
+        "output_format": "jpeg"
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "aspect_ratio",
+          "area",
+          "response_format",
+          "output_format"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "enum": [
+              "1:1",
+              "16:9",
+              "4:3",
+              "3:2",
+              "2:3",
+              "3:4",
+              "9:16",
+              "21:9"
+            ]
+          },
+          "area": {
+            "type": "string",
+            "enum": [
+              "1K",
+              "2K",
+              "4K"
+            ]
+          },
+          "response_format": {
+            "const": "b64_json"
+          },
+          "output_format": {
+            "const": "jpeg"
+          }
+        },
+        "additionalProperties": false
+      },
+      "officialDocs": "https://cloud.tencent.com/document/product/1823/140911"
+    },
+    {
+      "capability": "image.edit",
+      "requires": [
+        "strictInput"
+      ],
+      "strictInput": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/wand/minimax-image/edits",
+        "bodyEncoding": "json",
+        "bodyModelPath": [
+          "model"
+        ],
+        "timeoutMs": 180000,
+        "maxRequestBytes": 33554432,
+        "maxResponseBytes": 33554432
+      },
+      "response": {
+        "mode": "sync",
+        "media": [
+          {
+            "path": [
+              "data",
+              "*",
+              "b64_json"
+            ],
+            "encoding": "base64",
+            "kind": "image"
+          }
+        ],
+        "usageTokensPath": [
+          "tokenhub_usage",
+          "total_tokens"
+        ]
+      },
+      "instructions": "按腾讯云 TokenHub minimax-image 图片编辑接口（/edits）组装参考生图 JSON。只允许这几个字段：prompt（必填，描述要保留和要修改的内容）；images（必填，1–16 项，每项写成 {\"image_url\": \"图片地址\"}）；aspect_ratio（必填，如 1:1、16:9、9:16）；area（必填，1K、2K 或 4K，没有特别要求时用 1K）；response_format（必填，固定 b64_json）；output_format（必填，固定 jpeg）。图片地址只能是 Agent 拿到的 cindy-media:// 或 xdt-image:// 本地引用（Cindy 在发送前自动转成 data URL）、公网可访问的 https:// 地址，或 data:image/...;base64, 内联数据；不要传本机文件路径或裸 base64。整个请求体（base64 展开后）不能超过 32 MiB。用量：1K 带 1 张参考图约 2.8–3 万 tokens，3 张约 4 万 tokens，4K 带 1 张约 9 万 tokens。上游会静默忽略不认识的参数并默认输出 4K，所以不要省略 area。返回的 data 里个别项可能只有 error 没有图片，Cindy 会跳过这些项。model 由 Cindy 注入，不要在 body 里写 model，也不要设置 endpoint、headers 或凭证。提交接口不幂等：遇到“结果未知”的错误不要自动重提。计费：按上游返回的 token 数计费，企业连接按企业单价计入企业预算，个人连接记在自己的腾讯账单上。鉴权、欠费、未开通类错误：请检查 Key、后付费与模型开通状态，企业连接请联系管理员；企业连接看到的是 HTTP 424，个人连接看到的是 TokenHub 原始状态码，例如 401（401002）、402（401007）、400（400004）。",
+      "exampleBody": {
+        "prompt": "保持参考图中的红色圆形不变，把蓝色背景换成木质桌面",
+        "images": [
+          {
+            "image_url": "cindy-media://blobs/<image>"
+          }
+        ],
+        "aspect_ratio": "1:1",
+        "area": "1K",
+        "response_format": "b64_json",
+        "output_format": "jpeg"
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "images",
+          "aspect_ratio",
+          "area",
+          "response_format",
+          "output_format"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "images": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "required": [
+                "image_url"
+              ],
+              "properties": {
+                "image_url": {
+                  "type": "string",
+                  "pattern": "^(?:cindy-media://|xdt-image://|https://|data:image/[A-Za-z0-9.+-]+;base64,)"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "enum": [
+              "1:1",
+              "16:9",
+              "4:3",
+              "3:2",
+              "2:3",
+              "3:4",
+              "9:16",
+              "21:9"
+            ]
+          },
+          "area": {
+            "type": "string",
+            "enum": [
+              "1K",
+              "2K",
+              "4K"
+            ]
+          },
+          "response_format": {
+            "const": "b64_json"
+          },
+          "output_format": {
+            "const": "jpeg"
+          }
+        },
+        "additionalProperties": false
+      },
+      "officialDocs": "https://cloud.tencent.com/document/product/1823/140911"
+    }
+  ]
+}

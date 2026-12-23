@@ -47,6 +47,15 @@ beforeEach(() => {
   h.webContentsSend.mockClear();
 });
 
+describe('/clear help text', () => {
+  it('lists the fixed description in the catalog', () => {
+    const { registry } = makeHarness();
+    expect(registry.list().find((command) => command.name === 'clear')?.description).toBe(
+      'Resets the context in this session and removes earlier messages from the chat view. This does not erase saved messages. Queued messages that have not been sent may be discarded. The session stays in the sidebar.',
+    );
+  });
+});
+
 describe('/cindy-make composer entry', () => {
   it('stays out of the built-in catalog while Cindy Make is disabled', () => {
     const { registry } = makeHarness();
