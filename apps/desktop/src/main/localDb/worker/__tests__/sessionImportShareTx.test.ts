@@ -464,7 +464,7 @@ describe('tx session.importShare', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM orca_teams').get()).toEqual({ n: 0 });
   });
 
-  it('imports multi-batch messages atomically and rolls back on tail-batch failure', () => {
+  it('imports multi-batch messages atomically in batched SQL statements and rolls back on tail-batch failure', () => {
     const args = validArgs();
     args.args.messages = Array.from({ length: 425 }, (_, i) => ({
       id: `mb-${i}`,
@@ -477,7 +477,26 @@ describe('tx session.importShare', () => {
       createdAt: 1700000000000 + i,
       rewindAt: null,
     }));
-    expect(tx(db, args)).toEqual({ messageCount: 425 });
+    const insertRunCounts: number[] = [];
+    const origPrepare = db.prepare.bind(db);
+    const prepareSpy = ((sql: string) => {
+      const stmt = origPrepare(sql);
+      if (/^\s*INSERT\s+INTO\s+messages\b/i.test(sql)) {
+        const origRun = stmt.run.bind(stmt);
+        stmt.run = ((...params: unknown[]) => {
+          insertRunCounts.push(params.length);
+          return origRun(...params);
+        }) as typeof stmt.run;
+      }
+      return stmt;
+    }) as typeof db.prepare;
+    db.prepare = prepareSpy;
+    try {
+      expect(tx(db, args)).toEqual({ messageCount: 425 });
+    } finally {
+      db.prepare = origPrepare;
+    }
+    expect(insertRunCounts).toHaveLength(3);
     expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get('new-session-1')).toEqual({
       n: 425,
     });

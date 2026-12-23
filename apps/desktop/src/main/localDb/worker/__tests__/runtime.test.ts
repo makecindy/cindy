@@ -11,11 +11,9 @@ import type {
 import type { DbWorkerRuntimeEvents } from '../runtime.js';
 import { readSqliteMemoryLimits } from '../memoryLimits.js';
 import {
-  WORKER_READONLY_CACHE_SIZE_KIB,
   WORKER_SQLITE_ANALYSIS_LIMIT,
   WORKER_WAL_AUTOCHECKPOINT_PAGES,
   applyPragmas,
-  createReadOnlyWorkerDatabase,
   createWorkerDatabase,
   createWorkerWalCheckpointController,
 } from '../runtime.js';
@@ -350,48 +348,6 @@ describe('db worker runtime', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('createReadOnlyWorkerDatabase opens WAL file read-only with query_only and rejects non-WAL or memory', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-ro-runtime-'));
-    tempDirs.push(dir);
-    const walPath = path.join(dir, 'wal.db');
-    const delPath = path.join(dir, 'delete.db');
-    const seedWal = new Database(walPath);
-    try {
-      seedWal.pragma('journal_mode = WAL');
-      seedWal.exec('CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);');
-    } finally {
-      seedWal.close();
-    }
-    const seedDel = new Database(delPath);
-    try {
-      seedDel.pragma('journal_mode = DELETE');
-      seedDel.exec('CREATE TABLE t (id INTEGER PRIMARY KEY);');
-    } finally {
-      seedDel.close();
-    }
-
-    const logs: LogEvent[] = [];
-    const ro = createReadOnlyWorkerDatabase(Database, { userId: 'u1', dbPath: walPath }, { postLog: (event) => logs.push(event) });
-    try {
-      expect(ro.pragma('query_only', { simple: true })).toBe(1);
-      expect(ro.pragma('cache_size', { simple: true })).toBe(-WORKER_READONLY_CACHE_SIZE_KIB);
-      expect(ro.prepare('SELECT id FROM t').all()).toEqual([{ id: 1 }]);
-      expect(() => ro.prepare('INSERT INTO t VALUES (2)').run()).toThrow();
-      expect(findLogPayload(logs, 'dbWorker.init.ok')).toMatchObject({
-        event: 'dbWorker.init.ok',
-        readonly: true,
-        journalMode: 'wal',
-      });
-    } finally {
-      ro.close();
-    }
-
-    expect(() => createReadOnlyWorkerDatabase(Database, { dbPath: delPath }, { postLog: () => {} }))
-      .toThrow(/requires WAL journal_mode/);
-    expect(() => createReadOnlyWorkerDatabase(Database, { dbPath: ':memory:' }, { postLog: () => {} }))
-      .toThrow(/file-backed dbPath/);
   });
 });
 

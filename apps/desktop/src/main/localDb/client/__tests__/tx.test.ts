@@ -13,6 +13,7 @@ import { parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result
 
 import { SESSION_SOURCES } from '../../../../shared/sessionSource.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
+import { tx as workerTx } from '../../worker/opHandlers/tx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
@@ -3266,6 +3267,50 @@ describe('db worker tx handlers', () => {
       await expect(client.queryOne('SELECT id FROM sessions WHERE id = ?', ['forked-rollback'])).resolves.toBeUndefined();
       await expect(client.queryOne('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?', ['forked-rollback'])).resolves.toEqual({ n: 0 });
     }, { useInlineWorker });
+  });
+
+  it('fork.session executes batched multi-row INSERT INTO messages statements instead of one statement per row', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec(INIT_SQL);
+      db.prepare('INSERT INTO sessions (id, title, agent_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run('src', 'Source', 'cc', 100, 100);
+      const total = 450;
+      const seedInsert = db.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)',
+      );
+      for (let i = 0; i < total; i += 1) {
+        seedInsert.run(`src-m-${i}`, `src-c-${i}`, 'src', i % 2 === 0 ? 'user' : 'assistant', JSON.stringify(`msg-${i}`), 'cc', 1000 + i);
+      }
+      const insertBatches: number[] = [];
+      const origPrepare = db.prepare.bind(db);
+      db.prepare = ((sql: string) => {
+        const stmt = origPrepare(sql);
+        if (/^\s*INSERT\s+INTO\s+messages\b/i.test(sql)) {
+          const origRun = stmt.run.bind(stmt);
+          stmt.run = ((...params: unknown[]) => {
+            insertBatches.push(params.length);
+            return origRun(...params);
+          }) as typeof stmt.run;
+        }
+        return stmt;
+      }) as typeof db.prepare;
+      const newMessageIds = Array.from({ length: total }, (_, i) => ({ id: `f-m-${i}`, clientId: `f-c-${i}` }));
+      const result = workerTx(db, {
+        name: 'fork.session',
+        args: {
+          sourceSessionId: 'src',
+          targetCreatedAt: 2000,
+          newSession: sessionRow('forked-batched', { parentSessionId: 'src', forkedAtMessageId: 'src-c-0' }),
+          uuidMap: [],
+          newMessageIds,
+        },
+      });
+      expect(result).toEqual({ messageCount: total });
+      expect(insertBatches).toHaveLength(Math.ceil(total / 200));
+    } finally {
+      db.close();
+    }
   });
 
   it('session.agentSwitchFallback atomically clears sdk id and rewrites boundary', async () => {

@@ -445,17 +445,7 @@ function loadSqliteVec(nextDb, sqliteVecExtPath) {
   }
 }
 
-const READONLY_ALLOWED_OPS = new Set(['query', 'queryOne', 'rawAll', 'rawGet', 'closeDb']);
 const MESSAGE_INSERT_BATCH_SIZE = 200;
-
-function readJournalMode(nextDb) {
-  try {
-    const raw = nextDb.pragma('journal_mode', { simple: true });
-    return typeof raw === 'string' ? raw.toLowerCase() : '';
-  } catch (_) {
-    return '';
-  }
-}
 
 function createBatchedValuesWriter(readyDb, sqlPrefix, rowPlaceholder, sqlSuffix, columnsPerRow, batchSize = MESSAGE_INSERT_BATCH_SIZE) {
   const batchParams = [];
@@ -500,44 +490,6 @@ function createDatabase(opts) {
   const dbPath = opts && typeof opts.dbPath === 'string' && opts.dbPath
     ? opts.dbPath
     : ':memory:';
-  if (opts && opts.readonly === true) {
-    if (!dbPath || dbPath === ':memory:') {
-      throw Object.assign(new Error('readonly db worker requires a file-backed dbPath'), { code: 'INVALID_ARGS' });
-    }
-    const dbOpts = {
-      ...(opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {}),
-      readonly: true,
-      fileMustExist: true,
-    };
-    const nextDb = new Database(dbPath, dbOpts);
-    try {
-      nextDb.pragma('query_only = ON');
-      nextDb.pragma('busy_timeout = 5000');
-      nextDb.pragma('temp_store = FILE');
-      nextDb.pragma('cache_size = -16384');
-      const journalMode = readJournalMode(nextDb);
-      if (journalMode !== 'wal') {
-        throw Object.assign(new Error('readonly db worker requires WAL journal_mode, got ' + (journalMode || 'unknown')), {
-          code: 'READONLY_NON_WAL',
-        });
-      }
-      postLog('info', 'db-worker', {
-        event: 'dbWorker.init.ok',
-        runtimeMode: 'inline',
-        readonly: true,
-        journalMode,
-        ...readSqliteMemoryLimits(nextDb),
-        userId: opts && opts.userId,
-        dbPath,
-      });
-      return nextDb;
-    } catch (err) {
-      try {
-        nextDb.close();
-      } catch (_) {}
-      throw err;
-    }
-  }
   const dbOpts = opts && opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {};
   const nextDb = new Database(dbPath, dbOpts);
   try {
@@ -572,15 +524,12 @@ function createDatabase(opts) {
   postLog('info', 'db-worker', {
     event: 'dbWorker.init.ok',
     runtimeMode: 'inline',
-    journalMode: readJournalMode(nextDb),
     ...readSqliteMemoryLimits(nextDb),
     userId: opts && opts.userId,
     dbPath,
   });
   return nextDb;
 }
-
-const isReadOnlyWorker = Boolean(workerData && workerData.readonly === true);
 
 function setDatabase(opts) {
   try {
@@ -589,9 +538,8 @@ function setDatabase(opts) {
   } catch (err) {
     initError = rpcError(err);
     db = null;
-    postLog(opts && opts.readonly === true ? 'warn' : 'error', 'db-worker', {
+    postLog('error', 'db-worker', {
       event: 'dbWorker.init.failed',
-      ...(opts && opts.readonly === true ? { readonly: true } : {}),
       userId: opts && opts.userId,
       dbPath: opts && opts.dbPath,
       error: initError.message,
@@ -602,11 +550,6 @@ function setDatabase(opts) {
 
 function requireReadyDb() {
   if (db) return db;
-  if (isReadOnlyWorker && initError && !isSqliteCorruption(initError) && initError.code !== 'READONLY_NON_WAL') {
-    const err = new Error('readonly db worker init failed (' + initError.code + '): ' + initError.message);
-    err.code = 'INIT_FAILED';
-    throw err;
-  }
   const err = new Error(initError ? initError.message : 'db worker is not initialized');
   err.code = initError ? initError.code : 'INIT_FAILED';
   throw err;
@@ -3050,13 +2993,6 @@ parentPort.on('message', async (req) => {
     }
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
-    if (isReadOnlyWorker) {
-      if (req.memberAdmission || req.memberFence || !READONLY_ALLOWED_OPS.has(req.op)) {
-        throw Object.assign(new Error('readonly db worker rejected op: ' + req.op), {
-          code: 'READONLY_OP_FORBIDDEN',
-        });
-      }
-    }
     const result = req.memberAdmission ? requireReadyDb().transaction(() => {
       admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));
       if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence, memberFenceVersion);
@@ -3066,10 +3002,7 @@ parentPort.on('message', async (req) => {
     }).immediate() : await dispatch(req.op, req.args);
     parentPort.postMessage({ id: req.id, ok: true, result, timing: timing() });
   } catch (err) {
-    if (isSqliteCorruption(err)) {
-      corruptionError = err;
-      if (workerData?.corruptionFlag) Atomics.store(workerData.corruptionFlag, 0, 1);
-    }
+    if (isSqliteCorruption(err)) corruptionError = err;
     parentPort.postMessage({ id: req.id, ok: false, error: rpcError(err), timing: timing() });
   }
 });

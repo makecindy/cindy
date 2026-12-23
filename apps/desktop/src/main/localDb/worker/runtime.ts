@@ -28,7 +28,6 @@ export const WORKER_OPTIMIZE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const WORKER_WAL_AUTOCHECKPOINT_PAGES = 4000;
 export const WORKER_WAL_CHECKPOINT_IDLE_DELAY_MS = 5_000;
 export const WORKER_SQLITE_ANALYSIS_LIMIT = 1000;
-export const WORKER_READONLY_CACHE_SIZE_KIB = 16384;
 
 export interface DbWorkerRuntimeOptions {
   userId?: string;
@@ -36,7 +35,6 @@ export interface DbWorkerRuntimeOptions {
   drizzleDir?: string;
   sqliteVecExtPath?: string;
   nativeBinding?: string;
-  readonly?: boolean;
   optimizeInitialDelayMs?: number;
   walCheckpointIdleDelayMs?: number;
 }
@@ -236,18 +234,10 @@ export function createWorkerDatabase(
       reportSchemaDrift(db, dbPath, opts.drizzleDir, events, liveSqlFileNames);
     }
 
-    const journalMode = readJournalMode(db);
     events.postLog({
       level: 'info',
       scope: 'db-worker',
-      payload: {
-        event: 'dbWorker.init.ok',
-        runtimeMode: 'file',
-        journalMode,
-        userId: opts.userId,
-        dbPath,
-        ...readSqliteMemoryLimits(db),
-      },
+      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath, ...readSqliteMemoryLimits(db) },
     });
     return db;
   } catch (err) {
@@ -256,67 +246,6 @@ export function createWorkerDatabase(
     } catch {
     }
     throw err;
-  }
-}
-
-export function createReadOnlyWorkerDatabase(
-  DatabaseCtor: DatabaseConstructor,
-  opts: DbWorkerRuntimeOptions,
-  events: Pick<DbWorkerRuntimeEvents, 'postLog'>,
-): Database.Database {
-  const dbPath = typeof opts.dbPath === 'string' && opts.dbPath ? opts.dbPath : '';
-  if (!dbPath || dbPath === ':memory:') {
-    throw Object.assign(new Error('readonly db worker requires a file-backed dbPath'), {
-      code: 'INVALID_ARGS',
-    });
-  }
-  const dbOpts: Database.Options = {
-    ...(opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {}),
-    readonly: true,
-    fileMustExist: true,
-  };
-  const db = new DatabaseCtor(dbPath, dbOpts);
-  try {
-    db.pragma('query_only = ON');
-    db.pragma('busy_timeout = 5000');
-    db.pragma('temp_store = FILE');
-    db.pragma(`cache_size = -${WORKER_READONLY_CACHE_SIZE_KIB}`);
-    const journalMode = readJournalMode(db);
-    if (journalMode !== 'wal') {
-      throw Object.assign(
-        new Error(`readonly db worker requires WAL journal_mode, got ${journalMode || 'unknown'}`),
-        { code: 'READONLY_NON_WAL' },
-      );
-    }
-    events.postLog({
-      level: 'info',
-      scope: 'db-worker',
-      payload: {
-        event: 'dbWorker.init.ok',
-        runtimeMode: 'file',
-        readonly: true,
-        journalMode,
-        userId: opts.userId,
-        dbPath,
-        ...readSqliteMemoryLimits(db),
-      },
-    });
-    return db;
-  } catch (err) {
-    try {
-      db.close();
-    } catch {
-    }
-    throw err;
-  }
-}
-
-function readJournalMode(db: Database.Database): string {
-  try {
-    const raw = db.pragma('journal_mode', { simple: true });
-    return typeof raw === 'string' ? raw.toLowerCase() : '';
-  } catch {
-    return '';
   }
 }
 
