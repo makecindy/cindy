@@ -15682,6 +15682,7 @@
       },
       "learned": {
         "group": "Learned skills",
+        "loadFailed": "Couldn’t load learned skills.",
         "empty": "No learned skills yet. Nightly learning saves approaches that keep coming up as skills, or you can ask it to remember one in chat.",
         "meta": "Learned · Updated {{date}}",
         "metaUndated": "Learned",

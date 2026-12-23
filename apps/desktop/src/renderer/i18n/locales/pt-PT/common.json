@@ -15823,6 +15823,7 @@
       },
       "learned": {
         "group": "Skills aprendidas",
+        "loadFailed": "Não foi possível carregar as Skills aprendidas.",
         "empty": "Ainda não há Skills aprendidas. A aprendizagem noturna transforma em Skills os métodos que se repetem, ou pode pedir-lhe na conversa que se lembre de um.",
         "meta": "Aprendida · Atualizada a {{date}}",
         "metaUndated": "Aprendida",

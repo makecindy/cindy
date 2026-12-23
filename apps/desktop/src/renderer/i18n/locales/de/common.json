@@ -15683,6 +15683,7 @@
       },
       "learned": {
         "group": "Gelernte Skills",
+        "loadFailed": "Die gelernten Skills konnten nicht geladen werden.",
         "empty": "Noch keine gelernten Skills. Das nächtliche Lernen macht aus wiederkehrenden Vorgehensweisen Skills, oder du bittest deinen Freund im Chat, sich eine zu merken.",
         "meta": "Gelernt · Aktualisiert am {{date}}",
         "metaUndated": "Gelernt",
