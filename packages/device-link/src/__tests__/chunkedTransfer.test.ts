@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CHUNK_PROBE_MAX_PARTS,
   CHUNK_WINDOW_MAX,
@@ -10,8 +10,10 @@ import {
   chunkProbePart,
   chunkTransferCapsFields,
   classifyTransferFailure,
+  classifyTransferError,
   createAdaptiveWindow,
   isSnapshotRetentionExpired,
+  isRawNetworkTransferError,
   parseChunkJournal,
   parseChunkProbeReply,
   parseChunkProbeRequest,
@@ -147,6 +149,49 @@ describe("chunk probe", () => {
     }, [{ ticket: ticket(2), sha256: sha(1), size: 1 }]);
     expect(present.size).toBe(0);
   });
+
+  it("settles a stalled probe on abort and still closes the stream lease", async () => {
+    const controller = new AbortController();
+    const connection = ticket(77);
+    const calls: Array<{ action: unknown; options?: { signal?: AbortSignal; close?: boolean } }> = [];
+    let releaseRpc!: (value: { ok: boolean; result?: unknown }) => void;
+    const rpc = new Promise<{ ok: boolean; result?: unknown }>((resolve) => { releaseRpc = resolve; });
+    let releaseClose!: (value: { ok: boolean; result?: unknown }) => void;
+    const close = new Promise<{ ok: boolean; result?: unknown }>((resolve) => { releaseClose = resolve; });
+    const result = probePeerChunks((request, options) => {
+      calls.push({ action: request.action, options });
+      if (request.action === "stream-open") return Promise.resolve({ ok: true, result: { connection } });
+      if (request.action === "close") return close;
+      return rpc;
+    }, [chunkProbePart(receipt(0, 1024, 4096))!], controller.signal);
+    await vi.waitFor(() => expect(calls.map((c) => c.action)).toEqual(["stream-open", "stream-rpc"]));
+    expect(calls[1].options?.signal).toBe(controller.signal);
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls.map((c) => c.action)).toEqual(["stream-open", "stream-rpc", "close"]);
+    expect(calls[2].options).toEqual({ close: true });
+    releaseClose({ ok: true, result: null });
+    releaseRpc({ ok: true, result: JSON.stringify({ ok: true, result: { present: [] } }) });
+  });
+
+  it("closes a stream lease that opens after the probe was cancelled", async () => {
+    const controller = new AbortController();
+    const connection = ticket(88);
+    const calls: unknown[] = [];
+    let releaseOpen!: (value: { ok: boolean; result?: unknown }) => void;
+    const open = new Promise<{ ok: boolean; result?: unknown }>((resolve) => { releaseOpen = resolve; });
+    const result = probePeerChunks((request) => {
+      calls.push(request.action);
+      if (request.action === "stream-open") return open;
+      if (request.action === "close") return Promise.resolve({ ok: true, result: null });
+      return Promise.resolve({ ok: true, result: JSON.stringify({ ok: true, result: { present: [] } }) });
+    }, [chunkProbePart(receipt(0, 1024, 4096))!], controller.signal);
+    await vi.waitFor(() => expect(calls).toEqual(["stream-open"]));
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    releaseOpen({ ok: true, result: { connection } });
+    await vi.waitFor(() => expect(calls).toEqual(["stream-open", "close"]));
+  });
 });
 
 describe("adaptive window", () => {
@@ -196,6 +241,34 @@ describe("windowed chunk runner", () => {
     })).rejects.toThrow("boom");
     expect(started.length).toBeLessThanOrEqual(3);
   });
+
+  it("drains in-flight workers before rejecting when the cancellation check throws", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let pendingSettled = false;
+    let rejected = false;
+    let checks = 0;
+    const run = runChunkWindow([0, 1, 2, 3], () => 3, async (i) => {
+      if (i !== 1) return;
+      await gate;
+      pendingSettled = true;
+    }, () => {
+      checks++;
+      if (checks === 3) throw new Error("MIGRATION_CANCELLED");
+    });
+    const outcome = run.then(
+      () => new Error("expected rejection"),
+      (error: unknown) => { rejected = true; return error as Error; },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const rejectedBeforeRelease = rejected;
+    const settledBeforeRelease = pendingSettled;
+    release();
+    expect(rejectedBeforeRelease).toBe(false);
+    expect(settledBeforeRelease).toBe(false);
+    expect((await outcome).message).toBe("MIGRATION_CANCELLED");
+    expect(pendingSettled).toBe(true);
+  });
 });
 
 describe("snapshot retention", () => {
@@ -204,6 +277,15 @@ describe("snapshot retention", () => {
     expect(classifyTransferFailure("MIGRATION_CANCELLED")).toBe("cancelled");
     expect(classifyTransferFailure("MIGRATION_WORKSPACE_CHANGED")).toBe("source-changed");
     expect(classifyTransferFailure("MIGRATION_NO_SPACE")).toBe("fatal");
+    expect(classifyTransferError(new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    }))).toBe("network");
+    expect(classifyTransferError(Object.assign(new Error("OSS 上传失败（ETIMEDOUT）"), {
+      name: "OssPutNetworkUnavailableError",
+    }))).toBe("network");
+    expect(classifyTransferError(new Error("MIGRATION_CANCELLED"))).toBe("cancelled");
+    expect(classifyTransferError(new Error("MIGRATION_NO_SPACE"))).toBe("fatal");
+    expect(isRawNetworkTransferError(new Error("MIGRATION_NO_SPACE"))).toBe(false);
     expect(snapshotRetainedUntil("network", 1000)).toBe(1000 + SNAPSHOT_RETENTION_MS);
     expect(snapshotRetainedUntil("cancelled", 1000)).toBeUndefined();
     expect(snapshotRetainedUntil("source-changed", 1000)).toBeUndefined();

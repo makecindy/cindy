@@ -193,25 +193,107 @@ export function parseChunkProbeReply(value: unknown, asked: ChunkProbePart[]): S
   return out;
 }
 
-export type ChunkProbeInvoke = (request: Record<string, unknown>) => Promise<{ ok: boolean; result?: unknown }>;
+export interface ChunkProbeInvokeOptions {
+  signal?: AbortSignal;
+  close?: boolean;
+}
 
-export async function probePeerChunks(invoke: ChunkProbeInvoke, parts: ChunkProbePart[]): Promise<Set<string>> {
+export type ChunkProbeInvoke = (
+  request: Record<string, unknown>,
+  options?: ChunkProbeInvokeOptions,
+) => Promise<{ ok: boolean; result?: unknown }>;
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error("FILE_PEER_CANCELLED");
+}
+
+function abortable<T>(work: Promise<T>, signal?: AbortSignal, onLate?: (value: T) => void): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", abort);
+      reject(abortReason(signal));
+    };
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    work.then(
+      (value) => {
+        if (settled) {
+          onLate?.(value);
+          return;
+        }
+        settled = true;
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function closeProbeLease(invoke: ChunkProbeInvoke, connection: string, signal?: AbortSignal): Promise<void> {
+  const closing = invoke({ action: "close", connection }, { close: true }).then(
+    () => undefined,
+    () => undefined,
+  );
+  if (!signal || signal.aborted) {
+    void closing;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    signal.addEventListener("abort", finish, { once: true });
+    void closing.then(finish);
+  });
+}
+
+export async function probePeerChunks(
+  invoke: ChunkProbeInvoke,
+  parts: ChunkProbePart[],
+  signal?: AbortSignal,
+): Promise<Set<string>> {
   const present = new Set<string>();
   if (!parts.length) return present;
-  const opened = await invoke({ action: "stream-open", purpose: "task-copy" });
+  signal?.throwIfAborted();
+  const opened = await abortable(
+    invoke({ action: "stream-open", purpose: "task-copy" }, { signal }),
+    signal,
+    (late) => {
+      const lateConnection = late.ok
+        ? (late.result as { connection?: unknown } | null)?.connection
+        : undefined;
+      if (typeof lateConnection === "string" && TICKET.test(lateConnection))
+        void closeProbeLease(invoke, lateConnection);
+    },
+  );
   const connection = opened.ok ? (opened.result as { connection?: unknown } | null)?.connection : undefined;
   if (typeof connection !== "string" || !TICKET.test(connection)) return present;
   try {
     for (let start = 0; start < parts.length; start += CHUNK_PROBE_MAX_PARTS) {
+      signal?.throwIfAborted();
       const batch = parts.slice(start, start + CHUNK_PROBE_MAX_PARTS);
-      const reply = await invoke({
-        action: "stream-rpc",
-        connection,
-        payload: JSON.stringify({
-          channel: FILE_PEER_CHANNEL,
-          args: [{ action: "attachment", connection, request: buildChunkProbeRequest(batch) }],
-        }),
-      });
+      const reply = await abortable(
+        invoke({
+          action: "stream-rpc",
+          connection,
+          payload: JSON.stringify({
+            channel: FILE_PEER_CHANNEL,
+            args: [{ action: "attachment", connection, request: buildChunkProbeRequest(batch) }],
+          }),
+        }, { signal }),
+        signal,
+      );
       if (!reply.ok || typeof reply.result !== "string") return present;
       let inner: { ok?: unknown; result?: unknown };
       try {
@@ -224,7 +306,7 @@ export async function probePeerChunks(invoke: ChunkProbeInvoke, parts: ChunkProb
     }
     return present;
   } finally {
-    await invoke({ action: "close", connection }).catch(() => undefined);
+    await closeProbeLease(invoke, connection, signal);
   }
 }
 
@@ -275,7 +357,12 @@ export async function runChunkWindow<T>(
   const running = new Set<Promise<void>>();
   while (next < items.length || running.size) {
     while (!failure && next < items.length && inFlight < Math.max(CHUNK_WINDOW_MIN, window())) {
-      check();
+      try {
+        check();
+      } catch (error) {
+        failure ??= { error };
+        break;
+      }
       const item = items[next++];
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
@@ -310,11 +397,68 @@ const NETWORK_CODES = new Set([
   "FILE_PEER_ATTACHMENT_UNAVAILABLE",
 ]);
 
+const RAW_NETWORK_ERROR_NAMES = new Set(["OssPutNetworkUnavailableError", "TimeoutError"]);
+const RAW_NETWORK_ERROR_CODES = new Set([
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "ERR_INTERNET_DISCONNECTED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+const RAW_NETWORK_ERROR_MESSAGE = /\bfetch failed\b|network is unreachable|socket hang up/i;
+
+function rawNetworkFailure(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== "object" || depth > 4) return false;
+  const value = error as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof value.name === "string" && RAW_NETWORK_ERROR_NAMES.has(value.name)) return true;
+  if (typeof value.code === "string" && RAW_NETWORK_ERROR_CODES.has(value.code)) return true;
+  if (typeof value.message === "string" && RAW_NETWORK_ERROR_MESSAGE.test(value.message)) return true;
+  if (rawNetworkFailure(value.cause, depth + 1)) return true;
+  return Array.isArray(value.errors) && value.errors.some((entry) => rawNetworkFailure(entry, depth + 1));
+}
+
+export function isRawNetworkTransferError(error: unknown): boolean {
+  return rawNetworkFailure(error);
+}
+
+function transferErrorCode(error: unknown, depth = 0): string | undefined {
+  if (!error || typeof error !== "object" || depth > 4) return undefined;
+  const value = error as { code?: unknown; message?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof value.message === "string") {
+    const code = /\b(?:MIGRATION|FILE_PEER)_[A-Z_]+\b/.exec(value.message)?.[0];
+    if (code) return code;
+  }
+  if (typeof value.code === "string" && /^(?:MIGRATION|FILE_PEER)_[A-Z_]+$/.test(value.code)) return value.code;
+  const nested = transferErrorCode(value.cause, depth + 1);
+  if (nested) return nested;
+  if (!Array.isArray(value.errors)) return undefined;
+  for (const entry of value.errors) {
+    const code = transferErrorCode(entry, depth + 1);
+    if (code) return code;
+  }
+  return undefined;
+}
+
 export function classifyTransferFailure(code: string | undefined): TransferFailureKind {
   if (!code) return "fatal";
   if (code === "MIGRATION_CANCELLED" || code === "FILE_PEER_CANCELLED") return "cancelled";
   if (code === "MIGRATION_WORKSPACE_CHANGED" || code === "MIGRATION_SOURCE_CHANGED") return "source-changed";
   return NETWORK_CODES.has(code) ? "network" : "fatal";
+}
+
+export function classifyTransferError(error: unknown): TransferFailureKind {
+  const byCode = classifyTransferFailure(transferErrorCode(error));
+  if (byCode !== "fatal") return byCode;
+  return isRawNetworkTransferError(error) ? "network" : "fatal";
 }
 
 export function snapshotRetainedUntil(kind: TransferFailureKind, failedAt: number): number | undefined {

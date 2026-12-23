@@ -12,10 +12,20 @@ import { assertDiskCapacity } from './resources';
 
 export interface PartResume {
   journal: string;
-  probe?: (parts: ChunkProbePart[]) => Promise<Set<string>>;
+  probe?: (parts: ChunkProbePart[], signal?: AbortSignal) => Promise<Set<string>>;
   window?: AdaptiveWindow;
   onReused?: (bytes: number) => void;
   now?: () => number;
+}
+
+function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? new Error('MIGRATION_CANCELLED'));
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
 }
 
 export function partJournalPath(file: string): string {
@@ -50,15 +60,21 @@ async function confirmedReceipts(
   mtimeMs: number,
   maxPartBytes: number,
   resume: PartResume | undefined,
+  signal?: AbortSignal,
 ): Promise<ChunkReceipt[]> {
   if (!resume?.probe) return [];
+  signal?.throwIfAborted();
   const reusable = reusableChunkReceipts(await readJournal(resume.journal), { size, mtimeMs }, maxPartBytes);
   const candidates = reusable.flatMap((receipt) => {
     const part = chunkProbePart(receipt);
     return part ? [{ receipt, part }] : [];
   });
   if (!candidates.length) return [];
-  const present = await resume.probe(candidates.map(({ part }) => part)).catch(() => new Set<string>());
+  const present = await abortable(
+    resume.probe(candidates.map(({ part }) => part), signal),
+    signal,
+  ).catch(() => new Set<string>());
+  signal?.throwIfAborted();
   return candidates.filter(({ part }) => present.has(part.ticket)).map(({ receipt }) => receipt);
 }
 
@@ -73,7 +89,7 @@ export async function sendParts(
   const size = stat.size;
   if (!Number.isSafeInteger(maxPartBytes) || maxPartBytes < 1)
     throw new Error('MIGRATION_NO_SPACE');
-  const confirmed = await confirmedReceipts(file, size, stat.mtimeMs, maxPartBytes, resume);
+  const confirmed = await confirmedReceipts(file, size, stat.mtimeMs, maxPartBytes, resume, signal);
   const receipts: ChunkReceipt[] = [];
   for (const receipt of confirmed) receipts[receipt.index] = receipt;
   const persist = resume

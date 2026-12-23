@@ -29,6 +29,7 @@ export interface MigrationHandoff {
   bindingBasis?: TaskMoveBindingBasis;
   finalized?: true;
   retainedUntil?: number;
+  expireAttempts?: number;
   sourceRevision?: string;
 }
 export interface HandoffDependencies {
@@ -52,6 +53,7 @@ export async function advanceHandoff(
       errorPath: undefined,
       errorSize: undefined,
       confirming: undefined,
+      expireAttempts: undefined,
     };
     await deps.save(next);
     Object.assign(record, next);

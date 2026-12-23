@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -190,5 +190,57 @@ describe('resumable and windowed part transfer', () => {
     const second = await sendParts(source, 1024, remote.send, undefined, { journal: partJournalPath(source), probe: remote.probe });
     expect(second).toEqual(first);
     expect(remote.sentBytes).toBe(7);
+  });
+
+  it('settles a stalled probe when the transfer is cancelled', async () => {
+    const source = path.join(root, 'bundle');
+    await fs.writeFile(source, Buffer.alloc(30, 2));
+    const remote = peer();
+    await sendParts(source, 10, remote.send, undefined, {
+      journal: partJournalPath(source),
+      probe: remote.probe,
+    });
+    const sentBefore = remote.sentBytes;
+    const controller = new AbortController();
+    let observedSignal: AbortSignal | undefined;
+    let release!: () => void;
+    const stalled = new Promise<Set<string>>((resolve) => { release = resolve; });
+    const second = sendParts(source, 10, remote.send, controller.signal, {
+      journal: partJournalPath(source),
+      probe: (_parts, signal) => {
+        observedSignal = signal;
+        return stalled;
+      },
+    });
+    await vi.waitFor(() => expect(observedSignal).toBe(controller.signal));
+    controller.abort();
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+    expect(remote.sentBytes).toBe(sentBefore);
+    release(new Set());
+  });
+
+  it('does not resend a single-part file when the probe is cancelled', async () => {
+    const source = path.join(root, 'single');
+    await fs.writeFile(source, Buffer.alloc(10, 4));
+    const remote = peer();
+    await sendParts(source, 10, remote.send, undefined, {
+      journal: partJournalPath(source),
+      probe: remote.probe,
+    });
+    const sentBefore = remote.sentBytes;
+    const controller = new AbortController();
+    let probed = false;
+    const stalled = new Promise<Set<string>>(() => {});
+    const second = sendParts(source, 10, remote.send, controller.signal, {
+      journal: partJournalPath(source),
+      probe: () => {
+        probed = true;
+        return stalled;
+      },
+    });
+    await vi.waitFor(() => expect(probed).toBe(true));
+    controller.abort();
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+    expect(remote.sentBytes).toBe(sentBefore);
   });
 });
