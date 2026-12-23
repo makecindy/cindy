@@ -427,6 +427,30 @@ describe('background push recovery', () => {
     f.lifecycle.dispose();
   });
 
+  it('lets native expiry interrupt a pending graceful shutdown', async () => {
+    const transitions = deferred<void>();
+    const f = keepAliveFixture({
+      pendingTransitions: () => [transitions.promise],
+    });
+    f.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    f.expiringCallbacks[0]();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'lease-expiring',
+    }));
+
+    transitions.resolve();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
   it('detects real OS suspend wall-clock drift at 0ms even before 10s and forces suspend reset', async () => {
     const f = keepAliveFixture();
     f.enterBackground(true);

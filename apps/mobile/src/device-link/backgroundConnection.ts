@@ -130,8 +130,13 @@ export function createBackgroundConnection(
     captured: number,
     reason: "suspended" | "lease-expiring" | "connection-lost",
     extra: Partial<BackgroundConnectionDiagnostic> = {},
+    interruptGracefulShutdown = false,
   ) => {
-    if (generation !== captured || stoppedInBackground || shutdownStarted) return;
+    if (
+      generation !== captured
+      || stoppedInBackground
+      || (shutdownStarted && !interruptGracefulShutdown)
+    ) return;
     shutdownStarted = true;
     clearTimers();
     releaseLease();
@@ -243,7 +248,7 @@ export function createBackgroundConnection(
         }
         return options.beginKeepAliveLease!(requestedBudgetMs, {
           onExpiring: () => {
-            stopImmediatelyInBackground(captured, "lease-expiring");
+            stopImmediatelyInBackground(captured, "lease-expiring", {}, true);
           },
         }).then((lease) => {
           if (
