@@ -136,7 +136,7 @@ export function MarketPluginDetailView({
         scrolled={scrolled}
         actions={
           detail.sourceType === 'server' && detail.scope === 'public' ? (
-            <PluginShareButton pluginId={detail.pluginId} />
+            <PluginShareButton pluginId={detail.pluginId} allowReview={!remote && Boolean(installedVersion)} />
           ) : undefined
         }
       />

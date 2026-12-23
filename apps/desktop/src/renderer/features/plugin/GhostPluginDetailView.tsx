@@ -315,7 +315,7 @@ export function GhostPluginDetailView({
           {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
             <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
           </span> : null}
-          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
+          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} allowReview={!remote} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.ghosts.detail.moreActions')}>

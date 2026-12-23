@@ -104,7 +104,7 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onPendi
     onFocus={firstReview ? () => detail.start?.('text') : undefined}
     onChange={value => { dirty.current = true; setText(value); }}
     className={cn('block w-full resize-none',
-      quick ? '[@container(max-width:359px)]:min-h-24' : 'max-h-32 text-14 leading-6 [field-sizing:content]',
+      quick ? '[@container(max-width:359px)]:min-h-24' : 'max-h-32 text-14 leading-[1.714] [field-sizing:content]',
       expandedDetail && 'min-h-16',
       !quick && detail.start && 'order-first mb-3 min-h-6 rounded-none border-0 p-0 focus:ring-0')} />;
   const controls = !detail.start && <>

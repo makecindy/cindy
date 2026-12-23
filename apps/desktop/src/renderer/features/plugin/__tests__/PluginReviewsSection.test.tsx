@@ -88,6 +88,28 @@ describe('PluginReviewsSection', () => {
     ]);
     expect(myReview).toHaveBeenCalledOnce();
   });
+  it('loads text reviews after the first review target lookup fails', async () => {
+    reviewTarget.mockRejectedValueOnce(new Error('offline'));
+    reviews.mockResolvedValue({ items: [{ ...mine, id: 'written', text: 'Retried comment' }], textCount: 1, nextCursor: null, summary });
+    render(subject());
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.remote.retry' }));
+    expect(await screen.findByText('Retried comment')).toBeTruthy();
+    expect(reviews).toHaveBeenCalledWith(target, null, true);
+  });
+
+  it('retries the selected all-ratings list without restoring the default filter', async () => {
+    const page = { textCount: 1, summary: { ...summary, count: 2 }, nextCursor: null };
+    const written = { ...mine, id: 'written', text: 'Public' };
+    reviews.mockResolvedValueOnce({ ...page, items: [written] }).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...page, items: [written, mine] });
+    render(subject());
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.remote.retry' }));
+    await screen.findByText('Public');
+    expect(reviews.mock.calls.map(([, , only]) => only)).toEqual([true, false, false]);
+    expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
+  });
+
   it('handles a filtered empty page with ratings and no text', async () => {
     reviews.mockResolvedValue({ items: [], nextCursor: null, summary, textCount: 0 });
     render(subject());
@@ -234,6 +256,9 @@ describe('PluginReviewsSection', () => {
     reviews.mockResolvedValue({ items: [], nextCursor: null, summary: emptySummary });
     render(subject());
     expect(await screen.findByText('My uninstalled plugin review')).toBeTruthy();
+    await act(async () => { render(<PluginQuickReview pluginId={target.pluginId} scene="share" />); });
+    expect(myReview).toHaveBeenCalledOnce();
+    expect(screen.getByText('My uninstalled plugin review')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.reviews.moderationPending')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.edit' })).toBeNull();
   });

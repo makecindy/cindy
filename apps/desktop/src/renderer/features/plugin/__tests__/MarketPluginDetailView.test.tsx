@@ -17,7 +17,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 const authUser = vi.hoisted(() => ({ value: null as { membershipKind: 'personal' | 'org' } | null }));
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalDataOwnerGeneration: () => 0,
-  useAuth: () => ({ isAuthenticated: false, dataOwnerId: null, dataOwnerGeneration: 0, user: authUser.value }),
+  useAuth: () => ({ isAuthenticated: Boolean(authUser.value), dataOwnerId: null, dataOwnerGeneration: 0, user: authUser.value }),
 }));
 
 import { MarketPluginDetailView } from '../MarketPluginDetailView';
@@ -385,6 +385,29 @@ describe('MarketPluginDetailView', () => {
     renderDetail({ manifest: identityManifest, scope: 'organization', organizationId: 'org-1' });
     expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
     expect(screen.getAllByText('settings.ghosts.perm.networkSecretOrganizationIdentity').length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    { remote: true, installedVersion: '1.0.0', reads: 0 },
+    { remote: false, installedVersion: undefined, reads: 0 },
+    { remote: false, installedVersion: '1.0.0', reads: 1 },
+  ])('only loads a share review for a local install (remote=$remote, version=$installedVersion)', async ({ remote, installedVersion, reads }) => {
+    const reviewTarget = vi.fn().mockResolvedValue({ pluginId: detail.pluginId, serverRoot: 'https://plugins.invalid',
+      ownerKey: 'share-review', installedVersion: '1.0.0' });
+    const prepareShare = vi.fn().mockResolvedValue({ title: 'Plugin', url: 'https://share.example.test/s/test', imageSvg: '<svg />' });
+    authUser.value = { membershipKind: 'personal' };
+    vi.stubGlobal('electronAPI', { pluginMarket: { prepareShare, reviewTarget, myReview: vi.fn().mockResolvedValue({ review: null }) } });
+    try {
+      render(<MemoryRouter><MarketPluginDetailView remote={remote} installedVersion={installedVersion}
+        detail={{ ...detail, installState: installedVersion ? 'installed' : 'not-installed' }}
+        busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'sharing.title' })); });
+      expect(prepareShare).toHaveBeenCalledOnce();
+      expect(reviewTarget).toHaveBeenCalledTimes(reads);
+    } finally {
+      authUser.value = null;
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps the remote marketplace from offering a local review entry', () => {

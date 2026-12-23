@@ -10,11 +10,11 @@ interface ReviewState {
   summary?: PluginRatingSummary;
   page?: Omit<PluginReviewsPage, 'textCount'>;
   textCount?: number;
-  textOnly?: boolean;
+  textOnly: boolean;
   revision: number;
   busy: boolean;
 }
-const EMPTY: ReviewState = { revision: 0, busy: false };
+const EMPTY: ReviewState = { revision: 0, busy: false, textOnly: true };
 const states = new Map<string, ReviewState>();
 const listeners = new Map<string, Set<() => void>>();
 const flights = new Map<string, Promise<unknown>>();
@@ -107,7 +107,7 @@ export function usePluginReviews(
   const canWrite = Boolean(target?.installedVersion && target.canReadOwnReview !== false);
   const key = target ? pluginReviewKey(target) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
-  const { busy, textOnly = true } = state;
+  const { busy, textOnly } = state;
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
@@ -127,7 +127,9 @@ export function usePluginReviews(
         const key = pluginReviewKey(next);
         const canReadMine = next.canReadOwnReview !== false && Boolean(next.installedVersion || (includePublic && next.canReadOwnReview));
         const sameReview = previous?.key === key && previous.canReadMine === canReadMine;
-        if (includePublic && !sameReview) publish(next, { page: undefined, textCount: undefined, textOnly: true }, owner);
+        if (includePublic && !sameReview) publish(next, {
+          page: undefined, textCount: undefined, textOnly: reload ? snapshot(key).textOnly : true,
+        }, owner);
         setResolved({ requestKey, target: next, owner, installedVersion });
         if (!sameReview) {
           if (canReadMine) {
@@ -135,7 +137,7 @@ export function usePluginReviews(
             const mine = await readOnce(`mine:${key}:${revision}`, () => window.electronAPI.pluginMarket.myReview(next));
             if (!current()) return;
             if (snapshot(key).revision === revision) publish(next, { review: mine.review, authorPreview: mine.authorPreview }, owner);
-          } else {
+          } else if (includePublic) {
             publish(next, { review: null, authorPreview: undefined }, owner);
           }
         }
@@ -181,13 +183,13 @@ export function usePluginReviews(
   }, [textOnly]);
 
   useEffect(() => {
-    if (!includePublic || !target || state.page) return;
+    if (!includePublic || !target || !resolved || state.page) return;
     let active = true;
-    const owner = getDataOwnerGeneration();
+    const { owner } = resolved;
     setPublicError(null);
     void loadPublic(target).catch(err => { if (active && isDataOwnerGenerationCurrent(owner)) setPublicError(pluginReviewErrorKey(err)); });
     return () => { active = false; };
-  }, [includePublic, target, state.revision, state.page, loadPublic]);
+  }, [includePublic, target, resolved, state.revision, state.page, loadPublic]);
 
   async function save(stars: PluginReviewStars, text: string, anonymous: boolean): Promise<boolean> {
     if (!target || !canWrite || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || !ready) return false;
