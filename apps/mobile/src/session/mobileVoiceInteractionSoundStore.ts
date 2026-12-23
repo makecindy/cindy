@@ -7,7 +7,8 @@ const STORAGE_SCOPES_KEY = `${STORAGE_KEY_PREFIX}.scopes`;
 let accountScope = '';
 const knownScopes = new Set<string>(['']);
 const memoryCache = new Map<string, boolean>();
-let currentEpochUpdatedHosts = new Set<string>();
+const updatedHostRevisions = new Map<string, number>();
+let revision = 0;
 let cacheEpoch = 0;
 let hydratedScope: string | null = null;
 let hydrating: { scope: string; epoch: number; promise: Promise<void> } | null = null;
@@ -23,7 +24,7 @@ export function setMobileVoiceInteractionSoundAccountScope(accountId: string): v
   memoryCache.clear();
   hydratedScope = null;
   hydrating = null;
-  currentEpochUpdatedHosts = new Set<string>();
+  updatedHostRevisions.clear();
 }
 
 export function readCachedMobileVoiceInteractionSound(hostDeviceId: string): boolean | undefined {
@@ -72,7 +73,7 @@ export function hydrateMobileVoiceInteractionSounds(): Promise<void> {
       if (raw) {
         const stored = parseStoredMap(raw);
         for (const [host, value] of Object.entries(stored)) {
-          if (!currentEpochUpdatedHosts.has(host)) {
+          if (!updatedHostRevisions.has(host)) {
             memoryCache.set(host, value);
           }
         }
@@ -89,15 +90,30 @@ export function hydrateMobileVoiceInteractionSounds(): Promise<void> {
   return promise;
 }
 
+export function beginMobileVoiceInteractionSoundRead(
+  hostDeviceId: string,
+): (enabled: boolean) => void {
+  const host = normalizeHostDeviceId(hostDeviceId);
+  const epoch = cacheEpoch;
+  const readRevision = ++revision;
+  return (enabled) => {
+    if (epoch !== cacheEpoch || (updatedHostRevisions.get(host) ?? 0) >= readRevision) return;
+    void writeMobileVoiceInteractionSound(host, enabled, readRevision);
+  };
+}
+
 export function setMobileVoiceInteractionSound(
   hostDeviceId: string,
   enabled: boolean,
 ): Promise<void> {
-  const host = normalizeHostDeviceId(hostDeviceId);
+  return writeMobileVoiceInteractionSound(normalizeHostDeviceId(hostDeviceId), enabled, ++revision);
+}
+
+function writeMobileVoiceInteractionSound(host: string, enabled: boolean, writeRevision: number): Promise<void> {
   if (!host || typeof enabled !== 'boolean') return Promise.resolve();
   const epoch = cacheEpoch;
   const scope = accountScope;
-  currentEpochUpdatedHosts.add(host);
+  updatedHostRevisions.set(host, writeRevision);
   memoryCache.set(host, enabled);
   knownScopes.add(scope);
   persistQueue = persistQueue
@@ -130,7 +146,7 @@ export async function clearAllMobileVoiceInteractionSounds(): Promise<void> {
   memoryCache.clear();
   hydratedScope = null;
   hydrating = null;
-  currentEpochUpdatedHosts = new Set<string>();
+  updatedHostRevisions.clear();
   const persistedScopes = await readScopeIndex();
   const scopes = new Set<string>([...knownScopes, previousScope, ...persistedScopes.scopes]);
   await Promise.all(
@@ -151,7 +167,7 @@ export function __resetMobileVoiceInteractionSoundCacheForTests(): void {
   memoryCache.clear();
   hydratedScope = null;
   hydrating = null;
-  currentEpochUpdatedHosts = new Set<string>();
+  updatedHostRevisions.clear();
   persistQueue = Promise.resolve();
   scopeIndexQueue = Promise.resolve();
 }

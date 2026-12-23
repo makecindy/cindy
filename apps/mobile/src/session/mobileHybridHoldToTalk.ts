@@ -34,9 +34,10 @@ import {
 } from '@/session/mobileVoiceHistoryStore';
 import {
   applyMobileVoiceInteractionSoundToCredential,
+  beginMobileVoiceInteractionSoundRead,
   getMobileVoiceInteractionSoundScopeEpoch,
   hydrateMobileVoiceInteractionSounds,
-  setMobileVoiceInteractionSound,
+  readCachedMobileVoiceInteractionSound,
 } from '@/session/mobileVoiceInteractionSoundStore';
 import {
   currentMobileVoiceUiLanguage,
@@ -262,16 +263,12 @@ export function createMobileHybridHoldToTalkDriver(
           deviceId,
         );
         const defaultEndCue = credential.settings?.playInteractionSound === true;
-        let endCueEnabled = defaultEndCue;
         if (readInteractionSound) {
+          const acceptSound = beginMobileVoiceInteractionSoundRead(deviceId);
           void readInteractionSound(deviceId).then(
             (enabled) => {
-              if (soundScopeEpoch !== getMobileVoiceInteractionSoundScopeEpoch()) return;
-              if (typeof enabled === 'boolean') {
-                endCueEnabled = enabled;
-                void setMobileVoiceInteractionSound(deviceId, enabled);
-              } else {
-                endCueEnabled = defaultEndCue;
+              if (soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch() && typeof enabled === 'boolean') {
+                acceptSound(enabled);
               }
             },
             (error) => {
@@ -279,7 +276,6 @@ export function createMobileHybridHoldToTalkDriver(
               mobileDebugLog(errorCode === 'SYNC_ABORTED' ? 'debug' : 'warn', 'voice', 'end cue settings read failed', {
                 stage: 'get-settings', errorCode,
               });
-              endCueEnabled = defaultEndCue;
             },
           );
         }
@@ -363,7 +359,10 @@ export function createMobileHybridHoldToTalkDriver(
             if (runSeq === seq) overdueRefinement = refinedText;
           },
           onReadyForEndCue: () => {
-            if (endCueEnabled) playMobileVoiceInputEndCue();
+            const cachedSound = soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch()
+              ? readCachedMobileVoiceInteractionSound(deviceId)
+              : undefined;
+            if (cachedSound ?? defaultEndCue) playMobileVoiceInputEndCue();
           },
           recordHistory: (text) => recordMobileVoiceInputHistoryForHost(deviceId, text),
           updateHistoryEntry: (entryId, text) =>

@@ -161,6 +161,32 @@ describe('mobileVoiceInteractionSound', () => {
     expect(storage.size).toBe(0);
   });
 
+  it('applies fresh reads per host and ignores older responses after a newer read succeeds', async () => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+
+    const olderRead = store.beginMobileVoiceInteractionSoundRead('host-1');
+    const newerRead = store.beginMobileVoiceInteractionSoundRead('host-1');
+    const otherHostRead = store.beginMobileVoiceInteractionSoundRead('host-2');
+    await store.setMobileVoiceInteractionSound('host-3', false);
+
+    olderRead(false);
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(false);
+    newerRead(true);
+    const staleRead = store.beginMobileVoiceInteractionSoundRead('host-1');
+    const latestRead = store.beginMobileVoiceInteractionSoundRead('host-1');
+    latestRead(true);
+    staleRead(false);
+    otherHostRead(false);
+
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-2')).toBe(false);
+    await store.setMobileVoiceInteractionSound('host-3', true);
+    const persisted = JSON.parse(storage.get('xdt.mobileVoiceInteractionSound.v1.scope.user-a') ?? '{}');
+    expect(persisted).toEqual({ 'host-1': true, 'host-2': false, 'host-3': true });
+  });
+
   it('applies per-host playInteractionSound in createMobileCindyVoiceCredential and after cold start', async () => {
     const store = await import('@/session/mobileVoiceInteractionSoundStore');
     const session = await import('@/session/mobileCindyVoiceSession');
@@ -288,6 +314,24 @@ describe('mobileVoiceInteractionSound', () => {
     expect(mockPlayEndCue).toHaveBeenCalledTimes(1);
     expect(store.resolveMobileVoiceInteractionSound('quiet-host')).toBe(false);
 
+    let resolveBeforeSave!: (value: boolean) => void;
+    const pendingAcrossSave = new Promise<boolean>((resolve) => {
+      resolveBeforeSave = resolve;
+    });
+    expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() }, () => pendingAcrossSave)).toBeNull();
+    await store.setMobileVoiceInteractionSound('other-host', false);
+    await store.setMobileVoiceInteractionSound('quiet-host', true);
+    resolveBeforeSave(false);
+    await Promise.resolve();
+    expect(store.resolveMobileVoiceInteractionSound('quiet-host')).toBe(true);
+    await driver.finish('edit');
+    expect(mockPlayEndCue).toHaveBeenCalledTimes(2);
+
+    expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() })).toBeNull();
+    expect(mockCreateController.mock.lastCall?.[0].credential.settings.playInteractionSound).toBe(true);
+    await driver.finish('edit');
+
+    await store.setMobileVoiceInteractionSound('quiet-host', false);
     let resolveAfterAccountSwitch!: (value: boolean) => void;
     const pendingAcrossAccounts = new Promise<boolean>((resolve) => {
       resolveAfterAccountSwitch = resolve;
