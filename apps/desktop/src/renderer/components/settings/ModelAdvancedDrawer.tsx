@@ -385,9 +385,18 @@ export function ModelAdvancedDrawer({
   // Image-input overrides belong to the actual media route. A chat route can
   // share the row but must not receive this image-generation capability write.
   const canEditProtocol = provider.source === 'user' && !provider.auth?.native && !isManagedSidecarProviderId(provider.id);
-  const hasPersistedImageInputModel = !!primaryModel && provider.source === 'user'
-    && Object.values(providerViewToCustomProviderConfig(provider).runtimes)
-      .some((runtime) => runtime?.models.some((candidate) => candidate.id === primaryModel.id));
+  const imageInputConfig = primaryModel && provider.source === 'user'
+    ? providerViewToCustomProviderConfig(provider) : null;
+  const imageInputTargets = primaryModel && imageInputConfig
+    ? provider.agents.flatMap(agent => {
+        const models = imageInputConfig.runtimes[agent]?.models ?? [];
+        const rowId = row?.byAgent[agent]?.id;
+        const modelId = rowId && models.some(model => model.id === rowId) ? rowId
+          : models.some(model => model.id === primaryModel.id) ? primaryModel.id : null;
+        return modelId ? [{ providerId: provider.id, agent, modelId }] : [];
+      })
+    : [];
+  const hasPersistedImageInputModel = imageInputTargets.length > 0;
   const imageAgents = canEditProtocol
     ? provider.agents.filter(agent => provider.routing?.[agent]?.imageApi === 'openai-images')
     : [];
@@ -411,8 +420,13 @@ export function ModelAdvancedDrawer({
   } : null;
   const imageMediaTarget = mediaTarget(imageAgent, imageModel);
   const videoMediaTarget = mediaTarget(videoAgent, videoModel);
-  // Chat declarations include all aliases; each media control writes its own route.
-  const imageInputTarget = contextTarget ?? imageMediaTarget ?? videoMediaTarget;
+  // The three-state editor updates every saved runtime for this model, including
+  // media routes sharing a row with chat. Keep its local overrides in sync.
+  const firstImageInputTarget = imageInputTargets.find(target => target.agent === primaryAgent) ?? imageInputTargets[0];
+  const imageInputTarget = firstImageInputTarget ? {
+    ...firstImageInputTarget,
+    relatedTargets: imageInputTargets.filter(target => target !== firstImageInputTarget),
+  } : contextTarget ?? imageMediaTarget ?? videoMediaTarget;
   const imageInputOverride = useModelImageInputOverride(open ? imageInputTarget : null);
   const imageMediaOverride = useModelImageInputOverride(open ? imageMediaTarget : null);
   const videoMediaOverride = useModelImageInputOverride(open ? videoMediaTarget : null);
@@ -597,8 +611,8 @@ export function ModelAdvancedDrawer({
     }
     const saved = await saveProviderConfig((config) => {
       let touched = false;
-      for (const runtime of Object.values(config.runtimes)) {
-        const model = runtime?.models.find((item) => item.id === primaryModel.id);
+      for (const target of imageInputTargets) {
+        const model = config.runtimes[target.agent]?.models.find((item) => item.id === target.modelId);
         if (!model) continue;
         if (value === 'supported') {
           model.supportsImageInput = true;
@@ -608,6 +622,15 @@ export function ModelAdvancedDrawer({
           // Keep authored modalities untouched. The tri-state declaration is
           // its own override; deleting it must reveal the exact original set.
           delete model.supportsImageInput;
+        }
+        // An explicit input choice becomes the value to restore when the
+        // media editor returns to the catalog. Equality with its applied value
+        // does not establish ownership of this later choice.
+        if (model.mediaCapabilityEditBaseline && model.mediaCapabilityEditBaseline.applied !== null) {
+          const saved = model.mediaCapabilityEditBaseline;
+          if (value === 'undeclared') delete saved.supportsImageInput;
+          else saved.supportsImageInput = value === 'supported';
+          saved.imageOverride = value === 'undeclared' ? null : value === 'supported';
         }
         touched = true;
       }
