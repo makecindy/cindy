@@ -302,7 +302,8 @@ import {
   readProviderGroupRebalanceDisabled,
   writeProviderGroupRebalanceEnabled,
 } from '../provider-group/sessionPrefs.js';
-import { countProviderRunningTurns, type ProviderLocalLoadRoute } from '../provider-group/localLoad.js';
+import { countProviderRunningTurns } from '../provider-group/localLoad.js';
+import { readProviderLocalLoadRoutes } from '../provider-group/localLoadRoutes.js';
 import { remoteAgentHostRunningProviders, resolveRemoteAgentHostClaudeSessionId } from '../remote-agent/host/service.js';
 import {
   createProviderGroupService,
@@ -1874,7 +1875,7 @@ import {
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
 import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../model-groups/scheduledBindingRecovery.js';
-import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
+import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
@@ -11255,30 +11256,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { providerGroupEntry: { agentDeviceId: binding.groupDeviceId ?? null, providerId: binding.providerId } };
   }
 
-  async function readProviderLocalLoadRoutes(sessionIds: readonly string[]): Promise<ProviderLocalLoadRoute[]> {
-    const rows = await getDbClient()
-      .drizzle.select({
-        id: sessions.id,
-        agentKind: sessions.agentKind,
-        model: sessions.model,
-        providerId: sessions.providerId,
-        agentDeviceId: sessions.agentDeviceId,
-        remoteHostId: sessions.remoteHostId,
-      })
-      .from(sessions)
-      .where(inArray(sessions.id, [...sessionIds]));
-    return rows
-      .filter((row) => !isPluginEngineKind(row.agentKind))
-      .map((row) => ({
-        id: row.id,
-        agentKind: dbToMakerAgentKind(row.agentKind),
-        model: row.model ?? null,
-        providerId: row.providerId ?? null,
-        agentDeviceId: row.agentDeviceId ?? null,
-        remoteHostId: row.remoteHostId ?? null,
-      }));
-  }
-
   async function resolveProviderGroupImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string): Promise<string | null> {
     if (agentDeviceId) {
       const { provider } = await readRemoteProviderRoute({ agentDeviceId, agentKind, model, providerId: null });
@@ -14406,7 +14383,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const localTurnSources = {
     listTurnRunningSessions: () => maker.listActiveSessions().filter((s) => s.isTurnRunning() && !hasLocalAgentVisibleRuntime(s.id)).map((s) => s.id),
-    readSessionRoutes: readProviderLocalLoadRoutes,
+    readSessionRoutes: (sessionIds: readonly string[]) => readProviderLocalLoadRoutes(getDbClient().drizzle, sessionIds),
     hostRunningProviders: remoteAgentHostRunningProviders,
     applicationRunningProviders: () => getProviderGroupApplicationLoad().runningProviders(),
   };
@@ -15061,7 +15038,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } catch {
       caps = {};
     }
-    const firstRoute = await readEffectiveBotPrimaryRoute(caps);
+    const firstRoute = await readEffectiveBotPrimaryRoute(caps, undefined, { ignoreSavedEffort: true });
     if (!firstRoute) {
       return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: 'Companion has no configured model route' };
     }
@@ -22184,7 +22161,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return isReadOnlyProjectGroupLane(link?.routeKey);
   };
   const previewBotModelGroup = async (groupId: string, options?: BotModelGroupPick) => {
-    const pick = await pickModelGroupRoute(groupId, { dryRun: true, ...(options?.localOnly ? { readOnlyLocal: true } : {}) });
+    const pick = await pickModelGroupRoute(groupId, botModelGroupPreviewOptions(options));
     return pick && modelGroupCandidateRoute(pick.route, groupId, pick.route.effort);
   };
   setBotModelGroupPreview(previewBotModelGroup);
@@ -27421,7 +27398,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           : deviceLinkInvoke
             ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId }
-            : undefined,
+            : { reportMissingSource: true },
       );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
