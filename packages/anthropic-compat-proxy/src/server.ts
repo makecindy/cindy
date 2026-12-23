@@ -544,14 +544,14 @@ function guardForwardLifecycleObserver(
 
 function observeLocalResponse(
   observe: ResponseObserver,
-  args: { res: ServerResponse; ctx: RequestTransformCtx; rawBody: Buffer; logger: ProxyLogger; reqId: number },
+  args: { res: ServerResponse; ctx: RequestTransformCtx; rawBody: Buffer; logger: ProxyLogger; reqId: number; redactErrors?: boolean },
 ): void {
-  const { res, ctx, rawBody, logger, reqId } = args;
+  const { res, ctx, rawBody, logger, reqId, redactErrors = false } = args;
   let sink: ResponseObserverSink | null | undefined;
   let started = false;
   let settled = false;
   const warn = (message: string, err: unknown) =>
-    logger.warn?.(message, { reqId, err: err instanceof Error ? err.message : String(err) });
+    logger.warn?.(message, { reqId, err: redactErrors ? 'local_response_observer_error' : (err instanceof Error ? err.message : String(err)) });
   const start = (extra?: Record<string, unknown>) => {
     if (started) return;
     started = true;
@@ -638,9 +638,10 @@ async function runLocalHandler(
   logger: ProxyLogger,
   reqId: number,
   observe?: ResponseObserver,
+  redactErrors = false,
 ): Promise<void> {
   const { res, ctx, rawBody } = args;
-  if (observe) observeLocalResponse(observe, { res, ctx, rawBody, logger, reqId });
+  if (observe) observeLocalResponse(observe, { res, ctx, rawBody, logger, reqId, redactErrors });
   try {
     await handler(args);
     if (!res.writableEnded) {
@@ -653,10 +654,10 @@ async function runLocalHandler(
       }
     }
   } catch (err) {
-    logger.error?.('local handler failed', { reqId, err: err instanceof Error ? err.message : String(err) });
+    logger.error?.('local handler failed', { reqId, err: redactErrors ? 'local_handler_failed' : (err instanceof Error ? err.message : String(err)) });
     if (!res.headersSent) {
       res.writeHead(502, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: { type: 'proxy_error', message: `local handler failed: ${String(err)}` } }));
+      res.end(JSON.stringify({ error: { type: 'proxy_error', message: redactErrors ? 'local handler failed' : `local handler failed: ${String(err)}` } }));
     } else {
       res.destroy(err instanceof Error ? err : new Error(String(err)));
     }
@@ -783,6 +784,7 @@ async function runTransforms(
   ctx: RequestTransformCtx,
   logger: ProxyLogger,
   preParsed?: unknown,
+  redactErrors = false,
 ): Promise<Buffer | null> {
   if (transforms.length === 0) return null;
   if (!contentType.toLowerCase().startsWith('application/json')) return null;
@@ -792,7 +794,7 @@ async function runTransforms(
     try {
       parsed = JSON.parse(rawBody.toString('utf8'));
     } catch (err) {
-      logger.warn?.('json parse failed, falling back to passthrough', { err: String(err) });
+      logger.warn?.('json parse failed, falling back to passthrough', { err: redactErrors ? 'json_parse_failed' : String(err) });
       return null;
     }
   }
@@ -809,7 +811,7 @@ async function runTransforms(
       }
     } catch (err) {
       if (t.errorMode === 'reject-request') throw err;
-      logger.warn?.('transform threw, skipping it', { err: String(err) });
+      logger.warn?.('transform threw, skipping it', { err: redactErrors ? 'transform_failed' : String(err) });
     }
   }
 
@@ -817,7 +819,7 @@ async function runTransforms(
   try {
     return Buffer.from(JSON.stringify(current), 'utf8');
   } catch (err) {
-    logger.error?.('re-serialize failed, falling back to passthrough', { err: String(err) });
+    logger.error?.('re-serialize failed, falling back to passthrough', { err: redactErrors ? 'reserialize_failed' : String(err) });
     return null;
   }
 }
@@ -906,6 +908,9 @@ interface UpstreamForwardRequestHandle {
   on(event: 'timeout', listener: () => void): unknown;
   destroy(error?: Error): unknown;
   end(body?: Buffer): unknown;
+  hasDoneSeen?: () => boolean;
+  completeAfterDone?: () => void;
+  failInvalidResponse?: (reason: string) => void;
 }
 
 interface ForwardH2KeepaliveState {
@@ -1104,6 +1109,7 @@ function forward(
           reqId,
           alpn: prepared.alpn,
           fallbackFromH2: true,
+          fallbackProtocol: 'http/1.1',
           reason: prepared.code,
           proxyRecoveryRetries: h2KeepaliveState.proxyRecoveryRetries,
         });
@@ -1241,10 +1247,13 @@ function forward(
   let h1FallbackLastActivityAt = upstreamStartedAt;
   let h1FallbackMaxSilenceMs = 0;
   let h1FallbackPreHeaderSilenceMs: number | null = null;
+  let h1FallbackResponseStatus: number | null = null;
+  let h1FallbackResponseBytes = 0;
+  let h1FallbackLastChunkAt: number | null = null;
   let h1FallbackTerminalLogged = false;
   const zeroPingStats = { pingSent: 0, pingAck: 0, pingFailed: 0, pingRttSumMs: 0 };
   const logH1FallbackTerminal = (
-    outcome: 'completed' | 'failed',
+    outcome: 'completed' | 'failed' | 'cancelled',
     detail: {
       status: number | null;
       bytes: number;
@@ -1253,6 +1262,7 @@ function forward(
       reason?: string;
       errorCode?: string;
       doneSeen?: boolean;
+      earlyClientCloseAfterDone?: boolean;
     },
   ): void => {
     if (!trackH1FallbackTelemetry || !h2KeepaliveState || h1FallbackTerminalLogged) return;
@@ -1263,7 +1273,7 @@ function forward(
     }
     const summary = h2KeepaliveState.client.buildTransportSummary({
       reqId,
-      alpn: h2KeepaliveState.fallbackAlpn ?? 'http/1.1',
+      alpn: h2KeepaliveState.fallbackAlpn ?? 'none',
       fallbackFromH2: true,
       status: detail.status,
       bytes: detail.bytes,
@@ -1280,6 +1290,12 @@ function forward(
       logger.info?.('h2 keepalive fallback http/1.1 transport completed', {
         ...summary,
         ...(detail.doneSeen !== undefined ? { doneSeen: detail.doneSeen } : {}),
+        ...(detail.earlyClientCloseAfterDone ? { earlyClientCloseAfterDone: true } : {}),
+      });
+    } else if (outcome === 'cancelled') {
+      logger.info?.('h2 keepalive fallback http/1.1 transport cancelled', {
+        ...summary,
+        reason: detail.reason ?? 'client_cancelled',
       });
     } else {
       logger.error?.('h2 keepalive fallback http/1.1 transport failed', {
@@ -1336,12 +1352,24 @@ function forward(
     }
     if (completeAfterTerminalSseEvent?.()) {
       releasePendingBody();
-      upstreamReq.destroy();
+      if (upstreamReq.completeAfterDone) {
+        upstreamReq.completeAfterDone();
+      } else {
+        upstreamReq.destroy();
+      }
       return;
     }
     clientAborted = true;
     releasePendingBody();
     if (upstreamResponseTerminal === null) upstreamResponseTerminal = 'client-aborted';
+    if (trackH1FallbackTelemetry) {
+      logH1FallbackTerminal('cancelled', {
+        status: h1FallbackResponseStatus,
+        bytes: h1FallbackResponseBytes,
+        lastChunkAt: h1FallbackLastChunkAt,
+        reason: 'client_cancelled',
+      });
+    }
     if (forwardLifecycle?.onFailure) {
       notifyForwardLifecycle(() => forwardLifecycle.onFailure?.('client-aborted'));
     }
@@ -1367,11 +1395,15 @@ function forward(
     }
 
     const respHeaders: Record<string, string | string[]> = {};
+    const status = upstreamRes.statusCode ?? 502;
+    if (trackH1FallbackTelemetry) h1FallbackResponseStatus = status;
+    const stripMatched2xxContentLength = Boolean(h2KeepaliveState && status >= 200 && status < 300);
     for (const [k, v] of Object.entries(upstreamRes.headers)) {
-      if (k.toLowerCase() === 'transfer-encoding') continue;
+      const lower = k.toLowerCase();
+      if (lower === 'transfer-encoding') continue;
+      if (stripMatched2xxContentLength && lower === 'content-length') continue;
       if (v !== undefined) respHeaders[k] = v;
     }
-    const status = upstreamRes.statusCode ?? 502;
     let rewrite: ReturnType<NonNullable<ProxyOptions['rewriteErrorResponse']>> = null;
     if (rewriteErrorResponse && status >= 400 && !skipRecovery) {
       try {
@@ -1424,13 +1456,57 @@ function forward(
         catch { recovered = undefined; }
         finally { clientRes.off('close', abortRecovery); }
         if (clientRes.destroyed || clientRes.writableEnded) { releasePendingBody(); return; }
+        const early413Bytes = early413Chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        if (trackH1FallbackTelemetry) {
+          logH1FallbackTerminal('completed', {
+            status: 413,
+            bytes: early413Bytes,
+            lastChunkAt: null,
+            doneSeen: false,
+          });
+        }
         if (recovered && !recovered.equals(currentBody)) {
-          try {
-            if (beforeRetryFn && !(await beforeRetryFn())) { releasePendingBody(); return; }
-          } catch {
-            recovered = undefined;
+          if (beforeRetryFn) {
+            let allowed = false;
+            try {
+              allowed = await beforeRetryFn();
+            } catch {
+              releasePendingBody();
+              if (forwardLifecycle?.onFailure) {
+                notifyForwardLifecycle(() => forwardLifecycle.onFailure?.(
+                  clientRes.destroyed && !clientRes.writableEnded ? 'client-aborted' : 'retry-error',
+                ));
+              }
+              logger.error?.('retry dispatch gate failed', {
+                reqId,
+                ...(h2KeepaliveState ? { stage: 'auth', reason: 'dispatch_revalidation_error' } : {}),
+              });
+              if (!clientRes.headersSent && !clientRes.destroyed && !clientRes.writableEnded) {
+                clientRes.writeHead(503, {
+                  'content-type': 'application/json',
+                  'cache-control': 'no-store',
+                  'retry-after': '1',
+                });
+                clientRes.end(JSON.stringify({
+                  error: {
+                    type: 'proxy_error',
+                    ...(h2KeepaliveState ? { code: 'dispatch_revalidation_error' } : {}),
+                    message: 'dispatch revalidation failed',
+                  },
+                }));
+              }
+              return;
+            }
+            if (!allowed || clientRes.destroyed || clientRes.writableEnded) {
+              releasePendingBody();
+              if (forwardLifecycle?.onFailure) {
+                notifyForwardLifecycle(() => forwardLifecycle.onFailure?.(
+                  clientRes.destroyed && !clientRes.writableEnded ? 'client-aborted' : 'retry-rejected',
+                ));
+              }
+              return;
+            }
           }
-          if (!recovered || clientRes.destroyed || clientRes.writableEnded) { releasePendingBody(); return; }
           logger.info?.('upstream 413 attachment recovery retry', {
             reqId, originalBytes: currentBody.length, recoveredBytes: recovered.length,
           });
@@ -1446,10 +1522,19 @@ function forward(
           return;
         }
         releasePendingBody();
+        const passthrough413Body = upstreamRes.readableEnded ? Buffer.concat(early413Chunks) : null;
+        if (trackH1FallbackTelemetry) {
+          logH1FallbackTerminal('completed', {
+            status: 413,
+            bytes: passthrough413Body?.length ?? 0,
+            lastChunkAt: null,
+            doneSeen: false,
+          });
+        }
         if (!clientRes.headersSent) {
-          if (upstreamRes.readableEnded) {
+          if (passthrough413Body !== null) {
             clientRes.writeHead(413, { ...respHeaders, connection: 'close' });
-            clientRes.end(Buffer.concat(early413Chunks));
+            clientRes.end(passthrough413Body);
           } else {
             clientRes.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
             clientRes.end(JSON.stringify({ error: { type: 'request_too_large', message: 'Upstream rejected this request as too large.' } }));
@@ -1532,6 +1617,14 @@ function forward(
         upstreamResponseTerminal = 'end';
         if (clientAborted || clientRes.destroyed || upstreamFailureHandled) return;
         const errBody = Buffer.concat(chunks, bufferedBytes);
+        if (trackH1FallbackTelemetry) {
+          logH1FallbackTerminal('completed', {
+            status,
+            bytes: errBody.length,
+            lastChunkAt: null,
+            doneSeen: false,
+          });
+        }
         const encoding = String(upstreamRes.headers['content-encoding'] ?? '').trim().toLowerCase();
         const decodedErrBody = decodeBodyForLog(
           errBody, encoding, boundedErrorBody ? recoveryBodyLimit : undefined,
@@ -1554,8 +1647,47 @@ function forward(
             finally { clientRes.off('close', abortRetry); }
             if (clientRes.destroyed || clientRes.writableEnded) { releasePendingBody(); return; }
             if (recovered && !recovered.equals(currentBody)) {
-              try { if (beforeRetryFn && !(await beforeRetryFn())) { releasePendingBody(); return; } }
-              catch { recovered = null; }
+              if (beforeRetryFn) {
+                let allowed = false;
+                try {
+                  allowed = await beforeRetryFn();
+                } catch {
+                  releasePendingBody();
+                  if (forwardLifecycle?.onFailure) {
+                    notifyForwardLifecycle(() => forwardLifecycle.onFailure?.(
+                      clientRes.destroyed && !clientRes.writableEnded ? 'client-aborted' : 'retry-error',
+                    ));
+                  }
+                  logger.error?.('retry dispatch gate failed', {
+                    reqId,
+                    ...(h2KeepaliveState ? { stage: 'auth', reason: 'dispatch_revalidation_error' } : {}),
+                  });
+                  if (!clientRes.headersSent && !clientRes.destroyed && !clientRes.writableEnded) {
+                    clientRes.writeHead(503, {
+                      'content-type': 'application/json',
+                      'cache-control': 'no-store',
+                      'retry-after': '1',
+                    });
+                    clientRes.end(JSON.stringify({
+                      error: {
+                        type: 'proxy_error',
+                        ...(h2KeepaliveState ? { code: 'dispatch_revalidation_error' } : {}),
+                        message: 'dispatch revalidation failed',
+                      },
+                    }));
+                  }
+                  return;
+                }
+                if (!allowed || clientRes.destroyed || clientRes.writableEnded) {
+                  releasePendingBody();
+                  if (forwardLifecycle?.onFailure) {
+                    notifyForwardLifecycle(() => forwardLifecycle.onFailure?.(
+                      clientRes.destroyed && !clientRes.writableEnded ? 'client-aborted' : 'retry-rejected',
+                    ));
+                  }
+                  return;
+                }
+              }
             }
             if (recovered && !recovered.equals(currentBody)) {
               logger.info?.('upstream request size recovery retry', {
@@ -1675,7 +1807,10 @@ function forward(
                 clientRes.destroyed && !clientRes.writableEnded ? 'client-aborted' : 'retry-error',
               ));
             }
-            logger.error?.('retry dispatch gate failed', { reqId });
+            logger.error?.('retry dispatch gate failed', {
+              reqId,
+              ...(h2KeepaliveState ? { stage: 'auth', reason: 'dispatch_revalidation_error' } : {}),
+            });
             if (clientRes.destroyed || clientRes.headersSent) return;
             clientRes.writeHead(503, {
               'content-type': 'application/json',
@@ -1683,7 +1818,11 @@ function forward(
               'retry-after': '1',
             });
             clientRes.end(JSON.stringify({
-              error: { type: 'proxy_error', message: 'dispatch revalidation failed' },
+              error: {
+                type: 'proxy_error',
+                ...(h2KeepaliveState ? { code: 'dispatch_revalidation_error' } : {}),
+                message: 'dispatch revalidation failed',
+              },
             }));
           });
           return;
@@ -1820,6 +1959,7 @@ function forward(
       }
     };
 
+    let totalBytes = 0;
     let lastChunkBytes = 0;
     let lastChunkAt: number | null = null;
     const failStreamingResponse = (
@@ -1921,15 +2061,16 @@ function forward(
     const requireStrictDoneOnH1Fallback = Boolean(
       trackH1FallbackTelemetry && status >= 200 && status < 300,
     );
-    const useStrictChatDoneTracker = Boolean(
-      h2KeepaliveState && status >= 200 && status < 300,
+    const useParentStrictChatDoneTracker = Boolean(
+      requireStrictDoneOnH1Fallback,
     );
-    const strictChatDoneTracker: ChatSseDoneTracker | null = useStrictChatDoneTracker
+    const strictChatDoneTracker: ChatSseDoneTracker | null = useParentStrictChatDoneTracker
       ? createChatSseDoneTracker()
       : null;
     let strictDoneDecompressor: Transform | null = null;
     let strictDoneDecompressFailed = false;
     let strictDoneDecompressDonePromise: Promise<void> | null = null;
+    let strictDoneTransform: Transform | null = null;
     if (strictChatDoneTracker && isCompressed) {
       if (contentEncoding === 'gzip' || contentEncoding === 'x-gzip') {
         strictDoneDecompressor = createGunzip();
@@ -1939,6 +2080,13 @@ function forward(
         strictDoneDecompressor = createInflate();
       } else {
         strictDoneDecompressFailed = true;
+        const unsupportedErr = new H2KeepaliveTransportError({
+          stage: 'h1_fallback',
+          code: 'h2_invalid_response',
+        });
+        failStreamingResponse('error', unsupportedErr);
+        upstreamReq.destroy(unsupportedErr);
+        return;
       }
       if (strictDoneDecompressor) {
         strictDoneDecompressDonePromise = new Promise<void>((resolve) => {
@@ -1948,12 +2096,71 @@ function forward(
           strictDoneDecompressor!.on('error', () => {
             strictDoneDecompressFailed = true;
             resolve();
+            const decompressErr = new H2KeepaliveTransportError({
+              stage: 'h1_fallback',
+              code: 'h2_invalid_response',
+            });
+            if (upstreamResponseTerminal === null) {
+              failStreamingResponse('error', decompressErr);
+              upstreamReq.destroy(decompressErr);
+            }
           });
           strictDoneDecompressor!.on('end', () => {
             strictChatDoneTracker.finish();
             resolve();
           });
         });
+        strictDoneTransform = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            if (strictDoneDecompressFailed || !strictDoneDecompressor || strictDoneDecompressor.destroyed) {
+              callback(new H2KeepaliveTransportError({ stage: 'h1_fallback', code: 'h2_invalid_response' }));
+              return;
+            }
+            const dec = strictDoneDecompressor;
+            const ok = dec.write(chunk);
+            if (ok) {
+              callback(null, chunk);
+              return;
+            }
+            const onDrain = (): void => {
+              dec.off('error', onErr);
+              dec.off('close', onClose);
+              callback(null, chunk);
+            };
+            const onErr = (): void => {
+              dec.off('drain', onDrain);
+              dec.off('close', onClose);
+              callback(new H2KeepaliveTransportError({ stage: 'h1_fallback', code: 'h2_invalid_response' }));
+            };
+            const onClose = (): void => {
+              dec.off('drain', onDrain);
+              dec.off('error', onErr);
+              callback(new H2KeepaliveTransportError({ stage: 'h1_fallback', code: 'h2_invalid_response' }));
+            };
+            dec.once('drain', onDrain);
+            dec.once('error', onErr);
+            dec.once('close', onClose);
+          },
+          flush(callback) {
+            if (strictDoneDecompressFailed) {
+              callback(new H2KeepaliveTransportError({ stage: 'h1_fallback', code: 'h2_invalid_response' }));
+              return;
+            }
+            if (strictDoneDecompressor && strictDoneDecompressDonePromise && !strictDoneDecompressor.writableEnded) {
+              strictDoneDecompressor.end();
+              void strictDoneDecompressDonePromise.then(() => {
+                if (strictDoneDecompressFailed) {
+                  callback(new H2KeepaliveTransportError({ stage: 'h1_fallback', code: 'h2_invalid_response' }));
+                } else {
+                  callback();
+                }
+              });
+              return;
+            }
+            callback();
+          },
+        });
+        strictDoneTransform.on('error', (err) => failStreamingResponse('error', err));
       }
     }
 
@@ -2009,7 +2216,7 @@ function forward(
       }
       streamGateCommitted = true;
       clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
-      const responseTransforms = [responseBodyTransform, toolUseIdRewrite]
+      const responseTransforms = [strictDoneTransform, responseBodyTransform, toolUseIdRewrite]
         .filter((value): value is Transform => value !== null);
       activeResponseTransforms = responseTransforms;
       for (const transform of responseTransforms) {
@@ -2071,18 +2278,14 @@ function forward(
       );
     };
 
-    const scanTerminalSseEvent = !strictChatDoneTracker && (isSse || canInferSse) && !isCompressed && status >= 200 && status < 300;
+    const scanTerminalSseEvent = !h2KeepaliveState && (isSse || canInferSse) && !isCompressed && status >= 200 && status < 300;
     let terminalSseEventSeen = false;
     let terminalSseMarkerSeen = false;
     let terminalSseScanTail = '\n';
     const scanChunkForTerminalSseEvent = (chunk: Buffer): void => {
       if (strictChatDoneTracker) {
-        if (!strictDoneDecompressFailed) {
-          if (strictDoneDecompressor) {
-            strictDoneDecompressor.write(chunk);
-          } else {
-            strictChatDoneTracker.push(chunk);
-          }
+        if (!strictDoneDecompressor && !strictDoneDecompressFailed) {
+          strictChatDoneTracker.push(chunk);
         }
         return;
       }
@@ -2106,9 +2309,11 @@ function forward(
       terminalSseScanTail = rest.slice(-3);
     };
     completeAfterTerminalSseEvent = () => {
-      const doneConfirmed = strictChatDoneTracker
-        ? (!strictDoneDecompressFailed && strictChatDoneTracker.hasCompleteDoneEvent())
-        : terminalSseEventSeen;
+      const doneConfirmed = preparedH2
+        ? (upstreamReq.hasDoneSeen?.() === true)
+        : strictChatDoneTracker
+          ? (!strictDoneDecompressFailed && strictChatDoneTracker.hasCompleteDoneEvent())
+          : terminalSseEventSeen;
       if (!doneConfirmed || !streamGateCommitted || upstreamResponseTerminal !== null) return false;
       upstreamResponseTerminal = 'end';
       pendingResponseTransforms.clear();
@@ -2118,6 +2323,7 @@ function forward(
           bytes: totalBytes,
           lastChunkAt,
           doneSeen: true,
+          earlyClientCloseAfterDone: true,
         });
       }
       observerEnd();
@@ -2134,8 +2340,37 @@ function forward(
       return true;
     };
 
+    const failInvalidMatchedStreamResponse = (code: string, destroyUpstream: boolean): void => {
+      upstreamResponseTerminal = 'error';
+      const invalidErr = new Error(`invalid streaming response (${code})`);
+      observerError(invalidErr);
+      if (trackH1FallbackTelemetry) {
+        logH1FallbackTerminal('failed', {
+          status,
+          bytes: totalBytes,
+          lastChunkAt,
+          stage: 'h1_fallback',
+          reason: code,
+        });
+      }
+      if (forwardLifecycle?.onFailure) {
+        notifyForwardLifecycle(() => forwardLifecycle.onFailure?.('response-error', status));
+      }
+      finishClientAfterUpstreamFailure(
+        invalidErr,
+        `upstream returned an invalid success response to a streaming request (${code})`,
+        code,
+      );
+      if (destroyUpstream) {
+        if (upstreamReq.failInvalidResponse) {
+          upstreamReq.failInvalidResponse(code);
+        } else {
+          upstreamReq.destroy(invalidErr);
+        }
+      }
+    };
+
     const collectErrBody = status >= 400;
-    let totalBytes = 0;
     const errBuf: Buffer[] = [];
     let errBufBytes = 0;
     upstreamRes.on('data', (chunk: Buffer) => {
@@ -2145,6 +2380,8 @@ function forward(
       const chunkAt = Date.now();
       lastChunkAt = chunkAt;
       if (trackH1FallbackTelemetry) {
+        h1FallbackResponseBytes = totalBytes;
+        h1FallbackLastChunkAt = chunkAt;
         const gap = Math.max(0, chunkAt - h1FallbackLastActivityAt);
         h1FallbackMaxSilenceMs = Math.max(h1FallbackMaxSilenceMs, gap);
         h1FallbackLastActivityAt = chunkAt;
@@ -2198,6 +2435,10 @@ function forward(
               const code = hasSsePrefix
                 ? 'sse_inference_limit_exceeded'
                 : 'non_sse_stream_response';
+              if (h2KeepaliveState) {
+                failInvalidMatchedStreamResponse(code, true);
+                return;
+              }
               upstreamResponseTerminal = 'error';
               observerError(new Error(`invalid streaming response (${code})`));
               rejectInvalidStreamResponse(code, { bytes: totalBytes });
@@ -2207,6 +2448,10 @@ function forward(
             if (hasSsePrefix) return;
           }
           if (pendingBytes > STREAM_GATE_PENDING_CAP_BYTES) {
+            if (h2KeepaliveState) {
+              failInvalidMatchedStreamResponse('non_sse_stream_response', true);
+              return;
+            }
             upstreamResponseTerminal = 'error';
             observerError(new Error('invalid streaming response (non_sse_stream_response)'));
             rejectInvalidStreamResponse('non_sse_stream_response', { bytes: totalBytes });
@@ -2222,6 +2467,10 @@ function forward(
         if (SSE_EVENT_MARKER_RE.test(pendingText)) {
           commitStreamResponse();
         } else if (pendingBytes > STREAM_GATE_PENDING_CAP_BYTES) {
+          if (h2KeepaliveState) {
+            failInvalidMatchedStreamResponse('sse_without_events', true);
+            return;
+          }
           upstreamResponseTerminal = 'error';
           observerError(new Error('invalid streaming response (sse_without_events)'));
           rejectInvalidStreamResponse('sse_without_events', { bytes: totalBytes });
@@ -2243,8 +2492,6 @@ function forward(
           return;
         }
         if (!streamGateCommitted) {
-          upstreamResponseTerminal = 'end';
-          observerEnd();
           const detail: Record<string, unknown> = { bytes: totalBytes };
           let code: string;
           if (totalBytes === 0) {
@@ -2260,15 +2507,12 @@ function forward(
               if (errorType) detail.errorType = errorType;
             }
           }
-          if (trackH1FallbackTelemetry) {
-            logH1FallbackTerminal('failed', {
-              status,
-              bytes: totalBytes,
-              lastChunkAt,
-              stage: 'h1_fallback',
-              reason: code,
-            });
+          if (h2KeepaliveState) {
+            failInvalidMatchedStreamResponse(code, false);
+            return;
           }
+          upstreamResponseTerminal = 'end';
+          observerEnd();
           rejectInvalidStreamResponse(code, detail);
           if (forwardLifecycle?.onComplete) {
             notifyForwardLifecycle(() => forwardLifecycle.onComplete?.(status));
@@ -2281,7 +2525,10 @@ function forward(
             for (const transform of activeResponseTransforms) transform.destroy();
             failStreamingResponse(
               'error',
-              new H2KeepaliveTransportError({ stage: 'h1_fallback', code: 'h2_truncated_missing_done' }),
+              new H2KeepaliveTransportError({
+                stage: 'h1_fallback',
+                code: strictDoneDecompressFailed ? 'h2_invalid_response' : 'h2_truncated_missing_done',
+              }),
             );
             return;
           }
@@ -2337,10 +2584,12 @@ function forward(
           notifyForwardLifecycle(() => forwardLifecycle.onComplete?.(status));
         }
       };
-      if (strictDoneDecompressor && strictDoneDecompressDonePromise && !strictDoneDecompressFailed) {
-        strictDoneDecompressor.end();
+      if (streamGateCommitted && strictDoneTransform && strictDoneDecompressDonePromise && !strictDoneDecompressFailed) {
         void strictDoneDecompressDonePromise.then(finalizeEnd);
       } else {
+        if (!streamGateCommitted && strictDoneDecompressor && !strictDoneDecompressor.destroyed) {
+          strictDoneDecompressor.destroy();
+        }
         strictChatDoneTracker?.finish();
         finalizeEnd();
       }
@@ -2812,6 +3061,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     reqId: number,
     ctx: RequestTransformCtx,
     propagateErrors = false,
+    redactErrors = false,
   ): RoutingDecision | null => {
     if (decision?.dispatchGenerationValid) {
       try {
@@ -2829,10 +3079,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return hook(decision, ctx) ?? decision;
     } catch (err) {
       if (propagateErrors) throw err;
-      logger.warn?.('revalidateBeforeDispatch threw; refusing dispatch', {
-        reqId,
-        err: err instanceof Error ? err.message : String(err),
-      });
+      logger.warn?.(
+        'revalidateBeforeDispatch threw; refusing dispatch',
+        redactErrors
+          ? { reqId, errorCode: 'dispatch_revalidation_error' }
+          : { reqId, err: err instanceof Error ? err.message : String(err) },
+      );
       return {
         localHandler: async ({ res }) => {
           if (res.headersSent) return;
@@ -2856,6 +3108,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     target: UpstreamTarget,
     reqId: number,
     wsAttempt?: { proxyInstanceId: string; reqId: number; attempt: number },
+    redactErrors = false,
   ): Promise<ResolvedOutboundProxy | undefined> => {
     const resolver = opts.resolveOutboundProxy;
     if (!resolver) return undefined;
@@ -2865,7 +3118,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     try {
       raw = await resolver(upstreamOrigin);
     } catch (err) {
-      logger.warn?.('outbound proxy resolver threw — using direct connection', wsAttempt ?? { reqId, err: String(err) });
+      logger.warn?.(
+        'outbound proxy resolver threw — using direct connection',
+        wsAttempt ?? (redactErrors ? { reqId, errorCode: 'outbound_proxy_resolver_error' } : { reqId, err: String(err) }),
+      );
       return undefined;
     }
     if (!raw) return undefined;
@@ -2897,6 +3153,35 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         ? outboundAgentPool.get(agentKey, () => new TunnelingHttpsAgent(parsed))
         : undefined,
     };
+  };
+
+  const isDecisionStrictH2Keepalive = (
+    decision: RoutingDecision | null,
+    method: string,
+    routedUrl: string,
+    declaredStream: boolean,
+  ): boolean => {
+    if (!h2KeepaliveClient || decision?.upstreamH2Keepalive !== true || method !== 'POST' || !declaredStream) {
+      return false;
+    }
+    const pathOverride = decision.pathOverride;
+    if (pathOverride !== undefined && !isSafePathOverride(pathOverride)) return false;
+    let target: UpstreamTarget;
+    try {
+      target = decision.upstreamOverride ? parseUpstream(decision.upstreamOverride) : resolveTarget();
+    } catch {
+      return false;
+    }
+    const { upstreamPathname } = synthesizeUpstreamPathname(target, pathOverride ?? routedUrl);
+    return isStrictH2KeepaliveMatch({
+      enabled: true,
+      decisionH2Flag: true,
+      method,
+      requestDeclaredStream: declaredStream,
+      target,
+      upstreamPathname,
+      allowLoopbackTargetForTest: opts.h2Keepalive?.allowLoopbackTargetForTest === true,
+    });
   };
 
   let inflight = 0;
@@ -3224,7 +3509,17 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         logger.warn?.('routingTransform threw, using default upstream', { reqId, err: String(err) });
       }
     }
-    decision = applyDispatchGate(decision, reqId, requestCtx);
+    let preGateDeclaredStream = false;
+    if (h2KeepaliveClient && decision?.upstreamH2Keepalive === true && method === 'POST') {
+      let earlyParsed: unknown = rawParsed;
+      if (earlyParsed === undefined && jsonRequest) {
+        try { earlyParsed = rawParsed = readParsedBody(); }
+        catch { earlyParsed = undefined; }
+      }
+      preGateDeclaredStream = isRecord(earlyParsed) && earlyParsed.stream === true;
+    }
+    const preGateRedactForH2 = isDecisionStrictH2Keepalive(decision, method, url, preGateDeclaredStream);
+    decision = applyDispatchGate(decision, reqId, requestCtx, false, preGateRedactForH2);
 
     if (requestSizeController && jsonRequest && !sizeControlledAtIngress) {
       let sizeParsed = rawParsed;
@@ -3305,14 +3600,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               reqId,
               originalBytes: originalLocalBodyBytes,
               compactionMs: Date.now() - compactStartedAt,
-              err: String(err),
+              err: preGateRedactForH2 ? 'compactor_failed' : String(err),
             });
           }
         }
       }
       if (localRawBody.length > maxBodyBytes) {
         respondRequestTooLarge({
-          req, res, logger, reqId, method, url, headers,
+          req, res, logger, reqId, method,
+          url: preGateRedactForH2 ? stripUrlQuery(url) : url,
+          headers,
           limitBytes: maxBodyBytes,
           declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
           receivedBytes: localRawBody.length,
@@ -3324,9 +3621,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           reqId,
           method,
           upstreamBase: 'local-handler',
-          url,
+          url: preGateRedactForH2 ? stripUrlQuery(url) : url,
           bytes: localRawBody.length,
-          ...(dumpRequestBody ? { body: dumpBody(localRawBody, DEBUG_REQUEST_DUMP_MAX_BYTES) } : {}),
+          ...(dumpRequestBody && !preGateRedactForH2 ? { body: dumpBody(localRawBody, DEBUG_REQUEST_DUMP_MAX_BYTES) } : {}),
         });
       }
       await runLocalHandler(
@@ -3335,6 +3632,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         logger,
         reqId,
         opts.localResponseObserver,
+        preGateRedactForH2,
       );
       return null;
     }
@@ -3344,20 +3642,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     const debugOn = logger.isDebugEnabled?.() ?? false;
     const allowLoopbackH2ForTest = opts.h2Keepalive?.allowLoopbackTargetForTest === true;
     const preTransformPathname = synthesizeUpstreamPathname(route.target, route.pathOverride ?? url).upstreamPathname;
-    let earlyDeclaredStream = false;
-    if (h2KeepaliveClient && decision?.upstreamH2Keepalive === true && method === 'POST') {
-      let earlyParsed: unknown = rawParsed;
-      if (earlyParsed === undefined && jsonRequest) {
-        try { earlyParsed = rawParsed = readParsedBody(); }
-        catch { earlyParsed = undefined; }
-      }
-      earlyDeclaredStream = isRecord(earlyParsed) && earlyParsed.stream === true;
-    }
-    const suppressBodyLogsForH2 = isStrictH2KeepaliveMatch({
+    const suppressBodyLogsForH2 = preGateRedactForH2 || isStrictH2KeepaliveMatch({
       enabled: Boolean(h2KeepaliveClient),
       decisionH2Flag: decision?.upstreamH2Keepalive === true,
       method,
-      requestDeclaredStream: earlyDeclaredStream,
+      requestDeclaredStream: preGateDeclaredStream,
       target: route.target,
       upstreamPathname: preTransformPathname,
       allowLoopbackTargetForTest: allowLoopbackH2ForTest,
@@ -3423,7 +3712,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
             reqId,
             originalBytes: originalRawBodyBytes,
             compactionMs: Date.now() - compactStartedAt,
-            err: String(err),
+            err: suppressBodyLogsForH2 ? 'compactor_failed' : String(err),
           });
         }
       }
@@ -3441,6 +3730,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
             transformCtx,
             logger,
             parsedForTransforms,
+            suppressBodyLogsForH2,
           );
       if (decision?.transformRequestBody) {
         const rewritten = await decision.transformRequestBody(
@@ -3453,7 +3743,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
       }
     } catch (err) {
-      logger.warn?.('request transform rejected request', { reqId, err: String(err) });
+      logger.warn?.('request transform rejected request', {
+        reqId,
+        err: suppressBodyLogsForH2 ? 'request_transform_error' : String(err),
+      });
       res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         error: {
@@ -3470,7 +3763,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     }
     if (outBody.length > maxBodyBytes) {
       respondRequestTooLarge({
-        req, res, logger, reqId, method, url, headers,
+        req, res, logger, reqId, method,
+        url: suppressBodyLogsForH2 ? stripUrlQuery(url) : url,
+        headers,
         limitBytes: maxBodyBytes,
         declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
         receivedBytes: outBody.length,
@@ -3524,18 +3819,20 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       allowLoopbackTargetForTest: allowLoopbackH2ForTest,
     });
 
+    const redactForMatchedH2 = suppressBodyLogsForH2 || strictH2KeepaliveEligible;
+
     if (transformed) {
       logger.debug?.('⇄ transformed request body', {
         reqId,
         method,
-        url: strictH2KeepaliveEligible ? stripUrlQuery(url) : url,
+        url: redactForMatchedH2 ? stripUrlQuery(url) : url,
         originalBytes: originalRawBodyBytes,
         outBytes: outBody.length,
       });
     }
 
-    const outbound = await resolveOutboundForTarget(route.target, reqId);
-    decision = applyDispatchGate(decision, reqId, requestCtx);
+    const outbound = await resolveOutboundForTarget(route.target, reqId, undefined, redactForMatchedH2);
+    decision = applyDispatchGate(decision, reqId, requestCtx, false, redactForMatchedH2);
     if (decision?.localHandler) {
       void replayStore.release();
       await runLocalHandler(
@@ -3544,6 +3841,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         logger,
         reqId,
         opts.localResponseObserver,
+        redactForMatchedH2,
       );
       return null;
     }
@@ -3603,8 +3901,21 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     } = prepared;
     const { reqId } = requestCtx;
 
+    const redactBeforeRetryErrors = Boolean(
+      h2KeepaliveClient
+      && isStrictH2KeepaliveMatch({
+        enabled: true,
+        decisionH2Flag: decision?.upstreamH2Keepalive === true,
+        method,
+        requestDeclaredStream,
+        target: route.target,
+        upstreamPathname: synthesizeUpstreamPathname(route.target, route.pathOverride ?? url).upstreamPathname,
+        allowLoopbackTargetForTest: opts.h2Keepalive?.allowLoopbackTargetForTest === true,
+      }),
+    );
+
     const beforeRetry = async (): Promise<boolean> => {
-      const gated = applyDispatchGate(decision, reqId, requestCtx, true);
+      const gated = applyDispatchGate(decision, reqId, requestCtx, true, redactBeforeRetryErrors);
       if (gated?.localHandler) {
         await runLocalHandler(
           gated.localHandler,
@@ -3612,6 +3923,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           logger,
           reqId,
           opts.localResponseObserver,
+          redactBeforeRetryErrors,
         );
         return false;
       }

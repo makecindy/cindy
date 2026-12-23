@@ -66,6 +66,9 @@ export interface H2UpstreamRequestLike extends EventEmitter {
   on(event: string | symbol, listener: (...args: unknown[]) => void): this;
   destroy(error?: Error): this;
   end(body?: Buffer): this;
+  hasDoneSeen(): boolean;
+  completeAfterDone(): void;
+  failInvalidResponse(reason: string): void;
 }
 
 export interface H2PrepareRequestInput {
@@ -133,6 +136,7 @@ interface TrackedStream {
   uploadChunkBytes: number;
   uploadDone: boolean;
   rxPendingAckBytes: number;
+  doneSeen: boolean;
   reqEmitter: H2UpstreamRequestLike | null;
   resReadable: H2IncomingResponseLike | null;
   terminalLogged: boolean;
@@ -194,6 +198,7 @@ export class H2KeepaliveClient {
       reqId: fields.reqId,
       alpn: fields.alpn,
       fallbackFromH2: fields.fallbackFromH2,
+      ...(fields.fallbackFromH2 ? { fallbackProtocol: 'http/1.1' } : {}),
       ...(fields.status !== null ? { status: fields.status } : {}),
       bytes: fields.bytes,
       elapsedMs: Math.max(0, fields.closedAt - fields.startedAt),
@@ -511,6 +516,10 @@ export class H2KeepaliveClient {
         }
         return;
       }
+      case 'done-seen': {
+        tracked.doneSeen = true;
+        return;
+      }
       case 'response-end': {
         this.activeStreams.delete(msg.streamId);
         if (!tracked.resReadable || tracked.status === null || tracked.status < 200 || tracked.status > 599) {
@@ -601,6 +610,7 @@ export class H2KeepaliveClient {
       uploadChunkBytes,
       uploadDone: false,
       rxPendingAckBytes: 0,
+      doneSeen: false,
       reqEmitter: null,
       resReadable: null,
       terminalLogged: false,
@@ -713,6 +723,58 @@ export class H2KeepaliveClient {
         let initialBody: Buffer | null = dispatchInput.body;
         const emitter = new EventEmitter() as H2UpstreamRequestLike;
         emitter.reusedSocket = false;
+        emitter.hasDoneSeen = () => tracked.doneSeen;
+        emitter.completeAfterDone = () => {
+          initialBody = null;
+          tracked.preDispatchFailure = null;
+          if (!tracked.settled) {
+            const wasDispatched = tracked.dispatched;
+            tracked.settled = true;
+            tracked.uploadBody = null;
+            this.activeStreams.delete(streamId);
+            this.sendToWorker(worker, { type: 'cancel', streamId });
+            if (wasDispatched && tracked.status !== null && tracked.status >= 200 && tracked.status < 300) {
+              this.transportCompletedCount += 1;
+            }
+            if (wasDispatched && !tracked.terminalLogged) {
+              tracked.terminalLogged = true;
+              const closedAt = Date.now();
+              const summary = this.computeSummaryFields(tracked, closedAt, tracked.lastChunkAt, tracked.stats);
+              this.logger.info?.('h2 keepalive upstream transport completed', {
+                ...summary,
+                doneSeen: true,
+                earlyClientCloseAfterDone: true,
+              });
+            }
+          }
+          if (tracked.resReadable && !tracked.resReadable.destroyed) {
+            tracked.resReadable.destroy();
+          }
+        };
+        emitter.failInvalidResponse = (reason: string) => {
+          initialBody = null;
+          tracked.preDispatchFailure = null;
+          if (!tracked.settled) {
+            const wasDispatched = tracked.dispatched;
+            tracked.settled = true;
+            tracked.uploadBody = null;
+            this.activeStreams.delete(streamId);
+            this.sendToWorker(worker, { type: 'cancel', streamId });
+            if (wasDispatched && !tracked.terminalLogged) {
+              tracked.terminalLogged = true;
+              const closedAt = Date.now();
+              const summary = this.computeSummaryFields(tracked, closedAt, tracked.lastChunkAt, tracked.stats);
+              this.logger.error?.('h2 keepalive upstream transport failed', {
+                ...summary,
+                stage: 'h2_stream',
+                reason,
+              });
+            }
+          }
+          if (tracked.resReadable && !tracked.resReadable.destroyed) {
+            tracked.resReadable.destroy();
+          }
+        };
         emitter.destroy = (err?: Error) => {
           initialBody = null;
           tracked.preDispatchFailure = null;

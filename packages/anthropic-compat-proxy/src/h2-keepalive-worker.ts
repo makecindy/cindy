@@ -69,6 +69,7 @@ interface ActiveH2StreamState {
   decompressorBackpressured: boolean;
   lastChunkAt: number | null;
   doneTracker: ChatSseDoneTracker | null;
+  doneNotified: boolean;
   decompressor: Transform | null;
   decompressEnded: boolean;
   decompressFailed: boolean;
@@ -85,6 +86,7 @@ interface ActiveH2StreamState {
 function createResponseDecompressor(
   contentEncoding: string,
   doneTracker: ChatSseDoneTracker,
+  onDoneSeen: () => void,
   onFailed: () => void,
   onEnded: () => void,
   onDrain: () => void,
@@ -104,6 +106,7 @@ function createResponseDecompressor(
   }
   stream.on('data', (chunk: Buffer) => {
     doneTracker.push(chunk);
+    if (doneTracker.hasCompleteDoneEvent()) onDoneSeen();
   });
   stream.on('drain', onDrain);
   stream.on('error', () => {
@@ -111,6 +114,7 @@ function createResponseDecompressor(
   });
   stream.on('end', () => {
     doneTracker.finish();
+    if (doneTracker.hasCompleteDoneEvent()) onDoneSeen();
     onEnded();
   });
   return stream;
@@ -453,6 +457,7 @@ export function createH2KeepaliveWorkerController(
       decompressorBackpressured: false,
       lastChunkAt: null,
       doneTracker: null,
+      doneNotified: false,
       decompressor: null,
       decompressEnded: false,
       decompressFailed: false,
@@ -570,7 +575,7 @@ export function createH2KeepaliveWorkerController(
 
     const negotiatedAlpn = typeof tlsSocket.alpnProtocol === 'string' && tlsSocket.alpnProtocol.length > 0
       ? tlsSocket.alpnProtocol
-      : 'http/1.1';
+      : 'none';
     if (negotiatedAlpn !== 'h2') {
       state.settled = true;
       state.preparedSent = true;
@@ -808,6 +813,16 @@ export function createH2KeepaliveWorkerController(
 
     let closedSnapshot: { rstCode: number; aborted: boolean } | null = null;
 
+    const notifyDoneSeenIfReady = (): void => {
+      if (state.settled || state.doneNotified || state.decompressFailed) return;
+      if (state.doneTracker?.hasCompleteDoneEvent()) {
+        state.doneNotified = true;
+        if (!shuttingDown) {
+          port.postMessage({ type: 'done-seen', streamId: state.streamId });
+        }
+      }
+    };
+
     h2Stream.on('response', (rawHeaders) => {
       if (state.settled) return;
       resetInactivityTimer(state);
@@ -829,11 +844,12 @@ export function createH2KeepaliveWorkerController(
         state.decompressor = createResponseDecompressor(
           encoding,
           tracker,
+          notifyDoneSeenIfReady,
           () => {
             state.decompressFailed = true;
             state.decompressorBackpressured = false;
-            if (closedSnapshot && !state.settled) {
-              finalizeClosedStream(state, closedSnapshot.rstCode, closedSnapshot.aborted);
+            if (!state.settled) {
+              failStream(state, 'h2_stream', 'h2_invalid_response');
             }
           },
           () => {
@@ -848,6 +864,7 @@ export function createH2KeepaliveWorkerController(
             maybeResumeH2Stream(state);
           },
         );
+        if (state.settled) return;
       } else if (status >= 400 && !state.uploadEnded && !h2Stream.writableEnded && !h2Stream.destroyed) {
         state.uploadEnded = true;
         try { h2Stream.end(); } catch { ignoreCleanupError(); }
@@ -869,14 +886,17 @@ export function createH2KeepaliveWorkerController(
       if (state.doneTracker && !state.decompressFailed) {
         if (state.decompressor) {
           const decOk = state.decompressor.write(chunk);
+          if (state.settled) return;
           if (!decOk) {
             state.decompressorBackpressured = true;
             h2Stream.pause();
           }
         } else {
           state.doneTracker.push(chunk);
+          notifyDoneSeenIfReady();
         }
       }
+      if (state.settled) return;
       state.rxUnackedBytes += chunk.byteLength;
       if (state.rxUnackedBytes >= state.rxWindowBytes) {
         h2Stream.pause();

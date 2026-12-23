@@ -220,6 +220,11 @@ export interface H2ResponseDataMessage {
   receivedAt: number;
 }
 
+export interface H2DoneSeenMessage {
+  type: 'done-seen';
+  streamId: number;
+}
+
 export interface H2ResponseEndMessage {
   type: 'response-end';
   streamId: number;
@@ -255,6 +260,7 @@ export type H2WorkerToParentMessage =
   | H2PingUpdateMessage
   | H2ResponseHeadersMessage
   | H2ResponseDataMessage
+  | H2DoneSeenMessage
   | H2ResponseEndMessage
   | H2StreamErrorMessage;
 

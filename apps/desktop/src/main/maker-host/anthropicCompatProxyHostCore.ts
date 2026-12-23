@@ -72,6 +72,7 @@ import { readPoolExecutionRoute } from '../subscription-accounts/session.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import {
   GUEST_ROUTE_HEADER,
+  captureGuestProviderRoute,
   guestProviderOffersModel,
   guestProviderModelDenial,
   hostedPiChildOffersModel,
@@ -86,9 +87,11 @@ import {
   providerRoutingForModel,
   sessionProviderRoutingForModel,
   gatewayDefaultRouteDecision,
+  getProviderRouteCredentialRevision,
   getUserProviderIdForSession,
   getSessionRoutingDescriptor,
   inferProviderIdForModel,
+  isProviderRouteMutationInProgress,
   resolveImplicitLocalBridgeRouteResolution,
   oauthRefreshFailedDecision,
   resolveImplicitProviderOAuthRouteDecision,
@@ -638,7 +641,28 @@ function createModelRoutingTransform(): RoutingTransform {
       : false;
     const selectedPiProviderId = piSessionId ? getSessionProvider(piSessionId) : null;
     const piGuest = piSessionId ? guestProviderRouteForSession(piSessionId) : null;
+    const capturedPiGuestBinding = piSessionId ? captureGuestProviderRoute(piSessionId) : null;
     const poolRoute = readPoolExecutionRoute(piSessionId);
+    const isDeclaredStreamBody = isPlainObject(body) && body.stream === true;
+    const capturedPiCredentialProviderId = piProviderId ?? selectedPiProviderId;
+    const capturedPiCredentialRevision =
+      capturedPiCredentialProviderId && capturedPiCredentialProviderId !== 'xd'
+        ? getProviderRouteCredentialRevision(capturedPiCredentialProviderId)
+        : null;
+    const piCredentialRevisionValid = (): boolean => {
+      if (!capturedPiCredentialProviderId || capturedPiCredentialProviderId === 'xd') return true;
+      if (isProviderRouteMutationInProgress(capturedPiCredentialProviderId)) return false;
+      return getProviderRouteCredentialRevision(capturedPiCredentialProviderId) === capturedPiCredentialRevision;
+    };
+    const piGuestBindingValid = (): boolean => {
+      if (!piSessionId) return true;
+      if (piGuest !== null) {
+        return capturedPiGuestBinding !== null
+          && !capturedPiGuestBinding.signal.aborted
+          && capturedPiGuestBinding.isCurrent();
+      }
+      return guestProviderRouteForSession(piSessionId) === null;
+    };
     const hostedAccess = piSessionId ? getPiProxyHostedModelAccess(piSessionId, claimedPiSessionToken) : undefined;
     if (hostedAccess && !hostedAccess.isCurrent())
       return refuseGuestProviderRoute(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
@@ -738,7 +762,12 @@ function createModelRoutingTransform(): RoutingTransform {
         && poolAuthorizationProvider(piSessionId, piProviderId, pooledPiModel) === selectedPiProviderId
         && (authorizeHostedRoot?.(pooledPiModel) ?? !hasHostedSessionModelAccess(piSessionId));
       if (!poolIsCurrent()) return unavailablePiProviderRoute(piProviderId);
-      eligiblePiCopilotH2Validators.set(ctx, poolIsCurrent);
+      if (isDeclaredStreamBody) {
+        eligiblePiCopilotH2Validators.set(
+          ctx,
+          () => poolIsCurrent() && piGuestBindingValid() && piCredentialRevisionValid(),
+        );
+      }
       return {
         ...decision,
         dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false,
@@ -763,13 +792,14 @@ function createModelRoutingTransform(): RoutingTransform {
         ? piGatewayRequestAgent(ctx.url)
         : 'pi'
       : 'claude-code';
-    if (requestAgent === 'pi' && !isPiGatewayRequest && piSessionId) {
+    if (requestAgent === 'pi' && !isPiGatewayRequest && piSessionId && isDeclaredStreamBody) {
       const capturedSignal = piSignal;
       const capturedSessionId = piSessionId;
       const capturedToken = claimedPiSessionToken;
       const capturedProviderId = piProviderId;
       const capturedSelectedProviderId = selectedPiProviderId;
       const capturedSubagentRoute = subagentRoute;
+      const capturedHostedAccess = hostedAccess;
       const capturedAuthorizeHostedChild = authorizeHostedChild;
       const capturedChildModels = childRequestModels;
       const capturedAuthorizeHostedRoot = authorizeHostedRoot;
@@ -778,6 +808,9 @@ function createModelRoutingTransform(): RoutingTransform {
         if (!capturedSignal || capturedSignal.aborted) return false;
         if (!authenticatePiProxySession(capturedSessionId, capturedToken)) return false;
         if (getPiProxySessionProvider(capturedSessionId, capturedToken) !== capturedProviderId) return false;
+        if (!piGuestBindingValid()) return false;
+        if (!piCredentialRevisionValid()) return false;
+        if (capturedHostedAccess && !capturedHostedAccess.isCurrent()) return false;
         if (capturedSubagentRoute) {
           if (!isPiProxySubagentRoute(capturedSessionId, capturedToken)) return false;
           if (capturedAuthorizeHostedChild && !capturedChildModels.every(capturedAuthorizeHostedChild)) return false;

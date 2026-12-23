@@ -37,11 +37,16 @@ import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } fr
 import { forkCopilotH2KeepaliveProcess } from '../copilotH2KeepaliveWorker.desktop.js';
 import { setCustomProviders } from '../active-catalog.js';
 import {
+  beginProviderRouteMutation,
   setCustomProviderKeyReader,
   setOAuthTokenReader,
   setPendingCredentialSwitchReader,
   setProviderOAuthTokenReader,
 } from '../provider-route.js';
+import {
+  registerGuestProviderRoute,
+  resetGuestProviderRoutesForTest,
+} from '../guest-provider-route-store.js';
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store.js';
 import { registerPiProxySession, resetPiProxySessionsForTest } from '../pi-proxy-session-auth.js';
 import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
@@ -205,6 +210,7 @@ describe('Copilot Business H2 keepalive routing scope and desktop worker env', (
   beforeEach(() => {
     capturedProxyOptions.length = 0;
     utilityForkMock.mockClear();
+    resetGuestProviderRoutesForTest();
     resetPiProxySessionsForTest();
     setPendingCredentialSwitchReader(() => undefined);
     setCustomProviderKeyReader(() => null);
@@ -216,6 +222,7 @@ describe('Copilot Business H2 keepalive routing scope and desktop worker env', (
   afterEach(() => {
     unbindPool?.();
     unbindPool = null;
+    resetGuestProviderRoutesForTest();
     resetPiProxySessionsForTest();
     clearSessionProvider('pi-sess-1');
     clearSessionProvider('pi-pool-sess');
@@ -543,8 +550,8 @@ describe('Copilot Business H2 keepalive routing scope and desktop worker env', (
       },
     });
 
-    const postToProxy = (headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
-      const payload = Buffer.from(JSON.stringify({ model: 'gemini-4-neon', stream: true }), 'utf8');
+    const postToProxy = (headers: Record<string, string>, extraBody: Record<string, unknown> = {}) => new Promise<number>((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify({ model: 'gemini-4-neon', stream: true, ...extraBody }), 'utf8');
       const u = new URL('/chat/completions', realProxy.url);
       const req = httpRequest({
         hostname: u.hostname,
@@ -632,6 +639,472 @@ describe('Copilot Business H2 keepalive routing scope and desktop worker env', (
       await new Promise<void>((resolve) => connectProxy.close(() => resolve()));
       await new Promise<void>((resolve) => h2Origin.close(() => resolve()));
       await new Promise<void>((resolve) => h1Origin.close(() => resolve()));
+    }
+  });
+
+  it('revalidates captured guest bindings and provider credential revisions across normal, subagent, pooled, H2, H1 fallback, and 413 recovery routes', async () => {
+    const generated = createSelfSignedCopilotCert();
+
+    let originPosts = 0;
+    let respond413Once = false;
+    const h2Origin = http2.createSecureServer({ key: generated.key, cert: generated.cert });
+    h2Origin.on('session', (s) => { s.on('error', () => {}); });
+    h2Origin.on('request', (req, res) => {
+      originPosts += 1;
+      req.resume();
+      req.on('end', () => {
+        if (respond413Once) {
+          respond413Once = false;
+          res.writeHead(413, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'too large' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    const h2Port = await new Promise<number>((resolve) => {
+      h2Origin.listen(0, '127.0.0.1', () => {
+        const addr = h2Origin.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    const h1Origin = tls.createServer({
+      key: generated.key,
+      cert: generated.cert,
+      ALPNProtocols: ['http/1.1'],
+    }, (socket) => {
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        if (!buf.includes('\r\n\r\n')) return;
+        originPosts += 1;
+        const sse = 'data: [DONE]\n\n';
+        socket.end(`HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${Buffer.byteLength(sse)}\r\nConnection: close\r\n\r\n${sse}`);
+      });
+    });
+    const h1Port = await new Promise<number>((resolve) => {
+      h1Origin.listen(0, '127.0.0.1', () => {
+        const addr = h1Origin.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    let redirectPort = h2Port;
+    let onPreparedHook: (() => void) | null = null;
+    const connectProxy = createHttpServer((_req, res) => { res.writeHead(405); res.end(); });
+    connectProxy.on('connect', (_req, clientSocket, head) => {
+      const upstreamSocket = netConnect({ host: '127.0.0.1', port: redirectPort });
+      upstreamSocket.once('connect', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) upstreamSocket.write(head);
+        clientSocket.pipe(upstreamSocket);
+        upstreamSocket.pipe(clientSocket);
+      });
+      upstreamSocket.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstreamSocket.destroy());
+    });
+    const proxyPort = await new Promise<number>((resolve) => {
+      connectProxy.listen(0, '127.0.0.1', () => {
+        const addr = connectProxy.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    const host = createAnthropicCompatProxyHost(createHostPorts(true));
+    const routingTransform = host.createModelRoutingTransform();
+    const createRealProxy = realCreateAnthropicCompatProxy.fn!;
+    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
+    let onOversizedRecovery: (() => void) | null = null;
+    const realProxy = await createRealProxy({
+      upstream: 'https://gateway.example.com',
+      transformRequest: [],
+      resolveOutboundProxy: () => `http://127.0.0.1:${proxyPort}`,
+      routingTransform,
+      oversizedRequestRecovery: () => async () => {
+        onOversizedRecovery?.();
+        return Buffer.from(JSON.stringify({ model: 'gemini-4-neon', stream: true }), 'utf8');
+      },
+      h2Keepalive: {
+        tlsCaPemForTest: generated.cert,
+        forkWorker: () => {
+          let workerHandler: ((msg: unknown) => void) | null = null;
+          let parentHandler: ((msg: unknown) => void) | null = null;
+          const controller = createH2KeepaliveWorkerController(
+            {
+              onMessage(handler) { workerHandler = handler; },
+              postMessage(msg) {
+                if ((msg as { type?: string }).type === 'prepared') {
+                  onPreparedHook?.();
+                }
+                parentHandler?.(structuredClone(msg));
+              },
+            },
+            { parentWatchdogMs: 0 },
+          );
+          return {
+            postMessage(msg) { queueMicrotask(() => workerHandler?.(structuredClone(msg))); },
+            kill() { controller.shutdown(); return true; },
+            on(event: 'message' | 'exit' | 'error', listener: (...args: never[]) => void) {
+              if (event === 'message') parentHandler = listener as (m: unknown) => void;
+            },
+          };
+        },
+      },
+    });
+
+    const postToProxy = (headers: Record<string, string>, extraBody: Record<string, unknown> = {}) => new Promise<number>((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify({ model: 'gemini-4-neon', stream: true, ...extraBody }), 'utf8');
+      const u = new URL('/chat/completions', realProxy.url);
+      const req = httpRequest({
+        hostname: u.hostname,
+        port: Number(u.port),
+        path: u.pathname,
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(payload.length),
+          ...headers,
+        },
+      }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+
+    try {
+      for (const alpn of ['h2', 'h1'] as const) {
+        redirectPort = alpn === 'h2' ? h2Port : h1Port;
+
+        {
+          const sid = `guest-normal-${alpn}`;
+          const tok = `tok-${sid}`;
+          const origGuest = registerGuestProviderRoute(sid, 'copilot-business-direct', () => true);
+          const denyingGuests: Array<{ release(): void }> = [];
+          const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+          onPreparedHook = () => {
+            onPreparedHook = null;
+            denyingGuests.push(registerGuestProviderRoute(sid, 'copilot-business-direct', () => false));
+          };
+          const status = await postToProxy({
+            'x-cindy-pi-session-id': sid,
+            'x-cindy-pi-session-token': tok,
+            'x-cindy-pi-provider-id': 'copilot-business-direct',
+          });
+          expect(status, `guest normal replace ${alpn}`).toBe(503);
+          for (const g of denyingGuests) g.release();
+          origGuest.release();
+          unreg();
+          clearSessionProvider(sid);
+        }
+
+        for (const action of ['replace_deny', 'release_only'] as const) {
+          const sid = `guest-sub-${action}-${alpn}`;
+          const tok = `tok-${sid}`;
+          const origGuest = registerGuestProviderRoute(sid, 'copilot-business-direct', () => true);
+          const denyingGuests: Array<{ release(): void }> = [];
+          const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct', { scope: 'subagent-route' });
+          onPreparedHook = () => {
+            onPreparedHook = null;
+            if (action === 'replace_deny') {
+              denyingGuests.push(registerGuestProviderRoute(sid, 'copilot-business-direct', () => false));
+            } else {
+              origGuest.release();
+            }
+          };
+          const status = await postToProxy({
+            'x-cindy-pi-session-id': sid,
+            'x-cindy-pi-session-token': tok,
+            'x-cindy-pi-provider-id': 'copilot-business-direct',
+          });
+          expect(status, `guest subagent ${action} ${alpn}`).toBe(503);
+          for (const g of denyingGuests) g.release();
+          origGuest.release();
+          unreg();
+          clearSessionProvider(sid);
+        }
+
+        for (const mutAction of ['commit_release', 'in_progress'] as const) {
+          const sid = `sub-mut-${mutAction}-${alpn}`;
+          const tok = `tok-${sid}`;
+          const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct', { scope: 'subagent-route' });
+          const releaseMutations: Array<() => void> = [];
+          onPreparedHook = () => {
+            onPreparedHook = null;
+            const mut = beginProviderRouteMutation('copilot-business-direct');
+            if (mutAction === 'commit_release') {
+              mut.commit();
+              mut();
+            } else {
+              releaseMutations.push(mut);
+            }
+          };
+          const status = await postToProxy({
+            'x-cindy-pi-session-id': sid,
+            'x-cindy-pi-session-token': tok,
+            'x-cindy-pi-provider-id': 'copilot-business-direct',
+          });
+          expect(status, `subagent mutation ${mutAction} ${alpn}`).toBe(503);
+          for (const release of releaseMutations) release();
+          unreg();
+        }
+
+        for (const mutAction of ['commit_release', 'in_progress'] as const) {
+          const sid = `pool-mut-${mutAction}-${alpn}`;
+          const tok = `tok-${sid}`;
+          setSessionProvider(sid, 'pool-logical-provider');
+          const unbind = bindPoolExecutionRoute(sid, {
+            providerId: 'pool-logical-provider',
+            connectionId: 'copilot-business-direct',
+            logicalModel: 'gemini-4-neon',
+            assertCurrent: () => {},
+            captureTurnRejection: () => {},
+          } as never);
+          const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+          const releaseMutations: Array<() => void> = [];
+          onPreparedHook = () => {
+            onPreparedHook = null;
+            const mut = beginProviderRouteMutation('copilot-business-direct');
+            if (mutAction === 'commit_release') {
+              mut.commit();
+              mut();
+            } else {
+              releaseMutations.push(mut);
+            }
+          };
+          const status = await postToProxy({
+            'x-cindy-pi-session-id': sid,
+            'x-cindy-pi-session-token': tok,
+            'x-cindy-pi-provider-id': 'copilot-business-direct',
+          });
+          expect(status, `pooled mutation ${mutAction} ${alpn}`).toBe(503);
+          for (const release of releaseMutations) release();
+          unbind();
+          unreg();
+          clearSessionProvider(sid);
+        }
+      }
+
+      expect(originPosts).toBe(0);
+
+      redirectPort = h2Port;
+      respond413Once = true;
+      const sidRetry = 'sub-retry-mut';
+      const tokRetry = 'tok-sub-retry-mut';
+      const unregRetry = registerPiProxySession(sidRetry, tokRetry, () => 'copilot-business-direct', { scope: 'subagent-route' });
+      onOversizedRecovery = () => {
+        onOversizedRecovery = null;
+        const mut = beginProviderRouteMutation('copilot-business-direct');
+        mut.commit();
+        mut();
+      };
+      const retryStatus = await postToProxy({
+        'x-cindy-pi-session-id': sidRetry,
+        'x-cindy-pi-session-token': tokRetry,
+        'x-cindy-pi-provider-id': 'copilot-business-direct',
+      }, { pad: 'X'.repeat(200) });
+      expect(retryStatus).toBe(503);
+      expect(originPosts).toBe(1);
+      unregRetry();
+    } finally {
+      if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+      await realProxy.dispose();
+      await new Promise<void>((resolve) => connectProxy.close(() => resolve()));
+      await new Promise<void>((resolve) => h2Origin.close(() => resolve()));
+      await new Promise<void>((resolve) => h1Origin.close(() => resolve()));
+    }
+  });
+
+  it('redacts body and query on first-gate localHandler 503 after OAuth unregister and scopes H2 marking/auth strictly to stream:true', async () => {
+    const generated = createSelfSignedCopilotCert();
+    let originPosts = 0;
+    const h2Origin = http2.createSecureServer({ key: generated.key, cert: generated.cert, allowHTTP1: true });
+    h2Origin.on('session', (s) => { s.on('error', () => {}); });
+    h2Origin.on('request', (req, res) => {
+      originPosts += 1;
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'chatcmpl-nonstream', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
+      });
+    });
+    const originPort = await new Promise<number>((resolve) => {
+      h2Origin.listen(0, '127.0.0.1', () => {
+        const addr = h2Origin.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    const connectProxy = createHttpServer((_req, res) => { res.writeHead(405); res.end(); });
+    connectProxy.on('connect', (_req, clientSocket, head) => {
+      const upstreamSocket = netConnect({ host: '127.0.0.1', port: originPort });
+      upstreamSocket.once('connect', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) upstreamSocket.write(head);
+        clientSocket.pipe(upstreamSocket);
+        upstreamSocket.pipe(clientSocket);
+      });
+      upstreamSocket.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstreamSocket.destroy());
+    });
+    const proxyPort = await new Promise<number>((resolve) => {
+      connectProxy.listen(0, '127.0.0.1', () => {
+        const addr = connectProxy.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    const createRealProxy = realCreateAnthropicCompatProxy.fn!;
+    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
+    const sendReq = (
+      proxyUrl: string,
+      pathWithQuery: string,
+      bodyObj: Record<string, unknown>,
+      headers: Record<string, string>,
+    ) => new Promise<number>((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify(bodyObj), 'utf8');
+      const u = new URL(pathWithQuery, proxyUrl);
+      const req = httpRequest({
+        hostname: u.hostname,
+        port: Number(u.port),
+        path: `${u.pathname}${u.search}`,
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(payload.length),
+          ...headers,
+        },
+      }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+
+    try {
+      for (const routeKind of ['normal', 'subagent'] as const) {
+        const logs: Array<{ level: string; msg: string; ctx: Record<string, unknown> }> = [];
+        const logger = {
+          debug: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'debug', msg, ctx: ctx ?? {} }),
+          info: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'info', msg, ctx: ctx ?? {} }),
+          warn: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'warn', msg, ctx: ctx ?? {} }),
+          error: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'error', msg, ctx: ctx ?? {} }),
+          isDebugEnabled: () => true,
+        };
+        const sid = `redact-oauth-${routeKind}`;
+        const tok = `tok-${sid}`;
+        if (routeKind === 'normal') setSessionProvider(sid, 'copilot-business-direct');
+        const unreg = registerPiProxySession(
+          sid,
+          tok,
+          () => 'copilot-business-direct',
+          routeKind === 'subagent' ? { scope: 'subagent-route' } : {},
+        );
+        setOAuthTokenReader(async () => {
+          unreg();
+          return BUSINESS_TOKEN;
+        });
+
+        const host = createAnthropicCompatProxyHost(createHostPorts(true));
+        const realProxy = await createRealProxy({
+          upstream: 'https://gateway.example.com',
+          transformRequest: [],
+          logger,
+          debugDumpRequestBody: true,
+          resolveOutboundProxy: () => `http://127.0.0.1:${proxyPort}`,
+          routingTransform: host.createModelRoutingTransform(),
+          h2Keepalive: {
+            tlsCaPemForTest: generated.cert,
+            forkWorker: () => ({ postMessage() {}, kill() { return true; }, on() {} }),
+          },
+        });
+        try {
+          const status = await sendReq(
+            realProxy.url,
+            '/chat/completions?key=secret-oauth-query',
+            { model: 'gemini-4-neon', stream: true, messages: [{ role: 'user', content: 'SECRET_OAUTH_BODY' }] },
+            {
+              'x-cindy-pi-session-id': sid,
+              'x-cindy-pi-session-token': tok,
+              'x-cindy-pi-provider-id': 'copilot-business-direct',
+            },
+          );
+          expect(status, routeKind).toBe(503);
+          const serialized = JSON.stringify(logs);
+          expect(serialized, routeKind).not.toContain('SECRET_OAUTH_BODY');
+          expect(serialized, routeKind).not.toContain('secret-oauth-query');
+        } finally {
+          await realProxy.dispose();
+          clearSessionProvider(sid);
+        }
+      }
+
+      for (const enabled of [false, true] as const) {
+        originPosts = 0;
+        const sid = `nonstream-oauth-${enabled}`;
+        const tok = `tok-${sid}`;
+        setSessionProvider(sid, 'copilot-business-direct');
+        const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+        setOAuthTokenReader(async () => {
+          unreg();
+          return BUSINESS_TOKEN;
+        });
+
+        const host = createAnthropicCompatProxyHost(createHostPorts(enabled));
+        const routingTransform = host.createModelRoutingTransform();
+        const capturedDecisions: Array<{ upstreamH2Keepalive?: boolean } | null> = [];
+        const realProxy = await createRealProxy({
+          upstream: 'https://gateway.example.com',
+          transformRequest: [],
+          resolveOutboundProxy: () => `http://127.0.0.1:${proxyPort}`,
+          routingTransform: async (body, ctx) => {
+            const dec = await routingTransform(body, ctx);
+            capturedDecisions.push(dec);
+            return dec;
+          },
+          ...(enabled
+            ? {
+                h2Keepalive: {
+                  tlsCaPemForTest: generated.cert,
+                  forkWorker: () => { throw new Error('non-stream request must not fork H2 worker'); },
+                },
+              }
+            : {}),
+        });
+        try {
+          const status = await sendReq(
+            realProxy.url,
+            '/chat/completions',
+            { model: 'gemini-4-neon', stream: false, messages: [{ role: 'user', content: 'hi' }] },
+            {
+              'x-cindy-pi-session-id': sid,
+              'x-cindy-pi-session-token': tok,
+              'x-cindy-pi-provider-id': 'copilot-business-direct',
+            },
+          );
+          expect(status, `stream:false enabled=${enabled}`).toBe(200);
+          expect(originPosts, `stream:false enabled=${enabled}`).toBe(1);
+          expect(capturedDecisions[0]?.upstreamH2Keepalive, `stream:false enabled=${enabled}`).toBeUndefined();
+        } finally {
+          await realProxy.dispose();
+          clearSessionProvider(sid);
+        }
+      }
+    } finally {
+      setOAuthTokenReader(async () => BUSINESS_TOKEN);
+      if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+      await new Promise<void>((resolve) => connectProxy.close(() => resolve()));
+      await new Promise<void>((resolve) => h2Origin.close(() => resolve()));
     }
   });
 });
