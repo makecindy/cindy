@@ -111,6 +111,7 @@ async function setupHost(t: test.TestContext) {
       automationAccount,
       profileHold: () => null,
       profileHoldGeneration: () => 0,
+      readSessionRuntimeProfile: async () => null,
       workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
       listProviders: async () => [],
       agents: () => ['codex'],
