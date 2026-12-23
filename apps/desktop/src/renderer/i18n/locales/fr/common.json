@@ -19564,6 +19564,7 @@
       "tokens": "{{count}} jetons",
       "toolUses_one": "{{count}} utilisation d'outil",
       "toolUses_other": "{{count}} utilisations d'outils",
+      "requestedCount": "Demandées : {{count}}",
       "lastTool": "Dernier outil : {{tool}}",
       "outputFile": "Sortie : {{path}}",
       "runningFor": "En cours depuis {{duration}}",

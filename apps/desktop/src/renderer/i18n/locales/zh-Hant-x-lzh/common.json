@@ -19304,6 +19304,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "呼叫器具 {{count}} 次",
       "toolUses_other": "呼叫器具 {{count}} 次",
+      "requestedCount": "請 {{count}} 項",
       "lastTool": "近用器具：{{tool}}",
       "outputFile": "所出：{{path}}",
       "runningFor": "已行 {{duration}}",

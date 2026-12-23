@@ -3537,6 +3537,86 @@ test('FB-1022 Host resumes a queued steer after the send lock releases', async t
   assert.deepEqual(session.sent, ['first', 'head', 'tail']);
 });
 
+for (const mode of ['history', 'provider', 'locked', 'repeated', 'new-turn', 'replaced', 'stopped', 'denied', 'accepted', 'failed-turn']) {
+  test(`a queued Host steer settles after its turn ended: ${mode}`, async t => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const lock = Promise.withResolvers();
+    let gated = false;
+    const h = createHarness({ readAuthorizationHistory: async () => {
+      if (gated && mode === 'history') { entered.resolve(); await release.promise; }
+      return [];
+    } });
+    t.after(async () => { t.mock.timers.reset(); release.resolve(); lock.resolve(); await h.queue.dispose(); });
+    const id = `ended-host-steer-${mode}`;
+    await enqueue(h, id, { clientId: 'first', text: 'first' });
+    const session = h.maker.getSession(id);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    let headSignals = 0;
+    t.after(h.maker.onSent(key => { if (key === id && session.sent.at(-1) === 'head') headSignals++; }));
+    const elapse = async () => {
+      for (let i = 0; i < 20; i++) { await settle(); t.mock.timers.tick(250); }
+      await settle();
+    };
+    await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+    await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+    const coordinator = h.queue.orcaCoordinator();
+    const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+      hasSendToSessionLock: key => sendToSessionLocks.get(key) ?? false, getCoordinator: h.queue.orcaCoordinator });
+    const finish = async (type = 'done') => {
+      session.running = false;
+      session.emit({ type, source: 'claude-code', data: type === 'error' ? { message: 'synthetic failure' } : {},
+        sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration() });
+      await settle();
+    };
+    let steerCalls = 0;
+    session.steer = async () => {
+      steerCalls++;
+      if (mode !== 'history') { entered.resolve(); await release.promise; }
+      if (mode === 'accepted') return { accepted: true };
+      throw new Error('Session has no active turn to steer');
+    };
+    gated = true;
+    const steering = mode === 'denied'
+      ? coordinator.steerControlInput(id, { queuedClientId: 'tail' }, { session, turnGeneration: session.getTurnGeneration(),
+        beforeMutation: async () => { entered.resolve(); await release.promise; throw new Error('authority revoked'); } })
+      : adapter.steerStoredControlMessage(id, 'tail');
+    const denied = mode === 'denied' ? assert.rejects(steering, /authority revoked/) : null;
+    await entered.promise;
+    if (mode !== 'accepted') await finish(mode === 'failed-turn' ? 'error' : 'done');
+    assert.deepEqual(session.sent.filter(text => !text.startsWith('steer:')), ['first']);
+    if (mode === 'new-turn') { session.generation++; session.running = true; }
+    if (mode === 'replaced') await h.maker.createSession(session.options);
+    if (mode === 'stopped') await h.queue.stop(id, { keepQueue: true, pauseQueue: true });
+    const held = mode === 'locked' ? withSendToSessionLock(id, () => lock.promise) : null;
+    if (mode === 'repeated') await adapter.steerStoredControlMessage(id, 'tail');
+    release.resolve();
+    if (denied) await denied;
+    else if (mode === 'accepted') assert.deepEqual(await steering, { kind: 'steered' });
+    else assert.equal((await steering).kind, 'queued');
+    if (mode === 'repeated') await adapter.steerStoredControlMessage(id, 'tail');
+    if (mode === 'accepted') await finish();
+    if (['locked', 'new-turn', 'replaced', 'stopped', 'failed-turn'].includes(mode)) {
+      await elapse();
+      assert.deepEqual(session.sent, ['first']);
+      assert.deepEqual(h.maker.getSession(id).sent, mode === 'replaced' ? [] : ['first']);
+      if (mode === 'locked') { lock.resolve(); await held; }
+      if (mode === 'new-turn') await finish();
+      if (['replaced', 'stopped', 'failed-turn'].includes(mode)) {
+        assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+        return;
+      }
+    }
+    await elapse();
+    assert.equal(headSignals, 1);
+    await elapse();
+    assert.equal(headSignals, 1);
+    assert.deepEqual(session.sent.filter(text => !text.startsWith('steer:')), ['first', 'head']);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), mode === 'accepted' ? [] : ['tail']);
+    assert.equal(steerCalls, mode === 'denied' ? 0 : 1);
+  });
+}
+
 for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-generation', 'closing', 'replaced']) {
   test(`FB-1022 Host leaves queued work intact at the ${boundary} boundary`, async t => {
     let ended = 0;

@@ -6503,6 +6503,27 @@ function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
   return parts;
 }
 
+const PI_SUBAGENT_MAX_TASKS_PER_CALL = 8;
+
+function piRequestedTaskCount(
+  item: MobileAgentTaskItem,
+  tool: ReturnType<typeof parseMessageToolUse> | undefined,
+): number | undefined {
+  if (item.update?.provider !== 'pi' || tool?.toolName !== 'subagent' || tool.acp || tool.mcpToolName) return;
+  const source = item.toolCall?.source;
+  if (source?.agentMeta?.remoteContentTruncated === true) return;
+  const isComplete = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object'
+    && !Array.isArray(value) && !('__deviceLinkTruncated' in value);
+  const { input } = tool;
+  if (!isComplete(source?.content) || !isComplete(input)) return;
+  if (input.action !== undefined && input.action !== 'run') return;
+  const { tasks } = input;
+  if (!Array.isArray(tasks) || tasks.length < 2 || tasks.length > PI_SUBAGENT_MAX_TASKS_PER_CALL) return;
+  const listed = tasks.every((task) => isComplete(task)
+    && [task.agent, task.task].every((value) => typeof value === 'string' && value.trim()));
+  return listed ? tasks.length : undefined;
+}
+
 function AgentTaskCard({
   item,
   actions,
@@ -6526,6 +6547,7 @@ function AgentTaskCard({
     }),
     [item.toolCall, item.update, tool],
   );
+  const requestedTaskCount = piRequestedTaskCount(item, tool);
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
     : t('message.renderer.subagentTaskTitle');
@@ -6554,7 +6576,8 @@ function AgentTaskCard({
     return undefined;
   }, [model.lastToolName, model.lastToolSummary, model.recentActivities, model.status]);
   const hasDetails = !!(
-    model.description
+    requestedTaskCount
+    || model.description
     || model.summary
     || model.spawnedAgentName
     || model.recentActivities?.length
@@ -6592,6 +6615,11 @@ function AgentTaskCard({
     >
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
+          {requestedTaskCount ? (
+            <Text style={styles.detailText}>
+              {t('message.renderer.subagentRequestedCount', { count: requestedTaskCount })}
+            </Text>
+          ) : null}
           {model.description ? (
             <Text style={styles.detailText}>{model.description}</Text>
           ) : null}

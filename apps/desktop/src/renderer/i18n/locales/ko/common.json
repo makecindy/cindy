@@ -19313,6 +19313,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "도구 호출 {{count}}회",
       "toolUses_other": "도구 호출 {{count}}회",
+      "requestedCount": "요청: {{count}}개",
       "lastTool": "최근 도구: {{tool}}",
       "outputFile": "출력: {{path}}",
       "runningFor": "{{duration}} 실행 중",
