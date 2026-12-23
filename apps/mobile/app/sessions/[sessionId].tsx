@@ -43,6 +43,7 @@ import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
 import { useSessionHistorySearch } from '@/session/useSessionHistorySearch';
 import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnostics';
+import { displayedHistory, useHistoryClearedDiagnostics } from '@/debug/useHistoryClearedDiagnostics';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
@@ -85,6 +86,7 @@ import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
+import { usePartnerConversationVisit } from '@/session/partnerConversationVisits';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -142,7 +144,6 @@ import {
   Mic,
   Pencil,
   Plus,
-  RefreshCw,
   Settings,
   Square,
   Target,
@@ -160,7 +161,7 @@ import { renderConversationShareHtmlToPng } from 'xdt-screenshot-monitor';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
-import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -256,7 +257,7 @@ import {
   runSessionPendingInteractionsSnapshotSingleFlight,
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
-import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, readReplacementCoveringSends, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import {
   isExplicitRemoteNotFoundError,
   isWorktreeChannelNotAllowedError,
@@ -267,7 +268,7 @@ import { createTransientTopicSubscriptionCoordinator } from '@/device-link/trans
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
-import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
+import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
 import { HistoryViewHandoff, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
@@ -515,7 +516,7 @@ import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerAct
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
-import { cacheConfirmedHomeSessionStatus } from '@/session/mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import {
   dismissNewSessionCreation,
   getNewSessionCreationTask,
@@ -956,6 +957,7 @@ import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
+import { SessionSyncPanel } from '@/session/SessionSyncPanel';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import {
@@ -2585,7 +2587,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && readAckSyncedKey === `${sessionId}:${connectionEpoch}`
     && !outboxRecoverySyncHeld
     ? 'recovered' : 'syncing';
-  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`);
+  const contentRecoveryStage = status !== 'online' || targetAvailableForDispatch === false ? 'connect'
+    : contentRecoveryKey === null ? 'subscribe'
+      : canValidateReadingTail ? 'settle' : 'content';
+  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`, contentRecoveryStage);
   const showConnectionBanner = useShowConnectionBanner(
     status,
     bannerError,
@@ -4669,7 +4674,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const activityEpochAtFetchStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();
       const activeSessions = await maker.listActiveSessions().catch((error) => {
         if (isTransientRemoteError(error)) throw error;
-        return [];
+        return null;
       });
       return { activeSessions, activityEpochAtFetchStart };
     };
@@ -4692,6 +4697,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       sessionOpenFor(deviceId, sessionId)?.linkReady();
       reportSyncPhase('link-ready');
       if (syncRun.isStale() || !messageAuthorityCurrent()) return;
+      const ownerAtReadStart = getMobileAuthOwner();
       const ackAtReadStart = getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null;
       snapshotScope.subscriptionIdentity = ackAtReadStart;
       const contentKeyAtStart = ackAtReadStart === null ? null
@@ -4699,7 +4705,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const isCurrent = () => !syncRun.isStale() && messageAuthorityCurrent();
       const pushRefresh = notificationResponse !== null
         && syncedNotificationResponseRef.current !== notificationResponse;
+      const forceHistoryRefresh = options.replaceMessages
+        || pushRefresh
+        || syncRun.reasons.includes('manual')
+        || syncRun.reasons.includes('rewind-commit');
+      const historyFreshness = forceHistoryRefresh
+        ? true
+        : buildRemoteHistoryFreshnessKey({
+          ownerAccountKey: ownerAtReadStart.accountKey,
+          ownerGeneration: ownerAtReadStart.generation,
+          ownerSwitching: ownerAtReadStart.switching === true,
+          deviceId,
+          sessionId,
+          connectionEpoch: readAckEpochAtStart,
+          subscriptionIdentity: ackAtReadStart,
+        });
       let usedHistoryView = false;
+      const replacement = options.replaceMessages ? remoteSessionStore.trackMessageReplacement(deviceId, sessionId) : null;
       if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
@@ -4721,25 +4743,36 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         isWindowSynced: (sessionMeta) => remoteSessionStore.isSessionMessageWindowSynced(sessionId, sessionMeta),
         readLatest: async () => {
           if (options.replaceMessages && historyView.view.getSnapshot().ready) historyView.view.reset();
-          const latestCommit = earlyPage && ackAtReadStart === null
+          const latestCommit = earlyPage && ackAtReadStart === null && !forceHistoryRefresh
             ? await earlyPage
-            : await historyView.view.refreshLatest(ackAtReadStart !== null);
+            : await historyView.view.refreshLatest(historyFreshness);
           const viewState = historyView.view.getSnapshot();
           if (latestCommit && latestCommit === viewState.readReceipt && viewState.ready && !viewState.stale && !viewState.error) {
             usedHistoryView = true;
             return { messages: [], limit: 20, reducedByPayloadTooLarge: false };
           }
           if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
-          const latest = await retryRead(() => listMessagesWithPayloadRetry(
-          (limit) => runSessionMessagesSnapshotSingleFlight(
-            snapshotScope,
-            limit,
-            { kind: 'detail', generation: messageAuthority.generation },
-            () => maker.listMessages(sessionId, { limit }),
-          ),
-          isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
-        ));
-          if (options.replaceMessages) return latest;
+          const readPage = () => retryRead(() => listMessagesWithPayloadRetry(
+            (limit) => {
+              replacement?.begin();
+              return runSessionMessagesSnapshotSingleFlight(
+                snapshotScope,
+                limit,
+                { kind: 'detail', generation: messageAuthority.generation },
+                () => maker.listMessages(sessionId, { limit }),
+              );
+            },
+            isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
+          ));
+          if (replacement) {
+            return readReplacementCoveringSends({
+              baseline: storedMessagesAtStart,
+              storedRows: () => remoteSessionStore.getMessages(sessionId),
+              read: readPage,
+              isCurrent,
+            });
+          }
+          const latest = await readPage();
           return bridgeLatestMessagePage(latest, {
             needsBridge: (rows, more) =>
               remoteSessionStore.latestMessageWindowNeedsBridge(sessionId, rows, more),
@@ -4755,10 +4788,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             messageWindowReconciledRef.current = true;
             return;
           }
-          const historyPage: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const rows: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const historyPage = replacement ? replacement.reconcile(rows) : rows;
           const moreBeyondWindow = shouldKeepOlderMessagesAffordance(history);
-          if (options.replaceMessages) {
+          if (replacement) {
             remoteSessionStore.setMessages(sessionId, historyPage, { authority: messageAuthority });
+            replacement.release();
           } else {
             remoteSessionStore.setLatestMessageWindow(sessionId, historyPage, {
               authority: messageAuthority,
@@ -4780,7 +4815,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ));
           }
         },
-      });
+      }).finally(() => replacement?.release());
       const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void | boolean) => {
         const startedAt = Date.now();
         return runConnectionScopedSessionMetadataRead(() => retryRead(read), isCurrent, (value) => {
@@ -5084,6 +5119,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setReadAckSyncedKey,
     setSessionMetadataSyncedKey,
     setMessageHistoryRead,
+    noteRemoteHistoryChange: () => historyView.view.noteRemoteChange(),
     load,
   });
 
@@ -5250,11 +5286,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     remoteSessionStore.subscribe,
     () => remoteSessionStore.hasPendingRefresh(sessionId ?? ''),
   );
-  useEffect(() => {
+  useEffect(function refreshPendingHistory() {
     if (!hasPendingRefresh || loading || !deviceId || !sessionId) return;
-    remoteSessionStore.consumePendingRefresh(sessionId);
+    if (!remoteSessionStore.consumePendingRefresh(sessionId)) return;
+    historyView.view.invalidate();
     void load();
-  }, [hasPendingRefresh, load, loading, deviceId, sessionId]);
+  }, [hasPendingRefresh, historyView.view, load, loading, deviceId, sessionId]);
 
   const isSessionStreaming = useMemo(
     () => sending || canStopQueue || remoteSessionRunning || currentTurnStreaming,
@@ -5581,6 +5618,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [companionChat, renderWindow.items, optimisticClientIds]);
   renderItemsForHoldToTalkRef.current = renderItems;
+  useHistoryClearedDiagnostics(displayedHistory({
+    identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
+    renderedCount: renderItems.length,
+    clearedAtMs, resets: historyView.resets, tail: historyView.snapshot,
+    section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
+  }));
   const timelineItems = useMemo(
     () => companionChat
       ? companionProcessItems(renderWindow.items, isMessageListStreaming)
@@ -7156,6 +7199,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     cursor: historyView.snapshot.ready ? historyView.snapshot.nextCursor : oldestLoadedMessageCursor,
   }, () => { void loadEarlierMessages(); });
   const companionDisplay = useCompanionDisplayResource(deviceId, sessionId, companionResource, companionChat);
+  usePartnerConversationVisit({
+    enabled: liveScreensFocused && appStateActive && companionChat && !isCompanionSubpage && companionResource?.ref.kind === 'bot' && hasRenderedMessages,
+    userId: auth.user?.id ?? '',
+    deviceId,
+    botId: companionResource?.ref.id ?? '',
+  });
   const companionWallpaperTargetKey =
     companionChat && companionDisplay?.ref.id
       ? companionWallpaperKey(
@@ -12589,6 +12638,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
     const cacheOwner = getMobileAuthOwner();
+    const cacheScopeKey = cacheOwner.accountKey
+      ? getHomeDeviceDirectoryScopeKey(cacheOwner.accountKey)
+      : cacheOwner.accountId;
     const fields = Object.keys(patch);
     const write = sessionMetaWriteGuard.begin(sessionId, writeGuardFields(patch));
     remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);
@@ -12607,7 +12659,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ).then(confirmed => {
           if (confirmed && patch.status === 'active') {
             void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, confirmed,
-              () => isMobileAuthOwnerCurrent(cacheOwner));
+              () => isMobileAuthOwnerCurrent(cacheOwner), cacheScopeKey);
           }
           return confirmed;
         })), write.isLatest);
@@ -14576,6 +14628,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : sessionOperationLayout.composerSlot === 'missing-session' && remoteUnavailableReason ? (
             <SessionSyncPlaceholder
               loading={loading}
+              topInset={messageListTopOverlayHeight}
               onSync={composerRemoteUnavailableReason
                 ? () => void requestSync({ reason: 'manual', replaceMessages: false })
                 : undefined}
@@ -17063,39 +17116,8 @@ function SessionSearchSheet({
   );
 }
 
-function SessionSyncPlaceholder({
-  loading,
-  onSync,
-}: {
-  loading: boolean;
-  onSync?: () => void;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const { colors } = useTheme();
-  const { t } = useTranslation();
-  return (
-      <View style={styles.sessionSyncPlaceholder} testID="session.unsyncedState">
-      <View style={styles.sessionSyncRow}>
-        <Text style={styles.sessionSyncTitle}>{loading ? t('session.screen.syncingSession') : t('session.screen.awaitingSync')}</Text>
-        {onSync ? (
-          <RouteActionButton
-            accessibilityLabel={t('session.screen.resync')}
-            disabled={loading}
-            hitSlop={7}
-            onPress={onSync}
-            style={styles.sessionSyncButton}
-            testID="session.unsyncedSyncButton"
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-            ) : (
-              <RefreshCw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-            )}
-          </RouteActionButton>
-        ) : null}
-      </View>
-    </View>
-  );
+function SessionSyncPlaceholder(props: Omit<ComponentProps<typeof SessionSyncPanel>, 'ActionButton'>) {
+  return <SessionSyncPanel {...props} ActionButton={RouteActionButton} />;
 }
 
 function MessageHistoryToggle({
@@ -17909,34 +17931,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium,
-  },
-  sessionSyncPlaceholder: {
-    flex: 1,
-    justifyContent: 'flex-start',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
-  },
-  sessionSyncRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  sessionSyncTitle: {
-    alignSelf: 'center',
-    color: colors.textPrimary,
-    flex: 1,
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-  },
-  sessionSyncButton: {
-    alignItems: 'center',
-    borderColor: colors.borderStrong,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    justifyContent: 'center',
-    height: 30,
-    width: 30,
   },
   historyToggle: {
     alignItems: 'center',

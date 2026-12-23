@@ -4,6 +4,7 @@ import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../deskt
 import {
   callCindyMedia,
   configureMediaInvocationRuntime,
+  type MediaInvocationRuntime,
 } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import { createVideoTaskContent } from '../../../desktop/src/main/cindy-media/videoTaskContentCore.js';
@@ -63,6 +64,11 @@ export function captureHostMediaWriter(holdGeneration: () => number, assertWrita
 function unsupported(message: string): never {
   throw Object.assign(new Error(message), { code: 'UNSUPPORTED_CAPABILITY' });
 }
+
+const HOST_BYOK_MEDIA_VALUE_UNPRICED: MediaInvocationRuntime['byokMediaValue'] = {
+  captureTurn: async () => null,
+  record: async () => {},
+};
 
 type HostMediaBilling = (input: GatewayMediaBillingInput, assertWritable?: () => void) => Promise<GatewayMediaBillingRecorder>;
 
@@ -143,6 +149,7 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
     videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
     prepareGatewayMediaBilling: input => billing(input),
+    byokMediaValue: HOST_BYOK_MEDIA_VALUE_UNPRICED,
   });
   return createHostImageMediaGate({
     invoke: (request: CindyMediaToolRequest, context) => callCindyMedia(request, context),
