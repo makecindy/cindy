@@ -598,6 +598,7 @@ import {
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import { draftModelMemoryFor, hydrateDraftModelMemory } from '@/session/draftModelMemory';
+import { rememberModelChoice, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
@@ -1565,6 +1566,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
   }), [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
+  const rememberDraftChoice = useCallback((source: ModelSource, choice: ModelChoice) => {
+    rememberModelChoice(
+      source,
+      activeDraftSourceRoute,
+      (agentDeviceId) => (agentDeviceId ? remoteAgentModelMemoryFor(agentDeviceId) : draftMemory),
+      choice,
+    );
+  }, [activeDraftSourceRoute, draftMemory]);
   useEffect(() => {
     void hydrateDraftModelMemory();
   }, []);
@@ -3307,13 +3316,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (remoteAgentPick && selectedDeviceId) {
       const nextPick = { ...remoteAgentPick, effort };
       setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
-      if (effort && remoteAgentPick.providerId) {
-        remoteAgentModelMemoryFor(remoteAgentPick.deviceId).setEffort(
-          remoteAgentPick.agentKind,
-          remoteAgentPick.providerId,
-          remoteAgentPick.model,
-          effort,
-        );
+      if (remoteAgentPick.providerId) {
+        rememberDraftChoice({
+          agent: remoteAgentPick.agentKind,
+          providerId: remoteAgentPick.providerId,
+          modelId: remoteAgentPick.model,
+          agentDeviceId: remoteAgentPick.deviceId,
+        }, { effort });
       }
       persistModelPreferences({
         remoteAgentForDevice: {
@@ -3326,23 +3335,25 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     setDraft((current) => {
       const pid = current.providerId ?? activeSourceIdRef.current;
-      if (effort && pid) draftMemory.setEffort(current.agentKind, pid, current.model, effort);
+      if (pid) {
+        rememberDraftChoice({ agent: current.agentKind, providerId: pid, modelId: current.model, agentDeviceId: null }, { effort });
+      }
       return { ...current, effort };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  }, [persistModelPreferences, rememberDraftChoice, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
   const changeSelectedFastMode = useCallback((enabled: boolean | 'ultrafast') => {
     userTouchedRuntimeRef.current = true;
     if (remoteAgentPick && selectedDeviceId) {
       const nextPick = { ...remoteAgentPick, fastMode: enabled };
       setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
       if (remoteAgentPick.providerId) {
-        remoteAgentModelMemoryFor(remoteAgentPick.deviceId).setFast(
-          remoteAgentPick.agentKind,
-          remoteAgentPick.providerId,
-          remoteAgentPick.model,
-          enabled,
-        );
+        rememberDraftChoice({
+          agent: remoteAgentPick.agentKind,
+          providerId: remoteAgentPick.providerId,
+          modelId: remoteAgentPick.model,
+          agentDeviceId: remoteAgentPick.deviceId,
+        }, { fast: enabled });
       }
       persistModelPreferences({
         remoteAgentForDevice: {
@@ -3355,11 +3366,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     setDraft((current) => {
       const pid = current.providerId ?? activeSourceIdRef.current;
-      if (pid) draftMemory.setFast(current.agentKind, pid, current.model, enabled);
+      if (pid) {
+        rememberDraftChoice({ agent: current.agentKind, providerId: pid, modelId: current.model, agentDeviceId: null }, { fast: enabled });
+      }
       return { ...current, fastMode: enabled };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  }, [persistModelPreferences, rememberDraftChoice, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
   const changePluginEngineDraftEffort = useCallback((nextEffort: string) => {
     if (creating || !selectedDeviceId || !activePluginEngine) return;
     const validEffort = resolvePluginEngineEffort(activePluginEngine.engine, activePluginEngine.modelId, nextEffort);
@@ -3372,10 +3385,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
     };
     setPluginEngineChoice((current) => (current ? { ...current, selection } : current));
+    rememberDraftChoice({
+      agent: 'acp',
+      providerId: activePluginEngine.providerId,
+      modelId: activePluginEngine.modelId,
+      agentDeviceId: activePluginEngine.engine.deviceId ?? null,
+    }, { effort: validEffort });
     persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
     });
-  }, [activePluginEngine, creating, persistModelPreferences, selectedDeviceId]);
+  }, [activePluginEngine, creating, persistModelPreferences, rememberDraftChoice, selectedDeviceId]);
   const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
     if (draftModelWarning) return null;
     const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
@@ -3429,13 +3448,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const nextPick = { ...remoteAgentPick, ...patch };
         setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
         if (remoteAgentPick.providerId) {
-          const memory = remoteAgentModelMemoryFor(remoteAgentPick.deviceId);
-          if (patch.effort !== undefined) {
-            memory.setEffort(remoteAgentPick.agentKind, remoteAgentPick.providerId, remoteAgentPick.model, patch.effort);
-          }
-          if (patch.fastMode !== undefined) {
-            memory.setFast(remoteAgentPick.agentKind, remoteAgentPick.providerId, remoteAgentPick.model, patch.fastMode);
-          }
+          rememberDraftChoice({
+            agent: remoteAgentPick.agentKind,
+            providerId: remoteAgentPick.providerId,
+            modelId: remoteAgentPick.model,
+            agentDeviceId: remoteAgentPick.deviceId,
+          }, { effort: patch.effort, fast: patch.fastMode });
         }
         persistModelPreferences({
           remoteAgentForDevice: {
@@ -3509,6 +3527,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     draft.model,
     draftModelGroupQuickEffort,
     draftModelWarning,
+    rememberDraftChoice,
     remoteAgentModelName,
     remoteAgentPick,
     remoteAgentPillProvider,
