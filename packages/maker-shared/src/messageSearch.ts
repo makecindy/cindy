@@ -180,7 +180,7 @@ function searchMessage<TMessage extends MessageSearchMessageLike>(
     ?.map((attachment) => [
       attachment.name,
       attachment.path,
-      attachment.uri,
+      attachment.uri && !/^data:/i.test(attachment.uri) ? attachment.uri : undefined,
       attachment.mimeType,
     ].filter(Boolean).join(' '))
     .join('\n') ?? '';
