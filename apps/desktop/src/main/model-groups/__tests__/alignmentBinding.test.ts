@@ -399,6 +399,67 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
   });
 
+  it('blocks the send when the matching-override shortcut fails to save the binding', async () => {
+    prepare('shortcut-bind-fail');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const originalBind = sessionBindings.bindModelGroupSession;
+    const bindSpy = vi.spyOn(sessionBindings, 'bindModelGroupSession').mockImplementation((...args) =>
+      args[0] === 'shortcut-bind-fail' ? false : originalBind(...args));
+    try {
+      await expect(runModelGroupBeforeSend({
+        readSession: async () => ({
+          ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+          scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+        }),
+        evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+        applySameEngineRoute: vi.fn(),
+        performCrossSwitch: vi.fn(async () => ({ switched: false })),
+        commitRoutePick: vi.fn(),
+        retargetScheduledBaseline: vi.fn(async () => true),
+      }, 'shortcut-bind-fail', { scheduled: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(readModelGroupSessionBinding('shortcut-bind-fail')?.alignment).toEqual(alignment);
+      expect(readModelGroupSessionBinding('shortcut-bind-fail')?.pickedKey).toBe(fromKey);
+    } finally {
+      bindSpy.mockRestore();
+    }
+  });
+
+  it('runs the account reset for a tuning-only same-model accountless alignment', async () => {
+    const sessionId = 'accountless-reset';
+    const sourceAccountKey = modelGroupCandidateKey({ ...from, accountId: 'acct-a' });
+    const targetAccountlessKey = modelGroupCandidateKey(from);
+    const pending = { id: 'e'.repeat(64), routeId: selection.id, targetKey: targetAccountlessKey };
+    expect(bindModelGroupSession(sessionId, selection, sourceAccountKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      accountId: 'acct-a', agentDeviceId: null, effort: 'high', fastMode: false,
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, effort: 'low', contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-a',
+      evaluateTurnRouting: vi.fn(async () => ({ ...alignmentDecision(from), alignment: pending })),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch,
+      commitRoutePick: vi.fn(),
+      retireScheduledBaseline: vi.fn(async () => true),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+    }, sessionId, { scheduled: true });
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment' } });
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
+      accountChanges: true, providerId: from.providerId, model: from.model,
+    }));
+  });
+
   it('fences a pending scheduled alignment retarget and binding with the route guard', async () => {
     const rawBaseline = JSON.stringify({
       scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
@@ -734,7 +795,7 @@ describe('persisted alignment', () => {
     expect(result).toEqual({ switched: false });
     expect(applySameEngineRoute).not.toHaveBeenCalled();
     expect(retargetScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, {
-      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null, accountId: 'acct-single',
+      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null,
     });
     expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
     expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
@@ -1697,7 +1758,7 @@ describe('persisted alignment', () => {
     const retireScheduledBaseline = vi.fn().mockRejectedValueOnce(
       Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }),
     );
-    const first = await runModelGroupBeforeSend({
+    await expect(runModelGroupBeforeSend({
       readSession: async () => ({
         ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
       }),
@@ -1710,8 +1771,7 @@ describe('persisted alignment', () => {
       usesLocalSubscriptionAccounts: () => true,
       retireScheduledBaseline,
       assertRouteCurrent: vi.fn(),
-    }, 'retire-fail', { scheduled: true });
-    expect(first).toEqual({ switched: false });
+    }, 'retire-fail', { scheduled: true })).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
     expect(retireScheduledBaseline).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding('retire-fail')?.pickedKey).toBe(fromKey);
     expect(readModelGroupSessionBinding('retire-fail')?.alignment).toEqual(alignment);
@@ -2118,7 +2178,7 @@ describe('persisted alignment', () => {
         readSession: async () => ({
           ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
         }),
-        evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+        evaluateTurnRouting: vi.fn(async () => ({ ...alignmentDecision(), alignment })),
         applySameEngineRoute: vi.fn(),
         performCrossSwitch,
         commitRoutePick: vi.fn(),
