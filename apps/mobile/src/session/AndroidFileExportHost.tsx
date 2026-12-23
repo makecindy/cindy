@@ -165,6 +165,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   progress: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
     fontVariant: ['tabular-nums'],
   },
   detail: {
