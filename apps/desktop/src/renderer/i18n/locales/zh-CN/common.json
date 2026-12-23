@@ -18346,6 +18346,7 @@
       "waitingForDevice": "尚未发送，等另一台电脑恢复连接后发送",
       "stopping": "停止处理中",
       "queued": "排队中",
+      "workdirMissing": "未发送，找不到工作目录",
       "editingInComposer": "正在下方输入框编辑…",
       "moveUp": "提前一位",
       "moveDown": "延后一位",

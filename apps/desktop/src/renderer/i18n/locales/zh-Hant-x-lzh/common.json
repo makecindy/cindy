@@ -18346,6 +18346,7 @@
       "waitingForDevice": "尚未發，俟彼機復通乃發",
       "stopping": "方止",
       "queued": "方候",
+      "workdirMissing": "工作目錄不存，未發",
       "editingInComposer": "方於下方輸入框修之…",
       "moveUp": "前移一位",
       "moveDown": "後移一位",

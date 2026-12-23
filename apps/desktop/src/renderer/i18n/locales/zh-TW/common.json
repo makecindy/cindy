@@ -18346,6 +18346,7 @@
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
       "queued": "排隊中",
+      "workdirMissing": "未傳送，找不到工作目錄",
       "editingInComposer": "正在下方輸入框編輯…",
       "moveUp": "提前一位",
       "moveDown": "延後一位",

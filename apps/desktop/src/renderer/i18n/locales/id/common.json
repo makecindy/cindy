@@ -18414,6 +18414,7 @@
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",
+      "workdirMissing": "Tidak terkirim, folder kerja tidak ditemukan",
       "editingInComposer": "Sedang diubah di kotak input di bawah…",
       "moveUp": "Maju satu posisi",
       "moveDown": "Mundur satu posisi",

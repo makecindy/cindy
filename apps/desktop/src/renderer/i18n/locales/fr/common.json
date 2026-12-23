@@ -18605,6 +18605,7 @@
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",
+      "workdirMissing": "Envoi impossible, dossier de travail introuvable",
       "editingInComposer": "Modification dans la zone de saisie ci-dessous…",
       "moveUp": "Avancer",
       "moveDown": "Reculer",

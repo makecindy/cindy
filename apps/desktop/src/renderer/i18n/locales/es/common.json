@@ -18605,6 +18605,7 @@
       "waitingForDevice": "Sin enviar · Se enviará cuando el otro equipo se reconecte",
       "stopping": "Parando",
       "queued": "En cola",
+      "workdirMissing": "Sin enviar, falta la carpeta de trabajo",
       "editingInComposer": "Editando en el cuadro de entrada a continuación…",
       "moveUp": "Mover antes",
       "moveDown": "Mover más tarde",
