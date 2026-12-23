@@ -105,6 +105,7 @@ export interface MobileMarkdownParseResult {
   ranges: MobileMarkdownBlockRange[];
   checkpoints: MobileMarkdownParseCheckpoint[];
   incremental: boolean;
+  recoveredUnclosedTilde?: boolean;
   reusedBlockCount: number;
   parsedSourceUtf16Length: number;
   reusedInlineUtf16Length?: number;
@@ -211,8 +212,11 @@ export function parseMobileMarkdownDocument(
   const lineNumber = (index: number) => lineOffset + index;
   const blockNumber = () => blockIndexOffset + blocks.length;
   const lineEndOffsets: number[] = [];
+  let lastTildeCloser = -1;
+  let recoveredUnclosedTilde = false;
   let sourceOffset = charOffset;
   for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].includes('~~') && /^\s*~{2,}\s*$/.test(lines[index])) lastTildeCloser = index;
     sourceOffset += lines[index].length;
     if (index < lines.length - 1) sourceOffset += 1;
     lineEndOffsets[index] = sourceOffset;
@@ -349,7 +353,9 @@ export function parseMobileMarkdownDocument(
     }
 
     const fence = parseOpeningCodeFence(line);
-    if (fence) {
+    if (fence?.marker === '~' && fence.markerLength === 2 && index > lastTildeCloser && startsWithInlineStrike(line)) {
+      recoveredUnclosedTilde = true;
+    } else if (fence) {
       flushParagraph(index);
       code = {
         language: fence.language,
@@ -524,6 +530,7 @@ export function parseMobileMarkdownDocument(
     ranges,
     checkpoints,
     incremental: false,
+    ...(recoveredUnclosedTilde ? { recoveredUnclosedTilde: true } : {}),
     reusedBlockCount: 0,
     parsedSourceUtf16Length: normalized.length,
     reusedInlineUtf16Length,
@@ -578,6 +585,10 @@ export function parseMobileMarkdownIncremental(
   if (!previous || !normalizedInput.startsWith(previous.source)) {
     return parseMobileMarkdownDocument(input);
   }
+
+  if (previous.recoveredUnclosedTilde && /(?:^|\n)[^\S\n]*~{2,}[^\S\n]*(?:\n|$)/.test(
+    normalizedInput.slice(previous.source.lastIndexOf('\n') + 1),
+  )) return parseMobileMarkdownDocument(input);
 
   if (hasUnclosedEscapedMathDelimiter(previous.source)
     || hasUnclosedEscapedMathDelimiter(normalizedInput)) {
@@ -638,6 +649,7 @@ export function parseMobileMarkdownIncremental(
       ...suffixResult.checkpoints,
     ],
     incremental: true,
+    ...(previous.recoveredUnclosedTilde || suffixResult.recoveredUnclosedTilde ? { recoveredUnclosedTilde: true } : {}),
     reusedBlockCount: checkpoint.blockCount,
     parsedSourceUtf16Length: suffixResult.parsedSourceUtf16Length,
     reusedInlineUtf16Length: suffixResult.reusedInlineUtf16Length,
@@ -1087,6 +1099,12 @@ function normalizeCodeFencePayload(code: CodeFenceState): { language?: string; l
 function isMermaidLanguage(language: string | undefined): boolean {
   const normalized = language?.trim().toLowerCase();
   return normalized === 'mermaid' || normalized === 'mmd';
+}
+
+function startsWithInlineStrike(line: string): boolean {
+  const info = line.trimStart().slice(2);
+  if (!/^[^\s~][^~]*~~/.test(info)) return false;
+  return !/^[^\s~]+(?:[ \t]+[\w.-]+=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"']+))+[ \t]*$/.test(info);
 }
 
 function parseOpeningCodeFence(line: string): ParsedOpeningCodeFence | null {
