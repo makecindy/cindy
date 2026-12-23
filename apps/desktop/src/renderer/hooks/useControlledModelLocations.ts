@@ -953,6 +953,10 @@ function createEntry(
       }
       if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
         needsReconnectRefresh = true;
+        probeLinkState(
+          { destructive: hasResolved, refreshCachedRoutes: 'none', recoverRoutes: true },
+          { allowWhileRevoked: true },
+        );
         return;
       }
       if (hasResolved) reload();
