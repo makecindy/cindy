@@ -5084,7 +5084,12 @@
           "saved": "Estimasi harga API tersimpan",
           "invalid": "Masukkan harga input dan output yang valid dan tidak kurang dari 0",
           "loadFailed": "Gagal memuat estimasi harga API, coba lagi",
-          "saveFailed": "Gagal menyimpan estimasi harga API, coba lagi"
+          "saveFailed": "Gagal menyimpan estimasi harga API, coba lagi",
+          "timeOfUse": "Harga berdasarkan waktu (puncak/luar puncak)",
+          "peakRates": "Tarif jam puncak",
+          "offPeakRates": "Tarif luar puncak",
+          "deepseekScheduleNote": "Menggunakan waktu Beijing (UTC+8): Sen–Jum 09:00–12:00 dan 14:00–18:00 adalah jam puncak (kecuali hari libur nasional Tiongkok); waktu lainnya luar puncak. Hanya estimasi lokal; tagihan sebenarnya mengikuti tagihan penyedia.",
+          "invalidTimeOfUse": "Masukkan harga input dan output jam puncak serta luar puncak yang valid dan tidak negatif"
         },
         "advanced": {
           "open": "Pengaturan lanjutan",

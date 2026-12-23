@@ -96,7 +96,7 @@
     "favoriteChanged": "Ce favori a été modifié ou retiré. Annulez la modification et rouvrez-le pour réessayer.",
     "favoriteExists": "Cette configuration figure déjà dans les favoris. Annulez la modification pour l'utiliser.",
     "favorites": "Favoris",
-    "favoritesEmpty": "Aucun favori pour l’instant. Ouvrez « Plus de réglages » sur un modèle et enregistrez la configuration que vous utilisez le plus. Elle apparaîtra ici.",
+    "favoritesEmpty": "Aucun favori pour l’instant. Touchez le bouton à droite d’un modèle et ajoutez la configuration que vous utilisez le plus. Elle apparaîtra ici.",
     "all": "Tous les modèles",
     "recommended": "Recommandés",
     "source": "Source",

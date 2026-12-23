@@ -5173,7 +5173,12 @@
           "saved": "Estimativa de preço da API salva",
           "invalid": "Insira preços de entrada e saída válidos e não negativos",
           "loadFailed": "Não foi possível carregar a estimativa de preço. Tente novamente.",
-          "saveFailed": "Não foi possível salvar a estimativa de preço. Tente novamente."
+          "saveFailed": "Não foi possível salvar a estimativa de preço. Tente novamente.",
+          "timeOfUse": "Tarifação por horário (pico/fora de pico)",
+          "peakRates": "Tarifas de horário de pico",
+          "offPeakRates": "Tarifas fora de pico",
+          "deepseekScheduleNote": "No horário de Pequim (UTC+8): seg–sex 09:00–12:00 e 14:00–18:00 são horário de pico (exceto feriados oficiais da China); demais horários são fora de pico. Apenas estimativa local; a cobrança real segue a fatura do provedor.",
+          "invalidTimeOfUse": "Informe preços de entrada e saída válidos e não negativos para pico e fora de pico"
         },
         "advanced": {
           "open": "Configurações avançadas",

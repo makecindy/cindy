@@ -5098,7 +5098,12 @@
           "saved": "API-Preisschätzung gespeichert",
           "invalid": "Gültige, nicht negative Eingabe- und Ausgabepreise eingeben",
           "loadFailed": "Preisschätzung konnte nicht geladen werden. Bitte versuche es erneut.",
-          "saveFailed": "Preisschätzung konnte nicht gespeichert werden. Bitte versuche es erneut."
+          "saveFailed": "Preisschätzung konnte nicht gespeichert werden. Bitte versuche es erneut.",
+          "timeOfUse": "Zeitabhängige Preise (Spitzen-/Nebenzeiten)",
+          "peakRates": "Spitzenzeit-Preise",
+          "offPeakRates": "Nebenzeit-Preise",
+          "deepseekScheduleNote": "Nach Pekinger Zeit (UTC+8): Mo–Fr 09:00–12:00 und 14:00–18:00 sind Spitzenzeiten (außer gesetzliche Feiertage in China); alle übrigen Zeiten sind Nebenzeiten. Nur lokale Schätzung; die tatsächliche Abrechnung richtet sich nach der Anbieterrechnung.",
+          "invalidTimeOfUse": "Gültige nicht-negative Eingabe- und Ausgabepreise für Spitzen- und Nebenzeiten eingeben"
         },
         "advanced": {
           "open": "Erweiterte Einstellungen",
