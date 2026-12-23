@@ -107,6 +107,7 @@ describe('compactOversizedCompanionSession', () => {
     expect(result).toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 0 });
     expect(h.deps.tryCompactLive).toHaveBeenCalledTimes(1);
     expect(h.deps.rebuildSession).toHaveBeenCalledTimes(1);
+    expect(h.deps.persistCompactRecovery).toHaveBeenCalledTimes(1);
     expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
     expect(h.isErrorCleared()).toBe(true);
     expect(h.sent).toEqual(['Continue after compaction']);
@@ -118,8 +119,52 @@ describe('compactOversizedCompanionSession', () => {
     expect(result).toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 0 });
     expect(h.deps.tryCompactLive).not.toHaveBeenCalled();
     expect(h.deps.rebuildSession).toHaveBeenCalledTimes(1);
+    expect(h.deps.persistCompactRecovery).toHaveBeenCalledTimes(1);
     expect(h.isErrorCleared()).toBe(true);
     expect(h.sent).toEqual(['Continue after compaction']);
+  });
+
+  it('persists diagnosticOnly via rebuild callback before onRebuilt clears error and dispatches queue', async () => {
+    const order: string[] = [];
+    const h = makeHarness({
+      hasLiveSession: vi.fn(() => false),
+      persistCompactRecovery: vi.fn(async () => { order.push('persist'); }),
+      rebuildSession: vi.fn(async (onCommitted?: () => Promise<void>) => {
+        order.push('commitRebuild');
+        await onCommitted?.();
+        order.push('onRebuilt');
+        return true;
+      }),
+    });
+    const result = await compactOversizedCompanionSession(h.deps);
+    expect(result).toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 0 });
+    expect(h.deps.persistCompactRecovery).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['commitRebuild', 'persist', 'onRebuilt']);
+  });
+
+  it('rethrows persistence error from rebuild callback without masking it or dispatching queue', async () => {
+    const h = makeHarness({
+      hasLiveSession: vi.fn(() => false),
+      persistCompactRecovery: vi.fn(async () => { throw new Error('rebuild persist failed'); }),
+      rebuildSession: vi.fn(async (onCommitted?: () => Promise<void>) => {
+        await onCommitted?.();
+        return true;
+      }),
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow('rebuild persist failed');
+    expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
+    expect(h.isErrorCleared()).toBe(false);
+    expect(h.sent).toEqual([]);
+  });
+
+  it('does not persist recovery when rebuild returns false', async () => {
+    const h = makeHarness({
+      hasLiveSession: vi.fn(() => false),
+      rebuildSession: vi.fn(async () => false),
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow(COMPACT_RECOVERY_FAILED_MARKER);
+    expect(h.deps.persistCompactRecovery).not.toHaveBeenCalled();
+    expect(h.isErrorCleared()).toBe(false);
   });
 
   it('fails explicitly without clearing the error or resending when compact and rebuild both fail', async () => {

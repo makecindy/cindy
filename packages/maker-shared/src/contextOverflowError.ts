@@ -76,6 +76,12 @@ const REQUEST_BODY_TOO_LARGE_PHRASE_RE =
 export const COMPACT_STILL_TOO_LARGE_MARKER = '[COMPACT_STILL_TOO_LARGE]';
 export const COMPACT_RECOVERY_FAILED_MARKER = '[COMPACT_RECOVERY_FAILED]';
 
+const REQUEST_BODY_TOO_LARGE_PROXY_REASONS = new Set([
+  'request_body_too_large',
+  'recovered_body_too_large',
+  'attachment_recovery_unavailable',
+]);
+
 function isRequestBodyTooLargeEnvelope(body: string): boolean {
   if (!body.startsWith('{')) return false;
   try {
@@ -83,7 +89,7 @@ function isRequestBodyTooLargeEnvelope(body: string): boolean {
     const error = envelope?.error ?? envelope;
     return error?.reason !== 'attachment_recovery_storage_exhausted' && (
       error?.type === 'request_too_large' ||
-      (error?.type === 'proxy_error' && error.reason === 'request_body_too_large')
+      (error?.type === 'proxy_error' && REQUEST_BODY_TOO_LARGE_PROXY_REASONS.has(error.reason))
     );
   } catch {
     return false;

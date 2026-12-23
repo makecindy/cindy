@@ -29,7 +29,7 @@ export interface CompanionRequestTooLargeRecoveryDeps {
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
   ): Promise<{ tokensBefore?: number; estimatedTokensAfter?: number; noop?: boolean } | null | undefined>;
-  rebuildSession(): Promise<boolean>;
+  rebuildSession(onCommitted?: () => Promise<void>): Promise<boolean>;
   persistCompactRecovery(): Promise<void>;
   onCompactRecovered(sessionId: string): void;
   beforeMutation?: () => Promise<void>;
@@ -75,6 +75,8 @@ export async function compactOversizedCompanionSession(
   }
 
   let guardFailed = false;
+  let persistFailed = false;
+  let persisted = false;
   const wrappedBeforeMutation = deps.beforeMutation
     ? async () => {
         try {
@@ -95,6 +97,17 @@ export async function compactOversizedCompanionSession(
         }
       }
     : undefined;
+  const persistOnce = async () => {
+    if (persisted) return;
+    await wrappedBeforeMutation?.();
+    try {
+      await deps.persistCompactRecovery();
+      persisted = true;
+    } catch (err) {
+      persistFailed = true;
+      throw err;
+    }
+  };
 
   await wrappedBeforeMutation?.();
 
@@ -126,8 +139,7 @@ export async function compactOversizedCompanionSession(
           result.tokensBefore > 0 &&
           result.estimatedTokensAfter >= result.tokensBefore);
       if (!ineffective) {
-        await wrappedBeforeMutation?.();
-        await deps.persistCompactRecovery();
+        await persistOnce();
         deps.onCompactRecovered(deps.sessionId);
         deps.log.info('companion 413 recovered via native compaction', {
           sessionId: deps.sessionId,
@@ -146,9 +158,9 @@ export async function compactOversizedCompanionSession(
   let rebuilt = false;
   let rebuildError: unknown;
   try {
-    rebuilt = await deps.rebuildSession();
+    rebuilt = await deps.rebuildSession(persistOnce);
   } catch (err) {
-    if (guardFailed) throw err;
+    if (guardFailed || persistFailed) throw err;
     rebuildError = err;
     if (isRequestBodyTooLargeErrorMessage(errorTextOf(err))) {
       sawTooLarge = true;
@@ -160,6 +172,7 @@ export async function compactOversizedCompanionSession(
   }
 
   if (rebuilt) {
+    if (!persisted) await persistOnce();
     deps.log.info('companion 413 recovered via text handoff rebuild', {
       sessionId: deps.sessionId,
     });

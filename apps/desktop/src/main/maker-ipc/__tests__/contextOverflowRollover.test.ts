@@ -2652,6 +2652,8 @@ describe('createContextOverflowRollover', () => {
 
   it.each([
     { sdkError: '413 {"error":{"type":"proxy_error","reason":"request_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}' },
+    { sdkError: '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}' },
+    { sdkError: '413 {"error":{"type":"proxy_error","reason":"attachment_recovery_unavailable","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}' },
     { message: 'PI_REQUEST_BODY_RECOVERY_EXHAUSTED: Error: Pi cannot compact the request rejected with a body size limit' },
   ])('recognizes a companion byte-limit error at the compact entry and ignores it after recovery', async content => {
     const user = msg('user', 'Continue', 'u1');
@@ -2664,6 +2666,51 @@ describe('createContextOverflowRollover', () => {
     deps.getSessionRow.mockResolvedValue({ ...row, source: 'bot', botRole: 'canonical', providerId: 'xd' });
     await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
     expect(deps.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('does not treat attachment_recovery_storage_exhausted as a request body too large rejection', () => {
+    const user = msg('user', 'Continue', 'u1');
+    const error = msg('error', {
+      sdkError: '413 {"error":{"type":"proxy_error","reason":"attachment_recovery_storage_exhausted","message":"Not enough free disk space"}}',
+    }, 'e1');
+    expect(readPiRequestBodyRejectionError([user, error], undefined, 'xd', true)).toBeNull();
+  });
+
+  it('awaits afterCommitBeforeOnRebuilt after commitRebuild and before onRebuilt', async () => {
+    const order: string[] = [];
+    const deps = makeDeps([
+      msg('user', 'Continue', 'u1'),
+      msg('error', { sdkError: '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"too large"}}' }, 'e1'),
+    ]);
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, source: 'bot', botRole: 'canonical', providerId: 'xd' });
+    deps.commitRebuild.mockImplementationOnce(async () => { order.push('commitRebuild'); });
+    deps.setPendingHandoff.mockImplementationOnce(() => { order.push('setPendingHandoff'); });
+    deps.onRebuilt.mockImplementationOnce(() => { order.push('onRebuilt'); });
+
+    await expect(
+      createContextOverflowRollover(deps).prepareUnhealthySession('s1', undefined, true, async () => {
+        order.push('persistDiagnosticOnly');
+      }),
+    ).resolves.toBe(true);
+    expect(order).toEqual(['commitRebuild', 'setPendingHandoff', 'persistDiagnosticOnly', 'onRebuilt']);
+  });
+
+  it('does not call onRebuilt when afterCommitBeforeOnRebuilt rejects', async () => {
+    const deps = makeDeps([
+      msg('user', 'Continue', 'u1'),
+      msg('error', { sdkError: '413 {"error":{"type":"proxy_error","reason":"attachment_recovery_unavailable","message":"too large"}}' }, 'e1'),
+    ]);
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, source: 'bot', botRole: 'canonical', providerId: 'xd' });
+
+    await expect(
+      createContextOverflowRollover(deps).prepareUnhealthySession('s1', undefined, true, async () => {
+        throw new Error('persist failed');
+      }),
+    ).rejects.toThrow('persist failed');
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.onRebuilt).not.toHaveBeenCalled();
   });
 
   it('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery', async () => {

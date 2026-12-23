@@ -29212,6 +29212,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               throwIpcError('PRECONDITION_FAILED', 'The session owner changed during compaction');
             }
           };
+          if (maker.getSession(sessionId)?.isTurnRunning()) {
+            throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
+          }
           const latestRebuildMeta = await findLatestContextRebuildMeta(sessionId);
           return compactOversizedCompanionSession({
             sessionId,
@@ -29232,9 +29235,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               await guardMutation?.();
               return live.compactSession(compactInstructions, guardDelivery);
             },
-            rebuildSession: async () => {
+            rebuildSession: async (onCommitted) => {
               if (!contextOverflowRolloverHolder) return false;
-              return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true);
+              return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted);
             },
             persistCompactRecovery: async () => {
               assertRecoveryOwner();

@@ -28,6 +28,8 @@ describe('companion 413 request_too_large ErrorBanner recovery action', () => {
   it.each([
     '413 {"error":{"type":"request_too_large","message":"request body exceeds limit"}}',
     '413 {"error":{"type":"proxy_error","reason":"request_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',
+    '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',
+    '413 {"error":{"type":"proxy_error","reason":"attachment_recovery_unavailable","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',
     'PI_REQUEST_BODY_RECOVERY_EXHAUSTED: Error: Pi cannot compact the request rejected with a body size limit',
   ])('offers compact-and-recover on live and tail errors: %s', async error => {
     const i18n = await makeI18n('zh-CN');
@@ -142,6 +144,20 @@ describe('companion 413 request_too_large ErrorBanner recovery action', () => {
             agentKind="pi"
             sessionSource="bot"
             agentDeviceId="remote-device"
+            onRetry={vi.fn()}
+            onCompactAndRecover={onCompactAndRecover}
+          />
+        </I18nextProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.compactAndRecoverCompanion })).toBeNull();
+    rerender(
+      <MemoryRouter>
+        <I18nextProvider i18n={i18n}>
+          <ErrorBanner
+            error='507 {"error":{"type":"proxy_error","reason":"attachment_recovery_storage_exhausted","message":"Not enough free disk space"}}'
+            agentKind="pi"
+            sessionSource="bot"
             onRetry={vi.fn()}
             onCompactAndRecover={onCompactAndRecover}
           />
