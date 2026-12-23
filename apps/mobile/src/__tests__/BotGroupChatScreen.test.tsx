@@ -86,7 +86,7 @@ const h = vi.hoisted(() => ({
   discarded: [] as any[],
   deleted: [] as string[],
   keyboardAvoidingView: null as any,
-  spacer: null as any, platform: { OS: 'ios' }, insets: { top: 59, bottom: 34, left: 0, right: 0 },
+  spacer: null as any, menuText: null as any, platform: { OS: 'ios' }, insets: { top: 59, bottom: 34, left: 0, right: 0 },
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
 }));
 
@@ -103,8 +103,9 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => el('div', null, children), isLiquidGlassAvailable: () => false }));
 vi.mock('expo-blur', () => ({ BlurView: () => null }));
 vi.mock('react-native-uitextview', () => ({
-  UITextView: ({ children, testID, onPress, onTouchStart, style, accessibilityRole }: any) => {
+  UITextView: ({ children, testID, onPress, onTouchStart, style, accessibilityRole, onMenuAction, onTextLayout }: any) => {
     h.textRender();
+    if (onMenuAction) h.menuText = { onMenuAction, onTextLayout };
     return el('span', { 'data-testid': testID, onClick: onPress, onTouchStart, role: accessibilityRole,
       'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
   },
@@ -540,6 +541,7 @@ import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes, spacing } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
+import { formatBotGroupSelectionQuotes } from '@cindy/maker-shared/botGroupChat';
 import { GeometryContext, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { HEADER_BLUR_FADE_OUTSIDE } from '@/session/edgeBlurMask';
@@ -1664,6 +1666,27 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('assistantDevice', { deviceId: 'mac' });
     await click('botGroup.assistantDevice.cancel');
     expect(h.chat.act.mock.calls.slice(-2)).toEqual([['cancelAssistantDeviceWait', { executionId: 'e1' }], ['cancelAssistantDeviceWait', { executionId: 'e2' }]]);
+  });
+
+  it.each(['continue', 'cancel'] as const)('sends only the first assistant device action, %s, until it settles', async first => {
+    await render(group({ serverBacked: true, assistantDeviceId: null, assistantComputers: [{ id: 'mac', name: 'Mac' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }] }));
+    const next = first === 'continue' ? 'cancel' : 'continue';
+    const response = Promise.withResolvers<unknown>();
+    h.chat.act.mockClear();
+    h.chat.act.mockReturnValueOnce(response.promise);
+    await act(async () => {
+      byId('botGroup.assistantDevice.' + first)!.click();
+      byId('botGroup.assistantDevice.' + first)!.click();
+      byId('botGroup.assistantDevice.' + next)!.click();
+    });
+    const whilePending = [...h.chat.act.mock.calls];
+    await act(async () => { response.reject(new Error('offline')); });
+    await click('botGroup.assistantDevice.' + next);
+    const resume = ['assistantDevice', { deviceId: 'mac' }];
+    const cancel = ['cancelAssistantDeviceWait', { executionId: 'e1' }];
+    expect(whilePending).toEqual([first === 'continue' ? resume : cancel]);
+    expect(h.chat.act.mock.lastCall).toEqual(first === 'continue' ? cancel : resume);
   });
 
   it('lets the requester cancel a waiting request when there are no computers', async () => {
@@ -4475,6 +4498,80 @@ describe('mobile group threads', () => {
   const rootMessage = () => message(rootId, 1, { authorKind: 'user', isSelf: false, content: 'Original question', replyCount: 0 });
   const threadGroup = (overrides: Partial<BotGroupRemoteChatData> = {}) => group({
     messages: [rootMessage()], plans: [], openPlan: null, serverBacked: true, ...overrides,
+  });
+
+  describe('adding selected text', () => {
+    const answerId = '22222222-2222-4222-8222-222222222222';
+    const answer = '周六 8:10 有票，@阿布 去订 @';
+    const conversation = () => threadGroup({ messages: [
+      rootMessage(), message(answerId, 2, { authorBotId: 'mimi', authorName: '咪咪', content: answer }),
+    ] });
+    const quoted = (text: string) => ({ authorName: '咪咪', text });
+    const sends = () => h.chat.act.mock.calls.filter(([name]: [string]) => name === 'send').map(([, input]: [string, any]) => input);
+    async function addSelected(text: string) {
+      h.menuText = null;
+      await openTopicMenu(answerId);
+      await click(`botGroup.thread.context.${answerId}.action.selectText`);
+      const start = answer.indexOf(text);
+      await act(async () => {
+        h.menuText.onTextLayout({ nativeEvent: { lines: [answer] } });
+        h.menuText.onMenuAction({ nativeEvent: { target: 1, start, end: start + text.length } });
+      });
+    }
+
+    it('adds fragments above the typed draft, drops one, and sends the rest without calling anyone it names', async () => {
+      await render(conversation(), 'ready', undefined, '');
+      await act(async () => { h.row.onFocus(); h.row.onChangeText('就这班'); });
+      await addSelected('周六 8:10 有票');
+      expect(byId('botGroup.selectText.sheet')).toBeNull();
+      await addSelected('@阿布 去订 @');
+      expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 周六 8:10 有票', '咪咪: @阿布 去订 @']);
+      expect(h.row.value).toBe('就这班');
+      await click('botGroup.composer.removeSelectionQuote');
+      await click('botGroup.composer.send');
+      expect(sends()).toEqual([expect.objectContaining({
+        text: formatBotGroupSelectionQuotes([quoted('@阿布 去订 @')], '就这班'), mentions: { all: false, botIds: [] },
+      })]);
+      expect(all('botGroup.composer.selectionQuote')).toHaveLength(0);
+    });
+
+    it('sends a fragment on its own and gives it back when sending fails', async () => {
+      await render(conversation(), 'ready', undefined, '');
+      h.chat.act.mockRejectedValueOnce(new Error('offline'));
+      await addSelected('周六 8:10 有票');
+      await click('botGroup.composer.send');
+      expect(sends()[0]).toMatchObject({ text: formatBotGroupSelectionQuotes([quoted('周六 8:10 有票')], '') });
+      expect(all('botGroup.composer.selectionQuote')).toHaveLength(1);
+    });
+
+    it('offers no add action when the conversation cannot be written to', async () => {
+      await render({ ...conversation(), archived: true }, 'ready', undefined, '');
+      h.menuText = null;
+      await openTopicMenu(answerId);
+      await click(`botGroup.thread.context.${answerId}.action.selectText`);
+      expect(byId('botGroup.selectText.sheet')).not.toBeNull();
+      expect(h.menuText).toBeNull();
+    });
+
+    it.each([true, false])('shows a sent fragment word for word above the reply (own message: %s)', async isSelf => {
+      const content = formatBotGroupSelectionQuotes([quoted('<div>**原样**</div>')], '收到');
+      await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf, authorName: 'Ann', content })] }), 'ready', undefined, '');
+      expect(byId('botGroup.message.selectionQuote')?.textContent).toBe('咪咪: <div>**原样**</div>');
+      expect(byId(`botGroup.message.press.${rootId}`)?.textContent).toContain('收到');
+    });
+
+    it('folds a long sent fragment until the reader expands it and leaves short ones alone', async () => {
+      const long = Array.from({ length: 12 }, (_, line) => `第 ${line + 1} 行`).join('\n');
+      const content = formatBotGroupSelectionQuotes([quoted(long), quoted('短的')], '收到');
+      await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf: true, authorName: 'Ann', content })] }), 'ready', undefined, '');
+      const fragments = () => all('botGroup.message.selectionQuote').map(item => item.textContent);
+      expect(fragments()).toEqual([`咪咪: ${long.split('\n').slice(0, 6).join('\n')}…`, '咪咪: 短的']);
+      expect(all('botGroup.message.selectionQuoteToggle')).toHaveLength(1);
+      await click('botGroup.message.selectionQuoteToggle');
+      expect(fragments()).toEqual([`咪咪: ${long}`, '咪咪: 短的']);
+      await click('botGroup.message.selectionQuoteToggle');
+      expect(fragments()[0]).toMatch(/第 6 行…$/);
+    });
   });
 
   it.each(['user', 'bot'] as const)('shows copy feedback inside the long-press menu for a %s message and closes when copied', async authorKind => {

@@ -675,6 +675,7 @@
     "copyFailed": "コピーに失敗しました",
     "deleteConfirmTitle": "タスクを削除しますか？",
     "deleteConfirmBody": "削除すると元に戻せません。",
+    "deleteCollabHint": "協同タスクを削除しても、協同は自動的には終了しません。協同がまだ続いている場合は、先に終了する必要があるか確認してください。",
     "archiveScheduleConfirmTitle": "タスクをアーカイブしますか？",
     "archiveScheduleConfirmBody_one": "関連する自動化{{names}}は引き続き実行され、その際にこのタスクを復元します。",
     "archiveScheduleConfirmBody_other": "関連する自動化{{names}}は引き続き実行され、その際にこのタスクを復元します。",

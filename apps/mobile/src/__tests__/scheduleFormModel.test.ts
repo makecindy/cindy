@@ -295,4 +295,19 @@ describe('mobile schedule form model', () => {
     expect(() => applyMobileTemplateParams('Run {{project}}', {}, template.parameters))
       .toThrow('Missing required template parameter');
   });
+
+  it('keeps the reuse and silent choices while script mode submits them as off', () => {
+    const draft = createMobileScheduleDraft(schedule({
+      workspaceKind: 'project',
+      workingDir: '/repo/example',
+      persistentSession: true,
+      silentWhenIdle: true,
+    }));
+    const script = { ...draft, executionMode: 'script' as const };
+
+    expect(buildMobileScheduleInput(script)).toMatchObject({ persistentSession: false, silentWhenIdle: false });
+    expect(script).toMatchObject({ persistentSession: true, silentWhenIdle: true });
+    expect(buildMobileScheduleInput({ ...script, executionMode: 'agent' }))
+      .toMatchObject({ persistentSession: true, silentWhenIdle: true });
+  });
 });
