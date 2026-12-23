@@ -1,16 +1,17 @@
 const assert = require('node:assert/strict');
-const { writeFileSync } = require('node:fs');
+const { lstatSync, writeFileSync } = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
 
-const [entry, defaultDir, receipt] = process.argv.slice(2);
-process.argv = [process.execPath, entry, '--isolated'];
+const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
+process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
+if (scenario) Object.defineProperty(process, 'platform', { value: 'darwin' });
 let userData = defaultDir;
 let appName = 'Cindy';
 let admitted;
 const noop = () => {};
 const app = {
-  isPackaged: false, commandLine: { appendSwitch: noop },
+  isPackaged: !!scenario, commandLine: { appendSwitch: noop },
   getVersion: () => 'test', getPath: key => key === 'appData' ? path.dirname(defaultDir) : userData,
   setName: name => { appName = name; },
   setPath: (key, dir) => { assert.equal(key, 'userData'); assert.equal(dir, admitted); userData = dir; },
@@ -24,12 +25,12 @@ function simulateArm64Startup() {
   Object.defineProperty(process, 'arch', { value: 'arm64' });
 }
 const boundaries = {
-  electron: { app, protocol: { registerSchemesAsPrivileged: simulateArm64Startup } },
+  electron: { app, dialog: { showErrorBox: () => process.stderr.write('dialog-shown\n') }, protocol: { registerSchemesAsPrivileged: simulateArm64Startup } },
   'fix-path': noop,
   './gpuCompositingBroadcast.js': { registerGpuCompositingBroadcast: noop },
   './releaseHandoverCore.js': {
     coldStartVerifier(_io, pin, launch) {
-      assert.strictEqual(launch.packaged, false);
+      assert.strictEqual(launch.packaged, !!scenario);
       assert.strictEqual(pin, null);
       return undefined;
     },
@@ -55,8 +56,41 @@ const boundaries = {
     attachUnattendedDesktop: noop, desktopServiceRelease: noop, rejectDirectServiceOpen: noop,
   },
 };
-const real = new Set(['./desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
+const real = new Set(['./profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);
+if (scenario) {
+  const gate = require('@cindy/maker-core/handover-gate');
+  const unattended = require(path.join(path.dirname(entry), 'unattendedDesktop.ts'));
+  real.add('./betaRecoveryAdmission.js');
+  real.add('./unattendedHostCore.js');
+  boundaries['../shared/brandRegion.js'] = { CURRENT_CINDY_REGION: 'global' };
+  boundaries['@cindy/maker-core/handover-gate'] = gate;
+  boundaries['./hostAttachConsistencyCore.js'] = { readPackagedDesktopExpectedRelease: () => null };
+  boundaries['./gpuRenderingPolicy.js'] = { configureGpuRenderingPolicy: noop };
+  boundaries['./cindy-make/versionStartup.js'].bufferCindyVersionOpenEvents = noop;
+  boundaries['./host-cutover-launch.js'].attachAdoptedDesktop = () => {
+    throw new gate.AdmissionError('HANDOVER_UNVERIFIED');
+  };
+  boundaries['./unattendedDesktop.js'].installedService = (platform, region, _files, diagnostic) =>
+    unattended.installedService(platform, region, {
+      account: () => ({ uid: 501, gid: 501, username: 'private-account', homedir: defaultDir, shell: '/bin/sh' }),
+      stat: () => scenario === 'service' ? lstatSync(defaultDir) : undefined,
+      canonical: () => defaultDir,
+      read: () => 'private-service-content',
+    }, diagnostic);
+  const failure = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
+  boundaries['./handoverFailureCore.js'] = failure;
+  boundaries['./i18n.js'] = { createMainI18n: () => ({ t: key => key }) };
+  boundaries['./profileHandoverRecovery.js'] = {
+    resolveRestart: error => error,
+    recoveryMessage: () => 'PH-VERIFY',
+  };
+  if (scenario === 'sqlite') {
+    require('node:sqlite').DatabaseSync.prototype.prepare = () => {
+      throw Object.assign(new Error('private-sqlite-sentinel'), { code: 'ERR_SQLITE_ERROR', errcode: 10 });
+    };
+  }
+}
 const load = Module._load;
 Module._load = function (id, parent, isMain) {
   if (parent?.filename === entry && !id.startsWith('node:') && !id.startsWith('./process-monitor/') && !real.has(id)) {
