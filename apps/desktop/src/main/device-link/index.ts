@@ -1136,6 +1136,8 @@ const remotePluginCallService = createRemotePluginCallService({
   onPeerRemoteAccessRestored: (deviceId) => {
     if (revokedByRemote.delete(deviceId)) {
       peerAccessRevision++;
+      broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
+      replayActiveSubscriptions('access-restored', deviceId);
     }
   },
   canAcceptInboundFrom: (deviceId) =>
