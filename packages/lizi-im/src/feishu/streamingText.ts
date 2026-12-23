@@ -64,6 +64,20 @@ function planSnapshotKey(plan: StreamingPlanSnapshot | null): string {
   return plan && plan.items.length > 0 ? JSON.stringify(plan) : '';
 }
 
+type DisplayedReply = { body: string; planKey: string } | 'unknown' | undefined;
+
+function compareDisplayedReply(
+  displayed: DisplayedReply,
+  body: string,
+  planKey: string,
+  singleTextCard: boolean,
+): 'confirmed' | 'unknown' | undefined {
+  if (displayed === 'unknown') return 'unknown';
+  if (!singleTextCard || !displayed || displayed.body !== body) return;
+  if (displayed.planKey === planKey && (body || planKey)) return 'confirmed';
+  if (body) return 'unknown';
+}
+
 function fitIntermediateCard(
   text: string,
   footerNote?: string,
@@ -254,7 +268,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private readonly initialPlaceholder: string;
   private buffer: string;
   private flushed: string;
-  private displayedText: string | undefined = '';
+  private displayedReply: DisplayedReply;
   private progressBody: string | undefined;
   private plan: StreamingPlanSnapshot | null = null;
   private flushedPlanKey = '';
@@ -347,20 +361,20 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       text = this.initialPlaceholder;
     }
     const snapshot = this.buffer;
-    let rendered = '';
+    let rendered: DisplayedReply;
     try {
       const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot, () => {
         const body = this.progressBody;
-        rendered = body !== undefined && text.endsWith(body) ? body.trim() : text.trim();
+        rendered = { body: body !== undefined && text.endsWith(body) ? body.trim() : text.trim(), planKey };
       });
       if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
       else await this.deps.updateCard(this.messageIdValue, card);
-      this.displayedText = rendered;
+      this.displayedReply = rendered;
       this.flushed = snapshot;
       this.flushedPlanKey = planKey;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!isPatchRejected(err)) this.displayedText = undefined;
+      if (!isPatchRejected(err)) this.displayedReply = 'unknown';
       this.deps.log.warn(
         `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
       );
@@ -372,9 +386,9 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const log = deps.log;
     const text = this.buffer;
     if (!deps.isCurrent()) return false;
-    const hasFinalPlan = Boolean(this.finalPlan && this.finalPlan.items.length > 0);
-    const hasProcessPlan = Boolean(this.process?.plan && this.process.plan.items.length > 0);
-    const hasStructuredPlan = hasFinalPlan || hasProcessPlan;
+    const terminalPlan = this.process ? this.process.plan : this.finalPlan;
+    const terminalPlanKey = planSnapshotKey(terminalPlan ?? null);
+    const hasStructuredPlan = terminalPlanKey !== '';
     if (!text.trim() && this.extraImageAbsPaths.length === 0 && !hasStructuredPlan) {
       if (this.messageIdValue !== null) await deps.recallEmpty(this.messageIdValue);
       return true;
@@ -517,9 +531,9 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       answered = false;
     }
     try {
-      const displayed = this.displayedText === undefined ? 'unknown'
-        : cards.length === 1 && !hasAnyImage && cardTextTrimmed && this.displayedText === cardTextTrimmed
-          ? 'confirmed' : undefined;
+      const displayed = compareDisplayedReply(
+        this.displayedReply, cardTextTrimmed, terminalPlanKey, cards.length === 1 && !hasAnyImage,
+      );
       this.messageIdValue = displayed
         ? await deps.putFinalHead(this.messageIdValue, cards[0], displayed)
         : await deps.putFinalHead(this.messageIdValue, cards[0]);
