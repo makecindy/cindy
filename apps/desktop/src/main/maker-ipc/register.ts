@@ -1871,7 +1871,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
-import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
+import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
@@ -15000,7 +15000,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } catch {
       caps = {};
     }
-    const firstRoute = await readEffectiveBotPrimaryRoute(caps);
+    const firstRoute = await readEffectiveBotPrimaryRoute(caps, undefined, { ignoreSavedEffort: true });
     if (!firstRoute) {
       return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: 'Companion has no configured model route' };
     }
@@ -22123,7 +22123,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return isReadOnlyProjectGroupLane(link?.routeKey);
   };
   const previewBotModelGroup = async (groupId: string, options?: BotModelGroupPick) => {
-    const pick = await pickModelGroupRoute(groupId, { dryRun: true, ...(options?.localOnly ? { readOnlyLocal: true } : {}) });
+    const pick = await pickModelGroupRoute(groupId, botModelGroupPreviewOptions(options));
     return pick && modelGroupCandidateRoute(pick.route, groupId, pick.route.effort);
   };
   setBotModelGroupPreview(previewBotModelGroup);

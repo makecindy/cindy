@@ -8819,7 +8819,7 @@
       "title": "Liaison d'appareils",
       "description": "Les appareils connectés avec le même compte Feishu peuvent se détecter mutuellement. Une fois « Autoriser le contrôle » activé, vos autres appareils peuvent contrôler à distance {{appName}} sur cette machine.",
       "allowControl": "Autoriser les appareils du même compte à contrôler cette machine",
-      "allowControlHint": "Une fois activé, les autres appareils connectés avec le même compte peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
+      "allowControlHint": "Ce réglage est enregistré sur cette machine et reste le même après un changement de compte. Une fois activé, les autres appareils du compte actuel peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
       "keepAwake": "Empêcher la mise en veille",
       "linkStatus": {
         "stopped": "Non connecté",
@@ -20216,6 +20216,7 @@
         "ghApiCall": "Appeler l'API GitHub"
       },
       "status": {
+        "resultUnknown": "Résultat inconnu",
         "running": "En cours d'exécution",
         "done": "Terminé",
         "failed": "Échec"
@@ -25224,6 +25225,7 @@
       "qrExpired": "QR code expiré, veuillez recommencer",
       "registrationFailed": "Échec de la création, veuillez réessayer plus tard",
       "silentStopExhausted": "Une réponse vide a été détectée. La poursuite automatique est en pause.",
+      "piToolResultUnknown": "Pi s’est arrêté avant que l’outil renvoie un résultat. Le résultat est inconnu.",
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
       "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "worktreeReservationConflict": "Des fichiers ou dossiers supplémentaires ont bloqué l’extraction. Tout a été conservé. Si cet espace de travail attend toujours l’extraction, vérifiez aussi les éléments masqués sur l’ordinateur qui exécute la tâche. Laissez .git en place, déplacez uniquement les ajouts confirmés hors du dossier et réessayez.",
