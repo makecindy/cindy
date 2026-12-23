@@ -32,7 +32,13 @@ function ArchivePreview({ days }: { days: number }) {
   };
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="secondary" size="sm" disabled={result === 'loading'} onClick={() => void preview()}>
+      <Button
+        variant="secondary"
+        size="sm"
+        data-settings-search-action="Preview archive and retained task counts for the selected idle period"
+        disabled={result === 'loading'}
+        onClick={() => void preview()}
+      >
         {t('taskManagement.preview')}
       </Button>
       <span role="status" className="text-12 text-[var(--text-secondary)]">
