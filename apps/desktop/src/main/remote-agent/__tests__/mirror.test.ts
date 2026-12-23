@@ -726,6 +726,39 @@ describe('collectPersonalConfig', () => {
     }
   });
 
+  it('reports Gemini instruction failures once per state without logging paths or raw errors', async () => {
+    const logger = { warn: vi.fn(), info: vi.fn() };
+    const read = async () => (await collectPersonalConfig('pi', [], {
+      home: root, env: {}, skipCredentials: true, pluginEngineProviderId: 'acp-plugin:agy:agy', logger,
+    })).personal.instructions;
+    expect(await read()).toBeUndefined();
+    expect(logger.warn).not.toHaveBeenCalled();
+    const target = path.join(root, '.gemini', 'GEMINI.md');
+    write(target, 'private contents');
+    const failure = (code: string) => Object.assign(new Error(target + ' private contents'), { code });
+    const realpath = vi.spyOn(fsp, 'realpath');
+    const readFile = vi.spyOn(fsp, 'readFile');
+    try {
+      realpath.mockRejectedValueOnce(failure('EACCES')).mockRejectedValueOnce(failure('EACCES'));
+      expect(await read()).toBeUndefined();
+      expect(await read()).toBeUndefined();
+      expect(logger.warn.mock.calls).toEqual([['remote agent: Gemini instructions unavailable', { stage: 'realpath', code: 'EACCES' }]]);
+      readFile.mockRejectedValueOnce(failure('EIO'));
+      expect(await read()).toBeUndefined();
+      expect(logger.warn).toHaveBeenLastCalledWith('remote agent: Gemini instructions unavailable', { stage: 'read', code: 'EIO' });
+      expect(await read()).toBe('private contents');
+      expect(logger.info.mock.calls).toEqual([['remote agent: Gemini instructions available again']]);
+      realpath.mockRejectedValueOnce(failure('private contents'));
+      expect(await read()).toBeUndefined();
+      expect(logger.warn).toHaveBeenLastCalledWith('remote agent: Gemini instructions unavailable', { stage: 'realpath', code: 'UNKNOWN' });
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private contents');
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('GEMINI.md');
+    } finally {
+      realpath.mockRestore();
+      readFile.mockRestore();
+    }
+  });
+
   it("uses Codex's personal instructions, preferring the override file", async () => {
     const codexHome = path.join(root, 'codex');
     write(path.join(codexHome, 'AGENTS.md'), 'base');

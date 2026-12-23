@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import type { RemoteAgentKind } from '@cindy/device-link';
 
-import { isSkillDisabled } from '@cindy/maker-core';
+import { isSkillDisabled, type Logger } from '@cindy/maker-core';
 import { isAntigravityPluginId } from '@cindy/maker-shared/branding';
 
 import { codexHomeDir as resolveCodexHomeDir } from '../../../shared/codexHome.js';
@@ -60,18 +60,26 @@ function newBudget(options: CollectOptions = {}, maxFiles = MAX_FILES, maxBytes 
 }
 
 
-async function readLimited(file: string, budget: Budget, sanitized = false): Promise<Buffer | null> {
+type ReadStage = 'stat' | 'realpath' | 'read';
+
+async function readLimited(
+  file: string, budget: Budget, sanitized = false, onFailure?: (stage: ReadStage, error: unknown) => void,
+): Promise<Buffer | null> {
   if (budget.files >= budget.maxFiles) return null;
+  let stage: ReadStage = 'stat';
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > MAX_FILE_BYTES || budget.bytes + stat.size > budget.maxBytes) return null;
+    stage = 'realpath';
     if (budget.skipCredentials && !sanitized
       && (isShareCredentialPath(file) || isShareCredentialPath(await fs.realpath(file)))) return null;
+    stage = 'read';
     const data = await fs.readFile(file);
     budget.files += 1;
     budget.bytes += data.length;
     return data;
-  } catch {
+  } catch (error) {
+    onFailure?.(stage, error);
     return null;
   }
 }
@@ -336,6 +344,7 @@ export interface CollectPersonalOptions extends CollectOptions {
   managedSkills?: readonly LocalManagedSkill[];
   agentDigests?: Readonly<Record<string, string>>;
   pluginEngineProviderId?: string;
+  logger?: GeminiInstructionLogger;
 }
 
 async function addManagedSkill(
@@ -378,12 +387,34 @@ function usesGeminiInstructions(providerId: string | undefined): boolean {
     && ['gemini', 'cli', 'acp', 'gemini-cli'].includes(engine.harnessId);
 }
 
-async function readGeminiInstructions(home: string, budget: Budget): Promise<string | undefined> {
+type GeminiInstructionLogger = Pick<Logger, 'warn' | 'info'>;
+const geminiReadFailures = new WeakMap<GeminiInstructionLogger, string>();
+const geminiReadCodes = new Set(['EACCES', 'EPERM', 'EIO', 'ELOOP', 'ENOTDIR', 'ENAMETOOLONG', 'EMFILE', 'ENFILE', 'ESTALE']);
+
+async function readGeminiInstructions(home: string, budget: Budget, logger?: GeminiInstructionLogger): Promise<string | undefined> {
+  const reportFailure = (stage: ReadStage, error: unknown) => {
+    const raw = (error as NodeJS.ErrnoException | null)?.code;
+    if (!logger || raw === 'ENOENT') return;
+    const code = raw && geminiReadCodes.has(raw) ? raw : 'UNKNOWN';
+    const key = stage + ':' + code;
+    if (geminiReadFailures.get(logger) === key) return;
+    geminiReadFailures.set(logger, key);
+    logger.warn('remote agent: Gemini instructions unavailable', { stage, code });
+  };
   const file = path.join(home, '.gemini', 'GEMINI.md');
-  const target = await fs.realpath(file).catch(() => null);
-  if (!target || (budget.skipCredentials && path.basename(target).toLowerCase() === 'oauth_creds.json')) return;
-  const text = (await readLimited(target, budget))?.toString('utf8');
-  if (!text?.trim() || (budget.skipCredentials && textSpellsOutSecret(text))) return;
+  let target: string;
+  try {
+    target = await fs.realpath(file);
+  } catch (error) {
+    reportFailure('realpath', error);
+    return;
+  }
+  if (budget.skipCredentials && path.basename(target).toLowerCase() === 'oauth_creds.json') return;
+  const data = await readLimited(target, budget, false, reportFailure);
+  if (!data) return;
+  if (logger && geminiReadFailures.delete(logger)) logger.info('remote agent: Gemini instructions available again');
+  const text = data.toString('utf8');
+  if (!text.trim() || (budget.skipCredentials && textSpellsOutSecret(text))) return;
   return text;
 }
 
@@ -531,7 +562,7 @@ export async function collectPersonalConfig(
     await addSource(scanRoot(path.join(codexHome, 'skills'), '.codex/skills'), true);
   } else if (kind === 'pi') {
     if (usesGeminiInstructions(options.pluginEngineProviderId)) {
-      const instructions = await readGeminiInstructions(home, budget);
+      const instructions = await readGeminiInstructions(home, budget, options.logger);
       if (instructions) personal.instructions = instructions;
     }
     if (options.workingDir) {

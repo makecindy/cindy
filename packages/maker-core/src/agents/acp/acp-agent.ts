@@ -31,6 +31,7 @@ import {
   DEVICE_HOSTED_EXEC_MCP_SERVER,
   deviceHostedGhostRoster,
   deviceHostedMcpUrl,
+  deviceHostedPersonalInstructions,
   deviceHostedPluginEngineMcpServers,
   deviceHostedPluginEngineNote,
 } from '../shared/device-hosted.js';
@@ -643,6 +644,8 @@ export class AcpAgent extends BaseAgent {
             !opts.pluginEngineBriefing && !liveVendorOptions.orcaRemoteWorker ? opts.bindPluginEngineOrcaDiscoveryBriefing : undefined,
           readRoleBriefing: reviewMode || application ? undefined : opts.readPluginEngineRoleBriefing,
           ...(companionBriefing ? { resumedCompanionBriefing: companionBriefing } : {}),
+          ...(capabilitiesAllowed && hosted?.personalInstructions && opts.resumeSessionId
+            ? { resumedPersonalInstructions: deviceHostedPersonalInstructions(hosted) } : {}),
           ...(skillCommandNames.length > 0 ? { skillCommandNames } : {}),
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: (query) => extra?.takeMcpToolResult?.(query) ?? null } : {}),
