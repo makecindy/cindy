@@ -12124,6 +12124,19 @@
       "cleanFailedFileLocked": "Worktree konnte nicht bereinigt werden: Dateien darin werden von einer anderen App verwendet. Schließen Sie sie und versuchen Sie es erneut.",
       "cleanFailedBusy": "Dieses Worktree wird bereits im Hintergrund bereinigt. Versuchen Sie es gleich noch einmal.",
       "policySaveFailed": "Auto-Bereinigung konnte nicht gespeichert werden"
+    },
+    "translationRelay": {
+      "title": "Dual-AI-Übersetzungsmodus",
+      "description": "Nutzt ein schnelles Basismodell, um Eingaben für das Arbeitsmodell ins Englische zu übersetzen und fertige Antworten zurück in deine Sprache zu übertragen.",
+      "enableLabel": "Dual-AI-Übersetzungsmodus aktivieren",
+      "enableDescription": "Überbrückt automatisch deine Sprache und Englisch rund um das Arbeitsmodell.",
+      "targetLanguageLabel": "Zielsprache",
+      "targetLanguageDescription": "Sprache für Eingaben und übersetzte Antworten.",
+      "languageAuto": "Oberflächensprache übernehmen",
+      "baseModelLabel": "Basis-Übersetzungsmodell",
+      "baseModelDescription": "Modell für das Übersetzen von Eingaben und Antworten.",
+      "modelFollowAuxiliary": "Hilfsmodell verwenden (Standard)",
+      "modelCustom": "Benutzerdefiniertes Modell"
     }
   },
   "remoteDevice": {
@@ -20948,6 +20961,19 @@
         "action1": "Prüfe die Fehlerkarte darunter, um die genaue Ursache zu sehen und ob sich ein Neuversuch lohnt.",
         "action2": "Klicke auf „Erneut versuchen“ oder sende eine neue Nachricht — den sichtbaren Teil kannst du weiterhin als Referenz nutzen."
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "Dual-AI-Übersetzungsmodus umschalten",
+      "toggleShort": "Dual-AI",
+      "toggleActiveTooltip": "Dual-AI-Übersetzungsmodus aktiv: Eingaben werden ins Englische übersetzt und Antworten zurückübersetzt",
+      "toggleInactiveTooltip": "Dual-AI-Übersetzungsmodus aktivieren",
+      "translatingReply": "Antwort wird mit dem Basismodell übersetzt…",
+      "showEnglishOriginal": "Englisches Original anzeigen",
+      "showTranslated": "Übersetzung anzeigen",
+      "translationFailedFallback": "Automatische Übersetzung fehlgeschlagen; englisches Original wird angezeigt",
+      "showEnglishSent": "Gesendetes Englisch anzeigen",
+      "hideEnglishSent": "Gesendetes Englisch ausblenden",
+      "inputTranslationFailedFallback": "Eingabeübersetzung fehlgeschlagen; Originalnachricht gesendet"
     }
   },
   "ccAgent": {

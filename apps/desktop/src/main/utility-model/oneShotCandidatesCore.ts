@@ -94,6 +94,7 @@ export type UtilityTextRequestOptions = {
   timeoutMs?: number;
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
+  rejectTruncatedOutput?: boolean;
   signal?: AbortSignal;
   systemPrompt?: string;
   onText?: (text: string) => void;
@@ -1058,6 +1059,7 @@ async function requestExplicitProviderText(
       timeoutMs: opts.timeoutMs,
       reasoningEffort: opts.reasoningEffort,
       disableReasoning: opts.disableReasoning,
+      rejectTruncatedOutput: opts.rejectTruncatedOutput,
       signal: opts.signal,
       systemPrompt: opts.systemPrompt,
       onText: opts.onText,
@@ -1181,6 +1183,7 @@ async function requestExplicitProviderText(
         timeoutMs: requestOpts?.timeoutMs,
         reasoningEffort: requestOpts?.reasoningEffort,
         disableReasoning: requestOpts?.disableReasoning,
+        rejectTruncatedOutput: requestOpts?.rejectTruncatedOutput,
         signal: requestOpts?.signal,
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
@@ -1252,6 +1255,7 @@ async function requestBuiltinProviderText(
     timeoutMs?: number;
     reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
     disableReasoning?: boolean;
+    rejectTruncatedOutput?: boolean;
     signal?: AbortSignal;
     systemPrompt?: string;
     onText?: (text: string) => void;
@@ -1335,6 +1339,7 @@ async function requestBuiltinProviderText(
         prompt: text,
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
+        rejectTruncatedOutput: requestOpts?.rejectTruncatedOutput ?? input.rejectTruncatedOutput,
         signal: requestOpts?.signal ?? input.signal,
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
@@ -1430,6 +1435,7 @@ async function requestBuiltinProviderText(
             maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
             timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
             supportsMaxOutputTokens: false,
+            rejectTruncatedOutput: requestOpts?.rejectTruncatedOutput ?? input.rejectTruncatedOutput,
             signal,
             systemPrompt: requestOpts?.systemPrompt,
             onText: requestOpts?.onText,
@@ -1493,6 +1499,7 @@ async function requestBuiltinProviderText(
         prompt: text,
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
+        rejectTruncatedOutput: requestOpts?.rejectTruncatedOutput ?? input.rejectTruncatedOutput,
         signal: requestOpts?.signal ?? input.signal,
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
@@ -1667,6 +1674,7 @@ function resolveLiteLlmCandidate(profile: UtilityModelProfile): UtilityTextCandi
         timeoutMs: opts?.timeoutMs,
         reasoningEffort: opts?.reasoningEffort,
         disableReasoning: opts?.disableReasoning,
+        rejectTruncatedOutput: opts?.rejectTruncatedOutput,
         signal: opts?.signal,
         systemPrompt: opts?.systemPrompt,
         onText: opts?.onText,
@@ -1693,6 +1701,7 @@ async function requestLiteLlmText(input: {
   timeoutMs?: number;
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
+  rejectTruncatedOutput?: boolean;
   signal?: AbortSignal;
   systemPrompt?: string;
   onText?: (text: string) => void;
@@ -1787,6 +1796,10 @@ async function requestLiteLlmText(input: {
     if (!text) {
       log.warn('utility text chat-completions empty content', chatCompletionEmptyFingerprint(parsed));
       throw new UtilityTextExecutionError({ reason: 'empty_response' });
+    }
+    if (input.rejectTruncatedOutput && outputBudgetExhausted('chat-completions', parsed)) {
+      log.warn('utility text chat-completions output truncated by token limit', { model: input.model });
+      throw new UtilityTextExecutionError({ reason: 'empty_response', outputRejected: true });
     }
     return text;
   } catch (error) {
@@ -1896,6 +1909,7 @@ async function requestProviderHttpText(input: {
   timeoutMs?: number;
   isOllama?: boolean;
   supportsMaxOutputTokens?: boolean;
+  rejectTruncatedOutput?: boolean;
   signal?: AbortSignal;
   systemPrompt?: string;
   onText?: (text: string) => void;
@@ -2098,7 +2112,7 @@ async function requestProviderHttpText(input: {
       requests += 1;
     }
     let raw = await read(response, step);
-    const parsed = responseStructure(step.wire, raw);
+    let parsed = responseStructure(step.wire, raw);
     let text = wireResponseText(step.wire, raw);
     const budgetIsSent = step.wire !== 'responses' || input.supportsMaxOutputTokens !== false;
     const retryBudget = !text
@@ -2117,6 +2131,7 @@ async function requestProviderHttpText(input: {
       const budgeted = await send(step, buildBody(step, retryBudget));
       if (budgeted.ok) {
         raw = await read(budgeted, step);
+        parsed = responseStructure(step.wire, raw);
         text = wireResponseText(step.wire, raw);
       } else {
         if (budgeted.status === 401) input.onUnauthorized?.();
@@ -2135,6 +2150,13 @@ async function requestProviderHttpText(input: {
         log.warn('utility text chat-completions empty content', chatCompletionEmptyFingerprint(parsed));
       }
       throw new UtilityTextExecutionError({ reason: 'empty_response' });
+    }
+    if (input.rejectTruncatedOutput && isWireResponseTruncated(step.wire, raw, parsed)) {
+      log.warn('utility text response truncated by output token limit', {
+        wire: step.wire,
+        model: targetFor(step).model,
+      });
+      throw new UtilityTextExecutionError({ reason: 'empty_response', outputRejected: true });
     }
     if (
       (input.credentialStillCurrent && !(await input.credentialStillCurrent()))
@@ -2281,6 +2303,38 @@ function outputBudgetExhausted(wire: ProviderWire, parsed: unknown): boolean {
   return chatCompletionEmptyFingerprint(parsed).finishReason === 'length';
 }
 
+function isWireResponseTruncated(wire: ProviderWire, raw: string, parsed: unknown): boolean {
+  if (outputBudgetExhausted(wire, parsed)) return true;
+  const trimmed = raw.trimStart();
+  if (!trimmed.startsWith('data:') && !trimmed.startsWith('event:')) return false;
+  for (const line of raw.split('\n')) {
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    const event = safeJsonParse(payload) as {
+      type?: unknown;
+      response?: unknown;
+      delta?: { stop_reason?: unknown };
+      choices?: Array<{ finish_reason?: unknown }>;
+    } | null;
+    if (!event) continue;
+    if (wire === 'responses' && outputBudgetExhausted('responses', event.response)) {
+      return true;
+    }
+    if (wire === 'anthropic-messages' && event.type === 'message_delta' && event.delta?.stop_reason === 'max_tokens') {
+      return true;
+    }
+    if (
+      wire === 'chat-completions'
+      && Array.isArray(event.choices)
+      && event.choices.some((choice) => choice?.finish_reason === 'length')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function reasoningRetryBudget(parsed: unknown, requested: number): number {
   const usage = (parsed as { usage?: { completion_tokens?: unknown } } | null)?.usage;
   const burned = typeof usage?.completion_tokens === 'number' ? usage.completion_tokens : 0;
@@ -2350,6 +2404,7 @@ async function requestCustomProviderText(input: {
   timeoutMs?: number;
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
+  rejectTruncatedOutput?: boolean;
   signal?: AbortSignal;
   systemPrompt?: string;
   onText?: (text: string) => void;
@@ -2433,6 +2488,7 @@ async function requestCustomProviderText(input: {
     maxTokens: input.maxTokens,
     timeoutMs: input.timeoutMs,
     isOllama: input.isOllama,
+    rejectTruncatedOutput: input.rejectTruncatedOutput,
     signal: input.signal,
     systemPrompt: input.systemPrompt,
     onText: input.onText,

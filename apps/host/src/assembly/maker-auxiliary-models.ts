@@ -18,6 +18,7 @@ export const makerAuxiliaryModelsFamily = {
   replyChannels: [
     'maker:auxiliary-model-health:dismiss', 'maker:auxiliary-model-health:get', 'maker:auxiliary-model-route-health:get',
     'maker:auxiliary-model-settings:get', 'maker:auxiliary-model-settings:set', 'maker:auxiliary-model-settings:test',
+    'maker:translation-relay-settings:get', 'maker:translation-relay-settings:set',
   ],
   replyScope: () => captureReplyIdentity(),
 } satisfies HostFamilyAssembly;

@@ -12060,6 +12060,19 @@
       "cleanFailedFileLocked": "worktree를 정리할 수 없습니다. 내부 파일이 다른 앱에서 사용 중입니다. 닫은 뒤 다시 시도하세요.",
       "cleanFailedBusy": "이 worktree는 이미 백그라운드에서 정리 중입니다. 잠시 후 다시 시도하세요.",
       "policySaveFailed": "자동 정리 설정을 저장하지 못했습니다"
+    },
+    "translationRelay": {
+      "title": "듀얼 AI 번역 모드",
+      "description": "경량 기본 모델이 입력을 영어로 번역해 작업 모델에 전달하고, 완료 후 응답을 지정 언어로 다시 번역합니다.",
+      "enableLabel": "듀얼 AI 번역 모드 켜기",
+      "enableDescription": "작업 모델이 영어 맥락에서 처리하도록 연결해 비영어 환경의 추론 저하를 줄입니다.",
+      "targetLanguageLabel": "대상 언어",
+      "targetLanguageDescription": "질문과 번역된 최종 응답에 사용할 언어입니다.",
+      "languageAuto": "인터페이스 언어 따르기",
+      "baseModelLabel": "기본 번역 모델",
+      "baseModelDescription": "입력과 응답 번역에 사용할 모델입니다.",
+      "modelFollowAuxiliary": "보조 모델 사용(기본값)",
+      "modelCustom": "사용자 지정 모델"
     }
   },
   "remoteDevice": {
@@ -20832,6 +20845,19 @@
         "action1": "아래 오류 카드에서 구체적인 중단 원인과 재시도 필요 여부를 확인하세요.",
         "action2": "다시 시도하거나 새 메시지를 보내 이어갈 수 있으며, 표시된 내용도 참고할 수 있습니다."
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "듀얼 AI 번역 모드 전환",
+      "toggleShort": "듀얼 번역",
+      "toggleActiveTooltip": "듀얼 AI 번역 모드 켜짐: 입력을 영어로 번역하고 응답을 다시 번역합니다",
+      "toggleInactiveTooltip": "듀얼 AI 번역 모드 켜기(기본 모델 번역, 작업 모델 영어 처리)",
+      "translatingReply": "기본 모델이 응답을 번역하는 중…",
+      "showEnglishOriginal": "영어 원문 보기",
+      "showTranslated": "번역 보기",
+      "translationFailedFallback": "자동 번역에 실패해 영어 원문을 표시합니다",
+      "showEnglishSent": "작업 모델에 전달된 영어 보기",
+      "hideEnglishSent": "전달된 영어 숨기기",
+      "inputTranslationFailedFallback": "입력 번역에 실패해 원문을 전송했습니다"
     }
   },
   "ccAgent": {

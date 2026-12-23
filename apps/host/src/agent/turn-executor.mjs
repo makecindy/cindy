@@ -39,7 +39,12 @@ import { clearSealedCodexPlanState, readCodexPlanState } from '../../../desktop/
 import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
 import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createTurnModelAttribution } from '../../../desktop/src/main/maker-ipc/turnModelAttribution.ts';
-import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
+import { patchMessageAgentMetaWithResultRow, applyMessageTranslationRelayRow, readMessageContentRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
+import { createTranslationRelayRunner } from '../../../desktop/src/main/utility-model/translationRelayCore.ts';
+import {
+  createTranslationRelayOutputOrchestrator,
+  createTranslationRelayTurnRegistry,
+} from '../../../desktop/src/main/maker-ipc/translationRelayOutputCore.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { orcaTeamRosterNotes } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { latestVisiblePreview } from '../../../desktop/src/main/localDb/latestMessageText.ts';
@@ -162,6 +167,41 @@ export function createTurnExecutor(deps) {
     log,
   }) : null;
   const turnStreamFields = turn => ({ inputClientId: turn.clientId, ...(turn.resumeOf ? { autoResumeOf: turn.resumeOf } : {}) });
+  const translationRelayTurns = createTranslationRelayTurnRegistry();
+  const translationRelayRunner = deps.translationRelay
+    ? createTranslationRelayRunner({
+        requestUtilityText: (...args) => deps.translationRelay.requestUtilityText(...args),
+        getMaker: () => deps.getMaker?.() ?? null,
+        expandRouteRef: deps.translationRelay.expandRouteRef,
+        log,
+      })
+    : null;
+  const publishTranslationRelayUpdate = (payload) => {
+    deps.hub?.publish?.({
+      type: 'plugin_push',
+      channel: MAKER_PUSH.TRANSLATION_RELAY_UPDATED,
+      payload,
+      ownerStamp: deps.readOwnerStamp?.(),
+    });
+  };
+  const translationRelayOutput = deps.translationRelay && translationRelayRunner
+    ? createTranslationRelayOutputOrchestrator({
+        turnRegistry: translationRelayTurns,
+        readSettings: () => deps.translationRelay.readSettings(),
+        getUiLocale: () => deps.getResolvedMainLocale?.() ?? null,
+        translateAssistantOutput: (params) => translationRelayRunner.translateAssistantOutputFromEnglish(params),
+        readMessageContent: (sid, cid) => readMessageContentRow(getDbClient(), sid, cid),
+        persistAssistantTranslation: (sid, cid, update, assertCommit) =>
+          behindDurableWrites(sid, `translation-relay:${sid}:${cid}`, () => {
+            assertCommit?.();
+            return applyMessageTranslationRelayRow(getDbClient(), sid, cid, update, assertCommit);
+          }),
+        broadcastUpdate: publishTranslationRelayUpdate,
+        refreshSessionListPreview: (sid) => refreshListPreview(sid),
+        isCurrent: () => deps.isCurrent(),
+        log,
+      })
+    : null;
   function isSilentStopOwnerCurrent(ownerStamp) {
     const active = deps.readOwnerStamp?.();
     return !deps.readOwnerStamp || Boolean(active?.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, active));
@@ -432,7 +472,32 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      if (event?.type === 'done' && deps.isCurrent()) void settleDoneTurn(sessionId);
+      if (event?.type === 'done' && deps.isCurrent()) {
+        void settleDoneTurn(sessionId);
+        if (
+          !error &&
+          consumed &&
+          translationRelayOutput &&
+          isSuccessfulAssistantReplyDoneData(event.data) &&
+          (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data))
+        ) {
+          const replyText = typeof event.data?.result === 'string' ? event.data.result : '';
+          const holdGeneration = deps.profileHoldGeneration?.();
+          const ownerStamp = deps.readOwnerStamp?.();
+          const stillAdmitted = () =>
+            deps.isCurrent()
+            && !deps.isStoppingRuntime()
+            && !deps.isProfileHeld?.()
+            && (holdGeneration === undefined || deps.profileHoldGeneration?.() === holdGeneration)
+            && (!ownerStamp || matchesHostIpcOwnerStamp(ownerStamp, deps.readOwnerStamp?.()));
+          void translationRelayOutput.translateCompletedAssistantReply(sessionId, consumed, replyText, {
+            isCurrent: stillAdmitted,
+            assertCommit: () => {
+              if (!stillAdmitted()) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+            },
+          });
+        }
+      }
       turn.running = false;
       if (turns.get(sessionId) === turn) {
         if (!event && turn.abortRequested && typeof turn.clientId === 'string'
@@ -1319,6 +1384,17 @@ export function createTurnExecutor(deps) {
         log,
       })(id, clientId);
     },
+    ...(deps.translationRelay && translationRelayRunner
+      ? {
+          translationRelay: {
+            readSettings: () => deps.translationRelay.readSettings(),
+            translateUserInput: (params) => translationRelayRunner.translateUserInputToEnglish(params),
+            markTurnActive: (sid, state) => translationRelayTurns.markTurn(sid, state),
+            clearTurnActive: (sid) => translationRelayTurns.clearTurn(sid),
+            broadcastUserUpdate: publishTranslationRelayUpdate,
+          },
+        }
+      : {}),
     log,
   };
   const transaction = createMakerSendTransaction(transactionDeps);

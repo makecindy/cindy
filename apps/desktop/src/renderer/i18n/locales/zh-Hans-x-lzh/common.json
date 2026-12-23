@@ -12060,6 +12060,19 @@
       "cleanFailedFileLocked": "清理不成，目录中有文件为他程所占，闭之再试",
       "cleanFailedBusy": "此副本方于后台清理，稍后再试",
       "policySaveFailed": "保存自动清理设置失败"
+    },
+    "translationRelay": {
+      "title": "双智译介模式",
+      "description": "以轻捷基础模型先译所言为英文授工作模型，毕则复译其答为所指之语。",
+      "enableLabel": "启用双智译介",
+      "enableDescription": "自动于工作模型之外往来译介，以避非英文语境之智损。",
+      "targetLanguageLabel": "目标之语",
+      "targetLanguageDescription": "提问与回译终答所用之语。",
+      "languageAuto": "随界面之语",
+      "baseModelLabel": "基础译介模型",
+      "baseModelDescription": "司输入英译及答复回译之模型。",
+      "modelFollowAuxiliary": "复用辅助模型（默认）",
+      "modelCustom": "自选指定模型"
     }
   },
   "remoteDevice": {
@@ -20832,6 +20845,19 @@
         "action1": "视下方误报以明断因，定夺是否重试。",
         "action2": "可径点重试或发新讯以续，已留之文仍可参照。"
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "切换双智译介模式",
+      "toggleShort": "双智译介",
+      "toggleActiveTooltip": "双智译介已启：所言英译授工作模型，毕则自动回译",
+      "toggleInactiveTooltip": "启用双智译介（基础模型译介，工作模型以英文执务）",
+      "translatingReply": "基础模型正回译答复…",
+      "showEnglishOriginal": "观英文原稿",
+      "showTranslated": "观回译之文",
+      "translationFailedFallback": "自动回译未成，今呈英文原稿",
+      "showEnglishSent": "观所授英文",
+      "hideEnglishSent": "敛所授英文",
+      "inputTranslationFailedFallback": "输入英译未成，已径发原言"
     }
   },
   "ccAgent": {

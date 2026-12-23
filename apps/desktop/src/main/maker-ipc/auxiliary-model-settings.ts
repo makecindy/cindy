@@ -1,8 +1,14 @@
 import { ipcMain } from 'electron';
 
+import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import type { AppSettingsWriteGuard } from '../app-settings/service.js';
 import type { AuxiliaryModelSettingsTestResult } from '../../shared/auxiliaryModelSettings.js';
+import { TRANSLATION_RELAY_SETTINGS_SECTION } from '../../shared/translationRelaySettings.js';
+import {
+  readTranslationRelaySettingsState,
+  writeTranslationRelaySettingsPatch,
+} from '../utility-model/translation-relay-settings-store.js';
 import { createLogger } from '../logger.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
@@ -100,6 +106,16 @@ export function registerAuxiliaryModelSettingsIpc(): void {
   ipcMain.handle(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET, async (event, rawPatch: unknown) => {
     assertTrustedAppRendererEvent(event);
     return desktopSettings.updateAuxiliarySettings(rawPatch);
+  });
+  ipcMain.handle(MAKER_INVOKE.TRANSLATION_RELAY_SETTINGS_GET, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return readTranslationRelaySettingsState();
+  });
+  ipcMain.handle(MAKER_INVOKE.TRANSLATION_RELAY_SETTINGS_SET, async (event, rawPatch: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const next = await writeTranslationRelaySettingsPatch(rawPatch);
+    notifyAppSettingsChanged(TRANSLATION_RELAY_SETTINGS_SECTION);
+    return next;
   });
   registerRuntimeSettingsSection(desktopSettings.runtimeSettingsSection);
 }

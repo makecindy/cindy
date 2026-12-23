@@ -12123,6 +12123,19 @@
       "cleanFailedFileLocked": "Could not clean worktree: files inside are in use by another app. Close it and try again.",
       "cleanFailedBusy": "This worktree is already being cleaned in the background. Try again in a moment.",
       "policySaveFailed": "Could not save auto-cleanup policy"
+    },
+    "translationRelay": {
+      "title": "Dual-AI Translation Mode",
+      "description": "Use a fast base model to translate your input into English for the working model, then translate the completed reply back into your chosen language.",
+      "enableLabel": "Enable Dual-AI Translation Mode",
+      "enableDescription": "Automatically bridge your language and English around the working model to avoid non-English reasoning degradation.",
+      "targetLanguageLabel": "Target language",
+      "targetLanguageDescription": "Language used for your prompts and the translated final replies.",
+      "languageAuto": "Follow interface language",
+      "baseModelLabel": "Base translation model",
+      "baseModelDescription": "Model used for translating inputs and replies.",
+      "modelFollowAuxiliary": "Use auxiliary model (default)",
+      "modelCustom": "Custom model"
     }
   },
   "remoteDevice": {
@@ -20946,6 +20959,19 @@
         "action1": "Check the error card below for the specific failure reason and whether you should retry.",
         "action2": "Click Retry or send a follow-up message to continue—you can reference the partial text without starting over."
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "Toggle Dual-AI Translation Mode",
+      "toggleShort": "Dual-AI",
+      "toggleActiveTooltip": "Dual-AI Translation Mode is on: inputs are translated to English and replies are translated back",
+      "toggleInactiveTooltip": "Enable Dual-AI Translation Mode (base model translates, working model runs in English)",
+      "translatingReply": "Translating reply with base model…",
+      "showEnglishOriginal": "View English original",
+      "showTranslated": "View translation",
+      "translationFailedFallback": "Auto-translation failed; showing original English reply",
+      "showEnglishSent": "View English sent to working model",
+      "hideEnglishSent": "Hide English sent",
+      "inputTranslationFailedFallback": "Input translation failed; sent original message"
     }
   },
   "ccAgent": {

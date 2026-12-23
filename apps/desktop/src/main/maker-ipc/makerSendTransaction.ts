@@ -155,6 +155,18 @@ import {
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
+import {
+  resolveTranslationRelayTargetLocale,
+  type MessageTranslationRelayMeta,
+  type TranslationRelaySettings,
+  type TranslationRelayUpdatePayload,
+} from '../../shared/translationRelaySettings.js';
+import {
+  buildWorkingAiEnglishModeNote,
+  type TranslateUserInputParams,
+  type TranslationRelayResult,
+} from '../utility-model/translationRelayCore.js';
+import type { ActiveTranslationRelayTurn } from './translationRelayOutputCore.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -261,6 +273,7 @@ type MakerSendOptions = {
   [DEVICE_INPUT_ORIGIN]?: DeviceInputOrigin;
   uiLanguage?: string;
   classicalStyle?: string;
+  translationRelayEnabled?: boolean;
   fromDeviceLinkClient?: boolean;
   sourceDevice?: MessageSourceDevice;
   [QUEUED_TURN_BATCH]?: NonNullable<MakerSendOptions['persistUserMessage']>[];
@@ -313,6 +326,91 @@ function readTrustedDesktopQueueReceipt(
 
 function extractIpcUserMessageText(message: IpcUserMessage): string {
   return typeof message === 'string' ? extractPlainText(message) : extractPlainText(message.content);
+}
+
+function extractWireUserMessageText(message: IpcUserMessage): string {
+  if (typeof message === 'string') return message;
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
+  return message.content
+    .filter((block): block is { type: 'text'; text: string } => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n\n');
+}
+
+async function translateWireUserMessageInPlace(
+  message: IpcUserMessage,
+  translateText: (text: string) => Promise<TranslationRelayResult>,
+): Promise<{
+  message: IpcUserMessage;
+  status: 'translated' | 'skipped' | 'failed';
+  originalText: string;
+  translatedText?: string;
+  model?: string;
+  errorReason?: string;
+}> {
+  const originalText = extractWireUserMessageText(message);
+  if (typeof message === 'string') {
+    const result = await translateText(message);
+    return {
+      message: result.status === 'translated' ? result.text : message,
+      status: result.status,
+      originalText,
+      ...(result.status === 'translated' ? { translatedText: result.text } : {}),
+      ...(result.model ? { model: result.model } : {}),
+      ...(result.errorReason ? { errorReason: result.errorReason } : {}),
+    };
+  }
+  if (typeof message.content === 'string') {
+    const result = await translateText(message.content);
+    return {
+      message: result.status === 'translated' ? { ...message, content: result.text } : message,
+      status: result.status,
+      originalText,
+      ...(result.status === 'translated' ? { translatedText: result.text } : {}),
+      ...(result.model ? { model: result.model } : {}),
+      ...(result.errorReason ? { errorReason: result.errorReason } : {}),
+    };
+  }
+  if (!Array.isArray(message.content)) {
+    return { message, status: 'skipped', originalText };
+  }
+  const nextBlocks = [...message.content];
+  const translatedSegments: string[] = [];
+  let translatedAny = false;
+  let lastModel: string | undefined;
+  for (let idx = 0; idx < message.content.length; idx += 1) {
+    const block = message.content[idx];
+    if (!block || block.type !== 'text' || typeof block.text !== 'string') continue;
+    const result = await translateText(block.text);
+    if (result.model) lastModel = result.model;
+    if (result.status === 'failed') {
+      return {
+        message,
+        status: 'failed',
+        originalText,
+        ...(lastModel ? { model: lastModel } : {}),
+        ...(result.errorReason ? { errorReason: result.errorReason } : {}),
+      };
+    }
+    if (result.status === 'translated') {
+      translatedAny = true;
+      nextBlocks[idx] = { ...block, text: result.text };
+      translatedSegments.push(result.text);
+    } else {
+      translatedSegments.push(block.text);
+    }
+  }
+  if (!translatedAny) {
+    return { message, status: 'skipped', originalText };
+  }
+  return {
+    message: { ...message, content: nextBlocks },
+    status: 'translated',
+    originalText,
+    translatedText: translatedSegments.join('\n\n'),
+    ...(lastModel ? { model: lastModel } : {}),
+  };
 }
 
 function isClosingOrClosedSession(sess: MakerSendTransactionSession | null | undefined): boolean {
@@ -551,6 +649,13 @@ export interface MakerSendTransactionDeps {
     notes: RepeatableWireNotes,
     opts: { force: boolean; confirmedLocal?: boolean },
   ): ReturnType<WireNoteMemory['reserve']>;
+  translationRelay?: {
+    readSettings(): TranslationRelaySettings;
+    translateUserInput(params: TranslateUserInputParams): Promise<TranslationRelayResult>;
+    markTurnActive(sessionId: string, state: ActiveTranslationRelayTurn): void;
+    clearTurnActive(sessionId: string): void;
+    broadcastUserUpdate?(payload: TranslationRelayUpdatePayload): void;
+  };
   log: MakerSendTransactionLog;
   workdirDiagnostics?: WorkdirDiagnosticLogger;
 }
@@ -1911,6 +2016,74 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await cleanupRejectedMaterialization();
         throw err;
       }
+      let userTranslationRelay: MessageTranslationRelayMeta | undefined;
+      let activeTranslationRelayTurn: ActiveTranslationRelayTurn | null = null;
+      const relaySendOpts = (outgoingSendOpts ?? {}) as MakerSendOptions;
+      if (
+        deps.translationRelay &&
+        !recovery &&
+        relaySendOpts.origin === undefined &&
+        relaySendOpts.persistUserMessage?.autoResume !== true &&
+        relaySendOpts.persistUserMessage?.origin === undefined &&
+        relaySendOpts.persistUserMessage?.delivery !== 'steer' &&
+        !isPureControlSlashCommand(normalized as HandoffWireMessage)
+      ) {
+        const relaySettings = deps.translationRelay.readSettings();
+        const relayEnabled = relaySendOpts.translationRelayEnabled !== undefined
+          ? relaySendOpts.translationRelayEnabled
+          : relaySettings.enabled;
+        const relayUiLanguage = turnUiLanguageFromSendOpts(relaySendOpts, deps.getResolvedMainLocale());
+        const targetLocale = relayEnabled
+          ? resolveTranslationRelayTargetLocale(relaySettings.targetLanguage, relayUiLanguage)
+          : null;
+        if (targetLocale) {
+          const translated = await translateWireUserMessageInPlace(normalized, (text) =>
+            deps.translationRelay!.translateUserInput({
+              sessionId,
+              text,
+              targetLocale,
+              modelRef: relaySettings.model,
+              signal: relaySendOpts.signal,
+            }),
+          );
+          if (relaySendOpts.signal?.aborted) {
+            await cleanupRejectedMaterialization();
+            return toCompatibleMakerSendResult(toDesktopSessionDispatchOutcome(
+              { accepted: false, reason: 'cancelled-before-dispatch' },
+              { source: 'maker-ipc', context: `SEND/${sessionId}/translation-relay` },
+            ));
+          }
+          if (translated.status === 'translated') {
+            normalized = translated.message;
+            userTranslationRelay = {
+              direction: 'to-english',
+              status: 'done',
+              targetLanguage: targetLocale,
+              originalText: translated.originalText,
+              translatedText: translated.translatedText,
+              ...(translated.model ? { model: translated.model } : {}),
+            };
+            activeTranslationRelayTurn = {
+              targetLocale,
+              modelRef: relaySettings.model,
+            };
+          } else if (translated.status === 'skipped') {
+            activeTranslationRelayTurn = {
+              targetLocale,
+              modelRef: relaySettings.model,
+            };
+          } else {
+            userTranslationRelay = {
+              direction: 'to-english',
+              status: 'failed',
+              targetLanguage: targetLocale,
+              originalText: translated.originalText,
+              ...(translated.model ? { model: translated.model } : {}),
+              ...(translated.errorReason ? { errorReason: translated.errorReason } : {}),
+            };
+          }
+        }
+      }
       const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
         ? deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir) ?? null
         : null;
@@ -2061,10 +2234,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           : null;
       const uiLanguage = allowsEnvironmentNotes
         ? turnUiLanguageFromSendOpts(so, deps.getResolvedMainLocale()) : null;
-      const uiLanguageNote = allowsEnvironmentNotes && uiLanguage
+      const uiLanguageNote = allowsEnvironmentNotes && uiLanguage && !activeTranslationRelayTurn
         ? buildUiLanguageErrorNote(uiLanguage, {
             classicalStyle: turnClassicalStyleFromSendOpts(so, deps.getMainClassicalStyle()),
           })
+        : null;
+      const translationRelayModeNote = allowsEnvironmentNotes && activeTranslationRelayTurn
+        ? buildWorkingAiEnglishModeNote(activeTranslationRelayTurn.targetLocale)
         : null;
       const botThreadNote = allowsEnvironmentNotes
         ? ((await deps.readBotThreadNote?.(sessionId).catch(() => null)) ?? null)
@@ -2097,6 +2273,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let outgoing = uiLanguageNote
         ? prependNoteToWireUserMessage(withCindyMakeNote as HandoffWireMessage, uiLanguageNote)
         : withCindyMakeNote;
+      if (translationRelayModeNote) {
+        outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, translationRelayModeNote);
+      }
       if (plannedNotes['side-chat']) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, plannedNotes['side-chat']);
       }
@@ -2670,6 +2849,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(cindyLearnInvocation && !additionalPersistRows.includes(row)
                           ? { cindyLearnInvocation }
                           : {}),
+                        ...(userTranslationRelay && !additionalPersistRows.includes(row)
+                          ? { translationRelay: userTranslationRelay }
+                          : {}),
                         ...((persistUserMessage.origin ?? so.origin)
                           ? { origin: persistUserMessage.origin ?? so.origin }
                           : {}),
@@ -2690,6 +2872,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         }
                       : undefined,
                   );
+                  if (userTranslationRelay && !additionalPersistRows.includes(row)) {
+                    deps.translationRelay?.broadcastUserUpdate?.({
+                      sessionId,
+                      clientId: persistUserMessage.clientId,
+                      role: 'user',
+                      status: userTranslationRelay.status,
+                      translationRelay: userTranslationRelay,
+                    });
+                  }
                   }
                 } catch (err) {
                   persistUserMessage.onPersistFailed?.();
@@ -2709,6 +2900,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             assertRetryCurrent();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
+            if (activeTranslationRelayTurn) {
+              deps.translationRelay?.markTurnActive(sessionId, activeTranslationRelayTurn);
+            } else {
+              deps.translationRelay?.clearTurnActive(sessionId);
+            }
             const original = so.directSessionRecovery;
             if (original && (original.permissionMode !== sess.stablePermissionModeState?.mode
               || original.planMode !== sess.stablePlanModeState?.enabled)) {

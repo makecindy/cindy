@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils';
 import { FailedSamplingNotice } from './FailedSamplingNotice';
 import { ModelMismatchNotice } from './ModelMismatchNotice';
 import type { ModelMismatchInfo } from '../../../shared/modelMismatch';
+import type { MessageTranslationRelayMeta } from '../../../shared/translationRelaySettings';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { getGhostCardEntry, subscribeGhostCards } from '@/cindy-brain/ghostCardStore';
 import { GhostToolCard } from './GhostToolCard';
@@ -141,6 +142,7 @@ interface AssistantMessageProps {
   userTurnUsageDetails?: TurnUsageDetails;
   modelMismatch?: ModelMismatchInfo;
   ghostReplyPending?: boolean;
+  translationRelay?: MessageTranslationRelayMeta;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
@@ -180,6 +182,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   userTurnUsageDetails,
   modelMismatch,
   ghostReplyPending,
+  translationRelay,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
   const renderCardEntry = useSyncExternalStore(subscribeGhostCards, () =>
@@ -187,6 +190,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
   const ghostRenderCard = renderCardEntry?.status === 'ready' ? renderCardEntry : null;
   const [showOriginal, setShowOriginal] = useState(false);
+  const [showUntranslatedEnglish, setShowUntranslatedEnglish] = useState(false);
 
   const makerKind: MakerAgentKind = agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
@@ -247,7 +251,17 @@ export const AssistantMessage = memo(function AssistantMessage({
     });
   }, [botQuote, content, currentSessionId, messageClientId, messageDeepLink]);
 
-  const displayContent = assistantDisplayContent(content, botStarterOptions);
+  const hasTranslatedOutput =
+    translationRelay?.direction === 'from-english' &&
+    translationRelay.status === 'done' &&
+    translationRelay.originalText.length > 0;
+  const translationPending =
+    translationRelay?.direction === 'from-english' && translationRelay.status === 'pending';
+  const translationFailed =
+    translationRelay?.direction === 'from-english' && translationRelay.status === 'failed';
+  const effectiveContent =
+    hasTranslatedOutput && showUntranslatedEnglish ? translationRelay.originalText : content;
+  const displayContent = assistantDisplayContent(effectiveContent, botStarterOptions);
   const streamFadeKey = messageClientId
     ? `${currentSessionId ?? ''}\u0000${messageClientId}`
     : undefined;
@@ -256,7 +270,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
-  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
+  const copyText = !isStreaming && showActionBar ? richAnswerText(effectiveContent) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
@@ -268,7 +282,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       align="left"
       simplifiedBotConversation={simplifiedBotConversation}
       readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
-        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
+        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === effectiveContent ? copyText : richAnswerText(displayContent) }
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {
@@ -366,6 +380,31 @@ export const AssistantMessage = memo(function AssistantMessage({
               <Loader2 size={11} />
             </span>
             {t('chat.ghostHook.processing')}
+          </div>
+        )}
+        {translationPending && (
+          <div className="mt-1 flex items-center gap-1.5 text-11" style={{ color: 'var(--text-tertiary)' }}>
+            <span className="inline-flex animate-spin motion-reduce:animate-none">
+              <Loader2 size={11} />
+            </span>
+            {t('chat.translationRelay.translatingReply')}
+          </div>
+        )}
+        {hasTranslatedOutput && (
+          <button
+            type="button"
+            onClick={() => setShowUntranslatedEnglish((v) => !v)}
+            className="mt-1 text-11 underline decoration-dotted underline-offset-2"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            {showUntranslatedEnglish
+              ? t('chat.translationRelay.showTranslated')
+              : t('chat.translationRelay.showEnglishOriginal')}
+          </button>
+        )}
+        {translationFailed && (
+          <div className="mt-1 text-11" style={{ color: 'var(--text-tertiary)' }}>
+            {t('chat.translationRelay.translationFailedFallback')}
           </div>
         )}
         {!sharedGuest && (botStartedTasks?.length || replyAccess) ? (

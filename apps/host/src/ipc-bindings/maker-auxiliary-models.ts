@@ -10,6 +10,10 @@ import type {
   AuxiliaryModelSettingsState,
   AuxiliaryModelSettingsTestResult,
 } from '../../../desktop/src/shared/auxiliaryModelSettings.js';
+import type {
+  TranslationRelaySettings,
+  TranslationRelaySettingsState,
+} from '../../../desktop/src/shared/translationRelaySettings.js';
 import type { HostAuxiliaryModels } from '../agent/auxiliary-models.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
 
@@ -45,6 +49,14 @@ const SNAPSHOT_FIELDS = {
   attemptCount: 'required', failureRate: 'required', switchedToBackup: 'required',
 } as const satisfies ResultFields<AuxiliaryModelHealthSnapshot>;
 
+const TRANSLATION_RELAY_DEFAULTS_FIELDS = {
+  enabled: 'required', targetLanguage: 'required', model: 'required',
+} as const satisfies ResultFields<TranslationRelaySettings>;
+const TRANSLATION_RELAY_STATE_FIELDS = {
+  enabled: 'required', targetLanguage: 'required', model: 'required',
+  isCustomized: 'required', customizedKeys: 'required', defaults: 'required',
+} as const satisfies ResultFields<TranslationRelaySettingsState>;
+
 export const MAKER_AUXILIARY_MODELS_RESULT_FIELDS: HostIpcResultFields = {
   'maker:auxiliary-model-health:get': {
     'result|0': { status: 'required' } satisfies ResultFields<Extract<AuxiliaryModelHealth, { status: 'ok' }>>,
@@ -73,6 +85,14 @@ export const MAKER_AUXILIARY_MODELS_RESULT_FIELDS: HostIpcResultFields = {
     'result|0': PASSED_FIELDS,
     'result|1': FAILED_FIELDS,
   },
+  'maker:translation-relay-settings:get': {
+    result: TRANSLATION_RELAY_STATE_FIELDS,
+    'result.defaults': TRANSLATION_RELAY_DEFAULTS_FIELDS,
+  },
+  'maker:translation-relay-settings:set': {
+    result: TRANSLATION_RELAY_STATE_FIELDS,
+    'result.defaults': TRANSLATION_RELAY_DEFAULTS_FIELDS,
+  },
 };
 
 export function makerAuxiliaryModelsIpcBindings(deps: MakerAuxiliaryModelsDeps): Record<string, HostIpcBinding> {
@@ -86,5 +106,7 @@ export function makerAuxiliaryModelsIpcBindings(deps: MakerAuxiliaryModelsDeps):
     'maker:auxiliary-model-settings:get': () => deps.auxiliaryModels.readSettings(),
     'maker:auxiliary-model-settings:set': ([patch]) => deps.auxiliaryModels.saveSettings(patch),
     'maker:auxiliary-model-settings:test': ([patch]) => deps.auxiliaryModels.testSettings(patch),
+    'maker:translation-relay-settings:get': () => deps.auxiliaryModels.readTranslationRelaySettings(),
+    'maker:translation-relay-settings:set': ([patch]) => deps.auxiliaryModels.saveTranslationRelaySettings(patch),
   };
 }

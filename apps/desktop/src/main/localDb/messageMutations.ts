@@ -6,6 +6,7 @@ import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import type { MessageTranslationRelayMeta } from '../../shared/translationRelaySettings.js';
 
 export async function writeWindowMessageAgentMeta(
   client: DbClient,
@@ -269,4 +270,61 @@ export async function readVisiblePiUserEntry(client: DbClient, sessionId: string
     .limit(1);
   const id = row && parseAgentMetaRecord(row.agentMeta)?.piEntryId;
   return typeof id === 'string' && id.length > 0 && id.length <= 128 ? id : undefined;
+}
+
+export async function readMessageContentRow(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+): Promise<string | null> {
+  const [row] = await client.drizzle
+    .select({ content: messages.content })
+    .from(messages)
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      eq(messages.clientId, clientId),
+      eq(messages.role, 'assistant'),
+      isNull(messages.rewindAt),
+    ))
+    .limit(1);
+  return typeof row?.content === 'string' ? row.content : null;
+}
+
+export async function applyMessageTranslationRelayRow(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  update: {
+    content?: string;
+    translationRelay: MessageTranslationRelayMeta;
+  },
+  assertCommit?: () => void,
+): Promise<boolean> {
+  const metaExpr = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN
+    CASE WHEN json_type(${messages.agentMeta}) = 'object' THEN ${messages.agentMeta} ELSE '{}' END
+    ELSE '{}' END`;
+  const nextAgentMeta = sql`json_set(${metaExpr}, '$.translationRelay', json(${JSON.stringify(update.translationRelay)}))`;
+  const setValues = update.content !== undefined
+    ? { content: safeStringify(update.content), agentMeta: nextAgentMeta }
+    : { agentMeta: nextAgentMeta };
+  const stmt = drizzleForWrite(client, assertCommit)
+    .update(messages)
+    .set(setValues)
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      eq(messages.clientId, clientId),
+      eq(messages.role, 'assistant'),
+      isNull(messages.rewindAt),
+    ));
+  if (!client.drizzleWithPreSend) assertCommit?.();
+  const changed = (await stmt.run()).changes > 0;
+  if (changed && update.content !== undefined) {
+    const invalidate = drizzleForWrite(client, assertCommit)
+      .update(sessions)
+      .set({ listPreview: null, listPreviewRole: null })
+      .where(eq(sessions.id, sessionId));
+    if (!client.drizzleWithPreSend) assertCommit?.();
+    await invalidate.run();
+  }
+  return changed;
 }

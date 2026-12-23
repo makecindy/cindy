@@ -1025,6 +1025,18 @@ import { readBotNotificationIdentity, readSessionNotificationPreview } from '../
 import { botGroupFolderPath, createBotGroupWorkDir } from './botGroupWorkDir.js';
 import { createBotGroupAttachmentStore } from './botGroupAttachments.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
+import { expandAuxiliaryRouteRef } from '../utility-model/auxiliaryRouteRefs.js';
+import { readTranslationRelaySettings } from '../utility-model/translation-relay-settings-store.js';
+import { createTranslationRelayRunner } from '../utility-model/translationRelayCore.js';
+import {
+  createTranslationRelayOutputOrchestrator,
+  createTranslationRelayTurnRegistry,
+} from './translationRelayOutputCore.js';
+import {
+  applyMessageTranslationRelayRow,
+  readMessageContentRow,
+} from '../localDb/messageMutations.js';
+import { refreshSessionListPreview } from '../sessionTaskSummary.js';
 import { getEffectiveAuxiliaryModelChainSnapshot, getEffectiveAuxiliaryModelRefs } from '../utility-model/resolveAuxiliaryModelChain.js';
 import {
   auxiliaryChainSessionCandidates,
@@ -8552,6 +8564,30 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   onSilentTurnSettled: (sessionId: string) => {
     getAgentIslandService()?.releaseSilentTurnHold(sessionId);
   },
+  onCompletedAssistantReplyForTranslation: (
+    sessionId: string,
+    clientId: string,
+    replyText: string,
+    options?: { preferPersistedContent?: boolean; waitFor?: Promise<unknown> },
+  ) => {
+    const ownerScope = captureDataOwnerBroadcastScope();
+    const orchestrator = createTranslationRelayOutputOrchestrator({
+      turnRegistry: desktopTranslationRelayTurnRegistry,
+      readSettings: () => readTranslationRelaySettings(),
+      getUiLocale: () => getResolvedMainLocale(),
+      translateAssistantOutput: (params) => desktopTranslationRelayRunner.translateAssistantOutputFromEnglish(params),
+      readMessageContent: (sid, cid) => readMessageContentRow(getDbClient(), sid, cid),
+      persistAssistantTranslation: (sid, cid, update) =>
+        applyMessageTranslationRelayRow(getDbClient(), sid, cid, update),
+      broadcastUpdate: (payload) => {
+        broadcastToAllWindows(MAKER_PUSH.TRANSLATION_RELAY_UPDATED, payload);
+      },
+      refreshSessionListPreview: (sid) => refreshSessionListPreview(sid),
+      isCurrent: () => isDataOwnerBroadcastScopeCurrent(ownerScope),
+      log,
+    });
+    void orchestrator.translateCompletedAssistantReply(sessionId, clientId, replyText, options);
+  },
   get contextOverflowRolloverHolder() {
     return contextOverflowRolloverHolder;
   },
@@ -8568,6 +8604,14 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
     return unpricedSubscriptionValueMarker;
   },
 };
+
+const desktopTranslationRelayTurnRegistry = createTranslationRelayTurnRegistry();
+const desktopTranslationRelayRunner = createTranslationRelayRunner({
+  requestUtilityText: (...args) => requestUtilityText(...args),
+  getMaker: () => getMakerIfReady() ?? getMaker(),
+  expandRouteRef: (routeId) => expandAuxiliaryRouteRef(routeId),
+  log,
+});
 
 const sessionTurnObserverDependencies = {
   onLocalTurnTerminal: settleDirectProviderDispatch,
@@ -24344,6 +24388,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getResolvedMainLocale: () => getResolvedMainLocale(),
     getMainClassicalStyle: () => getMainClassicalStyle(),
+    translationRelay: {
+      readSettings: () => readTranslationRelaySettings(),
+      translateUserInput: (params) => desktopTranslationRelayRunner.translateUserInputToEnglish(params),
+      markTurnActive: (sessionId, state) => desktopTranslationRelayTurnRegistry.markTurn(sessionId, state),
+      clearTurnActive: (sessionId) => desktopTranslationRelayTurnRegistry.clearTurn(sessionId),
+      broadcastUserUpdate: (payload) => {
+        broadcastToAllWindows(MAKER_PUSH.TRANSLATION_RELAY_UPDATED, payload);
+      },
+    },
     readMcpAppModelContext: sessionId => mcpAppModelContext(sessionId),
     prepareRuntimePrompt: prepareTaskPromptForSend,
     composeRuntimeContext: composeGhostRuntimeContext,

@@ -162,6 +162,12 @@ export interface FinishSessionTerminalEventDeps {
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
+  readonly onCompletedAssistantReplyForTranslation?: (
+    sessionId: string,
+    clientId: string,
+    replyText: string,
+    options?: { preferPersistedContent?: boolean; waitFor?: Promise<unknown> },
+  ) => void;
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn' | 'noteWorkerProductTerminal'> | null;
 }
 
@@ -520,15 +526,36 @@ export function finishSessionTerminalEvent(
       turnAssistantPersistId
     ) {
       const doneResult = (event.data as { result?: unknown } | null)?.result;
-      const replyText = typeof doneResult === 'string' ? doneResult : '';
+      const replyText = typeof doneResult === 'string' && doneResult.length > 0
+        ? doneResult
+        : workerTerminalFinalText;
+      let hookPromise: Promise<void> | undefined;
       if (replyText.length > 0 && hasEnabledGhostAssistantHook()) {
         const turnModel =
           deps.turnModelPromiseBySession.get(session.id) ??
           Promise.resolve(session.model || 'unknown');
         const assistantPersistId = turnAssistantPersistId;
-        withGhostAssistantHookModel(turnModel, () => {
-          runGhostAssistantReplyHook(session.id, assistantPersistId, replyText);
+        hookPromise = withGhostAssistantHookModel(turnModel, () =>
+          runGhostAssistantReplyHook(session.id, assistantPersistId, replyText),
+        );
+      }
+      if (deps.onCompletedAssistantReplyForTranslation) {
+        const assistantPersistId = turnAssistantPersistId;
+        const hadHook = Boolean(hookPromise);
+        const ready = drainPersistQueue().then(async () => {
+          if (hookPromise) {
+            await hookPromise.catch(() => undefined);
+          }
         });
+        deps.onCompletedAssistantReplyForTranslation(
+          session.id,
+          assistantPersistId,
+          replyText,
+          {
+            waitFor: ready,
+            ...(hadHook ? { preferPersistedContent: true } : {}),
+          },
+        );
       }
     }
     const isFailedTurnCompletionTail =

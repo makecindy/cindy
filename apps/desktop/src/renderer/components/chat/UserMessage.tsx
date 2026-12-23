@@ -8,6 +8,7 @@ import { useBotDmThreadForMessage } from '@/features/bots/botDmThreadsContext';
 import { Badge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
+import type { MessageTranslationRelayMeta } from '../../../shared/translationRelaySettings';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDispatchRoute } from '@cindy/maker-shared/message-source';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -194,6 +195,7 @@ interface UserMessageProps {
   sourcePlugin?: MessageSourcePlugin;
   goalBadge?: { updated: boolean };
   blockedByGhost?: { ghostId: string; ghostName: string; reason: string };
+  translationRelay?: MessageTranslationRelayMeta;
 }
 
 export function shouldBlockUserFork(
@@ -765,9 +767,11 @@ export function UserMessage({
   sourcePlugin,
   goalBadge,
   blockedByGhost,
+  translationRelay,
   inputNotice,
 }: UserMessageProps) {
   const { t } = useTranslation();
+  const [showTranslatedPrompt, setShowTranslatedPrompt] = useState(false);
   const relayPlatform = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const makerKind: MakerAgentKind =
     agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
@@ -1726,6 +1730,40 @@ export function UserMessage({
                     />
                   </div>
                 )}
+                {translationRelay?.direction === 'to-english' &&
+                  translationRelay.status === 'done' &&
+                  translationRelay.translatedText && (
+                    <div className="mt-1 flex flex-col items-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowTranslatedPrompt((v) => !v)}
+                        className="text-11 underline decoration-dotted underline-offset-2"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        {showTranslatedPrompt
+                          ? t('chat.translationRelay.hideEnglishSent')
+                          : t('chat.translationRelay.showEnglishSent')}
+                      </button>
+                      {showTranslatedPrompt && (
+                        <div
+                          className="max-w-full whitespace-pre-wrap break-words rounded-lg border px-2.5 py-1.5 text-left text-12"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            backgroundColor: 'var(--surface-elevated)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {translationRelay.translatedText}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                {translationRelay?.direction === 'to-english' &&
+                  translationRelay.status === 'failed' && (
+                    <div className="mt-1 text-right text-11" style={{ color: 'var(--text-tertiary)' }}>
+                      {t('chat.translationRelay.inputTranslationFailedFallback')}
+                    </div>
+                  )}
                 {historyNotice}
                 {messageActions}
                 {dmThread?.thread ? (

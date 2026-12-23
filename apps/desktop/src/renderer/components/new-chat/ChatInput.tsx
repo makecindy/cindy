@@ -1,4 +1,5 @@
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
+import { TranslationRelayToggle } from './TranslationRelayToggle';
 import '@/styles/chatContentDirection.css';
 import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
 import { WinterCap } from '@/components/xmas/WinterDecor';
@@ -9410,6 +9411,7 @@ export function ChatInput({
                     <>{middleToolbarSlot}</>
                   ))}
                 {!hideRuntimeControls ? (
+                <>
                 <div
                   data-session-model-slot={sessionId ? '' : undefined}
                   className={cn(
@@ -9421,6 +9423,8 @@ export function ChatInput({
                 >
                   {modelSelector}
                 </div>
+                <TranslationRelayToggle disabled={settingsLocked} />
+                </>
                 ) : null}
                 {leadTeamEntry}
                 {draftTeam && (

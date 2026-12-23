@@ -12107,6 +12107,19 @@
       "cleanFailedFileLocked": "Tidak dapat membersihkan worktree: file di dalamnya sedang digunakan aplikasi lain. Tutup lalu coba lagi.",
       "cleanFailedBusy": "Worktree ini sedang dibersihkan di latar belakang. Coba lagi sebentar lagi.",
       "policySaveFailed": "Gagal menyimpan aturan pembersihan otomatis"
+    },
+    "translationRelay": {
+      "title": "Mode Terjemahan AI Ganda",
+      "description": "Gunakan model dasar cepat untuk menerjemahkan masukan ke bahasa Inggris bagi model kerja, lalu menerjemahkan balasan akhir kembali ke bahasa pilihan.",
+      "enableLabel": "Aktifkan Mode Terjemahan AI Ganda",
+      "enableDescription": "Menjembatani bahasa pilihan dan bahasa Inggris secara otomatis di sekitar model kerja.",
+      "targetLanguageLabel": "Bahasa target",
+      "targetLanguageDescription": "Bahasa yang digunakan untuk masukan dan balasan terjemahan.",
+      "languageAuto": "Ikuti bahasa antarmuka",
+      "baseModelLabel": "Model terjemahan dasar",
+      "baseModelDescription": "Model yang digunakan untuk menerjemahkan masukan dan balasan.",
+      "modelFollowAuxiliary": "Gunakan model bantu (default)",
+      "modelCustom": "Model kustom"
     }
   },
   "remoteDevice": {
@@ -20925,6 +20938,19 @@
         "action1": "Periksa kartu galat di bawah untuk alasan kegagalan spesifik dan apakah perlu mencoba lagi.",
         "action2": "Klik Coba lagi atau kirim pesan lanjutan untuk melanjutkan—kamu bisa merujuk teks sebagian tanpa mulai dari awal."
       }
+    },
+    "translationRelay": {
+      "toggleLabel": "Alihkan Mode Terjemahan AI Ganda",
+      "toggleShort": "AI Ganda",
+      "toggleActiveTooltip": "Mode Terjemahan AI Ganda aktif: masukan diterjemahkan ke Inggris dan balasan diterjemahkan kembali",
+      "toggleInactiveTooltip": "Aktifkan Mode Terjemahan AI Ganda",
+      "translatingReply": "Menerjemahkan balasan dengan model dasar…",
+      "showEnglishOriginal": "Lihat asli bahasa Inggris",
+      "showTranslated": "Lihat terjemahan",
+      "translationFailedFallback": "Terjemahan otomatis gagal; menampilkan balasan asli bahasa Inggris",
+      "showEnglishSent": "Lihat teks Inggris yang dikirim",
+      "hideEnglishSent": "Sembunyikan teks Inggris",
+      "inputTranslationFailedFallback": "Terjemahan masukan gagal; mengirim pesan asli"
     }
   },
   "ccAgent": {
