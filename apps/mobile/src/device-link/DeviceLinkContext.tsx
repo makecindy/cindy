@@ -20,6 +20,7 @@ import {
 import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgroundConnection';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { invokeSendEvidence } from './invokeSendEvidence';
+import { GOAL_STATUS_CHANNEL, observeGoalStatusOffer, readGoalStatus } from './goalStatus';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
@@ -1133,6 +1134,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       remoteResponseEvidenceEpochs,
       deviceId,
       () => sendOpenLinkWithAccessHandling(client, deviceId, allowProbe, checkAvailability, pendingReplyRecovery)
+        .then((accepted) => {
+          if (clientRef.current === client && openLinkInFlightRef.current.get(deviceId) === ownRequest) {
+            observeGoalStatusOffer(client, deviceId, accepted);
+          }
+          return accepted;
+        })
         .catch((err) => {
           noteSharedTaskPeerOffline(client, deviceId, err);
           throw err;
@@ -3104,7 +3111,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (client !== recoveryClient) finishLatest?.(false);
       else finishLatest?.sending();
       const lowPriority = opts?.background !== false && isLowPriorityRead(channel, args);
-      const execute = () => runMobilePrReadWithSupportCache(deviceId, channel, send);
+      const execute = () => channel === GOAL_STATUS_CHANNEL
+        ? readGoalStatus(client, deviceId, send)
+        : runMobilePrReadWithSupportCache(deviceId, channel, send);
       const canCoalesce = !(opts?.preSend || opts?.onRequestWritten || opts?.onNotSent);
       const runGated = () => lowPriority
         ? lowPriorityReadGateFor(client).run(
@@ -3848,19 +3857,20 @@ async function rebuildSessionSnapshot(
         sendOpts,
       ),
     ), applyProjection),
-    measured('goal', sendInvokeWithAccessHandling<MobileGoalStatusPayload | null | undefined>(
+    measured('goal', readGoalStatus(
       client,
       deviceId,
-      'maker:goal:get-status',
-      [sessionId],
-      sendOpts,
+      () => sendInvokeWithAccessHandling<MobileGoalStatusPayload | null>(
+        client, deviceId, GOAL_STATUS_CHANNEL, [sessionId], sendOpts,
+      ),
+      () => undefined,
     ), applyGoal),
   ]);
   const batchFailure = classifySnapshotBatchFailure([
     history,
     pending,
     projection,
-    goal,
+    ...(goal.status === 'fulfilled' && goal.value === undefined ? [] : [goal]),
   ]);
   if (batchFailure.kind === 'partial-transient') {
     throw Object.assign(new Error('partial snapshot needs retry'), {
