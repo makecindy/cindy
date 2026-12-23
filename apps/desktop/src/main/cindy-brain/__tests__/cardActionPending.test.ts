@@ -5,7 +5,9 @@ import { CardActionPendingTracker, type CardActionPendingChange } from '../cardA
 import { GhostCardService } from '../cardService';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
-import type { InstalledGhost } from '../../../shared/ghost';
+import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime';
+import { ghostRequiresCindyAccount, type InstalledGhost } from '../../../shared/ghost';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 const PUBLISH = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>';
 const PUBLISHING = '<div>Publishing the PR…</div>';
@@ -280,5 +282,103 @@ describe('card click lifecycle', () => {
     api.cancelCardActionPendingForGhost('github');
     expect(tracker.view('call')).toBeNull();
     expect(changes).toEqual([{ callId: 'call', sessionId: 's', pending: null }]);
+  });
+
+  it.each(['suspend', 'stop', 'crash'] as const)('cancels a running plugin’s pending click when its runtime %s stops without retirement', async cause => {
+    const load = createGhostProductionCallbacks<{
+      getGhostRuntime(): GhostRuntime;
+      suspendCindyAccountGhosts(): void;
+      getCardActionPendingTracker(): CardActionPendingTracker;
+    }>({
+      functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices', 'cancelCardActionPendingForGhost',
+        'suspendCindyAccountGhosts', 'getCardActionPendingTracker', 'clearCardActionPending'],
+      initialize: 'let runtimeSingleton = null, managerSingleton = deps.manager, cardActionPendingSingleton = null;',
+    });
+    const account = ghost('github');
+    account.manifest.network = {
+      hosts: ['api.example.test'],
+      secrets: [{ key: 'token', label: 'Token', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
+    };
+    const other = ghost('linear');
+    const handles = new Map<string, SandboxHandle>();
+    const noop = () => {};
+    const pendingPush = vi.fn();
+    const remoteChange = vi.fn();
+    const nodeStop = vi.fn();
+    const owner = { mode: 'cloud' as const, dataOwnerId: 'owner', generation: 1 };
+    const api = load({
+      GhostRuntime,
+      ghostRequiresCindyAccount,
+      manager: { list: () => [account, other] },
+      electronSandboxAdapter: {
+        create(installed: InstalledGhost) {
+          let onGone: ((details: { reason: string }) => void) | null = null;
+          const handle: SandboxHandle = {
+            load: async () => {},
+            destroy: noop,
+            crashForTest: () => onGone?.({ reason: 'crashed' }),
+            onGone: callback => { onGone = callback; },
+          };
+          handles.set(installed.manifest.id, handle);
+          return handle;
+        },
+      },
+      pluginRetirement: { admit: () => null, retire: async () => {} },
+      log: { info: noop, warn: noop },
+      hostToolPollGuardSingleton: null,
+      pluginDeviceSync: { invalidate: noop },
+      pluginLiveScreenViews: { invalidate: noop },
+      releasePluginUiRegions: noop,
+      releasePluginAppearance: noop,
+      getGhostPipeDispatcher: () => ({ onRuntimeState: noop }),
+      getGhostGrantConfirmBridge: () => null,
+      getGhostConfirmDialogBridge: () => null,
+      getGhostFormDialogBridge: () => null,
+      networkSlotSingleton: null,
+      fsSlotSingleton: null,
+      liveScreenHostSingleton: null,
+      getDesktopHostTerminalService: () => ({ disposePlugin: noop }),
+      disposePluginHostTools: noop,
+      modelPickerSingleton: null,
+      pluginInvocations: { invalidate: noop },
+      broadcastGhostRuntimeStates: noop,
+      getGhostNodeRuntimeBroker: () => ({ stop: nodeStop }),
+      getActiveAppSession: () => owner,
+      isSameAppSession: (left: typeof owner, right: typeof owner) => left === right,
+      isSameGhostMutationOwner: (expected: typeof owner) => expected === owner,
+      getGhostOwnerPushStamp: () => ({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation }),
+      GHOST_CARD_PENDING_CHANNEL: 'ghosts:card-pending',
+      CardActionPendingTracker,
+      randomUUID: () => 'click-id-000000000001',
+      broadcastGhostWindowPush: pendingPush,
+      notifyGhostCardRemoteChanged: remoteChange,
+      cardReplies: { clear: noop, forget: noop },
+    });
+    const runtime = api.getGhostRuntime();
+    expect(await runtime.spawn(account)).toEqual({ ok: true, state: 'running' });
+    expect(await runtime.spawn(other)).toEqual({ ok: true, state: 'running' });
+    const tracker = api.getCardActionPendingTracker();
+    const accountKey = installedGhostStoragePart(account);
+    const otherKey = installedGhostStoragePart(other);
+    tracker.begin({ callId: 'account-call', spawnCallId: 'account-call', ghostId: accountKey, sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'other-call', spawnCallId: 'other-call', ghostId: otherKey, sessionId: 's2', actionId: 'issue:create', label: 'Creating…' });
+    expect(tracker.isLocked('account-call')).toBe(true);
+    pendingPush.mockClear();
+    remoteChange.mockClear();
+
+    if (cause === 'suspend') api.suspendCindyAccountGhosts();
+    else if (cause === 'stop') runtime.stop(accountKey);
+    else handles.get('github')?.crashForTest();
+    await Promise.resolve();
+
+    expect(tracker.view('account-call')).toBeNull();
+    expect(tracker.isLocked('account-call')).toBe(false);
+    expect(tracker.view('other-call')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
+    expect(tracker.isLocked('other-call')).toBe(true);
+    expect(pendingPush).toHaveBeenCalledExactlyOnceWith('ghosts:card-pending',
+      { callId: 'account-call', pending: null },
+      { dataOwnerId: 'owner', ownerGeneration: 1 });
+    expect(remoteChange).toHaveBeenCalledExactlyOnceWith('s1', 'account-call');
+    if (cause === 'suspend') expect(nodeStop).toHaveBeenCalledExactlyOnceWith(accountKey);
   });
 });
