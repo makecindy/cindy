@@ -205,7 +205,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
     let previousRevoked: ReadonlySet<string> = new Set();
     const current = () => !disposed && owner === nextOwner && isDataOwnerGenerationCurrent(dataOwner);
     const isRevoked = (deviceId: string) => revokedDevicesStore.getSnapshot().has(deviceId);
-    const readRetry = createRemoteResourceReadRetry((deviceId) => {
+    const readRetry = createRemoteResourceReadRetry(deviceLink, (deviceId) => {
       if (!timers.has(deviceId)) void refresh(deviceId);
     });
 
@@ -262,7 +262,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
     function refresh(deviceId: string) {
       const host = eligibleHosts.get(deviceId);
       if (!host?.online || !relayAvailable || !current() || isRevoked(deviceId)) return;
-      if (readRetry.defer(deviceId)) return;
+      if (readRetry.blocked(deviceId)) return;
       const prePeerEpoch = getRemoteResourcePeerEpoch(deviceId);
       const preNow = Date.now();
       const preRemainingMs = remoteResourceCollectionCooldown.remainingMs(
@@ -292,7 +292,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
           || refreshes.get(deviceId) !== schedule
           || !eligibleHosts.get(deviceId)?.online
           || isRevoked(deviceId)
-          || readRetry.defer(deviceId)
+          || readRetry.blocked(deviceId)
         ) {
           return;
         }
@@ -362,9 +362,8 @@ export function useRemoteGroupAssistantSessionSync(): void {
       void refresh(deviceId);
     };
 
-    const resume = (deviceId: string) => {
-      readRetry.resume(deviceId);
-      void refresh(deviceId);
+    const refreshAfterLinkEvent = (deviceId: string) => {
+      if (readRetry.acceptLinkEvent(deviceId)) void refresh(deviceId);
     };
 
     const reconcile = (
@@ -496,6 +495,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
         push.deviceId,
         setTimeout(() => {
           timers.delete(push.deviceId);
+          readRetry.noteChange(push.deviceId);
           void refresh(push.deviceId);
         }, 500),
       );
@@ -510,14 +510,14 @@ export function useRemoteGroupAssistantSessionSync(): void {
         if (state.dataPathChangedDeviceId && wasOnline && relayAvailable) {
           const changedId = state.dataPathChangedDeviceId.trim();
           if (changedId && eligibleHosts.get(changedId)?.online) {
-            resume(changedId);
+            refreshAfterLinkEvent(changedId);
           }
           return;
         }
         if (relayAvailable) {
           if (!wasOnline) readRetry.clearAll();
           for (const [deviceId, host] of eligibleHosts) {
-            if (host.online) resume(deviceId);
+            if (host.online) refreshAfterLinkEvent(deviceId);
           }
         } else {
           cancelAllHosts();
@@ -525,7 +525,16 @@ export function useRemoteGroupAssistantSessionSync(): void {
       },
       onPeerReopen: (deviceId) => {
         if (!current() || !relayAvailable) return;
-        if (eligibleHosts.get(deviceId)?.online) resume(deviceId);
+        if (eligibleHosts.get(deviceId)?.online) refreshAfterLinkEvent(deviceId);
+      },
+      onPeerRestored: (deviceId) => {
+        if (!current() || !relayAvailable) return;
+        if (eligibleHosts.get(deviceId)?.online) recover(deviceId);
+      },
+      onResponsiveness: (deviceId, unresponsive, recovered) => {
+        if (!current() || !eligibleHosts.get(deviceId)?.online) return;
+        if (unresponsive) readRetry.markUnresponsive(deviceId);
+        else readRetry.acceptResponsive(deviceId, recovered);
       },
       onOwnershipResume: () => {
         if (!current()) return;
@@ -556,7 +565,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
       offPeerEvents();
       timers.forEach(clearTimeout);
       clearAllCooldownWakes();
-      readRetry.clearAll();
+      readRetry.dispose();
     };
   }, [nextOwner, dataOwner]);
 

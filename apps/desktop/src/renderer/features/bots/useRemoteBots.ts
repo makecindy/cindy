@@ -244,7 +244,7 @@ export function useRemoteBotSync(): void {
     const refreshedAtPeerEpoch = new Map<string, number>();
     let previousRevoked: ReadonlySet<string> = new Set();
     const current = () => !disposed && owner === nextOwner && isDataOwnerGenerationCurrent(dataOwner);
-    const readRetry = createRemoteResourceReadRetry((deviceId) => {
+    const readRetry = createRemoteResourceReadRetry(deviceLink, (deviceId) => {
       if (!timers.has(deviceId)) void refresh(deviceId);
     });
     const clearCooldownWake = (deviceId: string) => {
@@ -305,7 +305,7 @@ export function useRemoteBotSync(): void {
     function refresh(deviceId: string, refreshTasks = false) {
       const host = eligibleHosts.get(deviceId);
       if (!host?.online || !relayAvailable || !current() || revokedDevicesStore.has(deviceId)) return;
-      if (readRetry.defer(deviceId)) {
+      if (readRetry.blocked(deviceId)) {
         if (refreshTasks) taskRefreshes.add(deviceId);
         return;
       }
@@ -340,7 +340,7 @@ export function useRemoteBotSync(): void {
           || rosterRefreshes.get(deviceId) !== schedule
           || !liveHost?.online
           || revokedDevicesStore.has(deviceId)
-          || readRetry.defer(deviceId)
+          || readRetry.blocked(deviceId)
         ) {
           return;
         }
@@ -490,9 +490,9 @@ export function useRemoteBotSync(): void {
       void refresh(deviceId, legacyDelegationHosts.has(deviceId));
     };
 
-    const resume = (deviceId: string) => {
-      readRetry.resume(deviceId);
-      void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+    const refreshAfterLinkEvent = (deviceId: string) => {
+      if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+      if (readRetry.acceptLinkEvent(deviceId)) void refresh(deviceId);
     };
 
     const reconcile = (
@@ -664,6 +664,7 @@ export function useRemoteBotSync(): void {
         push.deviceId,
         setTimeout(() => {
           timers.delete(push.deviceId);
+          readRetry.noteChange(push.deviceId);
           const refreshTasks = taskRefreshes.has(push.deviceId);
           void refresh(push.deviceId, refreshTasks);
         }, 500),
@@ -678,14 +679,14 @@ export function useRemoteBotSync(): void {
         if (state.dataPathChangedDeviceId && wasOnline && relayAvailable) {
           const changedId = state.dataPathChangedDeviceId.trim();
           if (changedId && eligibleHosts.get(changedId)?.online) {
-            resume(changedId);
+            refreshAfterLinkEvent(changedId);
           }
           return;
         }
         if (relayAvailable) {
           if (!wasOnline) readRetry.clearAll();
           for (const [deviceId, host] of eligibleHosts) {
-            if (host.online) resume(deviceId);
+            if (host.online) refreshAfterLinkEvent(deviceId);
           }
         } else {
           timers.forEach(clearTimeout);
@@ -702,7 +703,19 @@ export function useRemoteBotSync(): void {
       },
       onPeerReopen: (deviceId) => {
         if (!current() || !relayAvailable) return;
-        if (eligibleHosts.get(deviceId)?.online) resume(deviceId);
+        if (eligibleHosts.get(deviceId)?.online) refreshAfterLinkEvent(deviceId);
+      },
+      onPeerRestored: (deviceId) => {
+        if (!current() || !relayAvailable) return;
+        if (eligibleHosts.get(deviceId)?.online) recover(deviceId);
+      },
+      onResponsiveness: (deviceId, unresponsive, recovered) => {
+        if (!current() || !eligibleHosts.get(deviceId)?.online) return;
+        if (unresponsive) readRetry.markUnresponsive(deviceId);
+        else {
+          if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+          readRetry.acceptResponsive(deviceId, recovered);
+        }
       },
       onOwnershipResume: () => {
         if (!current()) return;
@@ -735,7 +748,7 @@ export function useRemoteBotSync(): void {
       timers.forEach(clearTimeout);
       restoredCheckTimers.forEach(clearTimeout);
       clearAllCooldownWakes();
-      readRetry.clearAll();
+      readRetry.dispose();
     };
   }, [nextOwner, dataOwner]);
 

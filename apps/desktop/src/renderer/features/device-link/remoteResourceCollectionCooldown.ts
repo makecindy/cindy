@@ -182,6 +182,8 @@ const knownPeerVersions = new Map<string, string>();
 const presenceOfflinePeers = new Set<string>();
 const statusListeners = new Set<(payload: RemoteResourceDeviceLinkStatus) => void>();
 const reopenListeners = new Set<(deviceId: string) => void>();
+const restoredListeners = new Set<(deviceId: string) => void>();
+const responsivenessListeners = new Set<(deviceId: string, unresponsive: boolean, recovered: boolean) => void>();
 const ownershipResumeListeners = new Set<() => void>();
 let epochCounter = 0;
 let resetEpochBase = 0;
@@ -247,8 +249,8 @@ function resetAllPeers(cause: PeerResetCause = 'invalidate'): void {
   remoteResourceCollectionCooldown.clear();
 }
 
-function notifyReopen(deviceId: string): void {
-  for (const listener of [...reopenListeners]) listener(deviceId);
+function notifyReopen(deviceId: string, restored: boolean): void {
+  for (const listener of [...(restored ? restoredListeners : reopenListeners)]) listener(deviceId);
 }
 
 function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
@@ -276,9 +278,9 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       if (observedApi !== api) return;
       const id = event?.deviceId?.trim();
       if (!id) return;
-      presenceOfflinePeers.delete(id);
+      const restored = presenceOfflinePeers.delete(id);
       bumpPeerEpoch(id, 'link');
-      notifyReopen(id);
+      notifyReopen(id, restored);
     }),
     api.onPeerLinkReset?.((event) => {
       if (observedApi !== api) return;
@@ -286,7 +288,7 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       if (!id) return;
       if (event?.offline) markPresenceOffline(id);
       bumpPeerEpoch(id, 'link');
-      if (!event?.offline) notifyReopen(id);
+      if (!event?.offline) notifyReopen(id, false);
     }),
     api.onAccessRevoked?.((event) => {
       if (observedApi !== api) return;
@@ -302,7 +304,7 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       bumpPeerEpoch(id, 'invalidate');
       if (event?.enabled === true) {
         presenceOfflinePeers.delete(id);
-        notifyReopen(id);
+        notifyReopen(id, true);
       }
     }),
     api.onPresenceChanged?.((presence) => {
@@ -322,13 +324,16 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       const recoveredFromBlink = presenceOfflinePeers.delete(id);
       const versionChanged = noteRemoteResourcePeerVersion(id, presence.appVersion);
       if (versionChanged || recoveredFromBlink) {
-        notifyReopen(id);
+        notifyReopen(id, true);
       }
     }),
     api.onResponsivenessChanged?.((event) => {
-      if (observedApi !== api || event?.unresponsive !== false || event.recovered === false) return;
-      const id = event.deviceId?.trim();
-      if (id) notifyReopen(id);
+      if (observedApi !== api) return;
+      const id = event?.deviceId?.trim();
+      if (!id) return;
+      for (const listener of [...responsivenessListeners]) {
+        listener(id, event.unresponsive, event.recovered !== false);
+      }
     }),
     api.onOwnershipChanged?.((payload) => {
       if (observedApi !== api) return;
@@ -347,6 +352,7 @@ function maybeDetachPeerWatch(): void {
   if (
     statusListeners.size === 0
     && reopenListeners.size === 0
+    && responsivenessListeners.size === 0
     && ownershipResumeListeners.size === 0
   ) {
     detachWatch?.();
@@ -393,16 +399,23 @@ export function subscribeRemoteResourcePeerEvents(
   handlers: {
     onStatus: (payload: RemoteResourceDeviceLinkStatus) => void;
     onPeerReopen: (deviceId: string) => void;
+    onPeerRestored?: (deviceId: string) => void;
+    onResponsiveness?: (deviceId: string, unresponsive: boolean, recovered: boolean) => void;
     onOwnershipResume?: () => void;
   },
 ): () => void {
+  const onPeerRestored = handlers.onPeerRestored ?? handlers.onPeerReopen;
   ensurePeerWatch(api);
   statusListeners.add(handlers.onStatus);
   reopenListeners.add(handlers.onPeerReopen);
+  restoredListeners.add(onPeerRestored);
+  if (handlers.onResponsiveness) responsivenessListeners.add(handlers.onResponsiveness);
   if (handlers.onOwnershipResume) ownershipResumeListeners.add(handlers.onOwnershipResume);
   return () => {
     statusListeners.delete(handlers.onStatus);
     reopenListeners.delete(handlers.onPeerReopen);
+    restoredListeners.delete(onPeerRestored);
+    if (handlers.onResponsiveness) responsivenessListeners.delete(handlers.onResponsiveness);
     if (handlers.onOwnershipResume) ownershipResumeListeners.delete(handlers.onOwnershipResume);
     maybeDetachPeerWatch();
   };
@@ -414,6 +427,8 @@ export function __resetRemoteResourceCollectionCooldownForTests(): void {
   observedApi = undefined;
   statusListeners.clear();
   reopenListeners.clear();
+  restoredListeners.clear();
+  responsivenessListeners.clear();
   ownershipResumeListeners.clear();
   peerEpochs.clear();
   knownPeerVersions.clear();
