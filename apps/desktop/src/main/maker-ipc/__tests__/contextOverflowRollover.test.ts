@@ -2615,6 +2615,58 @@ describe('createContextOverflowRollover', () => {
     },
   );
 
+  it.each(['canonical', 'thread', 'routine', 'channel', 'group'] as const)(
+    'rebuilds a Pi companion (%s) session in place after 413 request_too_large with inline tool images',
+    async botRole => {
+      const source = [
+        msg('user', 'Inspect all diagrams and report back', 'u1'),
+        { ...msg('tool_use', { id: 'read-1', name: 'read', input: { path: 'a.png' } }, 'tu1'), toolUseId: 'read-1' },
+        { ...msg('tool_result', { content: [{ type: 'text', text: 'Diagram A checked' }, { type: 'image', data: 'IMG_BYTES_A' }] }, 'tr1'), toolUseId: 'read-1' },
+        { ...msg('tool_use', { id: 'read-2', name: 'read', input: { path: 'b.png' } }, 'tu2'), toolUseId: 'read-2' },
+        { ...msg('tool_result', { content: [{ type: 'text', text: 'Diagram B checked' }, { type: 'image', data: 'IMG_BYTES_B' }] }, 'tr2'), toolUseId: 'read-2' },
+        msg('error', { sdkError: '413 {"error":{"type":"request_too_large","message":"request body exceeds limit"}}' }, 'e1'),
+      ];
+      const deps = {
+        ...makeDeps(source, 'pi'),
+        listCompanionSessionIds: vi.fn(async () => ({ sessionIds: ['s1', 'companion-main'], chatsTruncated: false })),
+      };
+      const row = await deps.getSessionRow();
+      deps.getSessionRow.mockResolvedValue({ ...row, source: 'bot', botRole, model: 'pi-model', providerId: 'xd' });
+      const rollover = createContextOverflowRollover(deps);
+      await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+      await expect(rollover.prepareUnhealthySession('s1', undefined, true)).resolves.toBe(true);
+      expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+      expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.any(String), expect.any(Object), expect.anything());
+      const handoff = deps.setPendingHandoff.mock.calls[0]?.[1] as string;
+      expect(handoff).toContain('Diagram A checked');
+      expect(handoff).toContain('Diagram B checked');
+      expect(handoff).not.toContain('IMG_BYTES_A');
+      expect(handoff).not.toContain('IMG_BYTES_B');
+      expect(handoff).toContain('== Recalling earlier history (use when needed) ==');
+      expect(handoff).toContain('"session_ids":["s1","companion-main"]');
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+      expect(deps.onRebuilt).toHaveBeenCalledExactlyOnceWith('s1');
+    },
+  );
+
+  it('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery', async () => {
+    const source = [
+      msg('user', 'Compare screenshots', 'u1'),
+      { ...msg('tool_result', { content: [{ type: 'text', text: 'First screenshot read' }, { type: 'image', data: 'IMG_BYTES_1' }] }, 'tr1'), toolUseId: 'read-1' },
+      msg('error', { sdkError: 'HTTP 413 request_too_large: request body exceeds 33554432 bytes' }, 'e1'),
+      msg('user', 'Continue with summary', 'queued-1'),
+    ];
+    const deps = makeDeps(source, 'pi');
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, source: 'bot', botRole: 'canonical', providerId: 'xd' });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'queued-1', true)).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1] as string;
+    expect(handoff).toContain('First screenshot read');
+    expect(handoff).not.toContain('IMG_BYTES_1');
+    expect(handoff).not.toContain('Continue with summary');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it('serializes Pi byte recovery and honors cancellation before the rebuild commits', async () => {
     const deps = makeDeps([msg('user', 'Read', 'u'), msg('error', { sdkError: '413 Payload Too Large' }, 'e')]);
     const rollover = createContextOverflowRollover(deps);

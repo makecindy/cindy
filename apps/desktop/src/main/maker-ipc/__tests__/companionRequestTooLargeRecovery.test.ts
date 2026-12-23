@@ -1,0 +1,151 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  COMPACT_RECOVERY_FAILED_MARKER,
+  COMPACT_STILL_TOO_LARGE_MARKER,
+  compactOversizedCompanionSession,
+  type CompanionRequestTooLargeRecoveryDeps,
+} from '../companionRequestTooLargeRecovery';
+
+function makeHarness(overrides: Partial<CompanionRequestTooLargeRecoveryDeps> = {}) {
+  const queue = [{ clientId: 'queued-1', text: 'Continue after compaction' }];
+  const sent: string[] = [];
+  let clearedError = false;
+  const sessionId = 'companion-session-1';
+  const row = {
+    status: 'active',
+    source: 'bot',
+    botRole: 'canonical',
+    agentKind: 'pi',
+    remoteHostId: null,
+    agentDeviceId: null,
+    providerId: 'xd',
+    contextTokens: 120_000,
+  };
+  const drainQueueOnce = () => {
+    if (clearedError && queue.length > 0 && sent.length === 0) {
+      const head = queue.shift()!;
+      sent.push(head.text);
+    }
+  };
+  const deps: CompanionRequestTooLargeRecoveryDeps = {
+    sessionId,
+    row,
+    latestError: {
+      sdkError: '413 {"error":{"type":"request_too_large","message":"request body exceeds limit"}}',
+      createdAt: 200,
+      rowid: 20,
+    },
+    latestRebuildMeta: null,
+    hasLiveSession: vi.fn(() => true),
+    tryCompactLive: vi.fn(async () => ({ tokensBefore: 120_000, estimatedTokensAfter: 25_000 })),
+    rebuildSession: vi.fn(async () => {
+      clearedError = true;
+      drainQueueOnce();
+      return true;
+    }),
+    onCompactRecovered: vi.fn(() => {
+      clearedError = true;
+      drainQueueOnce();
+    }),
+    log: { info: vi.fn(), warn: vi.fn() },
+    ...overrides,
+  };
+  return { deps, sent, queue, isErrorCleared: () => clearedError };
+}
+
+describe('compactOversizedCompanionSession', () => {
+  it('compacts a live companion session, clears the error once, and dispatches queued work once', async () => {
+    const h = makeHarness();
+    const result = await compactOversizedCompanionSession(h.deps);
+    expect(result).toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 25_000 });
+    expect(h.deps.tryCompactLive).toHaveBeenCalledTimes(1);
+    expect(h.deps.rebuildSession).not.toHaveBeenCalled();
+    expect(h.deps.onCompactRecovered).toHaveBeenCalledExactlyOnceWith('companion-session-1');
+    expect(h.isErrorCleared()).toBe(true);
+    expect(h.sent).toEqual(['Continue after compaction']);
+  });
+
+  it.each([
+    ['noop', async () => ({ noop: true })],
+    ['ineffective', async () => ({ tokensBefore: 120_000, estimatedTokensAfter: 120_000 })],
+    ['413-throw', async () => { throw new Error('pi compact failed: 413 {"error":{"type":"request_too_large"}}'); }],
+    ['timeout-throw', async () => { throw new Error('pi rpc timeout after 1000ms: compact'); }],
+  ])('falls back to text handoff rebuild when live compact is %s', async (_mode, tryCompactLive) => {
+    const h = makeHarness({ tryCompactLive: vi.fn(tryCompactLive) });
+    const result = await compactOversizedCompanionSession(h.deps);
+    expect(result).toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 0 });
+    expect(h.deps.tryCompactLive).toHaveBeenCalledTimes(1);
+    expect(h.deps.rebuildSession).toHaveBeenCalledTimes(1);
+    expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
+    expect(h.isErrorCleared()).toBe(true);
+    expect(h.sent).toEqual(['Continue after compaction']);
+  });
+
+  it('rebuilds a cold companion session directly without trying to resume a bloated runtime', async () => {
+    const h = makeHarness({ hasLiveSession: vi.fn(() => false) });
+    const result = await compactOversizedCompanionSession(h.deps);
+    expect(result).toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 0 });
+    expect(h.deps.tryCompactLive).not.toHaveBeenCalled();
+    expect(h.deps.rebuildSession).toHaveBeenCalledTimes(1);
+    expect(h.isErrorCleared()).toBe(true);
+    expect(h.sent).toEqual(['Continue after compaction']);
+  });
+
+  it('fails explicitly without clearing the error or resending when compact and rebuild both fail', async () => {
+    const h = makeHarness({
+      tryCompactLive: vi.fn(async () => {
+        throw new Error('pi compact failed: 413 {"error":{"type":"request_too_large"}}');
+      }),
+      rebuildSession: vi.fn(async () => false),
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow(COMPACT_STILL_TOO_LARGE_MARKER);
+    expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
+    expect(h.isErrorCleared()).toBe(false);
+    expect(h.sent).toEqual([]);
+    expect(h.queue).toHaveLength(1);
+  });
+
+  it('fails with recovery error when non-413 compact fails and rebuild throws', async () => {
+    const h = makeHarness({
+      latestError: { sdkError: '413 Payload Too Large', createdAt: 200, rowid: 20 },
+      tryCompactLive: vi.fn(async () => { throw new Error('disk full'); }),
+      rebuildSession: vi.fn(async () => { throw new Error('db locked'); }),
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow(COMPACT_RECOVERY_FAILED_MARKER);
+    expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
+    expect(h.isErrorCleared()).toBe(false);
+    expect(h.sent).toEqual([]);
+  });
+
+  it('blocks repeated recovery immediately when text still exceeds 32 MiB after a prior rebuild', async () => {
+    const h = makeHarness({
+      latestError: {
+        sdkError: '413 {"error":{"type":"request_too_large","message":"Request text exceeds the local 32 MiB request budget after image recovery."}}',
+        createdAt: 300,
+        rowid: 30,
+      },
+      latestRebuildMeta: { createdAt: 250, rowid: 25 },
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow(COMPACT_STILL_TOO_LARGE_MARKER);
+    expect(h.deps.tryCompactLive).not.toHaveBeenCalled();
+    expect(h.deps.rebuildSession).not.toHaveBeenCalled();
+    expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
+    expect(h.isErrorCleared()).toBe(false);
+    expect(h.sent).toEqual([]);
+  });
+
+  it('rethrows guard errors from beforeDelivery without falling back to rebuild', async () => {
+    const h = makeHarness({
+      tryCompactLive: vi.fn(async (_instructions, _beforeMutation, beforeDelivery) => {
+        await beforeDelivery?.();
+        return { noop: true };
+      }),
+      beforeDelivery: vi.fn(async () => { throw new Error('OWNER_CHANGED'); }),
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow('OWNER_CHANGED');
+    expect(h.deps.rebuildSession).not.toHaveBeenCalled();
+    expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
+    expect(h.isErrorCleared()).toBe(false);
+    expect(h.sent).toEqual([]);
+  });
+});

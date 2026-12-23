@@ -19421,6 +19421,12 @@
     "errorBanner": {
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
       "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。",
+      "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
+      "requestStillTooLarge": "壓縮或重建後請求仍超過大小限制，請精簡目前訊息或移除大附件後再試，已避免重複發送。",
+      "compactAndRecoverCompanion": "壓縮並恢復目前夥伴對話",
+      "compactAndRecoverCompanionTitle": "壓縮或以文字交接重建目前夥伴對話，保留身分與待發佇列",
+      "compactAndRecoverSuccess": "已壓縮並恢復目前夥伴對話",
+      "compactAndRecoverFailed": "未能壓縮或恢復目前夥伴對話，請稍後再試或精簡內容。",
       "codexHelperUnavailable": "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。",
       "codexHelperUnverified": "未能確認此任務的 cindy_helper 是否可用，任務結果可能無法回傳。",
       "requestFormatError": "應用程式送出的請求格式有誤，本次回覆未能完成。",

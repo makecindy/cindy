@@ -1652,11 +1652,14 @@ import {
 import {
   createContextOverflowRollover,
   canContinueContextRecovery,
+  isBotChatContext,
   isContextOverflowErrorData,
   isOversizedHistoryErrorData,
   isPiPromptRpcTimeoutError,
   persistedUserContentToWireMessage,
+  readPiRequestBodyRejectionError,
 } from './contextOverflowRollover.js';
+import { compactOversizedCompanionSession } from './companionRequestTooLargeRecovery.js';
 import {
   classifyCodexHistoryOversized,
   reserveCodexForkCleanup,
@@ -29184,6 +29187,51 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
         if (row?.agentKind === 'acp') {
           return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions);
+        }
+      }
+      const recoveryRow = await readContextRecoverySession(sessionId);
+      if (
+        recoveryRow &&
+        recoveryRow.status === 'active' &&
+        !recoveryRow.remoteHostId &&
+        !recoveryRow.agentDeviceId &&
+        recoveryRow.agentKind === 'pi' &&
+        isBotChatContext(recoveryRow) &&
+        !isHeadlessGhostSetupTurn(sessionId) &&
+        !bindingStore.findByTarget(sessionId)
+      ) {
+        await drainPersistQueue();
+        const history = await listMessagesForAgentHandoff(sessionId, 400);
+        const latestRejection = readPiRequestBodyRejectionError(history, undefined, recoveryRow.providerId);
+        if (latestRejection) {
+          const latestRebuildMeta = await findLatestContextRebuildMeta(sessionId);
+          return compactOversizedCompanionSession({
+            sessionId,
+            instructions,
+            row: recoveryRow,
+            latestError: latestRejection,
+            latestRebuildMeta,
+            hasLiveSession: () => Boolean(maker.getSession(sessionId)),
+            tryCompactLive: async (compactInstructions, guardMutation, guardDelivery) => {
+              const live = maker.getSession(sessionId);
+              if (!live?.capabilities.manualCompact?.supported) return { noop: true };
+              if (live.isTurnRunning()) {
+                throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
+              }
+              await guardMutation?.();
+              return live.compactSession(compactInstructions, guardDelivery);
+            },
+            rebuildSession: async () => {
+              if (!contextOverflowRolloverHolder) return false;
+              return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true);
+            },
+            onCompactRecovered: (id) => {
+              agentInputCoordinatorHolder?.clearError(id);
+            },
+            beforeMutation,
+            beforeDelivery,
+            log,
+          });
         }
       }
       try {

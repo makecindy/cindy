@@ -19422,6 +19422,12 @@
     "errorBanner": {
       "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
       "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。",
+      "companionRequestTooLarge": "当前伙伴对话的历史请求超过本机 Proxy 大小限制。可压缩或重建当前对话以保留文字进度与待发队列，再继续对话。",
+      "requestStillTooLarge": "压缩或重建后请求仍超过大小限制，请精简当前消息或移除大附件后再试，已避免重复发送。",
+      "compactAndRecoverCompanion": "压缩并恢复当前伙伴对话",
+      "compactAndRecoverCompanionTitle": "压缩或以文字交接重建当前伙伴对话，保留身份与待发队列",
+      "compactAndRecoverSuccess": "已压缩并恢复当前伙伴对话",
+      "compactAndRecoverFailed": "未能压缩或恢复当前伙伴对话，请稍后再试或精简内容。",
       "codexHelperUnavailable": "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。",
       "codexHelperUnverified": "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。",
       "requestFormatError": "应用发送的请求格式有误，本次回复未能完成。",

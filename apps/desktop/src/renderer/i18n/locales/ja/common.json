@@ -19422,6 +19422,12 @@
     "errorBanner": {
       "companionModelRequired": "このチャットで利用できるモデルを選ぶか、メインのコンピューターで「設定 → モデルプロバイダー → スマートルーティング」から仲間のモデルを設定し、元のメッセージを再試行してください。",
       "companionDefaultModelHint": "{{message}}仲間のデフォルトモデルを変更したばかりの場合は、「プロバイダー → スマートルーティング」で元のモデルに戻せます。",
+      "companionRequestTooLarge": "この相棒との会話がローカルプロキシのリクエストサイズ上限を超えました。テキストの進捗と待機キューを保持したまま圧縮または再構築して続行できます。",
+      "requestStillTooLarge": "圧縮または再構築後もリクエストがサイズ上限を超えています。再送信は行っていません。内容を短くするか大きな添付ファイルを外してからお試しください。",
+      "compactAndRecoverCompanion": "圧縮して相棒の会話を再開",
+      "compactAndRecoverCompanionTitle": "相棒のIDと待機キューを保持したまま圧縮またはテキスト引き継ぎで再構築します",
+      "compactAndRecoverSuccess": "相棒の会話を圧縮して再開しました",
+      "compactAndRecoverFailed": "相棒の会話を圧縮または再開できませんでした。後でもう一度試すか内容を短くしてください。",
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",

@@ -68,3 +68,54 @@ export function isInputItemLimitRejection(error: string, provider?: string): boo
 export function isContextOverflowErrorMessage(message: string): boolean {
   return CONTEXT_OVERFLOW_RE.test(message) || CONTEXT_OVERFLOW_SHORT_CODE_RE.test(message) || llamaContextSizeRejection(message) !== undefined;
 }
+
+const REQUEST_BODY_TOO_LARGE_STATUS_RE = /^(?:HTTP\s+)?413[\s:]+(.+)$/is;
+const REQUEST_BODY_TOO_LARGE_PHRASE_RE =
+  /^(?:(?:request entity|payload) too large|(?:failed to buffer the request body:\s*)?length limit exceeded|upstream rejected this request as too large|request text exceeds the local 32 mib request budget(?: after image recovery)?)\.?$/i;
+
+export const COMPACT_STILL_TOO_LARGE_MARKER = '[COMPACT_STILL_TOO_LARGE]';
+export const COMPACT_RECOVERY_FAILED_MARKER = '[COMPACT_RECOVERY_FAILED]';
+
+export function isRequestBodyTooLargeRejection(raw: string): boolean {
+  const body = REQUEST_BODY_TOO_LARGE_STATUS_RE.exec(raw.trim())?.[1];
+  if (!body) return false;
+  if (/^request_too_large\b/i.test(body) || REQUEST_BODY_TOO_LARGE_PHRASE_RE.test(body)) {
+    return true;
+  }
+  if (!body.startsWith('{')) return false;
+  try {
+    const envelope = JSON.parse(body);
+    return (envelope?.error ?? envelope)?.type === 'request_too_large';
+  } catch {
+    return false;
+  }
+}
+
+export function isRequestBodyTooLargeAfterRecovery(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    message.includes(COMPACT_STILL_TOO_LARGE_MARKER) ||
+    lower.includes('request text exceeds the local 32 mib request budget after image recovery')
+  );
+}
+
+export function isRequestBodyTooLargeErrorMessage(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed) return false;
+  if (
+    isRequestBodyTooLargeAfterRecovery(trimmed) ||
+    trimmed.includes('PI_REQUEST_BODY_RECOVERY_EXHAUSTED')
+  ) {
+    return true;
+  }
+  const unwrapped = trimmed.replace(/^(?:API\s+Error|Error|pi compact failed):\s*/i, '');
+  if (isRequestBodyTooLargeRejection(unwrapped)) return true;
+  const body = unwrapUpstreamErrorBody(trimmed);
+  if (!body.startsWith('{')) return false;
+  try {
+    const envelope = JSON.parse(body);
+    return (envelope?.error ?? envelope)?.type === 'request_too_large';
+  } catch {
+    return false;
+  }
+}
