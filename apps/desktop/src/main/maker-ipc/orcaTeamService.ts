@@ -1084,6 +1084,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           case 'SEND_FAILED':
           case 'PLUGIN_TURN_SKIPPED':
           case 'PLUGIN_TURN_BLOCKED':
+          case 'COMPACT_NOOP':
             return 'AGENT_NOT_READY';
         }
       })();

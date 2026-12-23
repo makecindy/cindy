@@ -91,6 +91,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   attachHandoffToUserMessage,
   extractPlainText,
+  isCompactSlashCommand,
   isPureControlSlashCommand,
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
@@ -1762,6 +1763,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const dispatchOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
       const scheduledDispatch = !!dispatchOrigin && typeof dispatchOrigin === 'object' &&
         (dispatchOrigin as { kind?: unknown }).kind === 'scheduler';
+      const shouldSkipCompactAfterRebuild = async (agentKind: unknown, nativeSessionId: unknown): Promise<boolean> =>
+        agentKind === 'claude-code' &&
+        (!nativeSessionId || nativeSessionId === '<pending>') &&
+        isCompactSlashCommand(message) &&
+        Boolean(await deps.peekPendingHandoff?.(sessionId));
       if (!sess) {
         if (!createOpts)
           throwIpcError('NOT_FOUND', `Session ${sessionId} not found and no createOpts provided`);
@@ -1769,6 +1775,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.reconcileCreateOptsWithDb?.(sessionId, co);
         recovery?.assertCurrent();
         if (!retryCurrent()) return supersededAcpRetry();
+        if (await shouldSkipCompactAfterRebuild(co.agentKind, co.resumeSessionId)) {
+          deps.log.info('send: skipped /compact on freshly rebuilt Claude Code session with pending handoff', { sessionId });
+          return toCompatibleMakerSendResult(createHostSendFailure('COMPACT_NOOP', 'Nothing to compact yet'));
+        }
         const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery, scheduledDispatch);
         if (lazy.kind === 'failure') {
           if (recovery) throw recovery.error;
@@ -1804,6 +1814,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (!retryCurrent() || (retryGeneration !== undefined && sess.agentKind !== 'acp')) return supersededAcpRetry();
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
+      }
+      if (await shouldSkipCompactAfterRebuild(sess.agentKind, sess.sdkSessionId)) {
+        deps.log.info('send: skipped /compact on empty Claude Code session with pending handoff', { sessionId });
+        return toCompatibleMakerSendResult(createHostSendFailure('COMPACT_NOOP', 'Nothing to compact yet'));
       }
       if (requestedSendOpts.toolsDisabled && sess.agentKind === 'acp'
         && sess.capabilities?.turnPermissionPolicy?.supported.supported !== true) {

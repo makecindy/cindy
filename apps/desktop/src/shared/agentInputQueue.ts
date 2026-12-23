@@ -391,6 +391,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   queueInteractionLocks: string[];
   queueEditLocks: string[];
   queueAbortPending: boolean;
+  compactNoop?: true;
   error: string | null;
   errorInstanceId?: string;
   errorPersistId?: string | null;

@@ -2725,6 +2725,18 @@ export class AgentInputCoordinator {
       if (receipt.state === 'waiting') {
         return this.deferCompactAfterSessionRunning(sessionId, active, request, reason, receipt.message);
       }
+      if (receipt.state === 'noop') {
+        const latest = this.getState(sessionId);
+        latest.activeTurn = null;
+        latest.error = null;
+        clearErrorProjectionSignals(latest);
+        latest.stickyError = null;
+        latest.recovery = null;
+        const projection = this.emit(sessionId, true);
+        this.deps.onQueueEmptied?.(sessionId);
+        this.scheduleDrain(sessionId, 'compact-noop');
+        return projection;
+      }
       if (receipt.state === 'refused') {
         const latest = this.getState(sessionId);
         latest.activeTurn = null;
@@ -5987,7 +5999,7 @@ export class AgentInputCoordinator {
     return state;
   }
 
-  private emit(sessionId: string): void {
+  private emit(sessionId: string, compactNoop = false): AgentInputProjection {
     const state = this.states.get(sessionId);
     if (this.remoteAutoBridgeWaits.has(sessionId)
       && !state?.pendingQueue.some(item => item.held !== true && item.origin?.kind === 'orca' && item.origin.autoBridge === true)) {
@@ -5998,8 +6010,12 @@ export class AgentInputCoordinator {
         if (!state.pendingQueue.some(item => item.clientId === id)) state.pendingEdits.delete(id);
       }
     }
-    this.emitProjection(sessionId);
+    const projection = compactNoop
+      ? { ...this.getProjection(sessionId), compactNoop: true as const }
+      : this.getProjection(sessionId);
+    this.emitProjection(sessionId, projection);
     this.maybePersistQueueSnapshot(sessionId);
+    return projection;
   }
 
   private computeQueueSnapshotItems(sessionId: string, state: SessionInputState): AgentInputQueueSnapshotItem[] {
@@ -7863,7 +7879,7 @@ export class AgentInputCoordinator {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     this.discardDeferredResumableCandidate(sessionId, active);
     const latest = this.getState(sessionId);
-    if (result.kind === 'host-send' && result.code === 'PLUGIN_TURN_SKIPPED') {
+    if (result.kind === 'host-send' && (result.code === 'PLUGIN_TURN_SKIPPED' || result.code === 'COMPACT_NOOP')) {
       latest.activeTurn = null;
       if (latest.remoteStartupLease?.clientId === item.clientId) {
         this.cancelRemoteStartupLease(latest, { clearProjection: true });
@@ -7871,8 +7887,15 @@ export class AgentInputCoordinator {
       this.notifyRejectedUserTurn(sessionId, item);
       if (active.persisted) this.notifyUndispatchedUserTurn(sessionId, item, 'cancelled');
       else this.discardQueuedMessage(sessionId, item);
-      this.emit(sessionId);
-      this.scheduleDrain(sessionId, 'runtime-plugin-skipped');
+      if (result.code === 'COMPACT_NOOP') {
+        latest.error = null;
+        clearErrorProjectionSignals(latest);
+        latest.stickyError = null;
+        latest.recovery = null;
+        this.rememberQueueWithdrawal(latest, item.clientId);
+      }
+      this.emit(sessionId, result.code === 'COMPACT_NOOP');
+      this.scheduleDrain(sessionId, result.code === 'COMPACT_NOOP' ? 'compact-noop' : 'runtime-plugin-skipped');
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }

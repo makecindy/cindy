@@ -10668,3 +10668,234 @@ describe('Orca roster notes at new turn dispatch', () => {
     });
   });
 });
+
+describe('Claude Code /compact after context rebuild (#24097)', () => {
+  const createClaudeOpts = (resumeSessionId?: string): MakerSessionCreateOpts => ({
+    agentKind: 'claude-code',
+    workingDir: 'C:\\repo',
+    model: 'claude-sonnet-4-6',
+    ...(resumeSessionId ? { resumeSessionId } : {}),
+  });
+
+  it('skips bare and argumented /compact when rebuild already completed and preserves handoff for the next normal turn', async () => {
+    const handoffs = createAgentHandoffPendingRegistry(async () => null);
+    handoffs.set('session-1', '[Session context rebuild · internal context]\nEarlier decisions.');
+    let liveSession: ReturnType<typeof createSession> | undefined;
+    const sentMessages: Array<UserMessage | string> = [];
+    const { deps } = createDeps({
+      getSession: vi.fn(() => liveSession),
+      reconcileCreateOptsWithDb: vi.fn(async (_sid, co) => {
+        co.agentKind = 'claude-code';
+        co.resumeSessionId = liveSession?.sdkSessionId;
+      }),
+      bootstrapSession: vi.fn(async (opts) => {
+        liveSession = createSession({
+          id: opts.id ?? 'session-1',
+          agentKind: 'claude-code',
+          workDir: opts.workingDir,
+          sdkSessionId: 'sdk-rebuilt-1',
+        });
+        liveSession.send = vi.fn(async (msg) => {
+          sentMessages.push(msg);
+          return { accepted: true as const };
+        });
+        return { session: liveSession, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      peekPendingHandoff: (sid) => handoffs.peek(sid),
+      consumePendingHandoff: (sid) => handoffs.consume(sid),
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    const bare = await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/compact' }, createClaudeOpts());
+    expect(bare).toMatchObject({ accepted: false, reason: 'COMPACT_NOOP', outcome: { kind: 'host-send', code: 'COMPACT_NOOP' } });
+    const withArgs = await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/compact focus on API' }, createClaudeOpts());
+    expect(withArgs).toMatchObject({ accepted: false, reason: 'COMPACT_NOOP', outcome: { kind: 'host-send', code: 'COMPACT_NOOP' } });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(await handoffs.peek('session-1')).toContain('Earlier decisions.');
+
+    const first = await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Continue work' }, createClaudeOpts());
+    expect(first.accepted).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sentMessages[0])).toContain('Earlier decisions.');
+    expect(JSON.stringify(sentMessages[0])).toContain('Continue work');
+    expect(await handoffs.peek('session-1')).toBeNull();
+
+    const second = await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Follow up' }, createClaudeOpts());
+    expect(second.accepted).toBe(true);
+    expect(JSON.stringify(sentMessages[1])).not.toContain('Earlier decisions.');
+  });
+
+  it('skips /compact when prepareUnhealthySession rebuilds the session during the /compact call', async () => {
+    const handoffs = createAgentHandoffPendingRegistry(async () => null);
+    let liveSession: ReturnType<typeof createSession> | undefined = createSession({
+      id: 'session-1',
+      agentKind: 'claude-code',
+      sdkSessionId: 'sdk-overflowed',
+    });
+    let dbSdkSessionId: string | undefined = 'sdk-overflowed';
+    const { deps } = createDeps({
+      getSession: vi.fn(() => liveSession),
+      prepareUnhealthySession: vi.fn(async (sid) => {
+        liveSession = undefined;
+        dbSdkSessionId = undefined;
+        handoffs.set(sid, '[Session context rebuild · internal context]\nRebuilt on demand.');
+        return true;
+      }),
+      reconcileCreateOptsWithDb: vi.fn(async (_sid, co) => {
+        co.agentKind = 'claude-code';
+        co.resumeSessionId = dbSdkSessionId;
+      }),
+      peekPendingHandoff: (sid) => handoffs.peek(sid),
+      consumePendingHandoff: (sid) => handoffs.consume(sid),
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    const res = await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/compact' }, createClaudeOpts('sdk-overflowed'));
+    expect(deps.prepareUnhealthySession).toHaveBeenCalledTimes(1);
+    expect(res).toMatchObject({ accepted: false, reason: 'COMPACT_NOOP', outcome: { kind: 'host-send', code: 'COMPACT_NOOP' } });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(await handoffs.peek('session-1')).toContain('Rebuilt on demand.');
+  });
+
+  it('keeps /compact unchanged for sessions with existing native conversation (with or without unconsumed handoff)', async () => {
+    const handoffs = createAgentHandoffPendingRegistry(async () => null);
+    const liveSend = vi.fn(async () => ({ accepted: true as const }));
+    const live = createSession({ id: 'session-live', agentKind: 'claude-code', sdkSessionId: 'sdk-active' });
+    live.send = liveSend;
+    const { deps: liveDeps } = createDeps({
+      getSession: vi.fn(() => live),
+      peekPendingHandoff: (sid) => handoffs.peek(sid),
+    }, live);
+    const liveTx = createMakerSendTransaction(liveDeps);
+
+    expect((await liveTx.sendToAgentAccepted('session-live', { type: 'user', content: '/compact' }, createClaudeOpts('sdk-active'))).accepted).toBe(true);
+    handoffs.set('session-live', '[Session context rebuild · internal context]\nStill pending.');
+    expect((await liveTx.sendToAgentAccepted('session-live', { type: 'user', content: '/compact' }, createClaudeOpts('sdk-active'))).accepted).toBe(true);
+    expect(liveSend).toHaveBeenCalledTimes(2);
+
+    const coldSend = vi.fn(async () => ({ accepted: true as const }));
+    handoffs.set('session-cold', '[Session context rebuild · internal context]\nCold pending.');
+    const { deps: coldDeps } = createDeps({
+      getSession: vi.fn(() => undefined),
+      reconcileCreateOptsWithDb: vi.fn(async (_sid, co) => {
+        co.agentKind = 'claude-code';
+        co.resumeSessionId = 'sdk-persisted';
+      }),
+      bootstrapSession: vi.fn(async (opts) => {
+        const resumed = createSession({ id: opts.id ?? 'session-cold', agentKind: 'claude-code', sdkSessionId: 'sdk-persisted' });
+        resumed.send = coldSend;
+        return { session: resumed, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      peekPendingHandoff: (sid) => handoffs.peek(sid),
+    });
+    const coldTx = createMakerSendTransaction(coldDeps);
+    expect((await coldTx.sendToAgentAccepted('session-cold', { type: 'user', content: '/compact' }, createClaudeOpts())).accepted).toBe(true);
+    expect(coldDeps.bootstrapSession).toHaveBeenCalledTimes(1);
+    expect(coldSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips /compact on a live empty Claude Code session with no sdkSessionId and pending handoff', async () => {
+    const handoffs = createAgentHandoffPendingRegistry(async () => null);
+    handoffs.set('session-empty-live', '[Session context rebuild · internal context]\nEmpty live handoff.');
+    const live = createSession({ id: 'session-empty-live', agentKind: 'claude-code', sdkSessionId: undefined });
+    const liveSend = vi.fn(async () => ({ accepted: true as const }));
+    live.send = liveSend;
+    const { deps } = createDeps({
+      getSession: vi.fn(() => live),
+      peekPendingHandoff: (sid) => handoffs.peek(sid),
+      consumePendingHandoff: (sid) => handoffs.consume(sid),
+    }, live);
+    const tx = createMakerSendTransaction(deps);
+
+    const res = await tx.sendToAgentAccepted('session-empty-live', { type: 'user', content: '/compact' }, createClaudeOpts());
+    expect(res).toMatchObject({ accepted: false, reason: 'COMPACT_NOOP', outcome: { kind: 'host-send', code: 'COMPACT_NOOP' } });
+    expect(liveSend).not.toHaveBeenCalled();
+    expect(await handoffs.peek('session-empty-live')).toContain('Empty live handoff.');
+  });
+
+  it('settles coordinator cleanly without sticking queue or running state, and drains subsequent normal input with handoff once', async () => {
+    const handoffs = createAgentHandoffPendingRegistry(async () => null);
+    handoffs.set('session-q', '[Session context rebuild · internal context]\nQueued handoff.');
+    let liveSession: ReturnType<typeof createSession> | undefined;
+    const sentMessages: Array<UserMessage | string> = [];
+    const { deps } = createDeps({
+      getSession: vi.fn(() => liveSession),
+      reconcileCreateOptsWithDb: vi.fn(async (_sid, co) => {
+        co.agentKind = 'claude-code';
+        co.resumeSessionId = liveSession?.sdkSessionId;
+      }),
+      bootstrapSession: vi.fn(async (opts) => {
+        liveSession = createSession({ id: opts.id ?? 'session-q', agentKind: 'claude-code', sdkSessionId: 'sdk-q-1' });
+        liveSession.send = vi.fn(async (msg) => {
+          sentMessages.push(msg);
+          return { accepted: true as const };
+        });
+        return { session: liveSession, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      peekPendingHandoff: (sid) => handoffs.peek(sid),
+      consumePendingHandoff: (sid) => handoffs.consume(sid),
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const projections: Array<ReturnType<AgentInputCoordinator['getProjection']>> = [];
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (id, msg, opts, sendOpts) =>
+        (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
+      emitProjection: (p) => projections.push(p),
+      isTurnRunning: () => false,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => liveSession?.sdkSessionId,
+      touchUserSend: async () => {},
+      steerToAgent: vi.fn(),
+      abortSession: vi.fn(),
+      createUserMessage: vi.fn(),
+    });
+
+    const afterCompact = await queue.compact('session-q', {
+      agentKind: 'claude-code',
+      workingDir: 'C:\\repo',
+      model: 'claude-sonnet-4-6',
+    });
+    expect(afterCompact.turnInProgress).toBe(false);
+    expect(afterCompact.error).toBeNull();
+    expect(afterCompact.recovery).toBeNull();
+    expect(afterCompact.compactNoop).toBe(true);
+    expect(projections.at(-1)?.compactNoop).toBe(true);
+    expect(queue.getProjection('session-q').compactNoop).toBeUndefined();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+
+    const baseItem = (clientId: string, text: string): AgentInputQueuedMessage => ({
+      clientId,
+      text,
+      persistedContent: text,
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'ask',
+      workingDir: 'C:\\repo',
+      chatMessage: { clientId, role: 'user', content: text },
+      createOpts: { agentKind: 'claude-code', workingDir: 'C:\\repo', model: 'claude-sonnet-4-6' },
+    });
+    const beforeEnqueueProjections = projections.length;
+    queue.enqueue('session-q', baseItem('c-1', '/compact focus'), { deferDrain: true });
+    queue.enqueue('session-q', baseItem('u-1', 'Actual next message'), { deferDrain: true });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+
+    expect(sentMessages).toHaveLength(1);
+    expect(JSON.stringify(sentMessages[0])).toContain('Queued handoff.');
+    expect(JSON.stringify(sentMessages[0])).toContain('Actual next message');
+    expect(await handoffs.peek('session-q')).toBeNull();
+    const settled = queue.getProjection('session-q');
+    expect(settled.pendingQueue).toEqual([]);
+    expect(settled.error).toBeNull();
+    expect(settled.recovery).toBeNull();
+    expect(settled.compactNoop).toBeUndefined();
+    expect(settled.withdrawnQueueClientIds).toContain('c-1');
+    const afterEnqueueProjections = projections.slice(beforeEnqueueProjections);
+    const noopPushes = afterEnqueueProjections.filter((p) => p.compactNoop === true);
+    expect(noopPushes).toHaveLength(1);
+    expect(noopPushes[0]?.withdrawnQueueClientIds).toContain('c-1');
+    expect(afterEnqueueProjections.at(-1)?.compactNoop).toBeUndefined();
+  });
+});

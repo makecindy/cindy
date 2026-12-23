@@ -1951,6 +1951,7 @@ export function cancelRemoteOptimisticSendsForDataOwnerBoundary(
   invalidateLiveIngressForDataOwnerBoundary();
   if (options.finalizeSessions !== false) finalizeSessionsForDataOwnerBoundary();
   invalidateInputProjectionRequestsForDataOwnerBoundary();
+  _localCompactRequestSessions.clear();
   for (const sessionId of remoteClearFences.keys()) {
     clearRemoteClearFence(sessionId, { pump: false });
   }
@@ -3374,6 +3375,7 @@ function getLastInboundEventAt(sessionId: string): number | undefined {
 
 function bumpRendererClearGeneration(sessionId: string): void {
   _disposedLiveErrorIntents.delete(sessionId);
+  _localCompactRequestSessions.delete(sessionId);
   forgetSteerImageNames(sessionId);
   rendererClearGenerationBySession.set(
     sessionId,
@@ -3425,6 +3427,7 @@ function _purgeSession(
   syncPendingIssueConfirmSession(sessionId, false);
   syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
+  _localCompactRequestSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
   pendingLocalRetryIntents.delete(sessionId);
   _stopTransitions.delete(sessionId);
@@ -5030,6 +5033,7 @@ function restoreHiddenFailure(state: SessionChatState): SessionChatState {
   };
 }
 
+const _localCompactRequestSessions = new Set<string>();
 function applyInputProjection(
   projection: AgentInputProjection,
   opts: { supersedeQueries?: boolean } = {},
@@ -5074,6 +5078,10 @@ function applyInputProjection(
   }
   if (opts.supersedeQueries !== false) {
     supersedeInputProjectionRequests(projection.sessionId);
+  }
+  if (projection.compactNoop === true && opts.supersedeQueries !== false
+    && _localCompactRequestSessions.delete(projection.sessionId)) {
+    toast.info(i18n.t('ccAgent.sidebar.sessionMenu.compactNothing'));
   }
   claimLocalRetryProductFromProjection(projection);
   const disposedIntent = _disposedLiveErrorIntents.get(projection.sessionId);
@@ -7393,6 +7401,7 @@ export function handleStreamEvent(
         postTokens: number;
         durationMs: number;
       };
+      if (data.trigger === 'manual') _localCompactRequestSessions.delete(event.sessionId);
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
       let clientId: string;
@@ -10430,6 +10439,7 @@ function __teardownGlobalListeners(): void {
   _liveErrorEpoch.clear();
   _staleDeferredErrorPersistIds.clear();
   _disposedLiveErrorIntents.clear();
+  _localCompactRequestSessions.clear();
   remotePresenceOnlineByDevice.clear();
   remoteOutboxRelayUnavailable = false;
   resetRemoteDataOwnerPushFence();
@@ -15983,6 +15993,8 @@ async function sendMessageCore(
   }
 
   _disposedLiveErrorIntents.delete(sessionId);
+  const isCompactSend = /^\s*\/compact(?:\s|$)/i.test(text);
+  if (isCompactSend) _localCompactRequestSessions.add(sessionId);
 
   if (queued.createOpts.planMode === true) {
     void setPlanMode(sessionId, false).catch(() => {
@@ -16051,6 +16063,7 @@ async function sendMessageCore(
       return true;
     })
     .catch((err) => {
+      if (isCompactSend) _localCompactRequestSessions.delete(sessionId);
       const imageUnsupported = isModelImageInputUnsupportedError(err);
       if (imageUnsupported) {
         if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
@@ -16103,6 +16116,7 @@ function compactSession(
   );
   createOpts.planMode = false;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  _localCompactRequestSessions.add(sessionId);
   return (
     runAgentDispatchProjectionOperation(sessionId, (input) =>
       input.compact(sessionId, createOpts, {
@@ -16110,8 +16124,12 @@ function compactSession(
         ...(boundaryOpts ?? {}),
       }),
     )
-      .then(({ projection }) => projection.error === null)
+      .then(({ projection }) => {
+        if (projection.error !== null) _localCompactRequestSessions.delete(sessionId);
+        return projection.error === null;
+      })
       .catch((err) => {
+        _localCompactRequestSessions.delete(sessionId);
         const message = remoteErrorMessageForBanner(err);
         setState(sessionId, (s) => ({
           ...s,
