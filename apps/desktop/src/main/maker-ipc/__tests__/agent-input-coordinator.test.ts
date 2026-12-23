@@ -153,6 +153,7 @@ import { manualQueueEditApproval } from '../../../shared/manualQueueEdit.js';
 import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices, buildMakerUserMessage, updateQueuedMessageText } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
+import { forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../orcaManualInterrupt.js';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
@@ -5213,6 +5214,35 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
     h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+  });
+
+  it('checks only pending owner text in the same Worker and delivers it once after the turn', async () => {
+    const h = createHarness(), sid = 'worker-queued-input';
+    const typed = (id: string) => stampTrustedDesktopQueuedOrigin(makeItem(id, 'Do not write.'), false);
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, typed('active'));
+    await flush();
+    h.coordinator.enqueue(sid, typed('withdrawn'));
+    expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+    markKnownOrcaWorkerSession(sid);
+    try {
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(true);
+      expect(h.coordinator.hasQueuedWorkerUserInput('other')).toBe(false);
+      h.coordinator.remove(sid, 'withdrawn');
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+      h.coordinator.enqueue(sid, { ...typed('lead'), origin: { kind: 'orca', senderLabel: 'Lead' } });
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+      h.coordinator.remove(sid, 'lead');
+      h.coordinator.enqueue(sid, typed('pending'));
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(true);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getAcceptedInputProvenance(sid)).toMatchObject({ clientId: 'pending' });
+    } finally { forgetKnownOrcaWorkerSession(sid); }
   });
 
   it('keeps a Worker Lead directive distinct from accepted human input', async () => {

@@ -5044,6 +5044,33 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  it.each([false, true])('auto mode: confirms an approved write with queued Worker input (%s)', { timeout: 60_000 }, async queued => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-queued-worker-'));
+    const marker = path.join(workingDir, 'hello.txt');
+    const sessionId = `worker-queued-${queued}`;
+    try {
+      writeFileSync(marker, 'ok');
+      scriptedResponses.length = 0;
+      scriptedResponses.push(
+        anthropicToolUseBody('bash', { command: 'printf done > hello.txt' }),
+        anthropicStreamBody('finished'),
+      );
+      const deps = buildDeps();
+      deps.reviewAutoPermissionAction = Object.assign(async () => ({ verdict: 'allow' as const }), {
+        hasQueuedWorkerUserInput: (id: string) => id === sessionId && queued,
+      });
+      const { resolverTools, finalText } = await runPermissionTurn({
+        sessionId, workingDir, permissionMode: 'auto', resolverBehavior: 'deny', deps,
+      });
+      expect(resolverTools).toEqual(queued ? ['bash'] : []);
+      expect(readFileSync(marker, 'utf8')).toBe(queued ? 'ok' : 'done');
+      expect(finalText).toContain('finished');
+    } finally {
+      rmSync(workingDir, { recursive: true, force: true });
+      scriptedResponses.length = 0;
+    }
+  });
+
   it(
     'auto mode: an automatic review block is not reported as a user rejection',
     { timeout: 60_000 },

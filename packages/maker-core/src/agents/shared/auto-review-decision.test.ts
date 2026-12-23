@@ -37,6 +37,7 @@ import {
   PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
   PERMISSION_UNATTENDED_BLOCKED_GUIDANCE,
   toolAutoReviewAction,
+  withAutoReviewContext,
   type AutoReviewRequest,
 } from './auto-review-decision.js';
 
@@ -86,6 +87,40 @@ function request(action: AutoReviewRequest['action']): AutoReviewRequest {
     platform: 'linux',
   };
 }
+
+describe('queued Worker input during Auto review', () => {
+  const write = request({ kind: 'file-write', path: '/repo/file' });
+  const delegate = Object.assign(vi.fn(), {
+    hasQueuedWorkerUserInput: (sessionId: string) => sessionId === write.sessionId,
+  });
+
+  it('checks for new queued Worker input after evaluation, before recording the action', async () => {
+    let pending = false;
+    const review = Object.assign(vi.fn(), { hasQueuedWorkerUserInput: () => pending });
+    const finalize = vi.fn((decision: { verdict: 'allow' | 'block' | 'ask' }) => decision);
+    const decision = await withAutoReviewContext(write, review, async () => {
+      pending = true;
+      return { verdict: 'allow' };
+    }, finalize);
+    expect(decision.verdict).toBe('ask');
+    expect(finalize).toHaveBeenCalledWith({ verdict: 'ask' });
+  });
+
+  it('checks local write approvals without affecting other sessions, reads or session state', async () => {
+    const decide = (req: AutoReviewRequest) => withAutoReviewContext(req, delegate,
+      prepared => resolveAutoReviewDecision(prepared, delegate));
+    expect((await decide(write)).verdict).toBe('ask');
+    expect((await decide({ ...write, sessionId: 'other' })).verdict).toBe('allow');
+    expect((await decide(request({ kind: 'read' }))).verdict).toBe('allow');
+    expect((await decide(request({ kind: 'session-state' }))).verdict).toBe('allow');
+    expect(delegate).not.toHaveBeenCalled();
+  });
+
+  it.each(['ask', 'block'] as const)('preserves an existing %s decision', async verdict => {
+    const decision = { verdict, reason: 'existing policy' };
+    expect(await withAutoReviewContext(write, delegate, async () => decision)).toEqual(decision);
+  });
+});
 
 describe('toolAutoReviewAction', () => {
   it.each([false, true])('omits structured file bodies from policy evidence (child=%s)', (child) => {
