@@ -1,3 +1,4 @@
+import { companionTabsValidationError, type GhostTaskViewDecl } from '@cindy/plugin-protocol';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import type { DecisionModelExecution } from './decisionModels.js';
 export {
@@ -332,11 +333,7 @@ export interface GhostMainViewDecl {
   multiple?: true;
 }
 
-export interface GhostTaskViewDecl {
-  title?: string;
-  html: string;
-  remote?: true;
-}
+export type { GhostTaskViewDecl } from '@cindy/plugin-protocol';
 
 export interface GhostToolDecl {
   name: string;
@@ -3868,6 +3865,10 @@ function validateGhostManifestInput(
     }
     if (raw.taskView.remote !== undefined && raw.taskView.remote !== true) {
       return { ok: false, reason: 'taskView.remote 只接受 true' };
+    }
+    if (!preserveHistoricalParameterSize) {
+      const reason = companionTabsValidationError(raw.taskView.companionTabs);
+      if (reason) return { ok: false, reason };
     }
     taskView = {
       ...unknownDeclarationFields(raw.taskView, ['html', 'title', 'remote']),

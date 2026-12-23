@@ -1,5 +1,6 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
+import { useCompanionTabs } from './useCompanionTabs';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettingsTarget';
 import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
@@ -357,7 +358,7 @@ function BotGlanceTabBodyInner({
     return buildSessionSourceLabelMap(sessions, projects, t('ccAgent.sidebar.dialogues'), t('settings.cindyMake.title'), sessionRowKey);
   }, [data.allTasks, localProjectInfo, remoteProjectInfo, t]);
 
-  const activeSubTab: BotGlanceSubTab = state.activeSubTab ?? 'overview';
+  const { tabs: extensions, activeSubTab, body: extensionBody } = useCompanionTabs(ctx, liveBot, state.activeSubTab);
 
   const switchSubTab = useCallback(
     (next: BotGlanceSubTab) => {
@@ -446,6 +447,7 @@ function BotGlanceTabBodyInner({
       badge: data.inboxCount > 0 ? data.inboxCount : undefined,
       badgeAccent: true,
     },
+    ...extensions,
     {
       id: 'channels',
       label: t('bots.channels.title'),
@@ -463,7 +465,12 @@ function BotGlanceTabBodyInner({
       data-testid="bot-glance-subtabs"
       role="tablist"
       aria-label={t('bots.glance.tabTitle')}
-      className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[var(--border-default)] px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className={cn(
+        'flex shrink-0 items-center gap-0.5 border-b border-[var(--border-default)] px-2',
+        extensions.length
+          ? 'max-h-24 flex-wrap overflow-y-auto py-1'
+          : 'h-9 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+      )}
     >
       {subTabs.map((tab, index) => {
         const isCurrent = activeSubTab === tab.id;
@@ -489,6 +496,7 @@ function BotGlanceTabBodyInner({
             }}
             className={cn(
               'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              extensions.length > 0 && 'max-w-full',
               isCurrent
                 ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
@@ -506,6 +514,15 @@ function BotGlanceTabBodyInner({
       })}
     </div>
   );
+
+  if (extensionBody) {
+    return (
+      <div className={ROOT_CLASS_NAME}>
+        {topTabStrip}
+        {viewVisible && extensionBody}
+      </div>
+    );
+  }
 
   if (activeSubTab === 'overview' && state.selectedTaskId) {
     const selectedItem =

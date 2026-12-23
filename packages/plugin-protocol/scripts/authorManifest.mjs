@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.13.0';
+const revision = 'v3.14.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -225,6 +225,10 @@ for (const name of ['GhostPanelDecl', 'GhostMainViewDecl', 'GhostTaskViewDecl'])
   Object.assign(schema.definitions[name].properties.html, path);
 }
 Object.assign(schema.definitions.GhostMainViewDecl.properties.navIcon, filename('[sS][vV][gG]'));
+schema.definitions.GhostTaskViewDecl.properties.companionTabs.maxItems = number('manifest.ts', 'GHOST_COMPANION_TAB_MAX');
+const tab = schema.definitions.GhostCompanionTabDecl.properties;
+tab.id.pattern = regexp('manifest.ts', 'GHOST_COMPANION_TAB_ID');
+for (const field of [tab.title, tab.en]) Object.assign(field, nonblank(number('manifest.ts', 'GHOST_COMPANION_TAB_LABEL_MAX')));
 schema.properties.imEntranceMetadata.additionalProperties = false;
 Object.assign(schema.properties.imEntranceMetadata.properties.name, nonblank(80), {
   pattern: '^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$',

@@ -12,6 +12,8 @@ import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveSchedul
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
+import * as roster from '@/cindy-brain/useInstalledGhosts';
+import * as panels from '@/cindy-brain/ghostPanelBody';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
@@ -1495,6 +1497,55 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       }
     },
   );
+
+  it('embeds approved companion tabs after overview and falls back when disabled', () => {
+    const ghost = {
+      manifest: { id: 'test-ext', taskView: { html: 'panel.html', companionTabs: [
+        { id: 'a', title: 'Alpha' }, { id: 'b', title: 'Beta' },
+      ] } },
+      enabled: true, approval: { state: 'approved', revision: '1' }, companionsCapabilityApproved: true,
+    };
+    const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
+      [ghost] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
+    );
+    const webview = vi.spyOn(panels, 'GhostWebviewBody').mockImplementation(({ query }) =>
+      <div data-testid="extension-view">{query}</div>,
+    );
+    try {
+      const panel = (botId: string, sessionId: string, deviceLinkDeviceId: string | null = null) => (
+        <BotGlanceTabBody
+          state={{ botId, activeSubTab: 'plugin:test-ext:a' }}
+          ctx={{ ...ctx, sessionId, deviceLinkDeviceId }}
+        />
+      );
+      const view = render(panel('one', 'session1'));
+      expect(within(screen.getByTestId('bot-glance-subtabs')).getAllByRole('tab').map(el => el.dataset.testid))
+        .toEqual(['overview', 'plugin:test-ext:a', 'plugin:test-ext:b', 'channels', 'memory']
+          .map(id => 'bot-glance-subtab-' + id));
+      expect(screen.getByTestId('extension-view').textContent).toBe('session=session1&companion=one&companionTab=a');
+      view.rerender(panel('two', 'session2'));
+      expect(screen.getByTestId('extension-view').textContent).toBe('session=session2&companion=two&companionTab=a');
+      ghost.companionsCapabilityApproved = false;
+      view.rerender(panel('two', 'session2'));
+      expect(screen.getByTestId('extension-view').textContent).toBe('session=session2&companionTab=a');
+      view.rerender(panel('two', 'session2', 'remote'));
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.queryByTestId('bot-glance-subtab-plugin:test-ext:a')).toBeNull();
+      view.rerender(panel('two', 'session2'));
+      expect(screen.getByTestId('extension-view')).toBeTruthy();
+      installed.mockReturnValue([{ ...ghost, enabled: false }] as unknown as ReturnType<typeof roster.useInstalledGhosts>);
+      view.rerender(panel('two', 'session2'));
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.getByTestId('bot-glance-subtab-overview').getAttribute('aria-selected')).toBe('true');
+      installed.mockReturnValue([]);
+      view.rerender(panel('two', 'session2'));
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.getByTestId('bot-glance-subtab-overview').getAttribute('aria-selected')).toBe('true');
+    } finally {
+      installed.mockRestore();
+      webview.mockRestore();
+    }
+  });
 
   it('switches cleanly between the 3 in-panel sub-tabs without a duplicate outputs tab', () => {
     render(
