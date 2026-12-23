@@ -11,6 +11,13 @@ import { rethrowProviderShareError } from '../../../desktop/src/main/device-link
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import {
+  createHostCrossRegionInvokePorts,
+  type HostCrossRegionAvailabilityOptions,
+  type HostCrossRegionContinuityWrapper,
+  type HostCrossRegionInvokeOptions,
+  type HostCrossRegionInvokePorts,
+} from '../agent/wave4/providerShareCrossRegionInvokeCore.js';
+import {
   createHostCrossRegionLiveCore,
   type HostCrossRegionClientConfig,
   type HostCrossRegionLinkClient,
@@ -43,6 +50,7 @@ export interface HostCrossRegionGuestLiveDeps extends HostCrossRegionGuestDeps {
   isWritable?(): boolean;
   createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   createClient?(config: HostCrossRegionClientConfig): HostCrossRegionLinkClient;
+  wrapContinuity?: HostCrossRegionContinuityWrapper;
   timers?: HostCrossRegionLiveTimers;
   random?: () => number;
   timings?: HostCrossRegionLiveTimings;
@@ -64,7 +72,27 @@ function origin(value: string | undefined): string {
 function failed(error: unknown): never {
   const notSent = (error as { code?: unknown; cause?: unknown } | null)?.code === 'REQUEST_NOT_SENT'
     ? (error as { cause?: unknown }).cause : undefined;
-  rethrowProviderShareError(notSent ?? error);
+  const source = notSent ?? error;
+  const row = source && typeof source === 'object'
+    ? source as { statusCode?: unknown; status?: unknown; httpStatus?: unknown; retryAt?: unknown }
+    : {};
+  const status = typeof row.statusCode === 'number' ? row.statusCode
+    : typeof row.status === 'number' ? row.status
+      : typeof row.httpStatus === 'number' ? row.httpStatus : undefined;
+  const retryAt = typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) ? row.retryAt : undefined;
+  try {
+    rethrowProviderShareError(source);
+  } catch (mapped) {
+    if (mapped && typeof mapped === 'object') {
+      if (status !== undefined && (mapped as { statusCode?: unknown }).statusCode === undefined) {
+        Object.assign(mapped, { statusCode: status });
+      }
+      if (retryAt !== undefined && (mapped as { retryAt?: unknown }).retryAt === undefined) {
+        Object.assign(mapped, { retryAt });
+      }
+    }
+    throw mapped;
+  }
 }
 
 function alreadyMember(error: unknown): boolean {
@@ -247,13 +275,25 @@ export function createHostProviderShareGuestCrossRegionLive(deps: HostCrossRegio
     },
   };
 
+  const ports = createHostCrossRegionInvokePorts(live, deps.wrapContinuity);
+
   return {
     guestCrossRegion,
     local,
+    ports,
     live,
     b8,
   };
 }
 
 export type HostProviderShareGuestCrossRegionLive = ReturnType<typeof createHostProviderShareGuestCrossRegionLive>;
-export type { HostCrossRegionEndpoints, HostCrossRegionLiveDevice, HostCrossRegionLiveTimers, HostCrossRegionLiveTimings };
+export type {
+  HostCrossRegionAvailabilityOptions,
+  HostCrossRegionContinuityWrapper,
+  HostCrossRegionEndpoints,
+  HostCrossRegionInvokeOptions,
+  HostCrossRegionInvokePorts,
+  HostCrossRegionLiveDevice,
+  HostCrossRegionLiveTimers,
+  HostCrossRegionLiveTimings,
+};

@@ -1,9 +1,11 @@
+import '../boot-settings.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
+  DeviceLinkError,
   providerShareHostPeer,
   type Envelope,
   type InvokeResultPayload,
@@ -55,7 +57,26 @@ class SyntheticClient implements HostCrossRegionLinkClient {
   hasOfflineDirectPath(): boolean { return false; }
   async waitUntilOnline(): Promise<void> {}
   async openLink(): Promise<unknown> { return { accepted: true }; }
-  async invoke(): Promise<InvokeResultPayload> { return { ok: true, result: {} }; }
+  invokeCalls = 0;
+  openCalls = 0;
+  nextInvoke?: (options?: { onRequestWritten?: () => void }) => Promise<InvokeResultPayload>;
+  async invoke(
+    _dst: string,
+    _payload: { channel: string; args: unknown[] },
+    _timeoutMs?: number,
+    options?: { preSend?: () => void; onRequestWritten?: () => void; cancelBeforeWrite?: AbortSignal },
+  ): Promise<InvokeResultPayload> {
+    options?.preSend?.();
+    options?.cancelBeforeWrite?.throwIfAborted();
+    this.invokeCalls += 1;
+    if (this.nextInvoke) {
+      const fn = this.nextInvoke;
+      this.nextInvoke = undefined;
+      return fn(options);
+    }
+    options?.onRequestWritten?.();
+    return { ok: true, result: { echoed: true } };
+  }
 }
 
 function createAssemblyFixture(t: TestContext, overrides: Partial<HostCrossRegionGuestLiveDeps> = {}) {
@@ -96,6 +117,12 @@ function createAssemblyFixture(t: TestContext, overrides: Partial<HostCrossRegio
         expiresAt: '2999-01-01T00:00:00.000Z',
         requestToken: REQUEST_TOKEN,
       };
+    }
+    if (reqPath === '/api/device-link/provider-shares/x/availability/share-cn-1/allocate') {
+      return { assignment: { executorDeviceId: 'standby-1' } };
+    }
+    if (reqPath === '/api/device-link/provider-shares/x/availability/share-cn-1/conflict') {
+      throw Object.assign(new Error('conflict'), { statusCode: 409, code: 'CONFLICT' });
     }
     if (reqPath.endsWith('/leave')) return {};
     return {};
@@ -262,6 +289,68 @@ test('wrapped B8 local requests delegate sendRequest and route leave through liv
   assert.equal(f.liveAssembly.live.activeClientCount(), 0);
 });
 
+test('live assembly invoke ports enforce delivery safety, preserve 409 on availability, and survive slowfs marker persistence + hold handover', async t => {
+  const f = createAssemblyFixture(t);
+  f.liveAssembly.guestCrossRegion.start({ changed: () => {}, catalogChanged: () => {}, peerRestart: () => {} }, { userDataDir: f.userDataDir });
+  await f.liveAssembly.guestCrossRegion.waitForReceived();
+
+  const hostPeer = providerShareHostPeer('share-cn-1', 'owner-pc');
+  assert.equal(f.liveAssembly.ports.isCrossRegionShare('share-cn-1'), true);
+  assert.equal(f.liveAssembly.ports.isCrossRegionProviderShareTarget(hostPeer), true);
+  assert.equal(f.liveAssembly.ports.canCancelCrossRegionInvokeBeforeWrite(hostPeer), true);
+
+  const okReply = await f.liveAssembly.ports.crossRegionInvoke(hostPeer, 'remote-agent', [{ op: 'caps' }], 5_000);
+  assert.deepEqual(okReply, { ok: true, result: { echoed: true } });
+
+  f.clients[0].nextInvoke = async opts => {
+    opts?.onRequestWritten?.();
+    throw new DeviceLinkError('LINK_NOT_OPEN', 'dropped after write');
+  };
+  const beforeCalls = f.clients[0].invokeCalls;
+  await assert.rejects(
+    f.liveAssembly.ports.crossRegionInvoke(hostPeer, 'remote-agent', [{ op: 'start' }], 5_000),
+    (err: unknown) => err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN',
+  );
+  assert.equal(f.clients[0].invokeCalls, beforeCalls + 1);
+
+  const allocated = await f.liveAssembly.ports.crossRegionAvailabilityRequest('share-cn-1', 'allocate', { sessionId: 's-1' }, {
+    expectedErrors: [{ status: 409 }],
+  });
+  assert.deepEqual(allocated, { assignment: { executorDeviceId: 'standby-1' } });
+  const availabilityHeader = f.calls.find(c => c.path.includes('/availability/share-cn-1/allocate'))?.headers?.Authorization;
+  assert.equal(availabilityHeader, `ProviderShareGuest ${SECRET_CREDENTIAL}`);
+
+  await assert.rejects(
+    f.liveAssembly.ports.crossRegionAvailabilityRequest('share-cn-1', 'conflict', {}, { expectedErrors: [{ status: 409 }] }),
+    (err: { statusCode?: number; code?: string }) => err.statusCode === 409 && err.code === 'PRECONDITION_FAILED',
+  );
+
+  f.state.writable = false;
+  f.state.hold += 1;
+  f.invalidate();
+  assert.equal(f.clients[0].stopped, 1);
+  assert.equal(f.liveAssembly.ports.canCancelCrossRegionInvokeBeforeWrite(hostPeer), false);
+
+  f.state.writable = true;
+  f.state.epoch = 'epoch-2';
+  f.liveAssembly.guestCrossRegion.start({ changed: () => {}, catalogChanged: () => {}, peerRestart: () => {} }, { userDataDir: f.userDataDir });
+  await f.liveAssembly.guestCrossRegion.waitForReceived();
+  assert.equal(f.clients.length, 2);
+
+  const markerPath = path.join(f.userDataDir, 'remote-agent', 'provider-share-regions.json');
+  const markerText = fs.readFileSync(markerPath, 'utf8');
+  assert.equal(markerText.includes(SECRET_CREDENTIAL), false);
+  assert.equal(JSON.parse(markerText).version, 1);
+
+  const trace = (globalThis as Record<symbol, { seed?: unknown; first?: number[] } | undefined>)[Symbol.for('cindy.testSlowFs')];
+  const first = trace?.first ?? [];
+  const positive = first.filter(ms => ms > 0);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(positive.length > 0, 'missing positive slowfs delay in cross-region live assembly test');
+  }
+  console.log(`# slowfs-exit-trace role=cross-region-live pid=${process.pid} seed=${trace?.seed ?? 'none'} recorded=${first.length} positive=${positive.length} maxMs=${positive.length ? Math.max(...positive) : 0}`);
+});
+
 test('dormancy source contract: cross-region live module has zero production importers and does not modify B8 core', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..');
   const scanRoots = [
@@ -270,7 +359,7 @@ test('dormancy source contract: cross-region live module has zero production imp
     path.join(repoRoot, 'packages'),
   ];
   const offenders: string[] = [];
-  const pattern = /provider-share-guest-cross-region-live|providerShareCrossRegionLiveCore/;
+  const pattern = /provider-share-guest-cross-region-live|providerShareCrossRegionLiveCore|providerShareCrossRegionInvokeCore/;
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === 'node_modules' || entry.name === 'dist') continue;
@@ -280,7 +369,8 @@ test('dormancy source contract: cross-region live module has zero production imp
       } else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
         const rel = path.relative(repoRoot, full);
         if (rel === 'apps/host/src/assembly/provider-share-guest-cross-region-live.ts'
-          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionLiveCore.ts') continue;
+          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionLiveCore.ts'
+          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionInvokeCore.ts') continue;
         if (pattern.test(fs.readFileSync(full, 'utf8'))) offenders.push(rel);
       }
     }
