@@ -52,7 +52,7 @@ import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/make
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
@@ -1509,12 +1509,12 @@ export function createTurnExecutor(deps) {
         ? errorText(error)
         : (turn.providerDispatchRejectionMessage
           || (rejectedBeforeDispatch ? 'Provider rejected message before dispatch' : 'Message was cancelled before dispatch'));
-      const message = rawMessage.trim() || 'Message was cancelled before dispatch';
+      const message = redactSensitiveText(rawMessage).trim() || 'Message was cancelled before dispatch';
       const providerId = getSessionProvider(sessionId);
       const row = {
         clientId: `shutdown-send-error:${turn.clientId || randomUUID()}`,
         role: 'error',
-        content: { message, ...(providerId ? { providerId } : {}) },
+        content: { message, occurredAtMs: Date.now(), ...(providerId ? { providerId } : {}) },
         agentKind: turn.dbKind,
       };
       try {
@@ -1865,7 +1865,8 @@ export function createTurnExecutor(deps) {
         (deps.isCoordinatorErrorCurrent(id, instance) ? errorReceipts.read(histories.get(id), instance) : undefined);
     },
     persistTerminalSendError(id, message, inputClientId, actionRequired) {
-      if (turns.get(id)?.shutdownFailurePersisted) return;
+      const turn = turns.get(id);
+      if (deps.isStoppingRuntime?.() || deps.isProfileHeld?.() || turn?.interruptedByShutdown || turn?.shutdownFailurePersisted) return;
       const history = historyFor(id);
       const data = actionRequired
         ? { message, reason: ACP_ACTION_REQUIRED_REASON, actionRequired }

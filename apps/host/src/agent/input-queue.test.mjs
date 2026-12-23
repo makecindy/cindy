@@ -9882,12 +9882,15 @@ test('real send transaction: shutdown undispatched rejection writes visible erro
     });
     const entered = Promise.withResolvers();
     const { maker, handles } = createRealMarkerMaker(t, {
+      abort: async () => {
+        await settle(5);
+      },
       send: async (_handle, _msg, sendOpts) => {
         entered.resolve();
         await new Promise((_resolve, reject) => {
           sendOpts.signal.addEventListener('abort', () => {
             if (mode === 'desktop-hold') h.queue.holdForDesktop('Desktop is using the profile');
-            reject(new TurnDispatchRejectedError('pi send cancelled before acceptance'));
+            reject(new TurnDispatchRejectedError('pi send cancelled before acceptance (Authorization: Bearer sk-secret-token-1234567890)'));
           }, { once: true });
         });
       },
@@ -9920,7 +9923,9 @@ test('real send transaction: shutdown undispatched rejection writes visible erro
     assert.equal(userRows.length, 1, `mode=${mode}`);
     if (mode === 'persisted') {
       assert.equal(errorRows.length, 1, `mode=${mode}`);
-      assert.equal(errorRows[0].content?.message, 'pi send cancelled before acceptance');
+      assert.match(errorRows[0].content?.message ?? '', /pi send cancelled before acceptance/);
+      assert.doesNotMatch(errorRows[0].content?.message ?? '', /sk-secret-token-1234567890/, 'shutdown error row must redact sensitive tokens');
+      assert.equal(typeof errorRows[0].content?.occurredAtMs, 'number');
       assert.deepEqual(order, ['error-row', 'markEnded'], 'failure row must be persisted before closing the marker');
       assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
       assert.equal(await task.restartContinuations(), 0);
