@@ -1703,6 +1703,52 @@ describe('swipe action dispatch haptics', () => {
   });
 });
 
+describe('delete confirmation for a collaboration lead', () => {
+  const row = { id: 'lead-delete', deviceLinkDeviceId: 'lead-shard', title: 'Lead', status: 'active' as const, deviceLinkDeviceName: 'Mac' } as RemoteSession;
+  const plain = 'devices.list.alert.deleteMessage';
+  const hinted = `${plain}\n\nsession.menu.deleteCollabHint`;
+  const seed = (orcaRole?: string | null) => remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [{ ...row, orcaRole }]);
+  function ask(source: RemoteSession, between?: () => void) {
+    act(() => actions.showSessionOptions(source));
+    act(() => actions.handleSessionSheetAction('delete'));
+    between?.();
+    act(() => actions.handleSessionSheetClosed());
+    return vi.mocked(Alert.alert).mock.lastCall!;
+  }
+
+  it('is backed by a store row', () => {
+    seed('lead');
+    expect(remoteSessionStore.getSessions().map(item => item.id)).toContain(row.id);
+  });
+
+  it.each([['lead', hinted], ['worker', plain], [null, plain], [undefined, plain]] as const)(
+    'mentions collaboration only for an explicit lead (%s)', (orcaRole, message) => {
+      seed(orcaRole);
+      mount();
+      const [title, body, buttons] = ask({ ...row, orcaRole });
+      expect([title, body]).toEqual(['devices.list.alert.deleteTitle', message]);
+      expect(buttons!.map(button => [button.style, button.text])).toEqual([
+        ['cancel', 'devices.common.cancel'], ['destructive', 'devices.common.delete'],
+      ]);
+      expect(mocks.invoke).not.toHaveBeenCalled();
+    });
+
+  it.each([[null, 'lead', hinted], ['lead', null, plain]] as const)(
+    'follows the role when it changes from %s to %s while the options are open', (before, after, message) => {
+      seed(before);
+      mount();
+      const [, body] = ask({ ...row, orcaRole: before }, () => act(() => {
+        remoteSessionStore.applySessionPatch('lead-shard', row.id, { orcaRole: after });
+      }));
+      expect(body).toBe(message);
+    });
+
+  it('keeps the captured role when the row has left the store', () => {
+    mount();
+    expect(ask({ ...row, orcaRole: 'lead' })[1]).toBe(hinted);
+  });
+});
+
 describe('inbox Done in-place removal (no bounce-back)', () => {
   it('hides pinned and active-automation inbox rows optimistically in place without closing back, clears local attention on settle, and rolls back cleanly on error', async () => {
     const pinnedTask = {
@@ -2434,51 +2480,5 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     });
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
-  });
-});
-
-describe('delete confirmation for a collaboration lead', () => {
-  const row = { id: 'lead-delete', deviceLinkDeviceId: 'lead-shard', title: 'Lead', status: 'active' as const, deviceLinkDeviceName: 'Mac' } as RemoteSession;
-  const plain = 'devices.list.alert.deleteMessage';
-  const hinted = `${plain}\n\nsession.menu.deleteCollabHint`;
-  const seed = (orcaRole?: string | null) => remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [{ ...row, orcaRole }]);
-  function ask(source: RemoteSession, between?: () => void) {
-    act(() => actions.showSessionOptions(source));
-    act(() => actions.handleSessionSheetAction('delete'));
-    between?.();
-    act(() => actions.handleSessionSheetClosed());
-    return vi.mocked(Alert.alert).mock.lastCall!;
-  }
-
-  it('is backed by a store row', () => {
-    seed('lead');
-    expect(remoteSessionStore.getSessions().map(item => item.id)).toContain(row.id);
-  });
-
-  it.each([['lead', hinted], ['worker', plain], [null, plain], [undefined, plain]] as const)(
-    'mentions collaboration only for an explicit lead (%s)', (orcaRole, message) => {
-      seed(orcaRole);
-      mount();
-      const [title, body, buttons] = ask({ ...row, orcaRole });
-      expect([title, body]).toEqual(['devices.list.alert.deleteTitle', message]);
-      expect(buttons!.map(button => [button.style, button.text])).toEqual([
-        ['cancel', 'devices.common.cancel'], ['destructive', 'devices.common.delete'],
-      ]);
-      expect(mocks.invoke).not.toHaveBeenCalled();
-    });
-
-  it.each([[null, 'lead', hinted], ['lead', null, plain]] as const)(
-    'follows the role when it changes from %s to %s while the options are open', (before, after, message) => {
-      seed(before);
-      mount();
-      const [, body] = ask({ ...row, orcaRole: before }, () => act(() => {
-        remoteSessionStore.applySessionPatch('lead-shard', row.id, { orcaRole: after });
-      }));
-      expect(body).toBe(message);
-    });
-
-  it('keeps the captured role when the row has left the store', () => {
-    mount();
-    expect(ask({ ...row, orcaRole: 'lead' })[1]).toBe(hinted);
   });
 });
