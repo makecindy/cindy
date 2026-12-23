@@ -176,6 +176,36 @@ async function renderPreview(kind: 'html' | 'markdown' | 'json', fileName: strin
   return { container: host, resolve, onClose, url: resolvedUrls[0]! };
 }
 
+it('reports copy failure without re-reading the open JSON and retries only on another tap', async () => {
+  const text = '{"fixture":"kept in the preview"}';
+  const { container, resolve } = await renderPreview('json', 'test.json', text);
+  const preview = container.querySelector('[data-testid="groupChat.server.attachmentJsonPreview"]');
+  expect(preview?.textContent).toContain('kept in the preview');
+  const copy = container.querySelector<HTMLButtonElement>('[aria-label="message.renderer.copyDetailContent"]')!;
+  const clipboard = vi.mocked(writeClipboardText).mockClear()
+    .mockRejectedValueOnce(new Error('clipboard unavailable')).mockResolvedValueOnce(undefined);
+  await act(async () => copy.click());
+  expect(clipboard).toHaveBeenCalledExactlyOnceWith(text);
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('message.renderer.copyStateFailed');
+  expect(preview?.textContent).toContain('kept in the preview');
+  await act(async () => copy.click());
+  expect(clipboard).toHaveBeenCalledTimes(2);
+  expect(clipboard).toHaveBeenLastCalledWith(text);
+  expect(Alert.alert).toHaveBeenCalledOnce();
+  expect(resolve).toHaveBeenCalledOnce();
+});
+
+it('does not present a late clipboard error after the caller has closed the attachment', async () => {
+  const { container } = await renderPreview('json', 'notes.json', '{"ready":true}');
+  let reject!: (error: Error) => void;
+  vi.mocked(writeClipboardText).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const copy = container.querySelector<HTMLButtonElement>('[aria-label="message.renderer.copyDetailContent"]')!;
+  await act(async () => copy.click());
+  act(() => root!.render(null));
+  await act(async () => reject(new Error('clipboard unavailable')));
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
 describe('bot-group text attachment preview kinds', () => {
   it.each([
     ['report.html', 'html'],
