@@ -1,6 +1,7 @@
 import { promisify } from 'node:util';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type {
+  BoundedLineReader,
   CloseHandler,
   LineHandler,
   StderrHandler,
@@ -12,6 +13,7 @@ export interface StdioTransportOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   extraArgs?: string[];
+  exclusiveReader?: boolean;
   onProcessSpawned?: (pid: number, child: ChildProcessWithoutNullStreams) => void | (() => void);
   gracefulCloseMs?: number;
   forceKillGraceMs?: number;
@@ -24,12 +26,16 @@ const FORCE_KILL_GRACE_MS = 1_000;
 const KILL_CONFIRMATION_MS = 500;
 const OUTPUT_DRAIN_MS = 1_000;
 
-export function createStdioTransport(opts: StdioTransportOptions): Transport {
+function detachedText(value: string): string {
+  return Buffer.from(value, 'utf16le').toString('utf16le');
+}
+
+export function createStdioTransport(opts: StdioTransportOptions): Transport & Partial<BoundedLineReader> {
   if (!opts.binaryPath) {
     throw new Error('createStdioTransport: binaryPath is required');
   }
 
-  const lineHandlers = new Set<LineHandler>();
+  const lineHandlers = new Set<Parameters<BoundedLineReader['readBoundedLines']>[0]>();
   const stderrHandlers = new Set<StderrHandler>();
   const closeHandlers = new Set<CloseHandler>();
   const lineBuffer: string[] = [];
@@ -66,8 +72,30 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
 
   child.stdout.setEncoding('utf8');
   let stdoutBuffer = '';
-  const emitStdoutLine = (line: string): void => {
+  let stdoutDropped = 0;
+  let lineLimit: Parameters<BoundedLineReader['readBoundedLines']>[1] | undefined;
+  const resetStdoutLine = (): void => {
+    stdoutBuffer = '';
+    stdoutDropped = 0;
+  };
+  const appendStdout = (part: string): void => {
+    stdoutBuffer += part;
+    if (!lineLimit) return;
+    const { maxLength, peekChars } = lineLimit;
+    if (stdoutBuffer.length <= Math.max(maxLength, 2 * peekChars) + 1) return;
+    const kept = detachedText(stdoutBuffer.slice(0, peekChars) + stdoutBuffer.slice(-peekChars - 1));
+    stdoutDropped += stdoutBuffer.length - kept.length;
+    stdoutBuffer = kept;
+  };
+  const emitStdoutLine = (stripCr: boolean): void => {
+    const line = stripCr && stdoutBuffer.endsWith('\r') ? stdoutBuffer.slice(0, -1) : stdoutBuffer;
+    const dropped = stdoutDropped;
+    resetStdoutLine();
     if (closed) return;
+    if (dropped > 0) {
+      for (const cb of lineHandlers) cb(line, dropped + line.length);
+      return;
+    }
     if (!lineHandlerArmed) {
       lineBuffer.push(line);
       return;
@@ -79,17 +107,16 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     if (closed) return;
     let start = 0;
     for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
-      const line = stdoutBuffer + chunk.slice(start, end);
-      stdoutBuffer = '';
-      emitStdoutLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+      appendStdout(chunk.slice(start, end));
+      emitStdoutLine(true);
       if (closed) return;
       start = end + 1;
     }
-    stdoutBuffer += chunk.slice(start);
+    appendStdout(chunk.slice(start));
   };
   const onStdoutEnd = (): void => {
-    if (stdoutBuffer) emitStdoutLine(stdoutBuffer);
-    stdoutBuffer = '';
+    if (stdoutBuffer) emitStdoutLine(false);
+    resetStdoutLine();
   };
   child.stdout.on('data', onStdoutData);
   child.stdout.once('end', onStdoutEnd);
@@ -117,7 +144,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     if (closed) return;
     closed = true;
     lineBuffer.length = 0;
-    stdoutBuffer = '';
+    resetStdoutLine();
     for (const cb of closeHandlers) {
       try { cb({ reason }); } catch { }
     }
@@ -183,7 +210,28 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     }
   };
 
+  const subscribeLines = (handler: Parameters<BoundedLineReader['readBoundedLines']>[0]): (() => void) => {
+    lineHandlers.add(handler);
+    if (!lineHandlerArmed) {
+      lineHandlerArmed = true;
+      if (lineBuffer.length > 0) {
+        const drained = lineBuffer.splice(0);
+        for (const line of drained) {
+          for (const cb of lineHandlers) cb(line);
+        }
+      }
+    }
+    return () => { lineHandlers.delete(handler); };
+  };
+
   return {
+    ...(opts.exclusiveReader ? {
+      readBoundedLines(handler, limit) {
+        if (lineLimit) throw new Error('StdioTransport: exclusive reader already attached');
+        lineLimit = limit;
+        subscribeLines(handler);
+      },
+    } satisfies BoundedLineReader : {}),
     async sampleResumeStack() {
       if (process.platform !== 'darwin' || !child.pid || exited || closed) return [];
       const { stdout } = await promisify(execFile)('/usr/bin/sample',
@@ -213,17 +261,8 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     },
 
     onLine(handler: LineHandler): () => void {
-      lineHandlers.add(handler);
-      if (!lineHandlerArmed) {
-        lineHandlerArmed = true;
-        if (lineBuffer.length > 0) {
-          const drained = lineBuffer.splice(0);
-          for (const line of drained) {
-            for (const cb of lineHandlers) cb(line);
-          }
-        }
-      }
-      return () => { lineHandlers.delete(handler); };
+      if (opts.exclusiveReader) throw new Error('StdioTransport: onLine is unavailable with an exclusive reader');
+      return subscribeLines(handler);
     },
 
     onStderr(handler: StderrHandler): () => void {

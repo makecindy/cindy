@@ -80,6 +80,10 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
       ['--method=<id>', 'Choose a sign-in method without being asked'],
       ['--no-open', 'Print the sign-in link instead of opening a browser'],
     ],
+    notes: [
+      'Cindy email and phone verification codes are not supported here.',
+      'Sign in with a social account offered by this command (--method=<id>) or through your organization (--org=<domain-or-id>).',
+    ],
     examples: ['cindy-host login --region=cn', 'cindy-host login --org=example.com'],
   },
   {

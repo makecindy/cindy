@@ -27,6 +27,7 @@ import {
   workspaceJournalFiles,
   awaitFilePresent,
   awaitCondition,
+  publishProbeChallenge,
   writeEarlyDescendantProbe,
 } from '../test-support/workspace-maintenance-real-host-fixture.js';
 
@@ -149,7 +150,7 @@ test('a cold start holds a crashed registration while a surviving descendant may
   assert.deepEqual(fs.readFileSync(markerPath), markerBytes);
   assert.equal(fs.existsSync(expectedTarget), false);
   const nonce = randomUUID();
-  fs.writeFileSync(challengePath, nonce);
+  publishProbeChallenge(challengePath, nonce);
   const lateWrite = path.join(sourceWorkspace, 'late-write.json');
   assert.equal(await awaitFilePresent(lateWrite, 10_000), true);
   assert.equal(fs.lstatSync(sourceWorkspace).isDirectory(), true);

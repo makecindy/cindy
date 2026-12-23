@@ -22,6 +22,13 @@ export const IM_CHAT_TRANSPORT_MEMBER_CHANNELS: readonly ImChatSettingsChannel[]
 
 export const IM_CHAT_MEMBER_BREAKER_LIMIT = 10;
 export const IM_CHAT_MEMBER_QUEUE_LIMIT = 5;
+export const IM_CHAT_MEMBER_UNLIMITED = 0;
+export const IM_CHAT_MEMBER_LIMITS = [IM_CHAT_MEMBER_BREAKER_LIMIT, 30, 50, 100, IM_CHAT_MEMBER_UNLIMITED] as const;
+export type ImChatMemberLimit = (typeof IM_CHAT_MEMBER_LIMITS)[number];
+
+export function isImChatMemberLimit(value: unknown): value is ImChatMemberLimit {
+  return typeof value === 'number' && (IM_CHAT_MEMBER_LIMITS as readonly number[]).includes(value);
+}
 
 export interface ImChatRoute {
   agentKind: ImDefaultAgentKind;
@@ -47,6 +54,7 @@ export interface ImChatSettingsView {
   permissionMode: ImDefaultPermissionMode | null;
   members: boolean;
   membersPaused: boolean;
+  memberLimit?: ImChatMemberLimit;
 }
 
 export type ImChatListSource = 'remote' | 'local';
@@ -70,6 +78,7 @@ export interface ImChatSettingsPatch {
   route?: ImChatRoute | null;
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean;
+  memberLimit?: ImChatMemberLimit;
 }
 
 const TOKEN_RE = /^[0-9a-f]{24}$/;
@@ -176,6 +185,10 @@ export function parseImChatSettingsPatch(value: unknown): ImChatSettingsPatch {
   if ('members' in raw) {
     if (typeof raw.members !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
     patch.members = raw.members;
+  }
+  if ('memberLimit' in raw) {
+    if (!isImChatMemberLimit(raw.memberLimit)) throw new Error('IM_CHAT_SETTINGS_INVALID');
+    patch.memberLimit = raw.memberLimit;
   }
   return patch;
 }

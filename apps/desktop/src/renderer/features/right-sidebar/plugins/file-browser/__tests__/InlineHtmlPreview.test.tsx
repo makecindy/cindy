@@ -201,3 +201,84 @@ it('handles throwing guest reload safely during deferred and direct reloads', ()
   expect(() => triggerEdit('edit-after-ready')).not.toThrow();
   expect(reload).toHaveBeenCalledTimes(2);
 });
+
+const previewBase = 'http://127.0.0.1:1234';
+
+function stubPreview(previewHtml = vi.fn().mockResolvedValue({ url: `${previewBase}/token/` })) {
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { previewHtml, cancelHtmlPreview: vi.fn().mockResolvedValue({ ok: true }) },
+    onRsbBrowserCommand: () => () => {},
+  });
+  return previewHtml;
+}
+const remoteProps = { ...tab, workdir: '/docs', relPath: 'index.html', deviceId: 'source' };
+async function mountPreview() {
+  const view = render(<InlineHtmlPreview {...remoteProps} />);
+  const guest = document.querySelector('webview')!;
+  await waitFor(() => expect(guest.getAttribute('src')).toBeTruthy());
+  return { view, guest };
+}
+function navigate(guest: Element, httpResponseCode: number | undefined,
+  url = `${previewBase}/index.html`, isMainFrame = true) {
+  act(() => {
+    fireEvent(guest, Object.assign(new Event('did-frame-navigate'), { url, httpResponseCode, isMainFrame }));
+  });
+}
+function finishLoad(guest: Element) {
+  act(() => { fireEvent(guest, new Event('did-finish-load')); });
+}
+const statusText = (view: ReturnType<typeof render>) => view.queryByRole('status')?.textContent ?? null;
+
+it.each([400, 404, 502])('keeps the failure notice for a preview %s after finish-load', async (code) => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  navigate(guest, code);
+  finishLoad(guest);
+  expect(statusText(view)).toContain('openFailed');
+});
+
+it('clears the failure notice after a later successful main-frame navigation', async () => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  expect(statusText(view)).toContain('treeLoading');
+  navigate(guest, 200);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+  navigate(guest, 502);
+  finishLoad(guest);
+  expect(statusText(view)).toContain('openFailed');
+  navigate(guest, 200);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+});
+
+it.each([
+  ['blank successful page', 200, `${previewBase}/index.html`, true],
+  ['failed subframe', 404, `${previewBase}/frame.html`, false],
+  ['error page from another site', 404, 'https://example.invalid/missing', true],
+  ['non-HTTP navigation', -1, 'file:///docs/index.html', true],
+  ['navigation without a status', undefined, `${previewBase}/index.html`, true],
+])('does not cover a %s', async (_name, code, url, isMainFrame) => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  finishLoad(guest);
+  navigate(guest, code, url, isMainFrame);
+  expect(statusText(view)).toBeNull();
+});
+
+it('does not carry a failure to a new address in the reused guest', async () => {
+  const previewHtml = stubPreview();
+  const { view, guest } = await mountPreview();
+  navigate(guest, 404);
+  let resolve!: (value: { url: string }) => void;
+  previewHtml.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  view.rerender(<InlineHtmlPreview {...remoteProps} relPath="other.html" />);
+  expect(document.querySelector('webview')).toBe(guest);
+  expect(statusText(view)).toContain('treeLoading');
+  navigate(guest, 502);
+  expect(statusText(view)).toContain('treeLoading');
+  await act(async () => { resolve({ url: 'http://127.0.0.1:5678/token/' }); });
+  navigate(guest, 502);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+});
