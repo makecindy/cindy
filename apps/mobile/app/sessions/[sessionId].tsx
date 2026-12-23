@@ -43,6 +43,7 @@ import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
 import { useSessionHistorySearch } from '@/session/useSessionHistorySearch';
 import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnostics';
+import { displayedHistory, useHistoryClearedDiagnostics } from '@/debug/useHistoryClearedDiagnostics';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
@@ -2585,7 +2586,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && readAckSyncedKey === `${sessionId}:${connectionEpoch}`
     && !outboxRecoverySyncHeld
     ? 'recovered' : 'syncing';
-  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`);
+  const contentRecoveryStage = status !== 'online' || targetAvailableForDispatch === false ? 'connect'
+    : contentRecoveryKey === null ? 'subscribe'
+      : canValidateReadingTail ? 'settle' : 'content';
+  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`, contentRecoveryStage);
   const showConnectionBanner = useShowConnectionBanner(
     status,
     bannerError,
@@ -5581,6 +5585,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [companionChat, renderWindow.items, optimisticClientIds]);
   renderItemsForHoldToTalkRef.current = renderItems;
+  useHistoryClearedDiagnostics(displayedHistory({
+    identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
+    renderedCount: renderItems.length,
+    clearedAtMs, resets: historyView.resets, tail: historyView.snapshot,
+    section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
+  }));
   const timelineItems = useMemo(
     () => companionChat
       ? companionProcessItems(renderWindow.items, isMessageListStreaming)

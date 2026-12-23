@@ -32,6 +32,7 @@ import {
   resetMobileHealthThrottle,
 } from './structuredDiagnosticEvents';
 import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
+import type { JsStallContext } from './runtimePressure';
 
 export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
 const MAX_REMEMBERED_UPLOAD_CODES = 8;
@@ -176,7 +177,7 @@ export interface MobileStructuredDiagnosticsDeps {
   readUploadPermission(): Promise<DiagnosticUploadPermission>;
   getLocale(): string | null;
   readSnapshotCounters(): Record<string, StructuredDiagnosticMetaValue>;
-  startStallMonitor(report: (stalledMs: number) => void): () => void;
+  startStallMonitor(report: (stalledMs: number, context?: JsStallContext) => void): () => void;
   readStoredCrashes?: () => Promise<StoredCrashDiagnosticsSnapshot>;
   acknowledgeStoredCrashes?: (ids: { nativeIds?: string[]; jsIds?: string[] }) => Promise<void>;
 }
@@ -408,8 +409,9 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   function syncStallMonitor(enabled: boolean): void {
     if (enabled && !stopStallMonitor && !disposed) {
       try {
-        stopStallMonitor = deps.startStallMonitor((stalledMs) => {
+        stopStallMonitor = deps.startStallMonitor((stalledMs, context) => {
           reporter?.record(buildJsStallDiagnostic(stalledMs, {
+            ...context,
             route: deps.getRoute(),
             foregroundElapsedMs: activeSinceAt === null ? undefined : Math.max(0, deps.now() - activeSinceAt),
           }));
