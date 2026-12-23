@@ -1385,6 +1385,8 @@ export class AgentInputCoordinator {
   private readonly states = new Map<string, SessionInputState>();
   private readonly closedSessionLru = new Set<string>();
   private static readonly MAX_CLOSED_SESSION_STATES = 256;
+  private static readonly DRAIN_BLOCKED_INFO_INTERVAL_MS = 30_000;
+  private readonly lastDrainBlockedInfo = new Map<string, { gate: string; headClientId: string | null; atMs: number }>();
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly codexAccountReadRetries = new WeakMap<AgentInputQueuedMessage, CodexAccountReadRetryIdentity>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
@@ -3681,6 +3683,7 @@ export class AgentInputCoordinator {
     if (activeWorkerSteer) this.deps.workerInputs?.delete(activeWorkerSteer.createOpts);
     this.abortInputBoundary(sessionId);
     this.abortSteerTransactions(sessionId);
+    this.lastDrainBlockedInfo.delete(sessionId);
     this.clearAbortReconcileRetry(state);
     this.clearCredentialSwitchWait(state);
     if (!preserveQueue) {
@@ -5231,6 +5234,7 @@ export class AgentInputCoordinator {
     this.clearPendingExternalTerminalDone(prev);
     this.abortInputBoundary(sessionId);
     this.abortSteerTransactions(sessionId);
+    this.lastDrainBlockedInfo.delete(sessionId);
     for (const item of prev.pendingQueue) {
       this.discardQueuedMessage(sessionId, item);
     }
@@ -5776,6 +5780,7 @@ export class AgentInputCoordinator {
       wakeQueuedInput?: boolean;
     },
   ): void {
+    this.lastDrainBlockedInfo.delete(sessionId);
     const state = this.getState(sessionId);
     if (!opts?.preserveInputBoundary && !opts?.preserveAutoResumeIntent && !opts?.wakeQueuedInput) {
       this.releaseRemoteAutoBridgeWait(sessionId);
@@ -5917,6 +5922,7 @@ export class AgentInputCoordinator {
       this.restoredQueueSessions.delete(candidateId);
       this.restoreAttempted.delete(candidateId);
       this.lastQueueSnapshotJson.delete(candidateId);
+      this.lastDrainBlockedInfo.delete(candidateId);
     }
   }
 
@@ -6926,13 +6932,13 @@ export class AgentInputCoordinator {
       }
       const gate = this.explainDrainBlockGate(sessionId, state);
       if (gate !== null && gate !== 'queue-empty') {
-        const logAt = gate === 'queue-restore-failed' ? log.info : log.debug;
-        logAt('drain blocked', {
+        const headClientId = state.pendingQueue[0]?.clientId ?? null;
+        const details = {
           sessionId,
           reason,
           gate,
           queueLength: state.pendingQueue.length,
-          headClientId: state.pendingQueue[0]?.clientId ?? null,
+          headClientId,
           queuePaused: state.queuePaused,
           queuePausedByRestore: state.queuePausedByRestore,
           queueRestoreInProgress: this.queueRestorePromises.has(sessionId),
@@ -6940,11 +6946,30 @@ export class AgentInputCoordinator {
           hasActiveTurn: state.activeTurn !== null,
           turnRunning: this.deps.isTurnRunning(sessionId),
           credentialSwitchGate: this.deps.hasPendingCredentialSwitch?.(sessionId) === true,
-        });
+        };
+        if (gate === 'queue-restore-failed') {
+          log.info('drain blocked', details);
+        } else {
+          log.debug('drain blocked', details);
+          const now = Date.now();
+          const prev = this.lastDrainBlockedInfo.get(sessionId);
+          if (
+            !prev ||
+            prev.gate !== gate ||
+            prev.headClientId !== headClientId ||
+            now - prev.atMs >= AgentInputCoordinator.DRAIN_BLOCKED_INFO_INTERVAL_MS
+          ) {
+            this.lastDrainBlockedInfo.set(sessionId, { gate, headClientId, atMs: now });
+            log.info('drain blocked', details);
+          }
+        }
+      } else {
+        this.lastDrainBlockedInfo.delete(sessionId);
       }
       this.scheduleExternalTurnRetryIfNeeded(sessionId, state, `drain-blocked:${reason}`);
       return;
     }
+    this.lastDrainBlockedInfo.delete(sessionId);
     if (this.expirePendingSessionInput(sessionId, drainHead)) return;
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
