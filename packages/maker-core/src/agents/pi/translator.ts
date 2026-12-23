@@ -844,7 +844,8 @@ function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean 
   return fields.some(value => {
     const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
     if (text && !text.startsWith('{')) {
-      return matchesProviderRecoveryText(text) || isPiTransportError(text) || isTlsCertificateError(text);
+      return matchesProviderRecoveryText(text) || isPiTransportError(text)
+        || isTlsCertificateError(text) || parseOverloadError(text) !== null;
     }
     if (depth === PI_ERROR_MAX_DEPTH) return false;
     const nested = text ? parsePiErrorObject(text) : piErrorObject(value);

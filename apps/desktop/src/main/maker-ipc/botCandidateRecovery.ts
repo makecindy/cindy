@@ -7,6 +7,7 @@ import {
   isProviderSafetyRefusalError,
   matchesBotCandidateAccountText,
   matchesDeterministicUsageExhaustionText,
+  matchesProviderCallerPermissionText,
   parseAgentErrorCode,
   TLS_CERTIFICATE_ERROR_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
@@ -197,7 +198,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   if ([401, 402, 403, 429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? 0)) return true;
   if (/permission denied/i.test(message)) return false;
   if (extractNonSecretErrorSignals(message).errorStatus === 403
-    || /\bthe caller does not have permission\b/i.test(message)) return true;
+    || matchesProviderCallerPermissionText(message)) return true;
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
   const serviceFailureText = reason === 'acp-request-failed' && tag === 'invalid_request'
     ? message.replace(CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE, '$1')
@@ -319,7 +320,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     Boolean(agentCode && REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)) ||
     isMemberBudgetPaused(message) ||
     status === 410 || status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
-    /\bthe caller does not have permission\b/i.test(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
+    matchesProviderCallerPermissionText(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
   if (tag === 'permission_error' || /\bpermission denied\b/i.test(message)) return null;
   if (startupFailure && !STARTUP_RETRY_SHORTLY_TEXT.test(message)) return 'model';
   if (reason === 'upstream-overload' || reason === 'acp-overloaded' || signals.codexErrorInfo === 'serverOverloaded'

@@ -160,6 +160,7 @@ describe('Bot candidate recovery', () => {
         { type: 'invalid_request_error', message: JSON.stringify({ error: { detail: 'You have run out of credits or need a Grok subscription.' } }) },
         { type: 'invalid_request_error', error: { message: 'Account unavailable', detail: '账户余额不足' } },
         { error: { type: 'invalid_request_error', message: 'Invalid API key' } },
+        { error: { type: 'invalid_request_error', message: 'The caller does not have permission' } },
         { type: 'invalid_request_error', detail: 'Currently overloaded' },
         { type: 'invalid_request_error', error: { message: 'Request failed', detail: 'No available OAuth accounts' } },
         { type: 'invalid_request_error', message: JSON.stringify({ error: { message: 'Credit balance too low' } }) },
@@ -174,6 +175,8 @@ describe('Bot candidate recovery', () => {
       [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
         error: { param: 'insufficient_balance_error', message: 'Invalid field' },
       }) }) }, false, null, null],
+      [undefined, { raw: '400 {"error":{"type":"invalid_request_error","message":"529: Overloaded"}}', interrupted: true }, true, null, null],
+      [400, { raw: '400 {"type":"invalid_request_error","message":"- free space on that volume: 529 MB"}', interrupted: false }, false, null, null],
       [400, { raw: '400 {"type":"invalid_request_error","message":"Retry budget exhausted"}' }, false, null, null],
       [400, { raw: '400: {"type":"invalid_request_error","code":"insufficient_balance_error"}' }, false, null, null],
       [400, { raw: '400 {"type":"invalid_request_error","param":"billing_error","message":"Invalid field"}' }, false, null, null],
@@ -262,6 +265,9 @@ describe('Bot candidate recovery', () => {
         }
         const quota = typeof body === 'object' && 'usageLimit' in body ? body.usageLimit : status === 429;
         expect(signals.usageLimit).toBe(quota ? true : undefined);
+        if (typeof body === 'object' && 'interrupted' in body) {
+          expect(isInterruptedTurnError({ ...signals, message })).toBe(body.interrupted);
+        }
         if (typeof body === 'object' && 'gatewayBudget' in body) {
           const bot = harness();
           expect(bot.isResumableTurnErrorCandidate({ ...signals, message }, bot.item)).toBe(false);
