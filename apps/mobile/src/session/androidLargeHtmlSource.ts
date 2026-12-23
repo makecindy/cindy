@@ -10,12 +10,12 @@ import {
 
 export const ANDROID_LARGE_HTML_MIN_CHARS = 256 * 1024;
 export const ANDROID_LARGE_HTML_WRITE_CHUNK_CHARS = 64 * 1024;
+export const ANDROID_LARGE_HTML_MAX_LOOPBACK_SLOTS = 2;
 
 const MIN_DISK_HEADROOM_BYTES = 64 * 1024 * 1024;
 const PREVIEW_DIR_NAME = 'android-large-html';
 const ENTRY_DOCUMENT = 'index.html';
 const ENTRY_DISK_NAME = '0';
-const MAX_LOOPBACK_SLOTS = 4;
 const MAX_PENDING_CLEANUPS = 16;
 const RETRY_DELAYS_MS = [150, 350] as const;
 
@@ -274,7 +274,10 @@ function generateRandomHexToken(): string {
 
 function getDefaultTokenPool(): LoopbackTokenPool {
   if (!defaultTokenPool) {
-    defaultTokenPool = createLoopbackTokenPool(MAX_LOOPBACK_SLOTS, generateRandomHexToken);
+    defaultTokenPool = createLoopbackTokenPool(
+      ANDROID_LARGE_HTML_MAX_LOOPBACK_SLOTS,
+      generateRandomHexToken,
+    );
   }
   return defaultTokenPool;
 }
@@ -307,13 +310,26 @@ export function createAndroidLargeHtmlDefaultAdapter(
   deps?: AndroidLargeHtmlDefaultAdapterDeps,
 ): AndroidLargeHtmlAdapter {
   let sweptInterruptedDirs = false;
+  let isolatedPool: LoopbackTokenPool | null = null;
   const pendingStopTokens = new Set<string>();
   const pendingDeleteDirs = new Set<{ exists?: boolean; delete(): void }>();
   const loadPreviewModule = deps?.getPreviewModule ?? getPreviewModule;
   const loadFileSystem = deps?.loadFileSystem
     ?? (() => require('expo-file-system') as typeof import('expo-file-system'));
   const createToken = deps?.createToken ?? generateRandomHexToken;
-  const getPool = () => deps?.tokenPool ?? getDefaultTokenPool();
+  const getPool = () => {
+    if (deps?.tokenPool) return deps.tokenPool;
+    if (deps?.createToken) {
+      if (!isolatedPool) {
+        isolatedPool = createLoopbackTokenPool(
+          ANDROID_LARGE_HTML_MAX_LOOPBACK_SLOTS,
+          createToken,
+        );
+      }
+      return isolatedPool;
+    }
+    return getDefaultTokenPool();
+  };
 
   return {
     isAvailable() {
@@ -339,12 +355,10 @@ export function createAndroidLargeHtmlDefaultAdapter(
       }
       if (pendingDeleteDirs.size > 0) {
         for (const staleDir of Array.from(pendingDeleteDirs)) {
-          if (staleDir.exists === false) {
-            pendingDeleteDirs.delete(staleDir);
-            continue;
-          }
           try {
-            staleDir.delete();
+            if (staleDir.exists !== false) {
+              staleDir.delete();
+            }
             pendingDeleteDirs.delete(staleDir);
           } catch (error) {
             logCleanupFailure('retry-delete', error, 'debug');

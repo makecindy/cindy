@@ -159,6 +159,7 @@ vi.mock('@/session/webviewRuntimeAssets', () => ({
 }));
 
 import {
+  ANDROID_LARGE_HTML_MAX_LOOPBACK_SLOTS,
   ANDROID_LARGE_HTML_MIN_CHARS,
   createAndroidLargeHtmlDefaultAdapter,
   createLoopbackTokenPool,
@@ -530,6 +531,92 @@ describe('android large html chunked writer and bounded token pool', () => {
     await second.close();
     expect(activeServers.size).toBe(0);
     expect(Array.from(dirs.values()).filter((entry) => entry.exists)).toHaveLength(0);
+  });
+
+  it('caps default adapter concurrency to reserve native server slots for snapshot clients', async () => {
+    expect(ANDROID_LARGE_HTML_MAX_LOOPBACK_SLOTS).toBe(2);
+    const activeServers = new Set<string>();
+    let peakActive = 0;
+    let tokenSeq = 0;
+    let nextPort = 44200;
+
+    class MockDirectory {
+      uri: string;
+      name: string;
+      exists = true;
+      constructor(...parts: unknown[]) {
+        this.uri = parts
+          .map((part) => (part instanceof MockDirectory ? part.uri : String(part)))
+          .join('/');
+        this.name = this.uri.split('/').pop() ?? '';
+      }
+      list(): MockDirectory[] {
+        return [];
+      }
+      create(): void {
+        this.exists = true;
+      }
+      delete(): void {
+        this.exists = false;
+      }
+    }
+
+    class MockFile {
+      create(): void {}
+      open() {
+        return {
+          writeBytes: async () => undefined,
+          close: () => undefined,
+        };
+      }
+    }
+
+    const adapter = createAndroidLargeHtmlDefaultAdapter({
+      getPreviewModule: () => ({
+        start: async (_root: string, _entry: string, token: string) => {
+          activeServers.add(token);
+          peakActive = Math.max(peakActive, activeServers.size);
+          nextPort += 1;
+          return `http://127.0.0.1:${nextPort}/__cindy/${token}`;
+        },
+        stop: async (token: string) => {
+          activeServers.delete(token);
+        },
+      }),
+      loadFileSystem: () => ({
+        Directory: MockDirectory,
+        File: MockFile,
+        FileMode: { WriteOnly: 'w' },
+        Paths: { cache: 'file:///cache', availableDiskSpace: 512 * 1024 * 1024 },
+      }) as unknown as typeof import('expo-file-system'),
+      createToken: () => {
+        tokenSeq += 1;
+        return String(tokenSeq).padStart(48, '0');
+      },
+    });
+
+    const first = await adapter.start('<p>1</p>', HTML_PREVIEW_CSP);
+    const second = await adapter.start('<p>2</p>', HTML_PREVIEW_CSP);
+    let thirdResolved = false;
+    const thirdPromise = adapter.start('<p>3</p>', HTML_PREVIEW_CSP).then((handle) => {
+      thirdResolved = true;
+      return handle;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(thirdResolved).toBe(false);
+    expect(activeServers.size).toBe(2);
+    expect(peakActive).toBe(2);
+
+    await first.close();
+    const third = await thirdPromise;
+    expect(thirdResolved).toBe(true);
+    expect(peakActive).toBe(2);
+
+    await second.close();
+    await third.close();
+    expect(activeServers.size).toBe(0);
   });
 });
 
