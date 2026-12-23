@@ -442,7 +442,10 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       expect(drawer.getByRole('button', { name: `settings.devices.actions.updateAria:${name}` })).toBeTruthy();
       fireEvent.click(drawer.getByRole('button', { name: `settings.remoteControl.deviceControlToggleAria:${name}` }));
       fireEvent.click(drawer.getByRole('button', { name: `settings.remoteControl.myDevices.allowInboundAria:${name}` }));
-      fireEvent.click(await drawer.findByRole('button', { name: `settings.devices.wol.sleepAria:${name}` }));
+      fireEvent.keyDown(await drawer.findByRole('button', { name: `settings.devices.actions.powerAria:${name}` }), {
+        key: 'Enter',
+      });
+      fireEvent.click(await screen.findByTestId(`device-drawer-wol-sleep-${deviceId}`));
       const sleep = screen.getByRole('alertdialog', { name: `settings.devices.wol.sleepConfirmTitle:${name}` });
       await act(async () => {
         fireEvent.click(within(sleep).getByRole('button', { name: 'settings.devices.wol.sleepConfirmAction' }));
@@ -873,5 +876,491 @@ describe('DeviceStatusModal self-device settings navigation', () => {
     expect(dot.style.backgroundColor).toBe('var(--remote-status-ready)');
     expect(pill.querySelector('.session-status-breathing')).toBeNull();
     __resetControlledBannerForTests();
+  });
+
+  it('surfaces remote controlled sessions, Agent tasks, show-window focus, force-disconnect, lock/power controls, and wake-and-connect', async () => {
+    const openRemoteDesktop = vi.fn(async () => undefined);
+    const wakeDevice = vi.fn(async () => ({ ok: true, alreadyOnline: false, proxyDeviceId: 'self', packetsSent: 1 }));
+    const remotePowerDevice = vi.fn(async () => ({ ok: true, action: 'shutdown' as const }));
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'device-link:remote-desktop:v1') {
+        const op = (args?.[0] as { op?: string } | undefined)?.op;
+        if (op === 'sessions') {
+          return {
+            sessions: [
+              { peerDeviceId: 'phone-1', displayIds: ['1'], controlling: true, kind: 'desktop' },
+            ],
+          };
+        }
+        if (op === 'forceStop') return { stopped: 1, locked: Boolean((args?.[0] as { lockScreen?: boolean })?.lockScreen) };
+        if (op === 'lockScreen') return { locked: true };
+      }
+      if (channel === 'maker:machine:status') {
+        return {
+          capturedAt: '2026-12-23T05:00:00.000Z',
+          cpu: { logicalCores: 8, busyPercent: 30, loadAverage1m: 1.2 },
+          memory: { totalBytes: 16_000_000_000, availableBytes: 8_000_000_000 },
+          disk: null,
+          idleSeconds: 5,
+          onBattery: false,
+          runningTasks: 2,
+        };
+      }
+      return null;
+    });
+    const getWolStatus = vi.fn(async () => ({
+      offlineTargets: {
+        'pc-offline': {
+          deviceId: 'pc-offline',
+          canWake: true,
+          proxyDeviceIds: ['self'],
+          proxyUpdateRequired: false,
+        },
+      },
+      remotePowerEnabledDeviceIds: ['mac-mini'],
+      remotePowerActionsByDeviceId: {
+        'mac-mini': ['sleep', 'restart', 'shutdown'] as const,
+      },
+      outdatedProxyDeviceIds: [],
+      trustedProxyDeviceIds: [],
+    }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        openRemoteDesktop,
+        getActiveRemoteDesktopTargets: vi.fn(async () => ['mac-mini']),
+        onActiveRemoteDesktopTargetsChanged: vi.fn(() => vi.fn()),
+        deviceLink: {
+          invoke,
+          getWolStatus,
+          wakeDevice,
+          remotePowerDevice,
+          setPeerPathPreference: vi.fn(async () => undefined),
+        },
+      },
+    });
+
+    const onlineMini = makeDevice('mac-mini', 'Mac Mini', { online: true });
+    const phone = makeDevice('phone-1', 'iPhone', { online: true, platform: 'ios' });
+    const offlinePc = makeDevice('pc-offline', 'Home PC', { online: false, platform: 'win32' });
+    const self = makeDevice('self', 'MacBook Air', { isSelf: true });
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <DeviceManagementCards
+          s={makeSettings([self, onlineMini, phone, offlinePc])}
+          peerLinks={PEER_LINKS}
+          relayName="Official"
+          presentation="modal"
+        />
+      </MemoryRouter>,
+    );
+
+    const badge = await screen.findByTestId('device-card-controlled-badge-mac-mini');
+    expect(badge.textContent).toContain('1');
+
+    fireEvent.click(document.querySelector<HTMLElement>('[data-device-id="mac-mini"]')!);
+
+    expect(await screen.findByTestId('device-drawer-control-banner-mac-mini')).toBeTruthy();
+    expect(await screen.findByTestId('device-drawer-running-tasks-mac-mini')).toBeTruthy();
+    expect(screen.getByTestId('device-drawer-show-remote-desktop-mac-mini')).toBeTruthy();
+    expect(screen.queryByTestId('device-drawer-banner-show-window-mac-mini')).toBeNull();
+    expect(screen.queryByTestId('device-drawer-force-disconnect-lock-mac-mini')).toBeNull();
+
+    fireEvent.keyDown(screen.getByTestId('device-drawer-power-menu-mac-mini'), { key: 'Enter' });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('device-drawer-remote-lock-mac-mini'));
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledWith('mac-mini', 'device-link:remote-desktop:v1', [{ op: 'lockScreen' }]);
+
+    fireEvent.click(screen.getByTestId('device-drawer-force-disconnect-mac-mini'));
+    expect(
+      screen.getByRole('button', { name: 'settings.devices.control.disconnectAllConfirmAction' }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('settings.devices.control.lockAfterDisconnectOption'));
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'settings.devices.control.disconnectAndLockConfirmAction' }),
+      );
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledWith('mac-mini', 'device-link:remote-desktop:v1', [
+      { op: 'forceStop', lockScreen: true },
+    ]);
+
+    fireEvent.keyDown(screen.getByTestId('device-drawer-power-menu-mac-mini'), { key: 'Enter' });
+    expect(screen.getByTestId('device-drawer-wol-sleep-mac-mini')).toBeTruthy();
+    expect(screen.getByTestId('device-drawer-wol-restart-mac-mini')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('device-drawer-wol-shutdown-mac-mini'));
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'settings.devices.wol.shutdownConfirmAction' }),
+      );
+      await Promise.resolve();
+    });
+    expect(remotePowerDevice).toHaveBeenCalledWith('mac-mini', 'shutdown');
+
+    await act(async () => {
+      fireEvent.click(document.querySelector<HTMLElement>('[data-device-id="pc-offline"]')!);
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('device-drawer-power-menu-pc-offline')).toBeNull();
+    const wakeBtn = await screen.findByTestId('device-drawer-wol-wake-pc-offline');
+    await act(async () => {
+      fireEvent.click(wakeBtn);
+      await Promise.resolve();
+    });
+    expect(wakeDevice).toHaveBeenCalledWith('pc-offline');
+    expect(openRemoteDesktop).not.toHaveBeenCalledWith({ deviceId: 'pc-offline', name: 'Home PC' });
+
+    await act(async () => {
+      rerender(
+        <MemoryRouter>
+          <DeviceManagementCards
+            s={makeSettings([self, onlineMini, phone, { ...offlinePc, online: true }])}
+            peerLinks={PEER_LINKS}
+            relayName="Official"
+            presentation="modal"
+          />
+        </MemoryRouter>,
+      );
+      await Promise.resolve();
+    });
+    expect(openRemoteDesktop).not.toHaveBeenCalledWith({ deviceId: 'pc-offline', name: 'Home PC' });
+    expect(await screen.findByTestId('device-drawer-open-remote-desktop-pc-offline')).toBeTruthy();
+  });
+
+  it('shows a subtle footnote in the power menu when remote power is off or peer needs an update, and exposes the power toggle in this-device tab', async () => {
+    const self = makeDevice('self', 'This Mac', { isSelf: true });
+    const powerOffPc = makeDevice('asus-pc', 'ASUS Desktop', { online: true, platform: 'win32' });
+    const oldMac = makeDevice('old-mac', 'Old Mac', { online: true, platform: 'darwin' });
+    const setRemotePowerControlEnabled = vi.fn(async (enabled: boolean) => ({ remotePowerControlEnabled: enabled }));
+
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          getState: vi.fn(async () => ({
+            remoteControlEnabled: true,
+            remotePowerControlEnabled: false,
+            keepAwake: false,
+            linkStatus: 'online',
+            controlledBy: [],
+          })),
+          setRemotePowerControlEnabled,
+          onRemotePowerControlChanged: vi.fn(() => () => undefined),
+          invoke: vi.fn(async () => ({ sessions: [] })),
+          getWolStatus: vi.fn(async () => ({
+            offlineTargets: {},
+            remotePowerEnabledDeviceIds: [],
+            remotePowerDisabledDeviceIds: ['asus-pc'],
+            remotePowerActionsByDeviceId: {},
+            outdatedProxyDeviceIds: ['old-mac'],
+            trustedProxyDeviceIds: [],
+          })),
+        },
+        getActiveRemoteDesktopTargets: vi.fn(async () => []),
+        onActiveRemoteDesktopTargetsChanged: vi.fn(() => () => undefined),
+      },
+    });
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <DeviceManagementCards
+          s={makeSettings([self, powerOffPc, oldMac])}
+          peerLinks={PEER_LINKS}
+          relayName="Official"
+          presentation="modal"
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(cardOf('asus-pc'));
+    fireEvent.keyDown(await screen.findByTestId('device-drawer-power-menu-asus-pc'), { key: 'Enter' });
+    const disabledHint = await screen.findByTestId('device-drawer-power-hint-asus-pc');
+    expect(disabledHint.textContent).toContain('settings.devices.wol.powerOffMenuTitle');
+    expect(disabledHint.textContent).toContain('settings.devices.wol.powerOffMenuHint');
+    fireEvent.keyDown(screen.getByTestId('device-drawer-remote-lock-asus-pc'), { key: 'Escape' });
+
+    fireEvent.click(cardOf('old-mac'));
+    fireEvent.keyDown(await screen.findByTestId('device-drawer-power-menu-old-mac'), { key: 'Enter' });
+    const updateHint = await screen.findByTestId('device-drawer-power-hint-old-mac');
+    expect(updateHint.textContent).toContain('settings.devices.wol.powerUpdateMenuTitle');
+    expect(updateHint.textContent).toContain('settings.devices.wol.powerUpdateMenuHint');
+    unmount();
+
+    const legacyInvoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'device-link:remote-desktop:v1') {
+        throw new Error('Error invoking remote method: Error: INVALID_LEASE');
+      }
+      return { runningTasks: 0 };
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          getState: vi.fn(async () => ({
+            remoteControlEnabled: true,
+            remotePowerControlEnabled: false,
+            keepAwake: false,
+            linkStatus: 'online',
+            controlledBy: [],
+          })),
+          setRemotePowerControlEnabled,
+          onRemotePowerControlChanged: vi.fn(() => () => undefined),
+          invoke: legacyInvoke,
+          getWolStatus: vi.fn(async () => ({
+            offlineTargets: {},
+            remotePowerEnabledDeviceIds: [],
+            remotePowerDisabledDeviceIds: ['asus-pc'],
+            remotePowerActionsByDeviceId: {},
+            outdatedProxyDeviceIds: [],
+            trustedProxyDeviceIds: [],
+          })),
+        },
+        getActiveRemoteDesktopTargets: vi.fn(async () => []),
+        onActiveRemoteDesktopTargetsChanged: vi.fn(() => () => undefined),
+      },
+    });
+    const legacyView = render(
+      <MemoryRouter>
+        <DeviceManagementCards
+          s={makeSettings([self, powerOffPc])}
+          peerLinks={PEER_LINKS}
+          relayName="Official"
+          presentation="modal"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(cardOf('asus-pc'));
+    fireEvent.keyDown(await screen.findByTestId('device-drawer-power-menu-asus-pc'), { key: 'Enter' });
+    const legacyLockItem = await screen.findByTestId('device-drawer-remote-lock-asus-pc');
+    expect(legacyLockItem.getAttribute('aria-disabled')).toBe('true');
+    expect(legacyLockItem.textContent).toContain('settings.devices.wol.powerUpdateMenuHint');
+    legacyView.unmount();
+
+    mockSettingsRef.current = makeSettings([self, powerOffPc]);
+    openDeviceStatusModal({ tab: 'this-device' });
+    render(
+      <MemoryRouter>
+        <DeviceStatusModal />
+      </MemoryRouter>,
+    );
+    const powerSwitch = await screen.findByRole('switch', { name: 'settings.devices.remotePowerControl' });
+    expect(powerSwitch.getAttribute('aria-checked')).toBe('false');
+    await act(async () => {
+      fireEvent.click(powerSwitch);
+      await Promise.resolve();
+    });
+    expect(setRemotePowerControlEnabled).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('warns and resets the wake button when an offline device does not come online within 60 seconds', async () => {
+    vi.useFakeTimers();
+    const self = makeDevice('self', 'This Mac', { isSelf: true });
+    const offlinePc = makeDevice('pc-offline', 'Home PC', { online: false, platform: 'win32' });
+    const wakeDevice = vi.fn(async () => ({ ok: true as const, alreadyOnline: false, proxyDeviceId: 'self', packetsSent: 1 }));
+    const warning = vi.spyOn(toast, 'warning').mockReturnValue('wake-timeout');
+
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          getState: vi.fn(async () => ({
+            remoteControlEnabled: true,
+            remotePowerControlEnabled: true,
+            keepAwake: false,
+            linkStatus: 'online',
+            controlledBy: [],
+          })),
+          invoke: vi.fn(async () => ({ sessions: [] })),
+          getWolStatus: vi.fn(async () => ({
+            offlineTargets: {
+              'pc-offline': { deviceId: 'pc-offline', canWake: true, proxyDeviceIds: ['self'], proxyUpdateRequired: false },
+            },
+            remotePowerEnabledDeviceIds: [],
+            remotePowerDisabledDeviceIds: [],
+            remotePowerActionsByDeviceId: {},
+            outdatedProxyDeviceIds: [],
+            trustedProxyDeviceIds: [],
+          })),
+          wakeDevice,
+        },
+        getActiveRemoteDesktopTargets: vi.fn(async () => []),
+        onActiveRemoteDesktopTargetsChanged: vi.fn(() => () => undefined),
+      },
+    });
+
+    try {
+      render(
+        <MemoryRouter>
+          <DeviceManagementCards
+            s={makeSettings([self, offlinePc])}
+            peerLinks={PEER_LINKS}
+            relayName="Official"
+            presentation="modal"
+          />
+        </MemoryRouter>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      fireEvent.click(cardOf('pc-offline'));
+      const wakeBtn = screen.getByTestId('device-drawer-wol-wake-pc-offline') as HTMLButtonElement;
+      expect(wakeBtn.disabled).toBe(false);
+
+      await act(async () => {
+        fireEvent.click(wakeBtn);
+        await Promise.resolve();
+      });
+      expect(wakeDevice).toHaveBeenCalledWith('pc-offline');
+      expect((screen.getByTestId('device-drawer-wol-wake-pc-offline') as HTMLButtonElement).disabled).toBe(true);
+      expect(warning).not.toHaveBeenCalled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+      expect(warning).toHaveBeenCalledWith('settings.devices.wol.timeout');
+      expect((screen.getByTestId('device-drawer-wol-wake-pc-offline') as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      warning.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('omits duplicated primary/wake actions from drawer more menu, preserves cooldown across unrelated list updates, and cancels wake timeout if device comes online during waking', async () => {
+    vi.useFakeTimers();
+    const self = makeDevice('self', 'This Mac', { isSelf: true });
+    const onlineMini = makeDevice('mac-mini', 'Mac Mini', { online: true, platform: 'darwin', appVersion: '1.0.0' });
+    const otherMac = makeDevice('other-mac', 'Other Mac', { online: true, platform: 'darwin', appVersion: '1.0.0' });
+    const offlinePc = makeDevice('pc-offline', 'Home PC', { online: false, platform: 'win32' });
+    let releaseWake!: (value: { ok: true; alreadyOnline: false; proxyDeviceId: string; packetsSent: number }) => void;
+    const wakeDevice = vi.fn(
+      () =>
+        new Promise<{ ok: true; alreadyOnline: false; proxyDeviceId: string; packetsSent: number }>((resolve) => {
+          releaseWake = resolve;
+        }),
+    );
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'device-link:remote-desktop:v1' && (args?.[0] as { op?: string })?.op === 'sessions') {
+        return { sessions: [] };
+      }
+      return { runningTasks: 0 };
+    });
+    const warning = vi.spyOn(toast, 'warning').mockReturnValue('wake-timeout');
+
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          getState: vi.fn(async () => ({
+            remoteControlEnabled: true,
+            remotePowerControlEnabled: true,
+            keepAwake: false,
+            linkStatus: 'online',
+            controlledBy: [],
+          })),
+          invoke,
+          getWolStatus: vi.fn(async () => ({
+            offlineTargets: {
+              'pc-offline': { deviceId: 'pc-offline', canWake: true, proxyDeviceIds: ['self'], proxyUpdateRequired: false },
+            },
+            remotePowerEnabledDeviceIds: ['mac-mini'],
+            remotePowerDisabledDeviceIds: [],
+            remotePowerActionsByDeviceId: { 'mac-mini': ['sleep', 'restart', 'shutdown'] },
+            outdatedProxyDeviceIds: [],
+            trustedProxyDeviceIds: [],
+          })),
+          wakeDevice,
+        },
+        getActiveRemoteDesktopTargets: vi.fn(async () => []),
+        onActiveRemoteDesktopTargetsChanged: vi.fn(() => () => undefined),
+      },
+    });
+
+    try {
+      const { rerender } = render(
+        <MemoryRouter>
+          <DeviceManagementCards
+            s={makeSettings([self, onlineMini, otherMac, offlinePc])}
+            peerLinks={PEER_LINKS}
+            relayName="Official"
+            presentation="modal"
+          />
+        </MemoryRouter>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      fireEvent.click(cardOf('mac-mini'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const drawer = screen.getByRole('complementary');
+      fireEvent.keyDown(within(drawer).getByRole('button', { name: 'settings.devices.actions.menuAria' }), { key: 'Enter' });
+      expect(screen.queryByRole('menuitem', { name: 'settings.devices.wol.sleepButton' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'remoteDesktop.title' })).toBeNull();
+      expect(screen.getByRole('menuitem', { name: 'settings.devices.rename' })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole('menuitem', { name: 'settings.devices.rename' }), { key: 'Escape' });
+
+      const sessionsCallsBefore = invoke.mock.calls.filter(
+        ([id, ch]) => id === 'mac-mini' && ch === 'device-link:remote-desktop:v1',
+      ).length;
+      rerender(
+        <MemoryRouter>
+          <DeviceManagementCards
+            s={makeSettings([self, { ...onlineMini }, { ...otherMac, name: 'Other Mac Renamed' }, offlinePc])}
+            peerLinks={PEER_LINKS}
+            relayName="Official"
+            presentation="modal"
+          />
+        </MemoryRouter>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const sessionsCallsAfter = invoke.mock.calls.filter(
+        ([id, ch]) => id === 'mac-mini' && ch === 'device-link:remote-desktop:v1',
+      ).length;
+      expect(sessionsCallsAfter).toBe(sessionsCallsBefore);
+
+      fireEvent.click(cardOf('pc-offline'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const offlineDrawer = screen.getByRole('complementary');
+      fireEvent.keyDown(within(offlineDrawer).getByRole('button', { name: 'settings.devices.actions.menuAria' }), { key: 'Enter' });
+      expect(screen.queryByRole('menuitem', { name: 'settings.devices.wol.wakeButton' })).toBeNull();
+      expect(screen.getByRole('menuitem', { name: 'settings.devices.rename' })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole('menuitem', { name: 'settings.devices.rename' }), { key: 'Escape' });
+
+      fireEvent.click(screen.getByTestId('device-drawer-wol-wake-pc-offline'));
+      rerender(
+        <MemoryRouter>
+          <DeviceManagementCards
+            s={makeSettings([self, onlineMini, otherMac, { ...offlinePc, online: true }])}
+            peerLinks={PEER_LINKS}
+            relayName="Official"
+            presentation="modal"
+          />
+        </MemoryRouter>,
+      );
+      releaseWake({ ok: true, alreadyOnline: false, proxyDeviceId: 'self', packetsSent: 1 });
+      await act(async () => {
+        await Promise.resolve();
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

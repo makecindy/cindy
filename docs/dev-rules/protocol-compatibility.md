@@ -119,6 +119,17 @@ try {
 
 任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
 
+## 远程桌面跨设备会话管控与独立锁屏
+
+- `RemoteDesktopCapabilities` 追加可选能力位 `sessionControl?: boolean` 与 `standaloneLock?: boolean`；`REMOTE_DESKTOP_CHANNEL` 追加同账号请求 `op: "sessions"`（标记为 background 调用，不抢占前台队列）、`op: "forceStop"`（可选 `peerDeviceId` 与 `lockScreen?: boolean`）及 `op: "lockScreen"`。
+- `sessions` 返回 `{ sessions: RemoteDesktopActiveSession[] }`，按 `(peerDeviceId, kind)` 聚合当前活跃桌面/交接/屏幕观察会话，不暴露租约密钥、窗口标题或屏幕内容。`forceStop` 终止匹配租约并标记为强制停止（避免被踢端静默重连），开启 `lockScreen: true` 时在终止后立即锁屏（无活跃会话时亦可执行锁屏）；`lockScreen` 在无活跃租约时直接锁定被控端系统屏幕。
+- 滚动兼容：新版控制端向未实现的旧被控端发送 `sessions` / `forceStop` / `lockScreen` 收到 `INVALID_REQUEST` / `INVALID_LEASE`（旧版解析器对未知无租约 op 先校验 `lease` 而返回 `INVALID_LEASE`）/ `CHANNEL_NOT_ALLOWED` / `DESKTOP_LOCK_UNAVAILABLE` 时，按设备与版本缓存降级状态并静默隐藏或置灰跨设备管控入口、提示升级，不再重复探测，不影响原有远程桌面连接；桌面端在启用 Standby 守护进程时同时汇合本机与守护进程会话，并兼容不识别新 op 的旧版守护进程。无新增中转帧、服务端接口或数据库迁移。
+
+## 远程电源控制扩展（关机与动作能力协商）
+
+- `WOL_WAKE_CHANNEL`（`device-link:wol:wake:v1`）的 `op: "power"` 将动作集合从 `sleep | restart` 扩展为 `sleep | restart | shutdown`，沿用同账号授权及本机「允许远程电源控制」显式开关。
+- `profile` 与 `probe` 响应追加可选字段 `supportedPowerActions?: ('sleep' | 'restart' | 'shutdown')[]`。新版控制端在 `remotePowerEnabled === true` 且未收到 `supportedPowerActions` 时按旧端回退为 `['sleep', 'restart']`，不展示关机入口；旧控制端忽略新增字段，继续按原有 `remotePowerEnabled` 逻辑工作。不新增中转帧或数据库迁移。
+
 ## 本机企业 BYOK 模型转发
 
 `byokModelRelay` 允许插件引擎经 Cindy 转发调用 BYOK 模型，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。

@@ -6722,4 +6722,121 @@ describe('WolService & WolRegistryStore', () => {
       expect(sent[0]!.packet).toHaveLength(102);
     }
   });
+
+  it('advertises supportedPowerActions, negotiates legacy sleep/restart fallback, and schedules remote shutdown', async () => {
+    const dir = fs.mkdtempSync(path.join(tempDir, 'power-shutdown-'));
+    const triggered: string[] = [];
+    const scheduled: Array<() => void> = [];
+    const host = createWolService({
+      readPeerLinkIdentity: () => null,
+      getUserDataDir: () => dir,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'mac-mini',
+      listAccountDevices: async () => [
+        {
+          deviceId: 'mac-mini',
+          online: true,
+          platform: 'darwin',
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          isSelf: true,
+        },
+        {
+          deviceId: 'ctrl-1',
+          online: true,
+          platform: 'darwin',
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          isSelf: false,
+        },
+        {
+          deviceId: 'legacy-win',
+          online: true,
+          platform: 'win32',
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          isSelf: false,
+        },
+        {
+          deviceId: 'power-off-pc',
+          online: true,
+          platform: 'win32',
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          isSelf: false,
+        },
+      ],
+      isRemotePowerControlEnabled: () => true,
+      invokePeerWol: async (peerId, req) => {
+        if (req.op === 'probe' && peerId === 'ctrl-1') {
+          return {
+            version: 1,
+            selfSubnets: [],
+            wakeableTargets: [],
+            remotePowerEnabled: true,
+            supportedPowerActions: ['sleep', 'restart', 'shutdown'],
+          };
+        }
+        if (req.op === 'probe' && peerId === 'legacy-win') {
+          return {
+            version: 1,
+            selfSubnets: [],
+            wakeableTargets: [],
+            remotePowerEnabled: true,
+          };
+        }
+        if (req.op === 'probe' && peerId === 'power-off-pc') {
+          return {
+            version: 1,
+            selfSubnets: [],
+            wakeableTargets: [],
+            remotePowerEnabled: false,
+          };
+        }
+        if (req.op === 'probe' && peerId === 'empty-actions-pc') {
+          return {
+            version: 1,
+            selfSubnets: [],
+            wakeableTargets: [],
+            remotePowerEnabled: true,
+            supportedPowerActions: [],
+          };
+        }
+        throw new Error('WOL_UNAVAILABLE');
+      },
+      executePowerAction: async (action) => {
+        triggered.push(action);
+      },
+      schedulePowerAction: (fn) => {
+        scheduled.push(fn);
+        return () => {};
+      },
+      readNetworkInterfaces: () => ({}),
+    });
+
+    const probeReply = await host.handleRemoteRequest({ op: 'probe' }, 'ctrl-1');
+    expect(probeReply).toMatchObject({
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'restart', 'shutdown'],
+    });
+
+    const snapshot = await host.getControllerStatusSnapshot([
+      { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'ctrl-1', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'legacy-win', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'power-off-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'empty-actions-pc', online: true, platform: 'linux', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    expect(snapshot.remotePowerActionsByDeviceId).toEqual({
+      'ctrl-1': ['sleep', 'restart', 'shutdown'],
+      'legacy-win': ['sleep', 'restart'],
+      'empty-actions-pc': [],
+    });
+    expect(snapshot.remotePowerDisabledDeviceIds).toEqual(['power-off-pc']);
+
+    const reply = await host.handleRemoteRequest({ op: 'power', action: 'shutdown' }, 'ctrl-1');
+    expect(reply).toMatchObject({ action: 'shutdown', accepted: true });
+    for (const run of scheduled) run();
+    expect(triggered).toEqual(['shutdown']);
+  });
 });
