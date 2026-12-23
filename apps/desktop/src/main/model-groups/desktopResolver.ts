@@ -1,3 +1,4 @@
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
@@ -685,6 +686,7 @@ export function readDesktopModelGroupTaskAccount(
 }
 
 export const desktopModelGroupRuntime = createModelGroupRuntime({
+  readSourceDisableOverrides: () => readModelDisableOverrides(),
   scope: () => activeOwnerScopeKey(),
   localViews: () => {
     ensurePluginEnginesSubscription();
@@ -732,8 +734,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
-  remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
-  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId, { catalog: true, forAdmission: true }),
+  remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId, { sourceStatus: true }),
+  remotePluginEngines: (agentDeviceId, captureSourceStatus) => readRemotePluginEngines(agentDeviceId, {
+    catalog: true, forAdmission: true, ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
+  }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),

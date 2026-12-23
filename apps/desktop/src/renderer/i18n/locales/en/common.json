@@ -171,6 +171,14 @@
       "throttled": "The balance was just refreshed. Retry a bit later.",
       "unknown": "Cindy cannot load the provider balance. Retry later."
     },
+    "vercel": {
+      "balance": "Team API balance {{amount}}",
+      "passRemaining": "Token Pass remaining {{amount}}",
+      "passUnreadable": "Token Pass balance is currently unreadable",
+      "passResetsAt": "Token Pass resets {{at}}",
+      "windowUsed": "5-hour window used {{used}} / {{limit}}",
+      "windowResetsAt": "5-hour window resets {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
@@ -3049,7 +3057,7 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hint": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
         "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
@@ -3063,7 +3071,7 @@
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
         },
-        "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
@@ -4447,6 +4455,8 @@
         "modelFilterAll": "All models",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Next turn → {{target}}",
+        "nextTurnDisabledSource": "Source disabled · Switches automatically on next turn",
+        "nextTurnDisabledModel": "Model disabled · Switches automatically on next turn",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",
@@ -5150,6 +5160,7 @@
           "pricing": "Pricing",
           "pricingLabel": "Pricing",
           "noPricing": "No pricing data for this route",
+          "mediaPrice": "{{price}} per million tokens, billed on actual usage",
           "perMtok": "/ million tokens",
           "discount": "Discount",
           "reasoningToggle": "Auto · Thinking on/off",
@@ -5706,7 +5717,8 @@
         "fetchFailed": "The model catalog is unavailable. You can still add reference models.",
         "saveFailed": "Could not add models. Reopen this page and try again.",
         "manualSource": "Manual",
-        "manualHint": "Enter the speech model ID provided by your supplier."
+        "manualHint": "Enter the speech model ID provided by your supplier.",
+        "openAiSpeechRetirementNotice": "OpenAI plans to retire this model on 2027-01-06. The suggested replacement, gpt-realtime-2.1-mini, requires the Realtime API and does not work with /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Enter your API key to continue.",
@@ -6781,6 +6793,15 @@
       "options": {
         "sidebar": "Built-In Browser",
         "external": "System Default Browser"
+      },
+      "preview": {
+        "label": "Media and files",
+        "description": "Default view for images, videos, audio, documents, spreadsheets, PDFs, diagrams, and 3D models.",
+        "ariaLabel": "Choose default view for media and files",
+        "options": {
+          "modal": "Popup preview",
+          "sidebar": "Sidebar"
+        }
       }
     },
     "streamFade": {
@@ -11486,7 +11507,19 @@
         "stars_other": "{{count}} stars",
         "textOptional": "Review text (optional)",
         "howWasIt": "How did it go?",
-        "experiencePrompt": "What did you use it for? What worked well or got in the way? (optional)",
+        "addExperience": "Add a note about your experience…",
+        "experiencePrompt": "Took me a bit to set up, but it’s easy to use now.",
+        "sharePrompt": "I used to switch between three windows for this.",
+        "uninstallPrompt": "I wanted to do it all at once, but I had to go one by one.",
+        "quick": "Rate this plugin",
+        "writeOne": "Add a note",
+        "pickStars": "Pick a star rating first",
+        "publicNote": "Text goes public after review",
+        "uninstallNote": "Submitted on uninstall. Comments on public plugins are moderated.",
+        "submitFailed": "Couldn’t submit your review.",
+        "sent": "Submitted",
+        "tabWithCount": "Reviews ({{count}})",
+        "textOnly": "Written reviews only ({{count}})",
         "submit": "Submit review",
         "update": "Update review",
         "cancel": "Cancel",
@@ -12739,6 +12772,7 @@
     "monthlyLimitLabel": "Cycle {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Session {{cost}}",
+    "sessionEstimateLabel": "Estimated session cost {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12826,6 +12860,7 @@
     "extraUsageEnabled": "Extra usage enabled",
     "costLine": "Cost this message: {{cost}}",
     "valueLine": "Token value this message: {{cost}}",
+    "estimateLine": "Estimated cost this message: {{cost}}",
     "noBilledCost": "Cost unavailable for this message; showing usage only",
     "latestMessageTitle": "Latest message",
     "turnCostUnavailable": "Cost unavailable for this message",
@@ -13807,6 +13842,7 @@
     "backgroundTasks": {
       "running": "Running",
       "completed": "Completed",
+      "unconfirmed": "Status unconfirmed",
       "empty": "No background tasks in this session yet",
       "stop": "Stop",
       "stopping": "Stopping…",
@@ -14308,6 +14344,10 @@
       "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, or WebP image under 5 MB.",
       "summary": "Self-introduction",
       "summaryPlaceholder": "For example: a novelist who loves serial fiction, has a dry sense of humor, and is fascinated by what makes characters tick.",
+      "keepAnimation": "Keep animation",
+      "avatarOriginal": "Saves the full animation without cropping and removes EXIF and XMP metadata.",
+      "avatarStaticCrop": "Cropping keeps just one frame. Your avatar won’t animate.",
+      "avatarAnimationTooLarge": "This animation exceeds 5 MB. You can only crop it to a still image.",
       "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, or WebP image up to 5 MB.",
       "personality": "Personality & conversation",
       "sourceLength": "{{length}} / {{limit}} UTF-16 units (surrounding whitespace excluded).",
@@ -14498,7 +14538,15 @@
       "title": "Buddies",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
-      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
+      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
+      "pendingTaskOpenTarget": {
+        "label": "Pending session click behavior",
+        "hint": "Choose whether clicking a buddy’s pending session in the sidebar opens it in the right split panel or directly in the main view.",
+        "options": {
+          "split": "Right split",
+          "main": "Main view"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Opened by {{name}}",
@@ -16056,7 +16104,7 @@
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
         "progressCard": "Progress card",
-        "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
+        "progressCardHint": "Turn off to hide progress. Replies are usually sent in a new message after the work is finished. Before asking a question or requesting confirmation, some of the reply text may still be sent.",
         "saveFailed": "Couldn’t save. Try again."
       },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
@@ -16505,6 +16553,7 @@
       "canContinue": "Ready to continue",
       "prevTask": "Previous session",
       "nextTask": "Next session",
+      "openInSplit": "Open in right split",
       "summaryNeedsYou_one": "{{count}} needs you",
       "summaryNeedsYou_other": "{{count}} needs you",
       "summaryInProgress_one": "{{count}} in progress",
@@ -17010,7 +17059,7 @@
           "autoReviewQuotaExhausted": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
           "autoReviewNoAvailableModel": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
           "autoReviewUnavailable": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-          "autoReviewUnavailableWechat": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Personal WeChat cannot use Full access. Confirm this action directly.",
+          "autoReviewUnavailableWechat": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
           "autoReviewConfirmUndelivered": "Auto-review didn't finish, and the confirmation either wasn't delivered or wasn't answered. This denial didn't come from you.",
           "rateLimitRetrying": "Rate limited. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "The model service is busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
@@ -18403,6 +18452,7 @@
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
+      "workdirMissing": "Not sent – working directory missing",
       "editingInComposer": "Editing in the input box below…",
       "moveUp": "Move earlier",
       "moveDown": "Move later",
@@ -19394,6 +19444,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} tool use",
       "toolUses_other": "{{count}} tool uses",
+      "requestedCount": "Requested: {{count}}",
       "lastTool": "Last tool: {{tool}}",
       "outputFile": "Output: {{path}}",
       "runningFor": "Running for {{duration}}",
@@ -19793,11 +19844,26 @@
       "sentToChat": "Added to the composer",
       "sendToChatFailed": "Failed to send to chat",
       "annotate": "Annotate",
-      "annotateUndo": "Undo last stroke",
+      "annotateUndo": "Undo",
       "annotateDiscard": "Discard annotations",
       "annotateSave": "Save annotations",
       "annotateSaveFailed": "Failed to save annotations",
       "annotateRedo": "Redo",
+      "annotateTools": "Annotation tools",
+      "annotateSelect": "Select",
+      "annotatePolygon": "Polygon",
+      "annotateFill": "Translucent fill",
+      "annotateHide": "Hide annotations",
+      "annotateShow": "Show annotations",
+      "annotateClear": "Clear annotations",
+      "annotateDelete": "Delete annotation",
+      "annotateCrop": "Send marked area only",
+      "annotateCropHint": "Sends only the framed part, so details stay sharp",
+      "annotateCropEmpty": "Annotate the image first, then send just that part",
+      "annotateCropFull": "The annotations already cover the whole image",
+      "annotatePolygonHint": "Click the first point or press Enter to finish",
+      "annotateSelectHint": "Select an annotation to move, recolor or delete it",
+      "annotateTextPlaceholder": "Type text",
       "annotateDiscardConfirmTitle": "Discard annotation changes?",
       "annotateDiscardConfirmDescription": "The annotations will go back to how they were when you opened this image.",
       "annotateDiscardConfirmAction": "Discard",
@@ -20300,6 +20366,10 @@
       "openLink": "Open link",
       "anchorNotFound": "Heading not found",
       "openInSidebarBrowser": "Open in sidebar",
+      "openInPopupPreview": "Open in popup",
+      "openInSidebarBrowserTip": "Open in sidebar (default changeable in Settings)",
+      "sidebarPreviewSettingHint": "Set sidebar as the default for media and files in Settings",
+      "openPreviewSettings": "Open Settings",
       "openInSidebarFileBrowser": "Locate in file list",
       "openInSidebarFileBrowserFailed": "Failed to open in sidebar file browser",
       "openInSidebarFileBrowserOutsideWorkdir": "This file is outside the current session working directory and cannot be located in the sidebar file browser",
@@ -20496,7 +20566,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
       "AUTO_REVIEW_UNAVAILABLE": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Personal WeChat cannot use Full access. Confirm this action directly.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "Automatic review was unavailable, and the confirmation request was not completed. This is not a user rejection.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Remote sessions cannot use this computer’s compatibility route. Switch to Cindy AI, or continue in a local session.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI credentials are not ready yet (issued automatically after sign-in). Try again shortly; if this persists, check the Cindy AI status in Settings → Model Providers.",
@@ -21493,6 +21563,7 @@
       "confirmDelete": {
         "title": "Delete session",
         "description": "Delete this session? This cannot be undone.",
+        "collaborationHint": "Deleting a collaboration session does not automatically stop collaboration. If collaboration is still in progress, first check whether it needs to be stopped.",
         "dirtyWorktreeWarning": "This session's worktree has uncommitted changes; they will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
         "gitOperationWorktreeWarning": "This session’s worktree has an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
         "unknownWorktreeWarning": "Could not verify this session’s worktree status; any uncommitted changes will be protected before deletion.",
@@ -23010,7 +23081,7 @@
         "manually": "Manually",
         "session": "Session",
         "silentRun": "Silent run",
-        "silentRunTooltip": "When enabled, successful runs do not notify by default. If the task prompt asks to notify under specific conditions, AI will report when those conditions are met. Failures and errors still notify.",
+        "silentRunTooltip": "In silent runs, successful results don't notify or auto-post to Feishu, WeCom, or groups by default. If the task prompt asks to notify under specific conditions, AI can request a notification. Failures still follow your notification settings; the same error may not notify again until it recovers.",
         "finishSendToFeishu": "Send result to Feishu bot",
         "finishSendToWecomGroup": "Send result to WeCom group",
         "configWecomGroup": "Configure WeCom group notifications",
@@ -25382,6 +25453,7 @@
       "enableBotCollabDescription": "Create a dedicated collaboration session led by {{name}}, and pick a buddy or Worker to join.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "What should we work on together?",
+      "companionGoalRequired": "Enter what you want to work on together.",
       "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
       "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
@@ -28183,6 +28255,7 @@
     "additional": "Additional fees",
     "unknownModel": "Model not recorded",
     "estimate": "Estimated value",
+    "estimatedCost": "Estimated cost",
     "charged": "Usage charge",
     "loading": "Loading details…",
     "unavailable": "Details are unavailable for this record.",
@@ -28880,8 +28953,10 @@
     "turnSwitch": {
       "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
-      "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
-      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
+      "sourceDisabled": "{{source}} is disabled. Switched to another source automatically",
+      "sourceDisabledCredits": "{{source}} is disabled. Switched to another source automatically. This session is using credits",
+      "modelDisabled": "The model {{source}} is disabled. Switched to another source automatically",
+      "modelDisabledCredits": "The model {{source}} is disabled. Switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },

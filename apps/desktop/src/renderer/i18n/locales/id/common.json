@@ -171,6 +171,14 @@
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
     },
+    "vercel": {
+      "balance": "Saldo API tim {{amount}}",
+      "passRemaining": "Sisa Token Pass {{amount}}",
+      "passUnreadable": "Saldo Token Pass saat ini tidak dapat dibaca",
+      "passResetsAt": "Token Pass direset pada {{at}}",
+      "windowUsed": "Jendela 5 jam terpakai {{used}} / {{limit}}",
+      "windowResetsAt": "Jendela 5 jam direset pada {{at}}"
+    },
     "commandCode": {
       "creditsLine": "Tersisa {{remaining}} / {{total}} kredit"
     },
@@ -3046,7 +3054,7 @@
       "macRestartNote": "Di macOS, mulai ulang aplikasi agar berlaku.",
       "awayGuard": {
         "label": "Pakai penutup layar alih-alih mengunci",
-        "hint": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
+        "hint": "Mencegah komputer tidur saat tidak dipakai. Layar tetap menyala saat tugas di komputer ini berjalan atau akan segera dimulai. Tanpa tugas, layar masih bisa mati atau terkunci. Saat kamu pergi, penutup layar menutupi layar dan AI bisa terus bekerja selama layar tidak terkunci; menekan tombol atau mengeklik akan menguncinya.",
         "permission": "Izinkan Cindy di “Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas” agar layar langsung terkunci begitu ada yang menyentuh komputer. Sebelum diizinkan, layar tetap akan mati dan terkunci seperti biasa.",
         "preview": "Coba sekarang",
         "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
@@ -3060,7 +3068,7 @@
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
           "system": "Waktu layar mati"
         },
-        "hintWindows": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
+        "hintWindows": "Mencegah komputer tidur saat tidak dipakai. Layar tetap menyala saat tugas di komputer ini berjalan atau akan segera dimulai. Tanpa tugas, layar masih bisa mati atau terkunci. Saat kamu pergi, penutup layar menutupi layar dan AI bisa terus bekerja selama layar tidak terkunci; menekan tombol atau mengeklik akan menguncinya.",
         "hintLinux": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",
         "checkFailed": "Belum bisa memastikan izin Layar privasi di komputer ini.",
@@ -4444,6 +4452,8 @@
         "modelFilterAll": "Semua model",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
+        "nextTurnDisabledSource": "Sumber dinonaktifkan · Beralih otomatis pada giliran berikutnya",
+        "nextTurnDisabledModel": "Model dinonaktifkan · Beralih otomatis pada giliran berikutnya",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",
@@ -5136,6 +5146,7 @@
           "pricing": "Harga",
           "pricingLabel": "Harga",
           "noPricing": "Tidak ada data harga untuk rute ini",
+          "mediaPrice": "{{price}} per juta token, ditagih sesuai penggunaan",
           "perMtok": "/ juta token",
           "discount": "Diskon",
           "reasoningToggle": "Otomatis · Berpikir aktif/nonaktif",
@@ -5692,7 +5703,8 @@
         "fetchFailed": "Katalog model tidak tersedia. Kamu tetap bisa menambahkan model referensi.",
         "saveFailed": "Gagal menambahkan model. Buka lagi halaman ini lalu coba lagi.",
         "manualSource": "Manual",
-        "manualHint": "Masukkan ID model suara yang diberikan penyediamu."
+        "manualHint": "Masukkan ID model suara yang diberikan penyediamu.",
+        "openAiSpeechRetirementNotice": "OpenAI berencana menghentikan model ini pada 2027-01-06. Pengganti yang disarankan, gpt-realtime-2.1-mini, memerlukan API Realtime dan tidak berfungsi dengan /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Masukkan API key untuk melanjutkan.",
@@ -6767,6 +6779,15 @@
       "options": {
         "sidebar": "Browser bawaan",
         "external": "Browser bawaan sistem"
+      },
+      "preview": {
+        "label": "Media dan file",
+        "description": "Tampilan bawaan untuk gambar, video, audio, dokumen, lembar bentang, PDF, diagram, dan model 3D.",
+        "ariaLabel": "Pilih tampilan bawaan untuk media dan file",
+        "options": {
+          "modal": "Pratinjau sembul",
+          "sidebar": "Bilah samping"
+        }
       }
     },
     "streamFade": {
@@ -11470,7 +11491,19 @@
         "stars_other": "{{count}} bintang",
         "textOptional": "Teks ulasan (opsional)",
         "howWasIt": "Bagaimana pengalamanmu?",
-        "experiencePrompt": "Kamu memakainya untuk apa? Apa yang membantu atau menyulitkan? (opsional)",
+        "addExperience": "Ceritakan sedikit pengalamanmu…",
+        "experiencePrompt": "Awalnya bingung cara atur, tapi sekarang enak dipakai.",
+        "sharePrompt": "Dulu harus bolak-balik pindah jendela buat ini.",
+        "uninstallPrompt": "Maunya sekaligus, ternyata harus satu-satu.",
+        "quick": "Beri nilai",
+        "writeOne": "Tulis sedikit",
+        "pickStars": "Pilih bintang dulu",
+        "publicNote": "Teks tampil setelah ditinjau",
+        "uninstallNote": "Dikirim saat dihapus. Komentar pada plugin publik dimoderasi.",
+        "submitFailed": "Ulasan gagal dikirim.",
+        "sent": "Terkirim",
+        "tabWithCount": "Ulasan ({{count}})",
+        "textOnly": "Hanya ulasan dengan teks ({{count}})",
         "submit": "Kirim ulasan",
         "update": "Perbarui ulasan",
         "cancel": "Batal",
@@ -12723,6 +12756,7 @@
     "monthlyLimitLabel": "Siklus ini {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tugas {{cost}}",
+    "sessionEstimateLabel": "Perkiraan biaya tugas {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12810,6 +12844,7 @@
     "extraUsageEnabled": "Penggunaan tambahan aktif",
     "costLine": "Biaya pesan ini: {{cost}}",
     "valueLine": "Nilai token pesan ini: {{cost}}",
+    "estimateLine": "Perkiraan biaya pesan ini: {{cost}}",
     "noBilledCost": "Biaya pesan ini belum tersedia; hanya penggunaan yang ditampilkan",
     "latestMessageTitle": "Giliran terakhir",
     "turnCostUnavailable": "Biaya pesan ini belum bisa diperkirakan",
@@ -13791,6 +13826,7 @@
     "backgroundTasks": {
       "running": "Berjalan",
       "completed": "Selesai",
+      "unconfirmed": "Status belum dikonfirmasi",
       "empty": "Belum ada tugas latar belakang untuk tugas ini",
       "stop": "Hentikan",
       "stopping": "Menghentikan…",
@@ -14291,6 +14327,10 @@
       "avatarFailed": "Avatar tidak dapat diubah. Pilih gambar PNG, JPEG, atau WebP di bawah 5 MB.",
       "summary": "Perkenalan diri",
       "summaryPlaceholder": "Contoh: novelis yang suka menulis fiksi berseri, sedikit humoris, dan gemar menelaah pikiran kecil para tokohnya.",
+      "keepAnimation": "Pertahankan animasi",
+      "avatarOriginal": "Animasi lengkap akan disimpan tanpa dipotong. Metadata EXIF dan XMP akan dihapus.",
+      "avatarStaticCrop": "Pemotongan hanya menyimpan satu bingkai. Avatar tidak akan bergerak.",
+      "avatarAnimationTooLarge": "Animasi melebihi 5 MB. Anda hanya dapat memotongnya menjadi gambar diam.",
       "avatarSelectionFailed": "Gambar tidak dapat dibaca. Pilih gambar PNG, JPEG, atau WebP maksimal 5 MB",
       "personality": "Kepribadian & cara bicara",
       "sourceLength": "{{length}} / {{limit}} unit UTF-16 (tidak termasuk spasi di awal dan akhir).",
@@ -14481,7 +14521,15 @@
       "title": "Rekan",
       "rosterNote": "Susunan bawaan bertambah seiring setiap rilis.",
       "showReplyTarget": "Tampilkan pesan yang dibalas",
-      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya."
+      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya.",
+      "pendingTaskOpenTarget": {
+        "label": "Cara buka bawaan tugas menunggu",
+        "hint": "Pilih apakah mengklik tugas menunggu di bawah Rekan pada sidebar membukanya di panel kanan atau langsung di tampilan utama.",
+        "options": {
+          "split": "Panel kanan",
+          "main": "Tampilan utama"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Dibuka oleh {{name}}",
@@ -16035,7 +16083,7 @@
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
         "progressCard": "Kartu progres",
-        "progressCardHint": "Nonaktifkan untuk menyembunyikan progres dan menerima hasil dalam pesan baru setelah tugas selesai.",
+        "progressCardHint": "Nonaktifkan untuk menyembunyikan progres. Balasan biasanya dikirim dalam pesan baru setelah tugas selesai. Sebelum mengajukan pertanyaan atau meminta konfirmasi, sebagian teks balasan masih mungkin dikirim.",
         "saveFailed": "Gagal menyimpan. Coba lagi."
       },
       "externalNote": "Setelah terhubung, Telegram dan Feishu/Lark hanya menerima pesan pribadi dari pemiliknya. Grup mengikuti pengaturan partisipasi tiap platform, dengan izin alat milik {{name}}. Tugas terpisah berbagi berkas dan memori.",
@@ -16484,6 +16532,7 @@
       "canContinue": "Bisa dilanjutkan",
       "prevTask": "Tugas sebelumnya",
       "nextTask": "Tugas berikutnya",
+      "openInSplit": "Buka di panel kanan",
       "summaryNeedsYou_one": "{{count}} perlu tindakan",
       "summaryNeedsYou_other": "{{count}} perlu tindakan",
       "summaryInProgress_one": "{{count}} berjalan",
@@ -16989,7 +17038,7 @@
           "autoReviewQuotaExhausted": "Penyedia tinjauan otomatis sudah kehabisan kuota. Periksa pemakaian atau tagihannya, atau sesuaikan Model tambahan di Pengaturan pada komputer yang menjalankan Agent. Tindakan yang perlu ditinjau tetap memerlukan konfirmasi kamu.",
           "autoReviewNoAvailableModel": "Tidak ada model peninjauan otomatis yang tersedia. Di komputer yang menjalankan Agent, buka “Penyedia model” untuk mengaktifkan dan menghubungkan penyedia peninjauan, atau atur “Model bantu” sendiri di Pengaturan. Tindakan yang butuh peninjauan tetap menunggu konfirmasimu.",
           "autoReviewUnavailable": "Peninjauan otomatis untuk sementara tidak dapat mengambil keputusan, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Ganti tugas ini ke “Akses penuh” jika tidak ingin sering terganggu. Mode itu risikonya lebih tinggi.",
-          "autoReviewUnavailableWechat": "Peninjauan otomatis tidak dapat mengambil keputusan, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. WeChat Pribadi tidak bisa memakai “Akses penuh”. Konfirmasi tindakan ini secara langsung.",
+          "autoReviewUnavailableWechat": "Peninjauan otomatis saat ini tidak tersedia, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Tugas WeChat Pribadi belum tentu mendukung “Akses penuh”. Jika ada permintaan yang tertunda, putuskan sendiri apakah tindakan tersebut akan diizinkan.",
           "autoReviewConfirmUndelivered": "Peninjauan otomatis tidak selesai, dan konfirmasinya tidak terkirim atau tidak diklik. Penolakan kali ini bukan dari kamu.",
           "rateLimitRetrying": "Permintaan terkena pembatasan laju. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "Layanan model sedang sibuk. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
@@ -18382,6 +18431,7 @@
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",
+      "workdirMissing": "Tidak terkirim, folder kerja tidak ditemukan",
       "editingInComposer": "Sedang diubah di kotak input di bawah…",
       "moveUp": "Maju satu posisi",
       "moveDown": "Mundur satu posisi",
@@ -19373,6 +19423,7 @@
       "tokens": "{{count}} token",
       "toolUses_one": "{{count}} pemakaian alat",
       "toolUses_other": "{{count}} pemakaian alat",
+      "requestedCount": "Diminta: {{count}}",
       "lastTool": "Alat terakhir: {{tool}}",
       "outputFile": "Output: {{path}}",
       "runningFor": "Berjalan selama {{duration}}",
@@ -19772,11 +19823,26 @@
       "sentToChat": "Ditambahkan ke kolom input",
       "sendToChatFailed": "Gagal mengirim ke obrolan",
       "annotate": "Anotasi",
-      "annotateUndo": "Urungkan goresan terakhir",
+      "annotateUndo": "Urungkan",
       "annotateDiscard": "Buang anotasi",
       "annotateSave": "Simpan anotasi",
       "annotateSaveFailed": "Gagal menyimpan anotasi",
       "annotateRedo": "Ulangi",
+      "annotateTools": "Alat anotasi",
+      "annotateSelect": "Pilih",
+      "annotatePolygon": "Poligon",
+      "annotateFill": "Isian transparan",
+      "annotateHide": "Sembunyikan anotasi",
+      "annotateShow": "Tampilkan anotasi",
+      "annotateClear": "Hapus semua anotasi",
+      "annotateDelete": "Hapus anotasi ini",
+      "annotateCrop": "Kirim area yang ditandai saja",
+      "annotateCropHint": "Hanya bagian dalam bingkai yang dikirim, detail lebih jelas",
+      "annotateCropEmpty": "Beri anotasi dulu, lalu kirim bagian itu saja",
+      "annotateCropFull": "Anotasi sudah mencakup seluruh gambar",
+      "annotatePolygonHint": "Klik titik awal atau tekan Enter untuk selesai",
+      "annotateSelectHint": "Pilih anotasi untuk memindahkan, mengganti warna, atau menghapusnya",
+      "annotateTextPlaceholder": "Ketik teks",
       "annotateDiscardConfirmTitle": "Buang anotasi ini?",
       "annotateDiscardConfirmDescription": "Anotasi akan kembali seperti saat gambar ini dibuka.",
       "annotateDiscardConfirmAction": "Buang",
@@ -20279,6 +20345,10 @@
       "openLink": "Buka tautan",
       "anchorNotFound": "Judul tidak ditemukan",
       "openInSidebarBrowser": "Buka di sidebar",
+      "openInPopupPreview": "Buka di pratinjau sembul",
+      "openInSidebarBrowserTip": "Buka di bilah samping (dapat diubah di Pengaturan)",
+      "sidebarPreviewSettingHint": "Atur bilah samping sebagai bawaan untuk media dan berkas di Pengaturan",
+      "openPreviewSettings": "Buka Pengaturan",
       "openInSidebarFileBrowser": "Temukan di daftar berkas",
       "openInSidebarFileBrowserFailed": "Gagal membuka di penjelajah berkas sidebar",
       "openInSidebarFileBrowserOutsideWorkdir": "Berkas ini di luar direktori kerja tugas saat ini sehingga tidak dapat ditemukan di penjelajah berkas sidebar",
@@ -20475,7 +20545,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "Penyedia tinjauan otomatis sudah kehabisan kuota. Periksa pemakaian atau tagihannya, atau sesuaikan Model tambahan di Pengaturan pada komputer yang menjalankan Agent. Tindakan yang perlu ditinjau tetap memerlukan konfirmasi kamu.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "Tidak ada model peninjauan otomatis yang tersedia. Di komputer yang menjalankan Agent, buka “Penyedia model” untuk mengaktifkan dan menghubungkan penyedia peninjauan, atau atur “Model bantu” sendiri di Pengaturan. Tindakan yang butuh peninjauan tetap menunggu konfirmasimu.",
       "AUTO_REVIEW_UNAVAILABLE": "Peninjauan otomatis tidak dapat mengambil keputusan, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Ganti tugas ini ke “Akses penuh” jika tidak ingin sering terganggu. Mode itu risikonya lebih tinggi.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Peninjauan otomatis tidak dapat mengambil keputusan, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. WeChat Pribadi tidak bisa memakai “Akses penuh”. Konfirmasi tindakan ini secara langsung.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Peninjauan otomatis saat ini tidak tersedia, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Tugas WeChat Pribadi belum tentu mendukung “Akses penuh”. Jika ada permintaan yang tertunda, putuskan sendiri apakah tindakan tersebut akan diizinkan.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "Peninjauan otomatis tidak tersedia, dan permintaan konfirmasi tidak selesai. Ini bukan penolakan manual darimu.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Tugas jarak jauh tidak dapat memakai jalur kompatibilitas komputer ini. Beralih ke Cindy AI, atau lanjutkan di tugas lokal.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Kredensial Cindy AI belum siap (diterbitkan otomatis setelah masuk). Coba lagi sebentar lagi; jika terus terjadi, periksa status koneksi Cindy AI di “Pengaturan → Penyedia Model”.",
@@ -21472,6 +21542,7 @@
       "confirmDelete": {
         "title": "Hapus tugas",
         "description": "Hapus tugas ini? Tindakan ini tidak bisa dibatalkan.",
+        "collaborationHint": "Menghapus tugas kolaborasi tidak otomatis mengakhiri kolaborasi. Jika kolaborasi masih berlangsung, periksa dahulu apakah perlu diakhiri.",
         "dirtyWorktreeWarning": "Worktree tugas ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
         "gitOperationWorktreeWarning": "Worktree tugas ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
         "unknownWorktreeWarning": "Status worktree tugas ini tidak dapat diverifikasi; perubahan yang belum di-commit akan dilindungi sebelum dihapus.",
@@ -22974,7 +23045,7 @@
         "manually": "Manual",
         "session": "Tugas",
         "silentRun": "Jalankan senyap",
-        "silentRunTooltip": "Saat aktif, tugas yang berhasil tidak memberi notifikasi secara default. Jika deskripsi tugas meminta pemberitahuan pada kondisi tertentu, AI akan melapor saat kondisinya terpenuhi. Kegagalan dan error tetap diberitahukan.",
+        "silentRunTooltip": "Saat dijalankan senyap, hasil yang berhasil secara default tidak memberi notifikasi dan tidak dikirim otomatis ke Feishu, WeCom, atau grup. Jika deskripsi tugas meminta pemberitahuan pada kondisi tertentu, AI dapat meminta notifikasi. Kegagalan tetap diberitahukan sesuai pengaturan notifikasi; error yang sama mungkin tidak diberitahukan lagi sebelum pulih.",
         "finishSendToFeishu": "Kirim hasil ke bot Feishu",
         "finishSendToWecomGroup": "Kirim hasil ke grup WeCom",
         "configWecomGroup": "Atur notifikasi grup WeCom",
@@ -25337,6 +25408,7 @@
       "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker.",
       "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
       "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
+      "companionGoalRequired": "Masukkan tugas yang ingin dikerjakan bersama.",
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
       "companionGoalPlaceholderWithContext": "Jelaskan tujuan atau tugas (biarkan kosong untuk melanjutkan percakapan terbaru dengan {{name}})",
       "companionGoalPlaceholderNoContext": "Jelaskan tugas yang ingin dikerjakan bersama…",
@@ -28138,6 +28210,7 @@
     "additional": "Biaya tambahan",
     "unknownModel": "Model tidak tercatat",
     "estimate": "Perkiraan nilai",
+    "estimatedCost": "Perkiraan biaya",
     "charged": "Biaya penggunaan",
     "loading": "Memuat rincian…",
     "unavailable": "Rincian untuk catatan ini tidak tersedia.",
@@ -28827,8 +28900,10 @@
     "turnSwitch": {
       "alignment": "Beralih dari {{from}} ke {{to}} untuk menyesuaikan rasio rute",
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
-      "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
-      "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
+      "sourceDisabled": "{{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "sourceDisabledCredits": "{{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
+      "modelDisabled": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "modelDisabledCredits": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },

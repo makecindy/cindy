@@ -316,6 +316,7 @@ import {
   consumeNewMakerFolderPickerRequest,
   consumeNewMakerWorkspaceTargetRequest,
   isSameNewMakerDevice,
+  newTaskTargetWorkingDir,
   readNewMakerDialogueTargetRequest,
   readNewMakerFolderPickerRequest,
   readNewMakerWorkspaceTargetRequest,
@@ -3571,7 +3572,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (isDeviceLinkDraft || usesDeviceCatalog || localModelIssue) return null;
     if ((effectiveWtEnabledForDraft && wtConfirmedIneligible !== true) || wtExistingWorktree) return null;
     if (activePluginEngine || unresolvedDraftPluginEngine) return null;
-    const workingDir = effectiveWorkingDir?.trim() || undefined;
+    const workingDir = newTaskTargetWorkingDir(effectiveWorkingDir ?? '', effectiveRemoteHostId) || undefined;
     return {
       id: localDraftSessionIdRef.current,
       agentKind: persistedAgentKind,
@@ -5844,10 +5845,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return false;
       }
       let selectedWorktree = { ...wtRef.current };
-      const selectedWorkingDir =
-        ((effectiveWorkingDir && !effectiveRemoteHostId
+      const selectedWorkingDir = newTaskTargetWorkingDir(
+        (effectiveWorkingDir && !effectiveRemoteHostId
           ? selectedWorktree.existingWorktreePath
-          : null) || effectiveWorkingDir)?.trim() || undefined;
+          : null) || effectiveWorkingDir || '',
+        effectiveRemoteHostId,
+      ) || undefined;
       let wantsWorktree =
         !!selectedWorkingDir && selectedWorktree.enabled && selectedWorktree.confirmedIneligible !== true;
       if (wantsWorktree && effectiveRemoteHostId) {
@@ -6936,10 +6939,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
 
       let selectedWorktree = { ...wtRef.current };
-      const selectedWorkingDir =
-        ((effectiveWorkingDir && !isRemoteProjectDraft
+      const selectedWorkingDir = newTaskTargetWorkingDir(
+        (effectiveWorkingDir && !isRemoteProjectDraft
           ? selectedWorktree.existingWorktreePath
-          : null) || effectiveWorkingDir)?.trim() || undefined;
+          : null) || effectiveWorkingDir || '',
+        effectiveRemoteHostId,
+      ) || undefined;
       if (
         selectedWorktree.confirmedIneligible !== true &&
         (wtCheckoutBusyRef.current ||
@@ -8742,10 +8747,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let releaseFirstInputHandoff: (() => void) | undefined;
       try {
         let selectedWorktree = { ...wtRef.current };
-        const selectedWorkingDir =
-          ((effectiveWorkingDir && !isRemoteProjectDraft
+        const selectedWorkingDir = newTaskTargetWorkingDir(
+          (effectiveWorkingDir && !isRemoteProjectDraft
             ? selectedWorktree.existingWorktreePath
-            : null) || effectiveWorkingDir)?.trim() || undefined;
+            : null) || effectiveWorkingDir || '',
+          effectiveRemoteHostId,
+        ) || undefined;
         if (
           selectedWorktree.confirmedIneligible !== true &&
           (wtCheckoutBusyRef.current ||

@@ -867,6 +867,162 @@ describe('buildClaudeEnv', () => {
       expect(env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
     });
   });
+
+  describe('parallel async env resolution', () => {
+    it('starts resolveClaudeToolSearch, resolveLocalEndpoint, and getAuthEnv concurrently', async () => {
+      const started: string[] = [];
+      let releaseToolSearch!: (value: string) => void;
+      let releaseEndpoint!: (value: string) => void;
+      let releaseAuthEnv!: (value: Record<string, string>) => void;
+      let releaseBarrier!: () => void;
+      const allStarted = new Promise<void>((resolve) => {
+        releaseBarrier = resolve;
+      });
+      const markStarted = (name: string) => {
+        started.push(name);
+        if (started.length === 3) releaseBarrier();
+      };
+
+      const config: AgentRuntimeConfig = {
+        resolveClaudeToolSearch: vi.fn(
+          () =>
+            new Promise<string>((resolve) => {
+              releaseToolSearch = resolve;
+              markStarted('toolSearch');
+            }),
+        ),
+        resolveLocalEndpoint: vi.fn(
+          () =>
+            new Promise<string>((resolve) => {
+              releaseEndpoint = resolve;
+              markStarted('endpoint');
+            }),
+        ),
+      };
+      const auth: AuthAdapter = {
+        ...createAuthAdapter(),
+        getAuthEnv: vi.fn(
+          () =>
+            new Promise<Record<string, string>>((resolve) => {
+              releaseAuthEnv = resolve;
+              markStarted('authEnv');
+            }),
+        ),
+      };
+
+      const pending = buildClaudeEnv(auth, config, {
+        mode: 'local',
+        credentialMode: 'gateway-key',
+      });
+      await allStarted;
+      expect(started).toEqual(['toolSearch', 'endpoint', 'authEnv']);
+
+      releaseAuthEnv({ ANTHROPIC_API_KEY: 'sk-parallel' });
+      releaseEndpoint('http://127.0.0.1:43210');
+      releaseToolSearch('auto:5');
+
+      const env = await pending;
+      expect(env.ENABLE_TOOL_SEARCH).toBe('auto:5');
+      expect(env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:43210');
+      expect(env.ANTHROPIC_API_KEY).toBe('sk-parallel');
+    });
+
+    it('reuses preResolvedLocalEndpoint for local non-native spawns without invoking resolveLocalEndpoint again', async () => {
+      const resolveLocalEndpoint = vi.fn(async () => 'http://127.0.0.1:9999');
+      const config: AgentRuntimeConfig = {
+        endpoint: 'https://fallback.invalid',
+        remoteEndpoint: 'https://remote.invalid',
+        resolveLocalEndpoint,
+      };
+
+      const localEnv = await buildClaudeEnv(
+        createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-local' }),
+        config,
+        {
+          mode: 'local',
+          credentialMode: 'provider-oauth',
+          preResolvedLocalEndpoint: 'http://127.0.0.1:54321',
+        },
+      );
+      expect(localEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:54321');
+      expect(resolveLocalEndpoint).not.toHaveBeenCalled();
+
+      const nativeEnv = await buildClaudeEnv(createAuthAdapter({}), config, {
+        mode: 'local',
+        nativeCliAuth: true,
+        preResolvedLocalEndpoint: 'http://127.0.0.1:54321',
+      });
+      expect(nativeEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(resolveLocalEndpoint).not.toHaveBeenCalled();
+
+      const remoteEnv = await buildClaudeEnv(createAuthAdapter({}), config, {
+        mode: 'remote',
+        preResolvedLocalEndpoint: 'http://127.0.0.1:54321',
+      });
+      expect(remoteEnv.ANTHROPIC_BASE_URL).toBe('https://remote.invalid');
+      expect(resolveLocalEndpoint).not.toHaveBeenCalled();
+    });
+
+    it('preserves deterministic error precedence (toolSearch -> endpoint -> authEnv) without unhandled rejections', async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const endpointErr = new Error('endpoint failed');
+        const authErr = new Error('auth failed');
+        let rejectEndpoint!: (reason: unknown) => void;
+        let rejectAuth!: (reason: unknown) => void;
+
+        const pending1 = buildClaudeEnv(
+          {
+            ...createAuthAdapter(),
+            getAuthEnv: () =>
+              new Promise((_, reject) => {
+                rejectAuth = reject;
+              }),
+          },
+          {
+            resolveLocalEndpoint: () =>
+              new Promise((_, reject) => {
+                rejectEndpoint = reject;
+              }),
+          },
+          { mode: 'local' },
+        );
+        await Promise.resolve();
+        rejectAuth(authErr);
+        await Promise.resolve();
+        rejectEndpoint(endpointErr);
+        await expect(pending1).rejects.toBe(endpointErr);
+
+        const toolErr = new Error('toolSearch sync failure');
+        const pending2 = buildClaudeEnv(
+          {
+            ...createAuthAdapter(),
+            getAuthEnv: async () => {
+              throw authErr;
+            },
+          },
+          {
+            resolveClaudeToolSearch: () => {
+              throw toolErr;
+            },
+            resolveLocalEndpoint: async () => {
+              throw endpointErr;
+            },
+          },
+          { mode: 'local' },
+        );
+        await expect(pending2).rejects.toBe(toolErr);
+        await Promise.resolve();
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    });
+  });
 });
 
 describe('applySubagentModelEnv', () => {

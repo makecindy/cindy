@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
@@ -163,7 +164,7 @@ import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../de
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
@@ -199,6 +200,7 @@ export interface HostRuntimeSelectionDeps {
   getMaker(): Maker;
   getMakerIfReady(): Maker | null;
   publish(event: Record<string, unknown>): void;
+  readOwnerStamp?(): HostIpcOwnerStamp | undefined;
   cancelWorktreeProvisioning?(sessionId: string): void;
   createDbMessage(
     sessionId: string,
@@ -248,6 +250,7 @@ export interface HostRuntimeSelectionDeps {
       sessionId: string,
       target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; sdkSessionId?: string | null },
     ): ModelGroupSessionBindingView | null;
+    isChannelBoundSourceDisabled?(sessionId: string): Promise<boolean>;
     readAutoSwitchMode?(sessionId: string): Promise<'enabled' | 'disabled' | null>;
     readFallbackCandidate: NonNullable<Parameters<typeof createSessionRuntimeFallback<Session>>[0]['readModelGroupFallbackCandidate']>;
     readBeforeSendSessionRow(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
@@ -412,7 +415,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!applyPiPendingSelection) throw new Error('Pi model selection is not ready');
       return applyPiPendingSelection(sessionId, target, resolved, isCurrent);
     },
-    broadcastToAllWindows: (channel, payload) => deps.publish({ type: 'plugin_push', channel, payload }),
+    broadcastToAllWindows: (channel, payload) => {
+      const ownerStamp = deps.readOwnerStamp ? deps.readOwnerStamp() : getActiveDataOwnerPushStamp();
+      deps.publish({
+        type: 'plugin_push',
+        channel,
+        payload,
+        ...(ownerStamp !== undefined ? { ownerStamp } : {}),
+      });
+    },
     inputCoordinator: {
       wakeSession(id, reason) {
         coordinatorWake.wakeSession(id, reason);
@@ -1047,6 +1058,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   });
 
   const imSessionControl = {
+    async isChannelBoundSourceDisabled(sessionId: string): Promise<boolean> {
+      if (deps.inputQueue.isHeldForDesktop() || await hasExplicitSessionTaskModel(sessionId)) return false;
+      return await deps.modelGroups?.isChannelBoundSourceDisabled?.(sessionId) ?? false;
+    },
     startSessionRuntimeFallbackTurn,
     canUseModelGroupOverloadFallback,
     canUseBotRuntimeFallback: async () => false,

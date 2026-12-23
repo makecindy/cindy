@@ -2,7 +2,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { isExplicitRemoteNotFoundError } from './newSessionWorktree';
 import { isHostManagedSession } from './hostManagedSession';
-import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import {
   remoteSessionStore,
   resolveSessionWriteDevices,
@@ -26,6 +26,7 @@ export async function unarchiveSessionAfterSend(
 ): Promise<void> {
   if (isSharedTaskPeer(deviceId)) return;
   const owner = getMobileAuthOwner();
+  const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : owner.accountId;
   const ownerCurrent = () => isMobileAuthOwnerCurrent(owner);
   const row = remoteSessionStore.getSessions().find(item => item.id === sessionId);
   const snapshot = sessionMetaWriteGuard.captureSnapshot(sessionId, ['status']);
@@ -38,7 +39,7 @@ export async function unarchiveSessionAfterSend(
     try {
       const fresh = await readSession();
       if (current() && fresh?.id === sessionId && fresh.status === 'active' && fresh.orcaRole !== 'worker' && !isHostManagedSession(fresh)) {
-        void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, fresh, ownerCurrent);
+        void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, fresh, ownerCurrent, scopeKey);
         remoteSessionStore.requestReseed(deviceId);
       }
     } catch {}
@@ -55,7 +56,7 @@ export async function unarchiveSessionAfterSend(
       remoteSessionStore.requestReseed(shardId);
       return;
     }
-    void cacheConfirmedHomeSessionStatus(owner.accountId, shardId, sessionId, fresh, ownerCurrent);
+    void cacheConfirmedHomeSessionStatus(owner.accountId, shardId, sessionId, fresh, ownerCurrent, scopeKey);
     remoteSessionStore.applySessionPatch(shardId, sessionId, {
       status: fresh.status, archivedAt: fresh.archivedAt ?? null, updatedAt: fresh.updatedAt,
     });

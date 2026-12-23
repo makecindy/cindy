@@ -15,6 +15,7 @@ import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 const log = createLogger('SlashCommands');
 const warnedCommandConflicts = new Set<string>();
 const shadowedUnavailableSkillsByCommands = new WeakMap<UnifiedCommand[], Set<string>>();
+const rostersWithUnreadSkills = new WeakSet<UnifiedCommand[]>();
 
 export type { UnifiedCommand } from '@cindy/maker-core';
 
@@ -204,6 +205,7 @@ export function failSlashCommandRosterLoad(
   contextKey: string,
 ): SlashCommandRosterState {
   if (current.contextKey === contextKey && current.status === 'refreshing') {
+    rostersWithUnreadSkills.add(current.commands);
     return { ...current, status: 'ready' };
   }
   return { contextKey, status: 'error', commands: EMPTY_SLASH_COMMANDS };
@@ -286,6 +288,18 @@ function hasShadowedUnavailableSkill(
   commandName: string,
 ): boolean {
   return shadowedUnavailableSkillsByCommands.get(commands)?.has(commandName.toLowerCase()) ?? false;
+}
+
+export function isDesktopCommandConfirmed(
+  state: SlashCommandRosterState,
+  contextKey: string,
+  commandName: string,
+): boolean {
+  return state.contextKey === contextKey
+    && state.status === 'ready'
+    && !rostersWithUnreadSkills.has(state.commands)
+    && !hasShadowedUnavailableSkill(state.commands, commandName)
+    && state.commands.find((command) => command.name.toLowerCase() === commandName.toLowerCase())?.kind === 'desktop';
 }
 
 export function hasUnavailableProjectSkillPreview(commands: UnifiedCommand[]): boolean {
@@ -551,6 +565,7 @@ export async function loadAllCommands(
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
   const merged = mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
+  if (!skillRes.success) rostersWithUnreadSkills.add(merged);
   if (
     remoteCacheKey
     && isDataOwnerGenerationCurrent(ownerGen)

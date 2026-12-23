@@ -212,6 +212,7 @@ export interface RemoteAgentOpenPayload {
   imageDeliveryEpoch?: number;
   sessionId: string;
   virtualWorkspace?: boolean;
+  acceptsWorkspaceNames?: boolean;
   groupAssigned?: boolean;
   relay?: string;
   relayModelAccess?: boolean;
@@ -409,6 +410,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
     ...(typeof value.imageDeliveryEpoch === 'number' && Number.isSafeInteger(value.imageDeliveryEpoch) && value.imageDeliveryEpoch >= 0
       ? { imageDeliveryEpoch: value.imageDeliveryEpoch } : {}),
     ...(value.virtualWorkspace === true ? { virtualWorkspace: true } : {}),
+    ...(value.acceptsWorkspaceNames === true ? { acceptsWorkspaceNames: true } : {}),
     ...(value.groupAssigned === true ? { groupAssigned: true } : {}),
     ...(typeof value.relay === 'string' && REMOTE_AGENT_RELAY_KEY_PATTERN.test(value.relay) ? { relay: value.relay } : {}),
     ...(value.relayModelAccess === true ? { relayModelAccess: true } : {}),

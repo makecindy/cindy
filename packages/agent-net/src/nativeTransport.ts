@@ -115,6 +115,8 @@ const IDLE_POLL_MS = 50;
 const ACTIVE_WINDOW_MS = 1_000;
 const IDLE_WAIT_MS = 250;
 const IDLE_FULL_POLL_MS = 1_000;
+const QUIET_WAIT_MS = 1_000;
+const QUIET_FULL_POLL_MS = 5_000;
 const ADMISSION_RECHECK_MS = 1_000;
 const MAX_IO_BYTES = 1024 * 1024;
 const MAX_IO_WRITES = 512;
@@ -199,6 +201,7 @@ export class NativeTransport implements Transport {
       ? new AgentNetWebRtcOverlay({
           runtime: options.webrtcRuntime,
           role: options.webrtcRole ?? 'responder',
+          retryMemory: options.webrtcRetryMemory,
           natProfile: () => this.diagnostics(),
           onLog: options.onLog,
         })
@@ -685,10 +688,12 @@ export class NativeTransport implements Transport {
   }
   private restWaitMs(): number {
     if (this.hasQueuedWrites()) return FAST_POLL_MS;
+    const idleWaitMs = this.quiet() ? QUIET_WAIT_MS : IDLE_WAIT_MS;
     const earliest = this.earliestDeadline();
-    if (earliest === null) return IDLE_WAIT_MS;
-    return Math.min(IDLE_WAIT_MS, Math.max(FAST_POLL_MS, Math.ceil(earliest - now())));
+    if (earliest === null) return idleWaitMs;
+    return Math.min(idleWaitMs, Math.max(FAST_POLL_MS, Math.ceil(earliest - now())));
   }
+  private quiet(): boolean { return this.binary && now() >= this.activeUntil; }
   private async io(input: Uint8Array, waitMs: number, kick: boolean): Promise<Uint8Array> {
     if (this.closed) throw new Error('NATIVE_TRANSPORT_CLOSED');
     this.engine.assertCurrent?.();
@@ -765,7 +770,7 @@ export class NativeTransport implements Transport {
         this.hasQueuedWrites()
         || (earliest !== null && now() >= earliest)
         || this.mirrorChanged()
-        || now() - this.polledAt >= IDLE_FULL_POLL_MS
+        || now() - this.polledAt >= (this.quiet() ? QUIET_FULL_POLL_MS : IDLE_FULL_POLL_MS)
       ) {
         this.drive(true);
       } else {
