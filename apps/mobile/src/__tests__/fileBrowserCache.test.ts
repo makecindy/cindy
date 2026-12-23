@@ -55,6 +55,52 @@ beforeEach(() => {
   __testing.snippetMemory.clear();
 });
 
+it.each(["BINARY_FILE", "OVERSIZE"])("remembers %s only for the current snippet version", async code => {
+  const readFile = vi.fn().mockResolvedValue({ ok: false, code });
+  const source = { fileBrowser: { cacheScope: "scope", readFile } } as unknown as MobileMakerTransport;
+  const read = (mtime: number) => loadDocSnippet(source, "/repo", "config.plist", mtime, 10);
+  for (let i = 0; i < 3; i++) expect(await read(1)).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(1);
+  readFile.mockResolvedValue({ ok: true, data: { content: "updated" } });
+  expect(await read(2)).toBe("updated");
+  expect(readFile).toHaveBeenCalledTimes(2);
+});
+
+it("retries a snippet after cancellation during lookup and a transient read failure", async () => {
+  const readFile = vi.fn().mockResolvedValueOnce({ ok: false, code: "READ_FAILED" })
+    .mockResolvedValue({ ok: true, data: { content: "recovered" } });
+  const source = { fileBrowser: { cacheScope: "scope", readFile } } as unknown as MobileMakerTransport;
+  const read = (signal?: AbortSignal) => loadDocSnippet(source, "/repo", "doc", 1, 10, signal);
+  const page = new AbortController();
+  storage.getItem.mockImplementationOnce(async () => {
+    page.abort();
+    return null;
+  });
+  expect(await read(page.signal)).toBeNull();
+  expect(readFile).not.toHaveBeenCalled();
+  expect(await read()).toBeNull();
+  expect(await read()).toBe("recovered");
+  expect(readFile).toHaveBeenCalledTimes(2);
+});
+
+it("serves a persisted snippet while all three remote slots are busy", async () => {
+  storage.data.set(cache("Snippet").key("local"), "saved");
+  const release = Promise.withResolvers<void>();
+  const readFile = vi.fn(() => release.promise.then(() => ({ ok: false })));
+  const source = { fileBrowser: { cacheScope: "scope", readFile } } as unknown as MobileMakerTransport;
+  const read = (path: string) => loadDocSnippet(source, "/repo", path, 1, 10);
+  const pending = ["a", "b", "c", "queued"].map(read);
+  await setImmediate();
+  const hit = read("local");
+  const result = await Promise.race([hit, setImmediate()]);
+  const started = readFile.mock.calls.length;
+  release.resolve();
+  await Promise.all([...pending, hit]);
+  expect(started).toBe(3);
+  expect(result).toBe("saved");
+  expect(readFile).toHaveBeenCalledTimes(4);
+});
+
 describe.each(["Listing", "Snippet"] as const)("%s persistence", (kind) => {
   const { index, key, read, fill } = cache(kind);
   const write = kind === "Listing" ? list : snippet;

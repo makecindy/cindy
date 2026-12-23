@@ -1,3 +1,4 @@
+import { SCHEDULE } from './makerSchedule.js';
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const text = { type: 'string' } as const;
@@ -74,6 +75,11 @@ export const MAINTENANCE_SCHEDULE_MOUNT_IPC: readonly HostIpcEntry[] = [
     ...write, channel: 'maker:memory:reset',
     params: [choice('claude-code', 'codex')],
     result: object({ removedEntries: optional(number), removedBytes: optional(number) }),
+  },
+  {
+    ...write, channel: 'maker:schedule:create-from-template', documentScope: 'connection',
+    params: [object({ templateId: bounded(1024), paramValues: optional({ type: 'json' }), overrides: optional({ type: 'json' }) })],
+    result: SCHEDULE,
   },
   { ...read, channel: 'maker:schedule:webhook-account', params: [], result: accountOverview },
   { ...read, channel: 'maker:schedule:webhook-receiver', params: [], result: receiver },

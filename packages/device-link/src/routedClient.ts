@@ -532,12 +532,25 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(deviceId)?.getPeerLinkGeneration(deviceId) ?? super.getPeerLinkGeneration(deviceId);
   }
 
+  override getInboundSessionToken(deviceId: string): symbol | undefined {
+    const connection = this.routed(deviceId);
+    return connection ? connection.getInboundSessionToken(deviceId) : super.getInboundSessionToken(deviceId);
+  }
+
+  override hasDetachedInboundSession(deviceId: string, token: symbol): boolean {
+    return this.routed(deviceId)?.hasDetachedInboundSession(deviceId, token) ?? super.hasDetachedInboundSession(deviceId, token);
+  }
+
   override hasBackgroundTransferPressure(dst: string): boolean {
     return this.routed(dst)?.hasBackgroundTransferPressure(dst) ?? super.hasBackgroundTransferPressure(dst);
   }
 
   override hasPendingInvokeResult(dst: string, requestId: string): boolean {
     return this.routed(dst)?.hasPendingInvokeResult(dst, requestId) ?? super.hasPendingInvokeResult(dst, requestId);
+  }
+
+  override hasOnlyUnwrittenInvokeSkips(dst: string): boolean {
+    return this.routed(dst)?.hasOnlyUnwrittenInvokeSkips(dst) ?? super.hasOnlyUnwrittenInvokeSkips(dst);
   }
 
   override getReliableSendQueueDepth(dst: string): number {

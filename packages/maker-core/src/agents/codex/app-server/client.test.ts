@@ -16,6 +16,10 @@ import { readAccountRateLimitsWithRefresh } from './account-rate-limits.js';
 it.each([
   ['thread/resume', 'unexpected status 404: {"error":{"code":"not_found"}}', 'http-not-found'],
   ['thread/start', 'HTTP 404 Not Found: route unavailable', 'http-not-found'],
+  ['thread/start', 'HTTP 404\t Not Found.', 'http-not-found'],
+  ['thread/resume', '404 \t:\tNot Found.', 'http-not-found'],
+  ['thread/resume', '404. ', 'http-not-found'],
+  ['thread/start', 'HTTP 404 invalid route', undefined],
   ['thread/resume', 'unexpected status 404: {"error":{"code":"model_not_found"}}', 'model-not-found'],
   ['thread/resume', '{"error":{"code":"not_found"}}', undefined],
   ['thread/start', 'upstream reported HTTP 404: not found', undefined],
@@ -473,6 +477,56 @@ describe('AppServerClient close completion', () => {
     await expect(client.close({ throwOnTransportError: true })).resolves.toBeUndefined();
     expect(close).toHaveBeenCalledTimes(fails ? 3 : 1);
     await expect(client.request('initialize')).rejects.toThrow('after close');
+  });
+});
+
+describe('AppServerClient turn encoding', () => {
+  it('checks nested parameters without printing dynamic names or values', async () => {
+    const transport = new FakeTransport();
+    const client = new AppServerClient({ createTransport: () => transport, logger });
+    client.start();
+    try {
+      for (const metadata of [{ 'private\ud83d': 'value' }, { private: 'value\uddfa' }]) {
+        const failure = client.request(Method.TurnStart, { metadata }).catch(error => String(error));
+        expect(transport.lines).toEqual([]);
+        const message = await failure;
+        expect(message).toMatch(/invalid Unicode/);
+        expect(message).not.toMatch(/private|value/);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    [Method.TurnStart, '\ud83d'],
+    [Method.TurnSteer, '\uddfa'],
+  ])('rejects malformed %s before transport or timeout and still accepts the next turn', async (method, broken) => {
+    const transport = new FakeTransport();
+    const client = new AppServerClient({ createTransport: () => transport, logger });
+    client.start();
+    vi.useFakeTimers();
+    try {
+      const params = { input: [{ type: 'text', text: 'private' + broken + 'suffix' }] };
+      const result = client.request(method, params, { timeoutMs: 60_000 }).catch(error => String(error));
+      expect(transport.lines).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      const error = await result;
+      expect(error).toContain(method);
+      expect(error).toMatch(/Unicode.*text.*7/);
+      expect(error).not.toMatch(/private|suffix/);
+
+      const good = { input: [{ type: 'text', text: '地图 🗺️ C:\\ud83d' }] };
+      const next = client.request(method, good);
+      expect(transport.lines).toHaveLength(1);
+      const { id } = JSON.parse(transport.lines[0]!);
+      expect(transport.lines[0]).toBe(JSON.stringify({ id, method, params: good }));
+      transport.emitLine({ id, result: { accepted: true } });
+      await expect(next).resolves.toEqual({ accepted: true });
+    } finally {
+      vi.useRealTimers();
+      await client.close();
+    }
   });
 });
 

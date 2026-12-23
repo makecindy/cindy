@@ -74,7 +74,7 @@ export function TaskListCell({
   const isProjectSchedule = s.source === 'project';
   const canRename = !!onRename && !isProjectSchedule;
   const canDelete = !!onDelete && !isProjectSchedule;
-  const canPromote = !!onPromoteToProject && !isProjectSchedule;
+  const canPromote = !!onPromoteToProject && !isProjectSchedule && s.executionMode !== 'script';
   const canEditProject = !!onEditProjectSchedule && isProjectSchedule;
   const canCloneToUser = !!onCloneToUser && isProjectSchedule;
   const canRemoveProject = !!onRemoveProjectSchedule && isProjectSchedule;
@@ -127,6 +127,8 @@ export function TaskListCell({
     });
   } else if (s.status === 'paused') {
     subtitle = t('scheduler.cell.subtitlePaused');
+  } else if (isExpiredSch) {
+    subtitle = [t('scheduler.deadline.expired'), lastText].filter(Boolean).join(' · ');
   } else if (s.manual) {
     subtitle = lastText ?? (prRule ? t(`scheduler.prTrigger.${prRule.change}`) : s.webhookTrigger
       ? t(s.webhookTrigger.source?.preset === 'plugin' ? 'scheduler.webhook.pluginTitle' : 'scheduler.webhook.title') : t('scheduler.cell.subtitleManual'));

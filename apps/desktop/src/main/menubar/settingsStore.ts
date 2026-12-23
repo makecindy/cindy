@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 
 import {
   DEFAULT_MENUBAR_SETTINGS,
@@ -70,7 +71,7 @@ export function sanitizeMenubarSettingsPatch(raw: unknown): MenubarSettingsPatch
 }
 
 const store = createOverrideSettingsFile<MenubarSettings>({
-  filePath: () => path.join(app.getPath('userData'), 'menubar-settings.json'),
+  filePath: () => path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'menubar-settings.json'),
   defaults: DEFAULT_MENUBAR_SETTINGS,
   normalize: normalizeMenubarSettings,
   log,

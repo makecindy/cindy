@@ -35,12 +35,13 @@ export const {
   copyReceivedFile,
   tryPeerFileRange,
   tryUploadPeerAttachment,
+  taskCopyPeerPartLimit,
   tryPeerInvoke,
   __filePeerTesting
 } = core;
 const { serveRpc, stopConnection, reply, readSource, writeSink, transcodeWebmViaFilePeerHost } = core.ipc;
 
-export function registerFilePeerIpc() {
+export function registerFilePeerIpc(): () => void {
   setDesktopWebmTranscoder(transcodeWebmViaFilePeerHost);
   ipcMain.handle(FILE_PEER_LOCAL.INVOKE, async (e, id: unknown, text: unknown, body: unknown) => {
     host.assertSender(e);
@@ -73,5 +74,5 @@ export function registerFilePeerIpc() {
       return writeSink(id, offset, base64, () => host.assertSender(e));
     },
   );
-  app.on('before-quit', () => stopFilePeers());
+  return () => stopFilePeers();
 }

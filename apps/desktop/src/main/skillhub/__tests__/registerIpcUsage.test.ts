@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -509,14 +510,7 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('binds SkillHub file access to the trusted renderer latest scan', async () => {
-    const destroyedCallbacks: Array<() => void> = [];
-    const sender = {
-      id: 11,
-      on: vi.fn(),
-      once: vi.fn((event: string, callback: () => void) => {
-        if (event === 'destroyed') destroyedCallbacks.push(callback);
-      }),
-    };
+    const sender = Object.assign(new EventEmitter(), { id: 11 });
     scanAllSkills.mockResolvedValueOnce({
       skills: [{
         absolutePath: '/physical/demo',
@@ -540,7 +534,7 @@ describe('registerSkillhubIpc usage handlers', () => {
       '/repo/.pi/skills/authorized/demo',
     );
     expect(scanResult).toMatchObject({ success: true });
-    expect(sender.once).toHaveBeenCalledWith('destroyed', expect.any(Function));
+    expect(sender.listenerCount('destroyed')).toBe(1);
 
     const calls = [
       ['skillhub:read-skill', { mdPath: '/repo/.pi/skills/authorized/demo/SKILL.md' }, readSkillContent],
@@ -576,7 +570,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     );
     expect(afterFailedRescan).toMatchObject({ success: false });
 
-    destroyedCallbacks[0]?.();
+    sender.emit('destroyed');
+    expect(sender.listenerCount('destroyed')).toBe(0);
     const afterDestroy = await handlers.get('skillhub:read-skill')?.(
       { sender },
       { mdPath: '/repo/.pi/skills/authorized/demo/SKILL.md' },
@@ -1420,7 +1415,7 @@ describe('registerSkillhubIpc usage handlers', () => {
       kind: 'skill', scope: 'project', name: 'local', absolutePath,
       discoveredPath: source, projectRoot: project,
     }], sources: [] });
-    const event = { sender: { id: 71, on: vi.fn(), once: vi.fn() } };
+    const event = { sender: Object.assign(new EventEmitter(), { id: 71 }) };
     await handlers.get('skillhub:scan')!(event, { projects: [{ projectRoot: project, hash: 'fixture' }] });
     return { event, absolutePath, project };
   }
@@ -1503,7 +1498,7 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
     if (change === 'owner') getCurrentDataOwnerId.mockReturnValue('another-owner');
     if (change === 'project') getAllowedProjectRoots.mockResolvedValue([]);
-    if (change === 'reload') event.sender.on.mock.calls.find(([name]) => name === 'did-start-navigation')![1]({}, '', false, true);
+    if (change === 'reload') expect(event.sender.emit('did-start-navigation', {}, '', false, true)).toBe(true);
     if (change === 'source') {
       fs.renameSync(absolutePath, `${absolutePath}-old`);
       fs.mkdirSync(absolutePath);
@@ -1580,9 +1575,9 @@ describe('registerSkillhubIpc usage handlers', () => {
     installServiceMocks.uninstall.mockResolvedValueOnce({ success: true, cleanupToken: 'receipt' });
     await handlers.get('skillhub:uninstall')!(event, { absolutePath });
     if (lifecycle === 'destroyed') {
-      event.sender.once.mock.calls.find(([name]) => name === 'destroyed')![1]();
+      expect(event.sender.emit('destroyed')).toBe(true);
     } else {
-      event.sender.on.mock.calls.find(([name]) => name === 'did-start-navigation')![1]({}, '', false, true);
+      expect(event.sender.emit('did-start-navigation', {}, '', false, true)).toBe(true);
     }
     await expect(handlers.get('skillhub:retry-uninstall-cleanup')!(event, 'receipt')).rejects.toThrow('PRECONDITION_FAILED');
     expect(installServiceMocks.retryUninstallCleanup).not.toHaveBeenCalled();
@@ -1611,7 +1606,7 @@ describe('registerSkillhubIpc usage handlers', () => {
   it('withholds a late cleanup receipt when its window reloads during uninstall', async () => {
     const { event, absolutePath } = await scanLocalFixture();
     installServiceMocks.uninstall.mockImplementationOnce(async () => {
-      event.sender.on.mock.calls.find(([name]) => name === 'did-start-navigation')![1]({}, '', false, true);
+      expect(event.sender.emit('did-start-navigation', {}, '', false, true)).toBe(true);
       return { success: true, cleanupToken: 'late-receipt' };
     });
     expect(await handlers.get('skillhub:uninstall')!(event, { absolutePath })).toEqual({ success: true });

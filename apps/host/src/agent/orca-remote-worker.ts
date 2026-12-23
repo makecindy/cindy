@@ -12,7 +12,7 @@ import {
 import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/handoffWorkingDir.js';
 import { admitDispatchedPluginEngineTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
-import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
@@ -52,35 +52,27 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
     request.onWriteStarted();
   };
   const openWorker = createOrcaRemoteWorkerSessionOpener({
-    openSession: async (options, commit) => {
-      let body = options.body;
-      const agent = dbToMakerEngineKind(body.agentKind);
-      if (agent !== 'acp' && body.model && body.providerId == null) {
-        assertWrite();
-        const catalog = await request.readModels({ agent, snapshotOnly: true, omitLocations: true });
-        assertWrite();
-        const models = catalog[agent === 'claude-code' ? 'claude_code' : agent];
-        const providerId = models?.find(model => model.id === body.model)?.defaultProviderId;
-        if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
-        body = { ...body, providerId };
-      }
-      return openSession({
-        ...options,
-        body,
-        async admitRuntime(id, selection) {
-          assertWrite();
-          const { model, providerId } = selection;
-          if (!model) throwIpcError('PRECONDITION_FAILED', 'Choose an available Worker model');
-          const opts = { id, model, providerId, agentKind: dbToMakerEngineKind(selection.agentKind),
-            workingDir: selection.workingDir ?? '' };
-          ports.assertProviderExecutionSupported(id, providerId);
-          await ports.admitLocalRoute(opts);
-          assertWrite();
-          ports.assertProviderExecutionSupported(id, opts.providerId);
-          return { ...selection, providerId: opts.providerId };
-        },
-      }, commit);
+    readLocalDraftDefault: () => undefined,
+    async readVisibleLocalModels(agent) {
+      const catalog = await request.readModels({ agent, snapshotOnly: true, omitLocations: true });
+      return catalog[agent === 'claude-code' ? 'claude_code' : agent] ?? [];
     },
+    discoverVisibleLocalModels: null,
+    openSession: (options, commit) => openSession({
+      ...options,
+      async admitRuntime(id, selection) {
+        assertWrite();
+        const { model, providerId } = selection;
+        if (!model) throwIpcError('PRECONDITION_FAILED', 'Choose an available Worker model');
+        const opts = { id, model, providerId, agentKind: dbToMakerEngineKind(selection.agentKind),
+          workingDir: selection.workingDir ?? '' };
+        ports.assertProviderExecutionSupported(id, providerId);
+        await ports.admitLocalRoute(opts);
+        assertWrite();
+        ports.assertProviderExecutionSupported(id, opts.providerId);
+        return { ...selection, providerId: opts.providerId };
+      },
+    }, commit),
     deferGitInit: true,
     isSelfDeviceId: isLocalDevice,
     captureOwner: () => assertWrite,
@@ -101,7 +93,9 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Choose this computer for the Worker Agent');
       try {
         if (selection.fastMode) throw new Error('Plugin engines do not support Fast');
-        const admitted = admitDispatchedPluginEngineTarget(selection, listPluginEngineViews(), readModelDisableOverrides());
+        const engines = await listPluginEngineViewsForAdmission(selection.providerId);
+        assertWrite();
+        const admitted = admitDispatchedPluginEngineTarget(selection, engines, readModelDisableOverrides());
         if (admitted.permissionMode !== selection.permissionMode)
           throw new Error('The selected plugin engine does not support the Worker permission mode');
         return { ...selection, model: admitted.model, effort: admitted.effort, fastMode: false };

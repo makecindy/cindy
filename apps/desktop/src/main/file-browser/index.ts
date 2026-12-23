@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { readRemoteDeviceFile } from '../device-link/fileAccess';
 
 import { app, ipcMain, BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron';
@@ -454,16 +455,17 @@ function chatTransferKey(wc: WebContents, requestId: unknown): string | null {
 function beginChatTransfer(wc: WebContents, requestId: unknown) {
   const abort = new AbortController();
   const key = chatTransferKey(wc, requestId);
-  if (key) chatTransfers.set(key, abort);
   const onGone = () => abort.abort();
-  wc.once('destroyed', onGone);
-  wc.once('render-process-gone', onGone);
+  const dispose = subscribeWebContentsEvents(wc,
+    ['destroyed', onGone, 'once'],
+    ['render-process-gone', onGone, 'once'],
+  );
+  if (key) chatTransfers.set(key, abort);
   return {
     signal: abort.signal,
     end: () => {
       if (key && chatTransfers.get(key) === abort) chatTransfers.delete(key);
-      wc.removeListener('destroyed', onGone);
-      wc.removeListener('render-process-gone', onGone);
+      dispose();
     },
   };
 }

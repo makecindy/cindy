@@ -171,3 +171,16 @@ it('waits until localDbGateStatus is ready before querying startupAutoResumeSumm
   await waitFor(() => expect(mocks.startupSummary).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
 });
+
+it('explains shared service tasks and preserved history once after the window is ready', async () => {
+  mocks.get.mockResolvedValue(null);
+  Object.assign(window.electronAPI, { firstServiceConnection: true, hostClientMode: true });
+  const view = render(<MemoryRouter><StartupRecoveryDialogs suspended /></MemoryRouter>);
+  expect(mocks.info).not.toHaveBeenCalled();
+  await act(async () => { view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>); });
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(zhCN.profileHandover.SERVICE_HISTORY,
+    expect.objectContaining({ title: zhCN.profileHandover.SERVICE_CONNECTED, pauseOnHover: true })));
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs suspended /></MemoryRouter>);
+  await act(async () => { view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>); });
+  expect(mocks.info).toHaveBeenCalledTimes(1);
+});

@@ -55,6 +55,38 @@ describe('Antigravity catalog projection', () => {
     expect(projection.hidden).toContain('manage_user_questions');
   });
 
+  it('keeps the helper gateway pair and asynchronous questions together without exceeding the share', async () => {
+    const tools = await helperTools();
+    const budget = antigravityServerBudget('cindy_helper', crowdedServers);
+    const bytes = (entries: Tool[]) => entries.reduce((total, tool) => total + Buffer.byteLength(JSON.stringify({
+      name: tool.name, description: tool.description, parameters: tool.inputSchema,
+    })), 0);
+    const names = ['list_tools', 'call_tool', 'ask_user_question_async', 'describe_tool', 'run_tool'];
+    const reference = projectAntigravityCatalog('cindy_helper', tools, 1100).tools;
+    const minimum = bytes(reference.map(tool => ({ ...tool, description: undefined })));
+    for (const limit of [budget, minimum, minimum + 1, 1000]) {
+      const projection = projectAntigravityCatalog('cindy_helper', tools, limit);
+      expect(bytes(projection.tools)).toBeLessThanOrEqual(limit);
+      expect(projection.tools.map(tool => tool.name).sort()).toEqual([...names].sort());
+      for (const tool of projection.tools) {
+        expect(tool.inputSchema).toEqual(reference.find(entry => entry.name === tool.name)?.inputSchema);
+      }
+    }
+    const fallback = projectAntigravityCatalog('cindy_helper', tools, minimum - 1);
+    expect(bytes(fallback.tools)).toBeLessThan(minimum);
+    expect(fallback.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
+      'ask_user_question_async', 'describe_tool', 'run_tool',
+    ]));
+    expect(fallback.hidden).toEqual(expect.arrayContaining(['list_tools', 'call_tool']));
+  });
+
+  it('does not exceed a share smaller than the fallback declarations', async () => {
+    const tools = await helperTools();
+    const projection = projectAntigravityCatalog('cindy_helper', tools, 64);
+    expect(projection.tools).toEqual([]);
+    expect(projection.hidden).toEqual(tools.map(tool => tool.name));
+  });
+
   it('declares every helper entry when the share is large enough', async () => {
     const tools = await helperTools();
     const projection = projectAntigravityCatalog('cindy_helper', tools, 4096);
@@ -92,5 +124,41 @@ describe('Antigravity catalog projection', () => {
     expect([...crowded.tools.map(tool => tool.name), ...crowded.hidden]).toEqual(
       expect.arrayContaining(['call_tool', 'list_tools']),
     );
+  });
+
+  it('keeps installed plugin tools ahead of ghost_market_search within the cindy server share', () => {
+    const schema: Tool['inputSchema'] = { type: 'object', properties: { query: { type: 'string' } } };
+    const cindyTools: Tool[] = [
+      { name: 'ghost_info', description: 'Inspect plugin', inputSchema: schema },
+      { name: 'ghost_call', description: 'Call plugin tool', inputSchema: schema },
+      { name: 'ghost_manual', description: 'Read plugin manual', inputSchema: schema },
+      { name: 'ghost_market_search', description: 'Search plugin market', inputSchema: schema },
+      { name: 'ghost_list', description: 'List installed plugins', inputSchema: schema },
+      { name: 'ghost_market_install', description: 'Install plugin', inputSchema: schema },
+      { name: 'ghost_market_update', description: 'Update plugin', inputSchema: schema },
+      { name: 'ghost_market_uninstall', description: 'Uninstall plugin', inputSchema: schema },
+      { name: 'connect_account', description: 'Connect plugin account', inputSchema: schema },
+    ];
+    const typicalBudget = antigravityServerBudget('cindy', ['cindy', 'cindy_helper', 'cindy_browser', 'cindy_computer', 'cindy_docs']);
+    const typical = projectAntigravityCatalog('cindy', cindyTools, typicalBudget);
+    const typicalNames = typical.tools.map(tool => tool.name);
+    expect(typicalNames).toEqual(expect.arrayContaining([
+      'ghost_info', 'ghost_call', 'ghost_manual', 'ghost_market_search',
+    ]));
+    expect(typicalNames.indexOf('ghost_manual')).toBeLessThan(typicalNames.indexOf('ghost_market_search'));
+
+    const tightBudget = antigravityServerBudget('cindy', crowdedServers);
+    const tight = projectAntigravityCatalog('cindy', cindyTools, tightBudget);
+    const tightBytes = tight.tools.reduce((total, tool) => total
+      + Buffer.byteLength(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.inputSchema })), 0);
+    expect(tightBytes).toBeLessThanOrEqual(tightBudget);
+    const tightNames = tight.tools.map(tool => tool.name);
+    expect(tightNames).toEqual(expect.arrayContaining(['ghost_info', 'ghost_call']));
+    if (tight.hidden.length > 0) {
+      expect(tightNames).toEqual(expect.arrayContaining(['describe_tool', 'run_tool']));
+    }
+    if (tightNames.includes('ghost_market_search')) {
+      expect(tightNames).toContain('ghost_manual');
+    }
   });
 });

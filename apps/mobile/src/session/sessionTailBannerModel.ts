@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { readModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
@@ -29,6 +30,7 @@ export interface SessionTailErrorBanner {
   rawError?: string;
   reason?: string | null;
   providerId?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   summaryKey?: string;
   continueKind: 'interrupted' | 'error';
   retryable: boolean;
@@ -76,14 +78,15 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
     const errorProviderId = tail.providerId ?? input.session?.providerId ?? null;
     const isSafetyRefusal = isProviderSafetyRefusalError(tail.text, tail.reason ?? undefined);
     const nonRetryableGuidance = describeNonRetryableAgentError(tail.text, tail.reason);
-    const retryable = !isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text);
+    const retryable = tail.reason === ACP_ACTION_REQUIRED_REASON
+      || (!isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text));
     const agentErrorGuidance = localizeAgentError(
       tail.reason,
       tail.toolLoop,
       tail.text,
       tail.outputLimit,
       tail.reconnectHandoff,
-      { providerId: errorProviderId, retry: retryable },
+      { providerId: errorProviderId, retry: retryable, actionRequired: tail.actionRequired },
     );
     return {
       kind: 'error-tail',
@@ -91,6 +94,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
       text: nonRetryableGuidance ?? agentErrorGuidance ?? localizeUnclassifiedAgentError(tail.text, input.session?.source),
       rawError: tail.text,
       reason: tail.reason,
+      ...(tail.actionRequired ? { actionRequired: tail.actionRequired } : {}),
       ...(errorProviderId ? { providerId: errorProviderId } : {}),
       ...(!nonRetryableGuidance && !agentErrorGuidance ? { summaryKey: unclassifiedAgentErrorI18nKey(tail.text, input.session?.source) } : {}),
       continueKind: tail.reason === APP_EXIT_INTERRUPTED_REASON ? 'interrupted' : 'error',
@@ -116,6 +120,7 @@ interface ErrorTailMessage {
   providerId: string | null;
   toolLoop: MobileToolLoopErrorDetails | null;
   outputLimit: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: unknown;
 }
 
@@ -161,6 +166,8 @@ function findLastErrorBoundary(
           (typeof content?.providerId === 'string' && content.providerId.trim()) ||
           (typeof message.agentMeta?.errorProviderId === 'string' && message.agentMeta.errorProviderId.trim()) ||
           null,
+        ...(content?.reason === ACP_ACTION_REQUIRED_REASON
+          ? { actionRequired: readAcpActionRequiredDetails(content.actionRequired) } : {}),
         toolLoop: parseMobileToolLoopErrorDetails(content?.toolLoop),
         reconnectHandoff: content?.reconnectHandoff,
         outputLimit: parseOutputLimitDetails(content?.outputLimit) ?? null,

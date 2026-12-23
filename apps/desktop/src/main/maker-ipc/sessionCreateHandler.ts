@@ -9,8 +9,11 @@ import {
   readCreateSessionOpts,
   withCreateSessionStderr,
 } from './sessionRequest.js';
+import { createLogger } from '../logger.js';
 import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+
+const log = createLogger('maker-ipc:session-create');
 
 function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
   const msg = err instanceof Error ? err.message : String(err);
@@ -23,6 +26,52 @@ function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
   if (msg.includes('[REMOTE_LOCAL_ONLY_PROVIDER]')) return 'REMOTE_LOCAL_ONLY_PROVIDER';
   if (msg.includes('[LOCAL_OLLAMA_NOT_READY]')) return 'LOCAL_OLLAMA_NOT_READY';
   return null;
+}
+
+type CreateSessionLogRouteSource = 'model-group' | 'plugin-engine' | 'remote-agent-device' | 'direct';
+
+function normalizeDiagnosticId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function inferCreateSessionRouteSource(
+  o: MakerSessionCreateOpts,
+  agentDeviceId: string | null,
+  modelGroupBound = false,
+): CreateSessionLogRouteSource {
+  if (modelGroupBound || (typeof o.modelGroup === 'string' && o.modelGroup.trim() !== '')) return 'model-group';
+  if (o.agentKind === 'acp') return 'plugin-engine';
+  if (agentDeviceId !== null) return 'remote-agent-device';
+  return 'direct';
+}
+
+export function buildCreateSessionLogFields(
+  o: MakerSessionCreateOpts,
+  extra: {
+    workDir: string;
+    providedId: boolean;
+    usedOrcaInstructions: boolean;
+    usedProjectContext: boolean;
+    deferredRuntimeStart?: boolean;
+    modelGroupBound?: boolean;
+  },
+): Record<string, unknown> {
+  const providerId = normalizeDiagnosticId(o.providerId);
+  const agentDeviceId = normalizeDiagnosticId(o.agentDeviceId);
+  return {
+    agentKind: o.agentKind,
+    model: o.model,
+    providerId,
+    agentDeviceId,
+    routeSource: inferCreateSessionRouteSource(o, agentDeviceId, extra.modelGroupBound === true),
+    fastMode: o.fastMode ?? 'default',
+    workDir: extra.workDir,
+    providedId: extra.providedId,
+    usedOrcaInstructions: extra.usedOrcaInstructions,
+    usedProjectContext: extra.usedProjectContext,
+    extraDirsCount: o.extraDirs?.length ?? 0,
+    ...(extra.deferredRuntimeStart ? { deferredRuntimeStart: true } : {}),
+  };
 }
 
 export interface MakerSessionCreateResultSession {
@@ -61,6 +110,7 @@ export interface MakerSessionCreateHandlerDeps<
   sendWorkerReadyMessage(session: TSession): void;
   notifyPluginSessionCreated(input: { sessionId: string }): void;
   broadcastSessionCreated(sessionId: string): void;
+  isModelGroupBound?: (sessionId: string) => boolean;
   logCreateSession(fields: Record<string, unknown>): void;
   warnStderr(agentKind: EngineKind, line: string): void;
 }
@@ -87,17 +137,16 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
         const prepared = await deps.prepareSession(o);
         assertSessionCreationCurrent();
         if (prepared) {
-          deps.logCreateSession({
-            agentKind: o.agentKind,
-            model: o.model,
-            fastMode: o.fastMode ?? 'default',
-            workDir: prepared.workDir,
-            providedId: true,
-            usedOrcaInstructions: false,
-            usedProjectContext: false,
-            extraDirsCount: o.extraDirs?.length ?? 0,
-            deferredRuntimeStart: true,
-          });
+          deps.logCreateSession(
+            buildCreateSessionLogFields(o, {
+              workDir: prepared.workDir,
+              providedId: true,
+              usedOrcaInstructions: false,
+              usedProjectContext: false,
+              deferredRuntimeStart: true,
+              modelGroupBound: deps.isModelGroupBound?.(prepared.sessionId) === true,
+            }),
+          );
           deps.markKnownNonOrcaIfApplicable(prepared.sessionId, o);
           deps.broadcastSessionCreated(prepared.sessionId);
           return prepared;
@@ -113,6 +162,9 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
         const remoteRouteCode = remoteRouteErrorCode(err);
         if (remoteRouteCode) {
           const msg = err instanceof Error ? err.message : String(err);
+          if (remoteRouteCode !== 'REMOTE_PROVIDER_UPDATING' && !(err instanceof Error && err.name === 'AbortError')) {
+            log.warn('session create route admission failed %j', { code: remoteRouteCode });
+          }
           throwIpcError(remoteRouteCode, msg);
         }
         throw err;
@@ -132,16 +184,15 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
       if (signal?.aborted) closeCancelled();
       try {
         assertSessionCreationCurrent();
-        deps.logCreateSession({
-          agentKind: o.agentKind,
-          model: o.model,
-          fastMode: o.fastMode ?? 'default',
-          workDir: o.workingDir,
-          providedId: !!o.id,
-          usedOrcaInstructions: didInjectOrcaInstructions,
-          usedProjectContext: didInjectProjectContext,
-          extraDirsCount: o.extraDirs?.length ?? 0,
-        });
+        deps.logCreateSession(
+          buildCreateSessionLogFields(o, {
+            workDir: o.workingDir,
+            providedId: !!o.id,
+            usedOrcaInstructions: didInjectOrcaInstructions,
+            usedProjectContext: didInjectProjectContext,
+            modelGroupBound: deps.isModelGroupBound?.(session.id) === true,
+          }),
+        );
 
         if (o.orcaRole === 'lead') {
           await deps.markOrcaRoleIfNeeded(session.id, o.orcaRole);

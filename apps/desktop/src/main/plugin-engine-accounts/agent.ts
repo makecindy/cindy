@@ -58,14 +58,24 @@ function quotaReceiptModels(event: AgentEvent): string[] | undefined {
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
-  const stopModelUpdates = handle.onCapabilitiesChange?.(() => {
-    if (!closing) lease.updateRunningModel(handle.model ?? '');
+  if (handle.negotiatedCapabilities) lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
+    if (closing) return;
+    if (capabilities) lease.observeModels(capabilities.availableModels);
+    lease.updateRunningModel(handle.model ?? '');
   });
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
+          const recheck = lease.recheckIdentity();
+          if (recheck) {
+            const settled = await recheck.then(() => undefined, (error: unknown) => ({ error }));
+            args[1]?.signal?.throwIfAborted();
+            if (closing) throw new Error('Subscription account runtime is closing');
+            if (settled) throw settled.error;
+          }
           lease.assertDispatchable();
           lease.prepareQuotaDispatch();
           lease.running(true, target.model ?? '');

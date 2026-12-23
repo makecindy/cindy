@@ -38,6 +38,37 @@ describe('cloud model settings', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(cleanup);
 
+  it('reads only the target selection and never displays a missing route reference', () => {
+    const route = { modelId: 'route:chosen', providerId: null };
+    const model = { modelId: 'model-a', providerId: 'provider-a' };
+    const panel = (claudeCode: typeof route | typeof model | null, label?: string) => (
+      <CloudSubagentSettings
+        state={state('subagentModel', { claudeCode }, { choices: { claudeCode: [
+          { value: { ...route, providerId: 'other' }, label: 'Wrong provider' },
+          { value: { ...route, modelId: 'route:other' }, label: 'Other route' },
+          { value: model, label: 'Model · Provider' },
+          ...(label ? [{ value: route, label }] : []),
+        ] } })}
+        deviceId="target" disabled={false} attempt={undefined}
+      />
+    );
+    const { rerender } = render(panel(route, 'Target route'));
+    expect(screen.getByText('Target route')).toBeTruthy();
+    expect(screen.getByRole('switch').matches(':disabled')).toBe(true);
+    rerender(panel(route, 'Renamed route'));
+    expect(screen.getByText('Renamed route')).toBeTruthy();
+    rerender(panel(route));
+    expect(screen.getByText('settings.remoteControl.v2.popover.routeUnavailable')).toBeTruthy();
+    expect(screen.queryByText(/route:/)).toBeNull();
+    rerender(panel(model));
+    expect(screen.getByText('Model · Provider')).toBeTruthy();
+    rerender(panel({ ...model, providerId: 'gone' }));
+    expect(screen.getByText('model-a · gone')).toBeTruthy();
+    rerender(panel(null));
+    expect(screen.getByText('settings.subagentModels.unspecified')).toBeTruthy();
+    expect(views.subagent).not.toHaveBeenCalled();
+  });
+
   it('saves the Claude Subagent route and restores each field independently', async () => {
     const attempt = vi.fn(async () => true);
     render(

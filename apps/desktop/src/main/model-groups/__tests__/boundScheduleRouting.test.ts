@@ -712,6 +712,75 @@ describe('resolveBoundScheduleModelGroup', () => {
     });
     expect(limited.resolve).toHaveBeenCalledTimes(1);
   });
+
+  it('skips warm reuse and re-resolves when the bound candidate is in source failure cooldown', async () => {
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-cool-1',
+    });
+    const cooling = makePorts({
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI A',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: null,
+          coolingUntilMs: NOW + 120_000,
+        },
+        {
+          available: true,
+          modelName: 'claude-sonnet-4-6',
+          sourceName: 'Anthropic',
+          providerType: 'anthropic',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+      resolveResult: {
+        outcome: 'routed',
+        groupName: 'Worker',
+        route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+        modelName: 'claude-sonnet-4-6',
+        sourceName: 'Anthropic',
+        why: 'order',
+        quota: null,
+        trace: [],
+        decisionId: 'dec-cool-2',
+      },
+    });
+    expect(await resolveBoundScheduleModelGroup(cooling.ports, {
+      sessionId: 'sess-cool',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-cool-1',
+        lastTurnEndedAt: NOW - 10_000,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    })).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+      },
+      decisionId: 'dec-cool-2',
+    });
+    expect(cooling.resolve).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('createModelGroupResolver scheduled ACP admission', () => {

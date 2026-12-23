@@ -1,3 +1,4 @@
+import { wireGitReviewSource } from '../device-git-review.js';
 import { ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import type { createOwnerBoundaryStop } from '../../agent/owner-boundary.ts';
 import type { createHostWriteAdmission, createProfileHoldNotifier } from '../../agent/profile-hold.js';
@@ -8,7 +9,7 @@ import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface WorktreesServices extends Pick<SharedWiringServices,
-  'account' | 'agentGraph' | 'eventHub' | 'hostLog' | 'hostSsh'
+  'profileDir' | 'admission' | 'account' | 'agentGraph' | 'eventHub' | 'hostLog' | 'hostSsh'
   | 'inputQueue' | 'readSessionOwnerStamp' | 'serverApi' | 'sessionControlAdmission' | 'taskWriteAdmission'
 > {
   readonly currentDeviceId: string | null;
@@ -40,7 +41,7 @@ export function wireWorktrees(ports: WorktreesServices) {
       captureGitlabCredentialReader: () => ports.plugins?.captureGitlabCredentialReader() ?? null,
       serverApi: ports.serverApi, onHold: ports.profileHolds.subscribe, onOwnerStop: ports.ownerBoundary.onStop,
     },
-    gitReview: { getWorktree: () => ports.getWorktreeLifecycle(), getSshPool: () => ports.hostSsh?.pool ?? null },
+    gitReview: wireGitReviewSource(ports),
     projectImports: { onOwnerStop: ports.ownerBoundary.onStop },
     worktreeAutomationMount: {
       sessionControl: ports.sessionControlAdmission,

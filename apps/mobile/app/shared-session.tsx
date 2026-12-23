@@ -99,12 +99,13 @@ export default function SharedSessionScreen() {
       setJoined(value.filter((task) => task.ownerAccountId !== owner.accountId));
       setLoaded(true);
       const counts: Record<string, number> = {};
-      for (const task of mine) {
-        if (!current()) return;
-        const detail = await api.get(task.sharedTaskId).catch(() => null);
+      const details = await Promise.all(mine.map((task) => api.get(task.sharedTaskId).catch(() => null)));
+      if (!current()) return;
+      for (const [index, task] of mine.entries()) {
+        const detail = details[index];
         if (detail) counts[task.sharedTaskId] = detail.memberLabels.length;
       }
-      if (current()) setGuestCounts(counts);
+      setGuestCounts(counts);
       const devices = await link.readDeviceList().catch(() => null);
       if (current() && devices) setDeviceNames(Object.fromEntries(devices.devices.map((device) => [device.deviceId, device.name])));
     } else if (guestId || hostContext) {

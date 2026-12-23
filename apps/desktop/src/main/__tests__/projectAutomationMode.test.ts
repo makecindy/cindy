@@ -58,16 +58,17 @@ it.each(['darwin', 'linux', 'win32'])('default embedded path calls each local op
   }
 });
 
-const unsupportedInClient = ['maker:schedule:create-from-template', 'maker:project-automation:revoke-consent'] as const;
+const unsupportedInClient = ['maker:project-automation:revoke-consent'] as const;
 const schedule = { id: 'daily', name: 'Daily review', prompt: 'Review the project', cronExpr: '0 9 * * *' };
 const proxiedInClient = [
+  ['maker:schedule:create-from-template', [{ templateId: BUILTIN_TEMPLATES[0].id }]],
   ['maker:project-automation:reconcile', [{ workingDir: '/fixture', approvedHash: 'approved-hash' }]],
   ['maker:project-automation:pending-imports', []],
   ['maker:project-automation:upsert-schedule', [{ workingDir: '/fixture', config: schedule }]],
   ['maker:project-automation:remove-schedule', [{ workingDir: '/fixture', id: 'daily' }]],
 ] as const;
 
-it.each(['darwin', 'linux', 'win32'])('client rejects the two unwired channels and proxies the four wired ones on %s', async platform => {
+it.each(['darwin', 'linux', 'win32'])('client rejects revoke-consent and proxies templates and the four project operations on %s', async platform => {
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const request = vi.fn();
   const invoke = vi.fn(async (_entry: { channel: string }, _args: readonly unknown[], _document: { id: string; signal: AbortSignal }) =>
