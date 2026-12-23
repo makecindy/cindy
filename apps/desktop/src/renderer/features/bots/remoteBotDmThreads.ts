@@ -46,7 +46,10 @@ async function readRemoteBotDmThreads(
   if (!topics || !isCurrent()) return null;
   try {
     const rows = await invoke(deviceId, 'local-db:bots:dm-thread:list', [{ botId, rootSessionId }]) as BotDmThreadSummary[];
-    return { topics, threads: new Map(rows.map(row => [row.rootClientId, row])) };
+    const threads = new Map(rows.map(row => [row.rootClientId, row]));
+    const isReplaced = (topic: RemoteBotDmTopic) => topic.rootSessionId === rootSessionId
+      && (threads.get(topic.rootClientId)?.sessionId ?? topic.sessionId) !== topic.sessionId;
+    return { topics: topics.filter(topic => !isReplaced(topic)), threads };
   } catch (error) {
     if (isDmThreadUnavailable(error)) return null;
     throw error;
@@ -122,11 +125,11 @@ export function useRemoteBotDmThreads({ deviceId, botId, rootSessionId, online, 
     };
   }, [botId, deviceId, online, rootSessionId]);
 
-  const read = useCallback(async (): Promise<RemoteBotDmThreadData | null> => {
+  const read = useCallback(async (isWanted: () => boolean = () => true): Promise<RemoteBotDmThreadData | null> => {
     const connection = active.current;
     if (!connection || !isDataOwnerGenerationCurrent(connection.owner)) return null;
     const sequence = ++connection.sequence;
-    const isCurrent = () => active.current === connection && isDataOwnerGenerationCurrent(connection.owner);
+    const isCurrent = () => active.current === connection && isDataOwnerGenerationCurrent(connection.owner) && isWanted();
     const next = await readRemoteBotDmThreads(deviceId, botId, rootSessionId, isCurrent);
     if (!isCurrent()) return null;
     if (sequence > connection.published) {

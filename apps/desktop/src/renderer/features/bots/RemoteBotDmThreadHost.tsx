@@ -84,7 +84,7 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
         }
         sessionId = result.sessionId;
       }
-      const topic = (await read())?.topics.find(row => row.sessionId === sessionId
+      const topic = (await read(isCurrent))?.topics.find(row => row.sessionId === sessionId
         && row.rootSessionId === root.rootSessionId && row.rootClientId === root.rootClientId);
       if (!isCurrent()) return;
       const ready = topic ? await hydrateRemoteBotDmTopic(deviceId, deviceName, topic.sessionId, rootSessionId, isCurrent) : false;

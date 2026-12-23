@@ -34,7 +34,7 @@ import { RemoteBotDmThreadHost } from '../RemoteBotDmThreadHost';
 import { SESSION_READ_BATCH_LIMIT } from '../../../../shared/sessionRead';
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
 
-interface Topic { id: string; root: string; client: string; status?: string; replies?: number; title?: string; late?: boolean }
+interface Topic { id: string; root: string; client: string; status?: string; replies?: number; title?: string; late?: boolean; replaced?: boolean }
 const remote = {
   supported: true as boolean | undefined,
   canonical: 'chat',
@@ -63,7 +63,7 @@ async function invoke(target: string, channel: string, args: unknown[]) {
     }))],
   };
   if (channel === 'local-db:bots:dm-thread:list') return remote.topics
-    .filter(topic => topic.root === 'chat' && (topic.status ?? 'active') === 'active' && topic.replies !== 0)
+    .filter(topic => topic.root === 'chat' && (topic.status ?? 'active') === 'active' && !topic.replaced && topic.replies !== 0)
     .map(topic => ({ sessionId: topic.id, rootSessionId: topic.root, rootClientId: topic.client, replyCount: topic.replies ?? 2, lastReplyAt: 5, lastAssistantAt: 5, createdAt: 1 }));
   if (channel === 'local-db:bots:dm-thread:ensure') {
     const { rootSessionId, rootClientId } = args[0] as { rootSessionId: string; rootClientId: string };
@@ -89,6 +89,7 @@ function Chat() {
     <output data-testid="url">{location.search}</output>
     {threads?.toggleIndex && <button type="button" onClick={threads.toggleIndex}>topics</button>}
     {thread && <button type="button" onClick={thread.open}>{thread.thread ? `open ${thread.thread.replyCount}` : 'start'}</button>}
+    <button type="button" onClick={() => threads?.openThread('m2')}>other topic</button>
     {thread?.unread && <span>unread</span>}
   </>;
 }
@@ -349,6 +350,46 @@ describe('companion topics on another computer', () => {
     fireEvent.click(retry);
     await screen.findByLabelText(`task ${id}`);
     expect(count('local-db:bots:dm-thread:ensure')).toBe(0);
+  });
+
+  it.each([true, false])('follows a topic replaced between the two list reads (old one open: %s)', async (opened) => {
+    const id = `${device}-old`;
+    remote.topics = [{ id, root: 'chat', client: 'm1' }];
+    const replace = () => {
+      remote.topics[0]!.replaced = true;
+      remote.topics.push({ id: `${id}-2`, root: 'chat', client: 'm1', replies: 7, late: true });
+    };
+    if (!opened) replace();
+    mount();
+    if (opened) {
+      fireEvent.click(await screen.findByText('open 2'));
+      await screen.findByLabelText(`task ${id}`);
+      expect(composer().disabled).toBe(false);
+      replace();
+      act(() => { window.dispatchEvent(new Event('focus')); });
+    }
+    const replacement = await screen.findByText('open 7');
+    if (opened) expect(composer().disabled).toBe(true);
+    remote.topics[0]!.status = 'archived';
+    remote.topics[1]!.late = false;
+    fireEvent.click(replacement);
+    await screen.findByLabelText(`task ${id}-2`);
+    expect(composer().disabled).toBe(false);
+    expect(count('local-db:bots:dm-thread:ensure')).toBe(0);
+  });
+
+  it('stops reading for a topic once another one is pressed', async () => {
+    remote.topics = ['m1', 'm2'].map(client => ({ id: `${device}-${client}`, root: 'chat', client }));
+    mount();
+    const first = await screen.findByText('open 2');
+    const before = count('local-db:bots:dm-thread:list');
+    let release!: () => void;
+    remote.gate = new Promise(resolve => { release = resolve; });
+    fireEvent.click(first);
+    fireEvent.click(screen.getByText('other topic'));
+    await act(async () => { release(); });
+    await screen.findByLabelText(`task ${device}-m2`);
+    expect(count('local-db:bots:dm-thread:list')).toBe(before + 1);
   });
 
   it('stops reading topic details in batches once the list is closed', async () => {
