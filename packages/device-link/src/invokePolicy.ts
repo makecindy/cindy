@@ -341,6 +341,14 @@ export function isPeerResetRetryableReadChannel(channel: string): boolean {
   return PEER_RESET_RETRYABLE_READ_CHANNELS.has(channel);
 }
 
+export function isMakerSessionListRead(channel: string | undefined): boolean {
+  return channel === 'maker:list-active' || channel === 'maker:side-chat:list:v1';
+}
+
+export function isRetirableReadChannel(channel: string): boolean {
+  return isPeerResetRetryableReadChannel(channel) || isMakerSessionListRead(channel);
+}
+
 const COMPLETED_INVOKE_RETRYABLE_READ_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
   'local-db:sessions:get',
