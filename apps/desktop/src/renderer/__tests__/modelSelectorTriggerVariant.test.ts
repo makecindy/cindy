@@ -2461,6 +2461,96 @@ describe('ModelSelector trigger variants', () => {
     expect(change).not.toHaveBeenCalled();
   });
 
+  it('shows resolved plugin engine model name, icon, and effort in read-only shared-task view without allowing changes', () => {
+    const select = vi.fn();
+    const { rerender } = render(
+      React.createElement(ModelSelector, {
+        purpose: 'chat',
+        remoteAgent: undefined,
+        modelId: 'gemini-neon',
+        effort: 'high',
+        onModelChange: vi.fn(),
+        onEffortChange: vi.fn(),
+        vendorKey: 'cc',
+        disabled: true,
+        pluginEngineSession: {
+          providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+          engine: null,
+          engineName: 'Google Gemini',
+          modelId: 'gemini-neon',
+          modelName: 'Gemini Neon',
+          iconDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          resolvedEffort: 'high',
+          effort: 'high',
+          onSelectModel: select,
+        },
+      }),
+    );
+
+    const trigger = screen.getByRole('button', { name: /Google Gemini · Gemini Neon/ }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.textContent).toContain('Gemini Neon');
+    expect(trigger.textContent).toContain('high');
+    expect(trigger.textContent).not.toContain('模型信息暂不可用');
+    expect(trigger.querySelector('img')?.getAttribute('src')).toBe('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=');
+
+    rerender(
+      React.createElement(ModelSelector, {
+        purpose: 'chat',
+        remoteAgent: undefined,
+        modelId: 'claude-sonnet-4-6',
+        effort: 'medium',
+        onModelChange: vi.fn(),
+        onEffortChange: vi.fn(),
+        vendorKey: 'cc',
+        disabled: true,
+        pluginEngineSession: {
+          providerId: 'acp-plugin:org-plugin:droid@byok-org',
+          engine: null,
+          engineName: 'Droid',
+          modelId: 'claude-sonnet-4-6',
+          modelName: 'Sonnet 4.6',
+          resolvedEffort: 'medium',
+          effort: 'medium',
+          onSelectModel: select,
+        },
+      }),
+    );
+
+    const byokTrigger = screen.getByRole('button', { name: /Droid · Sonnet 4\.6/ }) as HTMLButtonElement;
+    expect(byokTrigger.disabled).toBe(true);
+    expect(byokTrigger.textContent).toContain('Sonnet 4.6');
+    expect(byokTrigger.textContent).not.toContain('模型信息暂不可用');
+  });
+
+  it('shows resolved remote/shared built-in model name and effort in read-only shared-task view when missing from host catalog', () => {
+    render(
+      React.createElement(ModelSelector, {
+        purpose: 'chat',
+        remoteAgent: undefined,
+        modelId: 'remote-only-model',
+        currentProviderId: 'byok-remote',
+        effort: 'high',
+        onModelChange: vi.fn(),
+        onEffortChange: vi.fn(),
+        vendorKey: 'cc',
+        disabled: true,
+        resolvedTriggerSource: {
+          modelName: 'Remote Opus',
+          effort: 'high',
+          modelIcon: 'claude',
+          providerLogoKind: 'anthropic',
+        },
+      }),
+    );
+
+    const trigger = screen.getByRole('button', { name: /Remote Opus/ }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.textContent).toContain('Remote Opus');
+    expect(trigger.textContent).toContain('high');
+    expect(trigger.textContent).not.toContain('模型信息暂不可用');
+  });
+
   it('can hide model effort and Fast editing controls for model-id-only settings', () => {
     render(
       React.createElement(ModelSelectorContent, { purpose: 'chat',

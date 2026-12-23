@@ -839,7 +839,15 @@ export interface ModelSelectorBaseProps {
   fallbackOption?: FollowOption & { onSelect: () => void | boolean | Promise<void | boolean> };
   reselectEmitsChange?: boolean;
   unknownModelLabel?: (modelId: string) => string;
-  resolvedTriggerSource?: { modelName: string; provider?: ProviderView | undefined; sourceName?: string };
+  resolvedTriggerSource?: {
+    modelName: string;
+    provider?: ProviderView | undefined;
+    sourceName?: string;
+    effort?: string;
+    effortDisplayName?: string;
+    modelIcon?: string;
+    providerLogoKind?: ProviderView['logoKind'];
+  };
   unknownModelDescription?: string;
   ariaContext?: string;
   agentSwitch?: {
@@ -4835,13 +4843,18 @@ export function ModelSelector({
   const activeThinkingToggle =
     currentAgentKind === 'pi' &&
     triggerProviderModel?.thinkingToggle === true;
+  const fallbackResolvedEffort = !efforts.length && resolvedTriggerSource?.effort
+    ? (resolvedTriggerSource.effort as Effort)
+    : null;
   const showEffort =
     !followLabelShown &&
-    efforts.length > 0 &&
-    efforts.includes(effort) &&
-    !activeThinkingToggle;
+    !activeThinkingToggle &&
+    ((efforts.length > 0 && efforts.includes(effort)) || fallbackResolvedEffort !== null);
+  const displayEffort = fallbackResolvedEffort ?? effort;
   const fullEffortLabel = showEffort
-    ? labelOf(effort)
+    ? (fallbackResolvedEffort
+        ? modelEffortLabel(t, currentModel, fallbackResolvedEffort, resolvedTriggerSource?.effortDisplayName)
+        : labelOf(effort))
     : activeThinkingToggle && thinkingEnabled
       ? t('newChat.modelSelector.thinking')
       : null;
@@ -4850,19 +4863,22 @@ export function ModelSelector({
         resolvedTranslationLanguage(i18n),
         t,
         currentModel,
-        effort,
-        effortMeta.get(effort),
+        displayEffort,
+        fallbackResolvedEffort ? resolvedTriggerSource?.effortDisplayName : effortMeta.get(effort),
       )
     : null;
   const triggerActiveProvider = triggerProvider;
   const fallbackMarkProvider = !resolvedTriggerSource && !activeSourceId ? managedRouteLocalFallback?.provider : undefined;
   const markSourceId = draftModelPending
     ? null
-    : (resolvedTriggerSource ? currentProviderId : (activeSourceId ?? fallbackMarkProvider?.id ?? null));
+    : (resolvedTriggerSource
+        ? (currentProviderId ?? (resolvedTriggerSource.modelIcon || resolvedTriggerSource.providerLogoKind ? 'remote' : null))
+        : (activeSourceId ?? fallbackMarkProvider?.id ?? null));
   const markProvider = resolvedTriggerSource ? resolvedTriggerSource.provider : (triggerActiveProvider ?? fallbackMarkProvider);
   const triggerModelIcon = resolvedTriggerSource
-    ? markProvider && agentKind ? getModel(markProvider, modelId, agentKind)?.icon : undefined
+    ? (resolvedTriggerSource.modelIcon ?? (markProvider && agentKind ? getModel(markProvider, modelId, agentKind)?.icon : undefined))
     : (triggerProviderModel?.icon ?? managedRouteLocalFallback?.model.icon);
+  const markProviderLogoKind = resolvedTriggerSource?.providerLogoKind ?? markProvider?.logoKind;
   const disconnectedProvider = currentProviderId
     ? providers.find((p) => p.id === currentProviderId)
     : undefined;
@@ -5038,7 +5054,8 @@ export function ModelSelector({
       : t('newChat.modelSelector.trigger.unresolved'));
   const currentRouteDescription = !pendingRouteTitle ? null : pluginEngineSession
     ? [pluginEngineSession.engineName, pluginEngineModelLabel(
-        pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId), pluginEngineSession.modelId,
+        pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId) ?? pluginEngineSession.modelName,
+        pluginEngineSession.modelId,
       )].join(' · ')
     : currentSelection ? describeSelection(currentSelection) : null;
   const pendingSelectionTitle = pendingRouteTitle
@@ -5085,6 +5102,7 @@ export function ModelSelector({
   const triggerEngine: {
     name: string;
     engine: PluginEngineChoice | null;
+    iconDataUrl?: string;
     providerId: string;
     modelId: string;
     effort: PluginEngineEffort | null;
@@ -5093,6 +5111,7 @@ export function ModelSelector({
     ? {
         name: pluginEnginePending.engineName,
         engine: pluginEnginePending.engine,
+        iconDataUrl: pluginEnginePending.engine?.iconDataUrl,
         providerId: pluginEnginePending.providerId,
         modelId: pluginEnginePending.modelId,
         effort: resolveTriggerEffort(pluginEnginePending.engine, pluginEnginePending.providerId, pluginEnginePending.modelId, pluginEnginePending.effort),
@@ -5102,9 +5121,12 @@ export function ModelSelector({
     ? {
         name: pluginEngineSession.engineName,
         engine: pluginEngineSession.engine,
+        iconDataUrl: pluginEngineSession.engine?.iconDataUrl ?? pluginEngineSession.iconDataUrl ?? undefined,
         providerId: pluginEngineSession.providerId,
         modelId: pluginEngineSession.modelId,
-        effort: resolveTriggerEffort(pluginEngineSession.engine, pluginEngineSession.providerId, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
+        effort: pluginEngineSession.engine
+          ? resolveTriggerEffort(pluginEngineSession.engine, pluginEngineSession.providerId, pluginEngineSession.modelId, pluginEngineSession.effort, 'session')
+          : (pluginEngineSession.resolvedEffort ?? null),
       }
     : (() => {
         const active = shownModelGroupRow ? null : pluginEngines?.active;
@@ -5116,6 +5138,7 @@ export function ModelSelector({
               ? pluginEngineChoiceLabel(engine)
               : resolvedTriggerSource?.sourceName ?? t('newChat.pluginEngines.genericName')),
           engine: engine ?? null,
+          iconDataUrl: engine?.iconDataUrl,
           providerId: active.providerId,
           modelId: active.modelId,
           effort: configurationEnabled === true
@@ -5133,11 +5156,17 @@ export function ModelSelector({
   const hostModelName = triggerEngine && triggerHostProviderId
     ? hostRoutedPluginEngineModelName(providers, triggerEngine.engine, triggerHostProviderId, triggerEngine.modelId)
     : undefined;
+  const fallbackSessionModelName = !triggerEngine?.engine && !triggerEngine?.pending
+    ? (pluginEngineSession?.modelName ?? null)
+    : null;
   const triggerEngineKnownModelName = triggerEngine
     ? triggerHostProviderId
-      ? hostModelName && localizedModelName(hostModelName, t)
+      ? (() => {
+          const resolvedHostName = hostModelName ?? fallbackSessionModelName ?? undefined;
+          return resolvedHostName && localizedModelName(resolvedHostName, t);
+        })()
       : pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
-        ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
+        ?? (!triggerEngine.engine ? (fallbackSessionModelName ?? resolvedTriggerSource?.modelName ?? null) : null)
     : null;
   const showBoundModelRemoved = pluginEngineSession?.bindingRemoved === true && triggerEngine != null
     && !triggerEngine.pending && !triggerEngineKnownModelName && triggerHostProviderId?.startsWith('byok-');
@@ -5849,7 +5878,7 @@ export function ModelSelector({
                 <RouteSourceMark markSize={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}>
                   <PluginEngineIcon
                     size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                    iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine?.iconDataUrl}
+                    iconDataUrl={engineIconOnly ? undefined : triggerEngine.iconDataUrl}
                     className="text-current"
                   />
                 </RouteSourceMark>
@@ -5866,14 +5895,14 @@ export function ModelSelector({
               >
                 <PluginEngineIcon
                   size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                  iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine.iconDataUrl}
+                  iconDataUrl={engineIconOnly ? undefined : triggerEngine.iconDataUrl}
                   className="text-current"
                 />
               </RemoteSourceMark>
             ) : (
               <PluginEngineIcon
                 size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine?.iconDataUrl}
+                iconDataUrl={engineIconOnly ? undefined : triggerEngine.iconDataUrl}
                 className={cn(
                   'mr-1.5',
                   isCreateAgentVariant
@@ -6150,7 +6179,7 @@ export function ModelSelector({
               providerId={markSourceId}
               name={markProvider?.name}
               routing={markProvider?.routing}
-              logoKind={markProvider?.logoKind}
+              logoKind={markProviderLogoKind}
               customIcon={markProvider?.customIcon}
               colorClass={
                 isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : undefined
