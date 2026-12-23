@@ -973,11 +973,7 @@ export function handleComposerVimKeyDown(
   }
 
   if (key === 'Enter' || key === 'Tab') {
-    if (
-      key === 'Enter' &&
-      pluginState.mode === 'visual' &&
-      (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
-    ) {
+    if (key === 'Enter' && pluginState.mode === 'visual') {
       const range = getComposerVimVisualRange(view.state);
       if (range) applyVisualRangeAsSelection(view, range);
     }
@@ -1882,6 +1878,16 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             }
           };
 
+          const handleVisualTabKeyDown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.key !== 'Tab') return;
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            const current = composerVimPluginKey.getState(editorView.state);
+            if (!current?.enabled || current.mode !== 'visual') return;
+            if (shouldConsumeKey?.(event.key)) return;
+            const range = getComposerVimVisualRange(editorView.state);
+            if (range) applyVisualRangeAsSelection(editorView, range);
+          };
+
           const handleCompositionInput = (event: Event) => {
             const inputEvent = event as InputEvent;
             const current = composerVimPluginKey.getState(editorView.state);
@@ -1900,6 +1906,7 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
           };
 
           editorView.dom.addEventListener('keydown', handleImeKeyDown, true);
+          editorView.dom.addEventListener('keydown', handleVisualTabKeyDown, true);
           editorView.dom.addEventListener('beforeinput', handleCompositionInput, true);
 
           return {
@@ -1918,6 +1925,7 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             },
             destroy() {
               editorView.dom.removeEventListener('keydown', handleImeKeyDown, true);
+              editorView.dom.removeEventListener('keydown', handleVisualTabKeyDown, true);
               editorView.dom.removeEventListener('beforeinput', handleCompositionInput, true);
               unregisterPendingClearer();
             },

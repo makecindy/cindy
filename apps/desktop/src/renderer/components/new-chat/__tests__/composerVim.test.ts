@@ -8,7 +8,12 @@ import HardBreak from '@tiptap/extension-hard-break';
 import History from '@tiptap/extension-history';
 import { TextSelection } from '@tiptap/pm/state';
 
-import { ComposerBulletList, ComposerListItem, ComposerOrderedList } from '../ComposerListNodes';
+import {
+  ComposerBulletList,
+  ComposerListItem,
+  ComposerOrderedList,
+  handleComposerListTab,
+} from '../ComposerListNodes';
 import {
   serializeEditorSlice,
   transformComposerCopiedSlice,
@@ -735,25 +740,80 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
   });
 
-  it('applies the Visual range before forwarding modified Enter shortcuts', () => {
+  it('applies the Visual range before forwarding Enter shortcuts', () => {
     const editor = track(createTestEditor('<p>alpha beta</p>', true));
-    setCursor(editor, 1);
+    const enterVisual = (init: Partial<KeyboardEventInit>) => {
+      setCursor(editor, 1);
+      pressKey(editor, 'Escape');
+      pressKey(editor, 'v');
+      pressKey(editor, 'e');
+      expect(getComposerVimVisualRange(editor.state)).toEqual({ from: 1, to: 6 });
+
+      const result = pressKey(editor, 'Enter', init);
+      expect(result.consumed).toBe(false);
+      expect(result.defaultPrevented).toBe(false);
+      expect(editor.state.selection.from).toBe(1);
+      expect(editor.state.selection.to).toBe(6);
+      expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+      expect(docPlainText(editor)).toBe('alpha beta');
+    };
+
+    enterVisual({});
+    enterVisual({ altKey: true });
+  });
+
+  it('applies the Visual range before the list Tab handler', () => {
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'bulletList',
+              content: [listItem('one'), listItem('two'), listItem('three')],
+            },
+          ],
+        },
+        true,
+        LIST_EXTENSIONS,
+      ),
+    );
+    const textPos: Record<string, number> = {};
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text) textPos[node.text] = pos;
+    });
+    setCursor(editor, textPos.two + 1);
     pressKey(editor, 'Escape');
     pressKey(editor, 'v');
-    pressKey(editor, 'e');
-    expect(getComposerVimVisualRange(editor.state)).toEqual({ from: 1, to: 6 });
+    pressKey(editor, 'j');
+    pressKey(editor, '$');
+    const rangeEnd = textPos.three + 'three'.length;
+    expect(getComposerVimVisualRange(editor.state)).toEqual({ from: textPos.two, to: rangeEnd });
 
-    const plain = pressKey(editor, 'Enter');
-    expect(plain.consumed).toBe(false);
-    expect(editor.state.selection.empty).toBe(true);
-    expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    editor.view.dom.dispatchEvent(event);
 
-    const modified = pressKey(editor, 'Enter', { altKey: true });
-    expect(modified.consumed).toBe(false);
-    expect(editor.state.selection.from).toBe(1);
-    expect(editor.state.selection.to).toBe(6);
     expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
-    expect(docPlainText(editor)).toBe('alpha beta');
+    expect(editor.state.selection.from).toBe(textPos.two);
+    expect(editor.state.selection.to).toBe(rangeEnd);
+    expect(handleComposerListTab(editor.view, event)).toBe(true);
+    expect(editor.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                { type: 'paragraph', content: [{ type: 'text', text: 'one' }] },
+                { type: 'bulletList', content: [listItem('two'), listItem('three')] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
   });
 
   it('applies the Visual range before native modified delete shortcuts', () => {
