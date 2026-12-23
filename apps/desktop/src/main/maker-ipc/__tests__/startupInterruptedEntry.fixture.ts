@@ -7,6 +7,7 @@ interface StartupInterruptedEntry {
   offline(id: string): Promise<boolean>;
   start(): Promise<StartupInterruptedAutoResumeSummary>;
   getRunner(): StartupInterruptedAutoResumeRunner;
+  noteDirectUserInput(id: string): void;
 }
 
 export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
@@ -29,7 +30,8 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
     source.slice(start, end) + workerBinding
       + (source.slice(settingsStart, settingsEnd) + source.slice(runStart, runEnd)).replaceAll('export function ', 'function ')
       + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery,'
-      + 'start: runStartupInterruptedAutoResumeForActiveOwner, getRunner: () => activeStartupAutoResumeRunner};',
+      + 'start: runStartupInterruptedAutoResumeForActiveOwner, getRunner: () => activeStartupAutoResumeRunner,'
+      + 'noteDirectUserInput: id => startupAutoResumeState?.onDirectUserInput?.(id)};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as StartupInterruptedEntry;

@@ -7,6 +7,10 @@ import { StartupAutoContinuePending } from '../startupAutoContinuePending.js';
 import { captureOrcaDeliveryBaselines, evaluateOrcaDeliveryScope } from '../orcaTeamService.js';
 import { classifyStartupWorkerProviderProbeFailure, createStartupWorkerProviderReachability } from '../startupWorkerProviderReachability.js';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
+import { IpcHarness } from './helpers/ipcHarness.js';
+import { registerMakerSessionSendHandler } from '../sessionSendHandler.js';
+import { MAKER_INVOKE } from '../channels.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1960,6 +1964,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'authority online stagger Plan',
     'authority online stagger unchanged',
     'authority online stagger cold to warm',
+    'authority remote provider direct input',
+    'authority remote provider direct input fails',
+    'authority local network direct input',
+    'authority online stagger direct input',
     'authority capture failure',
     'local shared-provider reachable',
     'local shared-provider unreachable',
@@ -2009,6 +2017,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const shareActive = placement === 'offline start with remote provider and share directory confirmed active';
     const shareDirectoryRecovers = sharePaused || shareActive;
     const authorityScenario = placement.startsWith('authority ');
+    const directInput = placement.includes('direct input');
     const providerWait = placement.startsWith('authority remote provider');
     const localNetworkWait = placement.startsWith('authority local network');
     const captureFails = placement === 'authority capture failure';
@@ -2181,6 +2190,46 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         expect(dispatched).not.toHaveBeenCalled();
       } else {
         expect(summary).toEqual({ mode: providerWait || localNetworkWait ? 'waiting-network' : 'resumed', count: 1 });
+        if (directInput) {
+          const ready = Promise.withResolvers<void>();
+          const preparing = Promise.withResolvers<void>();
+          const send = vi.fn();
+          const ipc = new IpcHarness();
+          registerMakerSessionSendHandler(ipc, {
+            onDirectUserInput: entry.noteDirectUserInput,
+            sendToAgentAccepted: async () => {
+              preparing.resolve();
+              await ready.promise;
+              send();
+              return { accepted: true };
+            },
+          });
+          const invoke = () => ipc.invoke(MAKER_INVOKE.SEND, sessionId, { type: 'user', content: 'new user input' });
+          const receipt = providerWait
+            ? runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: MAKER_INVOKE.SEND }, invoke)
+            : invoke();
+          const result = placement.endsWith('fails')
+            ? expect(receipt).rejects.toThrow('provider preparation failed')
+            : expect(receipt).resolves.toEqual({ accepted: true });
+          await preparing.promise;
+          online = true;
+          peerRestored = true;
+          runner.notifyNetworkChanged();
+          if (timers.size > 0) tick();
+          if (placement.endsWith('fails')) ready.reject(new Error('provider preparation failed'));
+          else ready.resolve();
+          await result;
+          expect(runner.isCovering(sessionId)).toBe(false);
+          await expect(settled.promise).resolves.toBe(false);
+          expect(dispatchWorkerTask).not.toHaveBeenCalled();
+          expect(dispatched).not.toHaveBeenCalled();
+          expect(send).toHaveBeenCalledTimes(placement.endsWith('fails') ? 0 : 1);
+          expect(broadcastPatch).toHaveBeenLastCalledWith(sessionId, {
+            interruptedTurnStartedAt: row.activeTurnStartedAt, autoContinuePending: false,
+          });
+          runner.cancel();
+          return;
+        }
         const permissionChanges = placement.endsWith(' permission');
         const planChanges = placement.endsWith(' Plan');
         if (permissionChanges) leadPermission = 'bypassPermissions';

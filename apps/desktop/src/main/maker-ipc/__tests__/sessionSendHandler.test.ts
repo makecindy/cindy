@@ -1,3 +1,4 @@
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MAKER_INVOKE } from '../channels';
@@ -104,6 +105,7 @@ describe('maker session SEND IPC handler', () => {
   it('does not reach the send transaction when the Main input boundary rejects Review', async () => {
     const harness = new IpcHarness();
     const sendToAgentAccepted = vi.fn();
+    const onDirectUserInput = vi.fn();
     const assertRemoteInputControlBoundary = vi
       .fn()
       .mockRejectedValue(
@@ -113,12 +115,28 @@ describe('maker session SEND IPC handler', () => {
     registerMakerSessionSendHandler(harness, {
       sendToAgentAccepted,
       assertRemoteInputControlBoundary,
+      onDirectUserInput,
     });
 
     await expect(harness.invoke(MAKER_INVOKE.SEND, 'review-1', 'hello')).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
     });
     expect(sendToAgentAccepted).not.toHaveBeenCalled();
+    expect(onDirectUserInput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    CONTINUE_AFTER_APP_EXIT_PROMPT,
+    { type: 'user', content: CONTINUE_AFTER_APP_EXIT_PROMPT },
+    { type: 'user', content: [{ type: 'text', text: CONTINUE_AFTER_APP_EXIT_PROMPT }] },
+  ])('leaves an explicit Continue trigger to the existing send path', async message => {
+    const harness = new IpcHarness();
+    const sendToAgentAccepted = vi.fn().mockResolvedValue({ accepted: true });
+    const onDirectUserInput = vi.fn();
+    registerMakerSessionSendHandler(harness, { sendToAgentAccepted, onDirectUserInput });
+    await harness.invoke(MAKER_INVOKE.SEND, 'session-1', message);
+    expect(sendToAgentAccepted).toHaveBeenCalledOnce();
+    expect(onDirectUserInput).not.toHaveBeenCalled();
   });
 
   it('keeps a validated clear token when the optional boundary hook is absent', async () => {

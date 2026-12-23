@@ -1,3 +1,5 @@
+import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { extractPlainText } from './agentHandoff.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -14,6 +16,7 @@ export interface MakerSessionSendHandlerDeps<TResult = unknown> {
     sendOpts?: unknown,
   ): TResult | Promise<TResult>;
   captureNewInput?: () => () => void;
+  onDirectUserInput?(sessionId: string): void;
   assertRemoteInputControlBoundary?(
     sessionId: string,
     opts: unknown,
@@ -41,6 +44,16 @@ export function registerMakerSessionSendHandler<TResult>(
       const mainOwnedBoundaryStamp =
         boundaryStamp && typeof boundaryStamp === 'object' ? boundaryStamp : undefined;
       check?.();
+      if (deps.onDirectUserInput) {
+        const content = typeof message === 'string' ? message
+          : message && typeof message === 'object' && 'type' in message && message.type === 'user' && 'content' in message
+            ? message.content
+            : undefined;
+        if ((typeof content === 'string' || Array.isArray(content))
+          && !isSyntheticTriggerText(extractPlainText(content))) {
+          deps.onDirectUserInput(sessionId);
+        }
+      }
       return await deps.sendToAgentAccepted(
         sessionId,
         message,

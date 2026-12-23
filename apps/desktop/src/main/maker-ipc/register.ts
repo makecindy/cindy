@@ -3263,6 +3263,7 @@ type StartupWorkerRouteReachability = (agentDeviceId: string | null, leadSession
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
+  onDirectUserInput?(sessionId: string): void;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
 
@@ -3501,6 +3502,7 @@ async function resumeStartupInterruptedSessionNow(
   isWorkerProviderReachable: StartupWorkerRouteReachability,
   isAttemptCurrent: () => boolean = () => true,
   assertWaitingLeadCurrent?: () => Promise<void>,
+  onWorkerEnqueued?: () => void,
 ): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
@@ -3537,6 +3539,7 @@ async function resumeStartupInterruptedSessionNow(
       }
     }, (item) => {
       if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
+      onWorkerEnqueued?.();
       noteDispatchStarting(item.clientId);
       return true;
     });
@@ -3646,6 +3649,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       resumeStartupInterruptedSessionNow(
         sessionId, isReachable, () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
         leadAuthorities.get(sessionId)?.assertCurrent,
+        () => { leadAuthorities.delete(sessionId); },
       )),
     onNetworkWaiting: (sessionId) => {
       void listInterruptedPendingRows({ sessionId }).then(([row]) => {
@@ -3686,7 +3690,15 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       return summary;
     })
     .then(settleDeferred);
-  startupAutoResumeState = { scope, promise };
+  startupAutoResumeState = {
+    scope, promise,
+    onDirectUserInput: (sessionId) => {
+      if (scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
+        || !runner.isCovering(sessionId) || !leadAuthorities.has(sessionId)) return;
+      cancelCoveredStartupContinuation(sessionId);
+      startupAutoContinuePending.release(sessionId);
+    },
+  };
   return promise;
 }
 
@@ -25388,6 +25400,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
     {
+      onDirectUserInput: (sessionId) => startupAutoResumeState?.onDirectUserInput?.(sessionId),
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
         if (handoffProvisioningHolder?.isBlocked(sessionId)) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
