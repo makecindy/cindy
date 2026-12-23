@@ -38,7 +38,7 @@ import {
   type HandoffSourceMessage,
 } from './agentHandoff.js';
 import {
-  cancelPendingModelGroupAlignment, matchingModelGroupBinding, readModelGroupSessionBinding,
+  cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
   targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
 } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -432,6 +432,7 @@ export interface PendingAgentSwitchIntent {
   modelChoiceCommit?: SessionModelChoiceCommit;
   rememberRemoteSelection?: true;
   rememberLocalSelection?: true;
+  rememberAgentSelection?: { targetAgentDeviceId: string | null };
   blockedLocalInputClientId?: string;
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
@@ -463,6 +464,25 @@ export function isUserPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
 ): intent is PendingAgentSwitchIntent {
   return !!intent && intent.configStaged !== true && intent.runtimeSource !== 'agent';
+}
+
+export function isExplicitAgentSwitchIntent(
+  intent: Pick<PendingAgentSwitchIntent, 'configStaged' | 'runtimeSource' | 'routeChangeAttribution'> | undefined,
+): boolean {
+  return !!intent && intent.configStaged !== true && intent.runtimeSource === 'agent'
+    && intent.routeChangeAttribution?.by === 'agent' && intent.routeChangeAttribution.reason === 'explicit';
+}
+
+export function rememberExplicitAgentSelection(
+  pending: Pick<PendingAgentSwitchRegistry, 'canRememberRemoteSelection'>,
+  intent: PendingAgentSwitchIntent,
+  targetAgentDeviceId: string | null,
+): void {
+  if (!pending.canRememberRemoteSelection?.() || !isExplicitAgentSwitchIntent(intent)
+    || (intent.preserveModelGroupBinding && !intent.modelGroupPickedKey)
+    || (targetAgentDeviceId === null && !intent.providerId)
+    || (isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() !== 'owner')) return;
+  intent.rememberAgentSelection = { targetAgentDeviceId };
 }
 
 export interface PublicAgentSwitchIntent {
@@ -545,6 +565,20 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
   };
 }
 
+export function pendingModelGroupChoiceRevision(
+  intent: PendingAgentSwitchIntent | undefined,
+  pickedKey: string,
+): string | undefined {
+  return intent?.modelGroupPickedKey === pickedKey
+    ? projectPendingModelGroupTarget(intent)?.manualChoiceRevision : undefined;
+}
+
+function linkPendingModelGroupPick(sessionId: string, intent: PendingAgentSwitchIntent): void {
+  if (!intent.modelGroupPickedKey) return;
+  const revision = pendingModelGroupChoiceRevision(intent, intent.modelGroupPickedKey);
+  if (revision) linkModelGroupManualChoice(sessionId, intent.modelGroupPickedKey, revision);
+}
+
 export function createPendingAgentSwitchRegistry(
   persistence?: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'write' | 'clear'> & {
     scopeKey(): string | null;
@@ -586,7 +620,9 @@ export function createPendingAgentSwitchRegistry(
         snapshot.pending.set(sessionId, { ...intent, persistedModelChoice: stored.raw,
           ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(intent))
             ? { modelGroupPickedKey: binding.pickedKey } : {}),
-          ...(intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
+          ...(isExplicitAgentSwitchIntent(intent)
+            ? { rememberAgentSelection: { targetAgentDeviceId: intent.targetAgentDeviceId ?? null } }
+            : intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
         snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
       }
     } else if (current?.persistedModelChoice) {
@@ -622,13 +658,21 @@ export function createPendingAgentSwitchRegistry(
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
       let clearedDeferredRoute = false;
-      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection) {
+      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection || intent?.rememberAgentSelection) {
         const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
+        if (intent.rememberAgentSelection) {
+          if (guard?.beforeMutation) await guard.beforeMutation();
+          guard?.assertSelectionCurrent?.();
+        }
         assertCurrent();
         clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
-          sessionId, { kind: 'manual', intent }, intent.persistedModelChoice ?? previous?.raw ?? null,
+          sessionId,
+          { kind: 'manual', intent: intent.rememberAgentSelection ? { ...intent, ...intent.rememberAgentSelection } : intent },
+          intent.persistedModelChoice ?? previous?.raw ?? null,
         );
+        assertCurrent();
+        linkPendingModelGroupPick(sessionId, intent);
       } else if (current?.persistedModelChoice) {
         let cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && !intent) {
@@ -648,7 +692,7 @@ export function createPendingAgentSwitchRegistry(
           throwIpcError('PRECONDITION_FAILED', 'Model selection changed while canceling');
         }
       } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
-          (intent.runtimeSource !== 'agent' || (intent.routeChangeAttribution?.by === 'agent' && intent.routeChangeAttribution.reason === 'explicit'))) {
+          (intent.runtimeSource !== 'agent' || isExplicitAgentSwitchIntent(intent))) {
         const saved = await persistence.read(sessionId);
         if (intent.runtimeSource === 'agent') {
           if (guard?.beforeMutation) await guard.beforeMutation();
@@ -699,7 +743,9 @@ export function createPendingAgentSwitchRegistry(
     forget,
     markModelGroupPick: (sessionId, pickedKey) => {
       const intent = state().pending.get(sessionId);
-      if (intent) intent.modelGroupPickedKey = pickedKey;
+      if (!intent) return;
+      intent.modelGroupPickedKey = pickedKey;
+      linkPendingModelGroupPick(sessionId, intent);
     },
     clear: (sessionId) => { const result = change(sessionId); if (result instanceof Promise) return result.then(() => undefined); },
     clearDeferredRoute: persistence ? clearDeferredRoute : undefined,
@@ -1424,6 +1470,7 @@ export async function performSessionAgentSwitch(
         fastMode: false,
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
+      rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
       await deps.pendingSwitches.set(sessionId, intent, params);
       if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
@@ -1514,6 +1561,7 @@ export async function performSessionAgentSwitch(
       intent.targetAgentDeviceId = null;
       intent.rememberLocalSelection = true;
     }
+    rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
     await deps.pendingSwitches.set(sessionId, intent, params);
     if (!intent.rememberRemoteSelection && !intent.rememberLocalSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
@@ -2516,8 +2564,12 @@ export function applyPendingAgentSwitchIfIdle(
               deps.log.warn('agent-switch: could not clear the rejected automatic selection', { sessionId });
             }
           } else {
-            deps.pendingSwitches.clear(sessionId);
-            deps.onPendingSwitchChanged?.(sessionId, null);
+            try {
+              await deps.pendingSwitches.clear(sessionId);
+              deps.onPendingSwitchChanged?.(sessionId, null);
+            } catch {
+              deps.log.warn('agent-switch: could not clear the unavailable selection', { sessionId });
+            }
           }
         }
         deps.log.warn('agent-switch: deterministic apply failure; intent not retried', {

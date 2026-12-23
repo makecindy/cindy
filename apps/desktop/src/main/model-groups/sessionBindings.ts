@@ -441,6 +441,18 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
   return true;
 }
 
+export function linkModelGroupManualChoice(sessionId: string, pickedKey: string, revision: string): boolean {
+  const file = filePath();
+  if (!file || !validSessionId(sessionId)) return false;
+  const state = readFrom(file);
+  const current = state.bindings.get(sessionId);
+  if (current?.pickedKey !== pickedKey || current.manualChoiceRevision === revision) return false;
+  const next = binding({ ...current, manualChoiceRevision: revision });
+  if (!next) return false;
+  state.bindings.set(sessionId, next);
+  return writeTo(file, state);
+}
+
 export function unbindModelGroupSession(
   sessionId: string,
   now: number = Date.now(),
@@ -569,6 +581,14 @@ export async function readActiveModelGroupBindingForDispatch(
 ): Promise<ModelGroupSessionBinding | null> {
   const entry = await readModelGroupBindingForDispatch(sessionId);
   return entry && targetMatchesPickedKey(entry.pickedKey, target) ? entry : null;
+}
+
+export async function readRecordedModelGroupSelection(
+  sessionId: string,
+  target: ModelGroupSessionTarget & { scheduledModelBaseline?: string | null },
+): Promise<ModelGroupSelection | null> {
+  if (!target.providerId || !target.model || readScheduledBaselineModelGroupState(target.scheduledModelBaseline).active) return null;
+  return (await readModelGroupBindingForDispatch(sessionId))?.selection ?? null;
 }
 
 export function matchingModelGroupBinding(
