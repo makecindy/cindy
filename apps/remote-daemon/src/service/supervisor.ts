@@ -69,10 +69,14 @@ export async function superviseDaemon(options: {
       if (options.port !== undefined) args.push('--port', options.port);
       const code = await new Promise<number>((resolve) => {
         child = spawn(executable, args, {
-          stdio: 'inherit',
+          stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe'] : 'inherit',
           windowsHide: true,
           env: { ...process.env, CINDY_REMOTE_DAEMON_NODE: node },
         });
+        if (process.platform === 'win32') {
+          child.stdout?.pipe(process.stdout);
+          child.stderr?.pipe(process.stderr);
+        }
         child.once('error', (error) => {
           process.stderr.write('[cindy-remote-daemon] startup failed: ' + error.message + '\n');
           resolve(1);
