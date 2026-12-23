@@ -23,7 +23,7 @@ export interface PutMyPluginReview {
   installedReleaseId?: string;
 }
 export interface PluginReviewsPage {
-  items: PluginReview[];
+  items: (PluginReview & { isMine?: true })[];
   nextCursor: string | null;
   summary: PluginRatingSummary;
 }
@@ -117,5 +117,10 @@ export function parsePutMyPluginReviewResponse(value: unknown): PutMyPluginRevie
 export function parsePluginReviewsPage(value: unknown): PluginReviewsPage {
   const raw = object(value, 'reviews');
   if (!Array.isArray(raw.items) || raw.items.length > 50) throw new PluginProtocolError('Invalid reviews page');
-  return { items: raw.items.map(parsePluginReview), nextCursor: nextCursor(raw.nextCursor, 'nextCursor'), summary: parsePluginRatingSummary(raw.summary) };
+  const items = raw.items.map(value => {
+    const item = object(value, 'review');
+    const review = parsePluginReview(item);
+    return item.isMine === true ? { ...review, isMine: true as const } : review;
+  });
+  return { items, nextCursor: nextCursor(raw.nextCursor, 'nextCursor'), summary: parsePluginRatingSummary(raw.summary) };
 }

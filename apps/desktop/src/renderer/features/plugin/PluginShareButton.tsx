@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Share2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
+import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { ShareDialog } from '@/features/share/ShareDialog';
 import { useAuth } from '@/contexts/AuthContext';
@@ -10,10 +11,10 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { ShareOptions } from '../../../shared/share';
 
 type PluginShareButtonProps =
-  | { pluginId: string; ghost?: never }
-  | { pluginId?: never; ghost: InstalledGhost };
+  | { pluginId: string; ghost?: never; label?: string }
+  | { pluginId?: never; ghost: InstalledGhost; label?: never };
 
-export function PluginShareButton({ pluginId, ghost }: PluginShareButtonProps) {
+export function PluginShareButton({ pluginId, ghost, label }: PluginShareButtonProps) {
   const { t } = useTranslation();
   const { isAuthenticated, dataOwnerGeneration, dataOwnerId } = useAuth();
   const instanceId = ghost ? installedGhostStoragePart(ghost) : null;
@@ -41,7 +42,14 @@ export function PluginShareButton({ pluginId, ghost }: PluginShareButtonProps) {
   );
   return (
     <>
-      <ChromeIconButton
+      {label ? (
+        <Button variant="secondary" size="lg" disabled={preparing} onClick={event => {
+          trigger.current = event.currentTarget;
+          setSession({ key: sourceKey, id: pluginId });
+        }}>
+          <Share2 size={15} aria-hidden="true" />{label}
+        </Button>
+      ) : <ChromeIconButton
         aria-label={t('sharing.title')}
         tooltip={t(instanceId && !isAuthenticated ? 'sharing.loginRequired' : preparing ? 'sharing.localPreparing' : 'sharing.title')}
         tooltipSide="bottom"
@@ -56,7 +64,7 @@ export function PluginShareButton({ pluginId, ghost }: PluginShareButtonProps) {
         }}
       >
         {preparing ? <Spinner size={14} /> : <Share2 size={14} aria-hidden />}
-      </ChromeIconButton>
+      </ChromeIconButton>}
       {activeSession ? (
         <ShareDialog
           key={sourceKey}

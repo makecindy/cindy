@@ -114,7 +114,7 @@ describe('attached Host review IPC', () => {
         message: `[UNSUPPORTED_CAPABILITY] ${channel} is served by the attached Host`,
       });
     }
-    expect(mocks.assertTrustedAppRendererEvent).toHaveBeenCalledTimes(3);
+    expect(mocks.assertTrustedAppRendererEvent).toHaveBeenCalledTimes(HOST_SERVED_REVIEW_CHANNELS.length);
     expect(mocks.service.reviewTarget).not.toHaveBeenCalled();
     expect(mocks.service.reviews).not.toHaveBeenCalled();
     expect(mocks.service.myReview).not.toHaveBeenCalled();

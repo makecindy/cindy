@@ -15,6 +15,8 @@ type DetailVisit = {
   relaxation?: DetailRelaxation;
   choices: Map<string, boolean>;
 };
+export type PluginDetailMemory = { visit?: DetailVisit };
+export const PluginDetailMemoryContext = createContext<PluginDetailMemory | undefined>(undefined);
 type DetailTrail = {
   parents: DetailVisit[];
   opening?: { id: string; parent: DetailVisit };
@@ -42,7 +44,9 @@ export function usePluginDetailLayout({
   hasParent?: boolean;
 }) {
   const article = useRef<HTMLElement>(null);
-  const [activeVisit, setVisit] = useState(() => startVisit(id, navigationScope));
+  const memory = useContext(PluginDetailMemoryContext);
+  const [activeVisit, setVisit] = useState(() => memory?.visit?.id === id && memory.visit.navigationScope === navigationScope
+    ? memory.visit : startVisit(id, navigationScope));
   let visit = activeVisit;
   if (visit.id !== id || visit.navigationScope !== navigationScope) {
     visit = startVisit(id, navigationScope);
@@ -53,6 +57,7 @@ export function usePluginDetailLayout({
   const relaxation = visit.relaxation ?? measuringThisVisit ?? compact;
 
   useLayoutEffect(() => {
+    if (memory) memory.visit = visit;
     if (!navigationScope) return;
     const trail = trails.get(navigationScope);
     if (!trail) return;
@@ -64,7 +69,7 @@ export function usePluginDetailLayout({
       trail.parents.push(trail.opening.parent);
       trail.opening = undefined;
     }
-  }, [hasParent, id, navigationScope, visit]);
+  }, [hasParent, id, navigationScope, visit, memory]);
 
   useLayoutEffect(() => {
     if (visit.relaxation || !ready) return;

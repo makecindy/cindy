@@ -780,6 +780,30 @@ describe('client-mode registration', () => {
     expect(host.ipc.map(call => call.body.args)).toEqual([['companion']]);
   });
 
+  it.each([false, true])('reads public reviews once with the negotiated Host contract (v2=%s)', async v2 => {
+    const legacy = findHostIpcEntry('plugin-market:reviews')!;
+    const current = findHostIpcEntry('plugin-market:reviews:v2')!;
+    const { host, fetch } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    if (v2) host.offered.set(current.channel, hostIpcFingerprint(current));
+    const controller = new AbortController();
+    const stream = { id: 'stream', instance: host.instanceId, owner: host.auth, signal: controller.signal };
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: host.instanceId, fetch: fetch as unknown as typeof globalThis.fetch,
+      readOwner: () => host.auth, applyAuthState() {}, modelConnection: () => stream,
+    });
+    const page = { items: [], nextCursor: null, summary: { count: 0, average: null, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } } };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: 'ticket' } }),
+      () => ({ status: 200, body: { ok: true, result: page } }));
+    try {
+      const args = [{ pluginId: 'test-plugin', serverRoot: 'https://example.test', ownerKey: 'owner', installedVersion: null }, null];
+      await expect(proxy.invoke(current, args, { id: 'window', signal: controller.signal })).resolves.toEqual(page);
+      expect(host.ipc).toHaveLength(2);
+      expect(host.ipc[1].headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v2 ? current : legacy));
+      expect(host.ipc[1].body.args).toEqual(args);
+    } finally { controller.abort(); }
+  });
+
   it('forwards market installations on the existing Host contract', async () => {
     const { proxy } = fakeHost();
     const entry = findHostIpcEntry('plugin-market:install')!;

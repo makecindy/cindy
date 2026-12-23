@@ -81,8 +81,8 @@ export function usePluginRatingStatistics(item: PluginMarketItem | null | undefi
 
 export function usePluginReviews(
   request: PluginReviewTargetRequest | PluginReviewTarget,
-  { includePublic = false, onChanged, installedVersion }: {
-    includePublic?: boolean; onChanged?: () => void; installedVersion?: string;
+  { includePublic = false, includeMine = true, onChanged, installedVersion, refreshKey }: {
+    includePublic?: boolean; includeMine?: boolean; onChanged?: () => void; installedVersion?: string; refreshKey?: string;
   } = {},
 ) {
   const ownerGeneration = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -101,14 +101,14 @@ export function usePluginReviews(
   const [reload, setReload] = useState(0);
   const target = resolved?.requestKey === requestKey && isDataOwnerGenerationCurrent(resolved.owner) ? resolved.target : null;
   const ready = Boolean(target && loaded && resolved?.installedVersion === installedVersion);
-  const canWrite = Boolean(target?.installedVersion && target.canReadOwnReview !== false);
+  const canWrite = includeMine && Boolean(target?.installedVersion && target.canReadOwnReview !== false);
   const key = target ? pluginReviewKey(target) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
   const { busy } = state;
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
-    const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, reload, includePublic]);
+    const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, reload, includePublic, includeMine, refreshKey]);
     const previous = loadedReview.current?.scope === scope ? loadedReview.current : null;
     let active = true;
     if (!previous) setLoading(true);
@@ -125,7 +125,7 @@ export function usePluginReviews(
         const sameReview = previous?.key === key && previous.canReadMine === canReadMine;
         if (includePublic && !sameReview) publish(next, { page: undefined }, owner);
         setResolved({ requestKey, target: next, owner, installedVersion });
-        if (!sameReview) {
+        if (includeMine && !sameReview) {
           if (canReadMine) {
             const revision = snapshot(key).revision;
             const mine = await readOnce(`mine:${key}:${revision}`, () => window.electronAPI.pluginMarket.myReview(next));
@@ -141,7 +141,7 @@ export function usePluginReviews(
       finally { if (current()) setLoading(false); }
     })();
     return () => { active = false; };
-  }, [requestKey, selectionKey, ownerGeneration, reload, includePublic, installedVersion]);
+  }, [requestKey, selectionKey, ownerGeneration, reload, includePublic, includeMine, installedVersion, refreshKey]);
 
   useEffect(() => {
     setLoadingMore(false);

@@ -99,8 +99,9 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, o
   }
   function showDetails() {
     if (!showingReviews) return;
-    if (onShowDetails) {
-      onShowDetails();
+    if (onShowDetails || route?.direct) {
+      if (onShowDetails) onShowDetails();
+      else clearPluginReviewLocation(location, navigate);
       detailTab.current?.focus({ preventScroll: true });
       return;
     }

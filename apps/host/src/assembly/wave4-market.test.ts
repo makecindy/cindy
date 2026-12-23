@@ -222,7 +222,9 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
       });
     }
     if (hop.path === mine) return Response.json(hop.method === 'PUT' ? reviews.created : reviews.unrated);
-    if (hop.path.endsWith('/reviews')) return Response.json(reviews.page);
+    if (hop.path.endsWith('/reviews')) return Response.json({
+      ...reviews.page, items: reviews.page.items.map((item: object, index: number) => index ? item : { ...item, isMine: true }),
+    });
     if (hop.path.endsWith('/resolve')) {
       const targets = (hop.body as { targets: { key: string }[] }).targets;
       return Response.json({ schemaVersion: 2, results: targets.map(({ key }) => ({ key, status: 'available', plugin, matchesQuery: true })) });
@@ -472,7 +474,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 18);
+  assert.equal(entries.length, 19);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -788,6 +790,8 @@ test('the account catalog, installation and reviews round trip across native doc
   const target = await result(first, 'review-target', [{ pluginId: id }]);
   assert.equal(target.installedVersion, version);
   assert.deepEqual(await result(second, 'reviews', [target, null]), reviews.page);
+  const marked = await result(second, 'reviews:v2', [target, null]);
+  assert.deepEqual(marked.items[0], { ...reviews.page.items[0], isMine: true });
   assert.deepEqual(await result(second, 'my-review', [target]), reviews.unrated);
   await denied(await second.call('my-review', [target], first.ticket));
   await denied(await second.call('my-review', [{ ...target, ownerKey: 'other' }]));
@@ -899,7 +903,7 @@ test('a Device Link execution cannot borrow a registered native window', async t
   const prior = f.prepared!.sent.length;
   for (const [suffix, args] of Object.entries({
     'list-sources': [], snapshot: [], query: [{}], lookup: [[ghostId]], recommendations: [], detail: [id],
-    'review-target': [{ pluginId: id }], reviews: [target], 'my-review': [target],
+    'review-target': [{ pluginId: id }], reviews: [target], 'reviews:v2': [target], 'my-review': [target],
     'put-my-review': [target, draft], 'local-icons': [[]], 'local-share-detail': [snapshotId],
     'prepare-share': [id, { includeAttribution: false }],
     'prepare-local-share': [f.prepared!.localShareTarget.instanceId, shareOperationId, { includeAttribution: false }, f.prepared!.localShareTarget.expected, false],

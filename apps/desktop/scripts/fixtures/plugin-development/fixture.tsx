@@ -146,6 +146,12 @@ mountPage({
   route: '/plugins?myPlugins=1&contribution=fixture-plugin',
   host: ctx => ({
     getFullscreenState: async () => false, onFullscreenChange: subscription('fullscreen'),
+    pluginMarket: {
+      authorUsage: async () => null,
+      reviewTarget: async () => ({ pluginId: authorDetail.plugin.pluginId, serverRoot: 'https://example.test',
+        ownerKey: 'fixture-user', installedVersion: null }),
+      reviews: async () => ({ items: [], nextCursor: null, summary: { count: 0, average: null } }),
+    },
     ghosts: { activateBrowser: async () => ({ ok: true }), listSync: () => ({ ghosts: [ghost] }),
       libraryOverview: async () => ctx.case === 'storage-custom' ? unavailableStorageOverview : storageOverview,
       errandPrefsSync: () => ({ config: {}, auxiliaryModelLabel: null }),
