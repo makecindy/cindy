@@ -1597,15 +1597,6 @@ describe('AutomationsScreen', () => {
     expect(h.push).toHaveBeenNthCalledWith(2, '/devices/manage');
   });
 
-  it('disables autocorrect and auto-capitalisation on the automation search field', async () => {
-    h.invoke.mockImplementation(async () => []);
-    await act(async () => root.render(<AutomationsScreen />));
-    await flush();
-    const search = container.querySelector('[data-testid="automations.search"]');
-    expect(search?.getAttribute('data-autocapitalize')).toBe('none');
-    expect(search?.getAttribute('data-autocorrect')).toBe('false');
-  });
-
   it.each([
     { executionMode: 'script' as const, shown: false },
     { executionMode: 'agent' as const, shown: true },
@@ -1634,5 +1625,14 @@ describe('AutomationsScreen', () => {
       persistentSession: shown,
       silentWhenIdle: shown,
     }));
+  });
+
+  it('disables autocorrect and auto-capitalisation on the automation search field', async () => {
+    h.invoke.mockImplementation(async () => []);
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const search = container.querySelector('[data-testid="automations.search"]');
+    expect(search?.getAttribute('data-autocapitalize')).toBe('none');
+    expect(search?.getAttribute('data-autocorrect')).toBe('false');
   });
 });

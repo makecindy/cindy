@@ -537,6 +537,36 @@ describe('iOS native automations views', () => {
     expect(container.textContent).not.toContain('automations.expiredRetention');
   });
 
+  it.each([
+    { executionMode: 'script' as const, shown: false },
+    { executionMode: 'agent' as const, shown: true },
+  ])('shows reuse and silent options only when they apply ($executionMode)', async ({ executionMode, shown }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, executionMode }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="automations.form.persistent"]') !== null).toBe(shown);
+    expect(container.querySelector('[data-testid="automations.form.silentWhenIdle"]') !== null).toBe(shown);
+    expect(container.textContent?.includes('automations.form.optionsHint')).toBe(shown);
+
+    await act(async () => h.props.get('automations.form.submit').onPress());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+      persistentSession: shown,
+      silentWhenIdle: shown,
+    }));
+  });
+
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
@@ -644,35 +674,5 @@ describe('iOS native automations views', () => {
     if (footnote) {
       expect(lastRun!.compareDocumentPosition(footnote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-  });
-
-  it.each([
-    { executionMode: 'script' as const, shown: false },
-    { executionMode: 'agent' as const, shown: true },
-  ])('shows reuse and silent options only when they apply ($executionMode)', async ({ executionMode, shown }) => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined);
-    await act(async () => root.render(
-      <AutomationFormSheet
-        visible
-        mode="edit"
-        initialDeviceId="mac-1"
-        initialSchedule={{ ...optionsSchedule, executionMode }}
-        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
-        onSubmit={onSubmit}
-        onClose={vi.fn()}
-      />,
-    ));
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-
-    expect(container.querySelector('[data-testid="automations.form.persistent"]') !== null).toBe(shown);
-    expect(container.querySelector('[data-testid="automations.form.silentWhenIdle"]') !== null).toBe(shown);
-    expect(container.textContent?.includes('automations.form.optionsHint')).toBe(shown);
-
-    await act(async () => h.props.get('automations.form.submit').onPress());
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
-      persistentSession: shown,
-      silentWhenIdle: shown,
-    }));
   });
 });
